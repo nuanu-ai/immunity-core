@@ -372,11 +372,42 @@ fn a_missing_token_is_never_joined() {
         (p.found, p.cause),
         (Found::Nothing, Some(Cause::CollectorDoesNotKeep))
     );
-    let orphan = Log::new("parents-token-orphan");
-    let mut child = exec(3, 402, 9403, "/usr/bin/git");
-    child.ppid = 1;
-    orphan.add(F1, &lines(&[earlier(1), zsh(2), child]));
-    assert_eq!(orphan.parent(F1, 2).found, Found::Launchd);
+}
+
+/// The parent is the process the token names, so launchd is decided by the token and not by
+/// `ppid`: a token naming pid 1 is launchd with no `ppid` on the line, a `ppid` of 1 beside a
+/// token naming another process is not launchd, and a `ppid` of 1 with no token is not found.
+#[test]
+fn launchd_is_the_parent_only_when_the_token_names_pid_1() {
+    let log = Log::new("parents-launchd-token");
+    let orphan = exec(2, 402, 9403, "/usr/bin/caffeinate").by(1, 1);
+    let named = S {
+        ppid: 1,
+        ..exec(3, 403, 9405, "/usr/bin/git").by(401, 9401)
+    };
+    let untokened = S {
+        ppid: 1,
+        ..exec(4, 404, 9407, "/usr/bin/git")
+    };
+    let orphan = orphan.line().replace(r#""ppid":1,"#, "");
+    log.add(
+        F1,
+        &[earlier(1).line(), orphan, named.line(), untokened.line()],
+    );
+    let found = |n| {
+        let p = log.parent(F1, n);
+        (p.found, p.program.as_deref().map(str::to_string), p.cause)
+    };
+    let launchd = Some(LAUNCHD.to_string());
+    let zsh = Some("/bin/zsh".to_string());
+    assert_eq!(
+        [found(1), found(2), found(3)],
+        [
+            (Found::Launchd, launchd, Some(Cause::ParentIsLaunchd)),
+            (Found::ImageAtFork, zsh, Some(Cause::ParentStartNotInLog)),
+            (Found::Nothing, None, Some(Cause::CollectorDoesNotKeep)),
+        ]
+    );
 }
 
 /// A line without the key the table reads by, as an earlier filter wrote, is not read into the

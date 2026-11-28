@@ -868,42 +868,47 @@ const PARENT_ARGS: [&str; 3] = [
     "--marker=parent-only-argument-417",
 ];
 
+/// The whole message of a program start, numbered `seq`: process `pid` at `version` runs `image`
+/// with `args`, forked from zsh, by the parent the token `parent` names.
+fn spawned(
+    seq: u64,
+    image: &str,
+    (pid, version): (u64, u64),
+    args: &[&str],
+    parent: (u64, u64),
+) -> Value {
+    let token = |pid: u64, version: u64| json!({"pid": pid, "euid": 501, "pidversion": version});
+    json!({
+        "schema_version": 1, "version": 10, "seq_num": seq, "global_seq_num": seq, "time": T0,
+        "process": {
+            "executable": {"path": "/bin/zsh", "path_truncated": false},
+            "audit_token": token(pid, version - 1),
+            "start_time": "2026-10-04T00:00:01.900000Z",
+        },
+        "event": {"exec": {"args": args, "cwd": {"path": CWD}, "target": {
+            "executable": {"path": image, "path_truncated": false},
+            "audit_token": token(pid, version),
+            "parent_audit_token": token(parent.0, parent.1), "ppid": parent.0,
+            "signing_id": "com.example.tool", "team_id": null, "is_platform_binary": false,
+            "codesigning_flags": 570522385, "start_time": "2026-10-04T00:00:01.900000Z",
+        }}},
+    })
+}
+
 /// A parent and two children, through the collector's filter: `deploy`, pid 401, run with
 /// `PARENT_ARGS`, in `H00`; then in `H01` a `dd` it forked, which Binary Padding matches, and a
 /// `dd` given to launchd, which it matches too. No rule matches `deploy`.
 fn family(dir: &Dir) {
-    let token = |pid: u64, version: u64| json!({"pid": pid, "euid": 501, "pidversion": version});
-    let exec = |seq: u64,
-                image: &str,
-                (pid, version): (u64, u64),
-                args: &[&str],
-                parent: (u64, u64)| {
-        json!({
-            "schema_version": 1, "version": 10, "seq_num": seq, "global_seq_num": seq, "time": T0,
-            "process": {
-                "executable": {"path": "/bin/zsh", "path_truncated": false},
-                "audit_token": token(pid, version - 1),
-                "start_time": "2026-10-04T00:00:01.900000Z",
-            },
-            "event": {"exec": {"args": args, "cwd": {"path": CWD}, "target": {
-                "executable": {"path": image, "path_truncated": false},
-                "audit_token": token(pid, version),
-                "parent_audit_token": token(parent.0, parent.1), "ppid": parent.0,
-                "signing_id": "com.example.tool", "team_id": null, "is_platform_binary": false,
-                "codesigning_flags": 570522385, "start_time": "2026-10-04T00:00:01.900000Z",
-            }}},
-        })
-    };
     let deploy = "/Users/example/bin/deploy";
     dir.append(
         H00,
-        &filtered(&[exec(1, deploy, (401, 9401), &PARENT_ARGS, (300, 9000))]),
+        &filtered(&[spawned(1, deploy, (401, 9401), &PARENT_ARGS, (300, 9000))]),
     );
     dir.append(
         H01,
         &filtered(&[
-            exec(2, "/bin/dd", (402, 9403), &DD, (401, 9401)),
-            exec(3, "/bin/dd", (403, 9405), &DD, (1, 1)),
+            spawned(2, "/bin/dd", (402, 9403), &DD, (401, 9401)),
+            spawned(3, "/bin/dd", (403, 9405), &DD, (1, 1)),
         ]),
     );
 }
@@ -911,6 +916,37 @@ fn family(dir: &Dir) {
 /// The parent a match's event carries.
 fn parent_seen(m: &Value, i: usize) -> &Value {
     &m["matches"][i]["event"]["program_start"]["parent_seen"]
+}
+
+#[test]
+fn a_page_stops_by_its_budget_when_the_parents_lines_fill_it() {
+    // An answer is kept small by its budget, which counts every line read into it: a parent with
+    // half a megabyte of arguments, given with each of twenty children, stops the page as long
+    // lines of the children's own would, and `more` says the rest is left.
+    let dir = Dir::new("parent-budget");
+    dir.install();
+    let huge = format!("--note={}", "y".repeat(512 << 10));
+    let deploy = ["deploy", huge.as_str()];
+    let mut starts = vec![spawned(
+        1,
+        "/Users/example/bin/deploy",
+        (401, 9401),
+        &deploy,
+        (300, 9000),
+    )];
+    starts.extend(
+        (0..20).map(|i| spawned(2 + i, "/bin/dd", (402 + i, 9403 + 2 * i), &DD, (401, 9401))),
+    );
+    dir.append(H00, &filtered(&starts));
+    let m = dir.matches(&[]);
+    assert_eq!(
+        (
+            m["matches"].as_array().unwrap().len(),
+            &m["more"],
+            &parent_seen(&m, 0)["found"]
+        ),
+        (8, &json!(true), &json!("own_start"))
+    );
 }
 
 #[test]

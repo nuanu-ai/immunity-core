@@ -119,7 +119,7 @@ The parent of a program start is the process `event.exec.target.parent_audit_tok
 The reader of the log finds the parent of every start it reads, in this order:
 
 1. its own start: the parent's `exec` line, joined by the pid and pid version within the same segment, read before the child's line;
-2. launchd, when the parent pid is 1. macOS gives an orphan to launchd, and launchd starts a launch job through an `exec` in place (`xpcproxy`);
+2. launchd, when the parent's audit token names pid 1. The line's `ppid` is not asked, since the parent is the process the token names. macOS gives an orphan to launchd, and launchd starts a launch job through an `exec` in place (`xpcproxy`);
 3. the image at fork: the image the child had when it was forked, which a fork copies from the parent. It is used only when the pid versions show that no `exec` of the parent and no loss lie between the fork and the child's line;
 4. otherwise none, with a cause.
 
@@ -131,7 +131,7 @@ The memory behind this holds, for each pid, the latest image the log gave it: th
 
 The record keeps, with each match of a program start, the parent its reader found: how it was found, its program when known, the cause when something is not known, and for its own start the file, inode and offset of the parent's line. No command line enters the store this way. `immunity matches` gives the parent with the start in `parent_seen`. For its own start it reads the parent's line again at that place and gives its arguments, cut for secrets as the start's own are, only when that line is a program start whose own pid and pid version are the ones the child's line names. When the parent's file has left the log, or another file has its name, the arguments are absent with the cause `line_gone`; when another line is at that place, with `not_its_start`. Either way the program the record kept is given. A finding's evidence and a verdict keep no parent. How each start's parent was found is counted with the other counts, and `immunity matches` gives these counts in `evaluated.parents_seen`.
 
-It rests on three things macOS does that are not checked here: the pid version of a fork and of an `exec` is drawn from one counter, as the published XNU sources `bsd/kern/kern_fork.c` and `bsd/kern/kern_exec.c` read; a child whose parent pid is not 1 was never reparented; and a launch job's program has parent pid 1.
+It rests on four things macOS and the collector do that are not checked here: the pid version of a fork and of an `exec` is drawn from one counter, as the published XNU sources `bsd/kern/kern_fork.c` and `bsd/kern/kern_exec.c` read; a child whose parent token names a pid other than 1 was never reparented; a launch job's program has a parent token that names pid 1; and the program starts on either side of the oldest line kept, and of a loss, are written in the order of their pid versions. If a start with a lower pid version were written after such a cut while one with a higher pid version lay before it, the image a process had before its `exec` could be taken for its image at fork.
 
 ## Losses
 

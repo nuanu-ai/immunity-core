@@ -317,7 +317,10 @@ fn answered(
             }) = &mut given
         {
             match parent_seen(&args.system_root, p, &s.who.parent) {
-                Ok(seen) => start.parent_seen = Some(seen),
+                Ok((seen, len)) => {
+                    bytes += len;
+                    start.parent_seen = Some(seen);
+                }
                 Err(why) => return Ok(Err(Failure::Log(why))),
             }
         }
@@ -654,31 +657,33 @@ pub fn event_cut(e: &Evidence, args: &Args) -> v1::Event {
 /// The parent the reader found for a program start, as the record kept it with the match
 /// (`p`), and for its own start its arguments read again from its own line, cut as the start's
 /// own are, when that line is still the start of the process `token`, the child's parent token,
-/// names (`parents::arguments`). Otherwise no arguments, and the cause says why. A failure to
-/// read the log is the reason, in the program's words.
+/// names (`parents::arguments`). Otherwise no arguments, and the cause says why. With it, the
+/// length of the parent's line when it was read into the answer, which the page's budget counts as
+/// it counts the match's own line. A failure to read the log is the reason, in the program's words.
 fn parent_seen(
     root: &Path,
     p: &crate::parents::Parent,
     token: &events::Identity,
-) -> Result<v1::ParentSeen, String> {
+) -> Result<(v1::ParentSeen, usize), String> {
     use crate::parents::{Cause, Found};
     let none = || Args(Vec::new());
-    let (args, cause) = match (p.found, &p.at) {
+    let (args, cause, len) = match (p.found, &p.at) {
         (Found::OwnStart, Some(at)) => match crate::parents::arguments(root, at, token)? {
-            Ok(args) => (Args::raw(&args), None),
-            Err(cause) => (none(), Some(cause)),
+            Ok((args, len)) => (Args::raw(&args), None, len),
+            Err(cause) => (none(), Some(cause), 0),
         },
         // A start the record keeps no place for cannot be read again.
-        (Found::OwnStart, None) => (none(), Some(Cause::LineGone)),
-        _ => (none(), p.cause),
+        (Found::OwnStart, None) => (none(), Some(Cause::LineGone), 0),
+        _ => (none(), p.cause, 0),
     };
-    Ok(v1::ParentSeen {
+    let seen = v1::ParentSeen {
         found: value_of::<v1::ParentFound>(p.found.word()),
         executable_text: p.program.as_deref().map(whole),
         args_text: args.shown(whole),
         cuts: cuts(&args),
         cause: cause.map(|c| value_of::<v1::ParentCause>(c.word())),
-    })
+    };
+    Ok((seen, len))
 }
 
 /// What was cut out of arguments, as the contract lists it beside them.

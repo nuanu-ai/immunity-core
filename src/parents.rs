@@ -14,8 +14,9 @@
 //! 1. `OwnStart`: the parent's own `exec` line, joined by the token `(pid, pid version)` within
 //!    the segment, read before the child's line. Its program, and where its line is, from which
 //!    its arguments can be read.
-//! 2. `Launchd`: a parent pid of 1 is launchd, `/sbin/launchd`, a path every Mac has. Its program
-//!    only: launchd's own start is never in the log.
+//! 2. `Launchd`: a token that names pid 1 names launchd, `/sbin/launchd`, a path every Mac has.
+//!    Its program only: launchd's own start is never in the log. The line's `ppid` is not asked:
+//!    the parent is the process the token names.
 //! 3. `ImageAtFork`: the image the child had when it was forked, which a fork copies from the
 //!    parent, used only when the pid versions show that no `exec` of the parent and no loss can
 //!    lie between that fork and the child's line. Its program only.
@@ -44,9 +45,14 @@
 //! - macOS draws the pid version of a fork and of an `exec` from one counter, so pid versions
 //!   order forks and `exec`s without a clock. This is how the published XNU sources,
 //!   `bsd/kern/kern_fork.c` and `bsd/kern/kern_exec.c`, read; it is not verified here beyond them.
-//! - A child whose parent pid is not 1 was never reparented: macOS gives an orphan to launchd.
+//! - A child whose parent token names a pid other than 1 was never reparented: macOS gives an
+//!   orphan to launchd.
 //! - A launch job is started by launchd through an `exec` in place (`xpcproxy`), so its program's
-//!   parent pid is 1.
+//!   parent token names pid 1.
+//! - The program starts on either side of the oldest line kept, and of a loss, are written in the
+//!   order of their pid versions. If a start with a lower pid version were written after such a
+//!   cut while one with a higher pid version lay before it, the image a process had before its
+//!   `exec` could be taken for its image at fork.
 
 use crate::events::{Key, Line, LogFile, ProcessStart};
 use std::collections::HashMap;
@@ -497,8 +503,9 @@ impl Table {
             };
         }
         // macOS gives an orphan to launchd, pid 1, and launchd starts a launch job through an
-        // `exec` in place (`xpcproxy`): a parent pid of 1 is launchd either way.
-        if s.parent_pid == Some(1) {
+        // `exec` in place (`xpcproxy`): a token that names pid 1 names launchd either way. The
+        // parent is the process the token names, so the line's `ppid` is not asked.
+        if pid == Some(1) {
             return Parent {
                 found: Found::Launchd,
                 program: Some(Arc::from(LAUNCHD)),
@@ -513,8 +520,9 @@ impl Table {
         // fork. With one counter, such an `exec` would have drawn a version above the fork's, and
         // the token names the parent's version now: below the fork's, none came. A fork above the
         // mark is also one after which nothing was missed, so such an `exec` would have been read
-        // and joined. A parent pid other than 1 means the child was never reparented, so the
-        // forking process is the one the token names.
+        // and joined; this takes the starts on either side of the mark to be in the order of their
+        // pid versions. A token naming a pid other than 1 means the child was never reparented, so
+        // the forking process is the one the token names.
         match fork {
             Some((image, at)) if *at > self.mark.at && version < *at => Parent {
                 found: Found::ImageAtFork,
@@ -532,26 +540,29 @@ impl Table {
 /// again from the parent's own line at `at` in the log under `root`. Given only when that line is
 /// shown to be the parent's start: a program start whose own pid and pid version are the token's.
 /// Its file gone from the log, or another file under its name now, is `LineGone`; any other line
-/// there, or none, is `NotItsStart`. So another process's arguments are never given. A failure to
-/// read is the reason, in the program's words.
+/// there, or none, is `NotItsStart`. So another process's arguments are never given. With them
+/// comes the length of the line read, its newline counted, as `events::at_line` gives a match's,
+/// so that an answer counts both against its budget. A failure to read is the reason, in the
+/// program's words.
 pub fn arguments(
     root: &std::path::Path,
     at: &LinePlace,
     token: &crate::events::Identity,
-) -> Result<Result<Vec<String>, Cause>, String> {
+) -> Result<Result<(Vec<String>, usize), Cause>, String> {
     use crate::events::Held;
     let bytes = match crate::events::line_at(root, &at.file, at.inode, at.offset)? {
         Held::Gone => return Ok(Err(Cause::LineGone)),
         Held::NoLine => return Ok(Err(Cause::NotItsStart)),
         Held::Line(bytes) => bytes,
     };
+    let n = bytes.len() + 1;
     Ok(match crate::events::line(&bytes) {
         Ok(Line::Exec { start, .. })
             if token.pid == Some(start.pid)
                 && token.pid_version.is_some()
                 && token.pid_version == start.who.pid_version =>
         {
-            Ok(start.args)
+            Ok((start.args, n))
         }
         _ => Err(Cause::NotItsStart),
     })

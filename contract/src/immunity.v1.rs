@@ -525,8 +525,8 @@ pub enum ParentFound {
     /// `ProgramStart.parent` within one run of the collector's filter.
     #[serde(rename = "own_start")]
     OwnStart = 1,
-    /// Its pid is 1: launchd, `/sbin/launchd`, which macOS gives an orphan to and which starts a
-    /// launch job. Its own start is never in the log.
+    /// The pid `ProgramStart.parent` names is 1: launchd, `/sbin/launchd`, which macOS gives an
+    /// orphan to and which starts a launch job. Its own start is never in the log.
     #[serde(rename = "launchd")]
     Launchd = 2,
     /// The image the child had when it was forked, which a fork copies from the parent: given only

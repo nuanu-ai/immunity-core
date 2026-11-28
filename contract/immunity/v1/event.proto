@@ -176,8 +176,8 @@ enum ParentFound {
   // Its own `exec` line, read before the child's, joined by the pid and pid version of
   // `ProgramStart.parent` within one run of the collector's filter.
   PARENT_FOUND_OWN_START = 1;
-  // Its pid is 1: launchd, `/sbin/launchd`, which macOS gives an orphan to and which starts a
-  // launch job. Its own start is never in the log.
+  // The pid `ProgramStart.parent` names is 1: launchd, `/sbin/launchd`, which macOS gives an
+  // orphan to and which starts a launch job. Its own start is never in the log.
   PARENT_FOUND_LAUNCHD = 2;
   // The image the child had when it was forked, which a fork copies from the parent: given only
   // when the order of the pid versions shows that the parent ran no `exec` and nothing was lost
