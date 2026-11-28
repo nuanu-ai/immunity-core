@@ -55,6 +55,7 @@ mod outcome;
 mod overview;
 mod owner;
 mod pages;
+mod parents;
 mod plist;
 mod processes;
 mod program;

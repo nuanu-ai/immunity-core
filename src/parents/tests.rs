@@ -1,0 +1,878 @@
+//! The promises of the memory of processes, on invented lines of the collector's format: no false
+//! join, the clean mark, the parent each way of starting gives, and the same parent from every
+//! reader.
+
+use super::*;
+use crate::common::Scratch;
+use crate::events;
+use std::path::PathBuf;
+
+const T0: &str = "2026-10-04T00:00:01.000000Z";
+const T1: &str = "2026-10-04T00:00:01.500000Z";
+/// Two files of one run of the filter, and one of a later run.
+const F1: &str = "exec-20261004T000000-20261004T000000.jsonl";
+const F2: &str = "exec-20261004T000000-20261004T010000.jsonl";
+const RUN2: &str = "exec-20261004T020000-20261004T020000.jsonl";
+
+/// One program start as the collector's filter writes it, with who its processes are.
+#[derive(Clone)]
+struct S {
+    seq: u64,
+    pid: i64,
+    version: i64,
+    before: &'static str,
+    before_version: i64,
+    started: &'static str,
+    image: &'static str,
+    args: Vec<&'static str>,
+    parent: Option<(i64, i64)>,
+    ppid: i64,
+}
+
+/// Process `pid` runs `image` at pid version `version`, forked from zsh at the version before.
+fn exec(seq: u64, pid: i64, version: i64, image: &'static str) -> S {
+    S {
+        seq,
+        pid,
+        version,
+        before: "/bin/zsh",
+        before_version: version - 1,
+        started: T0,
+        image,
+        args: vec![image.rsplit('/').next().unwrap()],
+        parent: None,
+        ppid: 300,
+    }
+}
+
+impl S {
+    fn by(mut self, pid: i64, version: i64) -> S {
+        (self.parent, self.ppid) = (Some((pid, version)), pid);
+        self
+    }
+    fn before(mut self, image: &'static str, version: i64) -> S {
+        (self.before, self.before_version) = (image, version);
+        self
+    }
+    fn args(mut self, args: &[&'static str]) -> S {
+        self.args = args.to_vec();
+        self
+    }
+    fn started(mut self, at: &'static str) -> S {
+        self.started = at;
+        self
+    }
+    /// The line, with no pid version of the program started.
+    fn without_version(&self) -> String {
+        let version = format!(r#""euid":501,"pidversion":{}}}"#, self.version);
+        self.line().replace(&version, r#""euid":501}"#)
+    }
+    /// The line, without the key every start the filter writes holds, as an earlier filter wrote.
+    fn without_key(&self) -> String {
+        self.line()
+            .replace(&format!(r#""global_seq_num":{},"#, self.seq), "")
+    }
+    fn line(&self) -> String {
+        let args = serde_json::to_string(&self.args).unwrap();
+        let parent = match self.parent {
+            Some((pid, version)) => format!(r#"{{"pid":{pid},"pidversion":{version}}}"#),
+            None => "null".to_string(),
+        };
+        let (seq, pid, version, ppid) = (self.seq, self.pid, self.version, self.ppid);
+        let (before, bv, st, image) = (self.before, self.before_version, self.started, self.image);
+        format!(
+            r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"2026-10-04T00:00:02.000002Z","process":{{"executable":{{"path":"{before}"}},"audit_token":{{"pid":{pid},"pidversion":{bv},"euid":501}},"start_time":"{st}"}},"event":{{"exec":{{"args":{args},"cwd":{{"path":"/Users/example"}},"script":null,"target":{{"executable":{{"path":"{image}"}},"audit_token":{{"pid":{pid},"euid":501,"pidversion":{version}}},"start_time":"{st}","parent_audit_token":{parent},"ppid":{ppid},"signing_id":"com.example.tool","team_id":null,"is_platform_binary":false,"codesigning_flags":570522304}}}}}}}}"#
+        )
+    }
+}
+
+/// The zsh every test's children come from: pid 401 at pid version 9401.
+fn zsh(seq: u64) -> S {
+    exec(seq, 401, 9401, "/bin/zsh").args(&["-zsh", "-l"])
+}
+
+/// An unrelated start at a low pid version, read before the starts a test is about, so that their
+/// forks lie after the oldest line kept.
+fn earlier(seq: u64) -> S {
+    exec(seq, 350, 9000, "/usr/bin/true")
+}
+
+/// An installed collector's log under a root of its own.
+struct Log {
+    _dir: Scratch,
+    root: PathBuf,
+}
+
+impl Log {
+    fn new(tag: &str) -> Log {
+        let dir = Scratch::new(tag);
+        let root = dir.join("root");
+        std::fs::create_dir_all(root.join(events::LOG)).unwrap();
+        let plist = root.join(events::PLIST);
+        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        std::fs::write(&plist, "<plist/>").unwrap();
+        Log { _dir: dir, root }
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.root.join(events::LOG)
+    }
+
+    /// Writes `lines` at the end of `file`.
+    fn add(&self, file: &str, lines: &[String]) {
+        use std::io::Write;
+        let mut f = (std::fs::OpenOptions::new().create(true).append(true))
+            .open(self.dir().join(file))
+            .unwrap();
+        for l in lines {
+            writeln!(f, "{l}").unwrap();
+        }
+    }
+
+    /// Where the `n`th line of `file` begins.
+    fn at(&self, file: &str, n: usize) -> LinePlace {
+        let path = self.dir().join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let offset = text
+            .split_inclusive('\n')
+            .take(n)
+            .map(str::len)
+            .sum::<usize>();
+        use std::os::unix::fs::MetadataExt;
+        LinePlace {
+            file: file.to_string(),
+            inode: std::fs::metadata(&path).unwrap().ino(),
+            offset: offset as u64,
+        }
+    }
+
+    /// The parent of the start whose line begins at `at`, from a table built from nothing to the
+    /// line.
+    fn parent_at(&self, at: &LinePlace) -> Parent {
+        read(&mut Table::default(), &self.dir(), at)
+    }
+
+    fn parent(&self, file: &str, n: usize) -> Parent {
+        self.parent_at(&self.at(file, n))
+    }
+
+    /// Where every line of the log begins, in the order of the log.
+    fn lines(&self) -> Vec<LinePlace> {
+        let (files, _) = events::list(&self.dir()).unwrap();
+        let mut at = Vec::new();
+        for f in files {
+            let text = std::fs::read_to_string(self.dir().join(&f.name)).unwrap();
+            at.extend((0..text.lines().count()).map(|n| self.at(&f.name, n)));
+        }
+        at
+    }
+}
+
+/// The parent of the start whose line begins at `at`, read into `table` as the core's reading
+/// reads a line (`events::read_file`, `read_from`): the table brought to the line's place, the
+/// start resolved and read into it, and where the table stands then.
+fn read(table: &mut Table, dir: &std::path::Path, at: &LinePlace) -> Parent {
+    let (files, _) = events::list(dir).unwrap();
+    let k = files.iter().position(|f| f.name == at.file).unwrap();
+    table.place(dir, &files, k, at.inode, at.offset).unwrap();
+    let bytes = std::fs::read(dir.join(&at.file)).unwrap();
+    let line = bytes[at.offset as usize..]
+        .split(|b| *b == b'\n')
+        .next()
+        .unwrap();
+    let Ok(events::Line::Exec { seq, start, .. }) = events::line(line) else {
+        panic!("not a start: {at:?}");
+    };
+    let parent = table.start(at.offset, line, seq, &start);
+    table.reached(at.offset + line.len() as u64 + 1, files[k].len);
+    parent
+}
+
+fn lines(starts: &[S]) -> Vec<String> {
+    starts.iter().map(S::line).collect()
+}
+
+fn program(p: &Parent) -> Option<&str> {
+    p.program.as_deref()
+}
+
+/// Fork then exec, as a shell runs a program, and `posix_spawn`, which gives the same lines: the
+/// parent's own start.
+#[test]
+fn a_start_forked_and_exec_d_is_given_its_parent_s_own_start() {
+    let log = Log::new("parents-fork");
+    let child = exec(2, 402, 9403, "/usr/bin/git").by(401, 9401);
+    log.add(F1, &lines(&[zsh(1), child.before("/bin/zsh", 9402)]));
+    let p = log.parent(F1, 1);
+    assert_eq!(
+        (p.found, program(&p), p.cause),
+        (Found::OwnStart, Some("/bin/zsh"), None)
+    );
+}
+
+/// An `exec` with no fork, as `env` replaces itself with the program: the parent is the
+/// wrapper's parent, by its own start or, without it, by the image at fork, never the wrapper.
+#[test]
+fn an_exec_with_no_fork_names_the_wrapper_s_parent_and_never_the_wrapper() {
+    let env = |seq| exec(seq, 402, 9403, "/usr/bin/env").by(401, 9401);
+    let python = |seq| {
+        exec(seq, 402, 9404, "/usr/bin/python3")
+            .by(401, 9401)
+            .before("/usr/bin/env", 9403)
+    };
+    let log = Log::new("parents-env");
+    log.add(F1, &lines(&[earlier(1), zsh(2), env(3), python(4)]));
+    let p = log.parent(F1, 3);
+    assert_eq!((p.found, program(&p)), (Found::OwnStart, Some("/bin/zsh")));
+    let without = Log::new("parents-env-without");
+    without.add(F1, &lines(&[earlier(1), env(2), python(3)]));
+    let p = without.parent(F1, 2);
+    assert_eq!(
+        (p.found, program(&p), p.cause),
+        (
+            Found::ImageAtFork,
+            Some("/bin/zsh"),
+            Some(Cause::ParentStartNotInLog)
+        )
+    );
+}
+
+/// A chain of `exec`s: every link names the same parent, and without its start the image at fork
+/// is carried along the chain from the first link.
+#[test]
+fn a_chain_of_execs_carries_the_image_at_fork_from_its_first_link() {
+    let log = Log::new("parents-chain");
+    log.add(
+        F1,
+        &lines(&[
+            earlier(1),
+            exec(2, 402, 9403, "/usr/bin/env").by(401, 9401),
+            exec(3, 402, 9404, "/usr/bin/nohup")
+                .by(401, 9401)
+                .before("/usr/bin/env", 9403),
+            exec(4, 402, 9405, "/usr/bin/python3")
+                .by(401, 9401)
+                .before("/usr/bin/nohup", 9404),
+        ]),
+    );
+    let p = log.parent(F1, 3);
+    assert_eq!(
+        (p.found, program(&p)),
+        (Found::ImageAtFork, Some("/bin/zsh"))
+    );
+}
+
+/// A child whose parent exited before its `exec` is given to launchd: its parent is launchd, not
+/// the parent that died, whose image it still had.
+#[test]
+fn a_reparented_child_names_launchd_and_not_the_parent_that_died() {
+    let log = Log::new("parents-orphan");
+    let orphan = exec(2, 402, 9403, "/usr/bin/caffeinate").by(1, 1);
+    log.add(F1, &lines(&[earlier(1), orphan.before("/bin/sh", 9402)]));
+    let p = log.parent(F1, 1);
+    assert_eq!(
+        (p.found, program(&p), p.cause),
+        (Found::Launchd, Some(LAUNCHD), Some(Cause::ParentIsLaunchd))
+    );
+}
+
+/// A launch job: launchd forks, the child runs `xpcproxy`, which replaces itself with the program.
+/// Both lines name launchd; `xpcproxy`, the image before the program, is not its parent.
+#[test]
+fn a_launch_job_through_xpcproxy_names_launchd() {
+    let log = Log::new("parents-job");
+    log.add(
+        F1,
+        &lines(&[
+            earlier(1),
+            exec(2, 500, 9501, "/usr/libexec/xpcproxy")
+                .by(1, 1)
+                .before(LAUNCHD, 9500),
+            exec(3, 500, 9502, "/Users/example/bin/agent")
+                .by(1, 1)
+                .before("/usr/libexec/xpcproxy", 9501),
+        ]),
+    );
+    for n in [1, 2] {
+        let p = log.parent(F1, n);
+        assert_eq!((p.found, program(&p)), (Found::Launchd, Some(LAUNCHD)));
+    }
+}
+
+/// The same pid and version in another run of the filter, or after the numbering started again as
+/// at a boot, may be another process: never joined, and the cause is the restart.
+#[test]
+fn the_same_token_from_another_run_or_boot_is_never_joined() {
+    let child = |seq| exec(seq, 402, 9403, "/usr/bin/git").by(401, 9401);
+    let run = Log::new("parents-run");
+    run.add(F1, &lines(&[zsh(1)]));
+    run.add(RUN2, &lines(&[child(2)]));
+    let boot = Log::new("parents-boot");
+    boot.add(F1, &lines(&[zsh(2), child(2)]));
+    for p in [run.parent(RUN2, 0), boot.parent(F1, 1)] {
+        assert_eq!(
+            (p.found, p.program, p.cause),
+            (Found::Nothing, None, Some(Cause::Restart))
+        );
+    }
+}
+
+/// An older version at the parent's pid, and a reused pid with another start time, are other
+/// images: never joined.
+#[test]
+fn an_older_version_or_a_reused_pid_at_the_parent_s_pid_is_never_joined() {
+    let child = exec(4, 402, 9430, "/usr/bin/git").by(401, 9401);
+    // zsh at 9401 replaced itself with bash at 9410; the child names a version neither has.
+    let older = Log::new("parents-older");
+    let bash = exec(2, 401, 9410, "/bin/bash").before("/bin/zsh", 9401);
+    older.add(F1, &lines(&[earlier(1), zsh(2), bash, child.clone()]));
+    // pid 401 ended and was given to another process, forked later.
+    let reused = Log::new("parents-reused");
+    let other = exec(3, 401, 9412, "/bin/sh").started(T1);
+    reused.add(F1, &lines(&[earlier(1), zsh(2), other, child]));
+    for p in [older.parent(F1, 3), reused.parent(F1, 3)] {
+        assert_ne!(p.found, Found::OwnStart);
+        assert_ne!(program(&p), Some("/bin/bash"));
+        assert_ne!(program(&p), Some("/bin/sh"));
+    }
+}
+
+/// The image at fork belongs to one process: a pid reused by a process forked at another time
+/// does not inherit the earlier process's.
+#[test]
+fn a_reused_pid_does_not_carry_the_image_at_fork_of_the_process_before() {
+    let log = Log::new("parents-reused-child");
+    log.add(
+        F1,
+        &lines(&[
+            earlier(1),
+            exec(2, 402, 9403, "/usr/bin/env").before("/bin/zsh", 9402),
+            exec(3, 402, 9420, "/usr/bin/python3")
+                .by(410, 9405)
+                .before("/bin/sh", 9419)
+                .started(T1),
+        ]),
+    );
+    let p = log.parent(F1, 2);
+    assert_eq!(
+        (p.found, program(&p)),
+        (Found::ImageAtFork, Some("/bin/sh"))
+    );
+}
+
+/// A line without the parent's token is never joined, whatever its parent pid.
+#[test]
+fn a_missing_token_is_never_joined() {
+    let log = Log::new("parents-token");
+    let mut child = exec(3, 402, 9403, "/usr/bin/git");
+    child.ppid = 401;
+    log.add(F1, &lines(&[earlier(1), zsh(2), child]));
+    let p = log.parent(F1, 2);
+    assert_eq!(
+        (p.found, p.cause),
+        (Found::Nothing, Some(Cause::CollectorDoesNotKeep))
+    );
+}
+
+/// The parent is the process the token names, so launchd is decided by the token and not by
+/// `ppid`: a token naming pid 1 is launchd with no `ppid` on the line, a `ppid` of 1 beside a
+/// token naming another process is not launchd, and a `ppid` of 1 with no token is not found.
+#[test]
+fn launchd_is_the_parent_only_when_the_token_names_pid_1() {
+    let log = Log::new("parents-launchd-token");
+    let orphan = exec(2, 402, 9403, "/usr/bin/caffeinate").by(1, 1);
+    let named = S {
+        ppid: 1,
+        ..exec(3, 403, 9405, "/usr/bin/git").by(401, 9401)
+    };
+    let untokened = S {
+        ppid: 1,
+        ..exec(4, 404, 9407, "/usr/bin/git")
+    };
+    let orphan = orphan.line().replace(r#""ppid":1,"#, "");
+    log.add(
+        F1,
+        &[earlier(1).line(), orphan, named.line(), untokened.line()],
+    );
+    let found = |n| {
+        let p = log.parent(F1, n);
+        (p.found, p.program.as_deref().map(str::to_string), p.cause)
+    };
+    let launchd = Some(LAUNCHD.to_string());
+    let zsh = Some("/bin/zsh".to_string());
+    assert_eq!(
+        [found(1), found(2), found(3)],
+        [
+            (Found::Launchd, launchd, Some(Cause::ParentIsLaunchd)),
+            (Found::ImageAtFork, zsh, Some(Cause::ParentStartNotInLog)),
+            (Found::Nothing, None, Some(Cause::CollectorDoesNotKeep)),
+        ]
+    );
+}
+
+/// A line without the key the table reads by, as an earlier filter wrote, is not read into the
+/// table, and its parent is not found, whatever its parent pid.
+#[test]
+fn a_line_an_earlier_filter_wrote_is_not_read_into_the_table() {
+    let line = exec(2, 402, 9403, "/usr/bin/git").by(1, 1).without_key();
+    let Ok(events::Line::Exec { seq, start, .. }) = events::line(line.as_bytes()) else {
+        panic!("not a start");
+    };
+    let mut table = Table::default();
+    let p = table.start(0, line.as_bytes(), seq, &start);
+    assert_eq!(
+        (p.found, p.cause),
+        (Found::Nothing, Some(Cause::CollectorDoesNotKeep))
+    );
+    assert!(table == Table::default());
+}
+
+/// A parent's line read after the child's is not joined: the table holds only lines before. A
+/// parent the token names at a version above the fork ran an `exec` after it, so the image at fork
+/// is not its image either.
+#[test]
+fn a_parent_read_after_the_child_is_never_joined() {
+    let log = Log::new("parents-after");
+    let child = exec(3, 402, 9406, "/usr/bin/git")
+        .by(401, 9405)
+        .before("/bin/zsh", 9402);
+    let bash = exec(4, 401, 9405, "/bin/bash").before("/bin/zsh", 9401);
+    log.add(F1, &lines(&[earlier(1), zsh(2), child, bash]));
+    let p = log.parent(F1, 2);
+    assert_eq!(
+        (p.found, p.program, p.cause),
+        (Found::Nothing, None, Some(Cause::Lost))
+    );
+}
+
+/// Pid versions out of the order one counter gives make the table distrust what it read: no image
+/// at fork for a fork before the line out of order.
+#[test]
+fn a_pid_version_out_of_order_takes_the_image_at_fork_away() {
+    let child = exec(4, 402, 9600, "/usr/bin/git")
+        .by(401, 9401)
+        .before("/bin/zsh", 9450);
+    let order = |version: i64, before: i64| {
+        let log = Log::new("parents-order");
+        let third = exec(3, 302, version, "/bin/ls").before("/bin/zsh", before);
+        log.add(
+            F1,
+            &lines(&[
+                earlier(1),
+                exec(2, 301, 9500, "/bin/ls"),
+                third,
+                child.clone(),
+            ]),
+        );
+        let p = log.parent(F1, 3);
+        (p.found, p.cause)
+    };
+    assert_eq!(
+        order(9550, 9549),
+        (Found::ImageAtFork, Some(Cause::ParentStartNotInLog))
+    );
+    // Below or at the highest version read, or not above the image it replaces.
+    for (version, before) in [(9100, 9099), (9500, 9499), (9550, 9560), (9550, 9550)] {
+        assert_eq!(
+            order(version, before),
+            (Found::Nothing, Some(Cause::Lost)),
+            "{version} {before}"
+        );
+    }
+}
+
+/// The clean mark moves at a loss, a restart and a marker of the filter: a child forked before it
+/// is given no image at fork, with the cause; forked after, it is.
+#[test]
+fn a_loss_a_restart_or_a_marker_after_the_fork_takes_the_image_at_fork_away() {
+    // Forked at 9402; the line between is numbered so as to give each case.
+    let child = |seq| {
+        exec(seq, 402, 9420, "/usr/bin/git")
+            .by(401, 9401)
+            .before("/bin/zsh", 9402)
+    };
+    let case = |between: Vec<String>, child_seq| {
+        let log = Log::new("parents-mark");
+        let mut all = lines(&[earlier(5)]);
+        all.extend(between);
+        all.push(child(child_seq).line());
+        log.add(F1, &all);
+        let p = log.parent(F1, all.len() - 1);
+        (p.found, p.cause)
+    };
+    let next = exec(6, 360, 9410, "/bin/ls").line();
+    assert_eq!(
+        case(vec![next], 7),
+        (Found::ImageAtFork, Some(Cause::ParentStartNotInLog))
+    );
+    let lost = exec(7, 360, 9410, "/bin/ls").line();
+    assert_eq!(case(vec![lost], 8), (Found::Nothing, Some(Cause::Lost)));
+    let restart = exec(1, 360, 9410, "/bin/ls").line();
+    assert_eq!(
+        case(vec![restart], 2),
+        (Found::Nothing, Some(Cause::Restart))
+    );
+    let marker = vec![
+        r#"{"unreadable":true}"#.to_string(),
+        exec(7, 360, 9410, "/bin/ls").line(),
+    ];
+    assert_eq!(case(marker, 8), (Found::Nothing, Some(Cause::Lost)));
+}
+
+/// A start that gives no pid version of its own cannot be ordered: no image at fork for the rest of
+/// the segment, a later loss included, and the image the table held at its pid is never joined.
+#[test]
+fn a_start_without_its_pid_version_takes_the_image_at_fork_away() {
+    let log = Log::new("parents-unversioned");
+    let child = |seq, version| {
+        exec(seq, 402, version, "/usr/bin/git")
+            .by(401, 9401)
+            .before("/bin/zsh", version - 1)
+    };
+    log.add(
+        F1,
+        &[
+            earlier(1).line(),
+            zsh(2).line(),
+            exec(3, 401, 9405, "/bin/bash").without_version(),
+            child(4, 9410).line(),
+            exec(6, 360, 9412, "/bin/ls").line(),
+            child(7, 9420).line(),
+        ],
+    );
+    for n in [3, 5] {
+        let p = log.parent(F1, n);
+        assert_eq!(
+            (p.found, p.cause),
+            (Found::Nothing, Some(Cause::Lost)),
+            "{n}"
+        );
+    }
+}
+
+/// The oldest file deleted, the oldest line kept moves: a child forked before it is given no
+/// image at fork, where it was before.
+#[test]
+fn a_deleted_file_moves_the_clean_mark() {
+    let log = Log::new("parents-deleted");
+    log.add(F1, &lines(&[earlier(1)]));
+    let child = exec(2, 402, 9403, "/usr/bin/git").by(401, 9401);
+    log.add(F2, &lines(&[child.before("/bin/zsh", 9402)]));
+    assert_eq!(log.parent(F2, 0).found, Found::ImageAtFork);
+    std::fs::remove_file(log.dir().join(F1)).unwrap();
+    let p = log.parent(F2, 0);
+    assert_eq!(
+        (p.found, p.cause),
+        (Found::Nothing, Some(Cause::ParentStartNotInLog))
+    );
+}
+
+/// The table holds no command line: an entry is a few numbers and where its line is, and a list
+/// of arguments would not fit in it.
+#[test]
+fn the_table_holds_no_command_line() {
+    assert!(std::mem::size_of::<Entry>() <= 64);
+}
+
+/// A start of `dd` that "Binary Padding - MacOS" matches, so the record keeps its parent.
+fn dd(seq: u64, pid: i64, version: i64) -> S {
+    exec(seq, pid, version, "/bin/dd").args(&["dd", "if=/dev/zero", "bs=1", "count=1"])
+}
+
+/// A log of three files with every way a parent is found or not: joins, launchd, images at fork,
+/// a loss and a restart, file by file.
+fn varied_files() -> [(&'static str, Vec<String>); 3] {
+    [
+        (
+            F1,
+            lines(&[
+                earlier(1),
+                zsh(2),
+                dd(3, 402, 9403).by(401, 9401),
+                dd(4, 403, 9405).by(1, 1),
+                exec(5, 404, 9407, "/usr/bin/env").by(401, 9401),
+            ]),
+        ),
+        (
+            F2,
+            lines(&[
+                dd(6, 404, 9408).by(401, 9401).before("/usr/bin/env", 9407),
+                dd(7, 405, 9410).by(410, 9300),
+                // Start 8 is lost.
+                exec(9, 406, 9412, "/bin/bash").by(401, 9401),
+                dd(10, 407, 9414).by(406, 9412),
+                dd(11, 409, 9416).by(410, 9300).before("/bin/zsh", 9411),
+            ]),
+        ),
+        (
+            RUN2,
+            lines(&[
+                zsh(1),
+                dd(2, 402, 9403).by(401, 9401),
+                dd(3, 408, 9405).by(406, 9412),
+            ]),
+        ),
+    ]
+}
+
+fn varied(log: &Log) {
+    for (file, lines) in varied_files() {
+        log.add(file, &lines);
+    }
+}
+
+/// The time every reading of these tests is made at.
+const NOW: i64 = 1_791_090_000;
+/// The bytes of whole lines the evaluator of these tests reads before it writes: less than one
+/// line, so it writes a line at a time.
+const BUDGET: u64 = 64;
+
+/// A store of its own, named `name`, beside the log.
+fn store_of(log: &Log, name: &str) -> PathBuf {
+    let at = log.root.parent().unwrap().join(name);
+    std::fs::create_dir_all(&at).unwrap();
+    at.join("store.db")
+}
+
+/// What a full check does (`events::read`): a reader from the store's frontier reads the log to
+/// its end and writes it with the conclusion. The memory of processes it was left with.
+fn check_reads(store: &std::path::Path, root: &std::path::Path) -> Table {
+    let mut conn = crate::store::open_or_make(store).unwrap();
+    let tx = conn.transaction().unwrap();
+    crate::store::put_entity(&tx, "machine:mac").unwrap();
+    let mut r = events::Reader::load(&tx, root).unwrap();
+    r.relist(NOW, u64::MAX, |_, _| {});
+    r.write(&tx, "events-1", "machine:mac", NOW, true)
+        .unwrap()
+        .unwrap();
+    tx.commit().unwrap();
+    r.parents().clone()
+}
+
+/// What the watcher's evaluator does with the reader it keeps (`evaluator.rs`): it reads on in the
+/// file being written, or looks at the whole log when a look is owed, lines are left, or, as at its
+/// tick, reading on found nothing, `BUDGET` bytes at a time, and writes each step; when another
+/// reader moved the store's frontier it takes that one and reads again. Until a look finds nothing
+/// left.
+fn evaluator_reads(r: &mut events::Reader, store: &std::path::Path) {
+    let mut conn = crate::store::open_or_make(store).unwrap();
+    let (mut look, mut looked) = (false, false);
+    for _ in 0..256 {
+        if look || r.more() {
+            r.relist(NOW, BUDGET, |_, _| {});
+            (look, looked) = (false, true);
+        } else if r.read_on(NOW, BUDGET) {
+            look = true;
+            continue;
+        }
+        if !r.owed() {
+            match looked {
+                true => return,
+                false => look = true,
+            }
+            continue;
+        }
+        if r.holds_back() {
+            continue;
+        }
+        let tx = conn.transaction().unwrap();
+        crate::store::put_entity(&tx, "machine:mac").unwrap();
+        match r
+            .write(&tx, "events-1", "machine:mac", NOW, !r.more())
+            .unwrap()
+        {
+            Some(_) => {
+                tx.commit().unwrap();
+                r.wrote();
+            }
+            None => {
+                r.reload(&tx).unwrap();
+                look = true;
+            }
+        }
+    }
+    panic!("the evaluator did not reach the end of the log");
+}
+
+/// What the record keeps of the parent of each match, by its line's file and offset and its rule:
+/// how it was found, its program, the cause, and the place of its own line.
+type Kept = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+);
+
+fn recorded(store: &std::path::Path) -> std::collections::BTreeMap<(String, i64, String), Kept> {
+    let conn = crate::store::open_read_only(store).unwrap();
+    let mut q = conn
+        .prepare(
+            "SELECT f.name, r.offset, r.rule, r.parent_found, r.parent_program, r.parent_cause,
+                    r.parent_file, r.parent_inode, r.parent_offset
+             FROM rule_line r JOIN event_file f ON f.id = r.file",
+        )
+        .unwrap();
+    q.query_map([], |r| {
+        Ok((
+            (r.get(0)?, r.get(1)?, r.get(2)?),
+            (
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            ),
+        ))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+/// A line is given the same parent however the log was read: by the evaluator's reads in steps
+/// as the log grows, by one read of the whole log, by a full check's reader that starts at the
+/// frontier, by a reader that takes a frontier another reader moved, and after the oldest file
+/// was deleted, when the table is built again. A full check with no line to read builds none.
+#[test]
+fn a_line_is_given_the_same_parent_however_the_log_was_read() {
+    let log = Log::new("parents-same");
+    let steps = store_of(&log, "steps");
+    let conn = crate::store::open_or_make(&steps).unwrap();
+    let mut evaluator = events::Reader::load(&conn, &log.root).unwrap();
+    drop(conn);
+    for (file, lines) in varied_files() {
+        for line in lines {
+            log.add(file, &[line]);
+            evaluator_reads(&mut evaluator, &steps);
+        }
+    }
+    let once = check_reads(&store_of(&log, "once"), &log.root);
+    assert!(once != Table::default());
+    assert!(!recorded(&steps).is_empty());
+    assert_eq!(recorded(&steps), recorded(&store_of(&log, "once")));
+    assert!(evaluator.parents() == &once);
+    assert!(check_reads(&steps, &log.root) == Table::default());
+    // A full check's reader, with lines past the frontier the evaluator left.
+    log.add(RUN2, &lines(&[dd(4, 410, 9407).by(401, 9401)]));
+    let checked = check_reads(&steps, &log.root);
+    let again = store_of(&log, "again");
+    assert!(checked == check_reads(&again, &log.root));
+    assert_eq!(recorded(&steps), recorded(&again));
+    // The evaluator, behind the frontier the check moved, takes it.
+    log.add(RUN2, &lines(&[dd(5, 411, 9409).by(408, 9405)]));
+    evaluator_reads(&mut evaluator, &steps);
+    let fresh = store_of(&log, "fresh");
+    assert!(evaluator.parents() == &check_reads(&fresh, &log.root));
+    assert_eq!(recorded(&steps), recorded(&fresh));
+    // The oldest file deleted: what the evaluator reads next, it reads as a table built again.
+    std::fs::remove_file(log.dir().join(F1)).unwrap();
+    log.add(RUN2, &lines(&[dd(6, 412, 9411).by(401, 9401)]));
+    evaluator_reads(&mut evaluator, &steps);
+    let after = store_of(&log, "after");
+    assert!(evaluator.parents() == &check_reads(&after, &log.root));
+    let last = |store: &std::path::Path| {
+        let mut all = recorded(store);
+        all.split_off(&(
+            RUN2.to_string(),
+            log.at(RUN2, 5).offset as i64,
+            String::new(),
+        ))
+    };
+    assert!(!last(&steps).is_empty());
+    assert_eq!(last(&steps), last(&after));
+}
+
+/// A reader that takes a frontier another reader moved keeps its memory of processes, which its
+/// next read brings on to the new place, so the evaluator does not build it again from the oldest
+/// line after each full check.
+#[test]
+fn a_reader_that_takes_a_moved_frontier_keeps_its_memory_of_processes() {
+    let log = Log::new("parents-reload");
+    varied(&log);
+    let store = store_of(&log, "store");
+    let conn = crate::store::open_or_make(&store).unwrap();
+    let mut r = events::Reader::load(&conn, &log.root).unwrap();
+    r.relist(NOW, u64::MAX, |_, _| {});
+    let read = r.parents().clone();
+    assert!(read != Table::default());
+    check_reads(&store, &log.root);
+    r.reload(&conn).unwrap();
+    assert!(r.parents() == &read);
+}
+
+/// A deleted log file can leave a parent the record gave not found, never another: every match
+/// read again after the oldest file went is given the program it was given before, or none.
+#[test]
+fn a_deletion_turns_a_parent_into_not_found_and_never_into_another() {
+    let log = Log::new("parents-deletion");
+    varied(&log);
+    let before = store_of(&log, "before");
+    check_reads(&before, &log.root);
+    std::fs::remove_file(log.dir().join(F1)).unwrap();
+    let after = store_of(&log, "after");
+    check_reads(&after, &log.root);
+    let (before, after) = (recorded(&before), recorded(&after));
+    let mut changed = 0;
+    for (line, now) in &after {
+        let was = &before[line];
+        assert!(
+            now.1.is_none() || now.1 == was.1,
+            "{line:?}: {was:?} {now:?}"
+        );
+        changed += usize::from(now != was);
+    }
+    assert!(changed > 0);
+}
+
+/// A table kept across readings, as the evaluator's reader keeps one, gives every start the
+/// parent a table built from nothing to the start gives, whether it reads a file at a time or a
+/// line at a time, and after a file it read was deleted.
+#[test]
+fn a_kept_table_gives_the_parent_a_table_built_again_gives() {
+    let log = Log::new("parents-kept");
+    varied(&log);
+    let dir = log.dir();
+    let at = log.lines();
+    let mut kept = Table::default();
+    for a in &at {
+        assert_eq!(read(&mut kept, &dir, a), log.parent_at(a), "{a:?}");
+    }
+    // Read again from before where the table stands: in the file it stands in, and in an
+    // earlier one at a place past where it stands in its own file.
+    for a in [log.at(RUN2, 1), log.at(RUN2, 0), log.at(F2, 2)] {
+        assert_eq!(read(&mut kept, &dir, &a), log.parent_at(&a), "{a:?}");
+    }
+    let built = |at: &LinePlace| {
+        let mut t = Table::default();
+        read(&mut t, &dir, at);
+        t
+    };
+    // An earlier file written to again, as after a clock set back.
+    log.add(F1, &lines(&[exec(12, 420, 9420, "/usr/bin/make")]));
+    log.add(RUN2, &lines(&[dd(4, 421, 9422).by(401, 9401)]));
+    let a = log.at(RUN2, 3);
+    assert_eq!(read(&mut kept, &dir, &a), log.parent_at(&a));
+    assert!(kept == built(&a));
+    // A file replaced by one of the same name, longer.
+    let replaced: Vec<_> = (1..=8).map(|n| dd(n, 430, 9430).by(1, 1)).collect();
+    std::fs::remove_file(dir.join(RUN2)).unwrap();
+    log.add(RUN2, &lines(&replaced));
+    let a = log.at(RUN2, 7);
+    assert_eq!(read(&mut kept, &dir, &a), log.parent_at(&a));
+    assert!(kept == built(&a));
+    // The file it stands in emptied, as `rotatelogs` empties it when a write fails, and a later
+    // file read.
+    std::fs::write(dir.join(RUN2), "").unwrap();
+    let run3 = "exec-20261004T030000-20261004T030000.jsonl";
+    log.add(run3, &lines(&[dd(1, 440, 9440).by(1, 1)]));
+    let a = log.at(run3, 0);
+    assert_eq!(read(&mut kept, &dir, &a), log.parent_at(&a));
+    assert!(kept == built(&a));
+    std::fs::remove_file(dir.join(F1)).unwrap();
+    for a in log.lines() {
+        assert_eq!(read(&mut kept, &dir, &a), log.parent_at(&a), "{a:?}");
+    }
+}

@@ -2,8 +2,9 @@
 // (`matches.proto`) and a finding of a published rule (`findings.proto`) give them. Version 1 of
 // the contract; how a message is read is in `common.proto`.
 //
-// Values that will be added. A reader meets values of `FileAction` and of a rule's `Level`, and
-// cases of `Event`'s `body`, that it does not know: the core adds them within version 1. It
+// Values that will be added. A reader meets values of `FileAction`, `ParentFound`, `ParentCause`
+// and of a rule's `Level`, and cases of `Event`'s `body`, that it does not know: the core adds
+// them within version 1. It
 // treats one it does not know as something it cannot judge; a rule's level it does not know it
 // reads as the highest, as `common.proto` says, and that level never decides whether a match
 // raised a finding.
@@ -139,6 +140,76 @@ message ProgramStart {
   // The process group of the program started, `event.exec.target.group_id`: the pid of the
   // group's leader. Since 1.12.0.
   optional int64 process_group_id = 12;
+  // The parent `parent` names, as the core's evaluator found it when it read this line, with its
+  // program and its arguments where they are known. Given only in `Matches`: absent in a
+  // finding's evidence and in a verdict, which do not keep it. No rule reads it. Since 1.42.0.
+  ParentSeen parent_seen = 13;
+}
+
+// The parent of a program start: the process `ProgramStart.parent` names, Elastic's
+// `process.parent`. Not `ProgramStart.instigator`, the image the same process ran before its
+// `exec`, which is Elastic's `process.previous` and the parent only after a fork. The core finds
+// it with a memory of the processes the log names, built from the log alone, so a line gives the
+// same parent however the log was read; when a log file is deleted a parent can become not
+// found, never another process. Since 1.42.0.
+message ParentSeen {
+  ParentFound found = 1;
+  // Its program, the path of its executable. Absent when `found` is `not_found`.
+  optional string executable_text = 2;
+  // Its arguments, read again from its own line in the log, each in its own string and whole but
+  // for what `cuts` lists, as `ProgramStart.args_text` is. Given only when `found` is
+  // `own_start` and the line read at the place the core kept is that start: a program start
+  // whose own pid and pid version are `ProgramStart.parent`'s. Empty otherwise, and `cause`
+  // says why.
+  repeated string args_text = 3;
+  // What was cut out of `args_text`, as `ProgramStart.cuts` lists it.
+  repeated Cut cuts = 4;
+  // Why its arguments are not given, and with `not_found` its program too. Absent when they are
+  // given.
+  optional ParentCause cause = 5;
+}
+
+// How the parent of a program start was found. Values are added within version 1;
+// `UNSPECIFIED`, or a value the reader does not know, is read as not found.
+enum ParentFound {
+  PARENT_FOUND_UNSPECIFIED = 0;
+  // Its own `exec` line, read before the child's, joined by the pid and pid version of
+  // `ProgramStart.parent` within one run of the collector's filter.
+  PARENT_FOUND_OWN_START = 1;
+  // The pid `ProgramStart.parent` names is 1: launchd, `/sbin/launchd`, which macOS gives an
+  // orphan to and which starts a launch job. Its own start is never in the log.
+  PARENT_FOUND_LAUNCHD = 2;
+  // The image the child had when it was forked, which a fork copies from the parent: given only
+  // when the order of the pid versions shows that the parent ran no `exec` and nothing was lost
+  // between the fork and the child's line. Its program only.
+  PARENT_FOUND_IMAGE_AT_FORK = 3;
+  // None of these: `cause` says why.
+  PARENT_FOUND_NOT_FOUND = 4;
+}
+
+// Why the arguments of the parent of a program start are not given. Values are added within
+// version 1; `UNSPECIFIED`, or a value the reader does not know, is read as not known for a reason
+// the reader cannot judge.
+enum ParentCause {
+  PARENT_CAUSE_UNSPECIFIED = 0;
+  // Its own start is not in the log: it started before the oldest line kept, its line was
+  // deleted, or it only forked and never ran `exec`.
+  PARENT_CAUSE_PARENT_START_NOT_IN_LOG = 1;
+  // It is launchd, whose start is never in the log.
+  PARENT_CAUSE_PARENT_IS_LAUNCHD = 2;
+  // The collector started again, or the Mac booted, after the child was forked: a pid with its
+  // version names one process only within one run.
+  PARENT_CAUSE_RESTART = 3;
+  // A loss, a pid version out of order, or a line that could not be read, after the child was
+  // forked.
+  PARENT_CAUSE_LOST = 4;
+  // The child's line does not carry who the processes are: an earlier collector wrote it.
+  PARENT_CAUSE_COLLECTOR_DOES_NOT_KEEP = 5;
+  // Its own line was found, and its log file has left the log since, or another file has its
+  // name now.
+  PARENT_CAUSE_LINE_GONE = 6;
+  // Its own line was found, and the line at that place now is not its start.
+  PARENT_CAUSE_NOT_ITS_START = 7;
 }
 
 // A piece of an argument cut out because it holds a secret, or an argument withheld whole.

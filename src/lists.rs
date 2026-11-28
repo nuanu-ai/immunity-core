@@ -522,6 +522,16 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
         count(s.file_events, "file event", "file events")
     );
     out.extend(screen.labelled(2, label, "Read", &read, PLAIN, None, 0));
+    if let Some(p) = s.parents_seen.as_ref().filter(|_| s.program_starts > 0) {
+        let said = format!(
+            "{} by their own start, {} launchd, {} by the image at fork; {} not found",
+            grouped(p.own_start),
+            grouped(p.launchd),
+            grouped(p.image_at_fork),
+            grouped(p.not_found)
+        );
+        out.extend(screen.labelled(2, label, "Parents", &said, PLAIN, None, 0));
+    }
     let lost_value = if lost.is_empty() {
         ("nothing".to_string(), PLAIN)
     } else {

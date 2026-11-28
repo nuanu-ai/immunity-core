@@ -2691,6 +2691,9 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
                 "responsible": null,
                 "process_group_id": null,
                 "cuts": [],
+                // A finding keeps nothing of the parent the evaluator found: only a match
+                // hands it over.
+                "parent_seen": null,
             }}],
             "source": "https://github.com/SigmaHQ/sigma",
             "licence": "DRL-1.1",

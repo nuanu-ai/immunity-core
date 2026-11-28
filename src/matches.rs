@@ -7,7 +7,10 @@
 //! evaluator keeps (`rule_line`, see `events::record`): a row for every match of every rule, by a
 //! number never given twice, each with its line's place and the finding it went to. The event is
 //! read again from the log at that place (`events::at_line`), and given only when it is the line
-//! judged. The caller's place is the store's id, the number of the last row it was given and the
+//! judged. With a program start goes the parent its reader found and the record kept with the
+//! match, and the parent's arguments read again from its own line while that line is still its
+//! start (`parents::arguments`). The caller's place is the store's id, the number of the last row
+//! it was given and the
 //! running totals of the counts its answer reached (`events::totals`), printed as an opaque token
 //! (`Place`); a place from another store, or one this version cannot read, is refused with what to
 //! do.
@@ -42,7 +45,7 @@ pub const LIMIT: usize = 1000;
 /// does not keep an answer small.
 pub const BYTES: usize = 4 << 20;
 /// The version of a place's encoding, its first number. This build writes it and reads only it.
-const PLACE_VERSION: u64 = 4;
+const PLACE_VERSION: u64 = 5;
 /// How long the evaluator may be silent while a whole line waits past where the store says it
 /// read, before it is taken as not advancing, in seconds. While it reads it writes at least once
 /// a second (`evaluator::IDLE`), and the time of its write is kept to the second, so a healthy
@@ -307,6 +310,20 @@ fn answered(
             }
             Err(why) => return Ok(Err(Failure::Log(why))),
         };
+        let mut given = event.as_deref().map(self::event);
+        if let (Some(Evidence::Start(s)), Some(p)) = (event.as_deref(), &row.parent)
+            && let Some(v1::Event {
+                body: Some(v1::event::Body::ProgramStart(start)),
+            }) = &mut given
+        {
+            match parent_seen(&args.system_root, p, &s.who.parent) {
+                Ok((seen, len)) => {
+                    bytes += len;
+                    start.parent_seen = Some(seen);
+                }
+                Err(why) => return Ok(Err(Failure::Log(why))),
+            }
+        }
         let loaded = Rules::shipped().by_name(&row.rule);
         let (rule, (raised, mut findings)) =
             match loaded.and_then(|l| Some((l.file, l.meta.as_ref()?))) {
@@ -337,7 +354,7 @@ fn answered(
             verdicts: verdict::verdicts(said, Some(&id), &refs, None),
             position,
             rule: Some(rule),
-            event: event.as_deref().map(self::event),
+            event: given,
             raised: raised as i32,
             findings,
         });
@@ -349,7 +366,7 @@ fn answered(
         last = last.max(given);
     }
     // The counts are the totals now less the place's.
-    let (tally, file_tally, lacked) = events::counted_between(&from, &totals);
+    let (tally, file_tally, lacked, parents) = events::counted_between(&from, &totals);
     // The source as its own files say now, never as the last conclusion left it.
     let source = events::source_now(tx, &args.system_root, now)?;
     let waiting = match &source {
@@ -375,6 +392,12 @@ fn answered(
         file_events_unknown_losses: n(file_tally.unknown_gaps),
         files_removed_unread: n(tally.removed_unread),
         gone,
+        parents_seen: Some(v1::ParentsSeen {
+            own_start: n(parents.0[0]),
+            launchd: n(parents.0[1]),
+            image_at_fork: n(parents.0[2]),
+            not_found: n(parents.0[3]),
+        }),
     };
     answer.collector = Some(collector(level.as_ref(), &evaluated, &source));
     // Not installed as the source says now, whatever the last conclusion said.
@@ -611,6 +634,7 @@ pub fn event_cut(e: &Evidence, args: &Args) -> v1::Event {
                 script_text: s.who.script.as_deref().map(whole),
                 responsible: identity(&s.who.responsible),
                 process_group_id: s.who.process_group,
+                parent_seen: None,
             }),
             Evidence::File(f) => Body::FileEvent(v1::FileEvent {
                 happened_at,
@@ -628,6 +652,38 @@ pub fn event_cut(e: &Evidence, args: &Args) -> v1::Event {
             }),
         }),
     }
+}
+
+/// The parent the reader found for a program start, as the record kept it with the match
+/// (`p`), and for its own start its arguments read again from its own line, cut as the start's
+/// own are, when that line is still the start of the process `token`, the child's parent token,
+/// names (`parents::arguments`). Otherwise no arguments, and the cause says why. With it, the
+/// length of the parent's line when it was read into the answer, which the page's budget counts as
+/// it counts the match's own line. A failure to read the log is the reason, in the program's words.
+fn parent_seen(
+    root: &Path,
+    p: &crate::parents::Parent,
+    token: &events::Identity,
+) -> Result<(v1::ParentSeen, usize), String> {
+    use crate::parents::{Cause, Found};
+    let none = || Args(Vec::new());
+    let (args, cause, len) = match (p.found, &p.at) {
+        (Found::OwnStart, Some(at)) => match crate::parents::arguments(root, at, token)? {
+            Ok((args, len)) => (Args::raw(&args), None, len),
+            Err(cause) => (none(), Some(cause), 0),
+        },
+        // A start the record keeps no place for cannot be read again.
+        (Found::OwnStart, None) => (none(), Some(Cause::LineGone), 0),
+        _ => (none(), p.cause, 0),
+    };
+    let seen = v1::ParentSeen {
+        found: value_of::<v1::ParentFound>(p.found.word()),
+        executable_text: p.program.as_deref().map(whole),
+        args_text: args.shown(whole),
+        cuts: cuts(&args),
+        cause: cause.map(|c| value_of::<v1::ParentCause>(c.word())),
+    };
+    Ok((seen, len))
 }
 
 /// What was cut out of arguments, as the contract lists it beside them.
