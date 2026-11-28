@@ -417,6 +417,49 @@ pub struct ProgramStart {
     /// group's leader. Since 1.12.0.
     #[prost(int64, optional, tag = "12")]
     pub process_group_id: ::core::option::Option<i64>,
+    /// The parent `parent` names, as the core's evaluator found it when it read this line, with its
+    /// program and its arguments where they are known. Given only in `Matches`: absent in a
+    /// finding's evidence and in a verdict, which do not keep it. No rule reads it. Since 1.42.0.
+    #[prost(message, optional, tag = "13")]
+    pub parent_seen: ::core::option::Option<ParentSeen>,
+}
+/// The parent of a program start: the process `ProgramStart.parent` names, Elastic's
+/// `process.parent`. Not `ProgramStart.instigator`, the image the same process ran before its
+/// `exec`, which is Elastic's `process.previous` and the parent only after a fork. The core finds
+/// it with a memory of the processes the log names, built from the log alone, so a line gives the
+/// same parent however the log was read; when a log file is deleted a parent can become not
+/// found, never another process. Since 1.42.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ParentSeen {
+    #[prost(enumeration = "ParentFound", tag = "1")]
+    #[serde(
+        serialize_with = "crate::enum_name::<ParentFound, _>",
+        deserialize_with = "crate::enum_from_name::<ParentFound, _>"
+    )]
+    pub found: i32,
+    /// Its program, the path of its executable. Absent when `found` is `not_found`.
+    #[prost(string, optional, tag = "2")]
+    pub executable_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// Its arguments, read again from its own line in the log, each in its own string and whole but
+    /// for what `cuts` lists, as `ProgramStart.args_text` is. Given only when `found` is
+    /// `own_start` and the line read at the place the core kept is that start: a program start
+    /// whose own pid and pid version are `ProgramStart.parent`'s. Empty otherwise, and `cause`
+    /// says why.
+    #[prost(string, repeated, tag = "3")]
+    pub args_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// What was cut out of `args_text`, as `ProgramStart.cuts` lists it.
+    #[prost(message, repeated, tag = "4")]
+    pub cuts: ::prost::alloc::vec::Vec<Cut>,
+    /// Why its arguments are not given, and with `not_found` its program too. Absent when they are
+    /// given.
+    #[prost(enumeration = "ParentCause", optional, tag = "5")]
+    #[serde(
+        serialize_with = "crate::optional_enum_name::<ParentCause, _>",
+        deserialize_with = "crate::optional_enum_from_name::<ParentCause, _>"
+    )]
+    pub cause: ::core::option::Option<i32>,
 }
 /// A piece of an argument cut out because it holds a secret, or an argument withheld whole.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -469,6 +512,124 @@ pub struct FileEvent {
     /// `codesigning_flags` since 1.13.0.
     #[prost(message, optional, tag = "6")]
     pub instigator: ::core::option::Option<Process>,
+}
+/// How the parent of a program start was found. Values are added within version 1;
+/// `UNSPECIFIED`, or a value the reader does not know, is read as not found.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ParentFound {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// Its own `exec` line, read before the child's, joined by the pid and pid version of
+    /// `ProgramStart.parent` within one run of the collector's filter.
+    #[serde(rename = "own_start")]
+    OwnStart = 1,
+    /// Its pid is 1: launchd, `/sbin/launchd`, which macOS gives an orphan to and which starts a
+    /// launch job. Its own start is never in the log.
+    #[serde(rename = "launchd")]
+    Launchd = 2,
+    /// The image the child had when it was forked, which a fork copies from the parent: given only
+    /// when the order of the pid versions shows that the parent ran no `exec` and nothing was lost
+    /// between the fork and the child's line. Its program only.
+    #[serde(rename = "image_at_fork")]
+    ImageAtFork = 3,
+    /// None of these: `cause` says why.
+    #[serde(rename = "not_found")]
+    NotFound = 4,
+}
+impl ParentFound {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "PARENT_FOUND_UNSPECIFIED",
+            Self::OwnStart => "PARENT_FOUND_OWN_START",
+            Self::Launchd => "PARENT_FOUND_LAUNCHD",
+            Self::ImageAtFork => "PARENT_FOUND_IMAGE_AT_FORK",
+            Self::NotFound => "PARENT_FOUND_NOT_FOUND",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "PARENT_FOUND_UNSPECIFIED" => Some(Self::Unspecified),
+            "PARENT_FOUND_OWN_START" => Some(Self::OwnStart),
+            "PARENT_FOUND_LAUNCHD" => Some(Self::Launchd),
+            "PARENT_FOUND_IMAGE_AT_FORK" => Some(Self::ImageAtFork),
+            "PARENT_FOUND_NOT_FOUND" => Some(Self::NotFound),
+            _ => None,
+        }
+    }
+}
+/// Why the arguments of the parent of a program start are not given. Values are added within
+/// version 1; `UNSPECIFIED`, or a value the reader does not know, is read as not known for a reason
+/// the reader cannot judge.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ParentCause {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// Its own start is not in the log: it started before the oldest line kept, its line was
+    /// deleted, or it only forked and never ran `exec`.
+    #[serde(rename = "parent_start_not_in_log")]
+    ParentStartNotInLog = 1,
+    /// It is launchd, whose start is never in the log.
+    #[serde(rename = "parent_is_launchd")]
+    ParentIsLaunchd = 2,
+    /// The collector started again, or the Mac booted, after the child was forked: a pid with its
+    /// version names one process only within one run.
+    #[serde(rename = "restart")]
+    Restart = 3,
+    /// A loss, a pid version out of order, or a line that could not be read, after the child was
+    /// forked.
+    #[serde(rename = "lost")]
+    Lost = 4,
+    /// The child's line does not carry who the processes are: an earlier collector wrote it.
+    #[serde(rename = "collector_does_not_keep")]
+    CollectorDoesNotKeep = 5,
+    /// Its own line was found, and its log file has left the log since, or another file has its
+    /// name now.
+    #[serde(rename = "line_gone")]
+    LineGone = 6,
+    /// Its own line was found, and the line at that place now is not its start.
+    #[serde(rename = "not_its_start")]
+    NotItsStart = 7,
+}
+impl ParentCause {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "PARENT_CAUSE_UNSPECIFIED",
+            Self::ParentStartNotInLog => "PARENT_CAUSE_PARENT_START_NOT_IN_LOG",
+            Self::ParentIsLaunchd => "PARENT_CAUSE_PARENT_IS_LAUNCHD",
+            Self::Restart => "PARENT_CAUSE_RESTART",
+            Self::Lost => "PARENT_CAUSE_LOST",
+            Self::CollectorDoesNotKeep => "PARENT_CAUSE_COLLECTOR_DOES_NOT_KEEP",
+            Self::LineGone => "PARENT_CAUSE_LINE_GONE",
+            Self::NotItsStart => "PARENT_CAUSE_NOT_ITS_START",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "PARENT_CAUSE_UNSPECIFIED" => Some(Self::Unspecified),
+            "PARENT_CAUSE_PARENT_START_NOT_IN_LOG" => Some(Self::ParentStartNotInLog),
+            "PARENT_CAUSE_PARENT_IS_LAUNCHD" => Some(Self::ParentIsLaunchd),
+            "PARENT_CAUSE_RESTART" => Some(Self::Restart),
+            "PARENT_CAUSE_LOST" => Some(Self::Lost),
+            "PARENT_CAUSE_COLLECTOR_DOES_NOT_KEEP" => Some(Self::CollectorDoesNotKeep),
+            "PARENT_CAUSE_LINE_GONE" => Some(Self::LineGone),
+            "PARENT_CAUSE_NOT_ITS_START" => Some(Self::NotItsStart),
+            _ => None,
+        }
+    }
 }
 /// What happened to a file, as `eslogger` names the event. `UNSPECIFIED`, or a value the reader
 /// does not know, is read as something it cannot judge.
@@ -1253,6 +1414,24 @@ pub struct Evaluated {
     /// with no event.
     #[prost(bool, tag = "15")]
     pub gone: bool,
+    /// How the parents of the program starts counted in `program_starts` were found, each start
+    /// once: together they are `program_starts`. Since 1.42.0.
+    #[prost(message, optional, tag = "16")]
+    pub parents_seen: ::core::option::Option<ParentsSeen>,
+}
+/// How many program starts had their parent found each way (`ParentFound`). Since 1.42.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ParentsSeen {
+    #[prost(uint64, tag = "1")]
+    pub own_start: u64,
+    #[prost(uint64, tag = "2")]
+    pub launchd: u64,
+    #[prost(uint64, tag = "3")]
+    pub image_at_fork: u64,
+    #[prost(uint64, tag = "4")]
+    pub not_found: u64,
 }
 /// A published rule matched an event. A match is named by its `position` and its rule's `name`.
 #[derive(serde::Serialize, serde::Deserialize)]

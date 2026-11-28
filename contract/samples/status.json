@@ -1155,6 +1155,7 @@
                   },
                   "parent": null,
                   "parent_pid": 401,
+                  "parent_seen": null,
                   "process": {
                     "codesigning_flags": null,
                     "executable_text": "/bin/dd",
@@ -1204,6 +1205,7 @@
                   },
                   "parent": null,
                   "parent_pid": 401,
+                  "parent_seen": null,
                   "process": {
                     "codesigning_flags": null,
                     "executable_text": "/bin/dd",

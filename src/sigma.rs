@@ -2658,6 +2658,22 @@ mod tests {
                 Sample::Start(s) => (rules.evaluate(s), Kind::Process),
                 Sample::File(f) => (rules.evaluate(f), Kind::File),
             };
+            // No rule reads the parent the memory of processes finds yet: given another parent
+            // than its image before the `exec`, a start matches the same rules.
+            if let Sample::Start(s) = &event {
+                let other = ProcessStart {
+                    parent_seen: Some(Box::new(crate::parents::Parent {
+                        found: crate::parents::Found::OwnStart,
+                        program: Some("/Users/example/bin/other".into()),
+                        cause: None,
+                        at: None,
+                    })),
+                    ..s.clone()
+                };
+                let names =
+                    |m: Vec<Match>| m.iter().map(|m| m.meta.name.clone()).collect::<Vec<_>>();
+                assert_eq!(names(rules.evaluate(&other)), names(rules.evaluate(s)));
+            }
             let got: BTreeSet<String> = got
                 .iter()
                 .filter(|m| std::ptr::eq(m.meta.source, source))

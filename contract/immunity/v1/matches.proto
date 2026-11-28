@@ -26,7 +26,8 @@
 // - `evaluated.state` is `current`: the evaluator has read the log up to about now;
 // - `collector.state` is `running`;
 // - `evaluated` shows nothing lost, unreadable or gone: every count in it other than
-//   `program_starts`, `file_events` and `other` is 0, and `gone` is false;
+//   `program_starts`, `file_events`, `other` and those in `parents_seen` is 0, and `gone` is
+//   false;
 // - `collector.file_events_collected` is true;
 // - no rule the reader cares about is in `unevaluated`. A rule there `in_part` is evaluated, and
 //   a match of it is a match; that it did not match says nothing of the alternatives that need
@@ -145,6 +146,17 @@ message Evaluated {
   // it; or the line of a match given here is no longer the line judged, and that match is given
   // with no event.
   bool gone = 15;
+  // How the parents of the program starts counted in `program_starts` were found, each start
+  // once: together they are `program_starts`. Since 1.42.0.
+  ParentsSeen parents_seen = 16;
+}
+
+// How many program starts had their parent found each way (`ParentFound`). Since 1.42.0.
+message ParentsSeen {
+  uint64 own_start = 1;
+  uint64 launchd = 2;
+  uint64 image_at_fork = 3;
+  uint64 not_found = 4;
 }
 
 // Whether the evaluator has read the log up to about now.

@@ -703,8 +703,13 @@ fn a_finding_gives_the_event_its_match_gives_for_the_same_line_whole() {
     });
     dir.append(H00, &filtered(&[exec, create]));
     dir.run();
-    let m = dir.matches(&[]);
+    let mut m = dir.matches(&[]);
     assert_eq!(rules_of(&m), [PADDING, AXIOS]);
+    // What the evaluator found of the parent is not on the line: a finding keeps none of it, and
+    // only a match hands it over.
+    let start = &mut m["matches"][0]["event"]["program_start"];
+    assert_eq!(start["parent_seen"]["found"], "not_found");
+    start["parent_seen"] = Value::Null;
     for (i, rule) in [PADDING, AXIOS].into_iter().enumerate() {
         let [id] = <[String; 1]>::try_from(dir.findings_of(rule)).unwrap();
         let finding = dir.report(&["finding", &id]);
@@ -853,6 +858,162 @@ fn a_line_of_an_earlier_collector_gives_no_responsible_process_process_group_rea
         signer_of_binary(f.instigator.as_ref().unwrap()),
         (None, None, None, None)
     );
+}
+
+/// The arguments of the parent in `family`: a password, which is cut where it is printed, and an
+/// argument no secret pattern cuts, to look for in the store.
+const PARENT_ARGS: [&str; 3] = [
+    "deploy",
+    "--password=invented-secret-1",
+    "--marker=parent-only-argument-417",
+];
+
+/// A parent and two children, through the collector's filter: `deploy`, pid 401, run with
+/// `PARENT_ARGS`, in `H00`; then in `H01` a `dd` it forked, which Binary Padding matches, and a
+/// `dd` given to launchd, which it matches too. No rule matches `deploy`.
+fn family(dir: &Dir) {
+    let token = |pid: u64, version: u64| json!({"pid": pid, "euid": 501, "pidversion": version});
+    let exec = |seq: u64,
+                image: &str,
+                (pid, version): (u64, u64),
+                args: &[&str],
+                parent: (u64, u64)| {
+        json!({
+            "schema_version": 1, "version": 10, "seq_num": seq, "global_seq_num": seq, "time": T0,
+            "process": {
+                "executable": {"path": "/bin/zsh", "path_truncated": false},
+                "audit_token": token(pid, version - 1),
+                "start_time": "2026-10-04T00:00:01.900000Z",
+            },
+            "event": {"exec": {"args": args, "cwd": {"path": CWD}, "target": {
+                "executable": {"path": image, "path_truncated": false},
+                "audit_token": token(pid, version),
+                "parent_audit_token": token(parent.0, parent.1), "ppid": parent.0,
+                "signing_id": "com.example.tool", "team_id": null, "is_platform_binary": false,
+                "codesigning_flags": 570522385, "start_time": "2026-10-04T00:00:01.900000Z",
+            }}},
+        })
+    };
+    let deploy = "/Users/example/bin/deploy";
+    dir.append(
+        H00,
+        &filtered(&[exec(1, deploy, (401, 9401), &PARENT_ARGS, (300, 9000))]),
+    );
+    dir.append(
+        H01,
+        &filtered(&[
+            exec(2, "/bin/dd", (402, 9403), &DD, (401, 9401)),
+            exec(3, "/bin/dd", (403, 9405), &DD, (1, 1)),
+        ]),
+    );
+}
+
+/// The parent a match's event carries.
+fn parent_seen(m: &Value, i: usize) -> &Value {
+    &m["matches"][i]["event"]["program_start"]["parent_seen"]
+}
+
+#[test]
+fn a_match_gives_the_parent_its_reader_found_and_its_arguments_only_while_its_line_is_its_start() {
+    // The response layer reads who started a program from `parent_seen`: the process the parent's
+    // audit token names, with its arguments read again from its own line and cut as the start's
+    // own are. Once that line has left the log, or another line is at its place, the arguments
+    // are not given and the cause says why: another process's arguments are never given.
+    let dir = Dir::new("parent-seen");
+    dir.install();
+    family(&dir);
+    let m = dir.matches(&[]);
+    assert_eq!(rules_of(&m), [PADDING, PADDING]);
+    let own = parent_seen(&m, 0);
+    assert_eq!(
+        (&own["found"], &own["executable_text"], &own["cause"]),
+        (
+            &json!("own_start"),
+            &json!("/Users/example/bin/deploy"),
+            &Value::Null
+        )
+    );
+    assert_eq!(
+        own["args_text"],
+        json!([
+            "deploy",
+            "--password=\\cut{immunity:flag-value 17}",
+            "--marker=parent-only-argument-417"
+        ])
+    );
+    assert_eq!(
+        own["cuts"],
+        json!([{"argument": 1, "kind": "immunity:flag-value", "length": 17}])
+    );
+    assert_eq!(
+        *parent_seen(&m, 1),
+        json!({"found": "launchd", "executable_text": "/sbin/launchd", "args_text": [],
+               "cuts": [], "cause": "parent_is_launchd"})
+    );
+    let answer = |dir: &Dir| -> Value {
+        let out = dir.matches_unread(&["--json"]);
+        assert!(out.status.success());
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    // Another start at the parent's place, in the same file.
+    let path = dir.log().join(H00);
+    let inode = dir.inode(H00);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("\"pid\":401", "\"pid\":405")).unwrap();
+    assert_eq!(dir.inode(H00), inode);
+    let m = answer(&dir);
+    assert_eq!(
+        *parent_seen(&m, 0),
+        json!({"found": "own_start", "executable_text": "/Users/example/bin/deploy",
+               "args_text": [], "cuts": [], "cause": "not_its_start"})
+    );
+    // The parent's file gone from the log.
+    dir.tidy_away(H00);
+    let m = answer(&dir);
+    assert_eq!(
+        *parent_seen(&m, 0),
+        json!({"found": "own_start", "executable_text": "/Users/example/bin/deploy",
+               "args_text": [], "cuts": [], "cause": "line_gone"})
+    );
+}
+
+#[test]
+fn the_counts_of_how_parents_were_found_add_up_to_the_program_starts_read() {
+    // Each program start read is counted once by how its parent was found, so a reader can tell
+    // how much of what it was given rests on a parent known.
+    let dir = Dir::new("parent-counts");
+    dir.install();
+    family(&dir);
+    let m = dir.matches(&[]);
+    let e = &m["evaluated"];
+    assert_eq!(
+        e["parents_seen"],
+        json!({"own_start": 1, "launchd": 1, "image_at_fork": 0, "not_found": 1})
+    );
+    let sum: u64 = (e["parents_seen"].as_object().unwrap().values())
+        .map(|n| n.as_u64().unwrap())
+        .sum();
+    assert_eq!(json!(sum), e["program_starts"]);
+}
+
+#[test]
+fn no_argument_of_a_parent_is_written_to_the_store() {
+    // The record keeps where a parent's line is and its program, never its command line: the
+    // arguments are read again from the log at each answer.
+    let dir = Dir::new("parent-store");
+    dir.install();
+    family(&dir);
+    let m = dir.matches(&[]);
+    assert_eq!(parent_seen(&m, 0)["found"], "own_start");
+    let mut bytes = Vec::new();
+    for name in ["store.db", "store.db-wal"] {
+        if let Ok(b) = std::fs::read(dir.store().with_file_name(name)) {
+            bytes.extend(b);
+        }
+    }
+    assert!(!bytes.is_empty());
+    let marker = b"parent-only-argument-417";
+    assert!(!bytes.windows(marker.len()).any(|w| w == marker));
 }
 
 /// The time now as eslogger writes it, a microsecond past the second.
@@ -1052,6 +1213,14 @@ fn a_match_says_which_finding_it_went_to_as_the_core_recorded_it_with_the_person
                 "responsible": null,
                 "process_group_id": null,
                 "cuts": [],
+                // A line an earlier collector wrote names no parent's pid version.
+                "parent_seen": {
+                    "found": "not_found",
+                    "executable_text": null,
+                    "args_text": [],
+                    "cuts": [],
+                    "cause": "collector_does_not_keep",
+                },
             },
         })
     );
@@ -3035,6 +3204,14 @@ fn the_text_of_matches_is_its_message_and_an_argument_cannot_pose_as_the_program
     );
     assert!(
         text.contains("  Collector    not judged running here"),
+        "{text}"
+    );
+    // How the parents of the starts read were found, as `evaluated.parents_seen` counts them:
+    // this line names no parent's pid version.
+    assert!(
+        text.contains(
+            "  Parents      0 by their own start, 0 launchd, 0 by the image at fork; 1 not found"
+        ),
         "{text}"
     );
     for reference in [
