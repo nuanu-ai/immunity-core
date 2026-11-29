@@ -355,14 +355,8 @@ fn a_newer_first_step_is_taken_over_an_older_one_and_the_older_goes_with_it() {
     let a = |ms| (ms, "a", "k");
     let b = |ms| (ms, "b", "k");
     assert_eq!(two(&[a(1_000), a(2_000), b(3_000)]), [vec![1, 2]]);
-    // The older is gone with the newer: a second `b` finds nothing.
+    // The older is gone with the newer, and the newer with its match: a second `b` finds nothing.
     assert_eq!(two(&[a(1_000), a(2_000), b(3_000), b(3_500)]), [vec![1, 2]]);
-}
-
-#[test]
-fn a_second_last_step_after_a_match_completes_nothing() {
-    let got = two(&[(1_000, "a", "k"), (2_000, "b", "k"), (2_500, "b", "k")]);
-    assert_eq!(got, [vec![0, 1]]);
 }
 
 #[test]
@@ -638,30 +632,51 @@ fn a_key_that_may_be_not_known_is_refused_with_its_name() {
 }
 
 #[test]
-fn the_queue_of_expiry_holds_one_entry_for_a_group_however_many_first_steps_renew_it() {
-    let rules = invented(&[rule_file("q", &["a", "b"], &["host.id"], "9s")]);
+fn a_pending_sequence_is_dropped_within_two_windows_of_its_first_event_and_never_while_it_can_complete()
+ {
+    // The window is the span and τ: 10 s here. The clock is set back from 100 s to 0.25 s, which
+    // drops what was pending, and from there a first step every 250 ms, each of a key of its own.
+    // The map is swept at the first line more than the window past the last sweep: at 0.25 s,
+    // 10.5 s and 20.75 s.
+    let rules = invented(&[rule_file(
+        "sw",
+        &["a", "b"],
+        &["process.working_directory"],
+        "9s",
+    )]);
+    let window = rules.window().unwrap();
     let mut feed = Feed::new(rules);
-    for n in 0..1_000u64 {
-        feed.line(n, &start(n + 1, n as i64 * 100, &["a"], "k").line(), None);
+    feed.line(0, &start(1, 100_000, &[], "k").line(), None);
+    let ms = |n: u64| n as i64 * 250;
+    let mut oldest = 0;
+    for n in 1..=100u64 {
+        feed.line(
+            n,
+            &start(n + 1, ms(n), &["a"], &format!("k{n}")).line(),
+            None,
+        );
+        let mut held: Vec<u64> = feed.state.held().1.iter().map(|p| p.offset).collect();
+        held.sort();
+        assert!(
+            (1..=n)
+                .filter(|m| ms(n) - ms(*m) <= window)
+                .all(|m| held.contains(&m))
+        );
+        assert!(
+            held.iter().all(|m| ms(n) - ms(*m) <= 2 * window),
+            "{n}: {held:?}"
+        );
+        oldest = oldest.max(ms(n) - ms(held[0]));
+        match ms(n) {
+            10_250 => assert_eq!(held, (1..=41).collect::<Vec<_>>()),
+            10_500 => assert_eq!(held, (2..=42).collect::<Vec<_>>()),
+            _ => {}
+        }
     }
-    assert_eq!((feed.state.held().0, feed.state.queued()), (1, 1));
-    // The renewed group is kept by its newest first step, and dropped once that is past the window.
-    feed.line(1_000, &start(1_001, 99_900 + 10_000, &[], "k").line(), None);
-    assert_eq!(feed.state.held().0, 1);
-    feed.line(1_001, &start(1_002, 99_900 + 10_001, &[], "k").line(), None);
-    assert_eq!((feed.state.held().0, feed.state.queued()), (0, 0));
-}
-
-#[test]
-fn a_pending_sequence_is_dropped_once_its_first_event_is_older_than_the_window() {
-    // The window is the span and τ: 10 s here.
-    let rules = invented(&[rule_file("ex", &["a", "b", "c"], &["host.id"], "9s")]);
-    let mut feed = Feed::new(rules);
-    feed.line(0, &start(1, 1_000, &["a"], "k").line(), None);
-    feed.line(1, &start(2, 11_000, &[], "k").line(), None);
-    assert_eq!(feed.state.held().0, 1);
-    feed.line(2, &start(3, 11_001, &[], "k").line(), None);
-    assert_eq!(feed.state.held().0, 0);
+    // Not swept on every line: a pending outlives its window until the next sweep.
+    assert!(oldest > window, "{oldest}");
+    let b = start(102, ms(100) + 9_000, &["b"], "k100").line();
+    assert_eq!(feed.line(101, &b, None).0, [vec![100, 101]]);
 }
 
 #[test]
@@ -906,13 +921,34 @@ fn a_sequence_with_no_key_joins_every_event_of_its_steps_and_an_alias_keys_each_
         "{:?}",
         rules.rules[0].placement
     );
-    let ran = |program: &str| {
+    let ran = |rules: &'static Rules, program: &str| {
         let mut feed = Feed::new(rules);
         feed.line(0, &created(1, 1_000, "tool", 77, 500), None);
         let b = start(1, 2_000, &["b"], "k").line();
         feed.line(1, &b.replace("/usr/local/bin/run", program), None)
             .0
     };
-    assert_eq!(ran("/Users/example/tool"), vec![vec![0, 1]]);
-    assert_eq!(ran("/Users/example/other"), Vec::<Vec<u64>>::new());
+    assert_eq!(ran(rules, "/Users/example/tool"), vec![vec![0, 1]]);
+    assert_eq!(ran(rules, "/Users/example/other"), Vec::<Vec<u64>>::new());
+    // A key of two parts, one aliased: each step states its fields in order of their names, and
+    // the parts are joined in the order of `group-by`.
+    let stated = |fields: &str| format!("\"step_keys\": [{fields}]");
+    let two_parts = rule_file("a2", &["f:tool", "b"], &["key_1", "host.id"], "9s")
+        .replacen(
+            &stated("\"host.id\", \"key_1\""),
+            &stated("\"file.path\", \"host.id\""),
+            1,
+        )
+        .replace(
+            &stated("\"host.id\", \"key_1\""),
+            &stated("\"host.id\", \"process.executable\""),
+        )
+        .replace(
+            "  group-by: [\"key_1\", \"host.id\"]\n",
+            "  group-by: [\"key_1\", \"host.id\"]\n  aliases: {\"key_1\": {\"a2-f-tool\": \
+             \"file.path\", \"a2-b\": \"process.executable\"}}\n",
+        );
+    let rules = invented(&[two_parts]);
+    assert_eq!(ran(rules, "/Users/example/tool"), vec![vec![0, 1]]);
+    assert_eq!(ran(rules, "/Users/example/other"), Vec::<Vec<u64>>::new());
 }
