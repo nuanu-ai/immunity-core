@@ -1235,6 +1235,7 @@ fn a_match_says_which_finding_it_went_to_as_the_core_recorded_it_with_the_person
             "author_text": "Joseliyo Sanchez, @Joseliyo_Jstnk",
             "source": "sigma",
             "set": "SigmaHQ's rule set",
+            "steps": 0,
         })
     );
     let secs: i64 = {
@@ -2368,6 +2369,7 @@ fn a_high_translated_rule_raises_a_finding_named_elastic_and_its_match_is_handed
             "author_text": "Elastic",
             "source": "elastic",
             "set": "Elastic's detection rules",
+            "steps": 0,
         })
     );
     assert_eq!(elastic[0]["position"], dir.position(H00, parents.len()));

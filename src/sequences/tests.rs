@@ -1,0 +1,747 @@
+//! The promises of the matcher, its keys and its state, each pinned by a test named by it, on
+//! invented rule files and invented lines of the collector's format; and what the tests of the
+//! reader and of the answers build them from.
+
+use super::*;
+use crate::events::Line;
+use crate::sigma::{ELASTIC, Source};
+
+/// The set the invented rule files are read as: Elastic's detection rules, translated, whose
+/// files state a level, so that each document of a file is held to the shape the translator gives
+/// a shipped one.
+pub(crate) static SET: &Source = &ELASTIC;
+
+/// The rules of these files, as the tests give the reader them: for the life of the process.
+pub(crate) fn invented(files: &[String]) -> &'static Rules {
+    let files: Vec<(&'static str, &'static str)> = (files.iter().enumerate())
+        .map(|(i, f)| {
+            let name: &'static str = Box::leak(format!("invented-{i}.yml").into_boxed_str());
+            (name, &*Box::leak(f.clone().into_boxed_str()))
+        })
+        .collect();
+    Box::leak(Box::new(Rules::load_as(SET, &files)))
+}
+
+/// A sequence rule file in the shape the translator writes: one Sigma document for each distinct
+/// step, each with its record, then the correlation with the rule's own fields and its record. A
+/// step named `f:<name>` is a file created or renamed under that name; `*`, every program start;
+/// any other, a program start whose command line holds the step's name between spaces. A step
+/// listed N times in a row is `with runs=N`. `keys` are the `group-by`, none for a sequence with no
+/// key; `timespan` is whole seconds, as `9s`. The rule is marked high.
+pub(crate) fn rule_file(id: &str, steps: &[&str], keys: &[&str], timespan: &str) -> String {
+    let quoted = |items: &mut dyn Iterator<Item = String>| {
+        let items: Vec<String> = items.map(|i| format!("\"{i}\"")).collect();
+        format!("[{}]", items.join(", "))
+    };
+    let doc = |s: &str| format!("{id}-{}", s.replace(':', "-").replace('*', "any"));
+    let mut step_keys: Vec<&str> = keys.to_vec();
+    step_keys.sort();
+    let step_keys = quoted(&mut step_keys.iter().map(|k| k.to_string()));
+    let mut docs = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for step in steps {
+        if seen.contains(step) {
+            continue;
+        }
+        seen.push(step);
+        let (category, kinds, field) = match step.strip_prefix("f:") {
+            Some(name) => (
+                "file_event",
+                "[\"create\", \"rename\"]",
+                format!("file.name: '{name}'"),
+            ),
+            None if *step == "*" => (
+                "process_creation",
+                "[\"start\"]",
+                "process.executable: '/usr/local/bin/run'".to_string(),
+            ),
+            None => (
+                "process_creation",
+                "[\"start\"]",
+                format!("process.command_line|contains: ' {step} '"),
+            ),
+        };
+        let d = doc(step);
+        docs.push(format!(
+            "title: \"Step {step}\"\nid: \"{d}\"\nstatus: \"test\"\n\
+             description: \"A step of an invented sequence.\"\n\
+             references: [\"https://example.com/invented\"]\nlicense: \"Elastic License v2\"\n\
+             logsource: {{\"product\": \"macos\", \"category\": \"{category}\"}}\n\
+             detection:\n  sel:\n    {field}\n  condition: sel\n\
+             elastic: {{\"rule_id\": \"{d}\", \"query_sha256\": \"{SHA}\", \"kinds\": {kinds}, \
+             \"in_part_missing_fields\": [], \"also_asks_events\": [], \"null_sensitive\": [], \
+             \"folded_fields\": [], \"step_keys\": {step_keys}}}\n"
+        ));
+    }
+    let rules = quoted(&mut steps.iter().map(|s| doc(s)));
+    let group_by = match keys.is_empty() {
+        true => String::new(),
+        false => format!(
+            "  group-by: {}\n",
+            quoted(&mut keys.iter().map(|k| k.to_string()))
+        ),
+    };
+    let ms = timespan
+        .strip_suffix('s')
+        .map_or(0, |s| s.parse::<i64>().unwrap_or(0))
+        * 1_000;
+    docs.push(format!(
+        "title: \"Invented sequence {id}\"\nid: \"{id}\"\nstatus: \"test\"\n\
+         description: \"An invented sequence for the tests.\"\n\
+         references: [\"https://example.com/invented\"]\nauthor: \"Immunity Core\"\n\
+         license: \"Elastic License v2\"\ntags: [\"attack.t1059\"]\n\
+         correlation:\n  type: temporal_ordered\n  rules: {rules}\n{group_by}  timespan: {timespan}\n\
+         level: \"high\"\n\
+         elastic: {{\"rule_id\": \"{id}\", \"severity\": \"high\", \"risk_score\": 73, \
+         \"query_sha256\": \"{SHA}\", \"meaning\": \"elasticsearch-eql-sequence\", \
+         \"maxspan_ms\": {ms}, \"in_part_missing_fields\": []}}\n"
+    ));
+    docs.join("---\n")
+}
+
+/// An invented hash of a query, where the translator writes the upstream query's.
+const SHA: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// When an invented line happened, `ms` after the start of 4 October 2026, as eslogger writes it.
+pub(crate) fn at(ms: i64) -> String {
+    let (h, m, s, f) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000);
+    format!("2026-10-04T{h:02}:{m:02}:{s:02}.{f:03}000Z")
+}
+
+/// One program start as the collector's filter writes it, with invented content: who its process
+/// is and its parent's token, its arguments, and its working directory, which the tests key on.
+#[derive(Clone, Debug)]
+pub(crate) struct L {
+    pub seq: u64,
+    pub ms: i64,
+    pub args: Vec<String>,
+    pub cwd: String,
+    pub pid: i64,
+    pub version: i64,
+    pub started: Option<i64>,
+    pub parent: (i64, i64),
+}
+
+/// A start at `ms`, numbered `seq`, of a program run as `run <steps> end` in the folder `cwd`.
+pub(crate) fn start(seq: u64, ms: i64, steps: &[&str], cwd: &str) -> L {
+    let mut args = vec!["run".to_string()];
+    args.extend(steps.iter().map(|s| s.to_string()));
+    args.push("end".into());
+    L {
+        seq,
+        ms,
+        args,
+        cwd: format!("/Users/example/{cwd}"),
+        pid: 900 + seq as i64,
+        version: 20_000 + 2 * seq as i64,
+        started: Some(ms),
+        parent: (401, 9401),
+    }
+}
+
+impl L {
+    pub(crate) fn line(&self) -> String {
+        let args = serde_json::to_string(&self.args).unwrap();
+        let started = self
+            .started
+            .map_or("null".into(), |s| format!("\"{}\"", at(s)));
+        let (seq, pid, version, before) = (self.seq, self.pid, self.version, self.version - 1);
+        let (ppid, pv, cwd, time) = (self.parent.0, self.parent.1, &self.cwd, at(self.ms));
+        format!(
+            r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"{time}","process":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{{"pid":{pid},"pidversion":{before},"euid":501}},"start_time":{started}}},"event":{{"exec":{{"args":{args},"cwd":{{"path":"{cwd}"}},"script":null,"target":{{"executable":{{"path":"/usr/local/bin/run"}},"audit_token":{{"pid":{pid},"euid":501,"pidversion":{version}}},"start_time":{started},"parent_audit_token":{{"pid":{ppid},"pidversion":{pv}}},"ppid":{ppid},"signing_id":"com.example.run","team_id":null,"is_platform_binary":false,"codesigning_flags":570522304}}}}}}}}"#
+        )
+    }
+}
+
+/// A file created under `/Users/example/<name>` at `ms`, numbered `seq` among files created, by
+/// the process `pid` that started at `started`.
+pub(crate) fn created(seq: u64, ms: i64, name: &str, pid: i64, started: i64) -> String {
+    let (time, started) = (at(ms), at(started));
+    format!(
+        r#"{{"schema_version":1,"seq_num":{seq},"time":"{time}","process":{{"executable":{{"path":"/usr/bin/touch"}},"audit_token":{{"pid":{pid},"pidversion":1,"euid":501}},"start_time":"{started}","signing_id":"com.apple.touch"}},"event":{{"create":{{"destination":"/Users/example/{name}"}}}}}}"#
+    )
+}
+
+/// The state of the sequences fed line by line as a reading feeds it, places being the lines'
+/// numbers.
+struct Feed {
+    rules: &'static Rules,
+    state: State,
+    window: i64,
+    run: u64,
+}
+
+impl Feed {
+    fn new(rules: &'static Rules) -> Feed {
+        Feed {
+            rules,
+            state: State::default(),
+            window: rules.window().expect("a sequence rule"),
+            run: 1,
+        }
+    }
+
+    /// Feeds the line at place `n`: the sequences it completed, each its events' places, oldest
+    /// first and this one last, and the rules a step of which could not judge it. `named` is the
+    /// start time of the process its parent token names, as the memory of processes gives it.
+    fn line(&mut self, n: u64, line: &str, named: Option<&str>) -> (Vec<Vec<u64>>, Vec<usize>) {
+        self.state
+            .begin(self.window, self.run, &facts(line.as_bytes()));
+        let named = named.and_then(nanos);
+        let mut place = || Place {
+            file: "f".into(),
+            inode: 1,
+            offset: n,
+            line: "h".into(),
+        };
+        let taken = match crate::events::line(line.as_bytes()).unwrap() {
+            Line::Exec { start, .. } => {
+                let steps = self.rules.judge(&*start).steps;
+                let subject = Subject::Start(&start);
+                self.state
+                    .steps(self.rules, &steps, subject, named, &mut place)
+            }
+            Line::File { event: Some(e), .. } => {
+                let steps = self.rules.judge(&*e).steps;
+                (self.state).steps(self.rules, &steps, Subject::File(&e), None, &mut place)
+            }
+            _ => Taken::default(),
+        };
+        let completed = (taken.completed.into_iter())
+            .map(|(_, places)| places.iter().map(|p| p.offset).chain([n]).collect())
+            .collect();
+        (completed, taken.not_judged)
+    }
+
+    /// Feeds the lines in order, each at its number: every sequence completed.
+    fn all(&mut self, lines: &[String]) -> Vec<Vec<u64>> {
+        let mut done = Vec::new();
+        for (n, l) in lines.iter().enumerate() {
+            done.extend(self.line(n as u64, l, None).0);
+        }
+        done
+    }
+}
+
+/// Rows of tokens, each `[key|]<letter><time>`.
+type Rows = Vec<Vec<String>>;
+
+/// Elasticsearch's sample cases: a name, the events of each stage, and the sequences expected.
+fn spec_cases(text: &str) -> Vec<(String, Rows, Rows)> {
+    let lines: Vec<&str> = (text.lines())
+        .filter(|l| !l.trim().starts_with("//"))
+        .collect();
+    let mut cases = Vec::new();
+    let mut i = 0;
+    let block = |i: &mut usize| {
+        let mut rows = Vec::new();
+        while lines[*i].trim() != ";" {
+            if !lines[*i].trim().is_empty() {
+                rows.push(lines[*i].split_whitespace().map(str::to_string).collect());
+            }
+            *i += 1;
+        }
+        *i += 1;
+        rows
+    };
+    while i < lines.len() {
+        if lines[i].trim().is_empty() {
+            i += 1;
+            continue;
+        }
+        let name = lines[i].trim().to_string();
+        i += 1;
+        let stages = block(&mut i);
+        let expected = block(&mut i);
+        cases.push((name, stages, expected));
+    }
+    cases
+}
+
+/// A token's key and time.
+fn token(t: &str) -> (&str, i64) {
+    let (key, rest) = t.split_once('|').unwrap_or(("", t));
+    (
+        key,
+        rest.trim_start_matches(char::is_alphabetic)
+            .parse()
+            .unwrap(),
+    )
+}
+
+#[test]
+fn the_matcher_answers_elasticsearch_s_25_cases_as_elasticsearch_does() {
+    // The meaning is Elasticsearch's: its own samples of its matcher are the reference, read
+    // from the file copied unchanged (`tests/eql/NOTICE`).
+    let cases = spec_cases(include_str!("../../tests/eql/sequences.series-spec"));
+    assert_eq!(cases.len(), 25);
+    for (name, stages, expected) in cases {
+        let names: Vec<String> = (0..stages.len()).map(|k| format!("s{k}")).collect();
+        let steps: Vec<&str> = names.iter().map(String::as_str).collect();
+        let keys = ["process.working_directory"];
+        let rules = invented(&[rule_file("es", &steps, &keys, "86400s")]);
+        // One event at each time, of every stage whose line holds a token at that time.
+        let mut events: BTreeMap<i64, (String, Vec<&str>)> = BTreeMap::new();
+        for (k, row) in stages.iter().enumerate() {
+            for t in row {
+                let (key, time) = token(t);
+                let e = events.entry(time).or_insert((key.to_string(), Vec::new()));
+                assert_eq!(e.0, key, "{name}: one event at a time");
+                e.1.push(steps[k]);
+            }
+        }
+        let times: Vec<i64> = events.keys().copied().collect();
+        let lines: Vec<String> = (events.iter().enumerate())
+            .map(|(i, (t, (key, st)))| start(i as u64 + 1, t * 1000, st, key).line())
+            .collect();
+        let mut got: Vec<Vec<i64>> = (Feed::new(rules).all(&lines).into_iter())
+            .map(|c| c.into_iter().map(|n| times[n as usize]).collect())
+            .collect();
+        let mut want: Vec<Vec<i64>> = (expected.iter())
+            .map(|row| row.iter().map(|t| token(t).1).collect())
+            .collect();
+        got.sort();
+        want.sort();
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+/// The rule `a, b` keyed by the working directory with a span of 3 s, and lines of it: each
+/// `(ms, step, key)`.
+fn two(lines: &[(i64, &str, &str)]) -> Vec<Vec<u64>> {
+    let rules = invented(&[rule_file(
+        "two",
+        &["a", "b"],
+        &["process.working_directory"],
+        "3s",
+    )]);
+    let lines: Vec<String> = (lines.iter().enumerate())
+        .map(|(i, (ms, step, key))| start(i as u64 + 1, *ms, &[step], key).line())
+        .collect();
+    Feed::new(rules).all(&lines)
+}
+
+#[test]
+fn a_completion_exactly_maxspan_after_the_first_event_counts_and_a_millisecond_later_does_not() {
+    assert_eq!(two(&[(1_000, "a", "k"), (4_000, "b", "k")]), [vec![0, 1]]);
+    assert!(two(&[(1_000, "a", "k"), (4_001, "b", "k")]).is_empty());
+}
+
+#[test]
+fn with_equal_times_the_earlier_place_in_the_log_is_the_earlier_event() {
+    // The log's order decides, not the time: `b` before `a` at the same time completes nothing.
+    assert_eq!(two(&[(1_000, "a", "k"), (1_000, "b", "k")]), [vec![0, 1]]);
+    assert!(two(&[(1_000, "b", "k"), (1_000, "a", "k")]).is_empty());
+}
+
+#[test]
+fn one_event_that_matches_two_steps_does_not_complete_with_itself() {
+    let rules = invented(&[rule_file("self", &["a", "b"], &["host.id"], "3s")]);
+    let both = start(1, 1_000, &["a", "b"], "k").line();
+    let mut feed = Feed::new(rules);
+    assert!(feed.all(std::slice::from_ref(&both)).is_empty());
+    // It began a sequence, which the next one completes, and began another.
+    let again = start(2, 2_000, &["a", "b"], "k").line();
+    assert_eq!(feed.line(1, &again, None).0, [vec![0, 1]]);
+}
+
+#[test]
+fn a_newer_first_step_is_taken_over_an_older_one_and_the_older_goes_with_it() {
+    let a = |ms| (ms, "a", "k");
+    let b = |ms| (ms, "b", "k");
+    assert_eq!(two(&[a(1_000), a(2_000), b(3_000)]), [vec![1, 2]]);
+    // The older is gone with the newer: a second `b` finds nothing.
+    assert_eq!(two(&[a(1_000), a(2_000), b(3_000), b(3_500)]), [vec![1, 2]]);
+}
+
+#[test]
+fn a_second_last_step_after_a_match_completes_nothing() {
+    let got = two(&[(1_000, "a", "k"), (2_000, "b", "k"), (2_500, "b", "k")]);
+    assert_eq!(got, [vec![0, 1]]);
+}
+
+#[test]
+fn other_keys_do_not_join() {
+    assert!(two(&[(1_000, "a", "k"), (2_000, "b", "other")]).is_empty());
+    let got = two(&[(1_000, "a", "k"), (1_500, "a", "j"), (2_000, "b", "k")]);
+    assert_eq!(got, [vec![0, 2]]);
+}
+
+#[test]
+fn with_runs_n_is_n_steps() {
+    let rules = invented(&[rule_file("runs", &["a", "b", "b", "b"], &["host.id"], "9s")]);
+    let lines: Vec<String> = [(1, "a"), (2, "b"), (3, "b"), (4, "b"), (5, "b")]
+        .iter()
+        .map(|(s, step)| start(*s, *s as i64 * 1_000, &[step], "k").line())
+        .collect();
+    assert_eq!(Feed::new(rules).all(&lines[..3]), Vec::<Vec<u64>>::new());
+    assert_eq!(Feed::new(rules).all(&lines), [vec![0, 1, 2, 3]]);
+    assert_eq!(rules.rules[0].meta.as_ref().unwrap().steps, 4);
+}
+
+#[test]
+fn a_file_event_s_user_is_the_effective_user_of_the_process_that_did_it() {
+    let rules = invented(&[rule_file("user", &["f:notes.txt", "a"], &["user.id"], "9s")]);
+    let a = start(1, 2_000, &["a"], "k").line();
+    let by = |euid: &str| {
+        let made = created(1, 1_000, "notes.txt", 77, 500).replace("\"euid\":501", euid);
+        Feed::new(rules).all(&[made, a.clone()])
+    };
+    assert_eq!(by("\"euid\":501"), [vec![0, 1]]);
+    assert!(by("\"euid\":502").is_empty());
+}
+
+#[test]
+fn a_pid_reused_with_another_start_time_is_another_process() {
+    let rules = invented(&[rule_file("pid", &["a", "b"], &["process.entity_id"], "9s")]);
+    let first = start(1, 1_000, &["a"], "k");
+    let same = L {
+        seq: 2,
+        ms: 2_000,
+        args: start(2, 0, &["b"], "k").args,
+        ..first.clone()
+    };
+    let reused = L {
+        seq: 2,
+        started: Some(1_500),
+        ..same.clone()
+    };
+    let feed = |l: &L| Feed::new(rules).all(&[first.line(), l.line()]);
+    assert_eq!(feed(&same), [vec![0, 1]]);
+    assert!(feed(&reused).is_empty());
+    // A line that does not say when its process started gives no key, which never matches.
+    let unsaid = L {
+        started: None,
+        ..same
+    };
+    assert!(feed(&unsaid).is_empty());
+}
+
+#[test]
+fn the_two_sides_of_a_segment_cut_never_join() {
+    let rules = invented(&[rule_file("cut", &["a", "b"], &["host.id"], "9s")]);
+    let (a, b) = (start(5, 1_000, &["a"], "k"), start(6, 2_000, &["b"], "k"));
+    let mut feed = Feed::new(rules);
+    feed.line(0, &a.line(), None);
+    feed.run = 2;
+    assert!(
+        feed.line(1, &b.line(), None).0.is_empty(),
+        "a new run of the filter"
+    );
+    // A number at or below the last is a restart or a boot too.
+    let mut feed = Feed::new(rules);
+    feed.line(0, &a.line(), None);
+    assert!(feed.line(1, &L { seq: 5, ..b }.line(), None).0.is_empty());
+}
+
+#[test]
+fn a_parent_known_by_its_token_never_joins_another_process_s_start_time() {
+    let keys = ["process.parent.entity_id"];
+    let rules = invented(&[rule_file("parent", &["a", "b"], &keys, "9s")]);
+    let a = start(1, 1_000, &["a"], "k").line();
+    let b = start(2, 2_000, &["b"], "k").line();
+    let mut feed = Feed::new(rules);
+    feed.line(0, &a, Some(at(500).as_str()));
+    assert!(
+        feed.line(1, &b, None).0.is_empty(),
+        "token against start time"
+    );
+    let mut feed = Feed::new(rules);
+    feed.line(0, &a, Some(at(500).as_str()));
+    assert!(
+        feed.line(1, &b, Some(at(600).as_str())).0.is_empty(),
+        "two processes"
+    );
+    let mut feed = Feed::new(rules);
+    feed.line(0, &a, Some(at(500).as_str()));
+    assert_eq!(feed.line(1, &b, Some(at(500).as_str())).0, [vec![0, 1]]);
+    let mut feed = Feed::new(rules);
+    feed.line(0, &a, None);
+    assert_eq!(feed.line(1, &b, None).0, [vec![0, 1]], "one token");
+}
+
+#[test]
+fn a_step_is_asked_through_the_prefilter_as_every_rule_is_and_never_matches_alone() {
+    // The prefilter skips a rule only where it cannot match: the steps' answers are the ones
+    // asking every rule gives, and a step's match is never a match of a rule.
+    let rules = invented(&[
+        rule_file("p1", &["a", "b"], &["host.id"], "9s"),
+        rule_file("p2", &["f:report.txt", "c"], &["process.entity_id"], "9s"),
+    ]);
+    let mut asked = 0;
+    for (n, steps) in [&["a"][..], &["b"], &["c"], &["a", "c"], &["x"], &[]]
+        .iter()
+        .enumerate()
+    {
+        let line = start(n as u64 + 1, 1_000, steps, "k").line();
+        let Ok(Line::Exec { start, .. }) = crate::events::line(line.as_bytes()) else {
+            panic!()
+        };
+        let (fast, each) = (rules.judge(&*start), rules.judge_each(&*start));
+        assert_eq!(fast.steps, each.steps, "{steps:?}");
+        assert!(fast.matched.is_empty() && fast.not_judged.is_empty());
+        asked += fast.steps.iter().filter(|a| **a == Answer::Match).count();
+    }
+    assert_eq!(asked, 5);
+    for name in ["report.txt", "other.txt"] {
+        let line = created(1, 1_000, name, 900, 500);
+        let Ok(Line::File { event: Some(e), .. }) = crate::events::line(line.as_bytes()) else {
+            panic!()
+        };
+        assert_eq!(rules.judge(&*e).steps, rules.judge_each(&*e).steps);
+    }
+}
+
+#[test]
+fn a_pending_sequence_is_dropped_once_its_first_event_is_older_than_the_window() {
+    // The window is the span and τ: 10 s here.
+    let rules = invented(&[rule_file("ex", &["a", "b", "c"], &["host.id"], "9s")]);
+    let mut feed = Feed::new(rules);
+    feed.line(0, &start(1, 1_000, &["a"], "k").line(), None);
+    feed.line(1, &start(2, 11_000, &[], "k").line(), None);
+    assert_eq!(feed.state.held().0, 1);
+    feed.line(2, &start(3, 11_001, &[], "k").line(), None);
+    assert_eq!(feed.state.held().0, 0);
+}
+
+#[test]
+fn a_time_tau_before_the_latest_is_not_the_clock_set_back_and_a_millisecond_more_is() {
+    let rules = invented(&[rule_file("tau", &["a", "b", "c"], &["host.id"], "9s")]);
+    let mut feed = Feed::new(rules);
+    feed.line(0, &start(1, 5_000, &["a"], "k").line(), None);
+    feed.line(1, &start(2, 5_000 - TAU, &[], "k").line(), None);
+    assert_eq!(feed.state.held().0, 1);
+    feed.line(2, &start(3, 5_000 - TAU - 1, &[], "k").line(), None);
+    assert_eq!(feed.state.held().0, 0);
+    assert!(feed.state.shadowed(), "a clock set back opens a shadow");
+}
+
+#[test]
+fn a_gap_in_the_numbering_of_file_events_opens_a_shadow_and_the_next_number_does_not() {
+    // Past the shadow of the start of the log, which lasts the window, 10 s here.
+    let rules = invented(&[rule_file("gap", &["f:a.txt", "b"], &["host.id"], "9s")]);
+    let mut feed = Feed::new(rules);
+    let mut shadowed = |n: u64, seq: u64, ms: i64| {
+        feed.line(n, &created(seq, ms, "x.txt", 77, 500), None);
+        feed.state.shadowed()
+    };
+    assert!(shadowed(0, 1, 1_000));
+    assert!(!shadowed(1, 2, 20_000));
+    assert!(shadowed(2, 4, 21_000));
+    assert!(!shadowed(3, 5, 40_000));
+}
+
+#[test]
+fn a_pending_sequence_holds_places_hashes_and_times_and_never_an_argument() {
+    let rules = invented(&[rule_file("held", &["a", "b", "c"], &["host.id"], "9s")]);
+    let mut feed = Feed::new(rules);
+    let mut a = start(1, 1_000, &["a"], "k");
+    a.args.push("--token=invented-secret".into());
+    let mut b = start(2, 2_000, &["b"], "k");
+    b.args.push("--token=invented-secret".into());
+    feed.all(&[a.line(), b.line()]);
+    let (pending, places) = feed.state.held();
+    assert_eq!((pending, places.len()), (1, 2));
+    assert!(!format!("{:?}", feed.state).contains("invented-secret"));
+}
+
+#[test]
+fn a_step_not_judged_is_told_for_its_rule_and_a_completion_on_the_same_line_stands() {
+    // A step that reads the parent's arguments, not known on a start whose parent's own start is
+    // not in the log, cannot judge it where the rest of it could match: the event is not taken for
+    // the step and its rule is told, unless the line completes the rule.
+    let rule = rule_file("nj", &["n", "a"], &["host.id"], "9s").replace(
+        "  sel:\n    process.command_line|contains: ' n '\n  condition: sel",
+        "  sel:\n    process.command_line|contains: ' n '\n  \
+         other:\n    process.command_line|contains: ' a '\n    process.parent.args: 'x'\n  \
+         condition: sel or other",
+    );
+    let rules = invented(&[rule]);
+    let (n, a) = (
+        start(1, 1_000, &["n"], "k").line(),
+        start(2, 2_000, &["a"], "k").line(),
+    );
+    assert_eq!(Feed::new(rules).line(0, &a, None), (vec![], vec![0]));
+    let mut feed = Feed::new(rules);
+    assert_eq!(feed.line(0, &n, None), (vec![], vec![]));
+    assert_eq!(feed.line(1, &a, None), (vec![vec![0, 1]], vec![]));
+}
+
+#[test]
+fn a_correlation_the_core_cannot_evaluate_is_named_not_evaluated_with_why() {
+    use crate::sigma::{Placement, Reason};
+    let placed = |text: String| {
+        let rules = invented(&[text]);
+        let reason = match &rules.rules[0].placement {
+            Placement::NotEvaluated(r) => Some(r.clone()),
+            _ => None,
+        };
+        (rules.steps.len(), reason)
+    };
+    let ok = rule_file("c", &["a", "b"], &["host.id"], "9s");
+    assert_eq!(placed(ok.clone()), (2, None));
+    let unknown_key = ok.replace("\"host.id\"", "\"process.thread.id\"");
+    let named = invented(std::slice::from_ref(&unknown_key)).rules[0]
+        .meta
+        .as_ref();
+    assert_eq!(named.map(|m| m.name.as_str()), Some("elastic:c"));
+    assert_eq!(
+        placed(unknown_key),
+        (
+            0,
+            Some(Reason::NeedsFields(vec!["process.thread.id".into()]))
+        )
+    );
+    let not_read = |text: String| matches!(placed(text), (0, Some(Reason::NotParsed(_))));
+    assert!(not_read(
+        ok.replace("\"c-a\", \"c-b\"]", "\"c-a\", \"c-z\"]")
+    ));
+    let until = ok.replace(
+        "  type: temporal_ordered",
+        "  type: temporal_ordered\n  until: x",
+    );
+    assert!(not_read(until));
+    let span = |s: &str, ms: &str| {
+        (ok.replace("timespan: 9s", &format!("timespan: {s}")))
+            .replace("\"maxspan_ms\": 9000", &format!("\"maxspan_ms\": {ms}"))
+    };
+    assert_eq!(placed(span("86400s", "86400000")), (2, None));
+    assert!(not_read(span("86401s", "86401000")));
+    assert!(not_read(span("0s", "0")));
+    assert!(not_read(span("1m", "60000")));
+    // A set that is not translated has no record to hold a correlation to its shape: one with a
+    // detection or a log source of its own is refused all the same.
+    let untranslated = |text: String| {
+        let text: &'static str = Box::leak(text.into_boxed_str());
+        let rules = Rules::load(&[("untranslated.yml", text)]);
+        matches!(
+            rules.rules[0].placement,
+            Placement::NotEvaluated(Reason::NotParsed(_))
+        )
+    };
+    let own = |extra: &str| ok.replace("correlation:\n", &format!("{extra}correlation:\n"));
+    assert!(!untranslated(own("")));
+    assert!(untranslated(own("logsource: {\"product\": \"macos\"}\n")));
+    assert!(untranslated(own(
+        "detection: {\"sel\": {\"x\": 1}, \"condition\": \"sel\"}\n"
+    )));
+}
+
+#[test]
+fn a_translated_file_whose_records_disagree_with_its_documents_is_not_evaluated() {
+    use crate::sigma::{Placement, Reason};
+    let ok = rule_file("r", &["a", "b"], &["host.id"], "9s");
+    let not_read = |text: String| {
+        let rules = invented(&[text]);
+        matches!(
+            &rules.rules[0].placement,
+            Placement::NotEvaluated(Reason::NotParsed(_))
+        ) && rules.steps.is_empty()
+    };
+    assert!(!not_read(ok.clone()));
+    // The meaning, and the span in milliseconds, are the correlation's.
+    assert!(not_read(ok.replace(
+        "\"meaning\": \"elasticsearch-eql-sequence\"",
+        "\"meaning\": \"sigma-temporal\""
+    )));
+    assert!(not_read(
+        ok.replace("\"maxspan_ms\": 9000", "\"maxspan_ms\": 9001")
+    ));
+    // A step's key is the one the correlation gives it.
+    assert!(not_read(ok.replacen(
+        "\"step_keys\": [\"host.id\"]",
+        "\"step_keys\": [\"process.entity_id\"]",
+        1
+    )));
+    // A step states no level, and the correlation's record has its own keys.
+    assert!(not_read(ok.replacen(
+        "status: \"test\"\n",
+        "status: \"test\"\nlevel: high\n",
+        1
+    )));
+    assert!(not_read(ok.replace(
+        "\"maxspan_ms\": 9000, ",
+        "\"maxspan_ms\": 9000, \"kinds\": [\"start\"], "
+    )));
+    // What a step's record left out is the correlation's, by the step's place.
+    let left = |step: &str, rule: &str| {
+        (ok.replacen(
+            "\"in_part_missing_fields\": []",
+            &format!("\"in_part_missing_fields\": [{step}]"),
+            2,
+        ))
+        .replacen(
+            &format!("\"in_part_missing_fields\": [{step}]"),
+            "\"in_part_missing_fields\": []",
+            1,
+        )
+        .replace(
+            "\"maxspan_ms\": 9000, \"in_part_missing_fields\": []",
+            &format!("\"maxspan_ms\": 9000, \"in_part_missing_fields\": [{rule}]"),
+        )
+    };
+    let item = "\"needs_fields file.Ext.header_bytes\"";
+    let in_part = invented(&[left(item, "\"step 2 needs_fields file.Ext.header_bytes\"")]);
+    match &in_part.rules[0].placement {
+        Placement::InPart(b) => assert_eq!(
+            (b.len(), b[0].fields.clone(), b[0].said.as_deref()),
+            (
+                1,
+                vec!["file.Ext.header_bytes".to_string()],
+                Some("step 2 needs_fields file.Ext.header_bytes")
+            )
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(not_read(left(
+        item,
+        "\"step 1 needs_fields file.Ext.header_bytes\""
+    )));
+    assert!(not_read(left(item, "")));
+}
+
+#[test]
+fn a_sequence_with_no_key_joins_every_event_of_its_steps_and_an_alias_keys_each_step_by_its_field()
+{
+    // With no `group-by`, every event of the steps is of one sequence, as Elasticsearch's
+    // `sequence with maxspan` without `by` is.
+    let rules = invented(&[rule_file("nokey", &["a", "b"], &[], "9s")]);
+    let mut feed = Feed::new(rules);
+    let (a, b) = (
+        start(1, 1_000, &["a"], "k"),
+        start(2, 2_000, &["b"], "elsewhere"),
+    );
+    assert_eq!(feed.line(0, &a.line(), None), (vec![], vec![]));
+    assert_eq!(feed.line(1, &b.line(), None), (vec![vec![0, 1]], vec![]));
+    // A key that differs by step: a file created, then a start of the program it names.
+    let aliased = rule_file("al", &["f:tool", "b"], &["key_1"], "9s")
+        .replacen(
+            "\"step_keys\": [\"key_1\"]",
+            "\"step_keys\": [\"file.path\"]",
+            1,
+        )
+        .replace(
+            "\"step_keys\": [\"key_1\"]",
+            "\"step_keys\": [\"process.executable\"]",
+        )
+        .replace(
+            "  group-by: [\"key_1\"]\n",
+            "  group-by: [\"key_1\"]\n  aliases: {\"key_1\": {\"al-f-tool\": \"file.path\", \
+             \"al-b\": \"process.executable\"}}\n",
+        );
+    let rules = invented(&[aliased]);
+    assert!(
+        rules.rules[0].sequence.is_some(),
+        "{:?}",
+        rules.rules[0].placement
+    );
+    let ran = |program: &str| {
+        let mut feed = Feed::new(rules);
+        feed.line(0, &created(1, 1_000, "tool", 77, 500), None);
+        let b = start(1, 2_000, &["b"], "k").line();
+        feed.line(1, &b.replace("/usr/local/bin/run", program), None)
+            .0
+    };
+    assert_eq!(ran("/Users/example/tool"), vec![vec![0, 1]]);
+    assert_eq!(ran("/Users/example/other"), Vec::<Vec<u64>>::new());
+}

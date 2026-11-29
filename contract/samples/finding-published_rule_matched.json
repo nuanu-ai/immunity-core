@@ -139,6 +139,7 @@
         "name": "sigma:95361ce5-c891-4b0a-87ca-e24607884a96",
         "set": "SigmaHQ's rule set",
         "source": "sigma",
+        "steps": 0,
         "techniques_text": [
           "T1027.001"
         ],

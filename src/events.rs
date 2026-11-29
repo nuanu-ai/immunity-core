@@ -103,6 +103,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::Arc;
 
 /// The reader's name in coverage.
 pub const READER: &str = "events";
@@ -346,7 +347,7 @@ CREATE TABLE event_count (
     files_lost   INTEGER NOT NULL,  -- file events missing from the numbering
     files_unknown_gaps INTEGER NOT NULL, -- times their numbering started again
     files_unreadable INTEGER NOT NULL, -- file events that could not be made out
-    lacked       INTEGER NOT NULL   -- the marks some judged line did not give (`Lacked`), as bits
+    seq_shadowed INTEGER NOT NULL   -- events judged in a shadow, where a sequence may be cut (`sequences`)
 );
 -- Every count of `event_count` since the store was made, as running totals that only grow, raised
 -- in the transaction that reads: a caller's place holds the totals its answer reached
@@ -366,6 +367,7 @@ CREATE TABLE event_total (
     files_lost   INTEGER NOT NULL,
     files_unknown_gaps INTEGER NOT NULL,
     files_unreadable INTEGER NOT NULL,
+    seq_shadowed INTEGER NOT NULL,
     lacked_0     INTEGER NOT NULL,
     lacked_1     INTEGER NOT NULL,
     lacked_2     INTEGER NOT NULL,
@@ -449,6 +451,19 @@ CREATE TABLE rule_line (
     parent_offset  INTEGER,  -- and where the line begins
     not_judged     TEXT,     -- NULL for a match; why the rule could not judge it: parent_not_known
     UNIQUE (file, offset, rule)
+);
+-- The earlier events of a sequence a row of the record completed (`sequences`), which is at its
+-- last event: by step, from 0, each by its log file's name and inode, as a parent's place is kept,
+-- and where its line begins, with the hash of the line. Nothing of the line. Written with its row,
+-- and gone with it; a step whose file left is read as gone while its row stays.
+CREATE TABLE rule_step (
+    seq     INTEGER NOT NULL REFERENCES rule_line (seq),
+    step    INTEGER NOT NULL,
+    file    TEXT NOT NULL,
+    inode   INTEGER NOT NULL,
+    offset  INTEGER NOT NULL,
+    line    TEXT NOT NULL,   -- the first `LINE_HASH` characters of the line's SHA-256
+    PRIMARY KEY (seq, step)
 );
 -- The file events a finding from a published rule rests on, the first, which raised it, and
 -- the latest five: the file, the program, who it is and who signed it, as the line gave them.
@@ -1271,6 +1286,8 @@ pub struct Judged {
     /// The rule could not judge the line (`PARENT_NOT_KNOWN`): kept beside the matches, and
     /// never counted or raised as one.
     pub not_judged: bool,
+    /// For a sequence the line completed, where its earlier events are, oldest first (`rule_step`).
+    pub steps: Vec<crate::sequences::Place>,
 }
 
 /// One rule's matches in a reading.
@@ -1307,17 +1324,12 @@ impl Matched {
                 meta: m.meta,
                 parent: parent.clone(),
                 not_judged,
+                steps: Vec::new(),
             });
             if not_judged {
                 continue;
             }
-            let hits = self.rules.entry(m.meta.id.as_str()).or_insert(Hits {
-                meta: m.meta,
-                count: 0,
-                first: None,
-                latest: VecDeque::new(),
-            });
-            hits.count += 1;
+            let hits = self.hits(m.meta);
             if m.meta.raises() {
                 if hits.latest.len() == EVIDENCE {
                     hits.latest.pop_front();
@@ -1329,6 +1341,57 @@ impl Matched {
                 hits.first.get_or_insert_with(|| e.clone());
                 hits.latest.push_back(e);
             }
+        }
+    }
+
+    /// One more match of the rule `meta`, counted.
+    fn hits(&mut self, meta: &'static Meta) -> &mut Hits {
+        let hits = self.rules.entry(meta.id.as_str()).or_insert(Hits {
+            meta,
+            count: 0,
+            first: None,
+            latest: VecDeque::new(),
+        });
+        hits.count += 1;
+        hits
+    }
+
+    /// Keeps what the steps of the sequence rules made of the line at `at` whose hash is `line`
+    /// (`sequences::State::steps`): a row for each sequence it completed, with its earlier events,
+    /// counted as a match of its rule and raising nothing in this version; and a row marked not
+    /// judged for each rule a step of which could not judge it, as for a rule over one event.
+    fn sequences(
+        &mut self,
+        taken: crate::sequences::Taken,
+        rules: &'static Rules,
+        subject: Subject,
+        at: &LineAt,
+        line: &str,
+    ) {
+        let parent = match subject {
+            Subject::Start(s) => s.parent_seen.as_deref().cloned(),
+            Subject::File(_) => None,
+        };
+        let completed = taken
+            .completed
+            .into_iter()
+            .map(|(r, steps)| (r, steps, false));
+        let not_judged = taken.not_judged.into_iter().map(|r| (r, Vec::new(), true));
+        for (r, steps, not_judged) in completed.chain(not_judged) {
+            let Some(meta) = rules.rules[r].meta.as_ref() else {
+                continue;
+            };
+            if !not_judged {
+                self.hits(meta);
+            }
+            self.order.push(Judged {
+                at: at.clone(),
+                line: line.to_string(),
+                meta,
+                parent: parent.clone(),
+                not_judged,
+                steps,
+            });
         }
     }
 
@@ -1348,7 +1411,7 @@ impl Matched {
 const LINE_HASH: usize = 32;
 
 /// The hash a row of the record keeps of a line, its newline left out.
-fn line_hash(line: &[u8]) -> String {
+pub(crate) fn line_hash(line: &[u8]) -> String {
     let mut h = crate::sha256::hex(line);
     h.truncate(LINE_HASH);
     h
@@ -1450,6 +1513,8 @@ struct Batch {
     matched: Matched,
     lacked: Lacked,
     parents: Parents,
+    /// Events judged in a shadow of the sequences (`sequences::State::shadowed`).
+    shadowed: i64,
     version: Option<u64>,
     /// The log files whose rows leave the store with the record on their lines: gone from the
     /// folder, or another file under their name now.
@@ -1530,6 +1595,9 @@ pub struct Reader {
     parents: crate::parents::Table,
     /// The log files as the latest look listed them, which the memory of processes is placed by.
     listed: Vec<LogFile>,
+    /// The state of the sequences, which stands where the memory of processes stands and is
+    /// placed with it (`Walk`).
+    sequences: crate::sequences::State,
 }
 
 /// What a reader wrote, for the caller: the state, the reason when it failed, how many program
@@ -1573,6 +1641,7 @@ impl Reader {
             evaluator: None,
             parents: crate::parents::Table::default(),
             listed: Vec::new(),
+            sequences: crate::sequences::State::default(),
         }
     }
 
@@ -1582,16 +1651,25 @@ impl Reader {
     }
 
     /// Forgets what was read since the last write and takes the frontier the store holds. The
-    /// memory of processes is kept, and brought to the new frontier by the next read as to any
-    /// place (`Table::place`).
+    /// memory of processes and the state of the sequences are kept, and brought to the new
+    /// frontier by the next read as to any place (`Table::place`).
     pub fn reload(&mut self, conn: &Connection) -> rusqlite::Result<()> {
         let root = std::mem::take(&mut self.root);
         let writing = self.writing.take();
-        let evaluator = self.evaluator;
+        let (evaluator, rules) = (self.evaluator, self.rules);
         let parents = std::mem::take(&mut self.parents);
+        let sequences = std::mem::take(&mut self.sequences);
         *self = Reader::load(conn, &root)?;
         (self.writing, self.evaluator, self.parents) = (writing, evaluator, parents);
+        (self.sequences, self.rules) = (sequences, rules);
         Ok(())
+    }
+
+    /// This reader with these rules in place of the shipped ones, as the tests give invented ones.
+    #[cfg(test)]
+    pub(crate) fn with_rules(mut self, rules: &'static Rules) -> Reader {
+        self.rules = rules;
+        self
     }
 
     /// The memory of processes as this reader holds it.
@@ -1799,6 +1877,7 @@ impl Reader {
             batch,
             parents,
             listed,
+            sequences,
             ..
         } = self;
         let Some(k) = listed.iter().position(|f| f.name == name) else {
@@ -1807,13 +1886,17 @@ impl Reader {
         let mut into = Into {
             root,
             batch,
+            seq: sequences,
+            window: rules.window(),
+            run: listed[k].key.run,
+            inode: 0,
             last_seq: &mut left.last_seq,
             file_seq: &mut left.file_seq,
             arrivals: arrivals.then_some(&mut left.arrivals),
             pending: &mut left.pending,
             now,
             rules,
-            file: name.to_string(),
+            file: name.into(),
             budget,
             parents,
             place: Some(Placing {
@@ -1975,7 +2058,7 @@ impl Reader {
         if matches!(self.found, Found::Read | Found::NotInstalled) {
             let b = &self.batch;
             let files = put_files(tx, &left(tx)?.files, &self.left.files, &b.gone)?;
-            put_counts(tx, now, &b.tally, &b.file_tally, b.lacked, &b.parents)?;
+            put_counts(tx, now, b)?;
             // The gone mark is below every row this write records.
             if b.went {
                 give_gone(tx)?;
@@ -2081,6 +2164,11 @@ fn remove_file(tx: &Transaction, name: &str) -> rusqlite::Result<()> {
         [name],
     )?;
     tx.execute(
+        "DELETE FROM rule_step WHERE seq IN (SELECT r.seq FROM rule_line r JOIN event_file f
+             ON f.id = r.file WHERE f.name = ?1)",
+        [name],
+    )?;
+    tx.execute(
         "DELETE FROM rule_line WHERE file IN (SELECT id FROM event_file WHERE name = ?1)",
         [name],
     )?;
@@ -2117,12 +2205,12 @@ fn give_gone(tx: &Transaction) -> rusqlite::Result<()> {
 /// read the rows by time (`Since`), and an answer of `immunity matches` reads `event_total`.
 const COUNT_EVERY: i64 = 10;
 
-/// The counts `event_total` keeps, in its order: each of `Tally`, of `FileTally` (the first
-/// `COUNTS`, which `event_count` keeps under the same names), for each of `MARKS` the writes in
-/// which some judged line did not give it, and the program starts whose parent was found each way
-/// (`parents::Found::ALL`).
-pub const TOTALS: usize = 20;
-const COUNTS: usize = 11;
+/// The counts `event_total` keeps, in its order: each of `Tally`, of `FileTally` and the events
+/// judged in a shadow of the sequences (the first `COUNTS`, which `event_count` keeps under the
+/// same names), for each of `MARKS` the writes in which some judged line did not give it, and the
+/// program starts whose parent was found each way (`parents::Found::ALL`).
+pub const TOTALS: usize = 21;
+const COUNTS: usize = 12;
 const TOTAL_COLUMNS: [&str; TOTALS] = [
     "starts",
     "lost",
@@ -2135,6 +2223,7 @@ const TOTAL_COLUMNS: [&str; TOTALS] = [
     "files_lost",
     "files_unknown_gaps",
     "files_unreadable",
+    "seq_shadowed",
     "lacked_0",
     "lacked_1",
     "lacked_2",
@@ -2153,14 +2242,8 @@ const TOTAL_COLUMNS: [&str; TOTALS] = [
 /// window of time that holds the second it was read, and stays in one at most nine seconds longer
 /// than it alone would, which says less is covered, never more (`Since::At`). And raises the
 /// running totals (`event_total`). Nothing read writes nothing.
-fn put_counts(
-    tx: &Transaction,
-    now: i64,
-    t: &Tally,
-    f: &FileTally,
-    lacked: Lacked,
-    parents: &Parents,
-) -> rusqlite::Result<()> {
+fn put_counts(tx: &Transaction, now: i64, b: &Batch) -> rusqlite::Result<()> {
+    let (t, f) = (&b.tally, &b.file_tally);
     let n = [
         t.starts,
         t.lost,
@@ -2173,6 +2256,7 @@ fn put_counts(
         f.lost,
         f.unknown_gaps,
         f.unreadable,
+        b.shadowed,
     ];
     // A mark of `lacked` comes only with a judged line, which is a start or a file event counted.
     if n.iter().all(|c| *c == 0) {
@@ -2183,34 +2267,27 @@ fn put_counts(
     let add: Vec<String> = (columns.iter().enumerate())
         .map(|(i, c)| format!("{c} = {c} + ?{}", i + 2))
         .collect();
-    let (lacked_at, every_at) = (COUNTS + 2, COUNTS + 3);
+    let every_at = COUNTS + 2;
     let added = tx.execute(
         &format!(
-            "UPDATE event_count SET {}, lacked = lacked | ?{lacked_at}, at = MAX(at, ?1)
+            "UPDATE event_count SET {}, at = MAX(at, ?1)
              WHERE id = (SELECT MAX(id) FROM event_count) AND at / ?{every_at} = ?1 / ?{every_at}
                AND NOT EXISTS (SELECT 1 FROM journal j
                                WHERE j.entry = 'run_started' AND j.seq > event_count.journal_seq)",
             add.join(", ")
         ),
-        rusqlite::params_from_iter(
-            [now]
-                .into_iter()
-                .chain(n)
-                .chain([i64::from(lacked.bits()), COUNT_EVERY]),
-        ),
+        rusqlite::params_from_iter([now].into_iter().chain(n).chain([COUNT_EVERY])),
     )?;
     if added == 0 {
-        let values: Vec<String> = (2..=COUNTS + 2).map(|i| format!("?{i}")).collect();
+        let values: Vec<String> = (2..=COUNTS + 1).map(|i| format!("?{i}")).collect();
         tx.execute(
             &format!(
-                "INSERT INTO event_count (journal_seq, at, {}, lacked)
+                "INSERT INTO event_count (journal_seq, at, {})
                  VALUES ((SELECT COALESCE(MAX(seq), 0) FROM journal), ?1, {})",
                 columns.join(", "),
                 values.join(", ")
             ),
-            rusqlite::params_from_iter(
-                [now].into_iter().chain(n).chain([i64::from(lacked.bits())]),
-            ),
+            rusqlite::params_from_iter([now].into_iter().chain(n)),
         )?;
     }
     let raise: Vec<String> = TOTAL_COLUMNS
@@ -2226,8 +2303,8 @@ fn put_counts(
         [],
     )?;
     let by = (n.into_iter())
-        .chain(lacked.0.map(i64::from))
-        .chain(parents.0);
+        .chain(b.lacked.0.map(i64::from))
+        .chain(b.parents.0);
     tx.execute(
         &format!("UPDATE event_total SET {}", raise.join(", ")),
         rusqlite::params_from_iter(by),
@@ -2278,21 +2355,28 @@ pub fn totals(conn: &Connection) -> rusqlite::Result<[i64; TOTALS]> {
     Ok(row.unwrap_or([0; TOTALS]))
 }
 
-/// What the lines counted between two sets of totals held, the later less the earlier: the
-/// counts, what some judged line did not give, and how the parents of the program starts were
-/// found.
-pub fn counted_between(
-    earlier: &[i64; TOTALS],
-    later: &[i64; TOTALS],
-) -> (Tally, FileTally, Lacked, Parents) {
+/// What the lines counted between two sets of totals held, the later less the earlier.
+pub fn counted_between(earlier: &[i64; TOTALS], later: &[i64; TOTALS]) -> Counted {
     let d: Vec<i64> = later.iter().zip(earlier).map(|(l, e)| l - e).collect();
     let (tally, file_tally) = tallies(&d);
-    (
+    Counted {
         tally,
         file_tally,
-        Lacked(std::array::from_fn(|i| d[COUNTS + i] > 0)),
-        Parents(std::array::from_fn(|i| d[COUNTS + MARKS.len() + i])),
-    )
+        shadowed: d[COUNTS - 1],
+        lacked: Lacked(std::array::from_fn(|i| d[COUNTS + i] > 0)),
+        parents: Parents(std::array::from_fn(|i| d[COUNTS + MARKS.len() + i])),
+    }
+}
+
+/// What the lines counted between two places held: the counts, the events judged in a shadow of
+/// the sequences, what some judged line did not give, and how the parents of the program starts
+/// were found.
+pub struct Counted {
+    pub tally: Tally,
+    pub file_tally: FileTally,
+    pub shadowed: i64,
+    pub lacked: Lacked,
+    pub parents: Parents,
 }
 
 /// How many program starts had their parent found each way, in the order of
@@ -2378,7 +2462,13 @@ fn conclude_level(
 /// Evaluates the rules over every line of the event log under `root` as it is now, from the
 /// start of each file: what would have matched, for tuning before the findings are trusted.
 pub fn replay(root: &Path, now: i64) -> Replay {
+    replay_with(root, now, Rules::shipped())
+}
+
+/// `replay`, with these rules.
+fn replay_with(root: &Path, now: i64, rules: &'static Rules) -> Replay {
     let mut r = Reader::at(root, Left::default());
+    r.rules = rules;
     r.relist(now, u64::MAX, |_, _| {});
     match r.found {
         Found::Failed(why, _) => Replay::Failed(why),
@@ -2706,20 +2796,12 @@ pub struct Lacked([bool; 5]);
 impl Lacked {
     /// Takes in one judged line of `kind`: which of `KEEPS` it holds the key of, and which a
     /// value under.
-    fn line(&mut self, kind: crate::sigma::Kind, kept: Keeps, filled: Keeps) {
+    pub(crate) fn line(&mut self, kind: crate::sigma::Kind, kept: Keeps, filled: Keeps) {
         for (lacked, (k, keep, most)) in self.0.iter_mut().zip(MARKS) {
             if k == kind && (kept & keep == 0 || (most == 1 && filled & keep == 0)) {
                 *lacked = true;
             }
         }
-    }
-
-    /// As `event_count.lacked` keeps it: one bit for each of `MARKS`, in their order.
-    fn bits(self) -> u8 {
-        self.0
-            .iter()
-            .enumerate()
-            .fold(0, |bits, (i, lacked)| bits | (u8::from(*lacked) << i))
     }
 
     /// What of `KEEPS` some judged line of `kind` did not give.
@@ -2820,6 +2902,13 @@ struct Into<'a> {
     /// The system root the log is under, where a parent's own line is read again.
     root: &'a Path,
     batch: &'a mut Batch,
+    /// The state of the sequences, the window it is built over (`Rules::window`), `None` without
+    /// a sequence rule, and the run of the filter the file is of (`Key::run`).
+    seq: &'a mut crate::sequences::State,
+    window: Option<i64>,
+    run: u64,
+    /// The inode of the file being read, as opened.
+    inode: u64,
     last_seq: &'a mut Option<u64>,
     file_seq: &'a mut [Option<u64>; 2],
     /// What the lines say of each of `KEEPS`, taken on line by line, while the reading reads the
@@ -2831,7 +2920,7 @@ struct Into<'a> {
     now: i64,
     rules: &'static Rules,
     /// The log file being read, by its name: where each line evaluated is.
-    file: String,
+    file: Arc<str>,
     /// How many bytes of whole lines it reads (`Batch::bytes`) before it stops at a line's end
     /// and writes.
     budget: u64,
@@ -2853,11 +2942,30 @@ struct Placing<'a> {
 }
 
 impl Into<'_> {
-    /// Brings the memory of processes to `from`, where the first whole line read begins, once.
-    fn placed(&mut self, from: u64) -> std::io::Result<()> {
-        match self.place.take() {
-            Some(p) => self.parents.place(p.dir, p.files, p.k, p.inode, from),
-            None => Ok(()),
+    /// Brings the memory of processes and the state of the sequences to `from`, where the first
+    /// whole line read begins, `line` (empty for a line too long to keep), once. The state is built
+    /// over the window before that line's time: what is pending then rests only on the events of
+    /// the window (`sequences`). A line with no time gives no window, and every line is walked.
+    fn placed(&mut self, from: u64, line: &[u8]) -> std::io::Result<()> {
+        let Some(p) = self.place.take() else {
+            return Ok(());
+        };
+        let window = self.window;
+        let mut walk = Walk {
+            state: self.seq,
+            rules: self.rules,
+            root: self.root,
+            window,
+            from: window.and_then(|w| Some(crate::sequences::facts(line).time? - w)),
+        };
+        self.parents
+            .place(p.dir, p.files, p.k, p.inode, from, &mut walk)
+    }
+
+    /// A line could not be read, or an event made out: a shadow of the sequences opens.
+    fn lost_line(&mut self) {
+        if let Some(w) = self.window {
+            self.seq.unreadable(w);
         }
     }
 
@@ -2872,32 +2980,153 @@ impl Into<'_> {
     }
 
     /// Takes in what the rules of its kind answered of one event, `Rules::judge` called once per
-    /// line where it is read: what the store records, counts and raises comes from this.
-    /// `begins` is where the event's line begins, and `line` the line, its newline left out.
-    fn add(&mut self, judged: Judgement<'static>, subject: Subject, begins: u64, line: &[u8]) {
-        if judged.matched.is_empty() && judged.not_judged.is_empty() {
+    /// line where it is read: what the store records, counts and raises comes from this. Its
+    /// steps are fed to the sequences, and the event is counted when it is judged in a shadow.
+    /// `begins` is where the event's line begins, `line` the line, its newline left out, and
+    /// `named` the start time of the process its parent token names, when known.
+    fn add(
+        &mut self,
+        judged: Judgement<'static>,
+        subject: Subject,
+        begins: u64,
+        line: &[u8],
+        named: Option<i64>,
+    ) {
+        let mut taken = crate::sequences::Taken::default();
+        if self.window.is_some() {
+            self.batch.shadowed += i64::from(self.seq.shadowed());
+            let (file, inode) = (self.file.clone(), self.inode);
+            let mut place = || crate::sequences::Place {
+                file: file.clone(),
+                inode,
+                offset: begins,
+                line: line_hash(line).into(),
+            };
+            taken = (self.seq).steps(self.rules, &judged.steps, subject, named, &mut place);
+        }
+        let none = judged.matched.is_empty() && judged.not_judged.is_empty();
+        if none && taken == crate::sequences::Taken::default() {
             return;
         }
         let at = LineAt {
-            file: self.file.clone(),
+            file: self.file.to_string(),
             row: 0,
             offset: begins,
         };
-        self.batch
-            .matched
-            .add(&judged, subject, &at, &line_hash(line));
+        let hash = line_hash(line);
+        self.batch.matched.add(&judged, subject, &at, &hash);
+        (self.batch.matched).sequences(taken, self.rules, subject, &at, &hash);
     }
 
-    /// Reads the arguments of the parent of `s` again from its own line (`parents::read_args`):
-    /// when `wanted`, or when a rule asked about `s` reads them (`Rules::wants_parent_args`).
-    /// Nothing of them is kept past the line's judgement but in a finding's evidence, cut.
     fn parent_args(&self, s: &mut ProcessStart, wanted: bool) -> std::io::Result<()> {
-        if !wanted && !self.rules.wants_parent_args(s) {
+        read_parent_args(self.root, self.rules, s, wanted)
+    }
+}
+
+/// Reads the arguments of the parent of `s` again from its own line under `root`
+/// (`parents::read_args`): when `wanted`, or when a rule or step of `rules` asked about `s` reads
+/// them (`Rules::wants_parent_args`). Nothing of them is kept past the line's judgement but in a
+/// finding's evidence, cut.
+fn read_parent_args(
+    root: &Path,
+    rules: &Rules,
+    s: &mut ProcessStart,
+    wanted: bool,
+) -> std::io::Result<()> {
+    if !wanted && !rules.wants_parent_args(s) {
+        return Ok(());
+    }
+    let token = s.who.parent.clone();
+    if let Some(p) = s.parent_seen.as_deref_mut() {
+        crate::parents::read_args(root, p, &token).map_err(std::io::Error::other)?;
+    }
+    Ok(())
+}
+
+/// The state of the sequences as a reading moves it over lines it does not evaluate: those
+/// between where the memory of processes stands and a reader's place (`parents::Table::place`).
+/// Every line is taken in as a reading takes it in (`sequences::State::begin`); the steps of a line
+/// are asked only from the time `from` on, the window before the place, and what they complete was
+/// recorded by the reading that evaluated the line.
+pub(crate) struct Walk<'a> {
+    pub(crate) state: &'a mut crate::sequences::State,
+    rules: &'static Rules,
+    root: &'a Path,
+    /// The longest `maxspan` and τ (`Rules::window`); `None` without a sequence rule, and then
+    /// nothing of the sequences is done.
+    window: Option<i64>,
+    /// The time from which the steps of a line are asked; `None` for every line.
+    from: Option<i64>,
+}
+
+impl<'a> Walk<'a> {
+    /// A walk for rules with no sequence rule: it moves nothing but the memory of processes.
+    #[cfg(test)]
+    pub(crate) fn idle(state: &'a mut crate::sequences::State) -> Walk<'a> {
+        Walk {
+            state,
+            rules: Rules::shipped(),
+            root: Path::new("/"),
+            window: None,
+            from: None,
+        }
+    }
+
+    /// A line of the log file `f`, of inode `inode`, that could not be kept or read whole.
+    fn lost_line(&mut self) {
+        if let Some(w) = self.window {
+            self.state.unreadable(w);
+        }
+    }
+
+    /// Takes in the whole line `bytes` at `offset` in the log file `f` of inode `inode`, into the
+    /// memory of processes `table` and the state, as `read_from` takes in a line it evaluates.
+    fn line(
+        &mut self,
+        table: &mut crate::parents::Table,
+        f: &LogFile,
+        inode: u64,
+        offset: u64,
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
+        let Some(w) = self.window else {
+            table.scanned(offset, bytes);
+            return Ok(());
+        };
+        self.state
+            .begin(w, f.key.run, &crate::sequences::facts(bytes));
+        // A line before the window is not parsed. A shadow it would open, as a line that cannot be
+        // read does, ends before the window's end, the time of the reader's place, so it covers
+        // no line the reader judges; before any time, a shadow is owed already (`State::begin`).
+        // What it would have made pending, or taken, began before the window and can complete
+        // nothing after it.
+        let before = |c: i64| self.from.is_some_and(|from| c < from);
+        if self.state.clock().is_none_or(before) {
+            table.scanned(offset, bytes);
             return Ok(());
         }
-        let token = s.who.parent.clone();
-        if let Some(p) = s.parent_seen.as_deref_mut() {
-            crate::parents::read_args(self.root, p, &token).map_err(std::io::Error::other)?;
+        let file: Arc<str> = f.name.as_str().into();
+        let mut place = || crate::sequences::Place {
+            file: file.clone(),
+            inode,
+            offset,
+            line: line_hash(bytes).into(),
+        };
+        let (rules, state) = (self.rules, &mut *self.state);
+        match line(bytes) {
+            Ok(Line::Exec { seq, mut start, .. }) => {
+                let (parent, named) = table.start(offset, bytes, seq, &start);
+                start.parent_seen = Some(Box::new(parent));
+                read_parent_args(self.root, rules, &mut start, false)?;
+                let steps = rules.judge_steps(&*start).steps;
+                state.steps(rules, &steps, Subject::Start(&start), named, &mut place);
+            }
+            Ok(Line::File { event: Some(e), .. }) => {
+                let steps = rules.judge_steps(&*e).steps;
+                state.steps(rules, &steps, Subject::File(&e), None, &mut place);
+            }
+            Ok(Line::File { event: None, .. } | Line::Unreadable) => state.unreadable(w),
+            _ => {}
         }
         Ok(())
     }
@@ -2975,7 +3204,8 @@ fn read_from(mut file: std::fs::File, from: u64, into: &mut Into) -> Result<Upto
         }
         let next = next_line(&mut lines, &mut buf).map_err(Stop::Io)?;
         if !matches!(next, Next::End) {
-            into.placed(at).map_err(Stop::Io)?;
+            into.placed(at, buf.strip_suffix(b"\n").unwrap_or(&buf))
+                .map_err(Stop::Io)?;
         }
         let n = match next {
             Next::End => {
@@ -2986,6 +3216,7 @@ fn read_from(mut file: std::fs::File, from: u64, into: &mut Into) -> Result<Upto
             }
             Next::Long(n) => {
                 into.batch.tally.unreadable += 1;
+                into.lost_line();
                 at += n as u64;
                 into.batch.bytes += n as u64;
                 continue;
@@ -2995,13 +3226,17 @@ fn read_from(mut file: std::fs::File, from: u64, into: &mut Into) -> Result<Upto
         let begins = at;
         at += n as u64;
         into.batch.bytes += n as u64;
-        match line(&buf[..n - 1]).map_err(Stop::Schema)? {
+        let bytes = &buf[..n - 1];
+        if let Some(w) = into.window {
+            into.seq.begin(w, into.run, &crate::sequences::facts(bytes));
+        }
+        match line(bytes).map_err(Stop::Schema)? {
             Line::Exec {
                 seq,
                 version: v,
                 mut start,
             } => {
-                let parent = into.parents.start(begins, &buf[..n - 1], seq, &start);
+                let (parent, named) = into.parents.start(begins, bytes, seq, &start);
                 into.batch.parents.count(parent.found);
                 start.parent_seen = Some(Box::new(parent));
                 into.parent_args(&mut start, false).map_err(Stop::Io)?;
@@ -3018,7 +3253,7 @@ fn read_from(mut file: std::fs::File, from: u64, into: &mut Into) -> Result<Upto
                 if raises && crate::sigma::unknown::readable(&start) {
                     into.parent_args(&mut start, true).map_err(Stop::Io)?;
                 }
-                into.add(judged, Subject::Start(&start), begins, &buf[..n - 1])
+                into.add(judged, Subject::Start(&start), begins, bytes, named)
             }
             Line::File { kind, seq, event } => {
                 let t = &mut into.batch.file_tally;
@@ -3032,13 +3267,19 @@ fn read_from(mut file: std::fs::File, from: u64, into: &mut Into) -> Result<Upto
                         let kind = crate::sigma::Kind::File;
                         into.keeps(kind, e.kept, filled_file(&e), &e.timestamp);
                         let judged = into.rules.judge(&*e);
-                        into.add(judged, Subject::File(&e), begins, &buf[..n - 1])
+                        into.add(judged, Subject::File(&e), begins, bytes, None)
                     }
-                    None => t.unreadable += 1,
+                    None => {
+                        t.unreadable += 1;
+                        into.lost_line();
+                    }
                 }
             }
             Line::Other => into.batch.tally.other += 1,
-            Line::Unreadable => into.batch.tally.unreadable += 1,
+            Line::Unreadable => {
+                into.batch.tally.unreadable += 1;
+                into.lost_line();
+            }
             Line::Marker => {
                 into.batch.tally.unreadable += 1;
                 *into.pending += 1;
@@ -3091,7 +3332,8 @@ fn read_file(
     if let Some(h) = held.filter(|_| !goes_on) {
         into.batch.lets_go(name, !h.ended, true);
     }
-    into.file = name.to_string();
+    into.file = name.into();
+    into.inode = meta.ino();
     if let Some(p) = into.place.as_mut() {
         p.inode = meta.ino();
     }
@@ -3108,6 +3350,10 @@ fn read_file(
     if !upto.full && to < meta.len() && over {
         into.batch.tally.unreadable += 1;
         to = meta.len();
+        // The state of the sequences takes it in where it stands, here, as a walk would.
+        if into.place.is_none() {
+            into.lost_line();
+        }
     }
     // The memory of processes stands where this reading left the file, as a scan of it would.
     if into.place.is_none() {
@@ -3129,13 +3375,15 @@ fn read_file(
 /// over as `read_file` passes it: the lines before a reader's place, which it does not evaluate
 /// and whose program starts the table needs (`parents::Table::place`). Lines are taken as a
 /// reading takes them (`next_line`), and only one that may be a program start is parsed
-/// (`parents::Table::scanned`). A file deleted since it was listed is passed over.
+/// (`parents::Table::scanned`), unless the state of the sequences asks its steps (`Walk`). A file
+/// deleted since it was listed is passed over.
 pub(crate) fn scan(
     dir: &Path,
     f: &LogFile,
     from: u64,
     upto: Option<u64>,
     table: &mut crate::parents::Table,
+    walk: &mut Walk,
 ) -> std::io::Result<()> {
     let file = match std::fs::File::open(dir.join(&f.name)) {
         Ok(file) => file,
@@ -3156,13 +3404,15 @@ pub(crate) fn scan(
         if upto.is_some_and(|u| at + n > u) {
             break;
         }
-        if whole {
-            table.scanned(at, &buf[..n as usize - 1]);
+        match whole {
+            true => walk.line(table, f, meta.ino(), at, &buf[..n as usize - 1])?,
+            false => walk.lost_line(),
         }
         at += n;
     }
     if upto.is_none() && f.over && at < meta.len() {
         at = meta.len();
+        walk.lost_line();
     }
     table.reached(at, meta.len());
     Ok(())
@@ -3788,6 +4038,21 @@ fn record(
             own.map(|o| o.offset as i64),
             j.not_judged.then_some(PARENT_NOT_KNOWN),
         ])?;
+        let seq = tx.last_insert_rowid();
+        for (n, p) in j.steps.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO rule_step (seq, step, file, inode, offset, line)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    seq,
+                    n as i64,
+                    &*p.file,
+                    p.inode as i64,
+                    p.offset as i64,
+                    &*p.line
+                ],
+            )?;
+        }
     }
     Ok(opened)
 }
@@ -4194,6 +4459,26 @@ pub struct Recorded {
     pub parent: Option<crate::parents::Parent>,
     /// Why the rule could not judge the line, `PARENT_NOT_KNOWN`; `None` for a match.
     pub not_judged: Option<String>,
+}
+
+/// The earlier events of the sequence the row `seq` of the record completed, oldest first
+/// (`rule_step`): each at its place, named by its file's generation while the store holds a file
+/// of that name and inode and by 0 once it left, with the inode and the hash of the line judged.
+pub fn steps_of(conn: &Connection, seq: i64) -> rusqlite::Result<Vec<(LineAt, u64, String)>> {
+    let mut q = conn.prepare(
+        "SELECT s.file, COALESCE(f.id, 0), s.offset, s.inode, s.line FROM rule_step s
+         LEFT JOIN event_file f ON f.name = s.file AND f.inode = s.inode
+         WHERE s.seq = ?1 ORDER BY s.step",
+    )?;
+    q.query_map([seq], |r| {
+        let at = LineAt {
+            file: r.get(0)?,
+            row: r.get(1)?,
+            offset: r.get::<_, i64>(2)? as u64,
+        };
+        Ok((at, r.get::<_, i64>(3)? as u64, r.get(4)?))
+    })?
+    .collect()
 }
 
 /// Why a rule could not judge a program start: a field of its parent it reads is not known, and
@@ -5418,6 +5703,7 @@ mod tests {
     use super::*;
 
     mod evidence;
+    mod sequences;
     mod steps;
 
     #[test]
@@ -6767,7 +7053,7 @@ mod tests {
         conn.execute(
             "INSERT INTO event_count (journal_seq, at, starts, lost, unknown_gaps, unreadable,
                  other, removed_cap, removed_unread, files, files_lost, files_unknown_gaps,
-                 files_unreadable, lacked)
+                 files_unreadable, seq_shadowed)
              VALUES ((SELECT COALESCE(MAX(seq), 0) FROM journal), ?1, ?2, 0, ?3, 0, 0, 0, 0, ?4,
                      ?5, 0, 0, 0)",
             params![at, starts, unknown_gaps, files, files_lost],

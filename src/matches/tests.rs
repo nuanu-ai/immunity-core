@@ -1190,5 +1190,84 @@ fn every_rule_that_could_not_judge_a_start_is_named_with_its_starts_shipped_or_n
         starts: Some(2),
         ..Default::default()
     };
-    assert_eq!(parent_not_known(&counts), [shipped, gone]);
+    assert_eq!(parent_not_known(Rules::shipped(), &counts), [shipped, gone]);
+}
+
+#[test]
+fn a_sequence_rule_is_told_as_not_watching_without_who_the_processes_are_or_its_file_events() {
+    // A sequence keyed by the process it follows joins nothing on lines that do not say who the
+    // processes are, and one with a step on a file event sees nothing while file events are not
+    // collected: each is handed over as judging nothing, never left quiet.
+    use crate::sequences::tests::{invented, rule_file};
+    let on = Arrival::Kept(Some(1));
+    let all = Arrivals::from([on, on, on, on, on]);
+    let no_identity = Arrivals::from([Arrival::NotKept, on, on, Arrival::NotKept, on]);
+    let why = v1::UnevaluatedReason::NotCollected as i32;
+    let who = invented(&[rule_file("who", &["a", "b"], &["process.entity_id"], "9s")]);
+    assert!(unevaluated(who, &Ok(()), Some(&all), None).is_empty());
+    let listed = unevaluated(who, &Ok(()), Some(&no_identity), None);
+    assert_eq!(
+        (listed[0].reason, listed[0].fields_text.clone()),
+        (why, vec!["process.entity_id".to_string()])
+    );
+    // The user of a file event is read from who the process that did it is.
+    let user = invented(&[rule_file("user", &["f:x.txt", "a"], &["user.id"], "9s")]);
+    assert!(unevaluated(user, &Ok(()), Some(&all), None).is_empty());
+    let listed = unevaluated(user, &Ok(()), Some(&no_identity), None);
+    assert_eq!(
+        (listed[0].reason, listed[0].fields_text.clone()),
+        (why, vec!["user.id".to_string()])
+    );
+    let host = invented(&[rule_file("host", &["a", "b"], &["host.id"], "9s")]);
+    assert!(unevaluated(host, &Ok(()), Some(&no_identity), None).is_empty());
+    let not_collected = Err("file events are not collected".to_string());
+    assert!(unevaluated(host, &not_collected, Some(&all), None).is_empty());
+    let files = invented(&[rule_file("files", &["f:x.txt", "a"], &["host.id"], "9s")]);
+    assert!(unevaluated(files, &Ok(()), Some(&all), None).is_empty());
+    let listed = unevaluated(files, &not_collected, Some(&all), None);
+    assert_eq!(listed[0].reason, why);
+}
+
+#[test]
+fn a_sequence_rule_needs_what_each_of_its_steps_needs_and_is_named_for_a_line_of_any_of_their_kinds()
+ {
+    use crate::events::Lacked;
+    use crate::sequences::tests::{invented, rule_file};
+    use crate::sigma::Kind;
+    let on = Arrival::Kept(Some(1));
+    let no_identity = Arrivals::from([Arrival::NotKept, on, on, Arrival::NotKept, on]);
+    // Both steps read the parent's arguments, so both need who the processes are.
+    let parent = |id: &str, key: &str| {
+        let both = rule_file(id, &["a", "b"], &[key], "9s");
+        let read = |s: String, step: &str| {
+            s.replace(
+                &format!("process.command_line|contains: ' {step} '"),
+                &format!("process.command_line|contains: ' {step} '\n    process.parent.args: 'x'"),
+            )
+        };
+        invented(&[read(read(both, "a"), "b")])
+    };
+    for rules in [parent("ph", "host.id"), parent("pp", "process.entity_id")] {
+        assert!(rules.rules[0].reads_parent_args());
+        assert!(unevaluated(rules, &Ok(()), Some(&no_identity), None).len() == 1);
+    }
+    // A line of either kind of its steps that did not say who its process is names the rule.
+    let rules = invented(&[rule_file(
+        "lk",
+        &["f:x.txt", "a"],
+        &["process.entity_id"],
+        "9s",
+    )]);
+    let all = Arrivals::from([on, on, on, on, on]);
+    let lacking = |kinds: &[Kind]| {
+        let mut lacked = Lacked::default();
+        for kind in kinds {
+            lacked.line(*kind, 0, 0);
+        }
+        unevaluated(rules, &Ok(()), Some(&all), Some(&lacked)).len()
+    };
+    assert_eq!(lacking(&[]), 0);
+    assert_eq!(lacking(&[Kind::Process]), 1);
+    assert_eq!(lacking(&[Kind::File]), 1);
+    assert_eq!(lacking(&[Kind::Process, Kind::File]), 1);
 }

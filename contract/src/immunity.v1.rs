@@ -272,6 +272,10 @@ pub struct Rule {
     pub source: ::prost::alloc::string::String,
     #[prost(string, tag = "9")]
     pub set: ::prost::alloc::string::String,
+    /// For a sequence rule, how many events each of its matches holds, its last among them; 0 for a
+    /// rule over one event. Since 1.44.0.
+    #[prost(uint32, tag = "10")]
+    pub steps: u32,
 }
 /// An event as the collector's log holds it. The case of `body` that is set names its kind; a
 /// kind the reader does not know reads as no event.
@@ -1468,6 +1472,13 @@ pub struct Evaluated {
     /// `gone` says it went. Since 1.43.0.
     #[prost(uint64, tag = "17")]
     pub not_judged: u64,
+    /// Program starts and file events judged in a shadow of the sequences: after a loss, a line that
+    /// could not be read, a restart of the collector or a boot, the clock set back, or at the start
+    /// of the log, for as long as the longest span of a sequence rule and a second. A step of a
+    /// sequence may be in what was lost, so a sequence rule's silence over these says nothing. 0
+    /// while no sequence rule is loaded. Since 1.44.0.
+    #[prost(uint64, tag = "18")]
+    pub sequence_shadowed: u64,
 }
 /// How many program starts had their parent found each way (`ParentFound`). Since 1.42.0.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1518,6 +1529,26 @@ pub struct RuleMatch {
     /// when there are none.
     #[prost(message, optional, tag = "6")]
     pub verdicts: ::core::option::Option<Verdicts>,
+    /// For a sequence rule's match, the earlier events of the sequence, oldest first: one fewer than
+    /// `rule.steps`. Empty for a rule over one event. Since 1.44.0.
+    #[prost(message, repeated, tag = "7")]
+    pub steps: ::prost::alloc::vec::Vec<Step>,
+}
+/// An earlier event of a sequence a match completed. Since 1.44.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Step {
+    /// Where its line is, in the core's own words, as a match's `position` is.
+    #[prost(string, tag = "1")]
+    pub position: ::prost::alloc::string::String,
+    /// The event on the line, read again from the log and given only when it is the line the
+    /// evaluator judged. Absent, with `gone` true, when its log file left the log or holds another
+    /// line there now.
+    #[prost(message, optional, tag = "2")]
+    pub event: ::core::option::Option<Event>,
+    #[prost(bool, tag = "3")]
+    pub gone: bool,
 }
 /// The collector and what it records.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1821,7 +1852,8 @@ pub enum Raised {
     #[serde(rename = "finding")]
     Finding = 2,
     /// The core's own reading read the line and no finding holds the match, as a build that lacked
-    /// the rule leaves it. The reader judges the match itself.
+    /// the rule leaves it, or as a sequence rule's match is in this version. The reader judges the
+    /// match itself.
     #[serde(rename = "no_finding")]
     NoFinding = 4,
     /// The rule's set states no level (its `level` is `LEVEL_NOT_STATED`): its matches are counted

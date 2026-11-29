@@ -63,6 +63,7 @@ mod project;
 mod resolver;
 mod screen;
 mod secrets;
+mod sequences;
 mod servers;
 mod service;
 mod sha256;

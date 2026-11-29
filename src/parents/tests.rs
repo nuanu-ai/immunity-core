@@ -172,9 +172,18 @@ impl Log {
 /// reads a line (`events::read_file`, `read_from`): the table brought to the line's place, the
 /// start resolved and read into it, and where the table stands then.
 fn read(table: &mut Table, dir: &std::path::Path, at: &LinePlace) -> Parent {
+    read_named(table, dir, at).0
+}
+
+/// `read`, with the start time of the process the parent token names, when the table holds it.
+fn read_named(table: &mut Table, dir: &std::path::Path, at: &LinePlace) -> (Parent, Option<i64>) {
     let (files, _) = events::list(dir).unwrap();
     let k = files.iter().position(|f| f.name == at.file).unwrap();
-    table.place(dir, &files, k, at.inode, at.offset).unwrap();
+    let mut state = crate::sequences::State::default();
+    let mut walk = events::Walk::idle(&mut state);
+    table
+        .place(dir, &files, k, at.inode, at.offset, &mut walk)
+        .unwrap();
     let bytes = std::fs::read(dir.join(&at.file)).unwrap();
     let line = bytes[at.offset as usize..]
         .split(|b| *b == b'\n')
@@ -183,9 +192,9 @@ fn read(table: &mut Table, dir: &std::path::Path, at: &LinePlace) -> Parent {
     let Ok(events::Line::Exec { seq, start, .. }) = events::line(line) else {
         panic!("not a start: {at:?}");
     };
-    let parent = table.start(at.offset, line, seq, &start);
+    let named = table.start(at.offset, line, seq, &start);
     table.reached(at.offset + line.len() as u64 + 1, files[k].len);
-    parent
+    named
 }
 
 fn lines(starts: &[S]) -> Vec<String> {
@@ -419,7 +428,7 @@ fn a_line_an_earlier_filter_wrote_is_not_read_into_the_table() {
         panic!("not a start");
     };
     let mut table = Table::default();
-    let p = table.start(0, line.as_bytes(), seq, &start);
+    let (p, _) = table.start(0, line.as_bytes(), seq, &start);
     assert_eq!(
         (p.found, p.cause),
         (Found::Nothing, Some(Cause::CollectorDoesNotKeep))
@@ -1005,9 +1014,42 @@ fn a_log_file_deleted_since_the_look_is_passed_over_and_an_unreadable_one_fails(
     let (files, _) = events::list(&dir).unwrap();
     let k = files.iter().position(|f| f.name == F2).unwrap();
     let a = log.at(F2, 1);
-    let place = || Table::default().place(&dir, &files, k, a.inode, a.offset);
+    let place = || {
+        let mut state = crate::sequences::State::default();
+        let mut walk = events::Walk::idle(&mut state);
+        Table::default().place(&dir, &files, k, a.inode, a.offset, &mut walk)
+    };
     std::fs::set_permissions(dir.join(F1), std::fs::Permissions::from_mode(0o000)).unwrap();
     assert!(place().is_err());
     std::fs::remove_file(dir.join(F1)).unwrap();
     assert!(place().is_ok());
+}
+
+#[test]
+fn a_parent_is_named_by_its_start_time_only_while_the_table_holds_the_process_that_drew_its_token()
+{
+    // A sequence keys a parent by its pid and start time only when the token's version lies from
+    // the lowest known to be that process to its latest; any other token, as after the pid was
+    // taken by another process, names the parent by the token alone, never by another's start.
+    let log = Log::new("parents-named");
+    log.add(
+        F1,
+        &lines(&[
+            exec(1, 500, 10, "/bin/sh").started(T0),
+            exec(2, 601, 20, "/bin/a").by(500, 10),
+            exec(3, 602, 22, "/bin/b").by(500, 9),
+            exec(4, 603, 24, "/bin/c").by(500, 8),
+            exec(5, 500, 30, "/bin/sh").started(T1),
+            exec(6, 604, 32, "/bin/d").by(500, 10),
+            exec(7, 605, 34, "/bin/e").by(500, 30),
+        ]),
+    );
+    let named = |n| read_named(&mut Table::default(), &log.dir(), &log.at(F1, n)).1;
+    let (t0, t1) = (crate::sequences::nanos(T0), crate::sequences::nanos(T1));
+    assert!(t0.is_some() && t0 != t1);
+    assert_eq!(named(1), t0);
+    assert_eq!(named(2), t0, "the version before its exec");
+    assert_eq!(named(3), None, "below any version known to be it");
+    assert_eq!(named(5), None, "the pid is another process now");
+    assert_eq!(named(6), t1);
 }
