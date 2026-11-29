@@ -5319,7 +5319,7 @@ fn no_list_on_any_page_says_nothing_is_there_when_what_fills_it_was_not_read_in_
         "</span>read in full",
         "</span>compared at every check",
         "None is known in the packages",
-        "none is known to be used in attacks",
+        "none of these is known to be used in attacks",
     ] {
         assert!(!pages.contains(absence), "{absence}: {pages}");
     }

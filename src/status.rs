@@ -743,12 +743,13 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
             .push((crate::covered::EVENTS, l.last_day.starts, "events"));
     }
     this_mac.failed = failed;
-    let not_covered = crate::covered::not_covered(
+    let not_covered = crate::covered::not_covered_at(
         conn,
         &coverage,
         &problems,
         catalogue(conn)?.as_ref(),
         event_level.as_ref(),
+        now,
     )?;
     Ok(State {
         watcher,

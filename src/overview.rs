@@ -1513,7 +1513,7 @@ fn counted(screen: &Screen, s: &v1::Status, f: &v1::FinishedCheck) -> Vec<(&'sta
                             Said::given(f.reason_text.as_deref().unwrap_or_default()).quoted();
                         match f.read_at {
                             Some(at) => format!(
-                                "{} not read: {reason}; the {held}, read {}, stay in force",
+                                "{} not read: {reason}; the {held}, read {}, are kept",
                                 f.ecosystem,
                                 screen.time(at, now)
                             ),

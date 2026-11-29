@@ -1453,6 +1453,13 @@ fn connection(s: &SocketInfo, pid: i32, start: i64) -> Option<Connection> {
     })
 }
 
+/// This user's list of processes holds the one reading it, so a list without it, empty or cut,
+/// failed: that one is counted as a process that could not be read, and the reading is never a
+/// full one of no programs.
+fn without_self(mine: &HashSet<i32>) -> usize {
+    usize::from(!mine.contains(&(std::process::id() as i32)))
+}
+
 /// Reads this user's processes and their internet sockets now.
 pub fn read_system(at: i64) -> Reading {
     // SAFETY: plain calls without arguments.
@@ -1464,7 +1471,7 @@ pub fn read_system(at: i64) -> Reading {
         processes: Vec::new(),
         connections: Vec::new(),
         other_users: all.iter().filter(|p| !mine.contains(p)).copied().collect(),
-        unreadable: 0,
+        unreadable: without_self(&mine),
         ended: 0,
         sockets_unreadable: 0,
         arguments_layout_unknown: false,
