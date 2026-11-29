@@ -2608,4 +2608,16 @@ mod tests {
             "{piped}"
         );
     }
+
+    #[test]
+    fn the_parents_line_of_matches_is_drawn_only_when_program_starts_were_read() {
+        // How the parents of program starts were found says nothing of a reading that read none.
+        let mut m = matches_of("odd");
+        m.evaluated = Some(v1::Evaluated {
+            parents_seen: Some(v1::ParentsSeen::default()),
+            ..Default::default()
+        });
+        let text = matches(&m, false, &Screen::pipe());
+        assert!(!text.contains("  Parents "), "{text}");
+    }
 }

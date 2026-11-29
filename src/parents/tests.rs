@@ -748,6 +748,17 @@ fn a_line_is_given_the_same_parent_however_the_log_was_read() {
             log.add(file, &[line]);
             evaluator_reads(&mut evaluator, &steps);
         }
+        // A line left unfinished at the end of a file, never finished once the next file is
+        // written: a reading passes it, and so does a table built again past it.
+        if file == F2 {
+            use std::io::Write;
+            let mut f = (std::fs::OpenOptions::new().append(true))
+                .open(log.dir().join(F2))
+                .unwrap();
+            f.write_all(br#"{"schema_version":1,"version":10,"seq_num":"#)
+                .unwrap();
+            evaluator_reads(&mut evaluator, &steps);
+        }
     }
     let once = check_reads(&store_of(&log, "once"), &log.root);
     assert!(once != Table::default());
@@ -875,4 +886,108 @@ fn a_kept_table_gives_the_parent_a_table_built_again_gives() {
     for a in log.lines() {
         assert_eq!(read(&mut kept, &dir, &a), log.parent_at(&a), "{a:?}");
     }
+}
+
+/// A kept table brought to a later place reads only the lines past where it stands: a file it
+/// read whole is not read again, and the file it stands in, written to again since, is read on
+/// from where it stood, so the evaluator does not read the whole log at each step. Here the
+/// oldest file can no longer be opened once it was read, and every later start is given the
+/// parent a table built from nothing gave while it could.
+#[test]
+fn a_kept_table_never_reads_again_a_file_it_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let log = Log::new("parents-onward");
+    varied(&log);
+    let dir = log.dir();
+    let at = log.lines();
+    let later = at.iter().position(|a| a.file == RUN2).unwrap();
+    let mut kept = Table::default();
+    for a in &at[..later] {
+        read(&mut kept, &dir, a);
+    }
+    log.add(F2, &lines(&[exec(12, 420, 9420, "/usr/bin/make")]));
+    let given: Vec<Parent> = at[later..].iter().map(|a| log.parent_at(a)).collect();
+    let mode = |m| std::fs::set_permissions(dir.join(F1), std::fs::Permissions::from_mode(m));
+    mode(0o000).unwrap();
+    let read_on: Vec<Parent> = at[later..]
+        .iter()
+        .map(|a| read(&mut kept, &dir, a))
+        .collect();
+    mode(0o644).unwrap();
+    assert_eq!(read_on, given);
+}
+
+/// Reading on in the file the table stands in never reads its lines again, which would take the
+/// numbers seen again for a restart of the collector: a start forked before the oldest line kept
+/// is given that cause whether the table was kept or built again.
+#[test]
+fn reading_on_in_a_file_never_takes_its_lines_again_for_a_restart() {
+    let log = Log::new("parents-onward-cause");
+    let child = exec(2, 402, 9403, "/usr/bin/git")
+        .by(401, 8000)
+        .before("/bin/zsh", 8999);
+    log.add(F1, &lines(&[earlier(1), child]));
+    let mut kept = Table::default();
+    read(&mut kept, &log.dir(), &log.at(F1, 0));
+    let p = read(&mut kept, &log.dir(), &log.at(F1, 1));
+    assert_eq!(
+        (p.found, p.cause),
+        (Found::Nothing, Some(Cause::ParentStartNotInLog))
+    );
+    assert_eq!(p, log.parent(F1, 1));
+}
+
+/// The child's line `child` as read, for the parent's token it names.
+fn read_start(child: &S) -> ProcessStart {
+    let Ok(events::Line::Exec { start, .. }) = events::line(child.line().as_bytes()) else {
+        panic!("not a start");
+    };
+    *start
+}
+
+/// A parent's arguments read again from its own line come with the length of that line, its
+/// newline counted, which an answer's budget counts as it counts the match's own line.
+#[test]
+fn a_parent_s_arguments_come_with_the_length_of_its_line() {
+    let log = Log::new("parents-arguments");
+    let child = exec(3, 402, 9403, "/usr/bin/git").by(401, 9401);
+    log.add(F1, &lines(&[earlier(1), zsh(2), child.clone()]));
+    let token = read_start(&child).who.parent;
+    let given = arguments(&log.root, &log.at(F1, 1), &token).unwrap();
+    let args = vec!["-zsh".to_string(), "-l".to_string()];
+    assert_eq!(given, Ok((args, zsh(2).line().len() + 1)));
+}
+
+/// A parent's line in a log file that is there and cannot be read is a failure, never a line
+/// gone: a reading that failed is not said as the parent's start having left the log.
+#[test]
+fn a_parent_s_line_that_cannot_be_read_fails_and_is_never_gone() {
+    use std::os::unix::fs::PermissionsExt;
+    let log = Log::new("parents-unreadable");
+    let child = exec(3, 402, 9403, "/usr/bin/git").by(401, 9401);
+    log.add(F1, &lines(&[earlier(1), zsh(2), child.clone()]));
+    let (at, token) = (log.at(F1, 1), read_start(&child).who.parent);
+    let mode = |m| std::fs::set_permissions(log.dir().join(F1), std::fs::Permissions::from_mode(m));
+    mode(0o000).unwrap();
+    let given = arguments(&log.root, &at, &token);
+    mode(0o644).unwrap();
+    assert!(given.is_err(), "{given:?}");
+}
+
+/// A log file deleted since the look that listed it is passed over, as not there; one that is
+/// there and cannot be read fails the reading, and is never taken as holding no start.
+#[test]
+fn a_log_file_deleted_since_the_look_is_passed_over_and_an_unreadable_one_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let log = Log::new("parents-listed");
+    varied(&log);
+    let dir = log.dir();
+    let (files, _) = events::list(&dir).unwrap();
+    let k = files.iter().position(|f| f.name == F2).unwrap();
+    let a = log.at(F2, 1);
+    let place = || Table::default().place(&dir, &files, k, a.inode, a.offset);
+    std::fs::set_permissions(dir.join(F1), std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(place().is_err());
+    std::fs::remove_file(dir.join(F1)).unwrap();
+    assert!(place().is_ok());
 }

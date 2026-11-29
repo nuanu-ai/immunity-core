@@ -665,15 +665,13 @@ fn parent_seen(
     p: &crate::parents::Parent,
     token: &events::Identity,
 ) -> Result<(v1::ParentSeen, usize), String> {
-    use crate::parents::{Cause, Found};
+    use crate::parents::Found;
     let none = || Args(Vec::new());
     let (args, cause, len) = match (p.found, &p.at) {
         (Found::OwnStart, Some(at)) => match crate::parents::arguments(root, at, token)? {
             Ok((args, len)) => (Args::raw(&args), None, len),
             Err(cause) => (none(), Some(cause), 0),
         },
-        // A start the record keeps no place for cannot be read again.
-        (Found::OwnStart, None) => (none(), Some(Cause::LineGone), 0),
         _ => (none(), p.cause, 0),
     };
     let seen = v1::ParentSeen {
