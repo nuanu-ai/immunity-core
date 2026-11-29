@@ -51,10 +51,11 @@
 //! A pending sequence holds where its events are and when it began: places, hashes and times,
 //! never an event or a command line.
 
+use crate::events::{IDENTITY, Keeps};
 use crate::sigma::unknown::Answer;
-use crate::sigma::{Kind, Rules, Schema, Subject};
+use crate::sigma::{Kind, Reason, Rules, Schema, Subject};
 use serde_norway::Value;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// How far back, in milliseconds, a line's time may step before it is taken for the clock set
@@ -156,22 +157,6 @@ fn span(text: &str) -> Option<i64> {
     (ms > 0 && ms <= LONGEST).then_some(ms)
 }
 
-impl Correlation {
-    /// The fields the step `id` is keyed by, each once, in order of their names, as a translated
-    /// step states them (`step_keys`).
-    pub fn names(&self, id: &str) -> Vec<String> {
-        let mut names: Vec<String> = (self.group_by.iter())
-            .filter_map(|g| match self.aliases.get(g) {
-                Some(by_step) => by_step.get(id).cloned(),
-                None => Some(g.clone()),
-            })
-            .collect();
-        names.sort();
-        names.dedup();
-        names
-    }
-}
-
 /// What a sequence's key is made of, by field.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Field {
@@ -193,10 +178,15 @@ pub(crate) enum Field {
 }
 
 impl Field {
-    /// Whether it is read from who a process is, which only a collector that keeps `identity`
-    /// writes.
-    fn who(self) -> bool {
-        matches!(self, Field::Process | Field::Parent | Field::User)
+    /// What of `crate::events::KEEPS` its collector must have kept for it to be on a line of
+    /// `kind`, `name` its name: who a process is, which only a collector that keeps `identity`
+    /// writes; for a field of the line's own, what its schema says fills it (`sigma::keeps`).
+    fn keep(self, name: &str, kind: Kind, schema: &Schema) -> Keeps {
+        match self {
+            Field::Process | Field::Parent | Field::User => IDENTITY,
+            Field::Given(_) => crate::sigma::keeps(schema, kind, name),
+            Field::Host | Field::Pid | Field::ParentPid => 0,
+        }
     }
 }
 
@@ -228,82 +218,83 @@ pub(crate) struct Sequence {
     /// For each step, the fields of its key, in the order of `group-by`.
     pub keys: Vec<Vec<Field>>,
     pub maxspan: i64,
-    /// The keys read from who a process is, which only a collector that keeps `identity` writes,
-    /// by their names.
-    pub who: Vec<String>,
-}
-
-/// Why a correlation cannot be evaluated as a sequence of its documents.
-#[derive(Debug, PartialEq)]
-pub(crate) enum Refused {
-    /// It names a step no document of the file is, or an alias that does not name every step.
-    NotRead(String),
-    /// Keys the events of some step do not give.
-    Fields(Vec<String>),
+    /// What of `crate::events::KEEPS` its keys need the collector to have kept, and those keys by
+    /// their names. A key the collector did not keep is absent on every line and its step never
+    /// matches, so the rule needs them as a rule needs the fields its conditions read.
+    pub needs: Keeps,
+    pub needs_fields: BTreeSet<String>,
 }
 
 /// The sequence `c` makes of the file's step documents, each its id, its place among
-/// `Rules::steps` and its kind, under `schema`.
+/// `Rules::steps`, its kind and the fields of its key as a translated step states them
+/// (`step_keys`), under `schema`; or why it cannot be evaluated.
 pub(crate) fn sequence(
     c: &Correlation,
-    docs: &[(String, usize, Kind)],
+    docs: &[(String, usize, Kind, Option<Vec<String>>)],
     schema: &Schema,
-) -> Result<Sequence, Refused> {
-    let (mut lacking, mut who) = (Vec::new(), Vec::new());
-    let (mut steps, mut keys) = (Vec::new(), Vec::new());
+) -> Result<Sequence, Reason> {
+    let not_read = |said: String| Err(Reason::NotParsed(said));
+    let (mut lacking, mut needs, mut needs_fields) = (BTreeSet::new(), 0, BTreeSet::new());
+    let (mut steps, mut keys, mut stated) = (Vec::new(), Vec::new(), true);
     for id in &c.steps {
-        let Some((_, at, kind)) = docs.iter().find(|(d, _, _)| d == id) else {
-            return Err(Refused::NotRead(format!(
-                "no document of the file is the step {id}"
-            )));
+        let Some((_, at, kind, said)) = docs.iter().find(|(d, ..)| d == id) else {
+            return not_read(format!("no document of the file is the step {id}"));
         };
-        let mut key = Vec::new();
+        let (mut names, mut key) = (Vec::new(), Vec::new());
         for g in &c.group_by {
-            let name = match c.aliases.get(g) {
-                Some(by_step) => by_step.get(id).ok_or_else(|| {
-                    Refused::NotRead(format!("the alias {g} names no field for the step {id}"))
-                })?,
+            let name = match c.aliases.get(g).map(|by_step| by_step.get(id)) {
+                Some(Some(name)) => name,
+                Some(None) => {
+                    return not_read(format!("the alias {g} names no field for the step {id}"));
+                }
                 None => g,
             };
             match field(name, *kind, schema) {
                 Some(f) => {
-                    if f.who() && !who.contains(name) {
-                        who.push(name.clone());
+                    let keep = f.keep(name, *kind, schema);
+                    if keep != 0 {
+                        needs |= keep;
+                        needs_fields.insert(name.clone());
                     }
                     key.push(f);
                 }
-                None => lacking.push(name.clone()),
+                None => drop(lacking.insert(name.clone())),
             }
+            names.push(name.as_str());
         }
+        // A translated step states the fields of its key, each once, in order of their names.
+        names.sort();
+        names.dedup();
+        stated &= said.as_ref().is_none_or(|s| *s == names);
         steps.push(*at);
         keys.push(key);
     }
-    if let Some((id, _, _)) = docs.iter().find(|(d, _, _)| !c.steps.contains(d)) {
-        return Err(Refused::NotRead(format!(
-            "the document {id} is no step of the correlation"
-        )));
+    if let Some((id, ..)) = docs.iter().find(|(d, ..)| !c.steps.contains(d)) {
+        return not_read(format!("the document {id} is no step of the correlation"));
     }
     if let Some(alias) = c.aliases.keys().find(|a| !c.group_by.contains(a)) {
-        return Err(Refused::NotRead(format!(
-            "the alias {alias} is no key of group-by"
-        )));
+        return not_read(format!("the alias {alias} is no key of group-by"));
     }
     let named = c.aliases.values().flat_map(|by_step| by_step.keys());
     if let Some(id) = named.into_iter().find(|id| !c.steps.contains(id)) {
-        return Err(Refused::NotRead(format!(
+        return not_read(format!(
             "an alias names {id}, which is no step of the correlation"
-        )));
+        ));
     }
     if !lacking.is_empty() {
-        lacking.sort();
-        lacking.dedup();
-        return Err(Refused::Fields(lacking));
+        return Err(Reason::NeedsFields(lacking.into_iter().collect()));
+    }
+    if !stated {
+        return not_read(
+            "a step's `step_keys` are not the fields the correlation keys it by".into(),
+        );
     }
     Ok(Sequence {
         steps,
         keys,
         maxspan: c.maxspan,
-        who,
+        needs,
+        needs_fields,
     })
 }
 
@@ -498,8 +489,6 @@ pub(crate) struct Taken {
 /// The state of the sequences at a place in the log, as the lines before it make it.
 #[derive(Debug, Default)]
 pub(crate) struct State {
-    /// A line was taken since the state was built: the first is the start of the log.
-    fed: bool,
     /// The run of the filter the last line's file belongs to (`events::Key::run`).
     run: Option<u64>,
     /// The latest time read since the last restart or clock set back, in milliseconds: where the
@@ -511,16 +500,13 @@ pub(crate) struct State {
     /// The last number read of program starts, and of each kind of file event.
     starts: Option<u64>,
     files: [Option<u64>; 2],
-    /// Lines judged at or before this time are in the shadow.
-    shadow: Option<i64>,
-    /// A cause of a shadow was read where no time was: it opens at the next time read, and every
+    /// Lines judged at or before this time are in the shadow. `None` is a cause read where no
+    /// time was, the start of the log the first: its shadow opens at the next time read, and every
     /// line until then is in it.
-    owed: bool,
+    shadow: Option<i64>,
     pending: HashMap<Group, Pending>,
-    /// Every group once, with when its first event was as it was made, to drop it once that is
-    /// more than the window before the clock: in the order made, so one is dropped once those made
-    /// before it are, which only keeps it longer, and a pending past its span never completes.
-    expiry: VecDeque<(i64, Group)>,
+    /// The clock when `pending` was last swept (`sweep`).
+    swept: Option<i64>,
 }
 
 impl State {
@@ -534,17 +520,15 @@ impl State {
     /// nothing is joined across; the clock, set back or going on; the numbering; and whether a
     /// shadow opens. Every line read or walked past is taken in, in the order of the log.
     pub fn begin(&mut self, window: i64, run: u64, facts: &Facts) {
-        let mut cause = !self.fed;
-        self.fed = true;
         // A new run of the filter, or a program start's number at or below the last, is a restart
         // of the collector or a boot, as the memory of processes takes it.
         let restarted =
             matches!(facts.numbered, Numbered::Start(n) if self.starts.is_some_and(|l| n <= l));
-        // A shadow's end is a time on the clock before: one set back or started again ends it.
+        // A shadow's end is a time on the clock before: one set back or started again ends it, and
+        // either is a cause.
         if self.run.is_some_and(|r| r != run) || restarted {
             self.clear();
             (self.clock, self.starts, self.files, self.shadow) = (None, None, [None; 2], None);
-            cause = true;
         }
         (self.run, self.at) = (Some(run), facts.time);
         if let Some(t) = facts.time {
@@ -552,75 +536,69 @@ impl State {
                 Some(c) if t < c - TAU => {
                     self.clear();
                     (self.clock, self.shadow) = (Some(t), None);
-                    cause = true;
                 }
                 c => self.clock = Some(c.map_or(t, |c| c.max(t))),
             }
         }
-        match facts.numbered {
-            Numbered::Start(n) => {
-                cause |= self.starts.is_some_and(|l| n > l + 1);
-                self.starts = Some(n);
-            }
-            Numbered::File(k, n) => {
-                cause |= self.files[k].is_some_and(|l| n != l + 1);
-                self.files[k] = Some(n);
-            }
-            Numbered::None => {}
+        let gap = match facts.numbered {
+            Numbered::Start(n) => self.starts.replace(n).is_some_and(|l| n > l + 1),
+            Numbered::File(k, n) => self.files[k].replace(n).is_some_and(|l| n != l + 1),
+            Numbered::None => false,
+        };
+        // A gap in the numbering is a cause, and so is a line with no time of its own, which was
+        // not read, as the filter's marker: what it stands for happened before the next time read.
+        // A shadow that waits for a time opens at this line's. Every reader takes this from the
+        // line's head, whether it evaluates the line or walks past it.
+        if gap || facts.time.is_none() || self.shadow.is_none() {
+            self.cause(window);
         }
-        // A line with no time of its own was not read, as the filter's marker: what it stands for
-        // happened before the next time read. Every reader takes it from the line's head, whether
-        // it evaluates the line or walks past it.
-        self.owed |= cause || facts.time.is_none();
-        self.settle(window);
-        self.expire(window);
+        self.sweep(window);
     }
 
     /// The line just taken in could not be read, or its event made out: a shadow opens, at its
     /// time when its head gave one (`begin`), else at the next time read.
     pub fn unreadable(&mut self, window: i64) {
-        self.owed = true;
-        self.settle(window);
+        self.cause(window);
     }
 
     /// A line was lost before its head could be read, as one too long to keep or the unfinished
     /// end of a file: its time is not known, so its shadow opens at the next time read.
     pub fn lost(&mut self) {
-        (self.at, self.owed) = (None, true);
+        (self.at, self.shadow) = (None, None);
     }
 
-    /// A shadow owed opens at the clock when the line just taken in has a time of its own: what
-    /// was lost happened before it, so for as long as the window after it a step may be missing.
-    fn settle(&mut self, window: i64) {
-        if let (true, Some(_), Some(c)) = (self.owed, self.at, self.clock) {
-            self.shadow = self.shadow.max(Some(c + window));
-            self.owed = false;
-        }
+    /// A cause of a shadow on the line just taken in. With a time of its own the shadow runs to the
+    /// window after the clock, never ending earlier than it did: what was lost happened before it,
+    /// so until then a step may be missing. Without one it opens at the next time read.
+    fn cause(&mut self, window: i64) {
+        self.shadow = match (self.at, self.clock) {
+            (Some(_), Some(c)) => self.shadow.max(Some(c + window)),
+            _ => None,
+        };
     }
 
-    /// Drops the groups whose first event is more than the window before the clock: an event
-    /// judged later is at most τ before the clock, so none of them can complete, nor change what
-    /// completes. A group whose pending was taken over by a newer one goes back in the queue with
-    /// the newer one's time.
-    fn expire(&mut self, window: i64) {
+    /// Once the clock is more than the window past the last sweep, drops every pending sequence
+    /// whose first event is more than the window before it. An event judged later is at most τ
+    /// before the clock, so a pending dropped could complete nothing. One kept past its window
+    /// changes no answer either: a step that takes it finds it past its span, completes nothing
+    /// and drops it, as a step that found nothing would; a newer one replaces it in its group. So
+    /// a pending lives at most two windows after its first event, and what is pending is bounded by
+    /// the events of the last two windows, while the map, which can hold a group for every key in
+    /// the window, is walked once a window and not on every line.
+    fn sweep(&mut self, window: i64) {
         let Some(c) = self.clock else { return };
-        while let Some((first, _)) = self.expiry.front() {
-            if *first >= c - window {
-                break;
-            }
-            let (_, group) = self.expiry.pop_front().expect("looked at above");
-            match self.pending.get(&group).map(|p| p.first) {
-                Some(first) if first >= c - window => self.expiry.push_back((first, group)),
-                Some(_) => drop(self.pending.remove(&group)),
-                None => {}
-            }
+        if self.swept.is_some_and(|s| c - s <= window) {
+            return;
         }
+        self.pending.retain(|_, p| p.first >= c - window);
+        self.swept = Some(c);
     }
 
-    /// Every sequence pending is dropped.
+    /// Every sequence pending is dropped. The next line sweeps from its own clock, so a clock set
+    /// back does not put the next sweep off.
     fn clear(&mut self) {
         self.pending.clear();
-        self.expiry.clear();
+        self.swept = None;
     }
 
     /// Where the matcher's clock stands: the time a line just taken in is taken at.
@@ -631,8 +609,8 @@ impl State {
     /// Whether the line just taken in is in the shadow. A line before any time, or after a cause
     /// whose shadow waits for the next time read, is.
     pub fn shadowed(&self) -> bool {
-        match self.clock {
-            Some(c) if !self.owed => self.shadow.is_some_and(|s| c <= s),
+        match (self.clock, self.shadow) {
+            (Some(c), Some(s)) => c <= s,
             _ => true,
         }
     }
@@ -683,12 +661,7 @@ impl State {
                 }
                 let mut places = places;
                 places.push(place());
-                let group = (r, k, key);
-                // A group's entry stands for whatever is pending in it (`expire`).
-                if !self.pending.contains_key(&group) {
-                    self.expiry.push_back((first, group.clone()));
-                }
-                self.pending.insert(group, Pending { first, places });
+                self.pending.insert((r, k, key), Pending { first, places });
             }
             any_not_judged |= not_judged;
             match done {
@@ -700,16 +673,9 @@ impl State {
         // An event that may have been a step may have begun or moved a sequence: for the window
         // after it a completion may be missing, whoever reads the line.
         if any_not_judged {
-            self.owed = true;
-            self.settle(window);
+            self.cause(window);
         }
         taken
-    }
-
-    /// How many entries the queue of expiry holds, for the tests' look inside.
-    #[cfg(test)]
-    pub fn queued(&self) -> usize {
-        self.expiry.len()
     }
 
     /// How many sequences are pending, and every place they hold, for the tests' look inside.

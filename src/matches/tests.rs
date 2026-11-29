@@ -1229,6 +1229,28 @@ fn a_sequence_rule_is_told_as_not_watching_without_who_the_processes_are_or_its_
 }
 
 #[test]
+fn a_sequence_rule_keyed_by_a_field_its_collector_did_not_keep_is_told_as_not_watching() {
+    // A file step keyed by the signer of the process that did it: only a collector that keeps
+    // signatures writes it, and without it the key is absent on every line and the step never
+    // matches, so the rule is handed over as judging nothing, never left quiet.
+    use crate::sequences::tests::{invented, rule_file};
+    let on = Arrival::Kept(Some(1));
+    let all = Arrivals::from([on, on, on, on, on]);
+    let unsigned = Arrivals::from([on, on, Arrival::NotKept, on, Arrival::NotKept]);
+    let key = "process.code_signature.signing_id";
+    let rules = invented(&[rule_file("sg", &["f:x.txt", "f:y.txt"], &[key], "9s")]);
+    assert!(unevaluated(rules, &Ok(()), Some(&all), None).is_empty());
+    let listed = unevaluated(rules, &Ok(()), Some(&unsigned), None);
+    assert_eq!(
+        (listed[0].reason, listed[0].fields_text.clone()),
+        (
+            v1::UnevaluatedReason::NotCollected as i32,
+            vec![key.to_string()]
+        )
+    );
+}
+
+#[test]
 fn a_sequence_rule_needs_what_each_of_its_steps_needs_and_is_named_for_a_line_of_any_of_their_kinds()
  {
     use crate::events::Lacked;
@@ -1236,18 +1258,20 @@ fn a_sequence_rule_needs_what_each_of_its_steps_needs_and_is_named_for_a_line_of
     use crate::sigma::Kind;
     let on = Arrival::Kept(Some(1));
     let no_identity = Arrivals::from([Arrival::NotKept, on, on, Arrival::NotKept, on]);
-    // Both steps read the parent's arguments, so both need who the processes are.
-    let parent = |id: &str, key: &str| {
-        let both = rule_file(id, &["a", "b"], &[key], "9s");
-        let read = |s: String, step: &str| {
-            s.replace(
-                &format!("process.command_line|contains: ' {step} '"),
-                &format!("process.command_line|contains: ' {step} '\n    process.parent.args: 'x'"),
-            )
-        };
-        invented(&[read(read(both, "a"), "b")])
+    // One step reads the parent's arguments, the first or the second, so the rule needs who the
+    // processes are.
+    let parent = |id: &str, key: &str, step: &str| {
+        invented(&[rule_file(id, &["a", "b"], &[key], "9s").replace(
+            &format!("process.command_line|contains: ' {step} '"),
+            &format!("process.command_line|contains: ' {step} '\n    process.parent.args: 'x'"),
+        )])
     };
-    for rules in [parent("ph", "host.id"), parent("pp", "process.entity_id")] {
+    let keyed = [
+        parent("pa", "host.id", "a"),
+        parent("pb", "host.id", "b"),
+        parent("pp", "process.entity_id", "b"),
+    ];
+    for rules in keyed {
         assert!(rules.rules[0].reads_parent_args());
         assert!(unevaluated(rules, &Ok(()), Some(&no_identity), None).len() == 1);
     }
