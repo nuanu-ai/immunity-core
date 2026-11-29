@@ -111,7 +111,7 @@ message ProgramStart {
   // `platform_binary`, since 1.13.0.
   // After a fork or `posix_spawn` that program is the parent's; after an `exec` without a fork
   // it is a wrapper that replaced itself, such as `nohup` or `env`. Absent when the log does not
-  // give its program.
+  // give its program. No rule reads it since 1.43.0: the rules read `parent_seen`.
   Process instigator = 4;
   // `event.exec.target.ppid`.
   optional int64 parent_pid = 5;
@@ -141,8 +141,12 @@ message ProgramStart {
   // group's leader. Since 1.12.0.
   optional int64 process_group_id = 12;
   // The parent `parent` names, as the core's evaluator found it when it read this line, with its
-  // program and its arguments where they are known. Given only in `Matches`: absent in a
-  // finding's evidence and in a verdict, which do not keep it. No rule reads it. Since 1.42.0.
+  // program and its arguments where they are known. The rules read it as the parent: its program
+  // as `ParentImage`, `process.parent.executable` and `process.parent.name`, and its arguments as
+  // `process.parent.args`, `process.parent.args_count` and `process.parent.command_line`. Since
+  // 1.42.0. In a finding's evidence it is the parent the rule judged the start by, its arguments
+  // as they were kept, cut; in a `verdict.suspicious` finding's evidence the parent the record
+  // kept with the match; absent in evidence kept before 1.43.0. Since 1.43.0.
   ParentSeen parent_seen = 13;
 }
 

@@ -14059,6 +14059,8 @@ fn each_link_on_the_summary_shows_what_its_label_says_first_thing_on_arrival() {
 #[test]
 fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_while_nothing_feeds_them()
  {
+    /// The rules checked in full that read a program start's parent.
+    const PARENT_RULES: usize = 50;
     // The pages list the published rules. While the event level does not run nothing
     // feeds them program starts: no page says a rule is watching, a rule that is not checked
     // is never listed among the checked, and the counts are the status's. Once it runs, the
@@ -14150,14 +14152,23 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
         ),
         (
             &serde_json::json!(true),
-            &serde_json::json!(n(&r["evaluated"]) - n(&r["file_rules"])),
+            &serde_json::json!(n(&r["evaluated"]) - n(&r["file_rules"]) - PARENT_RULES),
             &serde_json::json!(false)
         ),
         "{r}"
     );
+    // Beside the rules for files, the rules that read a program start's parent do not watch:
+    // this earlier collector's line does not keep who each process is, by which it is found.
+    let not_watching = r["not_watching"].as_array().unwrap();
+    let not_kept = (not_watching.iter())
+        .filter(|w| {
+            w["reason"] == "collector_does_not_keep"
+                && w["not_arriving"] == serde_json::json!(["identity"])
+        })
+        .count();
     assert_eq!(
-        r["not_watching"].as_array().unwrap().len(),
-        n(&r["file_rules"])
+        (not_watching.len(), not_kept),
+        (n(&r["file_rules"]) + PARENT_RULES, PARENT_RULES)
     );
     let pages = view_pages(&w.store());
     let page = &pages
@@ -14165,21 +14176,22 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
         .find(|(p, _)| p.ends_with("view/rules.html"))
         .unwrap()
         .1;
-    let told = "The event level is on, so 162 of them are watching every program start on this Mac, and 28 more are checked in part. The 11 rules for files created or renamed are not watching: the collector installed here records program starts only, and installing the event level again adds file events. In the last day they matched 1 time.";
+    let told = "The event level is on, so 112 of them are watching every program start on this Mac, and 28 more are checked in part. The 11 rules for files created or renamed are not watching: the collector installed here records program starts only, and installing the event level again adds file events. In the last day they matched 1 time.";
     let text = &page[page.find("<main>").unwrap()..];
     assert!(text.contains(told), "{text}");
-    // Watching is said twice above, and each rule for file events says it does not.
+    // Watching is said twice above, and each rule for file events, and each that reads a parent,
+    // says it does not.
     let unwatched = "<p class=\"missing\">Not watching on this Mac: the collector installed here records program starts only.";
     assert_eq!(text.matches(unwatched).count(), n(&r["file_rules"]));
     assert_eq!(
         text.matches("watch").count(),
-        2 + n(&r["file_rules"]),
+        2 + n(&r["file_rules"]) + PARENT_RULES,
         "{text}"
     );
     let summary = section(&pages[0].1, "as-it-happens");
     assert!(
         summary
-            .contains("<span class=\"st\">Rules watching now</span><span class=\"sv\" data-live=\"watching\">162</span>"),
+            .contains("<span class=\"st\">Rules watching now</span><span class=\"sv\" data-live=\"watching\">112</span>"),
         "{summary}"
     );
     assert!(!summary.contains("data-live=\"files\""), "{summary}");
@@ -14192,7 +14204,7 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
     let quiet = "<p class=\"meta\">No match in the last day.</p>";
     assert_eq!(
         section(page, "evaluated").matches(quiet).count(),
-        n(&r["evaluated"]) - n(&r["file_rules"]) - 1
+        n(&r["evaluated"]) - n(&r["file_rules"]) - PARENT_RULES - 1
     );
     // No rule checked in part: it is never counted as watching.
     assert_eq!(section(page, "in-part").matches(quiet).count(), 0);
@@ -14259,12 +14271,15 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
         "collects",
         r#"["/usr/bin/eslogger","exec","create","rename"]"#,
     );
-    let created = r#"{"schema_version":1,"seq_num":1,"time":"2026-10-04T00:00:03Z","process":{"executable":{"path":"/usr/bin/touch"}},"event":{"create":{"destination":"/Users/example/notes.txt"}}}"#;
+    // It writes as a collector does now, keeping who each process is, which the rules that read
+    // a parent wait for.
+    let kept = r#"{"schema_version":1,"version":10,"seq_num":2,"global_seq_num":2,"time":"2026-10-04T00:00:02.500000Z","process":{"executable":{"path":"/bin/zsh"},"audit_token":{"pid":401,"pidversion":9401,"euid":501,"egid":20,"ruid":501,"rgid":20},"start_time":"2026-10-04T00:00:01.900000Z","signing_id":"com.apple.zsh","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385},"event":{"exec":{"args":["ls"],"cwd":{"path":"/tmp"},"script":null,"target":{"executable":{"path":"/bin/ls"},"audit_token":{"pid":403,"pidversion":9403,"euid":501,"egid":20,"ruid":501,"rgid":20},"start_time":"2026-10-04T00:00:02.400000Z","parent_audit_token":{"pid":401,"pidversion":9401},"responsible_audit_token":{"pid":300,"pidversion":9300},"group_id":401,"ppid":401,"signing_id":"com.apple.ls","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385}}}}"#;
+    let created = r#"{"schema_version":1,"seq_num":1,"time":"2026-10-04T00:00:03Z","process":{"executable":{"path":"/usr/bin/touch"},"audit_token":{"pid":404,"pidversion":9404,"euid":501,"egid":20,"ruid":501,"rgid":20},"start_time":"2026-10-04T00:00:02.900000Z","signing_id":"com.apple.touch","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385},"event":{"create":{"destination":"/Users/example/notes.txt"}}}"#;
     put(
         &w.sys
             .join("Library/Application Support/ai.nuanu.immunity.core/event-level/log"),
         "exec-20261004T00.jsonl",
-        &format!("{dd}\n{again}\n{created}\n"),
+        &format!("{dd}\n{again}\n{kept}\n{created}\n"),
     );
     w.run();
     let r = status_json(&w.store())["rules"].clone();

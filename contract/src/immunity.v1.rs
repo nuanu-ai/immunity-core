@@ -379,7 +379,7 @@ pub struct ProgramStart {
     /// `platform_binary`, since 1.13.0.
     /// After a fork or `posix_spawn` that program is the parent's; after an `exec` without a fork
     /// it is a wrapper that replaced itself, such as `nohup` or `env`. Absent when the log does not
-    /// give its program.
+    /// give its program. No rule reads it since 1.43.0: the rules read `parent_seen`.
     #[prost(message, optional, tag = "4")]
     pub instigator: ::core::option::Option<Process>,
     /// `event.exec.target.ppid`.
@@ -418,8 +418,12 @@ pub struct ProgramStart {
     #[prost(int64, optional, tag = "12")]
     pub process_group_id: ::core::option::Option<i64>,
     /// The parent `parent` names, as the core's evaluator found it when it read this line, with its
-    /// program and its arguments where they are known. Given only in `Matches`: absent in a
-    /// finding's evidence and in a verdict, which do not keep it. No rule reads it. Since 1.42.0.
+    /// program and its arguments where they are known. The rules read it as the parent: its program
+    /// as `ParentImage`, `process.parent.executable` and `process.parent.name`, and its arguments as
+    /// `process.parent.args`, `process.parent.args_count` and `process.parent.command_line`. Since
+    /// 1.42.0. In a finding's evidence it is the parent the rule judged the start by, its arguments
+    /// as they were kept, cut; in a `verdict.suspicious` finding's evidence the parent the record
+    /// kept with the match; absent in evidence kept before 1.43.0. Since 1.43.0.
     #[prost(message, optional, tag = "13")]
     pub parent_seen: ::core::option::Option<ParentSeen>,
 }
@@ -1334,6 +1338,47 @@ pub struct Matches {
     /// Since 1.41.0.
     #[prost(message, optional, tag = "11")]
     pub evaluated: ::core::option::Option<Evaluated>,
+    /// The program starts after `after` a rule could not judge, in the order the evaluator recorded
+    /// them, among the matches: paged by the same place and the same limits, a row counted as a
+    /// match is. See "Not judged" above. Since 1.43.0.
+    #[prost(message, repeated, tag = "12")]
+    pub not_judged: ::prost::alloc::vec::Vec<NotJudged>,
+}
+/// A program start a rule could not judge: it could match, and what it reads of the start's parent
+/// is not known. Named by its `position` and its rule's `name`, as a match is, and a verdict about
+/// it is taken as about a match. Since 1.43.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct NotJudged {
+    #[prost(string, tag = "1")]
+    pub position: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    pub rule: ::core::option::Option<Rule>,
+    /// The start on the line, read again from the log, with the parent the evaluator found in
+    /// `parent_seen`. Absent when the line could not be read again; `Evaluated.gone` then says so.
+    #[prost(message, optional, tag = "3")]
+    pub event: ::core::option::Option<Event>,
+    /// Why it was not judged.
+    #[prost(enumeration = "NotJudgedReason", tag = "4")]
+    #[serde(
+        serialize_with = "crate::enum_name::<NotJudgedReason, _>",
+        deserialize_with = "crate::enum_from_name::<NotJudgedReason, _>"
+    )]
+    pub reason: i32,
+    /// Why what the rule reads of the parent is not known, as the record kept it: the parent's cause.
+    #[prost(enumeration = "ParentCause", optional, tag = "5")]
+    #[serde(
+        serialize_with = "crate::optional_enum_name::<ParentCause, _>",
+        deserialize_with = "crate::optional_enum_from_name::<ParentCause, _>"
+    )]
+    pub cause: ::core::option::Option<i32>,
+    /// The `verdict.suspicious` finding of the latest `suspicious` verdict about it, as for a match.
+    #[prost(message, repeated, tag = "6")]
+    pub findings: ::prost::alloc::vec::Vec<FindingRef>,
+    /// The response layer's verdicts about it. Absent when there are none.
+    #[prost(message, optional, tag = "7")]
+    pub verdicts: ::core::option::Option<Verdicts>,
 }
 /// How far the evaluator has read the log, whether it is reading it now, and what the lines it
 /// counted after the caller's place held. Since 1.41.0.
@@ -1418,6 +1463,11 @@ pub struct Evaluated {
     /// once: together they are `program_starts`. Since 1.42.0.
     #[prost(message, optional, tag = "16")]
     pub parents_seen: ::core::option::Option<ParentsSeen>,
+    /// The rows of the record after `after` that a rule could not judge (`Matches.not_judged`),
+    /// as the record holds them at the answer: a row that went with its file is not counted, and
+    /// `gone` says it went. Since 1.43.0.
+    #[prost(uint64, tag = "17")]
+    pub not_judged: u64,
 }
 /// How many program starts had their parent found each way (`ParentFound`). Since 1.42.0.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1622,6 +1672,43 @@ pub struct Unevaluated {
     pub source: ::prost::alloc::string::String,
     #[prost(string, tag = "10")]
     pub set: ::prost::alloc::string::String,
+    /// For `parent_not_known`, how many program starts after `after` it could not judge. Since
+    /// 1.43.0.
+    #[prost(uint64, optional, tag = "11")]
+    pub starts: ::core::option::Option<u64>,
+}
+/// Why a rule could not judge a start. Values are added within version 1; one the reader does not
+/// know is read as not judged for a reason it cannot judge.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum NotJudgedReason {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// A field of the parent the rule reads is not known for this start, and what it reads of the
+    /// rest does not settle it.
+    #[serde(rename = "parent_not_known")]
+    ParentNotKnown = 1,
+}
+impl NotJudgedReason {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "NOT_JUDGED_REASON_UNSPECIFIED",
+            Self::ParentNotKnown => "NOT_JUDGED_REASON_PARENT_NOT_KNOWN",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "NOT_JUDGED_REASON_UNSPECIFIED" => Some(Self::Unspecified),
+            "NOT_JUDGED_REASON_PARENT_NOT_KNOWN" => Some(Self::ParentNotKnown),
+            _ => None,
+        }
+    }
 }
 /// Whether the evaluator has read the log up to about now.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1886,6 +1973,10 @@ pub enum UnevaluatedReason {
     /// rule cannot.
     #[serde(rename = "function")]
     Function = 14,
+    /// It could not judge program starts after `after`, as many as `starts` says, because a field of
+    /// their parent it reads is not known: they are in `Matches.not_judged`. Since 1.43.0.
+    #[serde(rename = "parent_not_known")]
+    ParentNotKnown = 15,
 }
 impl UnevaluatedReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -1909,6 +2000,7 @@ impl UnevaluatedReason {
             Self::Regex => "UNEVALUATED_REASON_REGEX",
             Self::Unsupported => "UNEVALUATED_REASON_UNSUPPORTED",
             Self::Function => "UNEVALUATED_REASON_FUNCTION",
+            Self::ParentNotKnown => "UNEVALUATED_REASON_PARENT_NOT_KNOWN",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1929,6 +2021,7 @@ impl UnevaluatedReason {
             "UNEVALUATED_REASON_REGEX" => Some(Self::Regex),
             "UNEVALUATED_REASON_UNSUPPORTED" => Some(Self::Unsupported),
             "UNEVALUATED_REASON_FUNCTION" => Some(Self::Function),
+            "UNEVALUATED_REASON_PARENT_NOT_KNOWN" => Some(Self::ParentNotKnown),
             _ => None,
         }
     }
@@ -5526,6 +5619,11 @@ pub struct ShippedRule {
     /// not be read. Since 1.38.0.
     #[prost(string, optional, tag = "15")]
     pub description_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// It reads the arguments of a program start's parent, which are known only where the parent's
+    /// own start is in the log: it judges a start only there. Elsewhere a start it could match is not
+    /// judged, and `immunity matches` gives it in `not_judged`. Since 1.43.0.
+    #[prost(bool, tag = "16")]
+    pub reads_parent_args: bool,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]

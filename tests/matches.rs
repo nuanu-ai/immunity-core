@@ -703,13 +703,12 @@ fn a_finding_gives_the_event_its_match_gives_for_the_same_line_whole() {
     });
     dir.append(H00, &filtered(&[exec, create]));
     dir.run();
-    let mut m = dir.matches(&[]);
+    let m = dir.matches(&[]);
     assert_eq!(rules_of(&m), [PADDING, AXIOS]);
-    // What the evaluator found of the parent is not on the line: a finding keeps none of it, and
-    // only a match hands it over.
-    let start = &mut m["matches"][0]["event"]["program_start"];
+    // The parent the rule judged is not on the line: a finding keeps the one its match was judged
+    // with, so the two agree on it too.
+    let start = &m["matches"][0]["event"]["program_start"];
     assert_eq!(start["parent_seen"]["found"], "not_found");
-    start["parent_seen"] = Value::Null;
     for (i, rule) in [PADDING, AXIOS].into_iter().enumerate() {
         let [id] = <[String; 1]>::try_from(dir.findings_of(rule)).unwrap();
         let finding = dir.report(&["finding", &id]);
@@ -922,7 +921,8 @@ fn parent_seen(m: &Value, i: usize) -> &Value {
 fn a_page_stops_by_its_budget_when_the_parents_lines_fill_it() {
     // An answer is kept small by its budget, which counts every line read into it: a parent with
     // half a megabyte of arguments, given with each of twenty children, stops the page as long
-    // lines of the children's own would, and `more` says the rest is left.
+    // lines of the children's own would, and `more` says the rest is left. The parent is given to
+    // launchd, so every rule judges it and the page holds matches only.
     let dir = Dir::new("parent-budget");
     dir.install();
     let huge = format!("--note={}", "y".repeat(512 << 10));
@@ -932,7 +932,7 @@ fn a_page_stops_by_its_budget_when_the_parents_lines_fill_it() {
         "/Users/example/bin/deploy",
         (401, 9401),
         &deploy,
-        (300, 9000),
+        (1, 1),
     )];
     starts.extend(
         (0..20).map(|i| spawned(2 + i, "/bin/dd", (402 + i, 9403 + 2 * i), &DD, (401, 9401))),
@@ -1033,9 +1033,11 @@ fn the_counts_of_how_parents_were_found_add_up_to_the_program_starts_read() {
 }
 
 #[test]
-fn no_argument_of_a_parent_is_written_to_the_store() {
-    // The record keeps where a parent's line is and its program, never its command line: the
-    // arguments are read again from the log at each answer.
+fn no_argument_of_a_parent_is_written_to_the_store_but_a_findings_evidence_and_there_cut() {
+    // The record and the memory of processes keep where a parent's line is and its program, never
+    // its command line: the arguments are read again from the log at each answer. Only the
+    // evidence of a finding keeps them, as it keeps the start's own, cut by the same code, so a
+    // secret on the parent's command line is written nowhere.
     let dir = Dir::new("parent-store");
     dir.install();
     family(&dir);
@@ -1048,8 +1050,49 @@ fn no_argument_of_a_parent_is_written_to_the_store() {
         }
     }
     assert!(!bytes.is_empty());
-    let marker = b"parent-only-argument-417";
-    assert!(!bytes.windows(marker.len()).any(|w| w == marker));
+    let secret = b"invented-secret-1";
+    assert!(!bytes.windows(secret.len()).any(|w| w == secret));
+    let conn = rusqlite::Connection::open(dir.store()).unwrap();
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let mut holding = Vec::new();
+    for table in tables {
+        let mut select = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+        let columns: Vec<String> = select.column_names().map(str::to_string).collect();
+        let mut rows = select.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            for (i, column) in columns.iter().enumerate() {
+                let text = match row.get_ref(i).unwrap() {
+                    rusqlite::types::ValueRef::Text(t) | rusqlite::types::ValueRef::Blob(t) => t,
+                    _ => continue,
+                };
+                if String::from_utf8_lossy(text).contains("parent-only-argument-417") {
+                    holding.push(format!("{table}.{column}"));
+                }
+            }
+        }
+    }
+    assert_eq!(holding, ["rule_evidence.parent_args"]);
+    // The finding prints them cut, as `immunity matches` does.
+    let [id] = <[String; 1]>::try_from(dir.findings_of(PADDING)).unwrap();
+    let finding = dir.report(&["finding", &id]);
+    let events = finding["evidence"]["published_rule_matched"]["events"]
+        .as_array()
+        .unwrap();
+    let own = (events.iter())
+        .map(|e| &e["program_start"]["parent_seen"])
+        .find(|p| p["found"] == "own_start")
+        .unwrap();
+    assert_eq!(own["args_text"], parent_seen(&m, 0)["args_text"]);
+    assert_eq!(
+        own["args_text"][1],
+        "--password=\\cut{immunity:flag-value 17}"
+    );
 }
 
 /// The time now as eslogger writes it, a microsecond past the second.
@@ -2062,6 +2105,106 @@ fn a_value_with_spaces_in_its_own_argument_is_cut_whole_wherever_it_is_shown_or_
 }
 
 #[test]
+fn a_start_a_rule_could_not_judge_raises_nothing_is_never_a_match_and_keeps_the_answer_from_quiet()
+{
+    // No false calm, and no finding from a guess. pbpaste's parent is not found, so whether it is
+    // node or osascript cannot be told: the high rule for it neither matches nor says no match.
+    // The start is given apart from the matches, with why, raises nothing and is counted as no
+    // match, and the rule is named with how many starts it could not judge, so the answer is
+    // never quiet. A verdict about it works as about a match.
+    let dir = Dir::new("not-judged");
+    dir.install();
+    let pbpaste = spawned(
+        1,
+        "/usr/bin/pbpaste",
+        (402, 9403),
+        &["pbpaste"],
+        (300, 9000),
+    );
+    dir.append(H00, &filtered(&[pbpaste]));
+    dir.run();
+    let rule = format!("elastic:{PBPASTE}");
+    assert!(dir.findings_named(&rule).is_empty());
+    let m = dir.matches(&[]);
+    assert!(!rules_of(&m).contains(&PBPASTE.to_string()), "{m:#}");
+    let open: Vec<&Value> = (m["not_judged"].as_array().unwrap().iter())
+        .filter(|n| n["rule"]["name"] == rule.as_str())
+        .collect();
+    let [open] = open[..] else { panic!("{m:#}") };
+    assert_eq!(
+        (
+            &open["reason"],
+            &open["cause"],
+            &open["findings"],
+            &open["position"]
+        ),
+        (
+            &json!("parent_not_known"),
+            &json!("parent_start_not_in_log"),
+            &json!([]),
+            &json!(dir.position(H00, 0))
+        )
+    );
+    assert_eq!(
+        open["event"]["program_start"]["parent_seen"]["found"],
+        "not_found"
+    );
+    let named = (m["unevaluated"].as_array().unwrap().iter())
+        .find(|u| u["name"] == rule.as_str() && u["reason"] == "parent_not_known")
+        .unwrap_or_else(|| panic!("{m:#}"));
+    assert_eq!(named["starts"], 1);
+    let not_judged = m["evaluated"]["not_judged"].as_u64().unwrap();
+    assert_eq!(
+        json!(not_judged),
+        json!(m["not_judged"].as_array().unwrap().len())
+    );
+    assert_ne!(m["collector"]["state"], "running");
+    // Counted as no match where rules are counted.
+    let rules = dir.report(&["rules"]);
+    let listed = (rules["evaluated"].as_array().unwrap().iter())
+        .map(flat)
+        .find(|r| r["name"] == rule.as_str())
+        .unwrap();
+    assert_eq!(listed["matches_last_day"], 0);
+    // A verdict about it: suspicious raises the response layer's finding, as about a match.
+    let verdict = json!({
+        "format": 1, "store_id": m["store_id"],
+        "match": {"position": open["position"], "rule": rule},
+        "kind": "suspicious", "severity": "low", "confidence": "low",
+        "reason_text": "invented: a person ran it", "case_text": "case-1",
+    });
+    let mut child = dir
+        .command(
+            &["verdict", "--json", "--system-root"],
+            &[dir.root().as_os_str()],
+        )
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(
+        &mut child.stdin.take().unwrap(),
+        verdict.to_string().as_bytes(),
+    )
+    .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (
+            &said["recorded"]["raised"],
+            &said["recorded"]["finding"]["rule"]
+        ),
+        (&json!(true), &json!("verdict.suspicious"))
+    );
+    assert!(dir.findings_named(&rule).is_empty());
+}
+
+#[test]
 fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_why() {
     // Lines that could not be read were not evaluated, and are counted. Rules that cannot
     // judge what this collector records are named, each with why.
@@ -2108,14 +2251,30 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
         .iter()
         .filter(|u| u["reason"] == "not_collected")
         .collect();
-    assert_eq!(not_collected.len(), 15, "{unevaluated:#?}");
-    assert!(
-        not_collected.iter().all(|u| u["detail_text"]
-            == "the collector installed here records program starts only; installing the event level again adds files created and renamed"),
+    // The rules for file events, and the rules that read a program start's parent, which only a
+    // collector that keeps who each process is lets the core find.
+    let by_detail = |detail: &str| {
+        not_collected
+            .iter()
+            .filter(|u| u["detail_text"] == detail)
+            .count()
+    };
+    assert_eq!(
+        (
+            not_collected.len(),
+            by_detail(
+                "the collector installed here records program starts only; installing the event level again adds files created and renamed"
+            ),
+            by_detail(
+                "the lines the collector installed here writes do not carry it: it is an earlier collector, and installing the event level again adds it"
+            ),
+        ),
+        (15 + 68, 15, 68),
         "{not_collected:#?}"
     );
-    // Installed as today, the rules for file events judge, and only the rules in part and the
-    // upstream rules a translated set did not take are named, each with its reason.
+    // Installed as today, the rules for file events judge, and only the rules in part, the
+    // upstream rules a translated set did not take and, while the lines read are an earlier
+    // collector's, the rules that read a parent are named, each with its reason.
     dir.install();
     let m = dir.matches(&[]);
     assert_eq!(m["collector"]["file_events_collected"], true);
@@ -2128,10 +2287,11 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
         [
             ("backslash_in_wildcard", 2),
             ("function", 1),
-            ("in_part", 28),
+            ("in_part", 10),
             ("needs_events", 23 + 42),
             ("needs_fields", 21 + 60),
             ("never_true", 4),
+            ("not_collected", 68),
             ("not_eql", 40),
             ("regex", 1),
             ("sequence", 30 + 109),
@@ -2159,19 +2319,31 @@ fn a_high_translated_rule_raises_a_finding_named_elastic_and_its_match_is_handed
     // A translated rule is a published rule like SigmaHQ's: its high match raises one finding,
     // named by its set and Elastic's rule id, and `immunity matches` gives the match with the
     // rule as Elastic names it and the finding it went to. The same start under another parent
-    // matches nothing of Elastic's.
+    // matches nothing of Elastic's. The rule reads the parent the memory of processes found, here
+    // by its own start: node, then zsh, each given to launchd.
     let dir = Dir::new("elastic");
     dir.install();
-    dir.append(
-        H00,
-        &(start(
-            1,
-            T0,
-            "/usr/local/bin/node",
+    let parents = filtered(&[
+        spawned(1, "/usr/local/bin/node", (401, 9401), &["node"], (1, 1)),
+        spawned(2, "/bin/zsh", (410, 9411), &["zsh"], (1, 1)),
+    ]);
+    let children = filtered(&[
+        spawned(
+            3,
             "/usr/bin/pbpaste",
+            (402, 9403),
             &["pbpaste"],
-        ) + &start(2, T0, "/bin/zsh", "/usr/bin/pbpaste", &["pbpaste"])),
-    );
+            (401, 9401),
+        ),
+        spawned(
+            4,
+            "/usr/bin/pbpaste",
+            (403, 9405),
+            &["pbpaste"],
+            (410, 9411),
+        ),
+    ]);
+    dir.append(H00, &(parents.clone() + &children));
     dir.run();
     let raised = dir.findings_named(&format!("elastic:{PBPASTE}"));
     assert_eq!(raised.len(), 1);
@@ -2198,7 +2370,7 @@ fn a_high_translated_rule_raises_a_finding_named_elastic_and_its_match_is_handed
             "set": "Elastic's detection rules",
         })
     );
-    assert_eq!(elastic[0]["position"], dir.position(H00, 0));
+    assert_eq!(elastic[0]["position"], dir.position(H00, parents.len()));
     assert_eq!(
         (
             &elastic[0]["raised"],
@@ -2319,24 +2491,24 @@ fn every_listing_of_rules_tells_two_rules_of_the_same_title_apart_by_their_set()
     // Two sets ship a rule of the same title. Wherever rules are listed, a person reads each
     // with its set beside its title, so the two rows differ, and a machine reads `source` and
     // `set`: in `rules` and `rules --over-log`, text and JSON, in `matches`, in the status, on
-    // the summary page and on the rules page. One invented start matches both.
+    // the summary page and on the rules page. One invented start matches both. Both rules read
+    // the parent too, so the start is written as a collector that keeps who each process is.
     let dir = Dir::new("same-title");
     dir.install();
-    dir.append(
-        H00,
-        &start(
-            1,
-            &now_time(),
-            "/bin/zsh",
-            "/usr/bin/zip",
-            &[
-                "zip",
-                "-r",
-                "/tmp/x.zip",
-                "/Users/example/Library/Group Containers/invented",
-            ],
-        ),
+    let mut zip = spawned(
+        1,
+        "/usr/bin/zip",
+        (402, 9403),
+        &[
+            "zip",
+            "-r",
+            "/tmp/x.zip",
+            "/Users/example/Library/Group Containers/invented",
+        ],
+        (1, 1),
     );
+    zip["time"] = json!(now_time());
+    dir.append(H00, &filtered(&[zip]));
     dir.run();
     let labels: Vec<String> = XCSSET_SETS
         .iter()
@@ -2706,9 +2878,22 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
 fn a_rule_a_translated_set_did_not_take_is_named_with_its_reason_and_what_the_translation_said() {
     // No rule of a set is skipped silently: an upstream rule the translation did not take is in
     // the answer with its name, its upstream file, its level and the translation's reason and
-    // detail, and a translated rule in part says what it needs or what was left out.
+    // detail, and a translated rule in part says what it needs or what was left out. Lines that
+    // carry who each process is have been read, so no rule waits on what the collector keeps.
     let dir = Dir::new("not-taken");
     dir.install();
+    let git = json!({
+        "schema_version": 1, "version": 10, "seq_num": 1, "global_seq_num": 1, "time": T0,
+        "process": owned("/bin/zsh", 401, 9401, [501, 20, 501, 20]),
+        "event": {"exec": {"args": ["git", "status"], "cwd": {"path": CWD},
+            "target": owned("/usr/bin/git", 401, 9402, [501, 20, 501, 20])}},
+    });
+    let create = json!({
+        "schema_version": 1, "version": 10, "seq_num": 1, "global_seq_num": 2, "time": T0,
+        "process": owned("/usr/bin/git", 401, 9402, [501, 20, 501, 20]),
+        "event": {"create": {"destination_type": 0, "destination": {"existing_file": {"path": "/Users/example/dev/site/.git/index.lock", "path_truncated": false}}}},
+    });
+    dir.append(H00, &filtered(&[git, create]));
     dir.run();
     let m = dir.matches(&[]);
     let unevaluated = m["unevaluated"].as_array().unwrap();
@@ -2726,6 +2911,7 @@ fn a_rule_a_translated_set_did_not_take_is_named_with_its_reason_and_what_the_tr
             "detail_text": "Sequence",
             "source": "elastic",
             "set": "Elastic's detection rules",
+            "starts": null,
         })
     );
     let fields = by_name("elastic:d75991f2-b989-419d-b797-ac1e54ec2d61");
@@ -2832,24 +3018,25 @@ fn secret_starts(first: u64) -> ([String; 3], String) {
     let password = format!("Fk{}", invented(1, 14));
     let grepped = format!("Gp{}", invented(2, 14));
     let token = format!("{}{}", ["gh", "p_"].concat(), invented(3, 36));
-    let lines = start(
-        first,
-        T0,
-        "/usr/bin/osascript",
-        "/usr/bin/curl",
-        &[
-            "curl",
-            "-u",
-            &format!("someone:{password}"),
-            "https://jamf.example.invalid/JSSResource/computers",
-        ],
-    ) + &start(
-        first + 1,
-        T0,
-        "/bin/zsh",
-        "/usr/bin/grep",
-        &["grep", "-r", &format!("password={grepped}"), &token, "/etc"],
-    );
+    // curl's parent is osascript, found by its own start, which a rule beside the secret reads.
+    let curl = [
+        "curl",
+        "-u",
+        &format!("someone:{password}"),
+        "https://jamf.example.invalid/JSSResource/computers",
+    ];
+    let grep = ["grep", "-r", &format!("password={grepped}"), &token, "/etc"];
+    let lines = filtered(&[
+        spawned(
+            first,
+            "/usr/bin/osascript",
+            (401, 9401),
+            &["osascript"],
+            (1, 1),
+        ),
+        spawned(first + 1, "/usr/bin/curl", (402, 9403), &curl, (401, 9401)),
+        spawned(first + 2, "/usr/bin/grep", (403, 9405), &grep, (1, 1)),
+    ]);
     ([password, grepped, token], lines)
 }
 

@@ -267,6 +267,9 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
 /// fields `crate::events::FILE_SIGMA_FIELDS` and `crate::events::FILE_ECS_FIELDS`.
 pub use crate::events::{FileEvent, ProcessStart};
 
+pub mod unknown;
+use unknown::{Answer, Unknown};
+
 /// The kinds of event a rule's logsource must name for this level to evaluate it: Sigma's
 /// `process_creation` for a program start, `file_event` for a file created or renamed.
 pub const CATEGORY: &str = "process_creation";
@@ -335,7 +338,7 @@ pub static SIGMA_TAXONOMY: Schema = Schema {
     numbers: &[],
     links: true,
     folded: None,
-    kept: &[],
+    kept: &crate::events::SIGMA_KEPT,
 };
 
 /// The Elastic Common Schema's names, as Elastic's own rules for macOS read them and as the
@@ -344,7 +347,7 @@ pub static SIGMA_TAXONOMY: Schema = Schema {
 pub static ECS: Schema = Schema {
     process: &crate::events::ECS_FIELDS,
     file: &crate::events::FILE_ECS_FIELDS,
-    numbers: &["process.args_count"],
+    numbers: &["process.args_count", "process.parent.args_count"],
     links: false,
     folded: Some("immunity.folded."),
     kept: &crate::events::ECS_KEPT,
@@ -569,6 +572,8 @@ struct Layout {
     numbers: Vec<bool>,
     /// Where a file event's fields begin.
     file_at: usize,
+    /// Which of a parent's fields each field is, a folded copy as its field (`unknown::group`).
+    parent: Vec<Unknown>,
     /// Which texts the rules of this schema need in each field, numbered.
     wanted: Wanted,
     /// Those texts searched for once per event; `None` asks every rule. Built at the first
@@ -602,11 +607,18 @@ impl Layout {
         };
         let file_at = kind(schema.process.iter().map(|(n, _)| *n).collect());
         kind(schema.file.iter().map(|(n, _)| *n).collect());
+        let parent = (names.iter().enumerate())
+            .map(|(i, n)| match i < file_at {
+                true => unknown::group(schema, n),
+                false => 0,
+            })
+            .collect();
         Layout {
             schema,
             names,
             numbers,
             file_at,
+            parent,
             wanted: Wanted::new(),
             texts: std::sync::OnceLock::new(),
         }
@@ -729,6 +741,14 @@ impl Subject<'_> {
         match self {
             Subject::Start(_) => Kind::Process,
             Subject::File(_) => Kind::File,
+        }
+    }
+
+    /// What it does not know of a program start's parent; a file event has none.
+    fn unknown(&self) -> Unknown {
+        match self {
+            Subject::Start(s) => unknown::of(s),
+            Subject::File(_) => 0,
         }
     }
 
@@ -1009,6 +1029,8 @@ pub struct Loaded {
     /// those fields: it is not asked about a line whose collector did not keep them.
     pub needs: crate::events::Keeps,
     pub needs_fields: Vec<String>,
+    /// What it reads of a program start's parent, and what it answers where that is not known.
+    open: unknown::Open,
 }
 
 impl Loaded {
@@ -1037,6 +1059,27 @@ impl Loaded {
     fn asked_about(&self, kind: Kind, kept: crate::events::Keeps) -> bool {
         self.asked_of(kind) && self.needs & !kept == 0
     }
+
+    /// Reads the arguments of a program start's parent: it judges a start only where the
+    /// parent's own start is in the log, and is not judged elsewhere where it could match.
+    pub fn reads_parent_args(&self) -> bool {
+        self.open.reads & unknown::ARGS != 0
+    }
+
+    /// What it answers of `event`, which does not know `unknown` of its parent.
+    fn answer(&self, event: &mut sigma_rust::Event, unknown: Unknown) -> Answer {
+        match &self.rule {
+            Some(r) => self.open.answer(r, event, unknown, self.source.schema),
+            None => Answer::No,
+        }
+    }
+}
+
+/// What the rules answer of one event: the rules it matched, and those it could not be judged by,
+/// each in the order they are shipped (`unknown`).
+pub struct Judgement<'a> {
+    pub matched: Vec<Match<'a>>,
+    pub not_judged: Vec<Match<'a>>,
 }
 
 /// A rule an event matched.
@@ -1071,6 +1114,8 @@ pub struct Rules {
     pub rules: Vec<Loaded>,
     /// One for each schema the rules use, in the order first used.
     layouts: Vec<Layout>,
+    /// Whether any rule reads the arguments of a program start's parent, found at first use.
+    parent_args: std::sync::OnceLock<bool>,
 }
 
 static SHIPPED_RULES: std::sync::OnceLock<Rules> = std::sync::OnceLock::new();
@@ -1129,58 +1174,72 @@ impl Rules {
             .find(|l| l.meta.as_ref().is_some_and(|m| m.name == rule))
     }
 
-    /// The rules this event matches, in the order they are shipped. Only rules of its kind
-    /// that are evaluated, wholly or in part, are asked, each about the event as its source's
-    /// schema gives it, and of them only those whose `Need` the event holds: a rule whose need
-    /// it does not hold cannot match it, so the answer is the one `evaluate_each` gives by
-    /// asking every rule of its kind.
+    /// The rules this event matches, in the order they are shipped (`judge`).
     pub fn evaluate<'e>(&self, subject: impl Into<Subject<'e>>) -> Vec<Match<'_>> {
+        self.judge(subject).matched
+    }
+
+    /// What the rules answer of this event, each in the order they are shipped. Only rules of its
+    /// kind that are evaluated, wholly or in part, are asked, each about the event as its source's
+    /// schema gives it, and of them only those whose `Need` the event holds, every text of a field
+    /// not known counted as held: a rule whose need it does not hold cannot match it, so the answer
+    /// is the one `judge_each` gives by asking every rule of its kind. A rule that reads nothing
+    /// the event does not know is asked once; one that does is asked by its bounds (`unknown`).
+    pub fn judge<'e>(&self, subject: impl Into<Subject<'e>>) -> Judgement<'_> {
         let subject = subject.into();
-        let kind = subject.kind();
-        let mut hit = vec![false; self.rules.len()];
+        let (kind, unknown) = (subject.kind(), subject.unknown());
+        let mut answers = vec![Answer::No; self.rules.len()];
         for (n, layout) in self.layouts.iter().enumerate() {
             for values in layout.forms(subject) {
-                let event = layout.event(kind, &values);
-                for i in self.asked(n, kind, subject.kept(), &values) {
-                    if !hit[i] {
-                        hit[i] = self.rules[i]
-                            .rule
-                            .as_ref()
-                            .is_some_and(|r| r.is_match(&event));
+                let mut event = layout.event(kind, &values);
+                for i in self.asked(n, kind, subject.kept(), &values, unknown) {
+                    if answers[i] != Answer::Match {
+                        answers[i] = answers[i].max(self.rules[i].answer(&mut event, unknown));
                     }
                 }
             }
         }
-        self.matched(kind, &hit)
+        self.judged(kind, &answers)
     }
 
-    /// The rules marked in `hit`, in the order they are shipped.
-    fn matched(&self, kind: Kind, hit: &[bool]) -> Vec<Match<'_>> {
-        self.rules
-            .iter()
-            .zip(hit)
-            .filter(|(_, hit)| **hit)
-            .filter_map(|(l, _)| {
-                Some(Match {
+    /// The rules by what they answered, in the order they are shipped.
+    fn judged(&self, kind: Kind, answers: &[Answer]) -> Judgement<'_> {
+        let mut j = Judgement {
+            matched: Vec::new(),
+            not_judged: Vec::new(),
+        };
+        for (l, answer) in self.rules.iter().zip(answers) {
+            let list = match answer {
+                Answer::Match => &mut j.matched,
+                Answer::NotJudged => &mut j.not_judged,
+                Answer::No => continue,
+            };
+            if let Some(meta) = &l.meta {
+                list.push(Match {
                     file: l.file,
-                    meta: l.meta.as_ref()?,
+                    meta,
                     kind,
-                })
-            })
-            .collect()
+                });
+            }
+        }
+        j
     }
 
     /// The rules to ask about an event of `kind` with these values of layout `n`, as
-    /// `Layout::forms` gives them, by their place: those of its schema and kind evaluated,
-    /// wholly or in part, whose need the values hold.
+    /// `Layout::forms` gives them, which does not know `unknown` of its parent, by their place:
+    /// those of its schema and kind evaluated, wholly or in part, whose need the values hold.
     fn asked(
         &self,
         n: usize,
         kind: Kind,
         kept: crate::events::Keeps,
         values: &[Option<String>],
+        unknown: Unknown,
     ) -> Vec<usize> {
-        let held = self.layouts[n].texts().map(|t| t.held(values));
+        let layout = &self.layouts[n];
+        let held = layout
+            .texts()
+            .map(|t| t.held(values, |f| layout.parent[f] & unknown != 0));
         self.rules
             .iter()
             .enumerate()
@@ -1190,24 +1249,48 @@ impl Rules {
             .collect()
     }
 
-    /// The same answer as `evaluate`, by asking every rule of the event's kind: the reference
-    /// the faster path is held to.
+    /// Whether the arguments of the parent of this start are to be read from its own line before
+    /// it is judged: they can be, and a rule it asks with them not known reads them. Never for a
+    /// set in which no rule reads them, so a start costs nothing more there.
+    pub fn wants_parent_args(&self, s: &ProcessStart) -> bool {
+        let any = || self.rules.iter().any(Loaded::reads_parent_args);
+        if !*self.parent_args.get_or_init(any) || !unknown::readable(s) {
+            return false;
+        }
+        let subject = Subject::Start(s);
+        self.layouts.iter().enumerate().any(|(n, layout)| {
+            layout.forms(subject).iter().any(|values| {
+                self.asked(n, Kind::Process, s.kept, values, unknown::ARGS)
+                    .into_iter()
+                    .any(|i| self.rules[i].reads_parent_args())
+            })
+        })
+    }
+
+    /// The rules this event matches by `judge_each`.
     #[cfg(test)]
     pub fn evaluate_each<'e>(&self, subject: impl Into<Subject<'e>>) -> Vec<Match<'_>> {
+        self.judge_each(subject).matched
+    }
+
+    /// The same answer as `judge`, by asking every rule of the event's kind: the reference the
+    /// faster path is held to.
+    #[cfg(test)]
+    pub fn judge_each<'e>(&self, subject: impl Into<Subject<'e>>) -> Judgement<'_> {
         let subject = subject.into();
-        let kind = subject.kind();
-        let mut hit = vec![false; self.rules.len()];
+        let (kind, unknown) = (subject.kind(), subject.unknown());
+        let mut answers = vec![Answer::No; self.rules.len()];
         for (n, layout) in self.layouts.iter().enumerate() {
             for values in layout.forms(subject) {
-                let event = layout.event(kind, &values);
+                let mut event = layout.event(kind, &values);
                 for (i, l) in self.rules.iter().enumerate() {
-                    hit[i] |= l.layout == n
-                        && l.asked_about(kind, subject.kept())
-                        && l.rule.as_ref().is_some_and(|r| r.is_match(&event));
+                    if l.layout == n && l.asked_about(kind, subject.kept()) {
+                        answers[i] = answers[i].max(l.answer(&mut event, unknown));
+                    }
                 }
             }
         }
-        self.matched(kind, &hit)
+        self.judged(kind, &answers)
     }
 
     /// The rules evaluated in full over events of `kind`.
@@ -1267,6 +1350,7 @@ impl Rules {
                 events: l.kind.map(|k| k.category().to_string()),
                 description_text: (l.meta.as_ref().and_then(|m| m.description.as_deref()))
                     .map(|d| whole(&d.split_whitespace().collect::<Vec<_>>().join(" "))),
+                reads_parent_args: l.reads_parent_args(),
                 ..Default::default()
             };
             match &l.placement {
@@ -1451,7 +1535,7 @@ impl Loading {
         }
     }
 
-    fn add(&mut self, source: &'static Source, file: &'static str, text: &str) {
+    fn add(&mut self, source: &'static Source, file: &'static str, text: &'static str) {
         let n = self.layout(source.schema);
         let mut wanted = std::mem::take(&mut self.layouts[n].wanted);
         let loaded = load(source, file, text, n, &self.layouts[n], &mut wanted);
@@ -1505,6 +1589,7 @@ impl Loading {
                 need: Need::Any,
                 needs: 0,
                 needs_fields: Vec::new(),
+                open: unknown::Open::default(),
             })
         }) {
             Ok(loaded) => loaded,
@@ -1520,6 +1605,7 @@ impl Loading {
                 need: Need::Any,
                 needs: 0,
                 needs_fields: Vec::new(),
+                open: unknown::Open::default(),
             },
         };
         self.rules.push(loaded);
@@ -1529,6 +1615,7 @@ impl Loading {
         Rules {
             rules: self.rules,
             layouts: self.layouts,
+            parent_args: std::sync::OnceLock::new(),
         }
     }
 }
@@ -1562,7 +1649,7 @@ fn not_taken_reason(code: &str, detail: &str) -> Result<Reason, String> {
 fn load(
     source: &'static Source,
     file: &'static str,
-    text: &str,
+    text: &'static str,
     n: usize,
     layout: &Layout,
     texts: &mut Wanted,
@@ -1579,6 +1666,7 @@ fn load(
         need: Need::Any,
         needs: 0,
         needs_fields: Vec::new(),
+        open: unknown::Open::default(),
     };
     let yaml: Value = match serde_norway::from_str(text) {
         Ok(v) => v,
@@ -1618,6 +1706,7 @@ fn load(
         need: kind.map_or(Need::Any, |kind| need(&yaml, layout, kind, texts)),
         needs,
         needs_fields,
+        open: unknown::Open::of(&yaml, source.schema, text),
     }
 }
 
@@ -1893,17 +1982,50 @@ fn text_need(field: usize, value: &str, start: bool, end: bool, texts: &mut Want
     ])
 }
 
-/// A rule's condition read for what it needs, by the evaluator's grammar: a selection by its
-/// name, `1 of` or `all of` a name pattern or `them`, `not`, `and`, `or` and parentheses. Any
-/// other word, or a condition left unread, gives `None`, and the rule needs nothing.
-struct Condition<'a> {
-    words: Vec<&'a str>,
-    at: usize,
-    selections: &'a BTreeMap<String, Need>,
+/// What a rule's condition is read into (`Condition`): what an event must hold for the rule to be
+/// able to match it (`Need`), or where each selection stands, under `not` or not
+/// (`unknown::Polarity`).
+trait Logic: Clone {
+    /// Whether `all of` a pattern stands for only the selections it surely names, those that begin
+    /// with what stands before its last `*`, as a need may leave out what it is not sure of; else
+    /// for every selection the pattern may name.
+    const SURE: bool;
+    fn and(parts: Vec<Self>) -> Self;
+    fn or(parts: Vec<Self>) -> Self;
+    fn not(self) -> Self;
+    /// `1 of` or `all of` a pattern that names no selection.
+    fn nothing() -> Self;
 }
 
-impl<'a> Condition<'a> {
-    fn parse(text: &'a str, selections: &'a BTreeMap<String, Need>) -> Option<Need> {
+impl Logic for Need {
+    const SURE: bool = true;
+    fn and(parts: Vec<Need>) -> Need {
+        all(parts)
+    }
+    fn or(parts: Vec<Need>) -> Need {
+        one_of(parts)
+    }
+    /// What stands under `not` needs nothing: its being false is not a text a start holds.
+    fn not(self) -> Need {
+        Need::Any
+    }
+    fn nothing() -> Need {
+        Need::Any
+    }
+}
+
+/// A rule's condition read by the evaluator's grammar: a selection by its name, `1 of` or `all of`
+/// a name pattern or `them`, `not`, `and`, `or` and parentheses. Any other word, or a condition
+/// left unread, gives `None`: the rule then needs nothing, and is not judged where a field it
+/// reads is not known.
+struct Condition<'a, T> {
+    words: Vec<&'a str>,
+    at: usize,
+    selections: &'a BTreeMap<String, T>,
+}
+
+impl<'a, T: Logic> Condition<'a, T> {
+    fn parse(text: &'a str, selections: &'a BTreeMap<String, T>) -> Option<T> {
         // The evaluator's lexer counts characters where it cuts bytes, so it reads a condition
         // that is not ASCII otherwise than its words say.
         if !text.is_ascii() {
@@ -1933,8 +2055,8 @@ impl<'a> Condition<'a> {
             at: 0,
             selections,
         };
-        let need = c.or()?;
-        (c.at == c.words.len()).then_some(need)
+        let read = c.or()?;
+        (c.at == c.words.len()).then_some(read)
     }
 
     fn peek(&self) -> Option<String> {
@@ -1947,40 +2069,38 @@ impl<'a> Condition<'a> {
         w
     }
 
-    fn or(&mut self) -> Option<Need> {
+    fn or(&mut self) -> Option<T> {
         let mut parts = vec![self.and()?];
         while self.peek().as_deref() == Some("or") {
             self.at += 1;
             parts.push(self.and()?);
         }
-        Some(one_of(parts))
+        Some(T::or(parts))
     }
 
-    fn and(&mut self) -> Option<Need> {
+    fn and(&mut self) -> Option<T> {
         let mut parts = vec![self.unary()?];
         while self.peek().as_deref() == Some("and") {
             self.at += 1;
             parts.push(self.unary()?);
         }
-        Some(all(parts))
+        Some(T::and(parts))
     }
 
-    /// What stands under `not` needs nothing: its being false is not a text a start holds.
-    fn unary(&mut self) -> Option<Need> {
+    fn unary(&mut self) -> Option<T> {
         if self.peek().as_deref() == Some("not") {
             self.at += 1;
-            self.unary()?;
-            return Some(Need::Any);
+            return Some(self.unary()?.not());
         }
         self.primary()
     }
 
-    fn primary(&mut self) -> Option<Need> {
+    fn primary(&mut self) -> Option<T> {
         let word = self.next()?;
         match word.to_ascii_lowercase().as_str() {
             "(" => {
-                let need = self.or()?;
-                (self.next()? == ")").then_some(need)
+                let read = self.or()?;
+                (self.next()? == ")").then_some(read)
             }
             q @ ("1" | "all") => {
                 if !self.next()?.eq_ignore_ascii_case("of") {
@@ -1989,29 +2109,29 @@ impl<'a> Condition<'a> {
                 let target = self.next()?;
                 let them = target.eq_ignore_ascii_case("them");
                 let every = q == "all";
-                let named: Vec<Need> = if them {
+                let named: Vec<T> = if them {
                     self.selections.values().cloned().collect()
-                } else if every {
+                } else if every && T::SURE {
                     // `all of` is held to names it surely covers: those that begin with what
                     // stands before its last `*`, read as it is written.
                     let prefix = target.strip_suffix('*')?;
                     self.selections
                         .iter()
                         .filter(|(n, _)| n.starts_with(prefix))
-                        .map(|(_, need)| need.clone())
+                        .map(|(_, read)| read.clone())
                         .collect()
                 } else {
-                    // `1 of` takes every name the pattern could cover.
+                    // Every name the pattern could cover.
                     self.selections
                         .iter()
                         .filter(|(n, _)| glob(target, n))
-                        .map(|(_, need)| need.clone())
+                        .map(|(_, read)| read.clone())
                         .collect()
                 };
                 if named.is_empty() {
-                    return Some(Need::Any);
+                    return Some(T::nothing());
                 }
-                Some(if every { all(named) } else { one_of(named) })
+                Some(if every { T::and(named) } else { T::or(named) })
             }
             _ => self.selections.get(word).cloned(),
         }
@@ -2081,10 +2201,18 @@ impl Texts {
 
     /// Which texts the values of a start hold where they must, by their numbers. Every
     /// occurrence of every text within is reported, those inside another included, so a text
-    /// is missed only if it is not there.
-    fn held(&self, values: &[Option<String>]) -> Vec<bool> {
+    /// is missed only if it is not there. A field `unknown` names is not known: it may hold
+    /// any text, so every text wanted of it is held.
+    fn held(&self, values: &[Option<String>], unknown: impl Fn(usize) -> bool) -> Vec<bool> {
         let mut held = vec![false; self.count];
-        for (value, field) in values.iter().zip(&self.fields) {
+        for (f, (value, field)) in values.iter().zip(&self.fields).enumerate() {
+            if unknown(f) {
+                let within = field.within.iter().flat_map(|(_, ids)| ids);
+                for id in within.chain(field.ends.iter().map(|(_, _, id)| id)) {
+                    held[*id] = true;
+                }
+                continue;
+            }
             let Some(value) = value else {
                 continue;
             };
@@ -2341,13 +2469,33 @@ mod tests {
     use super::*;
     use crate::contract::v1;
 
-    fn start(image: &str, args: &[&str], parent: &str) -> ProcessStart {
-        ProcessStart {
+    pub(super) fn start(image: &str, args: &[&str], parent: &str) -> ProcessStart {
+        parented(ProcessStart {
             executable: image.to_string(),
             args: args.iter().map(|a| a.to_string()).collect(),
             parent_executable: Some(parent.to_string()),
             ..ProcessStart::default()
-        }
+        })
+    }
+
+    /// A start as the reader gives one a collector that keeps who each process is wrote, whose
+    /// image before the `exec` is its parent's program: the parent found as the image at fork,
+    /// its arguments not known; not found when the start names no such image.
+    pub(super) fn parented(mut s: ProcessStart) -> ProcessStart {
+        use crate::parents::{Cause, Found, Parent};
+        s.kept = crate::events::ALL_KEPT;
+        let found = match s.parent_executable {
+            Some(_) => Found::ImageAtFork,
+            None => Found::Nothing,
+        };
+        s.parent_seen = Some(Box::new(Parent {
+            found,
+            program: s.parent_executable.as_deref().map(Into::into),
+            cause: Some(Cause::ParentStartNotInLog),
+            at: None,
+            args: None,
+        }));
+        s
     }
 
     /// A file created at `path`, or renamed there from `from`, by `image`.
@@ -2375,7 +2523,7 @@ mod tests {
         let mut files = Vec::new();
         for (n, layout) in rules.layouts.iter().enumerate() {
             for values in layout.forms(Subject::Start(s)) {
-                let asked = rules.asked(n, Kind::Process, s.kept, &values);
+                let asked = rules.asked(n, Kind::Process, s.kept, &values, unknown::of(s));
                 files.extend(asked.into_iter().map(|i| rules.rules[i].file));
             }
         }
@@ -2565,17 +2713,17 @@ mod tests {
 
     /// One sample of `tests/elastic/samples.jsonl` or `tests/elastic-behaviour/samples.jsonl`
     /// as the event level would record it.
-    enum Sample {
+    pub(super) enum Sample {
         Start(ProcessStart),
         File(FileEvent),
     }
 
     impl Sample {
-        fn of(e: &Json) -> Sample {
+        pub(super) fn of(e: &Json) -> Sample {
             let text = |k: &str| e[k].as_str().map(str::to_string);
             let number = |k: &str| e[k].as_i64();
             match e["kind"].as_str().unwrap() {
-                "exec" => Sample::Start(ProcessStart {
+                "exec" => Sample::Start(parented(ProcessStart {
                     executable: text("executable").unwrap(),
                     args: e["args"]
                         .as_array()
@@ -2592,7 +2740,7 @@ mod tests {
                     signing_id: text("signing_id"),
                     team_id: text("team_id"),
                     ..ProcessStart::default()
-                }),
+                })),
                 kind => Sample::File(FileEvent {
                     action: crate::events::FILE_KINDS
                         .into_iter()
@@ -2615,11 +2763,12 @@ mod tests {
         // with the rules the reference said it matches. The one call the core's reading and
         // `immunity matches` both make must give Elastic's rules exactly those: none fewer, none
         // more.
-        samples_match_as_the_reference_said(
+        let starts = samples_match_as_the_reference_said(
             &ELASTIC,
             include_str!("../tests/elastic/samples.jsonl"),
             68,
         );
+        assert_eq!(starts, (358, 9));
     }
 
     #[test]
@@ -2627,24 +2776,38 @@ mod tests {
         // The same for Elastic's behaviour rules (`rules/elastic-behaviour/NOTICE`), whose
         // samples are in `tests/elastic-behaviour/samples.jsonl`. That they state no level
         // changes nothing in what they match.
-        samples_match_as_the_reference_said(
+        let starts = samples_match_as_the_reference_said(
             &ELASTIC_BEHAVIOUR,
             include_str!("../tests/elastic-behaviour/samples.jsonl"),
             58,
         );
+        assert_eq!(starts, (320, 10));
     }
 
     /// Every sample matches exactly the rules of `source` the reference said, and every one of
     /// its `translated` rules is held to a sample it must match and one of its kind it must not.
+    /// A start whose image before the `exec` the reference read as its parent is judged with that
+    /// image found as its parent, at its fork and by its own start, and answers the same, nothing
+    /// left not judged. One that names no such image has its parent not found: a rule never says
+    /// match where the reference, reading the parent as absent, said no match, nor no match where
+    /// it said match. Returns how many starts were judged with a parent found, and how many with
+    /// none.
     fn samples_match_as_the_reference_said(
         source: &'static Source,
         samples: &str,
         translated: usize,
-    ) {
+    ) -> (usize, usize) {
         let rules = Rules::shipped();
         let mut differ = Vec::new();
         let mut matched: BTreeSet<String> = BTreeSet::new();
         let mut missed: BTreeSet<String> = BTreeSet::new();
+        let (mut found, mut not_found) = (0, 0);
+        let mine = |m: &[Match]| -> BTreeSet<String> {
+            m.iter()
+                .filter(|m| std::ptr::eq(m.meta.source, source))
+                .map(|m| m.meta.name.clone())
+                .collect()
+        };
         for line in samples.lines() {
             let sample: Json = serde_json::from_str(line).unwrap();
             let expected: BTreeSet<String> = sample["matches"]
@@ -2654,37 +2817,45 @@ mod tests {
                 .map(|m| m.as_str().unwrap().to_string())
                 .collect();
             let event = Sample::of(&sample["event"]);
-            let (got, kind) = match &event {
-                Sample::Start(s) => (rules.evaluate(s), Kind::Process),
-                Sample::File(f) => (rules.evaluate(f), Kind::File),
+            let kind = match &event {
+                Sample::Start(s) if s.parent_executable.is_some() => {
+                    found += 1;
+                    for s in [s.clone(), own_start(s, &["sh", "-c", "x"])] {
+                        let j = rules.judge(&s);
+                        let got = mine(&j.matched);
+                        if got != expected || !mine(&j.not_judged).is_empty() {
+                            differ.push(format!(
+                                "{}: expected {expected:?}, matched {got:?}, not judged {:?}",
+                                sample["event"],
+                                mine(&j.not_judged)
+                            ));
+                        }
+                    }
+                    Kind::Process
+                }
+                Sample::Start(s) => {
+                    not_found += 1;
+                    let j = rules.judge(s);
+                    let (got, open) = (mine(&j.matched), mine(&j.not_judged));
+                    if !got.is_subset(&expected) || !expected.is_subset(&(&got | &open)) {
+                        differ.push(format!(
+                            "{}: expected {expected:?}, matched {got:?}, not judged {open:?}",
+                            sample["event"]
+                        ));
+                    }
+                    Kind::Process
+                }
+                Sample::File(f) => {
+                    let got = mine(&rules.evaluate(f));
+                    if got != expected {
+                        differ.push(format!(
+                            "{}: expected {expected:?}, matched {got:?}",
+                            sample["event"]
+                        ));
+                    }
+                    Kind::File
+                }
             };
-            // No rule reads the parent the memory of processes finds yet: given another parent
-            // than its image before the `exec`, a start matches the same rules.
-            if let Sample::Start(s) = &event {
-                let other = ProcessStart {
-                    parent_seen: Some(Box::new(crate::parents::Parent {
-                        found: crate::parents::Found::OwnStart,
-                        program: Some("/Users/example/bin/other".into()),
-                        cause: None,
-                        at: None,
-                    })),
-                    ..s.clone()
-                };
-                let names =
-                    |m: Vec<Match>| m.iter().map(|m| m.meta.name.clone()).collect::<Vec<_>>();
-                assert_eq!(names(rules.evaluate(&other)), names(rules.evaluate(s)));
-            }
-            let got: BTreeSet<String> = got
-                .iter()
-                .filter(|m| std::ptr::eq(m.meta.source, source))
-                .map(|m| m.meta.name.clone())
-                .collect();
-            if got != expected {
-                differ.push(format!(
-                    "{}: expected {expected:?}, matched {got:?}",
-                    sample["event"]
-                ));
-            }
             for l in rules.rules.iter().filter(|l| l.kind == Some(kind)) {
                 let Some(m) = l.meta.as_ref().filter(|m| std::ptr::eq(m.source, source)) else {
                     continue;
@@ -2708,11 +2879,22 @@ mod tests {
         assert_eq!(all.len(), translated);
         assert_eq!(matched, all);
         assert_eq!(missed, all);
+        (found, not_found)
+    }
+
+    /// The start with its parent found by its own start, whose arguments are `args`.
+    pub(super) fn own_start(s: &ProcessStart, args: &[&str]) -> ProcessStart {
+        let mut s = s.clone();
+        let p = s.parent_seen.as_deref_mut().unwrap();
+        p.found = crate::parents::Found::OwnStart;
+        p.cause = None;
+        p.args = Some(args.iter().map(|a| a.to_string()).collect());
+        s
     }
 
     /// An invented rule as the translator writes one, of Elastic's set: `left_out` is the list
     /// of what it left out, as its record holds it.
-    fn translated(detection: &str, category: &str, left_out: &str) -> &'static str {
+    pub(super) fn translated(detection: &str, category: &str, left_out: &str) -> &'static str {
         let text = format!(
             "title: Invented\nid: 00000000-0000-4000-8000-000000000009\nstatus: test\n\
              level: high\nlogsource: {{\"product\": \"macos\", \"category\": \"{category}\"}}\n\
@@ -2740,7 +2922,7 @@ mod tests {
         );
         let needs = translated(
             &format!(
-                "{curl}  s2: {{\"process.parent.args|contains\": [\"x\"]}}\n  condition: s1 and s2\n"
+                "{curl}  s2: {{\"process.parent.code_signature.trusted\": [\"x\"]}}\n  condition: s1 and s2\n"
             ),
             CATEGORY,
             "",
@@ -2778,7 +2960,9 @@ mod tests {
         );
         assert_eq!(
             rules.rules[1].placement,
-            Placement::NotEvaluated(Reason::NeedsFields(vec!["process.parent.args".into()]))
+            Placement::NotEvaluated(Reason::NeedsFields(vec![
+                "process.parent.code_signature.trusted".into()
+            ]))
         );
         assert_eq!(
             rules.rules[2].placement,
@@ -2963,7 +3147,9 @@ mod tests {
                 .zip(values[layout.range(kind)].iter().cloned())
                 .collect()
         };
-        let mut s = start("/usr/bin/Curl", &["curl", "-K", "a b"], "/bin/zsh");
+        // The parent's arguments as the start's own are given, from its own start line.
+        let s = start("/usr/bin/Curl", &["curl", "-K", "a b"], "/bin/zsh");
+        let mut s = own_start(&s, &["zsh", "-l", ""]);
         s.working_directory = Some("/Users/example".into());
         s.user_id = Some(0);
         // The signer of the process before the `exec` is handed to the response layer, never to
@@ -2982,13 +3168,16 @@ mod tests {
             ("process.command_line", "curl -K a b"),
             ("process.parent.executable", "/bin/zsh"),
             ("process.parent.name", "zsh"),
+            ("process.parent.args", "\0zsh\0-l\0\0"),
+            ("process.parent.args_count", "3"),
+            ("process.parent.command_line", "zsh -l"),
             ("process.working_directory", "/Users/example"),
             ("user.id", "0"),
             ("user.name", "root"),
         ]
         .into_iter()
         .flat_map(|(n, v)| {
-            let folded = (n != "process.args_count")
+            let folded = (!n.ends_with("args_count"))
                 .then(|| (format!("immunity.folded.{n}"), Some(fold(v))));
             [(n.to_string(), Some(v.to_string()))]
                 .into_iter()
@@ -3005,6 +3194,9 @@ mod tests {
             "process.args",
             "process.parent.executable",
             "process.parent.name",
+            "process.parent.args",
+            "process.parent.args_count",
+            "process.parent.command_line",
             "process.working_directory",
             "user.id",
             "user.name",
@@ -3479,7 +3671,7 @@ mod tests {
 
     /// For each rule that can raise a finding, by its id, a start it must fire on and a near
     /// miss it must stay silent on, written from what the rule describes.
-    fn high_samples() -> Vec<(&'static str, ProcessStart, ProcessStart)> {
+    pub(super) fn high_samples() -> Vec<(&'static str, ProcessStart, ProcessStart)> {
         vec![
             (
                 // Amos: curl posting the archive it collected, with its build headers.
@@ -3817,11 +4009,10 @@ mod tests {
         assert_eq!(names("/private/Users/a"), ["/private/Users/a"]);
     }
 
-    /// A start whose message names no program before the `exec` gives no `ParentImage`: the
-    /// field is absent, not empty, so a rule asking for an empty parent does not take it for
-    /// one.
+    /// A start whose parent was not found does not know its `ParentImage`: a rule asking for an
+    /// empty parent neither takes it for one nor says it is not one, and leaves it not judged.
     #[test]
-    fn a_parent_the_start_does_not_give_is_absent_not_empty() {
+    fn a_parent_not_found_is_not_known_not_empty() {
         let rules = Rules::load(&[(
             "empty-parent.yml",
             invented("    selection:\n        ParentImage: ''\n    condition: selection\n"),
@@ -3829,7 +4020,9 @@ mod tests {
         let mut s = start("/bin/x", &["x"], "");
         assert_eq!(rules.evaluate(&s).len(), 1);
         s.parent_executable = None;
-        assert!(rules.evaluate(&s).is_empty());
+        let j = rules.judge(&parented(s));
+        assert!(j.matched.is_empty());
+        assert_eq!(j.not_judged.len(), 1);
     }
 
     /// How sure a finding from a published rule is follows the rule's status: a high match of
@@ -4021,7 +4214,7 @@ mod tests {
     const PLAIN: &str =
         "detection:\n    selection:\n        Image: '/x'\n    condition: selection\n";
 
-    fn invented(detection: &str) -> &'static str {
+    pub(super) fn invented(detection: &str) -> &'static str {
         let text = format!("{HEAD}status: test\nlevel: medium\n{TAIL}detection:\n{detection}");
         Box::leak(text.into_boxed_str())
     }
@@ -4582,7 +4775,7 @@ mod tests {
         if args.is_empty() {
             args.push(value("CommandLine").unwrap_or_else(|| "true".into()));
         }
-        let start = ProcessStart {
+        let start = parented(ProcessStart {
             executable: image.clone(),
             args,
             parent_executable: value("ParentImage")
@@ -4591,7 +4784,7 @@ mod tests {
             working_directory: value("process.working_directory"),
             user_id: value("user.id").and_then(|u| u.parse().ok()),
             ..ProcessStart::default()
-        };
+        });
         let path = value("TargetFilename")
             .or_else(|| value("file.path"))
             .or_else(|| value("file.name").map(|n| format!("/private/tmp/{n}")))
@@ -4657,12 +4850,12 @@ mod tests {
 
     /// A start with each of its texts changed the same way.
     fn changed(s: &ProcessStart, f: impl Fn(&str) -> String) -> ProcessStart {
-        ProcessStart {
+        parented(ProcessStart {
             executable: f(&s.executable),
             args: s.args.iter().map(|a| f(a)).collect(),
             parent_executable: s.parent_executable.as_deref().map(&f),
             ..s.clone()
-        }
+        })
     }
 
     /// A start with one field, by its place in `FIELDS`, changed.
@@ -4673,7 +4866,7 @@ mod tests {
             1 => s.args = vec![f(&s.args.join(" "))],
             _ => s.parent_executable = s.parent_executable.as_deref().map(f),
         }
-        s
+        parented(s)
     }
 
     /// The same start written so that folding case is put to the test: in capitals; with the
@@ -4684,6 +4877,7 @@ mod tests {
     fn variants(s: &ProcessStart) -> Vec<ProcessStart> {
         let mut no_parent = s.clone();
         no_parent.parent_executable = None;
+        let no_parent = parented(no_parent);
         let mut no_args = s.clone();
         no_args.args.clear();
         let around = (0..FIELDS.len()).flat_map(|field| {
@@ -4781,7 +4975,7 @@ mod tests {
             None,
         ));
         for (_, image, args) in DRILL {
-            base.push(drill_start(image, args));
+            base.push(parented(drill_start(image, args)));
         }
         // Translated rules whose values alone make no event they match: several selections on
         // one field, a regular expression, a field that must be there.

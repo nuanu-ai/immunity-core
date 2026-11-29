@@ -1,0 +1,617 @@
+use super::super::tests::{Sample, high_samples, invented, own_start, start, translated};
+use super::super::{CATEGORY, ELASTIC, Judgement, Kind, Loaded, Match, Rules, Subject};
+use super::*;
+use crate::parents::{Cause, Found, LinePlace, Parent};
+use serde_json::Value as Json;
+use std::collections::BTreeSet;
+
+/// `s` with the parent the memory of processes found: how, its program and its arguments.
+fn with_parent(
+    s: &ProcessStart,
+    found: Found,
+    program: Option<&str>,
+    args: Option<Vec<String>>,
+) -> ProcessStart {
+    let mut s = s.clone();
+    let cause = match (found, &args) {
+        (_, Some(_)) => None,
+        (Found::Nothing, None) => Some(Cause::ParentStartNotInLog),
+        (Found::Launchd, None) => Some(Cause::ParentIsLaunchd),
+        (_, None) => Some(Cause::ParentStartNotInLog),
+    };
+    s.parent_seen = Some(Box::new(Parent {
+        found,
+        program: program.map(Into::into),
+        cause,
+        at: None,
+        args,
+    }));
+    s
+}
+
+fn texts(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| a.to_string()).collect()
+}
+
+/// Every program start of the samples: Elastic's two sets' and SigmaHQ's own, each sample and
+/// near miss, as the reader gives them with the image before the `exec` as the parent at fork.
+fn every_start() -> Vec<ProcessStart> {
+    let mut starts = Vec::new();
+    for samples in [
+        include_str!("../../../tests/elastic/samples.jsonl"),
+        include_str!("../../../tests/elastic-behaviour/samples.jsonl"),
+    ] {
+        for line in samples.lines() {
+            let sample: Json = serde_json::from_str(line).unwrap();
+            if let Sample::Start(s) = Sample::of(&sample["event"]) {
+                starts.push(s);
+            }
+        }
+    }
+    for (_, hit, miss) in high_samples() {
+        starts.extend([hit, miss]);
+    }
+    starts
+}
+
+/// What the evaluator alone says of rule `l` on `s`, with every field as `s` gives it: a field
+/// not known is absent.
+fn plain(rules: &Rules, l: &Loaded, s: &ProcessStart) -> bool {
+    let layout = &rules.layouts[l.layout];
+    l.asked_about(Kind::Process, s.kept)
+        && layout.forms(Subject::Start(s)).iter().any(|values| {
+            let event = layout.event(Kind::Process, values);
+            l.rule.as_ref().is_some_and(|r| r.is_match(&event))
+        })
+}
+
+fn names(m: &[Match]) -> BTreeSet<String> {
+    m.iter().map(|m| m.meta.name.clone()).collect()
+}
+
+/// What a judgement says of the rule named `name`.
+fn answer_of(j: &Judgement, name: &str) -> Answer {
+    if names(&j.matched).contains(name) {
+        Answer::Match
+    } else if names(&j.not_judged).contains(name) {
+        Answer::NotJudged
+    } else {
+        Answer::No
+    }
+}
+
+fn name(l: &Loaded) -> &str {
+    &l.meta.as_ref().unwrap().name
+}
+
+/// Rules of one invented rule each, of Elastic's set and SigmaHQ's, that read a parent's field in
+/// each form a rule can: under `not` and outside it, its program and its arguments, `exists`,
+/// `null`, a number, and one alternative of several.
+fn invented_rules() -> Vec<Rules> {
+    let elastic = |detection: &str| {
+        Rules::load_as(
+            &ELASTIC,
+            &[("invented.yml", translated(detection, CATEGORY, ""))],
+        )
+    };
+    let touch = "  s1: {\"process.name|cased\": [\"touch\"]}\n  \
+                 s2: {\"process.args|contains\": [\"\\u0000-t\\u0000\"]}\n  \
+                 s3: {\"process.parent.args|contains\": [\"\\u0000InstallerTool\\u0000\"]}\n";
+    let sh = "  s1: {\"process.name|cased\": [\"sh\", \"touch\", \"x\"]}\n";
+    let sigma = |detection: &str| Rules::load(&[("invented.yml", invented(detection))]);
+    vec![
+        elastic(&format!("{touch}  condition: \"s1 and s2 and not s3\"\n")),
+        elastic(&format!("{touch}  condition: \"s1 and s3\"\n")),
+        elastic(&format!(
+            "{sh}  s2: {{\"process.parent.executable|exists\": true}}\n  condition: \"s1 and not s2\"\n"
+        )),
+        elastic(&format!(
+            "{sh}  s2: {{\"process.parent.args_count\": 2}}\n  condition: \"s1 and not s2\"\n"
+        )),
+        elastic(&format!(
+            "{sh}  s2: {{\"process.parent.command_line|cased\": [\"*--login*\"], \"process.parent.name|cased\": [\"zsh\"]}}\n  condition: \"s1 and s2\"\n"
+        )),
+        sigma(
+            "    selection:\n        Image|endswith: '/x'\n    parent:\n        ParentImage: null\n    \
+             condition: selection and not parent\n",
+        ),
+        sigma(
+            "    selection:\n        - ParentImage|endswith: '/zsh'\n          CommandLine|contains: 'go'\n        \
+             - Image|endswith: '/touch'\n    condition: selection\n",
+        ),
+        sigma(
+            "    selection:\n        Image|endswith: '/x'\n    parent:\n        ParentImage: null\n    \
+             condition: selection and parent\n",
+        ),
+        sel_a_p_q("sel_a and not sel_p and not sel_q"),
+        sel_a_p_q("sel_a and (sel_p or not sel_p) and (sel_q or not sel_q) and sel_q"),
+    ]
+}
+
+/// An invented rule of SigmaHQ's set: `sel_a` an image ending in `/x`, `sel_p` a parent ending in
+/// `/zsh` and `sel_q` one ending in `/bash`, under `condition`.
+fn sel_a_p_q(condition: &str) -> Rules {
+    Rules::load(&[(
+        "invented.yml",
+        invented(&format!(
+            "    sel_a:\n        Image|endswith: '/x'\n    sel_p:\n        ParentImage|endswith: '/zsh'\n    \
+             sel_q:\n        ParentImage|endswith: '/bash'\n    condition: {condition}\n"
+        )),
+    )])
+}
+
+/// The brief's touch: a rule matches `touch -t` unless the parent's arguments name an installer.
+fn touch_rule() -> Rules {
+    invented_rules().swap_remove(0)
+}
+
+#[test]
+fn every_sigmahq_sample_answers_alike_with_its_parent_found_at_its_fork_or_by_its_own_start() {
+    // Where the parent is the image before the `exec`, at its fork or by its own start, every
+    // shipped rule answers what it answered when it read that image: each sample fires its rule,
+    // each near miss does not, and nothing is left not judged. Elastic's samples are held to
+    // the same in `samples_match_as_the_reference_said`.
+    let rules = Rules::shipped();
+    let mut n = 0;
+    for (id, hit, miss) in high_samples() {
+        for (s, fires) in [(hit, true), (miss, false)] {
+            let at_fork = rules.judge(&s);
+            let own = rules.judge(&own_start(&s, &["sh", "-c", "x"]));
+            assert_eq!(names(&at_fork.matched), names(&own.matched), "{id}");
+            assert!(at_fork.not_judged.is_empty() && own.not_judged.is_empty());
+            assert_eq!(at_fork.matched.iter().any(|m| m.meta.id == id), fires);
+            n += 1;
+        }
+    }
+    assert_eq!(n, 2 * 11);
+}
+
+#[test]
+fn with_nothing_unknown_three_values_are_the_plain_evaluator() {
+    // A start whose parent is known whole, program and arguments, is asked once per rule, as
+    // before: the matches are exactly the evaluator's, and nothing is not judged, for every
+    // rule shipped or invented and every sample.
+    let sets = invented_rules();
+    let shipped = Rules::shipped();
+    let mut checked = 0;
+    for s in every_start() {
+        let Some(program) = s.parent_executable.clone() else {
+            continue;
+        };
+        for args in [
+            texts(&["sh", "-c", "x"]),
+            texts(&["InstallerTool", "--login"]),
+        ] {
+            let known = with_parent(&s, Found::OwnStart, Some(&program), Some(args));
+            assert_eq!(of(&known), 0);
+            for rules in std::iter::once(shipped).chain(&sets) {
+                let j = rules.judge(&known);
+                let each = rules.judge_each(&known);
+                let reference: BTreeSet<String> = (rules.rules.iter())
+                    .filter(|l| l.meta.is_some() && plain(rules, l, &known))
+                    .map(|l| name(l).to_string())
+                    .collect();
+                assert_eq!(names(&j.matched), reference, "{known:?}");
+                assert_eq!(names(&each.matched), reference, "{known:?}");
+                assert!(j.not_judged.is_empty() && each.not_judged.is_empty());
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0);
+}
+
+/// The values a completion tries for the parent's program and arguments under rule `l`: absent,
+/// each value the rule names for one of its fields, and one that no rule names.
+fn completions(l: &Loaded) -> (Vec<Option<String>>, Vec<Option<Vec<String>>>) {
+    let none = "immunity-matches-none";
+    let mut programs = vec![None, Some(format!("/x/{none}"))];
+    let mut args = vec![None, Some(vec![none.to_string()])];
+    let yaml: Value = serde_norway::from_str(l.open.text).unwrap();
+    let schema = l.source.schema;
+    for (key, value) in yaml["detection"]
+        .as_mapping()
+        .into_iter()
+        .flatten()
+        .flat_map(|(_, selection)| maps(selection).unwrap_or_default())
+        .flatten()
+    {
+        let Some(key) = key.as_str().filter(|k| group(schema, k) != 0) else {
+            continue;
+        };
+        let base = key.split('|').next().unwrap();
+        let values: Vec<String> = match value {
+            Value::Sequence(items) => items.iter().filter_map(text).collect(),
+            v => text(v).into_iter().collect(),
+        };
+        for v in values.iter().map(|v| v.replace('*', "x")) {
+            match base.trim_start_matches("immunity.folded.") {
+                "process.parent.name" => programs.push(Some(format!("/x/{v}"))),
+                "process.parent.args" => args.push(Some(
+                    v.split('\0')
+                        .filter(|a| !a.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                )),
+                "process.parent.command_line" => {
+                    args.push(Some(v.split(' ').map(str::to_string).collect()))
+                }
+                "process.parent.args_count" => {
+                    args.push(Some(vec!["x".to_string(); v.parse().unwrap_or(0)]))
+                }
+                _ => programs.push(Some(v)),
+            }
+        }
+    }
+    (programs, args)
+}
+
+fn text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+#[test]
+fn an_answer_holds_for_every_value_a_field_not_known_could_take() {
+    // No false calm. For each rule that reads a parent and each sample start whose parent is
+    // not found, or whose arguments are not known, the rule is tried with the field absent, as
+    // each value the rule names for it, and as a value no rule names. A match must match on
+    // every completion and a no match on none; where they differ the answer is not judged. Where
+    // every completion agrees and the answer is still not judged, precision is lost, and that
+    // is counted.
+    let shipped = Rules::shipped();
+    let sets = invented_rules();
+    let (mut judged, mut lost, mut open) = (0, 0, 0);
+    let mut wrong = Vec::new();
+    for s in every_start() {
+        let image = s
+            .parent_executable
+            .clone()
+            .unwrap_or("/bin/zsh".to_string());
+        let variants = [
+            with_parent(&s, Found::Nothing, None, None),
+            with_parent(&s, Found::ImageAtFork, Some(&image), None),
+        ];
+        for variant in variants {
+            let unknown = of(&variant);
+            for rules in std::iter::once(shipped).chain(&sets) {
+                let j = rules.judge(&variant);
+                for l in rules.rules.iter().filter(|l| l.open.reads & unknown != 0) {
+                    if l.meta.is_none() || !l.asked_about(Kind::Process, variant.kept) {
+                        continue;
+                    }
+                    let (programs, args) = completions(l);
+                    let programs = match unknown & l.open.reads & PROGRAM {
+                        0 => vec![Some(image.clone())],
+                        _ => programs,
+                    };
+                    let args = match unknown & l.open.reads & ARGS {
+                        0 => vec![None],
+                        _ => args,
+                    };
+                    let mut seen = BTreeSet::new();
+                    for program in &programs {
+                        for a in &args {
+                            let c = with_parent(
+                                &variant,
+                                Found::OwnStart,
+                                program.as_deref(),
+                                a.clone(),
+                            );
+                            seen.insert(plain(rules, l, &c));
+                        }
+                    }
+                    let answer = answer_of(&j, name(l));
+                    let holds = match answer {
+                        Answer::Match => seen == BTreeSet::from([true]),
+                        Answer::No => seen == BTreeSet::from([false]),
+                        Answer::NotJudged => true,
+                    };
+                    if !holds {
+                        wrong.push(format!("{}: {answer:?} on {variant:?}", name(l)));
+                    }
+                    match answer {
+                        Answer::NotJudged if seen.len() == 1 => lost += 1,
+                        Answer::NotJudged => open += 1,
+                        _ => judged += 1,
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    println!(
+        "judged {judged}, not judged where completions differ {open}, where they agree {lost}"
+    );
+    assert!(judged > 0 && open > 0);
+}
+
+#[test]
+fn the_prefilter_never_skips_a_rule_because_a_field_is_not_known() {
+    // The fast path asks only the rules whose texts a start holds, every text of a field not
+    // known counted as held: it answers what asking every rule answers, matches and not judged,
+    // on every sample with its parent not found or its arguments not known.
+    let shipped = Rules::shipped();
+    let sets = invented_rules();
+    let mut not_judged = 0;
+    for s in every_start() {
+        let image = s
+            .parent_executable
+            .clone()
+            .unwrap_or("/bin/zsh".to_string());
+        for variant in [
+            with_parent(&s, Found::Nothing, None, None),
+            with_parent(&s, Found::ImageAtFork, Some(&image), None),
+            with_parent(&s, Found::Launchd, Some(crate::parents::LAUNCHD), None),
+        ] {
+            for rules in std::iter::once(shipped).chain(&sets) {
+                let (fast, each) = (rules.judge(&variant), rules.judge_each(&variant));
+                assert_eq!(names(&fast.matched), names(&each.matched), "{variant:?}");
+                assert_eq!(names(&fast.not_judged), names(&each.not_judged));
+                not_judged += fast.not_judged.len();
+            }
+        }
+    }
+    assert!(not_judged > 0);
+    // A rule whose only text is in a parent's field is asked about a start whose parent is not
+    // found, which holds no text for it.
+    let rules = Rules::load(&[(
+        "invented.yml",
+        invented(
+            "    selection:\n        ParentImage|endswith: '/zsh'\n    condition: selection\n",
+        ),
+    )]);
+    let s = with_parent(
+        &start("/bin/x", &["x"], "/bin/zsh"),
+        Found::Nothing,
+        None,
+        None,
+    );
+    assert_eq!(rules.judge(&s).not_judged.len(), 1);
+}
+
+#[test]
+fn a_parent_s_arguments_not_known_leave_a_rule_that_excludes_by_them_not_judged() {
+    // `touch -t` from a shell that has run for days: the parent's program is known, its
+    // arguments are not, so whether it is an installer cannot be told and the start is not
+    // judged. Plain `touch` already fails the rest of the rule: no match. Once the arguments are
+    // read from the shell's own line, the rule answers.
+    let rules = touch_rule();
+    let shell = |args: &[&str]| {
+        with_parent(
+            &start("/usr/bin/touch", args, "/bin/zsh"),
+            Found::ImageAtFork,
+            Some("/bin/zsh"),
+            None,
+        )
+    };
+    let t = shell(&["touch", "-t", "200001010000", "/tmp/x"]);
+    let plain_touch = shell(&["touch", "/tmp/x"]);
+    let judge = |s: &ProcessStart| {
+        answer_of(
+            &rules.judge(s),
+            "elastic:00000000-0000-4000-8000-000000000009",
+        )
+    };
+    assert_eq!(judge(&t), Answer::NotJudged);
+    assert_eq!(judge(&plain_touch), Answer::No);
+    let read = |args: &[&str]| own_start(&t, args);
+    assert_eq!(judge(&read(&["zsh", "-l"])), Answer::Match);
+    assert_eq!(judge(&read(&["InstallerTool", "--install"])), Answer::No);
+}
+
+#[test]
+fn a_condition_the_core_cannot_read_is_not_judged_where_a_field_it_reads_is_not_known() {
+    // A condition the core's reader does not take, which the evaluator reads past, gives no
+    // bounds: where a field the rule reads is not known it is not judged, never guessed, even
+    // where the evaluator alone would say match. With the parent known it answers as the
+    // evaluator does.
+    let rules = sel_a_and_sel_p("sel_a or sel_p)");
+    let s = start("/bin/x", &["x"], "/bin/zsh");
+    assert_eq!(rules.judge(&s).matched.len(), 1);
+    let not_found = with_parent(&s, Found::Nothing, None, None);
+    assert_eq!(rules.judge(&not_found).not_judged.len(), 1);
+}
+
+/// An invented rule of SigmaHQ's set: `sel_a` an image ending in `/x`, `sel_p` a parent ending
+/// in `/zsh`, under `condition`.
+fn sel_a_and_sel_p(condition: &str) -> Rules {
+    Rules::load(&[(
+        "invented.yml",
+        invented(&format!(
+            "    sel_a:\n        Image|endswith: '/x'\n    sel_p:\n        ParentImage|endswith: '/zsh'\n    \
+             condition: {condition}\n"
+        )),
+    )])
+}
+
+#[test]
+fn a_selection_on_both_sides_of_not_is_taken_as_each_of_its_parts() {
+    // A rule that holds whatever its parent selection says is a match with the parent not known;
+    // one that holds for one side only is not judged; one whose rest fails is no match.
+    let s = start("/bin/x", &["x"], "/bin/zsh");
+    let not_found = with_parent(&s, Found::Nothing, None, None);
+    let other = with_parent(
+        &start("/bin/y", &["y"], "/bin/zsh"),
+        Found::Nothing,
+        None,
+        None,
+    );
+    let answer = |condition: &str, s: &ProcessStart| {
+        let rules = sel_a_and_sel_p(condition);
+        answer_of(&rules.judge(s), name(&rules.rules[0]))
+    };
+    let either = "sel_a and (sel_p or not sel_p)";
+    assert_eq!(answer(either, &not_found), Answer::Match);
+    assert_eq!(answer(either, &other), Answer::No);
+    let one_side = "(sel_a and sel_p) or (not sel_a and not sel_p)";
+    assert_eq!(answer(one_side, &not_found), Answer::NotJudged);
+    assert_eq!(answer(one_side, &other), Answer::NotJudged);
+    assert_eq!(answer(one_side, &s), Answer::Match);
+}
+
+#[test]
+fn bounds_are_made_at_first_use_and_only_for_the_fields_a_start_does_not_know() {
+    // A start with nothing unknown that the rule reads is asked once, as before, and makes
+    // nothing; the first start that does not know the parent's program makes the bounds for it.
+    let rules = sel_a_and_sel_p("sel_a and not sel_p");
+    let bounds = &rules.rules[0].open.bounds;
+    let s = start("/bin/x", &["x"], "/bin/zsh");
+    assert!(bounds.iter().all(|b| b.get().is_none()));
+    assert_eq!(rules.judge(&s).matched.len(), 0);
+    assert!(bounds.iter().all(|b| b.get().is_none()));
+    let not_found = with_parent(&s, Found::Nothing, None, None);
+    assert_eq!(rules.judge(&not_found).not_judged.len(), 1);
+    assert!(bounds[usize::from(PROGRAM) - 1].get().is_some());
+    assert!(bounds[usize::from(ARGS) - 1].get().is_none());
+}
+
+#[test]
+fn the_parent_s_arguments_are_read_only_for_a_rule_asked_about_the_start_that_reads_them() {
+    // Reading a parent's line again costs a read of the log: it is done only where a rule asked
+    // about the start reads the parent's arguments, never for the shipped rules, none of which
+    // does, and never where they cannot be read.
+    let place = LinePlace {
+        file: "exec-20261004T00.jsonl".to_string(),
+        inode: 7,
+        offset: 0,
+    };
+    let own = |s: &ProcessStart| {
+        let mut s = with_parent(s, Found::OwnStart, Some("/bin/zsh"), None);
+        let p = s.parent_seen.as_deref_mut().unwrap();
+        (p.cause, p.at) = (None, Some(place.clone()));
+        s
+    };
+    let s = start(
+        "/usr/bin/touch",
+        &["touch", "-t", "1", "/tmp/x"],
+        "/bin/zsh",
+    );
+    let t = own(&s);
+    assert!(readable(&t));
+    assert!(!Rules::shipped().wants_parent_args(&t));
+    assert!(!Rules::shipped().rules.iter().any(Loaded::reads_parent_args));
+    let rules = touch_rule();
+    assert!(rules.wants_parent_args(&t));
+    // Not asked: the start is not touch.
+    assert!(!rules.wants_parent_args(&own(&start("/bin/ls", &["ls"], "/bin/zsh"))));
+    // Cannot be read: found at its fork, or already tried.
+    let at_fork = with_parent(&s, Found::ImageAtFork, Some("/bin/zsh"), None);
+    assert!(!rules.wants_parent_args(&at_fork));
+    let mut tried = t.clone();
+    tried.parent_seen.as_deref_mut().unwrap().cause = Some(Cause::NotItsStart);
+    assert!(!rules.wants_parent_args(&tried));
+}
+
+#[test]
+fn the_starts_that_change_are_an_exec_in_place_a_launch_job_and_a_parent_not_found() {
+    // The rules read the real parent where they read the image before the `exec`.
+    let rules = Rules::shipped();
+    let screensaver = "elastic:48d7f54d-c29e-4430-93a9-9db6b5892270";
+    let launchd_child = "elastic:083fa162-e790-4d85-9aeb-4fea04188adb";
+    let engine =
+        "/System/Library/CoreServices/ScreenSaverEngine.app/Contents/MacOS/ScreenSaverEngine";
+    // An `exec` in place: the screensaver engine forks, the child runs `env`, which runs `sh`.
+    // Read by the image before the `exec`, `sh`'s parent was `env`; read by its own start, it
+    // is the engine, and the rule for its unexpected children matches.
+    let sh = start("/bin/sh", &["sh", "-c", "x"], "/usr/bin/env");
+    assert_eq!(answer_of(&rules.judge(&sh), screensaver), Answer::No);
+    let real = with_parent(&sh, Found::OwnStart, Some(engine), None);
+    assert_eq!(answer_of(&rules.judge(&real), screensaver), Answer::Match);
+    // A launch job: launchd forks `xpcproxy`, which runs the job. Its parent is launchd, and the
+    // rule for a hidden child of launchd matches.
+    let job = start(
+        "/Users/example/.agent/.run",
+        &[".run"],
+        "/usr/libexec/xpcproxy",
+    );
+    assert_eq!(answer_of(&rules.judge(&job), launchd_child), Answer::No);
+    let real = with_parent(&job, Found::Launchd, Some(crate::parents::LAUNCHD), None);
+    assert_eq!(answer_of(&rules.judge(&real), launchd_child), Answer::Match);
+    // A parent not found: the screensaver rule, which reads only the parent, is not judged; the
+    // launchd rule on a start whose name is not hidden fails without it, no match.
+    let lost = with_parent(&sh, Found::Nothing, None, None);
+    assert_eq!(
+        answer_of(&rules.judge(&lost), screensaver),
+        Answer::NotJudged
+    );
+    let shown = with_parent(
+        &start("/bin/ls", &["ls"], "/bin/zsh"),
+        Found::Nothing,
+        None,
+        None,
+    );
+    assert_eq!(answer_of(&rules.judge(&shown), launchd_child), Answer::No);
+    let hidden = with_parent(&job, Found::Nothing, None, None);
+    assert_eq!(
+        answer_of(&rules.judge(&hidden), launchd_child),
+        Answer::NotJudged
+    );
+}
+
+#[test]
+fn a_selection_on_one_side_of_not_makes_one_pair_of_bounds_and_one_on_both_two() {
+    // Each way of taking a selection on both sides of `not` is a pair of rules to ask; a
+    // selection on one side, outside `not` or under it, needs one pair.
+    let not_found = with_parent(
+        &start("/bin/x", &["x"], "/bin/zsh"),
+        Found::Nothing,
+        None,
+        None,
+    );
+    for (condition, pairs) in [
+        ("sel_a and sel_p", 1),
+        ("sel_a and not sel_p", 1),
+        ("sel_a and not (sel_p or sel_q)", 1),
+        ("sel_a and (sel_p or not sel_p)", 2),
+        ("sel_a and (sel_p or not sel_p) and (sel_q or not sel_q)", 4),
+    ] {
+        let rules = sel_a_p_q(condition);
+        rules.judge(&not_found);
+        let built = rules.rules[0].open.bounds[usize::from(PROGRAM) - 1].get();
+        let b = built.unwrap().as_ref().unwrap();
+        assert_eq!(
+            (b.lower.len(), b.upper.len()),
+            (pairs, pairs),
+            "{condition}"
+        );
+    }
+}
+
+#[test]
+fn a_parent_s_field_a_set_does_not_give_is_absent_and_not_unknown() {
+    // SigmaHQ's set is given no `process.parent.name`: a rule that names it reads a field every
+    // event lacks, which is known, so a start whose parent is not found is judged by the rest.
+    let rules = Rules::load(&[(
+        "invented.yml",
+        invented(
+            "    sel_a:\n        Image|endswith: '/x'\n    sel_b:\n        process.parent.name: 'zsh'\n    \
+             condition: sel_a or sel_b\n",
+        ),
+    )]);
+    assert_eq!(rules.rules[0].open.reads, 0);
+    let s = with_parent(
+        &start("/bin/y", &["y"], "/bin/zsh"),
+        Found::Nothing,
+        None,
+        None,
+    );
+    let j = rules.judge(&s);
+    assert!(j.matched.is_empty() && j.not_judged.is_empty());
+}
+
+#[test]
+fn immunity_rules_marks_only_a_rule_that_reads_the_parent_s_arguments() {
+    let marked = |rules: &Rules| -> Vec<bool> {
+        let m = rules.message(None);
+        (m.evaluated.iter().chain(&m.in_part))
+            .map(|r| r.reads_parent_args)
+            .collect()
+    };
+    assert!(marked(Rules::shipped()).iter().all(|r| !r));
+    assert_eq!(marked(&touch_rule()), [true]);
+}

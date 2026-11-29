@@ -95,7 +95,7 @@
 //! its end; `immunity matches` gives what the latest one stored. A rule that reads one watches
 //! only while it arrives, and is otherwise named as not watching, with which.
 
-use crate::sigma::{Match, Meta, Rules, Subject};
+use crate::sigma::{Judgement, Meta, Rules, Subject};
 use crate::store::{Cause, Gap, Reading};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -194,11 +194,36 @@ pub const NOT_IN_LINES: &str = "some lines this answer read do not give it: they
 /// kind of event, the field's name under the Elastic Common Schema, and what fills it. A rule
 /// that reads one is not asked about a line whose collector did not keep it, and watches only
 /// while values of it arrive (`Arrival`); otherwise it is named as not watching, with which.
-pub const ECS_KEPT: [(crate::sigma::Kind, &str, Keeps); 1] = [(
-    crate::sigma::Kind::File,
-    "process.code_signature.signing_id",
-    SIGNATURE,
-)];
+/// The parent's fields come from the parent's audit token, which only a collector that keeps
+/// `IDENTITY` writes; where a line that keeps it gives no token, the parent is not found and its
+/// fields are not known (`crate::sigma::unknown`).
+pub const ECS_KEPT: [(crate::sigma::Kind, &str, Keeps); 6] = [
+    (
+        crate::sigma::Kind::File,
+        "process.code_signature.signing_id",
+        SIGNATURE,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.parent.executable",
+        IDENTITY,
+    ),
+    (crate::sigma::Kind::Process, "process.parent.name", IDENTITY),
+    (crate::sigma::Kind::Process, "process.parent.args", IDENTITY),
+    (
+        crate::sigma::Kind::Process,
+        "process.parent.args_count",
+        IDENTITY,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.parent.command_line",
+        IDENTITY,
+    ),
+];
+/// The same for SigmaHQ's names.
+pub const SIGMA_KEPT: [(crate::sigma::Kind, &str, Keeps); 1] =
+    [(crate::sigma::Kind::Process, "ParentImage", IDENTITY)];
 /// The level of access the events come from.
 pub const LEVEL: &str = "Apple's eslogger as administrator";
 /// How the run id of a watcher's reading begins.
@@ -365,9 +390,10 @@ CREATE TABLE rule_finding (
     matches INTEGER NOT NULL
 );
 -- The program starts a finding from a published rule rests on: the first, which raised it,
--- and the latest five. Arguments enter the store here, cut, and in the journal entry `sampled`
--- of a detached interpreter (`processes.rs`); the environment never does. Field names are the
--- Elastic Common Schema's.
+-- and the latest five, each with the parent the rule judged it by. Arguments enter the store
+-- here, the start's and its parent's, cut, and in the journal entry `sampled` of a detached
+-- interpreter (`processes.rs`); the environment never does. Field names are the Elastic Common
+-- Schema's; `parent_executable` is the image before the `exec`, the instigator.
 CREATE TABLE rule_evidence (
     finding           TEXT NOT NULL REFERENCES finding (id),
     read_at           INTEGER NOT NULL,
@@ -382,7 +408,11 @@ CREATE TABLE rule_evidence (
     signing_id        TEXT,
     team_id           TEXT,
     platform_binary   INTEGER,
-    who               TEXT NOT NULL   -- the rest of who the processes are, `Who` as JSON
+    who               TEXT NOT NULL,  -- the rest of who the processes are, `Who` as JSON
+    parent_found      TEXT,           -- how the parent was found, a word of `parents::Found`
+    parent_program    TEXT,           -- its program, when known
+    parent_cause      TEXT,           -- why its arguments are not known, a word of `parents::Cause`
+    parent_args       TEXT            -- its arguments, cut, a JSON array of strings, when known
 );
 -- File events: whether the collector installed here is established to record them, why not,
 -- and the latest sequence number of each kind read, NULL before any.
@@ -399,8 +429,11 @@ CREATE TABLE event_files (
 -- set and its id, and the finding it went to, for a rule that raises one. No copy of the event:
 -- the line is read again at its place, and taken only when its hash is the one judged. For a
 -- program start, the parent the reader found (`parents`): how, its program when known, why its
--- arguments are not known, and for its own start the place of its line, never the line. A row
--- goes with its file, and the largest number of a row that went is `event_level.removed_seq`.
+-- arguments are not known, and for its own start the place of its line, never the line. A rule
+-- that could not judge a program start, as where the parent's arguments it reads are not known
+-- (`crate::sigma::unknown`), has a row too, marked with why and with no finding: never a match.
+-- A row goes with its file, and the largest number of a row that went is
+-- `event_level.removed_seq`.
 CREATE TABLE rule_line (
     seq     INTEGER PRIMARY KEY AUTOINCREMENT,
     file    INTEGER NOT NULL REFERENCES event_file (id),
@@ -414,6 +447,7 @@ CREATE TABLE rule_line (
     parent_file    TEXT,     -- for own_start, its own line: the log file's name,
     parent_inode   INTEGER,  -- its inode
     parent_offset  INTEGER,  -- and where the line begins
+    not_judged     TEXT,     -- NULL for a match; why the rule could not judge it: parent_not_known
     UNIQUE (file, offset, rule)
 );
 -- The file events a finding from a published rule rests on, the first, which raised it, and
@@ -463,15 +497,16 @@ INSERT OR IGNORE INTO coverage_kind (name) VALUES
 
 /// One program start, as the published rules (`src/sigma.rs`) read it and as a finding's
 /// evidence keeps it. Built from an `exec` message, whose `event.exec.target` is the program
-/// started. Each field is named after the Elastic Common Schema; the rules read three of them
-/// under Sigma's names, and `SIGMA_FIELDS` below is the one place that says which.
+/// started. Each field is named after the Elastic Common Schema; the rules read some of them
+/// under Sigma's names, and `SIGMA_FIELDS` below is the one place that says which. The parent's
+/// program and arguments the rules read come from `parent_seen`.
 ///
 /// | eslogger, as the filter projects it | here | ECS | Sigma |
 /// |---|---|---|---|
 /// | `time` | `timestamp` | `@timestamp` | |
 /// | `event.exec.target.executable.path` | `executable` | `process.executable` | `Image` |
 /// | `event.exec.args` | `args` | `process.args` | `CommandLine`, the non-empty ones joined by spaces |
-/// | `process.executable.path` | `parent_executable` | `process.parent.executable` | `ParentImage` |
+/// | `process.executable.path` | `parent_executable` | `process.previous.executable` | |
 /// | `event.exec.cwd.path` | `working_directory` | `process.working_directory` | |
 /// | the pid of `event.exec.target.audit_token` | `pid` | `process.pid` | |
 /// | `event.exec.target.ppid` | `parent_pid` | `process.parent.pid` | |
@@ -485,8 +520,8 @@ pub struct ProcessStart {
     pub timestamp: String,
     pub executable: String,
     pub args: Vec<String>,
-    /// The program the process ran before this `exec`, not always its parent: see
-    /// `SIGMA_FIELDS`.
+    /// The program the process ran before this `exec`, its instigator, which is its parent only
+    /// after a fork: handed over, and read by no rule (`SIGMA_FIELDS`).
     pub parent_executable: Option<String>,
     pub working_directory: Option<String>,
     pub pid: i64,
@@ -499,8 +534,9 @@ pub struct ProcessStart {
     /// Which of `KEEPS` the collector that wrote the line kept.
     pub kept: Keeps,
     /// The parent `who.parent` names, as the memory of processes found it where the line was
-    /// read (`parents`); absent for a start read back from the log or the store, which does not
-    /// keep it. No rule reads it.
+    /// read (`parents`); absent for a start read back from the log, which does not keep it. The
+    /// rules read its program and its arguments; absent, both are not known
+    /// (`crate::sigma::unknown`).
     pub parent_seen: Option<Box<crate::parents::Parent>>,
 }
 
@@ -585,16 +621,12 @@ pub const SIGMA_FIELDS: [(&str, Take); 3] = [
     // argument holding a space is not quoted, as `eslogger` gives the arguments apart and no
     // shell's quoting is the right one.
     ("CommandLine", command_line),
-    // `process` in an `exec` message is the process that called `exec`, described as it was
-    // before the call: the same pid as the program started, with its old image. After a fork
-    // or `posix_spawn`, which is how a shell, a build tool or an agent starts a program, that
-    // old image is a copy of the parent, so this is the parent's program. After an `exec`
-    // without a fork it is not: a wrapper that replaces itself with the program (`nohup`,
-    // `env`, `exec` in a shell script, `xcrun`) is named here, and whatever started the
-    // wrapper is not, though `ppid` is its pid. coreSigma's collector takes the parent the same
-    // way. So a rule on `ParentImage` can miss a start one wrapper away from the parent it
-    // names, and never sees a parent this field does not name.
-    ("ParentImage", |s| s.parent_executable.clone()),
+    // The program of the parent the memory of processes found (`parents`): the process
+    // `parent_audit_token` names, Elastic's `process.parent`. Not the image the same process ran
+    // before its `exec`, eslogger's `process`, which is the parent only after a fork: a wrapper
+    // that replaces itself (`nohup`, `env`, `xcrun`) would be named there. Absent, and not known,
+    // when the parent was not found (`crate::sigma::unknown`).
+    ("ParentImage", parent_program),
 ];
 
 /// The command line a rule reads, `CommandLine` and `process.command_line` alike: the arguments
@@ -603,13 +635,46 @@ pub const SIGMA_FIELDS: [(&str, Take); 3] = [
 /// An argument that ends in a space, or is only spaces, is kept as it is. This is Immunity
 /// Core's own choice; `process.args` keeps every argument.
 fn command_line(s: &ProcessStart) -> Option<String> {
-    let given: Vec<&str> = s
-        .args
+    joined(&s.args)
+}
+
+/// Arguments joined as a command line is (`command_line`).
+fn joined(args: &[String]) -> Option<String> {
+    let given: Vec<&str> = args
         .iter()
         .map(String::as_str)
         .filter(|a| !a.is_empty())
         .collect();
     Some(given.join(" "))
+}
+
+/// Elastic's `process.args` is an array, and a Sigma field holds one value. The arguments are one
+/// text here, each preceded by NUL and the last followed by one, so that a translated rule finds
+/// one argument whole between two NULs, or its start after one. Absent when there are none, as
+/// Elasticsearch treats an empty array.
+fn nul_joined(args: &[String]) -> Option<String> {
+    (!args.is_empty()).then(|| {
+        let mut text = String::from("\0");
+        for a in args {
+            text.push_str(a);
+            text.push('\0');
+        }
+        text
+    })
+}
+
+/// The program of the parent the memory of processes found, when it was found.
+fn parent_program(s: &ProcessStart) -> Option<String> {
+    s.parent_seen
+        .as_deref()?
+        .program
+        .as_deref()
+        .map(str::to_string)
+}
+
+/// The arguments of that parent, when they were read from its own line.
+fn parent_args(s: &ProcessStart) -> Option<&[String]> {
+    s.parent_seen.as_deref()?.args.as_deref()
 }
 
 /// The last component of a path, as Elastic's `process.name` and `file.name` give it.
@@ -633,7 +698,7 @@ fn extension(name: &str) -> Option<&str> {
 /// show how Elastic Defend fills it; how Elastic fills `process.name` and `process.command_line`
 /// on macOS is not documented, and these are assumptions, said in `docs/event-level.md`. Every
 /// text is also given folded (`crate::sigma::ECS`). `process.args_count` is a number.
-pub const ECS_FIELDS: [(&str, Take); 12] = [
+pub const ECS_FIELDS: [(&str, Take); 15] = [
     // What Elastic Defend writes for every program start on macOS, as Elastic's rules ask for
     // it: `event.type == "start" and event.action == "exec"`.
     ("event.type", |_| Some("start".into())),
@@ -642,30 +707,26 @@ pub const ECS_FIELDS: [(&str, Take); 12] = [
     ("process.name", |s| {
         Some(basename(&s.executable).to_string())
     }),
-    // Elastic's `process.args` is an array, and a Sigma field holds one value. The arguments
-    // are one text here, each preceded by NUL and the last followed by one, so that a
-    // translated rule finds one argument whole between two NULs, or its start after one. Absent
-    // when there are none, as Elasticsearch treats an empty array.
-    ("process.args", |s| {
-        (!s.args.is_empty()).then(|| {
-            let mut text = String::from("\0");
-            for a in &s.args {
-                text.push_str(a);
-                text.push('\0');
-            }
-            text
-        })
-    }),
+    ("process.args", |s| nul_joined(&s.args)),
     ("process.args_count", |s| Some(s.args.len().to_string())),
     // The arguments joined by single spaces, as `CommandLine` is.
     ("process.command_line", command_line),
-    // The image before the `exec`, as `ParentImage` is: the parent's program after a fork or
-    // `posix_spawn`, the wrapper after an `exec` without a fork.
-    ("process.parent.executable", |s| s.parent_executable.clone()),
+    // The parent the memory of processes found, as `ParentImage` is: its program, and from its
+    // own start line, read again only when a rule asked about the start reads one of them, its
+    // arguments as `process.args`, `process.args_count` and `process.command_line` give the
+    // start's own. Each is absent, and not known, where `crate::sigma::unknown` says.
+    ("process.parent.executable", parent_program),
     ("process.parent.name", |s| {
-        s.parent_executable
-            .as_deref()
-            .map(|p| basename(p).to_string())
+        parent_program(s).map(|p| basename(&p).to_string())
+    }),
+    ("process.parent.args", |s| {
+        parent_args(s).and_then(nul_joined)
+    }),
+    ("process.parent.args_count", |s| {
+        parent_args(s).map(|a| a.len().to_string())
+    }),
+    ("process.parent.command_line", |s| {
+        parent_args(s).and_then(joined)
     }),
     ("process.working_directory", |s| s.working_directory.clone()),
     // The effective user id, as text, as Elastic gives it.
@@ -1207,6 +1268,9 @@ pub struct Judged {
     pub line: String,
     pub meta: &'static Meta,
     pub parent: Option<crate::parents::Parent>,
+    /// The rule could not judge the line (`PARENT_NOT_KNOWN`): kept beside the matches, and
+    /// never counted or raised as one.
+    pub not_judged: bool,
 }
 
 /// One rule's matches in a reading.
@@ -1228,19 +1292,25 @@ pub enum Evidence {
 
 impl Matched {
     /// Counts what one event, the line at `at` whose hash is `line`, matched, as `Into::judge`
-    /// evaluated it.
-    fn add(&mut self, matches: &[Match<'static>], subject: Subject, at: &LineAt, line: &str) {
+    /// evaluated it, and keeps the rules that could not judge it beside the matches, uncounted.
+    fn add(&mut self, judged: &Judgement<'static>, subject: Subject, at: &LineAt, line: &str) {
         let parent = match subject {
             Subject::Start(s) => s.parent_seen.as_deref().cloned(),
             Subject::File(_) => None,
         };
-        for m in matches {
+        let rows = (judged.matched.iter().map(|m| (m, false)))
+            .chain(judged.not_judged.iter().map(|m| (m, true)));
+        for (m, not_judged) in rows {
             self.order.push(Judged {
                 at: at.clone(),
                 line: line.to_string(),
                 meta: m.meta,
                 parent: parent.clone(),
+                not_judged,
             });
+            if not_judged {
+                continue;
+            }
             let hits = self.rules.entry(m.meta.id.as_str()).or_insert(Hits {
                 meta: m.meta,
                 count: 0,
@@ -1724,6 +1794,7 @@ impl Reader {
     ) -> Result<bool, (String, Option<i32>)> {
         let rules = self.rules;
         let Reader {
+            root,
             left,
             batch,
             parents,
@@ -1734,6 +1805,7 @@ impl Reader {
             return Ok(false);
         };
         let mut into = Into {
+            root,
             batch,
             last_seq: &mut left.last_seq,
             file_seq: &mut left.file_seq,
@@ -1910,6 +1982,7 @@ impl Reader {
             }
             out.opened = record(tx, run_id, machine, now, &b.matched, &files)?;
             out.starts = b.tally.starts;
+            // Every row of the record, the starts not judged among them: a change of the answer.
             out.matches = b.matched.order.len();
             for (name, id) in files {
                 self.left.files.get_mut(&name).expect("written from it").id = id;
@@ -2744,6 +2817,8 @@ enum Stop {
 /// Where a reading puts what it reads: the reader's batch, and the parts of its frontier the
 /// lines move on.
 struct Into<'a> {
+    /// The system root the log is under, where a parent's own line is read again.
+    root: &'a Path,
     batch: &'a mut Batch,
     last_seq: &'a mut Option<u64>,
     file_seq: &'a mut [Option<u64>; 2],
@@ -2796,12 +2871,11 @@ impl Into<'_> {
         self.batch.lacked.line(kind, kept, filled);
     }
 
-    /// Evaluates one event against the rules of its kind. This is the one place an event is
-    /// evaluated: what the store records, counts and raises comes from this call. `begins` is
-    /// where the event's line begins, and `line` the line, its newline left out.
-    fn judge(&mut self, subject: Subject, begins: u64, line: &[u8]) {
-        let matches = self.rules.evaluate(subject);
-        if matches.is_empty() {
+    /// Takes in what the rules of its kind answered of one event, `Rules::judge` called once per
+    /// line where it is read: what the store records, counts and raises comes from this.
+    /// `begins` is where the event's line begins, and `line` the line, its newline left out.
+    fn add(&mut self, judged: Judgement<'static>, subject: Subject, begins: u64, line: &[u8]) {
+        if judged.matched.is_empty() && judged.not_judged.is_empty() {
             return;
         }
         let at = LineAt {
@@ -2811,7 +2885,21 @@ impl Into<'_> {
         };
         self.batch
             .matched
-            .add(&matches, subject, &at, &line_hash(line));
+            .add(&judged, subject, &at, &line_hash(line));
+    }
+
+    /// Reads the arguments of the parent of `s` again from its own line (`parents::read_args`):
+    /// when `wanted`, or when a rule asked about `s` reads them (`Rules::wants_parent_args`).
+    /// Nothing of them is kept past the line's judgement but in a finding's evidence, cut.
+    fn parent_args(&self, s: &mut ProcessStart, wanted: bool) -> std::io::Result<()> {
+        if !wanted && !self.rules.wants_parent_args(s) {
+            return Ok(());
+        }
+        let token = s.who.parent.clone();
+        if let Some(p) = s.parent_seen.as_deref_mut() {
+            crate::parents::read_args(self.root, p, &token).map_err(std::io::Error::other)?;
+        }
+        Ok(())
     }
 }
 
@@ -2916,6 +3004,7 @@ fn read_from(mut file: std::fs::File, from: u64, into: &mut Into) -> Result<Upto
                 let parent = into.parents.start(begins, &buf[..n - 1], seq, &start);
                 into.batch.parents.count(parent.found);
                 start.parent_seen = Some(Box::new(parent));
+                into.parent_args(&mut start, false).map_err(Stop::Io)?;
                 let t = &mut into.batch.tally;
                 let counts = (&mut t.lost, &mut t.unknown_gaps);
                 count_seq(seq, into.last_seq, counts, into.pending);
@@ -2923,7 +3012,13 @@ fn read_from(mut file: std::fs::File, from: u64, into: &mut Into) -> Result<Upto
                 into.batch.version = v.or(into.batch.version);
                 let kind = crate::sigma::Kind::Process;
                 into.keeps(kind, start.kept, filled_start(&start), &start.timestamp);
-                into.judge(Subject::Start(&start), begins, &buf[..n - 1])
+                let judged = into.rules.judge(&*start);
+                // A finding's evidence keeps the parent's arguments, which no rule may have read.
+                let raises = judged.matched.iter().any(|m| m.meta.raises());
+                if raises && crate::sigma::unknown::readable(&start) {
+                    into.parent_args(&mut start, true).map_err(Stop::Io)?;
+                }
+                into.add(judged, Subject::Start(&start), begins, &buf[..n - 1])
             }
             Line::File { kind, seq, event } => {
                 let t = &mut into.batch.file_tally;
@@ -2936,7 +3031,8 @@ fn read_from(mut file: std::fs::File, from: u64, into: &mut Into) -> Result<Upto
                         t.files += 1;
                         let kind = crate::sigma::Kind::File;
                         into.keeps(kind, e.kept, filled_file(&e), &e.timestamp);
-                        into.judge(Subject::File(&e), begins, &buf[..n - 1])
+                        let judged = into.rules.judge(&*e);
+                        into.add(judged, Subject::File(&e), begins, &buf[..n - 1])
                     }
                     None => t.unreadable += 1,
                 }
@@ -3666,15 +3762,16 @@ fn record(
     // refuses: the write fails rather than count it again.
     let mut row = tx.prepare(
         "INSERT INTO rule_line (file, offset, line, rule, finding, parent_found, parent_program,
-             parent_cause, parent_file, parent_inode, parent_offset)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             parent_cause, parent_file, parent_inode, parent_offset, not_judged)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     )?;
     for j in &matched.order {
         let Some(file) = files.get(&j.at.file) else {
             let why = format!("{} was read and has no row of its own", j.at.file);
             return Err(rusqlite::Error::ToSqlConversionFailure(why.into()));
         };
-        let finding = went.get(j.meta.name.as_str());
+        // A rule that could not judge the line raised nothing by it.
+        let finding = went.get(j.meta.name.as_str()).filter(|_| !j.not_judged);
         let p = j.parent.as_ref();
         let own = p.and_then(|p| p.at.as_ref());
         row.execute(params![
@@ -3689,6 +3786,7 @@ fn record(
             own.map(|o| o.file.as_str()),
             own.map(|o| o.inode as i64),
             own.map(|o| o.offset as i64),
+            j.not_judged.then_some(PARENT_NOT_KNOWN),
         ])?;
     }
     Ok(opened)
@@ -3710,13 +3808,17 @@ pub fn keep<'a>(
          ON CONFLICT (finding) DO UPDATE SET matches = matches + excluded.matches",
         params![finding, count],
     )?;
+    // The parent the rule judged the start by.
+    let p = |s: &'a ProcessStart| s.parent_seen.as_deref();
     for e in events {
         match e {
             Evidence::Start(s) => tx.execute(
                 "INSERT INTO rule_evidence (finding, read_at, timestamp, executable, args,
                          parent_executable, working_directory, pid, parent_pid, user_id,
-                         signing_id, team_id, platform_binary, who)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                         signing_id, team_id, platform_binary, who, parent_found,
+                         parent_program, parent_cause, parent_args)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                         ?16, ?17, ?18)",
                 params![
                     finding,
                     now,
@@ -3732,7 +3834,13 @@ pub fn keep<'a>(
                     s.signing_id,
                     s.team_id,
                     s.platform_binary,
-                    json!(s.who).to_string()
+                    json!(s.who).to_string(),
+                    p(s).map(|p| p.found.word()),
+                    p(s).and_then(|p| p.program.as_deref()),
+                    p(s).and_then(|p| p.cause).map(|c| c.word()),
+                    // Kept cut, as the start's own are.
+                    (p(s).and_then(|p| p.args.as_deref()))
+                        .map(|a| json!(crate::secrets::Args::raw(a).store()).to_string()),
                 ],
             )?,
             Evidence::File(f) => tx.execute(
@@ -4084,11 +4192,17 @@ pub struct Recorded {
     pub rule: String,
     pub finding: Option<String>,
     pub parent: Option<crate::parents::Parent>,
+    /// Why the rule could not judge the line, `PARENT_NOT_KNOWN`; `None` for a match.
+    pub not_judged: Option<String>,
 }
+
+/// Why a rule could not judge a program start: a field of its parent it reads is not known, and
+/// what it reads of the rest does not settle it (`crate::sigma::unknown`).
+pub const PARENT_NOT_KNOWN: &str = "parent_not_known";
 
 const RECORDED: &str = "SELECT r.seq, f.name, f.id, r.offset, f.inode, r.line, r.rule, r.finding,
          r.parent_found, r.parent_program, r.parent_cause, r.parent_file, r.parent_inode,
-         r.parent_offset
+         r.parent_offset, r.not_judged
      FROM rule_line r JOIN event_file f ON f.id = r.file";
 
 fn recorded_row(r: &rusqlite::Row) -> rusqlite::Result<Recorded> {
@@ -4110,6 +4224,7 @@ fn recorded_row(r: &rusqlite::Row) -> rusqlite::Result<Recorded> {
             }),
             _ => None,
         },
+        args: None,
     });
     Ok(Recorded {
         seq: r.get(0)?,
@@ -4123,6 +4238,7 @@ fn recorded_row(r: &rusqlite::Row) -> rusqlite::Result<Recorded> {
         rule: r.get(6)?,
         finding: r.get(7)?,
         parent,
+        not_judged: r.get(14)?,
     })
 }
 
@@ -4138,6 +4254,17 @@ pub fn recorded_after(
         "{RECORDED} WHERE r.seq > ?1 ORDER BY r.seq LIMIT ?2"
     ))?
     .query_map(params![after, limit], recorded_row)?
+    .collect()
+}
+
+/// How many rows of the record after the number `after` each rule could not judge, by the rule's
+/// name: a count of rows, so over any stretch, and a row that went with its file is not counted.
+pub fn not_judged_after(conn: &Connection, after: i64) -> rusqlite::Result<BTreeMap<String, i64>> {
+    conn.prepare(
+        "SELECT rule, COUNT(*) FROM rule_line WHERE seq > ?1 AND not_judged IS NOT NULL
+         GROUP BY rule",
+    )?
+    .query_map([after], |r| Ok((r.get(0)?, r.get(1)?)))?
     .collect()
 }
 
@@ -6925,6 +7052,68 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_parent_s_arguments_are_read_only_for_a_rule_that_reads_them_or_a_finding_s_evidence() {
+        // Reading a parent's line again costs a read of the log, and its arguments are kept
+        // nowhere but a finding's evidence: no shipped rule reads them, so a medium match leaves
+        // them unread, and only a high one, which raises a finding, reads them for its evidence.
+        let dir = installed("parent-args");
+        let line = |seq: u64,
+                    image: &str,
+                    args: &[&str],
+                    (pid, version): (u64, u64),
+                    parent: (u64, u64)| {
+            let token = |(pid, version): (u64, u64)| {
+                format!(r#"{{"pid":{pid},"euid":501,"pidversion":{version}}}"#)
+            };
+            format!(
+                r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"2026-10-04T00:00:02.000002Z","process":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{},"start_time":"2026-10-04T00:00:01.900000Z"}},"event":{{"exec":{{"args":{},"cwd":{{"path":"/Users/example"}},"target":{{"executable":{{"path":"{image}"}},"audit_token":{},"start_time":"2026-10-04T00:00:01.900000Z","parent_audit_token":{},"ppid":{},"signing_id":"com.example.tool","team_id":null,"is_platform_binary":false}}}}}}}}"#,
+                token((pid, version - 1)),
+                serde_json::to_string(args).unwrap(),
+                token((pid, version)),
+                token(parent),
+                parent.0,
+            ) + "\n"
+        };
+        let now = 1_791_090_000;
+        let text = line(
+            1,
+            "/Users/example/bin/deploy",
+            &["deploy", "--stage"],
+            (401, 9401),
+            (1, 1),
+        ) + &line(
+            2,
+            "/usr/bin/sw_vers",
+            &["sw_vers", "-productVersion"],
+            (402, 9403),
+            (401, 9401),
+        ) + &line(
+            3,
+            "/bin/dd",
+            &["dd", "if=/dev/zero", "bs=1", "count=1"],
+            (403, 9405),
+            (401, 9401),
+        );
+        write_at(&dir, "exec-20261004T00.jsonl", &text, now - 10);
+        let r = whole_log(&dir, &Left::default(), now);
+        let args = |id: &str| {
+            let j = r
+                .batch
+                .matched
+                .order
+                .iter()
+                .find(|j| j.meta.id == id)
+                .unwrap();
+            let p = j.parent.as_ref().unwrap();
+            assert_eq!(p.found, crate::parents::Found::OwnStart);
+            p.args.clone()
+        };
+        assert_eq!(args("5de06a6f-673a-4fc0-8d48-bcfe3837b033"), None);
+        let deploy = ["deploy", "--stage"].map(String::from).to_vec();
+        assert_eq!(args("95361ce5-c891-4b0a-87ca-e24607884a96"), Some(deploy));
+    }
+
     /// A system root of its own for a test, with the collector installed and its log empty.
     fn installed(tag: &str) -> crate::common::Scratch {
         let dir = crate::common::Scratch::at(
@@ -7175,6 +7364,11 @@ mod tests {
         //
         // The kept fields known to be their group's mark, by kind, name and group. A field is
         // added here only when the key `MARKS` describes for it is the one its value comes from.
+        // The parent's fields are not the mark either, and need no more: a line that keeps who
+        // each process is and gives no parent token has its parent not found, and a field of a
+        // parent not known leaves a rule that reads it not judged, a row told in `immunity
+        // matches`, never no match (`crate::sigma::unknown`).
+        let parent = |field: &str| field.starts_with("process.parent.") || field == "ParentImage";
         let marked_by_itself = [(
             crate::sigma::Kind::File,
             "process.code_signature.signing_id",
@@ -7188,7 +7382,8 @@ mod tests {
         for source in crate::sigma::SOURCES {
             for &(kind, field, keep) in source.schema.kept {
                 assert!(
-                    marked_by_itself.contains(&(kind, field, keep)),
+                    marked_by_itself.contains(&(kind, field, keep))
+                        || (parent(field) && keep == IDENTITY),
                     "{field} of {} is not its group's mark",
                     source.name
                 );

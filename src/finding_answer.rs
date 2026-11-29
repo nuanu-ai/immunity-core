@@ -543,12 +543,27 @@ fn rule_events(
         sigma::Kind::Process => conn
             .prepare(
                 "SELECT timestamp, executable, args, parent_executable, working_directory, pid,
-                        parent_pid, user_id, signing_id, team_id, platform_binary, who
+                        parent_pid, user_id, signing_id, team_id, platform_binary, who,
+                        parent_found, parent_program, parent_cause, parent_args
                  FROM rule_evidence WHERE finding = ?1 ORDER BY rowid DESC",
             )?
             .query_map([finding], |r| {
                 let args: String = r.get(2)?;
                 let args: Vec<String> = serde_json::from_str(&args).unwrap_or_default();
+                // The parent the rule judged the start by, its arguments kept cut; none for a
+                // start kept without one. A word no build of this format writes is read as not
+                // found, so nothing is claimed of the parent.
+                let found: Option<String> = r.get(12)?;
+                let (program, cause): (Option<String>, Option<String>) = (r.get(13)?, r.get(14)?);
+                let parent_args: Option<String> = r.get(15)?;
+                let parent = found.map(|found| crate::parents::Parent {
+                    found: crate::parents::Found::of(&found)
+                        .unwrap_or(crate::parents::Found::Nothing),
+                    program: program.map(Into::into),
+                    cause: cause.and_then(|c| crate::parents::Cause::of(&c)),
+                    at: None,
+                    args: parent_args.and_then(|a| serde_json::from_str(&a).ok()),
+                });
                 let start = Evidence::Start(ProcessStart {
                     timestamp: r.get(0)?,
                     executable: r.get(1)?,
@@ -561,6 +576,7 @@ fn rule_events(
                     team_id: r.get(9)?,
                     platform_binary: r.get(10)?,
                     who: Box::new(json(r, 11)?),
+                    parent_seen: parent.map(Box::new),
                     ..ProcessStart::default()
                 });
                 Ok((start, Args::stored(&args)))

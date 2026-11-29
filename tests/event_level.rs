@@ -2691,9 +2691,10 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
                 "responsible": null,
                 "process_group_id": null,
                 "cuts": [],
-                // A finding keeps nothing of the parent the evaluator found: only a match
-                // hands it over.
-                "parent_seen": null,
+                // A finding keeps the parent the rule judged by: here none, since an earlier
+                // collector's line names no parent token.
+                "parent_seen": {"found": "not_found", "executable_text": null, "args_text": [],
+                    "cuts": [], "cause": "collector_does_not_keep"},
             }}],
             "source": "https://github.com/SigmaHQ/sigma",
             "licence": "DRL-1.1",
@@ -2713,8 +2714,9 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
             &rules["judged"],
             &rules["matches_last_day"]
         ),
-        // 162 for program starts and 11 for file events, which this install collects.
-        (&json!(true), &json!(173), &json!("all"), &json!(1)),
+        // 162 for program starts and 11 for file events, which this install collects, less the
+        // 50 that read a parent, which wait for a line that keeps who each process is.
+        (&json!(true), &json!(173 - 50), &json!("all"), &json!(1)),
         "{rules:#}"
     );
     assert_eq!(
@@ -3614,7 +3616,8 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
                 &rules["file_events_collected"],
                 &rules["judged"]
             ),
-            (&json!(true), &json!(162), &json!(false), &json!("all")),
+            // The rules that read a parent wait for a line that keeps who each process is.
+            (&json!(true), &json!(162 - 50), &json!(false), &json!("all")),
             "{rules:#}"
         );
         let not_watching: Vec<Value> = rules["not_watching"]
@@ -3623,8 +3626,11 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             .iter()
             .map(flat)
             .collect();
+        // Beside the rules for files, only the rules that read a parent, which this earlier
+        // collector's line does not let the core find.
         let mut named: Vec<&str> = not_watching
             .iter()
+            .filter(|n| n["reason"] != "collector_does_not_keep")
             .inspect(|n| assert_eq!(n["reason"], "file_events_not_collected"))
             .map(|n| n["id_text"].as_str().unwrap())
             .collect();
@@ -3713,13 +3719,13 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
 
     // Installed again: every rule checked in full watches and nothing is named as not; the
     // hour the old collector wrote is still read, and the numbering of file events, new, is no
-    // loss.
+    // loss. The collector installed writes the next hour's lines as it does now, keeping who
+    // each process is, which the rules that read a parent wait for.
     dir.install();
     dir.append(h, &exec(2));
-    dir.append(
-        "exec-20261004T01.jsonl",
-        &(exec(3) + &file_event(1, "create", "/usr/bin/touch", "/Users/example/a.txt", None)),
-    );
+    let start = kept_with(3, &["git", "status", "--short"], KEPT_OBJECT) + "\n";
+    let created = kept_file_event(1, "create", "/usr/bin/touch", "/Users/example/a.txt", None);
+    dir.append("exec-20261004T01.jsonl", &(start + &created));
     dir.run_apart();
     let r = dir.status();
     let rules = &r["rules"];
@@ -3803,7 +3809,8 @@ fn file_events_lost_or_unreadable_judge_files_in_part_and_leave_program_starts_w
             &rules["judged_note"]
         ),
         (
-            &json!(173),
+            // The rules that read a parent wait for a line that keeps who each process is.
+            &json!(173 - 50),
             &json!("part"),
             &json!(
                 "Over the last day some file events were lost, could not be read or were deleted before they were read, so the rules judged only those that were read."
