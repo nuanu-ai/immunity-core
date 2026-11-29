@@ -39,12 +39,14 @@
 //!   of the lines before it (`events::Walk`). No table and no file holds it.
 //! - The shadow. Where something was lost, the steps of a sequence may be in what was lost: after
 //!   a gap in eslogger's numbering, a filter's marker, a line that could not be read, a restart of
-//!   the collector or a boot, the clock set back, and the start of the log, every line judged for
-//!   as long as the window is counted (`State::shadowed`), the same lines whoever reads them.
+//!   the collector or a boot, the clock set back, a step not judged, and the start of the log,
+//!   every line judged for as long as the window is counted (`State::shadowed`), the same lines
+//!   whoever reads them. A cause with no time of its own opens it at the next time read.
 //! - Keys: a process is its pid and start time; a parent is its pid and start time when the
 //!   memory of processes holds the process that drew its token's version, else its token; the
-//!   keys of one Mac are one; any other key is the line's value, kept as a hash. Nothing is joined
-//!   across a restart.
+//!   keys of one Mac are one; any other key is the line's value, kept as a hash. A part of a key
+//!   the core makes that is absent leaves the event not judged; a field of the parent that may be
+//!   not known is refused as a key. Nothing is joined across a restart.
 //!
 //! A pending sequence holds where its events are and when it began: places, hashes and times,
 //! never an event or a command line.
@@ -199,9 +201,13 @@ impl Field {
 }
 
 /// The field a key's name is on a step of `kind` under `schema`; `None` for one its events do not
-/// give.
+/// give, and for a field of the parent that may be not known (`sigma::unknown`): where it is not
+/// known the key would be taken for absent, and the step would never match, silently.
 fn field(name: &str, kind: Kind, schema: &Schema) -> Option<Field> {
     let given = |names: Vec<&str>| names.iter().position(|n| *n == name).map(Field::Given);
+    if crate::sigma::unknown::may_be_not_known(name) {
+        return None;
+    }
     match (name, kind) {
         ("process.entity_id", _) => Some(Field::Process),
         ("process.parent.entity_id", Kind::Process) => Some(Field::Parent),
@@ -282,6 +288,12 @@ pub(crate) fn sequence(
             "the alias {alias} is no key of group-by"
         )));
     }
+    let named = c.aliases.values().flat_map(|by_step| by_step.keys());
+    if let Some(id) = named.into_iter().find(|id| !c.steps.contains(id)) {
+        return Err(Refused::NotRead(format!(
+            "an alias names {id}, which is no step of the correlation"
+        )));
+    }
     if !lacking.is_empty() {
         lacking.sort();
         lacking.dedup();
@@ -308,47 +320,84 @@ pub(crate) enum Part {
     Value(String),
 }
 
-/// The key an event gives for a step whose key is `fields`, under `schema`; `None` when a part of
-/// it is absent, which never matches. `named` is the start time of the process that drew the
-/// parent token's version, when the memory of processes holds it (`parents::Table::start`).
-fn key(
-    fields: &[Field],
-    schema: &Schema,
-    subject: Subject,
-    named: Option<i64>,
-) -> Option<Vec<Part>> {
+/// What an event gives for a step's key.
+#[derive(Debug, PartialEq)]
+enum Keyed {
+    Key(Vec<Part>),
+    /// A field of the event's own is absent: as in Elasticsearch, it never matches.
+    Absent,
+    /// A part the core makes of who a process is, or of its parent, is absent: the event may be
+    /// of any key, so the step does not judge it.
+    NotKnown,
+}
+
+/// The key an event gives for a step whose key is `fields`, under `schema`. `named` is the start
+/// time of the process that drew the parent token's version, when the memory of processes holds
+/// it (`parents::Table::start`). A part the core derives (`Process`, `Parent`, `User`, `Pid`,
+/// `ParentPid`) that is absent leaves the key not known; a field of the event's own (`Given`) that
+/// is absent leaves it absent, which wins, since then the event matches no key whatever the rest.
+fn key(fields: &[Field], schema: &Schema, subject: Subject, named: Option<i64>) -> Keyed {
     let value = |text: &str| Part::Value(crate::events::line_hash(text.as_bytes()));
     let process =
         |pid: Option<i64>, started: Option<&str>| Some(Part::Process(pid?, nanos(started?)?));
-    fields
-        .iter()
-        .map(|f| match (f, subject) {
-            (Field::Process, Subject::Start(s)) => process(Some(s.pid), s.who.started.as_deref()),
-            (Field::Process, Subject::File(e)) => {
-                process(e.instigator.pid, e.instigator.started.as_deref())
+    let (mut parts, mut not_known) = (Vec::new(), false);
+    for f in fields {
+        let part = match (f, subject) {
+            (Field::Given(i), Subject::Start(s)) => {
+                match (schema.process.get(*i)).and_then(|(_, take)| take(s)) {
+                    Some(v) => value(&v),
+                    None => return Keyed::Absent,
+                }
             }
-            (Field::Parent, Subject::Start(s)) => {
-                let (pid, version) = (s.who.parent.pid?, s.who.parent.pid_version);
-                Some(match named {
-                    Some(started) => Part::Process(pid, started),
-                    None => Part::Token(pid, version?),
-                })
+            (Field::Given(i), Subject::File(e)) => {
+                match (schema.file.get(*i)).and_then(|(_, take)| take(e, &e.path)) {
+                    Some(v) => value(&v),
+                    None => return Keyed::Absent,
+                }
             }
-            (Field::Host, _) => Some(Part::Host),
-            (Field::Pid, Subject::Start(s)) => Some(value(&s.pid.to_string())),
-            (Field::Pid, Subject::File(e)) => e.instigator.pid.map(|p| value(&p.to_string())),
-            (Field::ParentPid, Subject::Start(s)) => s.parent_pid.map(|p| value(&p.to_string())),
-            (Field::Given(i), Subject::Start(s)) => (schema.process.get(*i))
-                .and_then(|(_, take)| take(s))
-                .map(|v| value(&v)),
-            (Field::Given(i), Subject::File(e)) => (schema.file.get(*i))
-                .and_then(|(_, take)| take(e, &e.path))
-                .map(|v| value(&v)),
-            (Field::User, Subject::File(e)) => e.instigator.user_id.map(|u| value(&u.to_string())),
-            (Field::Parent | Field::ParentPid, Subject::File(_))
-            | (Field::User, Subject::Start(_)) => None,
-        })
-        .collect()
+            (Field::Host, _) => Part::Host,
+            (derived, subject) => {
+                let part = match (derived, subject) {
+                    (Field::Process, Subject::Start(s)) => {
+                        process(Some(s.pid), s.who.started.as_deref())
+                    }
+                    (Field::Process, Subject::File(e)) => {
+                        process(e.instigator.pid, e.instigator.started.as_deref())
+                    }
+                    (Field::Parent, Subject::Start(s)) => {
+                        s.who.parent.pid.and_then(|pid| match named {
+                            Some(started) => Some(Part::Process(pid, started)),
+                            None => Some(Part::Token(pid, s.who.parent.pid_version?)),
+                        })
+                    }
+                    (Field::Pid, Subject::Start(s)) => Some(value(&s.pid.to_string())),
+                    (Field::Pid, Subject::File(e)) => {
+                        e.instigator.pid.map(|p| value(&p.to_string()))
+                    }
+                    (Field::ParentPid, Subject::Start(s)) => {
+                        s.parent_pid.map(|p| value(&p.to_string()))
+                    }
+                    (Field::User, Subject::File(e)) => {
+                        e.instigator.user_id.map(|u| value(&u.to_string()))
+                    }
+                    // A key `field` gives no step of this kind.
+                    _ => None,
+                };
+                match part {
+                    Some(part) => part,
+                    None => {
+                        not_known = true;
+                        continue;
+                    }
+                }
+            }
+        };
+        parts.push(part);
+    }
+    match not_known {
+        true => Keyed::NotKnown,
+        false => Keyed::Key(parts),
+    }
 }
 
 /// A time as eslogger writes it, in nanoseconds since the epoch: how a process's start time is
@@ -376,12 +425,7 @@ pub(crate) enum Numbered {
     Start(u64),
     /// A file event, by its kind's place in `events::FILE_KINDS`.
     File(usize, u64),
-    /// The filter's marker for a message it could not read: a number was taken.
-    Marker,
 }
-
-/// The marker the filter writes for a message it could not read (`events::Line::Marker`).
-const MARKER: &[u8] = br#"{"unreadable":true}"#;
 
 /// Where `needle` first stands in `hay`. A key with its quotes cannot stand inside a JSON text,
 /// whose quotes are escaped, so the first is the key.
@@ -391,14 +435,9 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
         .map(|at| at + needle.len())
 }
 
-/// What a line's head says: its time, and its number with the kind of its `event`.
+/// What a line's head says: its time, and its number with the kind of its `event`. The filter's
+/// marker for a message it could not read has neither.
 pub(crate) fn facts(line: &[u8]) -> Facts {
-    if line == MARKER {
-        return Facts {
-            time: None,
-            numbered: Numbered::Marker,
-        };
-    }
     let time = find(line, br#""time":""#).and_then(|at| {
         let end = line[at..].iter().position(|b| *b == b'"')?;
         let (secs, nanos) = crate::events::instant(std::str::from_utf8(&line[at..at + end]).ok()?)?;
@@ -474,11 +513,12 @@ pub(crate) struct State {
     files: [Option<u64>; 2],
     /// Lines judged at or before this time are in the shadow.
     shadow: Option<i64>,
-    /// A cause of a shadow was read before any time: it opens at the next time read.
+    /// A cause of a shadow was read where no time was: it opens at the next time read, and every
+    /// line until then is in it.
     owed: bool,
     pending: HashMap<Group, Pending>,
-    /// Every group as it was made, with when its first event was, to drop it once that is more
-    /// than the window before the clock: in the order made, so one is dropped once those made
+    /// Every group once, with when its first event was as it was made, to drop it once that is
+    /// more than the window before the clock: in the order made, so one is dropped once those made
     /// before it are, which only keeps it longer, and a pending past its span never completes.
     expiry: VecDeque<(i64, Group)>,
 }
@@ -526,43 +566,53 @@ impl State {
                 cause |= self.files[k].is_some_and(|l| n != l + 1);
                 self.files[k] = Some(n);
             }
-            Numbered::Marker => cause = true,
             Numbered::None => {}
         }
-        if cause || self.owed {
-            self.open(window);
-        }
+        // A line with no time of its own was not read, as the filter's marker: what it stands for
+        // happened before the next time read. Every reader takes it from the line's head, whether
+        // it evaluates the line or walks past it.
+        self.owed |= cause || facts.time.is_none();
+        self.settle(window);
         self.expire(window);
     }
 
-    /// A line was not read, or an event not made out: a shadow opens.
+    /// The line just taken in could not be read, or its event made out: a shadow opens, at its
+    /// time when its head gave one (`begin`), else at the next time read.
     pub fn unreadable(&mut self, window: i64) {
-        self.open(window);
+        self.owed = true;
+        self.settle(window);
     }
 
-    /// A shadow opens at the clock, or at the next time read when there is none yet.
-    fn open(&mut self, window: i64) {
-        match self.clock {
-            Some(c) => {
-                self.shadow = self.shadow.max(Some(c + window));
-                self.owed = false;
-            }
-            None => self.owed = true,
+    /// A line was lost before its head could be read, as one too long to keep or the unfinished
+    /// end of a file: its time is not known, so its shadow opens at the next time read.
+    pub fn lost(&mut self) {
+        (self.at, self.owed) = (None, true);
+    }
+
+    /// A shadow owed opens at the clock when the line just taken in has a time of its own: what
+    /// was lost happened before it, so for as long as the window after it a step may be missing.
+    fn settle(&mut self, window: i64) {
+        if let (true, Some(_), Some(c)) = (self.owed, self.at, self.clock) {
+            self.shadow = self.shadow.max(Some(c + window));
+            self.owed = false;
         }
     }
 
     /// Drops the groups whose first event is more than the window before the clock: an event
     /// judged later is at most τ before the clock, so none of them can complete, nor change what
-    /// completes.
+    /// completes. A group whose pending was taken over by a newer one goes back in the queue with
+    /// the newer one's time.
     fn expire(&mut self, window: i64) {
         let Some(c) = self.clock else { return };
         while let Some((first, _)) = self.expiry.front() {
             if *first >= c - window {
                 break;
             }
-            let (first, group) = self.expiry.pop_front().expect("looked at above");
-            if self.pending.get(&group).is_some_and(|p| p.first == first) {
-                self.pending.remove(&group);
+            let (_, group) = self.expiry.pop_front().expect("looked at above");
+            match self.pending.get(&group).map(|p| p.first) {
+                Some(first) if first >= c - window => self.expiry.push_back((first, group)),
+                Some(_) => drop(self.pending.remove(&group)),
+                None => {}
             }
         }
     }
@@ -578,19 +628,22 @@ impl State {
         self.clock
     }
 
-    /// Whether the line just taken in is in the shadow. A line with no time yet is.
+    /// Whether the line just taken in is in the shadow. A line before any time, or after a cause
+    /// whose shadow waits for the next time read, is.
     pub fn shadowed(&self) -> bool {
         match self.clock {
-            None => true,
-            Some(c) => self.shadow.is_some_and(|s| c <= s),
+            Some(c) if !self.owed => self.shadow.is_some_and(|s| c <= s),
+            _ => true,
         }
     }
 
     /// Feeds the line just taken in, an event that the rules' steps answered `answers` of (by
-    /// their place among `Rules::steps`), to each sequence rule of `rules`. `named` is the start
+    /// their place among `Rules::steps`), to each sequence rule of `rules`, `window` the longest
+    /// `maxspan` and τ. A step not judged, or a key not known, tells its rule and opens a shadow. `named` is the start
     /// time of the process its parent token names, when known; `place` says where the line is.
     pub fn steps(
         &mut self,
+        window: i64,
         rules: &Rules,
         answers: &[Answer],
         subject: Subject,
@@ -602,14 +655,20 @@ impl State {
             return taken;
         };
         let answer = |d: usize| answers.get(d).copied().unwrap_or(Answer::No);
+        let mut any_not_judged = false;
         for (r, seq) in rules.sequences() {
             let matched = |k: usize| answer(seq.steps[k]) == Answer::Match;
-            let not_judged = seq.steps.iter().any(|d| answer(*d) == Answer::NotJudged);
+            let mut not_judged = seq.steps.iter().any(|d| answer(*d) == Answer::NotJudged);
             let schema = rules.rules[r].source.schema;
             let mut done = None;
             for k in (0..seq.steps.len()).rev().filter(|k| matched(*k)) {
-                let Some(key) = key(&seq.keys[k], schema, subject, named) else {
-                    continue;
+                let key = match key(&seq.keys[k], schema, subject, named) {
+                    Keyed::Key(key) => key,
+                    Keyed::Absent => continue,
+                    Keyed::NotKnown => {
+                        not_judged = true;
+                        continue;
+                    }
                 };
                 let (places, first) = match k {
                     0 => (Vec::new(), now),
@@ -625,16 +684,32 @@ impl State {
                 let mut places = places;
                 places.push(place());
                 let group = (r, k, key);
-                self.expiry.push_back((first, group.clone()));
+                // A group's entry stands for whatever is pending in it (`expire`).
+                if !self.pending.contains_key(&group) {
+                    self.expiry.push_back((first, group.clone()));
+                }
                 self.pending.insert(group, Pending { first, places });
             }
+            any_not_judged |= not_judged;
             match done {
                 Some(places) => taken.completed.push((r, places)),
                 None if not_judged => taken.not_judged.push(r),
                 None => {}
             }
         }
+        // An event that may have been a step may have begun or moved a sequence: for the window
+        // after it a completion may be missing, whoever reads the line.
+        if any_not_judged {
+            self.owed = true;
+            self.settle(window);
+        }
         taken
+    }
+
+    /// How many entries the queue of expiry holds, for the tests' look inside.
+    #[cfg(test)]
+    pub fn queued(&self) -> usize {
+        self.expiry.len()
     }
 
     /// How many sequences are pending, and every place they hold, for the tests' look inside.

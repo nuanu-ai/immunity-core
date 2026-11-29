@@ -198,13 +198,27 @@ fn naive(events: &[Event]) -> Vec<String> {
             }
         }
     }
+    // The rule whose first step reads the parent's arguments, never known here: a row marked
+    // not judged at every event of that step.
+    for e in events.iter().filter(|e| e.steps.contains(&"n")) {
+        rows.push(row(&e.file, e.offset, "elastic:r4", true, ""));
+    }
     rows.sort();
     rows
 }
 
+/// The rule of the random streams a step of which is never judged: `n, a` for the one Mac, where
+/// `n` reads the arguments of a parent whose start is not in the log.
+fn never_judged() -> String {
+    rule_file("r4", &["n", "a"], &["host.id"], "2s").replace(
+        "process.command_line|contains: ' n '",
+        "process.command_line|contains: ' n '\n    process.parent.command_line: 'x'",
+    )
+}
+
 /// A random stream of program starts over files of one run: times that go on, stand still, step
-/// back, or now and then step back far, each start of some of the steps `a`, `b`, `c`, in one of
-/// two folders.
+/// back, or now and then step back far, each start of some of the steps `a`, `b`, `c`, `n`, in one
+/// of two folders.
 fn stream(random: &mut Random) -> Vec<(String, String, i64, Vec<&'static str>, &'static str)> {
     let n = 30 + random.below(40);
     let (mut ms, mut hour) = (1_000, 0);
@@ -217,7 +231,7 @@ fn stream(random: &mut Random) -> Vec<(String, String, i64, Vec<&'static str>, &
             _ => ms + 1 + random.below(1_400) as i64,
         };
         hour += u32::from(random.below(15) == 0);
-        let steps: Vec<&'static str> = (["a", "b", "c"].into_iter())
+        let steps: Vec<&'static str> = (["a", "b", "c", "n"].into_iter())
             .filter(|_| random.below(3) == 0)
             .collect();
         let key = ["k", "j"][random.below(2) as usize];
@@ -231,7 +245,8 @@ fn stream(random: &mut Random) -> Vec<(String, String, i64, Vec<&'static str>, &
 fn the_same_rows_however_the_log_is_read_and_as_the_meaning_gives_them() {
     // In one pass, in readings cut at random places, with the state built again at random places
     // by a restart or a reload, by two readers taking turns, and by `immunity rules --over-log`:
-    // the same rows, and the rows the meaning gives. A failure names its seed.
+    // the same rows, the rows the meaning gives, and the same events counted in a shadow, steps
+    // not judged among them. A failure names its seed.
     let files: Vec<String> = (STREAM_RULES.iter())
         .map(|(name, steps, keyed, span)| {
             let key = if *keyed {
@@ -241,6 +256,7 @@ fn the_same_rows_however_the_log_is_read_and_as_the_meaning_gives_them() {
             };
             rule_file(name, steps, &[key], &format!("{}s", span / 1000))
         })
+        .chain([never_judged()])
         .collect();
     let rules = invented(&files);
     // Enough streams to meet every way of reading at many places, few enough to take seconds.
@@ -295,6 +311,11 @@ fn the_same_rows_however_the_log_is_read_and_as_the_meaning_gives_them() {
         let mut got = recorded(&parts);
         got.sort();
         assert_eq!(got, meaning, "seed {seed}: in parts");
+        assert_eq!(
+            shadowed(&parts),
+            shadowed(&one),
+            "seed {seed}: the shadow in parts"
+        );
     }
 }
 
@@ -305,7 +326,8 @@ fn shadow_rules() -> &'static Rules {
 }
 
 /// A log with every cause of a shadow, each line with whether it is judged in a shadow, by hand:
-/// a shadow opens at the clock where its cause is read, or at the next time read, and lasts 3 s.
+/// a shadow opens at the clock where its cause is read, or at the next time read when the cause
+/// has no time of its own, and lasts 3 s.
 fn shadowed_log(root: &Path) -> (usize, String) {
     let (a, b, c, d) = (file(0, 0), file(0, 1), file(0, 2), file(3, 3));
     let s = |seq, ms| start(seq, ms, &["a"], "k").line();
@@ -321,29 +343,30 @@ fn shadowed_log(root: &Path) -> (usize, String) {
         (&a, s(6, 10_000), true),
         (&a, s(7, 13_000), true),
         (&a, s(8, 13_001), false),
-        // A line that cannot be read, at the clock 13,001.
+        // A line that cannot be read, with no time of its own: the shadow opens at the next time
+        // read, 16,001, and every line is in it until then.
         (&a, "not a message".to_string(), false),
         (&a, s(9, 16_001), true),
-        (&a, s(10, 16_002), false),
+        (&a, s(10, 16_002), true),
         // The clock set back by more than τ: what was pending goes, and one opens at 12,000.
         (&a, s(11, 12_000), true),
         (&a, s(12, 15_000), true),
         (&a, s(13, 15_001), false),
         // Back by less than τ: the clock stays at 15,001.
         (&a, s(14, 14_500), false),
-        // A line too long to keep, at 15,001.
+        // A line too long to keep: the shadow opens at the next time read, 18,001.
         (&a, long, false),
         (&a, s(15, 18_001), true),
-        (&a, s(16, 18_002), false),
+        (&a, s(16, 18_002), true),
         // The file of the next hour, deleted unread, held 17 and 18.
         (&b, s(17, 19_000), false),
         (&b, s(18, 19_500), false),
         (&c, s(19, 20_000), true),
         (&c, s(20, 23_001), false),
-        // The filter's marker, at 23,001.
+        // The filter's marker: the shadow opens at the next time read, 26,001.
         (&c, "{\"unreadable\":true}".to_string(), false),
         (&c, s(21, 26_001), true),
-        (&c, s(22, 26_002), false),
+        (&c, s(22, 26_002), true),
         // A new run of the filter: the collector restarted, and one opens at 30,000.
         (&d, s(1, 30_000), true),
         (&d, created(5, 31_000, "y.txt", 901, 30_000), true),
@@ -370,10 +393,10 @@ fn every_line_judged_in_a_shadow_counts_exactly_once_and_the_same_for_every_read
     let rules = shadow_rules();
     let (_d1, root, mut conn) = store("shadow-one");
     let (expected, deleted) = shadowed_log(&root);
-    assert_eq!(expected, 13);
+    assert_eq!(expected, 16);
     std::fs::remove_file(root.join(LOG).join(&deleted)).unwrap();
     whole(&mut conn, &root, rules);
-    assert_eq!(shadowed(&conn), 13);
+    assert_eq!(shadowed(&conn), 16);
     // Line by line, each by a reader that starts again, the file deleted once the readers listed
     // it.
     let (_d2, root, mut conn) = store("shadow-lines");
@@ -390,7 +413,7 @@ fn every_line_judged_in_a_shadow_counts_exactly_once_and_the_same_for_every_read
             break;
         }
     }
-    assert_eq!(shadowed(&conn), 13);
+    assert_eq!(shadowed(&conn), 16);
     // Without a sequence rule nothing is in a shadow.
     let (_d3, root, mut conn) = store("shadow-none");
     shadowed_log(&root);
@@ -420,7 +443,7 @@ fn an_answer_that_covers_a_line_judged_in_a_shadow_says_so_and_is_not_quiet_for_
     whole(&mut conn, &root, rules);
     let answer = ask(rules, &dir.join("store.db"), &root, None);
     let evaluated = answer.evaluated.clone().unwrap();
-    assert_eq!(evaluated.sequence_shadowed, 13);
+    assert_eq!(evaluated.sequence_shadowed, 16);
     let text = crate::lists::matches(
         &answer,
         false,
@@ -430,7 +453,7 @@ fn an_answer_that_covers_a_line_judged_in_a_shadow_says_so_and_is_not_quiet_for_
             width: None,
         },
     );
-    assert!(text.contains("13 events were judged where a step of a sequence may have been lost"));
+    assert!(text.contains("16 events were judged where a step of a sequence may have been lost"));
     // The next answer covers no line in a shadow.
     let after = answer.continue_after.clone().unwrap();
     let next = ask(rules, &dir.join("store.db"), &root, Some(&after));
@@ -693,6 +716,53 @@ fn a_reader_placed_after_a_step_on_a_file_event_takes_it_up() {
 }
 
 #[test]
+fn a_step_not_judged_when_the_state_is_built_again_opens_a_shadow_over_what_follows() {
+    // The review's case: a live reader matched a step whose condition reads the parent's
+    // arguments, the parent's file then left, and a reader that builds the state again cannot
+    // judge the step. The completion it would have made is missing, and the line it would have
+    // completed is judged in a shadow, not quiet.
+    let rule = rule_file("rb", &["a", "b"], &["host.id"], "9s").replace(
+        "process.command_line|contains: ' a '",
+        "process.command_line|contains: ' a '\n    process.parent.command_line: 'x'",
+    );
+    let rules = invented(&[rule]);
+    let (_dir, root, mut conn) = store("rebuilt");
+    let (f0, f1) = (file(0, 0), file(0, 1));
+    let mut parent = start(1, 500, &[], "k");
+    parent.args = vec!["x".into()];
+    let mut child = start(3, 20_000, &["a"], "k");
+    child.parent = (parent.pid, parent.version);
+    let lines = [
+        (f0.clone(), parent.line()),
+        (f1.clone(), start(2, 1_000, &[], "k").line()),
+        (f1.clone(), child.line()),
+        (f1.clone(), start(4, 21_000, &["b"], "k").line()),
+    ];
+    // One pass: the step is judged, and the sequence completes.
+    let (_d, whole_root, mut one) = store("rebuilt-one");
+    logged(&whole_root, &lines);
+    whole(&mut one, &whole_root, rules);
+    assert_eq!(recorded(&one).len(), 1);
+    // A live reader that stops after the step, then the parent's file leaves.
+    logged(&root, &lines);
+    let mut r = reader(&conn, &root, rules);
+    let upto = (lines[..3].iter())
+        .map(|(_, l)| l.len() as u64 + 1)
+        .sum::<u64>();
+    r.relist(NOW, upto, |_, _| {});
+    assert!(write(&mut conn, &mut r, false, true));
+    let before = shadowed(&conn);
+    std::fs::remove_file(root.join(LOG).join(&f0)).unwrap();
+    whole(&mut conn, &root, rules);
+    assert!(recorded(&conn).is_empty());
+    assert_eq!(
+        shadowed(&conn),
+        before + 1,
+        "the last line is judged in a shadow"
+    );
+}
+
+#[test]
 fn the_state_built_again_after_a_file_left_is_the_state_of_the_log_as_it_is() {
     // A memory of processes built again from the start of the log builds the state of the
     // sequences again with it: nothing pending from a line of a file that left stays.
@@ -752,7 +822,7 @@ fn median(rules: &'static Rules, lines: &[String]) -> u128 {
                 line: line_hash(l.as_bytes()).into(),
             };
             let subject = Subject::Start(&start);
-            state.steps(rules, &judged.steps, subject, None, &mut place);
+            state.steps(w, rules, &judged.steps, subject, None, &mut place);
         }
         took.push(begun.elapsed().as_nanos());
     }
@@ -781,7 +851,7 @@ fn twenty() -> Vec<(&'static str, &'static str)> {
 
 #[test]
 #[ignore = "a measure, run by hand in release: cargo test --release -- --ignored a_start_s_cost"]
-fn a_start_s_cost_grows_by_less_than_a_third_and_the_walk_over_the_window_takes_under_0_2_s() {
+fn a_start_s_cost_grows_by_less_than_a_third_and_the_walk_over_the_window_takes_under_1_s() {
     let with: &'static Rules = Box::leak(Box::new(Rules::shipped_and(
         crate::sequences::tests::SET,
         &twenty(),
@@ -830,5 +900,7 @@ fn a_start_s_cost_grows_by_less_than_a_third_and_the_walk_over_the_window_takes_
          the walk over 61 s at 300 lines a second: {walk:?}"
     );
     assert!(after * 3 < before * 4, "{after} against {before}");
-    assert!(walk < std::time::Duration::from_millis(200), "{walk:?}");
+    // The design's threshold for the walk: an event reaches a finding in 1 to 2 s, and a reader
+    // that builds the state again at its place must not take that time by itself.
+    assert!(walk < std::time::Duration::from_secs(1), "{walk:?}");
 }

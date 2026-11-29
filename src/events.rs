@@ -2962,8 +2962,17 @@ impl Into<'_> {
             .place(p.dir, p.files, p.k, p.inode, from, &mut walk)
     }
 
-    /// A line could not be read, or an event made out: a shadow of the sequences opens.
+    /// A line was lost before its head was read: a shadow of the sequences opens at the next
+    /// time read (`sequences::State::lost`).
     fn lost_line(&mut self) {
+        if self.window.is_some() {
+            self.seq.lost();
+        }
+    }
+
+    /// The line just taken in could not be read, or its event made out: a shadow of the sequences
+    /// opens (`sequences::State::unreadable`).
+    fn unread_line(&mut self) {
         if let Some(w) = self.window {
             self.seq.unreadable(w);
         }
@@ -2993,7 +3002,7 @@ impl Into<'_> {
         named: Option<i64>,
     ) {
         let mut taken = crate::sequences::Taken::default();
-        if self.window.is_some() {
+        if let Some(w) = self.window {
             self.batch.shadowed += i64::from(self.seq.shadowed());
             let (file, inode) = (self.file.clone(), self.inode);
             let mut place = || crate::sequences::Place {
@@ -3002,7 +3011,7 @@ impl Into<'_> {
                 offset: begins,
                 line: line_hash(line).into(),
             };
-            taken = (self.seq).steps(self.rules, &judged.steps, subject, named, &mut place);
+            taken = (self.seq).steps(w, self.rules, &judged.steps, subject, named, &mut place);
         }
         let none = judged.matched.is_empty() && judged.not_judged.is_empty();
         if none && taken == crate::sequences::Taken::default() {
@@ -3072,10 +3081,10 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// A line of the log file `f`, of inode `inode`, that could not be kept or read whole.
+    /// A line that could not be kept or read whole, lost before its head was read.
     fn lost_line(&mut self) {
-        if let Some(w) = self.window {
-            self.state.unreadable(w);
+        if self.window.is_some() {
+            self.state.lost();
         }
     }
 
@@ -3095,11 +3104,12 @@ impl<'a> Walk<'a> {
         };
         self.state
             .begin(w, f.key.run, &crate::sequences::facts(bytes));
-        // A line before the window is not parsed. A shadow it would open, as a line that cannot be
-        // read does, ends before the window's end, the time of the reader's place, so it covers
-        // no line the reader judges; before any time, a shadow is owed already (`State::begin`).
-        // What it would have made pending, or taken, began before the window and can complete
-        // nothing after it.
+        // A line before the window is not parsed. A line with no time of its own, which may run
+        // its shadow into the window, was taken in by its head (`State::begin`), as every reader
+        // takes it. Any other shadow it would open, as a line with a time that cannot be read or a
+        // step not judged does, opens at its clock, before the window, and ends before the time of
+        // the reader's place, so it covers no line the reader judges. What it would have made
+        // pending, or taken, began before the window and can complete nothing after it.
         let before = |c: i64| self.from.is_some_and(|from| c < from);
         if self.state.clock().is_none_or(before) {
             table.scanned(offset, bytes);
@@ -3119,11 +3129,11 @@ impl<'a> Walk<'a> {
                 start.parent_seen = Some(Box::new(parent));
                 read_parent_args(self.root, rules, &mut start, false)?;
                 let steps = rules.judge_steps(&*start).steps;
-                state.steps(rules, &steps, Subject::Start(&start), named, &mut place);
+                state.steps(w, rules, &steps, Subject::Start(&start), named, &mut place);
             }
             Ok(Line::File { event: Some(e), .. }) => {
                 let steps = rules.judge_steps(&*e).steps;
-                state.steps(rules, &steps, Subject::File(&e), None, &mut place);
+                state.steps(w, rules, &steps, Subject::File(&e), None, &mut place);
             }
             Ok(Line::File { event: None, .. } | Line::Unreadable) => state.unreadable(w),
             _ => {}
@@ -3271,14 +3281,14 @@ fn read_from(mut file: std::fs::File, from: u64, into: &mut Into) -> Result<Upto
                     }
                     None => {
                         t.unreadable += 1;
-                        into.lost_line();
+                        into.unread_line();
                     }
                 }
             }
             Line::Other => into.batch.tally.other += 1,
             Line::Unreadable => {
                 into.batch.tally.unreadable += 1;
-                into.lost_line();
+                into.unread_line();
             }
             Line::Marker => {
                 into.batch.tally.unreadable += 1;

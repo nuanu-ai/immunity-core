@@ -199,11 +199,16 @@ impl Feed {
                 let steps = self.rules.judge(&*start).steps;
                 let subject = Subject::Start(&start);
                 self.state
-                    .steps(self.rules, &steps, subject, named, &mut place)
+                    .steps(self.window, self.rules, &steps, subject, named, &mut place)
             }
             Line::File { event: Some(e), .. } => {
                 let steps = self.rules.judge(&*e).steps;
-                (self.state).steps(self.rules, &steps, Subject::File(&e), None, &mut place)
+                let w = self.window;
+                (self.state).steps(w, self.rules, &steps, Subject::File(&e), None, &mut place)
+            }
+            Line::File { event: None, .. } | Line::Unreadable => {
+                self.state.unreadable(self.window);
+                Taken::default()
             }
             _ => Taken::default(),
         };
@@ -493,6 +498,161 @@ fn a_step_is_asked_through_the_prefilter_as_every_rule_is_and_never_matches_alon
 }
 
 #[test]
+fn a_cause_with_no_time_of_its_own_runs_its_shadow_to_the_next_time_read_and_the_window() {
+    // The review's case: a time at 10 s, the filter's marker, the next line at 16 s, a window of
+    // 4 s. What the marker stands for happened after 10 s, so the shadow runs to 20 s, and every
+    // line until a time is read is in it.
+    let rules = invented(&[rule_file("mark", &["a", "b"], &["host.id"], "3s")]);
+    let mut feed = Feed::new(rules);
+    let mut shadowed = |n: u64, line: &str| {
+        feed.line(n, line, None);
+        feed.state.shadowed()
+    };
+    shadowed(0, &start(1, 0, &[], "k").line());
+    assert!(!shadowed(1, &start(2, 10_000, &[], "k").line()));
+    assert!(shadowed(2, "{\"unreadable\":true}"));
+    assert!(shadowed(3, &start(3, 16_000, &[], "k").line()));
+    assert!(shadowed(4, &start(4, 20_000, &[], "k").line()));
+    assert!(!shadowed(5, &start(5, 20_001, &[], "k").line()));
+}
+
+#[test]
+fn a_line_with_a_time_that_cannot_be_read_opens_its_shadow_at_its_time() {
+    let rules = invented(&[rule_file("ut", &["a", "b"], &["host.id"], "3s")]);
+    let mut feed = Feed::new(rules);
+    let mut shadowed = |n: u64, line: &str| {
+        feed.line(n, line, None);
+        feed.state.shadowed()
+    };
+    shadowed(0, &start(1, 0, &[], "k").line());
+    assert!(!shadowed(1, &start(2, 10_000, &[], "k").line()));
+    let cut = format!("{{\"time\":\"{}\",\"seq_num\":3,", at(12_000));
+    assert!(shadowed(2, &cut));
+    assert!(shadowed(3, &start(3, 16_000, &[], "k").line()));
+    assert!(!shadowed(4, &start(4, 16_001, &[], "k").line()));
+}
+
+#[test]
+fn a_key_of_a_process_or_a_pid_joins_the_events_that_give_the_same() {
+    // The process that created a file and the start of the same process, by pid and start time;
+    // a pid, on a file event and a start; a parent's pid, on two starts.
+    let made = |pid: i64| created(1, 1_000, "a.txt", pid, 500);
+    let mut same = start(2, 2_000, &["b"], "k");
+    same.started = Some(500);
+    let run = |key: &str, first: String, second: String| {
+        let rules = invented(&[rule_file("kj", &["f:a.txt", "b"], &[key], "9s")]);
+        Feed::new(rules).all(&[first, second])
+    };
+    assert_eq!(
+        run("process.entity_id", made(same.pid), same.line()),
+        [vec![0, 1]]
+    );
+    assert!(run("process.entity_id", made(same.pid + 1), same.line()).is_empty());
+    assert_eq!(
+        run("process.pid", made(same.pid), same.line()),
+        [vec![0, 1]]
+    );
+    assert!(run("process.pid", made(same.pid + 1), same.line()).is_empty());
+    let rules = invented(&[rule_file("kpp", &["a", "b"], &["process.parent.pid"], "9s")]);
+    let (a, b) = (start(1, 1_000, &["a"], "k"), start(2, 2_000, &["b"], "k"));
+    let mut other = b.clone();
+    other.parent = (402, 9402);
+    assert_eq!(Feed::new(rules).all(&[a.line(), b.line()]), [vec![0, 1]]);
+    assert!(Feed::new(rules).all(&[a.line(), other.line()]).is_empty());
+}
+
+#[test]
+fn a_step_not_judged_or_a_key_part_not_known_opens_a_shadow_and_tells_its_rule() {
+    // A file event with a start time and no audit token: its process is not known, so a step
+    // keyed by the process cannot judge it. A start whose parent token has no version, for a key
+    // of the parent, the same. A field of the event's own that is absent never matches, as in
+    // Elasticsearch, and tells nothing.
+    let past = 20_000;
+    let by_process = invented(&[rule_file(
+        "kp",
+        &["f:a.txt", "b"],
+        &["process.entity_id"],
+        "9s",
+    )]);
+    let mut feed = Feed::new(by_process);
+    feed.line(0, &start(1, 0, &[], "k").line(), None);
+    feed.line(1, &start(2, past, &[], "k").line(), None);
+    assert!(!feed.state.shadowed());
+    let tokenless = created(1, past + 1, "a.txt", 77, 500)
+        .replace(r#""audit_token":{"pid":77,"pidversion":1,"euid":501},"#, "");
+    assert!(!tokenless.contains("audit_token"));
+    assert_eq!(feed.line(2, &tokenless, None), (vec![], vec![0]));
+    assert!(feed.state.shadowed());
+    let by_parent = invented(&[rule_file(
+        "kq",
+        &["a", "b"],
+        &["process.parent.entity_id"],
+        "9s",
+    )]);
+    let mut feed = Feed::new(by_parent);
+    feed.line(0, &start(1, 0, &[], "k").line(), None);
+    feed.line(1, &start(2, past, &[], "k").line(), None);
+    let versionless = start(3, past + 1, &["a"], "k").line().replace(
+        r#""parent_audit_token":{"pid":401,"pidversion":9401}"#,
+        r#""parent_audit_token":{"pid":401}"#,
+    );
+    assert!(!versionless.contains("9401"));
+    assert_eq!(feed.line(2, &versionless, None), (vec![], vec![0]));
+    assert!(feed.state.shadowed());
+    // A key that differs by step: the file's extension, absent on a file named without one.
+    let by_extension = rule_file("kg", &["f:Makefile", "b"], &["key_1"], "9s")
+        .replacen(
+            "\"step_keys\": [\"key_1\"]",
+            "\"step_keys\": [\"file.extension\"]",
+            1,
+        )
+        .replace(
+            "\"step_keys\": [\"key_1\"]",
+            "\"step_keys\": [\"process.name\"]",
+        )
+        .replace(
+            "  group-by: [\"key_1\"]\n",
+            "  group-by: [\"key_1\"]\n  aliases: {\"key_1\": {\"kg-f-Makefile\": \
+             \"file.extension\", \"kg-b\": \"process.name\"}}\n",
+        );
+    let mut feed = Feed::new(invented(&[by_extension]));
+    feed.line(0, &start(1, 0, &[], "k").line(), None);
+    feed.line(1, &start(2, past, &[], "k").line(), None);
+    let made = created(1, past + 1, "Makefile", 77, 500);
+    assert_eq!(feed.line(2, &made, None), (vec![], vec![]));
+    assert!(!feed.state.shadowed());
+}
+
+#[test]
+fn a_key_that_may_be_not_known_is_refused_with_its_name() {
+    // A field of the parent that may be not known (`sigma::unknown`) would be absent wherever the
+    // parent is not wholly known, and the step would never match there, silently.
+    use crate::sigma::{Placement, Reason};
+    for field in ["process.parent.command_line", "process.parent.executable"] {
+        let rules = invented(&[rule_file("pk", &["a", "b"], &[field], "9s")]);
+        assert_eq!(
+            rules.rules[0].placement,
+            Placement::NotEvaluated(Reason::NeedsFields(vec![field.to_string()]))
+        );
+    }
+}
+
+#[test]
+fn the_queue_of_expiry_holds_one_entry_for_a_group_however_many_first_steps_renew_it() {
+    let rules = invented(&[rule_file("q", &["a", "b"], &["host.id"], "9s")]);
+    let mut feed = Feed::new(rules);
+    for n in 0..1_000u64 {
+        feed.line(n, &start(n + 1, n as i64 * 100, &["a"], "k").line(), None);
+    }
+    assert_eq!((feed.state.held().0, feed.state.queued()), (1, 1));
+    // The renewed group is kept by its newest first step, and dropped once that is past the window.
+    feed.line(1_000, &start(1_001, 99_900 + 10_000, &[], "k").line(), None);
+    assert_eq!(feed.state.held().0, 1);
+    feed.line(1_001, &start(1_002, 99_900 + 10_001, &[], "k").line(), None);
+    assert_eq!((feed.state.held().0, feed.state.queued()), (0, 0));
+}
+
+#[test]
 fn a_pending_sequence_is_dropped_once_its_first_event_is_older_than_the_window() {
     // The window is the span and τ: 10 s here.
     let rules = invented(&[rule_file("ex", &["a", "b", "c"], &["host.id"], "9s")]);
@@ -593,6 +753,17 @@ fn a_correlation_the_core_cannot_evaluate_is_named_not_evaluated_with_why() {
         )
     );
     let not_read = |text: String| matches!(placed(text), (0, Some(Reason::NotParsed(_))));
+    // An alias that names a step no step of the correlation is.
+    let dangling = ok.replace(
+        "  group-by: [\"host.id\"]\n",
+        "  group-by: [\"host.id\"]\n  aliases: {\"host.id\": {\"c-a\": \"host.id\", \
+         \"c-b\": \"host.id\", \"c-z\": \"host.id\"}}\n",
+    );
+    assert!(not_read(dangling.clone()));
+    assert_eq!(
+        placed(dangling.replace(", \"c-z\": \"host.id\"", "")),
+        (2, None)
+    );
     assert!(not_read(
         ok.replace("\"c-a\", \"c-b\"]", "\"c-a\", \"c-z\"]")
     ));
