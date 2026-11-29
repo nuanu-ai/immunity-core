@@ -2112,8 +2112,10 @@ fn survey(args: &ServersArgs) -> Result<Survey, Box<dyn Error>> {
 /// to the store. Reads local files and the store; never writes to the store and never runs
 /// ssh.
 fn servers_cmd(args: &ServersArgs) -> Result<(), Box<dyn Error>> {
-    let s = survey(args)?;
-    sweep::write(&s.dir, &s.machines)?;
+    // With the lock held by another, what stands on disk is left as it is and never offered to
+    // run: a statement that could neither write it again nor remove it leaves it older than the
+    // store. The servers are listed either way.
+    let (s, written) = write_sweep(args)?;
     let (offered, rest): (Vec<&ServerRow>, Vec<&ServerRow>) =
         s.rows.iter().partition(|r| !r.offered.is_empty());
     // The sweep and the last file are put together with names and cut reasons already shown
@@ -2172,6 +2174,8 @@ fn servers_cmd(args: &ServersArgs) -> Result<(), Box<dyn Error>> {
         spare: s.machines.iter().map(|m| m.len() as u64 - 1).sum(),
         never_read: s.rows.iter().filter(|r| !r.read).count() as u64,
         folder: known::whole(&s.dir.display().to_string()),
+        // A script not written now is not offered to run (`lists::servers`).
+        not_written: (!written).then(|| SWEEP_HELD.to_string()),
         // The script's path as the shell reads it back, or where it is when that cannot be shown.
         sweep_command: format!(
             "sh {}",
@@ -2365,15 +2369,38 @@ fn owner_cmd(args: &OwnerArgs) -> ExitCode {
     exit
 }
 
-/// Writes the sweep script again after the owner's word changed, the way `immunity servers`
-/// writes it, so that no script on disk visits a machine the owner set aside. A script that
-/// cannot be written again is removed. Returns how many servers it visits. A failure's words
-/// are shown as they are: what the failure repeats is cut in them, and the path written as the
-/// contract writes a name.
-fn rewrite_sweep(args: &ServersArgs) -> Result<usize, Box<dyn Error>> {
-    let written = survey(args).and_then(|s| {
+/// Why the sweep script was not written: the run lock was not had.
+const SWEEP_HELD: &str = "another check or command holds the store";
+
+/// Finds the servers and writes the probe and the sweep script, the one way every writer of the
+/// script writes it: under the run lock, which every statement about a machine is committed under
+/// too. Of `immunity servers` and `immunity owner` side by side, or of two `immunity owner`, the
+/// script written last was then put together after every statement committed before it, and
+/// never visits a machine one of them set aside. While another check or command holds the store
+/// nothing is written, and the survey is returned with `false`: each writer decides what to do
+/// about the script on disk. The lock is on the store's folder, which is made first, as writing
+/// the script would make it.
+fn write_sweep(args: &ServersArgs) -> Result<(Survey, bool), Box<dyn Error>> {
+    let folder = home(&args.store);
+    std::fs::create_dir_all(&folder)?;
+    let lock = store::lock_run_waiting(&folder, store::LOCK_WAIT)?;
+    let s = survey(args)?;
+    if lock.is_some() {
         sweep::write(&s.dir, &s.machines)?;
-        Ok(s.machines.len())
+    }
+    Ok((s, lock.is_some()))
+}
+
+/// Writes the sweep script again after the owner's word changed (`write_sweep`), so that no
+/// script on disk visits a machine the owner set aside. A script that cannot be written again,
+/// the run lock held by another included, is removed: the statement may have just set aside a
+/// machine it visits. Returns how many servers it visits. A failure's words are shown as they
+/// are: what the failure repeats is cut in them, and the path written as the contract writes a
+/// name.
+fn rewrite_sweep(args: &ServersArgs) -> Result<usize, Box<dyn Error>> {
+    let written = write_sweep(args).and_then(|(s, written)| match written {
+        true => Ok(s.machines.len()),
+        false => Err(SWEEP_HELD.into()),
     });
     written.map_err(|e| {
         let script = home(&args.store).join("sweep").join("sweep.sh");
@@ -2561,7 +2588,9 @@ fn run(args: &Args) -> Result<(String, Rows), Box<dyn Error>> {
         started_at: at,
         finished_at: None,
     };
-    let summary = status::summary(&tx, mark, &home)?;
+    // The data is judged current or not at one time for the whole line, as an answer judges it.
+    let judged = now_secs();
+    let summary = status::summary(&tx, mark, &home, judged)?;
     // What needs a look is counted by the code `immunity status` counts it with, at the run's time.
     let latest = covered::latest_coverage(&tx)?;
     let problems = status::problems(&tx, &latest)?;
@@ -2571,7 +2600,8 @@ fn run(args: &Args) -> Result<(String, Rows), Box<dyn Error>> {
     let failed = watch::failures(&tx, &watch::Lock::read(&home))?;
     let level = events::served(&tx, &failed, at)?;
     let catalogue = summary.catalogue.as_ref();
-    let not_covered = covered::not_covered(&tx, &latest, &problems, catalogue, level.as_ref())?;
+    let not_covered =
+        covered::not_covered_at(&tx, &latest, &problems, catalogue, level.as_ref(), judged)?;
     let mut said = needs_sentence(needs.items.len(), opened);
     if let Some(clause) = covered::clause(&not_covered) {
         said.push(' ');
@@ -6248,6 +6278,90 @@ mod tests {
     }
 
     #[test]
+    fn of_immunity_servers_and_immunity_owner_side_by_side_the_script_on_disk_never_visits_a_machine_a_committed_statement_set_aside()
+     {
+        // Every statement is committed under the run lock, and every writer of the script puts it
+        // together and writes it under that lock, so none that put it together before a
+        // statement writes it after. With the lock held, as a statement's commit holds it,
+        // `immunity servers` leaves what stands on disk and `immunity owner` removes it; once the
+        // lock is let go, each writes the script.
+        let dir = crate::common::Scratch::new("sweep-under-lock");
+        let args = ServersArgs {
+            store: dir.join("store.db"),
+            home: dir.join("home"),
+            tailscale: Some(dir.join("no-tailscale")),
+        };
+        drop(store::open_or_make(&args.store).unwrap());
+        let script = home(&args.store).join("sweep").join("sweep.sh");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "ssh db-1\n").unwrap();
+        let held = store::lock_run(&home(&args.store)).unwrap().unwrap();
+        assert!(!write_sweep(&args).unwrap().1);
+        assert_eq!(std::fs::read_to_string(&script).unwrap(), "ssh db-1\n");
+        let refused = rewrite_sweep(&args).unwrap_err().to_string();
+        assert!(refused.contains(SWEEP_HELD), "{refused}");
+        assert!(!script.exists());
+        drop(held);
+        assert!(write_sweep(&args).unwrap().1);
+        assert!(script.exists());
+        std::fs::remove_file(&script).unwrap();
+        assert_eq!(rewrite_sweep(&args).unwrap(), 0);
+        assert!(script.exists());
+    }
+
+    #[test]
+    fn a_sweep_script_written_after_waiting_for_the_run_lock_never_visits_a_machine_set_aside_while_it_waited()
+     {
+        // What the script visits is read under the run lock, so a statement committed while the
+        // writer waits for the lock is in what it writes.
+        let dir = crate::common::Scratch::new("sweep-after-wait");
+        let args = || ServersArgs {
+            store: dir.join("store.db"),
+            home: dir.join("home"),
+            tailscale: Some(dir.join("no-tailscale")),
+        };
+        let store = args().store;
+        drop(store::open_or_make(&store).unwrap());
+        std::fs::create_dir_all(dir.join("home/.ssh")).unwrap();
+        std::fs::write(dir.join("home/.ssh/config"), "Host web-1\nHost db-1\n").unwrap();
+        let held = store::lock_run(&home(&store)).unwrap().unwrap();
+        let started = std::time::Instant::now();
+        let (go, went) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn({
+            let args = args();
+            move || {
+                go.send(()).unwrap();
+                write_sweep(&args)
+                    .map(|(_, written)| written)
+                    .map_err(|e| e.to_string())
+            }
+        });
+        went.recv().unwrap();
+        // Long enough for the writer to be inside `write_sweep`, far inside `LOCK_WAIT`.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        store::write_held(&store, |tx| -> Result<_, Outcome> {
+            store::put_entity(tx, "machine:db-1")?;
+            Ok(owner::say(
+                tx,
+                "machine:db-1",
+                &["machine:db-1".to_string()],
+                owner::RETIRED,
+                "moved",
+                crate::findings::Via::Command,
+                1_767_412_800, // 2026-01-03 04:00:00 UTC
+                "owner-1",
+            )?)
+        })
+        .unwrap();
+        drop(held);
+        assert!(started.elapsed() < store::LOCK_WAIT);
+        assert_eq!(writer.join().unwrap(), Ok(true));
+        let script = std::fs::read_to_string(home(&store).join("sweep/sweep.sh")).unwrap();
+        assert!(script.contains("\nweb-1\n"), "{script}");
+        assert!(!script.contains("db-1"), "{script}");
+    }
+
+    #[test]
     fn no_reason_a_source_gave_takes_a_word_of_the_core_s_from_the_run_s_line() {
         // A reason that leaves a quote open after `password:`, one over the cap the patterns read
         // and one cut while the patterns did not load each become a mark in their own place:
@@ -6261,7 +6375,7 @@ mod tests {
             started_at: 1_767_412_800,
             finished_at: None,
         };
-        let summary = status::summary(&conn, mark, &scratch.0).unwrap();
+        let summary = status::summary(&conn, mark, &scratch.0, 1_767_412_800).unwrap();
         let failed = |reason: String| servers::Failure {
             at: 1_767_412_800, // 2026-01-03 04:00:00 UTC
             reason,

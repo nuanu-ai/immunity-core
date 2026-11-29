@@ -1062,7 +1062,9 @@ fn with_reason(place: String, reason: Option<&str>) -> Example {
 
 /// What the program does not cover, one item per cause, in the order of `CAUSES`: what the
 /// owner can fix first. `level` is the event level as the answer serves it (`events::served`).
-/// The threat data is judged at this moment (`not_covered_at`).
+/// The threat data is judged at this moment (`not_covered_at`), for the tests: an answer judges
+/// it at the time it gives as its own.
+#[cfg(test)]
 pub fn not_covered(
     conn: &Connection,
     latest: &[Latest],
