@@ -1086,6 +1086,7 @@
           "name": "sigma:95361ce5-c891-4b0a-87ca-e24607884a96",
           "set": "SigmaHQ's rule set",
           "source": "sigma",
+          "steps": 0,
           "techniques_text": [
             "T1027.001"
           ],
@@ -1111,6 +1112,7 @@
           "name": "sigma:69483748-1525-4a6c-95ca-90dc8d431b68",
           "set": "SigmaHQ's rule set",
           "source": "sigma",
+          "steps": 0,
           "techniques_text": [
             "T1059.002",
             "T1137.002",
@@ -1132,6 +1134,7 @@
           "name": "elastic-behaviour:fba012f6-7aa8-448e-8f59-cdecce2845b5",
           "set": "Elastic's behaviour rules",
           "source": "elastic-behaviour",
+          "steps": 0,
           "techniques_text": [
             "T1546.002"
           ],

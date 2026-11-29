@@ -41,6 +41,9 @@ message Rule {
   // is another thing: where the set comes from.)
   string source = 8;
   string set = 9;
+  // For a sequence rule, how many events each of its matches holds, its last among them; 0 for a
+  // rule over one event. Since 1.44.0.
+  uint32 steps = 10;
 }
 
 // An event as the collector's log holds it. The case of `body` that is set names its kind; a

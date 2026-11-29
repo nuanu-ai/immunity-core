@@ -743,7 +743,16 @@ fn take(args: &VerdictArgs) -> Result<v1::VerdictRecorded, Refusal> {
         .take(CAP as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| not_a_verdict(format!("standard input could not be read: {e}")))?;
-    let sent = read(&bytes, args.form == answer::Form::Json)?;
+    taken(args, &bytes, Rules::shipped())
+}
+
+/// The verdict in `bytes`, checked against the record of these rules' matches, recorded.
+pub(crate) fn taken(
+    args: &VerdictArgs,
+    bytes: &[u8],
+    rules: &Rules,
+) -> Result<v1::VerdictRecorded, Refusal> {
+    let sent = read(bytes, args.form == answer::Form::Json)?;
     if !args.store.is_file() {
         return Err(store::absent(&args.store).into());
     }
@@ -760,7 +769,7 @@ fn take(args: &VerdictArgs) -> Result<v1::VerdictRecorded, Refusal> {
         if let Some(earlier) = by_id(&read, &sent)? {
             return answer(&read, earlier, true, now);
         }
-        check(&read, args, &sent, now)?
+        check(&read, args, rules, &sent, now)?
     };
     // A short write, as every command that writes a little writes.
     store::write(&args.store, store::LOCK_WAIT, store::open, |tx| {
@@ -911,6 +920,7 @@ enum Line {
 fn check(
     conn: &Connection,
     args: &VerdictArgs,
+    rules: &Rules,
     sent: &Sent,
     now: i64,
 ) -> Result<Option<Line>, Refusal> {
@@ -927,7 +937,7 @@ fn check(
             Ok(None)
         }
         About::Match { position, rule } => {
-            checked_match(conn, args, position, rule, sent.kind, now).map(Some)
+            checked_match(conn, args, rules, position, rule, sent.kind, now).map(Some)
         }
     }
 }
@@ -948,6 +958,7 @@ fn check(
 fn checked_match(
     conn: &Connection,
     args: &VerdictArgs,
+    rules: &Rules,
     position: &str,
     rule: &str,
     kind: Kind,
@@ -960,7 +971,7 @@ fn checked_match(
             detail,
         )
     };
-    if Rules::shipped().by_name(rule).is_none() {
+    if rules.by_name(rule).is_none() {
         return Err(no_match(format!("this build ships no rule named {rule}")));
     }
     let Some(at) = LineAt::parse(position) else {

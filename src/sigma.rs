@@ -918,14 +918,17 @@ pub struct Meta {
     pub description: Option<String>,
     /// The set it comes from.
     pub source: &'static Source,
+    /// For a sequence rule, how many events each of its matches holds, its steps (`sequences`);
+    /// 0 for a rule over one event.
+    pub steps: usize,
 }
 
 impl Meta {
-    /// Whether a match of this rule raises a finding: only a rule that states a level that
-    /// raises (`Level::raises`). A rule with no level is counted and handed over, like one
-    /// below high.
+    /// Whether a match of this rule raises a finding: only a rule over one event that states a
+    /// level that raises (`Level::raises`). A rule with no level is counted and handed over, like
+    /// one below high, and so is a sequence rule's match, whatever its level, in this version.
     pub fn raises(&self) -> bool {
-        self.level.is_some_and(Level::raises)
+        self.steps == 0 && self.level.is_some_and(Level::raises)
     }
 
     /// Its level's name for a machine, `None` when it states none.
@@ -962,7 +965,7 @@ pub struct Branch {
 
 /// Why a rule is not evaluated. The codes are a closed vocabulary; the last four are the
 /// translation's reasons for an upstream rule it did not take.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Reason {
     /// It is about another kind of event, named by its logsource category, or for an upstream
     /// rule not taken by the kind and actions the translation read, which this level does not
@@ -1022,7 +1025,8 @@ pub struct Loaded {
     pub file: &'static str,
     /// The set it comes from.
     pub source: &'static Source,
-    /// `None` only when it could not be parsed.
+    /// `None` when it could not be parsed, and for a step of a sequence rule, which is never
+    /// listed by itself.
     pub meta: Option<Meta>,
     pub placement: Placement,
     /// The kind of event it is about; `None` for a kind this level does not read, a rule that
@@ -1041,6 +1045,9 @@ pub struct Loaded {
     pub needs_fields: Vec<String>,
     /// What it reads of a program start's parent, and what it answers where that is not known.
     open: unknown::Open,
+    /// For a sequence rule, its steps and keys: it is never asked about an event itself, its
+    /// steps are (`Rules::steps`).
+    pub(crate) sequence: Option<Box<crate::sequences::Sequence>>,
 }
 
 impl Loaded {
@@ -1065,9 +1072,26 @@ impl Loaded {
         self.needs & missing != 0 && !matches!(self.placement, Placement::NotEvaluated(_))
     }
 
-    /// Asked about an event of `kind` whose collector kept `kept`.
+    /// Asked about an event of `kind` whose collector kept `kept`. A sequence rule never is: its
+    /// steps are.
     fn asked_about(&self, kind: Kind, kept: crate::events::Keeps) -> bool {
-        self.asked_of(kind) && self.needs & !kept == 0
+        self.asked_of(kind) && self.needs & !kept == 0 && self.sequence.is_none()
+    }
+
+    /// The kinds of event it is about: a sequence rule's, those of its steps.
+    pub fn kinds(&self, rules: &Rules) -> Vec<Kind> {
+        match &self.sequence {
+            Some(seq) => {
+                let mut kinds = Vec::new();
+                for kind in seq.steps.iter().filter_map(|d| rules.steps[*d].kind) {
+                    if !kinds.contains(&kind) {
+                        kinds.push(kind);
+                    }
+                }
+                kinds
+            }
+            None => self.kind.into_iter().collect(),
+        }
     }
 
     /// Reads the arguments of a program start's parent: it judges a start only where the
@@ -1086,10 +1110,12 @@ impl Loaded {
 }
 
 /// What the rules answer of one event: the rules it matched, and those it could not be judged by,
-/// each in the order they are shipped (`unknown`).
+/// each in the order they are shipped (`unknown`); and what each step of a sequence rule answered,
+/// by its place among `Rules::steps`, which is never a match of a rule by itself.
 pub struct Judgement<'a> {
     pub matched: Vec<Match<'a>>,
     pub not_judged: Vec<Match<'a>>,
+    pub steps: Vec<Answer>,
 }
 
 /// A rule an event matched.
@@ -1122,10 +1148,15 @@ impl Match<'_> {
 
 pub struct Rules {
     pub rules: Vec<Loaded>,
+    /// The steps of the sequence rules, each a rule over one event that is asked like any other,
+    /// never listed, counted or recorded by itself (`crate::sequences`).
+    pub steps: Vec<Loaded>,
     /// One for each schema the rules use, in the order first used.
     layouts: Vec<Layout>,
     /// Whether any rule reads the arguments of a program start's parent, found at first use.
     parent_args: std::sync::OnceLock<bool>,
+    /// The sequence rules, by their place among `rules`.
+    sequences: Vec<usize>,
 }
 
 static SHIPPED_RULES: std::sync::OnceLock<Rules> = std::sync::OnceLock::new();
@@ -1150,6 +1181,21 @@ impl Rules {
             for line in source.not_taken.into_iter().flat_map(|t| t.lines().skip(1)) {
                 loading.not_taken(source, line);
             }
+        }
+        loading.done()
+    }
+
+    /// Every shipped rule, and these files as rules of `source`'s set after them.
+    #[cfg(test)]
+    pub fn shipped_and(source: &'static Source, files: &[(&'static str, &'static str)]) -> Rules {
+        let mut loading = Loading::default();
+        for set in SOURCES {
+            for (file, text) in set.files {
+                loading.add(set, file, text);
+            }
+        }
+        for (file, text) in files {
+            loading.add(source, file, text);
         }
         loading.done()
     }
@@ -1196,15 +1242,34 @@ impl Rules {
     /// is the one `judge_each` gives by asking every rule of its kind. A rule that reads nothing
     /// the event does not know is asked once; one that does is asked by its bounds (`unknown`).
     pub fn judge<'e>(&self, subject: impl Into<Subject<'e>>) -> Judgement<'_> {
-        let subject = subject.into();
+        self.judged_from(subject.into(), 0)
+    }
+
+    /// What the steps of the sequence rules answer of this event, the rules not asked: what a
+    /// reader that builds the sequences' state at a place asks of the lines before it.
+    pub fn judge_steps<'e>(&self, subject: impl Into<Subject<'e>>) -> Judgement<'_> {
+        self.judged_from(subject.into(), self.rules.len())
+    }
+
+    /// `judge`, asking only the rules and steps from place `from` of `rules` then `steps`.
+    fn judged_from(&self, subject: Subject, from: usize) -> Judgement<'_> {
         let (kind, unknown) = (subject.kind(), subject.unknown());
-        let mut answers = vec![Answer::No; self.rules.len()];
+        let mut answers = vec![Answer::No; self.rules.len() + self.steps.len()];
+        let all = self.rules.iter().chain(&self.steps);
         for (n, layout) in self.layouts.iter().enumerate() {
+            // A schema no rule asked from `from` uses gives no event: the steps alone use one.
+            if !all.clone().skip(from).any(|l| l.layout == n) {
+                continue;
+            }
             for values in layout.forms(subject) {
+                let asked = self.asked(n, kind, subject.kept(), &values, unknown, from);
+                if asked.is_empty() {
+                    continue;
+                }
                 let mut event = layout.event(kind, &values);
-                for i in self.asked(n, kind, subject.kept(), &values, unknown) {
+                for i in asked {
                     if answers[i] != Answer::Match {
-                        answers[i] = answers[i].max(self.rules[i].answer(&mut event, unknown));
+                        answers[i] = answers[i].max(self.loaded(i).answer(&mut event, unknown));
                     }
                 }
             }
@@ -1212,11 +1277,33 @@ impl Rules {
         self.judged(kind, &answers)
     }
 
-    /// The rules by what they answered, in the order they are shipped.
+    /// A rule, or past the rules a step, by its place among `rules` then `steps`.
+    fn loaded(&self, i: usize) -> &Loaded {
+        match i.checked_sub(self.rules.len()) {
+            Some(step) => &self.steps[step],
+            None => &self.rules[i],
+        }
+    }
+
+    /// The sequence rules, each by its place among `rules`, with its steps and keys.
+    pub(crate) fn sequences(&self) -> impl Iterator<Item = (usize, &crate::sequences::Sequence)> {
+        (self.sequences.iter()).filter_map(|r| Some((*r, self.rules[*r].sequence.as_deref()?)))
+    }
+
+    /// The window a reader builds the sequences' state over, and how long a shadow lasts: the
+    /// longest `maxspan` of the sequence rules and τ (`crate::sequences::TAU`), in milliseconds.
+    /// `None` without a sequence rule: nothing of the sequences is done.
+    pub fn window(&self) -> Option<i64> {
+        let longest = self.sequences().map(|(_, s)| s.maxspan).max()?;
+        Some(longest + crate::sequences::TAU)
+    }
+
+    /// The rules by what they answered, in the order they are shipped, and the steps.
     fn judged(&self, kind: Kind, answers: &[Answer]) -> Judgement<'_> {
         let mut j = Judgement {
             matched: Vec::new(),
             not_judged: Vec::new(),
+            steps: answers[self.rules.len()..].to_vec(),
         };
         for (l, answer) in self.rules.iter().zip(answers) {
             let list = match answer {
@@ -1238,6 +1325,7 @@ impl Rules {
     /// The rules to ask about an event of `kind` with these values of layout `n`, as
     /// `Layout::forms` gives them, which does not know `unknown` of its parent, by their place:
     /// those of its schema and kind evaluated, wholly or in part, whose need the values hold.
+    /// A step is asked as a rule is, by its place after the rules, and from `from` on only.
     fn asked(
         &self,
         n: usize,
@@ -1245,14 +1333,15 @@ impl Rules {
         kept: crate::events::Keeps,
         values: &[Option<String>],
         unknown: Unknown,
+        from: usize,
     ) -> Vec<usize> {
         let layout = &self.layouts[n];
         let held = layout
             .texts()
             .map(|t| t.held(values, |f| layout.parent[f] & unknown != 0));
-        self.rules
-            .iter()
+        (self.rules.iter().chain(&self.steps))
             .enumerate()
+            .skip(from)
             .filter(|(_, l)| l.layout == n && l.asked_about(kind, kept))
             .filter(|(_, l)| held.as_ref().is_none_or(|h| l.need.holds(h)))
             .map(|(i, _)| i)
@@ -1263,16 +1352,16 @@ impl Rules {
     /// it is judged: they can be, and a rule it asks with them not known reads them. Never for a
     /// set in which no rule reads them, so a start costs nothing more there.
     pub fn wants_parent_args(&self, s: &ProcessStart) -> bool {
-        let any = || self.rules.iter().any(Loaded::reads_parent_args);
+        let any = || (self.rules.iter().chain(&self.steps)).any(Loaded::reads_parent_args);
         if !*self.parent_args.get_or_init(any) || !unknown::readable(s) {
             return false;
         }
         let subject = Subject::Start(s);
         self.layouts.iter().enumerate().any(|(n, layout)| {
             layout.forms(subject).iter().any(|values| {
-                self.asked(n, Kind::Process, s.kept, values, unknown::ARGS)
+                self.asked(n, Kind::Process, s.kept, values, unknown::ARGS, 0)
                     .into_iter()
-                    .any(|i| self.rules[i].reads_parent_args())
+                    .any(|i| self.loaded(i).reads_parent_args())
             })
         })
     }
@@ -1289,11 +1378,11 @@ impl Rules {
     pub fn judge_each<'e>(&self, subject: impl Into<Subject<'e>>) -> Judgement<'_> {
         let subject = subject.into();
         let (kind, unknown) = (subject.kind(), subject.unknown());
-        let mut answers = vec![Answer::No; self.rules.len()];
+        let mut answers = vec![Answer::No; self.rules.len() + self.steps.len()];
         for (n, layout) in self.layouts.iter().enumerate() {
             for values in layout.forms(subject) {
                 let mut event = layout.event(kind, &values);
-                for (i, l) in self.rules.iter().enumerate() {
+                for (i, l) in self.rules.iter().chain(&self.steps).enumerate() {
                     if l.layout == n && l.asked_about(kind, subject.kept()) {
                         answers[i] = answers[i].max(l.answer(&mut event, unknown));
                     }
@@ -1526,6 +1615,7 @@ pub fn times(n: i64) -> String {
 #[derive(Default)]
 struct Loading {
     rules: Vec<Loaded>,
+    steps: Vec<Loaded>,
     layouts: Vec<Layout>,
 }
 
@@ -1545,10 +1635,24 @@ impl Loading {
         }
     }
 
+    /// A file of several YAML documents is a sequence rule (`sequence`); any other, a rule over
+    /// one event.
     fn add(&mut self, source: &'static Source, file: &'static str, text: &'static str) {
         let n = self.layout(source.schema);
+        let docs: Vec<&'static str> = (text.split("\n---\n"))
+            .filter(|d| !d.trim().is_empty())
+            .collect();
         let mut wanted = std::mem::take(&mut self.layouts[n].wanted);
-        let loaded = load(source, file, text, n, &self.layouts[n], &mut wanted);
+        let loaded = match docs.len() {
+            0 | 1 => load(source, file, text, n, &self.layouts[n], &mut wanted),
+            _ => {
+                let at = self.steps.len();
+                let (loaded, steps) =
+                    sequence(source, file, &docs, n, &self.layouts[n], &mut wanted, at);
+                self.steps.extend(steps);
+                loaded
+            }
+        };
         self.layouts[n].wanted = wanted;
         self.rules.push(loaded);
     }
@@ -1576,8 +1680,6 @@ impl Loading {
         let loaded = match read.and_then(|(file, id, name, level, reason, detail)| {
             let reason = not_taken_reason(reason, detail)?;
             Ok(Loaded {
-                file,
-                source,
                 meta: Some(Meta {
                     id: id.to_string(),
                     name: format!("{}:{id}", source.name),
@@ -1590,42 +1692,63 @@ impl Loading {
                     techniques: Vec::new(),
                     description: None,
                     source,
+                    steps: 0,
                 }),
-                placement: Placement::NotEvaluated(reason),
-                kind: None,
                 detail: Some(detail),
-                rule: None,
-                layout,
-                need: Need::Any,
-                needs: 0,
-                needs_fields: Vec::new(),
-                open: unknown::Open::default(),
+                ..Loaded::not_read(file, source, layout, reason)
             })
         }) {
             Ok(loaded) => loaded,
-            Err(said) => Loaded {
-                file: line,
-                source,
-                meta: None,
-                placement: Placement::NotEvaluated(Reason::NotParsed(said)),
-                kind: None,
-                detail: None,
-                rule: None,
-                layout,
-                need: Need::Any,
-                needs: 0,
-                needs_fields: Vec::new(),
-                open: unknown::Open::default(),
-            },
+            Err(said) => Loaded::not_read(line, source, layout, Reason::NotParsed(said)),
         };
         self.rules.push(loaded);
     }
 
     fn done(self) -> Rules {
+        let sequences = (self.rules.iter().enumerate())
+            .filter(|(_, l)| l.sequence.is_some())
+            .map(|(i, _)| i)
+            .collect();
         Rules {
             rules: self.rules,
+            steps: self.steps,
             layouts: self.layouts,
             parent_args: std::sync::OnceLock::new(),
+            sequences,
+        }
+    }
+}
+
+impl Loaded {
+    /// A rule that is not read here, for `reason`: no meta, no kind, nothing asked.
+    fn not_read(
+        file: &'static str,
+        source: &'static Source,
+        layout: usize,
+        reason: Reason,
+    ) -> Loaded {
+        Loaded {
+            placement: Placement::NotEvaluated(reason),
+            ..Loaded::bare(file, source, layout)
+        }
+    }
+
+    /// A rule of `file` with nothing read of it yet: what the ways of reading one fill in.
+    fn bare(file: &'static str, source: &'static Source, layout: usize) -> Loaded {
+        Loaded {
+            file,
+            source,
+            meta: None,
+            placement: Placement::Evaluated,
+            kind: None,
+            detail: None,
+            rule: None,
+            layout,
+            need: Need::Any,
+            needs: 0,
+            needs_fields: Vec::new(),
+            open: unknown::Open::default(),
+            sequence: None,
         }
     }
 }
@@ -1664,60 +1787,285 @@ fn load(
     layout: &Layout,
     texts: &mut Wanted,
 ) -> Loaded {
-    let not_parsed = |said: String| Loaded {
-        file,
-        source,
-        meta: None,
-        placement: Placement::NotEvaluated(Reason::NotParsed(said)),
-        kind: None,
-        detail: None,
-        rule: None,
-        layout: n,
-        need: Need::Any,
-        needs: 0,
-        needs_fields: Vec::new(),
-        open: unknown::Open::default(),
-    };
-    let yaml: Value = match serde_norway::from_str(text) {
-        Ok(v) => v,
-        Err(e) => return not_parsed(e.to_string()),
-    };
-    if let Err(said) = shape(&yaml, source) {
-        return not_parsed(said);
+    let read = (|| -> Result<Loaded, String> {
+        let yaml: Value = serde_norway::from_str(text).map_err(|e| e.to_string())?;
+        shape(&yaml, source, Doc::Rule)?;
+        let rule = <sigma_rust::Rule as serde::Deserialize>::deserialize(&yaml)
+            .map_err(|e| e.to_string())?;
+        let meta = meta(&yaml, source, 0)?;
+        let left = left_of(&yaml, source)?;
+        Ok(Loaded {
+            meta: Some(meta),
+            ..built(source, file, text, &yaml, rule, n, layout, texts, left)
+        })
+    })();
+    read.unwrap_or_else(|said| Loaded::not_read(file, source, n, Reason::NotParsed(said)))
+}
+
+/// The alternatives a translated set's record says were left out of a rule (`left_out`); none
+/// for a set that is not translated.
+fn left_of(yaml: &Value, source: &Source) -> Result<Vec<Branch>, String> {
+    match &source.translation {
+        Some(t) => left_out(&yaml[t.record]),
+        None => Ok(Vec::new()),
     }
-    let rule = match <sigma_rust::Rule as serde::Deserialize>::deserialize(&yaml) {
-        Ok(rule) => rule,
-        Err(e) => return not_parsed(e.to_string()),
+}
+
+/// What each of `branches` was recorded as left out as, in order.
+fn said(branches: &[Branch]) -> Vec<String> {
+    branches.iter().filter_map(|b| b.said.clone()).collect()
+}
+
+/// The fields of a step's key as a translated set's record states them, in order of their names;
+/// `None` for a set that is not translated.
+fn step_keys(yaml: &Value, source: &Source) -> Result<Option<Vec<String>>, String> {
+    let Some(t) = &source.translation else {
+        return Ok(None);
     };
-    let meta = match meta(&rule, &yaml, source) {
-        Ok(m) => m,
-        Err(said) => return not_parsed(said),
-    };
+    let keys = (yaml[t.record]["step_keys"].as_sequence())
+        .and_then(|k| k.iter().map(|k| k.as_str().map(str::to_string)).collect())
+        .ok_or("a step's `step_keys` are not a list of texts");
+    Ok(Some(keys.map(|mut k: Vec<String>| {
+        k.sort();
+        k
+    })?))
+}
+
+/// A rule over one event, or a step, as it is asked: placed with the alternatives `left` that
+/// never match, with what it needs, and with no meta.
+#[allow(clippy::too_many_arguments)]
+fn built(
+    source: &'static Source,
+    file: &'static str,
+    text: &'static str,
+    yaml: &Value,
+    rule: sigma_rust::Rule,
+    n: usize,
+    layout: &Layout,
+    texts: &mut Wanted,
+    left: Vec<Branch>,
+) -> Loaded {
     let kind = Kind::of(yaml["logsource"]["category"].as_str().unwrap_or_default());
-    let placement = match source
-        .translation
-        .as_ref()
-        .map(|t| left_out(&yaml[t.record]))
-    {
-        Some(Err(said)) => return not_parsed(said),
-        Some(Ok(left)) => place(&yaml, layout, left),
-        None => place(&yaml, layout, Vec::new()),
-    };
-    let (needs, needs_fields) = kind.map_or((0, Vec::new()), |k| kept_needs(&yaml, source, k));
+    let (needs, needs_fields) = kind.map_or((0, Vec::new()), |k| kept_needs(yaml, source, k));
     Loaded {
-        file,
-        source,
-        meta: Some(meta),
-        placement,
+        placement: place(yaml, layout, left),
         kind,
-        detail: None,
         rule: Some(rule),
-        layout: n,
-        need: kind.map_or(Need::Any, |kind| need(&yaml, layout, kind, texts)),
+        need: kind.map_or(Need::Any, |kind| need(yaml, layout, kind, texts)),
         needs,
         needs_fields,
-        open: unknown::Open::of(&yaml, source.schema, text),
+        open: unknown::Open::of(yaml, source.schema, text),
+        ..Loaded::bare(file, source, n)
     }
+}
+
+/// What a document of a rule file is, for the shape the translator gives it (`shape`).
+#[derive(Clone, Copy, PartialEq)]
+enum Doc {
+    /// A rule over one event.
+    Rule,
+    /// A step of a sequence rule.
+    Step,
+    /// A sequence rule's correlation document.
+    Correlation,
+}
+
+/// The keys a step of a translated set's sequence has: a Sigma rule's own, without what names and
+/// weighs a rule, which its correlation document holds, and with its set's record.
+const STEP_KEYS: [&str; 8] = [
+    "title",
+    "id",
+    "status",
+    "description",
+    "references",
+    "license",
+    "logsource",
+    "detection",
+];
+
+/// The keys of a step's record: what a translation records of a rule over one event, without its
+/// weight, and the fields of the step's key (`step_keys`).
+const STEP_RECORD: [&str; 8] = [
+    "rule_id",
+    "query_sha256",
+    "kinds",
+    "in_part_missing_fields",
+    "also_asks_events",
+    "null_sensitive",
+    "folded_fields",
+    "step_keys",
+];
+
+/// The keys of a set's record that are about one event, which a sequence's record leaves to its
+/// steps.
+const PER_EVENT: [&str; 5] = [
+    "kinds",
+    "also_asks_events",
+    "null_sensitive",
+    "folded_fields",
+    "elastic_also_evaluates_on",
+];
+
+/// The keys a sequence's record has beside its set's: the meaning it was translated to, and its
+/// span in milliseconds, which the correlation's `timespan` must be.
+const SEQUENCE_RECORD: [&str; 2] = ["meaning", "maxspan_ms"];
+
+/// The meaning a translated sequence states (`SEQUENCE_RECORD`): Elasticsearch's EQL `sequence`.
+const MEANING: &str = "elasticsearch-eql-sequence";
+
+/// A sequence rule, a file of several YAML documents in the shape of Sigma's correlation
+/// specification 2.1.0. Each document but the last is a step, a Sigma rule over one event with an
+/// id, asked like any rule (`Rules::steps`); the last is the correlation (`sequences::correlation`)
+/// with what names and weighs the rule, as a rule over one event has it. The rule is placed by its
+/// steps: not evaluated when one is not, in part where one is, its alternatives named by the
+/// step's id. Its steps are given back, from place `at` of `Rules::steps`, only when it is
+/// evaluated, wholly or in part.
+#[allow(clippy::too_many_arguments)]
+fn sequence(
+    source: &'static Source,
+    file: &'static str,
+    docs: &[&'static str],
+    n: usize,
+    layout: &Layout,
+    texts: &mut Wanted,
+    at: usize,
+) -> (Loaded, Vec<Loaded>) {
+    use crate::sequences::Refused;
+    let not_read = |reason| (Loaded::not_read(file, source, n, reason), Vec::new());
+    let parse = |text: &str| serde_norway::from_str::<Value>(text).map_err(|e| e.to_string());
+    let Some((last, firsts)) = docs.split_last() else {
+        return not_read(Reason::NotParsed("the file has no document".into()));
+    };
+    let head = (|| {
+        let yaml = parse(last)?;
+        shape(&yaml, source, Doc::Correlation)?;
+        if !yaml["detection"].is_null() || !yaml["logsource"].is_null() {
+            return Err("the correlation document has a detection of its own".to_string());
+        }
+        let c = crate::sequences::correlation(&yaml)?;
+        if let Some(t) = &source.translation {
+            let record = &yaml[t.record];
+            if record["meaning"].as_str() != Some(MEANING) {
+                return Err(format!("the translation's `meaning` is not {MEANING}"));
+            }
+            if record["maxspan_ms"].as_i64() != Some(c.maxspan) {
+                return Err("the translation's `maxspan_ms` is not the timespan".to_string());
+            }
+        }
+        Ok((
+            meta(&yaml, source, c.steps.len())?,
+            said(&left_of(&yaml, source)?),
+            c,
+        ))
+    })();
+    let (meta, left, c) = match head {
+        Ok(head) => head,
+        Err(said) => return not_read(Reason::NotParsed(said)),
+    };
+    let mut steps: Vec<(String, Option<Vec<String>>, Loaded)> = Vec::new();
+    for text in firsts {
+        let step = (|| {
+            let yaml = parse(text)?;
+            shape(&yaml, source, Doc::Step)?;
+            let id = yaml["id"].as_str().ok_or("a step has no id")?.to_string();
+            if steps.iter().any(|(s, _, _)| *s == id) {
+                return Err(format!("two steps have the id {id}"));
+            }
+            let rule = <sigma_rust::Rule as serde::Deserialize>::deserialize(&yaml)
+                .map_err(|e| format!("the step {id}: {e}"))?;
+            let keys = step_keys(&yaml, source)?;
+            let left = left_of(&yaml, source)?;
+            let step = built(source, file, text, &yaml, rule, n, layout, texts, left);
+            Ok((id, keys, step))
+        })();
+        match step {
+            Ok(step) => steps.push(step),
+            Err(said) => return not_read(Reason::NotParsed(said)),
+        }
+    }
+    // A step's alternatives are the rule's, by the step: one its selection names by its id, one its
+    // record names by its place among the documents, as the correlation's record lists them.
+    let (mut branches, mut lacking, mut reason) = (Vec::new(), BTreeSet::new(), None);
+    for (i, (id, _, step)) in steps.iter().enumerate() {
+        match &step.placement {
+            Placement::Evaluated => {}
+            Placement::InPart(b) => branches.extend(b.iter().map(|b| Branch {
+                selection: b.selection.as_ref().map(|s| format!("{id}: {s}")),
+                fields: b.fields.clone(),
+                said: b.said.as_ref().map(|s| format!("step {} {s}", i + 1)),
+            })),
+            Placement::NotEvaluated(Reason::NeedsFields(f)) => lacking.extend(f.iter().cloned()),
+            Placement::NotEvaluated(r) => reason = reason.or(Some(r)),
+        }
+    }
+    if said(&branches) != left {
+        return not_read(Reason::NotParsed(
+            "the correlation's record does not list what its steps' records left out".into(),
+        ));
+    }
+    let kinds: Vec<(String, usize, Kind)> = (steps.iter().enumerate())
+        .filter_map(|(i, (id, _, s))| Some((id.clone(), at + i, s.kind?)))
+        .collect();
+    let placement = match (reason, lacking.is_empty()) {
+        (Some(r), _) => Err(r.clone()),
+        (None, false) => Err(Reason::NeedsFields(lacking.into_iter().collect())),
+        (None, true) => {
+            crate::sequences::sequence(&c, &kinds, source.schema).map_err(|r| match r {
+                Refused::NotRead(said) => Reason::NotParsed(said),
+                Refused::Fields(f) => Reason::NeedsFields(f),
+            })
+        }
+    };
+    // A translated step states the fields of its key, which must be those the correlation gives it.
+    let stated = |(id, keys, _): &(String, Option<Vec<String>>, Loaded)| {
+        keys.as_ref().is_none_or(|k| *k == c.names(id))
+    };
+    let placement = placement.and_then(|seq| match steps.iter().all(stated) {
+        true => Ok(seq),
+        false => Err(Reason::NotParsed(
+            "a step's `step_keys` are not the fields the correlation keys it by".into(),
+        )),
+    });
+    let seq = match placement {
+        Ok(seq) => seq,
+        Err(reason) => {
+            return (
+                Loaded {
+                    meta: Some(meta),
+                    ..Loaded::not_read(file, source, n, reason)
+                },
+                Vec::new(),
+            );
+        }
+    };
+    let steps: Vec<Loaded> = steps.into_iter().map(|(_, _, s)| s).collect();
+    let mut open = unknown::Open::default();
+    open.reads = steps.iter().fold(0, |r, s| r | s.open.reads);
+    let mut needs_fields: BTreeSet<String> =
+        steps.iter().flat_map(|s| s.needs_fields.clone()).collect();
+    needs_fields.extend(seq.who.iter().cloned());
+    let loaded = Loaded {
+        meta: Some(meta),
+        placement: match branches.is_empty() {
+            true => Placement::Evaluated,
+            false => Placement::InPart(branches),
+        },
+        kind: Some(match steps.iter().any(|s| s.kind == Some(Kind::File)) {
+            true => Kind::File,
+            false => Kind::Process,
+        }),
+        needs: steps.iter().fold(0, |k, s| k | s.needs)
+            | if seq.who.is_empty() {
+                0
+            } else {
+                crate::events::IDENTITY
+            },
+        needs_fields: needs_fields.into_iter().collect(),
+        open,
+        sequence: Some(Box::new(seq)),
+        ..Loaded::bare(file, source, n)
+    };
+    (loaded, steps)
 }
 
 /// What of `crate::events::KEEPS` a rule about events of `kind` needs its collector to have
@@ -2243,6 +2591,21 @@ impl Texts {
     }
 }
 
+/// Why a file with a merge key is refused.
+const MERGES: &str = "the file has a merge key `<<`, which YAML readers read differently";
+
+/// Whether YAML holds a merge key `<<` anywhere.
+fn merges(v: &Value) -> bool {
+    match v {
+        Value::Mapping(m) => m
+            .iter()
+            .any(|(k, v)| k.as_str() == Some("<<") || merges(k) || merges(v)),
+        Value::Sequence(s) => s.iter().any(merges),
+        Value::Tagged(t) => merges(&t.value),
+        _ => false,
+    }
+}
+
 /// Whether a rule file has the shape its set's files have; the reason when it does not.
 ///
 /// No mapping anywhere has the key `<<`. YAML 1.1 parsers that apply merge keys would read the
@@ -2256,22 +2619,31 @@ impl Texts {
 /// a translated set that states levels has the rule's `level` as the record's `severity`, as the
 /// translator copies it. An allow-list, so a key the translator never writes, in whatever case
 /// or spelling, is refused rather than ignored.
-fn shape(yaml: &Value, source: &Source) -> Result<(), String> {
-    fn merges(v: &Value) -> bool {
-        match v {
-            Value::Mapping(m) => m
-                .iter()
-                .any(|(k, v)| k.as_str() == Some("<<") || merges(k) || merges(v)),
-            Value::Sequence(s) => s.iter().any(merges),
-            Value::Tagged(t) => merges(&t.value),
-            _ => false,
-        }
-    }
+///
+/// A sequence rule's documents have the shapes the translator gives them (`Doc`).
+fn shape(yaml: &Value, source: &Source, doc: Doc) -> Result<(), String> {
     if merges(yaml) {
-        return Err("the file has a merge key `<<`, which YAML readers read differently".into());
+        return Err(MERGES.into());
     }
     let Some(t) = &source.translation else {
         return Ok(());
+    };
+    let (top, record): (Vec<&str>, Vec<&str>) = match doc {
+        Doc::Rule => (t.keys.to_vec(), t.record_keys.to_vec()),
+        Doc::Step => {
+            let top = STEP_KEYS.iter().copied().chain([t.record]).collect();
+            (top, STEP_RECORD.to_vec())
+        }
+        Doc::Correlation => (
+            (t.keys.iter().copied())
+                .filter(|k| !["logsource", "detection"].contains(k))
+                .chain(["correlation"])
+                .collect(),
+            (t.record_keys.iter().copied())
+                .filter(|k| !PER_EVENT.contains(k))
+                .chain(SEQUENCE_RECORD)
+                .collect(),
+        ),
     };
     // The keys of a mapping that is one, each a plain string; `None` when one is not.
     let keys = |v: &Value| -> Option<Vec<String>> {
@@ -2280,20 +2652,19 @@ fn shape(yaml: &Value, source: &Source) -> Result<(), String> {
             .map(|k| k.as_str().map(str::to_string))
             .collect()
     };
-    let Some(top) = keys(yaml) else {
+    let Some(has_top) = keys(yaml) else {
         return Err("the file is not a mapping of plain keys".into());
     };
-    if let Some(k) = top.iter().find(|k| !t.keys.contains(&k.as_str())) {
+    if let Some(k) = has_top.iter().find(|k| !top.contains(&k.as_str())) {
         return Err(format!("the translator writes no key {k:?}"));
     }
-    let record = &yaml[t.record];
-    let Some(mut has) = keys(record) else {
+    let Some(mut has) = keys(&yaml[t.record]) else {
         return Err(format!(
             "the translation's record `{}` is missing or not a mapping of plain keys",
             t.record
         ));
     };
-    let mut wants: Vec<String> = t.record_keys.iter().map(|k| k.to_string()).collect();
+    let mut wants: Vec<String> = record.iter().map(|k| k.to_string()).collect();
     has.sort();
     wants.sort();
     if has != wants {
@@ -2301,12 +2672,14 @@ fn shape(yaml: &Value, source: &Source) -> Result<(), String> {
             "the translation's record has the keys {has:?}, and the translator writes {wants:?}"
         ));
     }
-    let severity = &record["severity"];
-    if source.states_levels {
+    let severity = &yaml[t.record]["severity"];
+    if doc == Doc::Step {
+        // A step is weighed by its sequence and states nothing of a level.
+    } else if source.states_levels {
         if severity.as_str().is_none() || *severity != yaml["level"] {
             return Err("the translation's `severity` is not the rule's `level`".into());
         }
-    } else if !severity.is_null() || !record["risk_score"].is_null() {
+    } else if !severity.is_null() || !yaml[t.record]["risk_score"].is_null() {
         return Err(
             "the set states no level, and the translation's `severity` or `risk_score` is not null"
                 .into(),
@@ -2318,7 +2691,7 @@ fn shape(yaml: &Value, source: &Source) -> Result<(), String> {
 /// A rule is evaluated only with an id, so that a match can be named, and with a level, so that
 /// it can be weighed, unless its set states none: then it is evaluated without one. That a file
 /// of such a set states no level is its shape's to hold (`shape`).
-fn meta(rule: &sigma_rust::Rule, yaml: &Value, source: &'static Source) -> Result<Meta, String> {
+fn meta(yaml: &Value, source: &'static Source, steps: usize) -> Result<Meta, String> {
     // The evaluator refuses a level or status that is not Sigma's; it allows none.
     fn one_of<T: Copy>(table: &[(&str, T)], key: &str, yaml: &Value) -> Result<T, String> {
         let value = yaml[key].as_str();
@@ -2328,7 +2701,7 @@ fn meta(rule: &sigma_rust::Rule, yaml: &Value, source: &'static Source) -> Resul
             .map(|(_, v)| *v)
             .ok_or(format!("the rule has no {key}"))
     }
-    let id = rule.id.clone().ok_or("the rule has no id")?;
+    let id = yaml["id"].as_str().ok_or("the rule has no id")?.to_string();
     let level = if source.states_levels {
         Some(one_of(&LEVELS, "level", yaml)?)
     } else {
@@ -2337,19 +2710,21 @@ fn meta(rule: &sigma_rust::Rule, yaml: &Value, source: &'static Source) -> Resul
     Ok(Meta {
         name: format!("{}:{id}", source.name),
         id,
-        title: rule.title.clone(),
+        title: yaml["title"]
+            .as_str()
+            .ok_or("the rule has no title")?
+            .to_string(),
         level,
         status: one_of(&STATUSES, "status", yaml)?,
-        author: rule.author.clone(),
-        techniques: rule
-            .tags
-            .iter()
-            .flatten()
+        author: yaml["author"].as_str().map(str::to_string),
+        techniques: (yaml["tags"].as_sequence().into_iter().flatten())
+            .filter_map(Value::as_str)
             .filter_map(|t| t.strip_prefix("attack.t"))
             .map(|t| format!("T{t}"))
             .collect(),
         description: yaml["description"].as_str().map(str::to_string),
         source,
+        steps,
     })
 }
 
@@ -2533,7 +2908,7 @@ mod tests {
         let mut files = Vec::new();
         for (n, layout) in rules.layouts.iter().enumerate() {
             for values in layout.forms(Subject::Start(s)) {
-                let asked = rules.asked(n, Kind::Process, s.kept, &values, unknown::of(s));
+                let asked = rules.asked(n, Kind::Process, s.kept, &values, unknown::of(s), 0);
                 files.extend(asked.into_iter().map(|i| rules.rules[i].file));
             }
         }
@@ -3703,6 +4078,7 @@ mod tests {
                 "level": "high",
                 "techniques_text": ["T1027.001"],
                 "author_text": "Igor Fits, Mikhail Larin, oscd.community",
+                "steps": 0,
             }])
         );
 
@@ -4411,7 +4787,12 @@ mod tests {
         for source in SOURCES {
             for (path, text) in source.files {
                 let yaml: Value = serde_norway::from_str(text).unwrap();
-                assert_eq!(shape(&yaml, source), Ok(()), "{}/{path}", source.folder);
+                assert_eq!(
+                    shape(&yaml, source, Doc::Rule),
+                    Ok(()),
+                    "{}/{path}",
+                    source.folder
+                );
             }
         }
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
@@ -4444,6 +4825,17 @@ mod tests {
             (
                 "merge in the detection",
                 none.replace("  condition: s1", "  <<: {s2: x}\n  condition: s1"),
+            ),
+            (
+                "merge in a list",
+                none.replace(
+                    "  condition: s1",
+                    "  s3:\n    - <<: {s2: x}\n  condition: s1",
+                ),
+            ),
+            (
+                "merge under a tag",
+                none.replace("  condition: s1", "  s3: !x {<<: {s2: x}}\n  condition: s1"),
             ),
             ("merge in the record", in_record("<<: {severity: high}")),
             (

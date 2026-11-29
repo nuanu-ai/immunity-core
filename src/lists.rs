@@ -323,6 +323,12 @@ fn lost_said(s: &v1::Evaluated) -> Vec<String> {
                 .to_string(),
         );
     }
+    if s.sequence_shadowed > 0 {
+        said.push(format!(
+            "{} judged where a step of a sequence may have been lost, so the sequence rules' silence over them says nothing",
+            count(s.sequence_shadowed, "event was", "events were")
+        ));
+    }
     said
 }
 

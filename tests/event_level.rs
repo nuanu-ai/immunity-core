@@ -2647,6 +2647,7 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
                 "author_text": "Igor Fits, Mikhail Larin, oscd.community",
                 "source": "sigma",
                 "set": "SigmaHQ's rule set",
+                "steps": 0,
             },
             "matches": 1,
             "events": [{ "program_start": {

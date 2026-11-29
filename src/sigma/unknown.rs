@@ -54,6 +54,11 @@ const FIELDS: [(&str, Unknown); 6] = [
     ("process.parent.command_line", ARGS),
 ];
 
+/// Whether `name` is a field of a program start's parent that may be not known (`FIELDS`).
+pub fn may_be_not_known(name: &str) -> bool {
+    FIELDS.iter().any(|(n, _)| *n == name)
+}
+
 /// A field the evaluator is given in every event a bound is asked about, and one it is never
 /// given: what a selection that is always true, or never, reads in a bound.
 const ALWAYS: &str = "immunity.always";

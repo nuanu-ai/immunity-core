@@ -34,8 +34,10 @@
 // - `evaluated.state` is `current`: the evaluator has read the log up to about now;
 // - `collector.state` is `running`;
 // - `evaluated` shows nothing lost, unreadable or gone: every count in it other than
-//   `program_starts`, `file_events`, `other` and those in `parents_seen` is 0, and `gone` is
-//   false;
+//   `program_starts`, `file_events`, `other`, `sequence_shadowed` and those in `parents_seen` is
+//   0, and `gone` is false;
+// - for a sequence rule, one whose matches hold steps (`Rule.steps`), `evaluated.sequence_shadowed`
+//   is 0 too;
 // - `collector.file_events_collected` is true;
 // - no rule the reader cares about is in `unevaluated`. A rule there `in_part` is evaluated, and
 //   a match of it is a match; that it did not match says nothing of the alternatives that need
@@ -53,6 +55,13 @@
 // the collector stops filling such a group, an answer can stay quiet until the evaluator has
 // counted the group's bound, 1,000 program starts for `script`. No shipped rule reads such a
 // group.
+//
+// Sequences. A sequence rule matches when its steps happen in order, each an event of its own, for
+// one key, within a span, as an EQL `sequence` of Elastic's does. Its match is at its last event,
+// in `event`, and its earlier events are in `steps`, oldest first; `Rule.steps` says how many
+// events each match of the rule holds. A match of a sequence raises no finding in this version:
+// `raised` is `no_finding`. A verdict about it names its `position` and its rule, as for any
+// match. A reader built before 1.44.0 sees the last event alone. Since 1.44.0.
 //
 // Values that will be added. A reader meets values of `Raised`, `CollectorState`,
 // `UnevaluatedReason` and a rule's `Level`, and those `event.proto` names, that it does not know:
@@ -195,6 +204,12 @@ message Evaluated {
   // as the record holds them at the answer: a row that went with its file is not counted, and
   // `gone` says it went. Since 1.43.0.
   uint64 not_judged = 17;
+  // Program starts and file events judged in a shadow of the sequences: after a loss, a line that
+  // could not be read, a restart of the collector or a boot, the clock set back, or at the start
+  // of the log, for as long as the longest span of a sequence rule and a second. A step of a
+  // sequence may be in what was lost, so a sequence rule's silence over these says nothing. 0
+  // while no sequence rule is loaded. Since 1.44.0.
+  uint64 sequence_shadowed = 18;
 }
 
 // How many program starts had their parent found each way (`ParentFound`). Since 1.42.0.
@@ -258,6 +273,20 @@ message RuleMatch {
   // `suspicious` one went to is also among `findings`; `raised` stays what the core did. Absent
   // when there are none.
   Verdicts verdicts = 6;
+  // For a sequence rule's match, the earlier events of the sequence, oldest first: one fewer than
+  // `rule.steps`. Empty for a rule over one event. Since 1.44.0.
+  repeated Step steps = 7;
+}
+
+// An earlier event of a sequence a match completed. Since 1.44.0.
+message Step {
+  // Where its line is, in the core's own words, as a match's `position` is.
+  string position = 1;
+  // The event on the line, read again from the log and given only when it is the line the
+  // evaluator judged. Absent, with `gone` true, when its log file left the log or holds another
+  // line there now.
+  Event event = 2;
+  bool gone = 3;
 }
 
 // What became of a match among the core's findings. Values are added within version 1.
@@ -275,7 +304,8 @@ enum Raised {
   reserved 3;
   reserved "RAISED_NOT_READ_YET";
   // The core's own reading read the line and no finding holds the match, as a build that lacked
-  // the rule leaves it. The reader judges the match itself.
+  // the rule leaves it, or as a sequence rule's match is in this version. The reader judges the
+  // match itself.
   RAISED_NO_FINDING = 4;
   // 5 was `RAISED_UNRECORDED`, a line read before the core kept which finding each match went to.
   // No store the core reads holds such a line.

@@ -1,0 +1,11 @@
+sequences.series-spec is Elasticsearch's sample cases of its EQL sequence matcher, copied
+unchanged as test data on 29 November 2026 from the repository elastic/elasticsearch at commit
+409490979f86a6c37ed6e209759fc9542542cf23, path
+x-pack/plugin/eql/src/test/resources/sequences.series-spec. Its SHA-256 is
+a2dad9d3d725b7d059200bc7cb3dfa18ad467e8693bfe6797c12d171bfbbccc1, 4,038 bytes.
+
+It is read as data by the matcher's tests in src/sequences/tests.rs, which hold the matcher to
+each of its 25 cases, and is never run.
+
+Elasticsearch's x-pack code is under the Elastic License 2.0:
+https://www.elastic.co/licensing/elastic-license

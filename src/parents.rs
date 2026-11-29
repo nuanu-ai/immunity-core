@@ -204,6 +204,15 @@ struct Entry {
     /// The image it had when it was forked, by its index in `Table::paths`, and the pid version
     /// the fork drew, when known.
     fork: Option<(u32, i64)>,
+    /// When the process started, as its line gives it, in nanoseconds since the epoch: a process
+    /// keeps it from fork to exit, across every `exec`. What a sequence's key names a process by
+    /// (`sequences::nanos`). No process starts at the epoch itself, so the entry stays as small as
+    /// `the_table_holds_no_command_line` holds it.
+    started: Option<std::num::NonZeroI64>,
+    /// The lowest pid version known to be this process: its fork's, else the image's before the
+    /// first `exec` read. A version from it to `version` names this process, by the one counter
+    /// (see the module's assumptions).
+    lowest: i64,
 }
 
 /// A log file the table has read, in the order of the log: the last is where it stands.
@@ -278,6 +287,8 @@ impl Table {
     /// deleted, replaced or written to again, or when the place is before where it stands, it is
     /// built again from the oldest line kept, so it equals a table built from nothing. `files`
     /// are listed in the order of the log.
+    /// The state of the sequences stands where the table stands (`walk`): it is built again with
+    /// it and moved by the same lines.
     pub(crate) fn place(
         &mut self,
         dir: &std::path::Path,
@@ -285,15 +296,17 @@ impl Table {
         k: usize,
         inode: u64,
         from: u64,
+        walk: &mut crate::events::Walk,
     ) -> std::io::Result<()> {
         if !self.holds(dir, files, k, inode, from) {
             *self = Table::default();
+            walk.state.reset();
         }
         let start = self.files.len().saturating_sub(1);
         for (i, f) in files.iter().enumerate().take(k + 1).skip(start) {
             let resume = (i + 1 == self.files.len()).then(|| self.files[i].to);
             let upto = (i == k).then_some(from);
-            crate::events::scan(dir, f, resume.unwrap_or(0), upto, self)?;
+            crate::events::scan(dir, f, resume.unwrap_or(0), upto, self, walk)?;
         }
         Ok(())
     }
@@ -384,21 +397,22 @@ impl Table {
     /// The parent of the program start `s`, numbered `seq`, whose line `bytes` begins at `offset`
     /// in the file the table stands in; the line is then read into the table. A line without the
     /// key the table reads by (`KEY`) is not read into it, however it is read, and its parent is
-    /// not found.
+    /// not found. With it, when the table holds the process that drew the parent token's version,
+    /// that process's start time (`Entry::started`), which a sequence's key names it by.
     pub(crate) fn start(
         &mut self,
         offset: u64,
         bytes: &[u8],
         seq: u64,
         s: &ProcessStart,
-    ) -> Parent {
+    ) -> (Parent, Option<i64>) {
         match keyed(bytes) {
             true => self.feed(offset, seq, s),
-            false => Parent::nothing(Cause::CollectorDoesNotKeep),
+            false => (Parent::nothing(Cause::CollectorDoesNotKeep), None),
         }
     }
 
-    fn feed(&mut self, offset: u64, seq: u64, s: &ProcessStart) -> Parent {
+    fn feed(&mut self, offset: u64, seq: u64, s: &ProcessStart) -> (Parent, Option<i64>) {
         let file = self.files.len().saturating_sub(1);
         let run = self.files.get(file).map(|c| c.key.run);
         let first = self.last_seq.is_none();
@@ -447,9 +461,16 @@ impl Table {
         }
         let fork = self.fork_of(s);
         let parent = self.resolve(s, fork.as_ref());
+        let named = self.started_of(&s.who.parent);
         match version {
             Some(version) => {
                 let program = self.path(&s.executable);
+                // The image before this `exec` is this process, so its version is this process's
+                // too; when the table holds that image, what it knew of the process stands.
+                let held = (self.entries.get(&s.pid))
+                    .filter(|e| before == Some(e.version))
+                    .map(|e| e.lowest);
+                let lowest = held.or(before).unwrap_or(version).min(version);
                 let fork = fork.map(|(image, at)| (self.path(&image), at));
                 let entry = Entry {
                     version,
@@ -457,6 +478,10 @@ impl Table {
                     file: file as u32,
                     offset,
                     fork,
+                    started: (s.who.started.as_deref())
+                        .and_then(crate::sequences::nanos)
+                        .and_then(std::num::NonZeroI64::new),
+                    lowest,
                 };
                 self.entries.insert(s.pid, entry);
             }
@@ -464,7 +489,19 @@ impl Table {
                 self.entries.remove(&s.pid);
             }
         }
-        parent
+        (parent, named)
+    }
+
+    /// The start time of the process the token names, when the table holds the process that drew
+    /// its version: a version from the lowest known to be the process at its pid to its latest
+    /// names it, by the one counter, and any other names another process or one not known.
+    fn started_of(&self, token: &crate::events::Identity) -> Option<i64> {
+        let (pid, version) = (token.pid?, token.pid_version?);
+        let e = self.entries.get(&pid)?;
+        (e.lowest <= version && version <= e.version)
+            .then_some(e.started)
+            .flatten()
+            .map(std::num::NonZeroI64::get)
     }
 
     /// The image the process of `s` had when it was forked, and the pid version the fork drew.

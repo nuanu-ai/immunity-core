@@ -45,7 +45,7 @@ pub const LIMIT: usize = 1000;
 /// does not keep an answer small.
 pub const BYTES: usize = 4 << 20;
 /// The version of a place's encoding, its first number. This build writes it and reads only it.
-const PLACE_VERSION: u64 = 5;
+const PLACE_VERSION: u64 = 6;
 /// How long the evaluator may be silent while a whole line waits past where the store says it
 /// read, before it is taken as not advancing, in seconds. While it reads it writes at least once
 /// a second (`evaluator::IDLE`), and the time of its write is kept to the second, so a healthy
@@ -193,7 +193,7 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Why an answer could not be given.
-enum Failure {
+pub(crate) enum Failure {
     Store(Outcome),
     Log(String),
     /// The place given was not printed for this store, or names rows it never gave.
@@ -232,7 +232,11 @@ fn read(args: &MatchesArgs, now: i64) -> Result<v1::Matches, Failure> {
 }
 
 /// `read`, naming in `unevaluated` these rules. What matched is what the record holds.
-fn read_with(rules: &Rules, args: &MatchesArgs, now: i64) -> Result<v1::Matches, Failure> {
+pub(crate) fn read_with(
+    rules: &Rules,
+    args: &MatchesArgs,
+    now: i64,
+) -> Result<v1::Matches, Failure> {
     if !args.store.is_file() {
         return Err(Failure::Store(crate::store::absent(&args.store)));
     }
@@ -324,7 +328,7 @@ fn answered(
                 Err(why) => return Ok(Err(Failure::Log(why))),
             }
         }
-        let loaded = Rules::shipped().by_name(&row.rule);
+        let loaded = rules.by_name(&row.rule);
         let (rule, (raised, mut findings)) =
             match loaded.and_then(|l| Some((l.file, l.meta.as_ref()?))) {
                 Some((file, meta)) => (
@@ -351,6 +355,23 @@ fn answered(
             findings.push(r.clone());
         }
         let verdicts = verdict::verdicts(said, Some(&id), &refs, None);
+        // The earlier events of a sequence, each read again at its place, as the match's own.
+        let mut steps = Vec::new();
+        for (at, inode, line) in events::steps_of(tx, row.seq)? {
+            let event = match events::at_line(&args.system_root, &at, inode, &line) {
+                Ok(AtLine::Event(e, len)) => {
+                    bytes += len;
+                    Some(self::event(&e))
+                }
+                Ok(AtLine::Gone | AtLine::NoLine) => None,
+                Err(why) => return Ok(Err(Failure::Log(why))),
+            };
+            steps.push(v1::Step {
+                position: at.to_string(),
+                gone: event.is_none(),
+                event,
+            });
+        }
         match row.not_judged {
             None => answer.matches.push(v1::RuleMatch {
                 verdicts,
@@ -359,6 +380,7 @@ fn answered(
                 event: given,
                 raised: raised as i32,
                 findings,
+                steps,
             }),
             // A start the rule could not judge raised nothing: its findings are its verdicts'.
             Some(_) => answer.not_judged.push(v1::NotJudged {
@@ -380,7 +402,13 @@ fn answered(
         last = last.max(given);
     }
     // The counts are the totals now less the place's.
-    let (tally, file_tally, lacked, parents) = events::counted_between(&from, &totals);
+    let events::Counted {
+        tally,
+        file_tally,
+        shadowed,
+        lacked,
+        parents,
+    } = events::counted_between(&from, &totals);
     // The source as its own files say now, never as the last conclusion left it.
     let source = events::source_now(tx, &args.system_root, now)?;
     let waiting = match &source {
@@ -414,6 +442,7 @@ fn answered(
             not_found: n(parents.0[3]),
         }),
         not_judged: not_judged.values().map(|c| n(*c)).sum(),
+        sequence_shadowed: n(shadowed),
     };
     answer.collector = Some(collector(level.as_ref(), &evaluated, &source));
     // Not installed as the source says now, whatever the last conclusion said.
@@ -449,7 +478,9 @@ fn answered(
             None,
         ),
     };
-    answer.unevaluated.extend(parent_not_known(&not_judged));
+    answer
+        .unevaluated
+        .extend(parent_not_known(rules, &not_judged));
     answer.evaluated = Some(evaluated);
     answer.continue_after = Place::of(&id, last, &totals).map(|p| p.to_string());
     Ok(Ok(answer))
@@ -506,6 +537,10 @@ fn raised(
     finding: Option<&str>,
     refs: &BTreeMap<String, v1::FindingRef>,
 ) -> (v1::Raised, Vec<v1::FindingRef>) {
+    // A sequence's match raises nothing in this version, whatever its rule's level.
+    if meta.steps > 0 {
+        return (v1::Raised::NoFinding, Vec::new());
+    }
     // A rule raises by its level; one whose set states none has a value of its own, so that
     // `below_high` keeps the meaning it had.
     if meta.level.is_none() {
@@ -565,6 +600,7 @@ pub fn rule(file: &str, m: &Meta) -> v1::Rule {
         author_text: m.author.as_deref().map(whole),
         source: m.source.name.to_string(),
         set: m.source.set.to_string(),
+        steps: m.steps as u32,
     }
 }
 
@@ -740,6 +776,7 @@ fn collector(
         + e.file_events_unknown_losses
         + e.files_removed_unread
         + e.not_judged
+        + e.sequence_shadowed
         == 0
         && !e.gone;
     use v1::CollectorState as C;
@@ -794,7 +831,10 @@ fn unevaluated(
     lacked: Option<&Lacked>,
 ) -> Vec<v1::Unevaluated> {
     let not_arriving = arrivals.map_or(0, Arrivals::not_arriving);
-    let lacked_of = |kind: Option<Kind>| kind.zip(lacked).map_or(0, |(k, l)| l.of(k));
+    let lacked_of = |l: &Loaded| {
+        let kinds = l.kinds(rules).into_iter();
+        lacked.map_or(0, |lk| kinds.fold(0, |set, k| set | lk.of(k)))
+    };
     use v1::UnevaluatedReason as Why;
     let not_collected = collects.as_ref().err();
     let texts = |items: &[String]| items.iter().map(|s| whole(s)).collect();
@@ -830,7 +870,7 @@ fn unevaluated(
                             .and_then(|a| a.worst(l.needs & not_arriving).why())
                             .map(str::to_string),
                     ),
-                    _ if l.silenced_by(lacked_of(l.kind)) => (
+                    _ if l.silenced_by(lacked_of(l)) => (
                         Why::NotCollected,
                         texts(&l.needs_fields),
                         Some(events::NOT_IN_LINES.to_string()),
@@ -880,8 +920,8 @@ fn listed(l: &Loaded, why: v1::UnevaluatedReason) -> v1::Unevaluated {
 /// The rules that could not judge program starts after the caller's place, by the count of rows
 /// of each (`events::not_judged_after`), in the order they are shipped, then any this build does
 /// not ship, by name, as the record names them.
-fn parent_not_known(counts: &BTreeMap<String, i64>) -> Vec<v1::Unevaluated> {
-    let (rules, why) = (Rules::shipped(), v1::UnevaluatedReason::ParentNotKnown);
+fn parent_not_known(rules: &Rules, counts: &BTreeMap<String, i64>) -> Vec<v1::Unevaluated> {
+    let why = v1::UnevaluatedReason::ParentNotKnown;
     let starts = |c: &i64| Some(c.max(&0).unsigned_abs());
     let shipped = rules.rules.iter().filter_map(|l| {
         let c = counts.get(&l.meta.as_ref()?.name)?;
