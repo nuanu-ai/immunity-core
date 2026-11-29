@@ -1295,12 +1295,127 @@ mod tests {
                 }),
                 ..Default::default()
             };
-            let (mut facts, mut voices) = (Vec::new(), Vec::new());
-            evidence(&f, &mut facts, &mut voices, 0);
-            facts.iter().position(|(k, _)| *k == "Raised by")
+            (facts_of(&f).iter().enumerate())
+                .filter(|(_, (k, _))| *k == "Raised by")
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
         };
-        assert_eq!(raised(crate::events::EVIDENCE), None);
-        assert_eq!(raised(crate::events::EVIDENCE + 1), Some(0));
+        assert_eq!(raised(crate::events::EVIDENCE), Vec::<usize>::new());
+        assert_eq!(raised(crate::events::EVIDENCE + 1), [0]);
+    }
+
+    /// The facts the evidence of `f` gives its opened row.
+    fn facts_of(f: &v1::Finding) -> Vec<(&'static str, String)> {
+        let (mut facts, mut voices) = (Vec::new(), Vec::new());
+        evidence(f, &mut facts, &mut voices, 0);
+        facts
+    }
+
+    /// The values of the facts of `f` under `term`.
+    fn facts_under(f: &v1::Finding, term: &str) -> Vec<String> {
+        (facts_of(f).into_iter())
+            .filter(|(k, _)| *k == term)
+            .map(|(_, v)| v)
+            .collect()
+    }
+
+    /// A finding whose evidence is `body`, resting on `rests_on`.
+    fn with_evidence(body: v1::evidence::Body, rests_on: Vec<v1::JournalEntry>) -> v1::Finding {
+        v1::Finding {
+            evidence: Some(v1::Evidence { body: Some(body) }),
+            rests_on,
+            ..Default::default()
+        }
+    }
+
+    /// A journal entry of the reading `run`: `entry` about `predicate`, from `old` to `new`.
+    fn entry(run: &str, entry: &str, predicate: &str, old: &str, new: &str) -> v1::JournalEntry {
+        v1::JournalEntry {
+            run_id: run.to_string(),
+            entry: entry.to_string(),
+            predicate: Some(predicate.to_string()),
+            old_value_text: Some(old.to_string()),
+            new_value_text: Some(new.to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_place_not_read_says_why_by_the_latest_reading_s_own_entry() {
+        // Why a place could not be read is what the latest reading wrote of it, never what an
+        // earlier one wrote, nor another entry of the latest.
+        let place = v1::evidence::Body::PlaceChanged(v1::PlaceChanged {
+            change: v1::Change::NotRead as i32,
+            ..Default::default()
+        });
+        let f = with_evidence(
+            place,
+            vec![
+                entry("run-1", "not_read", "has_content", "", "an earlier reason"),
+                entry("run-2", "not_read", "has_content", "", "the latest reason"),
+                entry("run-2", "changed", "has_content", "", "a change"),
+            ],
+        );
+        assert_eq!(facts_under(&f, "Why"), [said_data("the latest reason")]);
+    }
+
+    #[test]
+    fn a_digest_that_changed_is_read_from_the_latest_change_of_the_digest() {
+        // Of the entries a change in place rests on, only a change of its digest gives the
+        // digests before and after: not a change of its signer, nor another entry of the digest.
+        let changed = v1::evidence::Body::ChangedInPlace(v1::ChangedInPlace::default());
+        let f = with_evidence(
+            changed,
+            vec![
+                entry("run-1", "changed", "has_digest", "aa11", "bb22"),
+                entry("run-1", "changed", "signed_by", "signer one", "signer two"),
+                entry("run-1", "not_read", "has_digest", "cc33", "dd44"),
+            ],
+        );
+        assert_eq!(facts_under(&f, "Digest before"), [named("aa11")]);
+        assert_eq!(facts_under(&f, "Digest after"), [named("bb22")]);
+    }
+
+    #[test]
+    fn a_record_says_what_fixes_it_only_when_its_source_names_a_release() {
+        let package = |fixed: &[&str]| {
+            let body = v1::evidence::Body::VulnerablePackage(v1::VulnerablePackage {
+                records: vec![v1::PackageRecord {
+                    id_text: "GHSA-a".to_string(),
+                    fixed_text: fixed.iter().map(|s| s.to_string()).collect(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            facts_under(&with_evidence(body, Vec::new()), "Fixed in")
+        };
+        assert_eq!(package(&[]), Vec::<String>::new());
+        let fixed = package(&["1.0.1"]);
+        assert!(fixed.len() == 1 && fixed[0].contains("1.0.1"), "{fixed:?}");
+    }
+
+    #[test]
+    fn a_release_is_said_declared_at_only_where_its_row_does_not_say_it_already() {
+        // A release declared where the finding is, is said once, as where it is; one declared
+        // elsewhere is said under its own term.
+        let (cart, shop) = (
+            "~/dev/cart/package-lock.json",
+            "~/dev/shop/package-lock.json",
+        );
+        let release = |at: &str| v1::PackageRelease {
+            version_text: "1.0.0".to_string(),
+            at_text: at.to_string(),
+        };
+        let body = v1::evidence::Body::VulnerablePackage(v1::VulnerablePackage {
+            package_text: Some("left-pad".to_string()),
+            releases: vec![release(cart), release(shop)],
+            ..Default::default()
+        });
+        let wholes = vec![("f1".to_string(), with_evidence(body, Vec::new()))];
+        let page = drawn_with(vec![package("f1", "dev/cart")], wholes);
+        assert_eq!(page.matches("<dt>Declared at</dt>").count(), 1, "{page}");
+        let shop = format!("<dt>Declared at</dt><dd>{}</dd>", named(shop));
+        assert!(page.contains(&shop), "{page}");
     }
 
     /// An open finding of a malicious package in a project, as the list gives it.

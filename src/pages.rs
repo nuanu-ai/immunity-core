@@ -1466,6 +1466,29 @@ mod tests {
     /// (`Uncovered.watched_kinds`), and then never says it was read in full; the fault is linked
     /// to where it is told, "Could not be read". A row with no reading is "not checked yet".
     #[test]
+    fn the_servers_row_counts_those_checked_only_when_the_last_check_did_not_check_them_all() {
+        let now = 1_800_000_000;
+        let checked = |n: u64| {
+            let mut r = watched_status(&[], vec![]);
+            r.estate = Some(v1::Estate {
+                servers: 3,
+                servers_checked_in_last_check: n,
+                server_check_at: Some(now - 60),
+                ..Default::default()
+            });
+            row(&r, "Servers", now).0
+        };
+        assert_eq!(
+            checked(3),
+            format!("{CALM}checked at the last server check")
+        );
+        assert_eq!(
+            checked(2),
+            "<span class=\"dot\"></span>2 checked at the last server check"
+        );
+    }
+
+    #[test]
     fn a_row_says_read_in_full_or_none_here_only_by_its_kind_and_never_beside_a_fault_of_it() {
         let now = 1_800_000_000;
         let what = "Shell startup files";

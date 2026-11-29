@@ -2161,6 +2161,30 @@ mod tests {
         assert_eq!(cut_by(&set, &["t", "zzz q1"]), [(1, "q1".to_string())]);
     }
 
+    #[test]
+    fn the_line_the_patterns_read_begins_with_the_first_argument() {
+        // The arguments joined by single spaces, as the command line is: a pattern anchored at
+        // the line's start reads the first argument, and no other.
+        let gitleaks = r#"{"global": {}, "rules": [{"id": "start", "regex": "^st[0-9]+"}]}"#;
+        let own = r#"{"about": "", "flag_words": [], "rules": []}"#;
+        let set = Set::of(gitleaks, own).unwrap();
+        assert_eq!(cut_by(&set, &["st1", "st2"]), [(0, "st1".to_string())]);
+    }
+
+    #[test]
+    fn an_allowlist_condition_is_or_or_and_in_any_case_and_any_other_is_refused() {
+        // As gitleaks reads it; a condition it does not have is a set this build does not read.
+        let with = |condition: &str| {
+            let gitleaks = format!(
+                r#"{{"global": {{}}, "rules": [{{"id": "r", "regex": "q[0-9]+",
+                    "allowlists": [{{"condition": "{condition}", "stopwords": ["q1"]}}]}}]}}"#
+            );
+            Set::of(&gitleaks, r#"{"about": "", "flag_words": [], "rules": []}"#).is_ok()
+        };
+        assert!(with("or") && with("OR") && with("and") && with("And"));
+        assert!(!with("xor"));
+    }
+
     /// What a set of these rules, read as gitleaks reads them, cuts out of `args`: each cut's
     /// argument and text.
     fn cut_by(set: &Set, args: &[&str]) -> Vec<(usize, String)> {

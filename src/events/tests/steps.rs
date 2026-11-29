@@ -892,6 +892,20 @@ fn a_line_read_again_that_is_not_the_line_judged_is_gone() {
     ));
 }
 
+#[test]
+fn a_line_read_again_comes_with_its_length_its_newline_counted() {
+    // An answer's budget counts each line it reads again as the line lies in the log.
+    let root = installed("steps-line-length");
+    write_at(&root, &named(0), &(plain(1) + &high(2)), NOW - 300);
+    let (_dir, mut conn) = store("steps-line-length-store");
+    reading(&mut conn, &root, NOW - 200);
+    let row = recorded_after(&conn, 0, 10).unwrap().remove(0);
+    let Ok(AtLine::Event(_, n)) = at_line(&root, &row.at, row.inode, &row.line) else {
+        panic!("the line is not read again");
+    };
+    assert_eq!(n, high(2).len());
+}
+
 /// What the readings counted as log files deleted before they were read to their end.
 fn removed_unread(conn: &Connection, now: i64) -> i64 {
     level(conn, now).unwrap().unwrap().last_day.removed_unread
