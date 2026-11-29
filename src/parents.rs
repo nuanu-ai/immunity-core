@@ -281,24 +281,22 @@ fn keyed(bytes: &[u8]) -> bool {
 }
 
 impl Table {
-    /// Brings the table to the place just before `from` in `files[k]`, whose inode as the reader
-    /// opened it is `inode`, reading into it every line between where it stands and there. When
-    /// what it read is no longer the start of the log as listed, as after a file it read was
-    /// deleted, replaced or written to again, or when the place is before where it stands, it is
-    /// built again from the oldest line kept, so it equals a table built from nothing. `files`
-    /// are listed in the order of the log.
+    /// Brings the table to the place just before `from` in `files[k]`, reading into it every line
+    /// between where it stands and there. When what it read is no longer the start of the log as
+    /// listed, as after a file it read was deleted, replaced or written to again, or when the
+    /// place is before where it stands, it is built again from the oldest line kept, so it equals
+    /// a table built from nothing. `files` are listed in the order of the log, each read through
+    /// the handle the look opened (`events::LogFile::file`).
     /// The state of the sequences stands where the table stands (`walk`): it is built again with
     /// it and moved by the same lines.
     pub(crate) fn place(
         &mut self,
-        dir: &std::path::Path,
         files: &[LogFile],
         k: usize,
-        inode: u64,
         from: u64,
         walk: &mut crate::events::Walk,
     ) -> std::io::Result<()> {
-        if !self.holds(dir, files, k, inode, from) {
+        if !self.holds(files, k, from) {
             *self = Table::default();
             walk.state.reset();
         }
@@ -306,7 +304,7 @@ impl Table {
         for (i, f) in files.iter().enumerate().take(k + 1).skip(start) {
             let resume = (i + 1 == self.files.len()).then(|| self.files[i].to);
             let upto = (i == k).then_some(from);
-            crate::events::scan(dir, f, resume.unwrap_or(0), upto, self, walk)?;
+            crate::events::scan(f, resume.unwrap_or(0), upto, self, walk)?;
         }
         Ok(())
     }
@@ -323,41 +321,36 @@ impl Table {
         i
     }
 
-    /// Whether the place, `from` in `files[k]` of inode `inode`, is not before where the table
-    /// stands, and what it read is still the start of the log: `files` names each file it read at
-    /// its place in the order, and the folder `dir` holds each, by its inode, as long as it was
-    /// for one it read whole and at least as long as it read for the one it stands in. A file
-    /// deleted, replaced or written to again fails it. The files are looked at in the folder, not
-    /// in the listing, which the evaluator's reads on in the file being written take from its
-    /// latest look: a file deleted since is seen at the next place, before a line is read. The
-    /// file of the place is judged by the inode it was opened with and by the place, which the
-    /// reader took within its length.
-    fn holds(
-        &self,
-        dir: &std::path::Path,
-        files: &[LogFile],
-        k: usize,
-        inode: u64,
-        from: u64,
-    ) -> bool {
-        use std::os::unix::fs::MetadataExt;
+    /// Whether the place, `from` in `files[k]`, is not before where the table stands, and what it
+    /// read is still the start of the log as the look listed it: `files` holds each file it read at
+    /// its place in the order, by its name and inode, as long as it was for one it read whole and
+    /// at least as long as it read for the one it stands in, its length now from its handle. A file
+    /// deleted, replaced or written to again before the listing fails it; one deleted or replaced
+    /// since is still read through the handle, as the look saw it. The file of the place is judged
+    /// by its inode alone: the reader took the place within its length.
+    fn holds(&self, files: &[LogFile], k: usize, from: u64) -> bool {
         let Some(last) = self.files.last() else {
             return true;
         };
         let m = self.files.len();
         let ahead = k + 1 > m || (k + 1 == m && from >= last.to);
+        // One that could not be opened is as long as the listing found it.
+        let len = |f: &LogFile| {
+            f.handle()
+                .and_then(|h| h.metadata())
+                .map_or(f.len, |m| m.len())
+        };
         ahead
             && self.files.iter().enumerate().all(|(i, c)| {
-                let named = files.get(i).is_some_and(|f| f.name == c.name);
-                let kept = |meta: std::fs::Metadata| match i + 1 == m {
-                    true => meta.ino() == c.inode && meta.len() >= c.to,
-                    false => meta.ino() == c.inode && meta.len() == c.len,
-                };
-                named
-                    && match i == k {
-                        true => inode == c.inode,
-                        false => std::fs::metadata(dir.join(&c.name)).is_ok_and(kept),
-                    }
+                files.get(i).is_some_and(|f| {
+                    f.name == c.name
+                        && f.inode == c.inode
+                        && match (i == k, i + 1 == m) {
+                            (true, _) => true,
+                            (false, true) => len(f) >= c.to,
+                            (false, false) => len(f) == c.len,
+                        }
+                })
             })
     }
 

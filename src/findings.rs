@@ -2008,7 +2008,7 @@ const FILE_ADVICE: &str = "Look at the file and the program that wrote it, shown
 const SEQUENCE_TITLE: &str =
     "Events happened on this Mac in an order that a published detection rule marks as high risk.";
 const SEQUENCE_ORDINARY: &str = "Coding agents, build tools and people do the same things one after another for ordinary work, so a match is often harmless.";
-const SEQUENCE_ADVICE: &str = "Look at the events of the sequence, each step in order, shown here. The finding keeps a few completions of the sequence with the event of each step, and immunity matches --json gives every match the log still holds, each with its steps. If you or a tool you use did it, mark it expected; if nobody knows it, ask your agent to look into it.";
+const SEQUENCE_ADVICE: &str = "Look at the events of the sequence, each step in order, which immunity finding gives for this finding's id. The finding keeps a few completions of the sequence with the event of each step the log still held, and immunity matches --json gives every match the log still holds, each with its steps. If you or a tool you use did it, mark it expected; if nobody knows it, ask your agent to look into it.";
 
 /// The words for a finding of a rule of this set: for a rule about program starts, then for
 /// one about file events. They differ between sets only in the set's name, `Source::set`, which
@@ -2445,31 +2445,31 @@ mod tests {
 
     #[test]
     fn a_finding_of_a_sequence_says_it_rests_on_a_sequence_and_never_on_one_event() {
-        // Decided by the rule's steps, never by the kind of its last event: a sequence of a file
-        // event then a start, and one of starts alone, both say a sequence; a rule over one event
-        // keeps its words exactly.
+        // Decided by the rule's steps, never by the kind of its last event: a sequence that ends
+        // in a start and one that ends in a file event both say a sequence; a rule over one event
+        // keeps its words exactly. The advice names where the steps are given, which the page does
+        // not show.
         use crate::sequences::tests::{invented, rule_file};
         let words = |l: &crate::sigma::Loaded| {
             let (kind, w) = super::published_kind_and_words(l, l.meta.as_ref().unwrap());
-            (kind, w.title, w.advice)
+            (kind, w.title, w.meaning, w.advice)
         };
         let sequences = invented(&[
             rule_file("sw1", &["f:a.txt", "b"], &["host.id"], "9s"),
-            rule_file("sw2", &["a", "b"], &["host.id"], "9s"),
+            rule_file("sw2", &["a", "f:b.txt"], &["host.id"], "9s"),
         ]);
         let source = sequences.rules[0].source;
         let said = super::sequence_words(source);
-        for (l, kind) in sequences
-            .rules
-            .iter()
-            .zip([super::PUBLISHED_FILE_KIND, super::PUBLISHED_KIND])
-        {
-            assert_eq!(words(l), (kind, said.title, said.advice));
-            assert!(
-                said.advice
-                    .contains("a few completions of the sequence with the event of each step")
-            );
+        for l in &sequences.rules {
+            let kind = super::PUBLISHED_FILE_KIND;
+            assert_eq!(words(l), (kind, said.title, said.meaning, said.advice));
         }
+        assert!(said.meaning.contains("one after another"));
+        assert!(
+            said.advice
+                .contains("with the event of each step the log still held")
+        );
+        assert!(said.advice.contains("immunity finding") && !said.advice.contains("shown here"));
         let shipped = crate::sigma::Rules::shipped();
         let single = |kind: crate::sigma::Kind| {
             (shipped.rules.iter())
@@ -2477,14 +2477,16 @@ mod tests {
                 .unwrap()
         };
         let (starts, files) = super::published_words(single(crate::sigma::Kind::Process).source);
-        let start = (super::PUBLISHED_KIND, starts.title, starts.advice);
+        let start = (
+            super::PUBLISHED_KIND,
+            starts.title,
+            starts.meaning,
+            starts.advice,
+        );
         assert_eq!(words(single(crate::sigma::Kind::Process)), start);
         let (_, files_too) = super::published_words(single(crate::sigma::Kind::File).source);
-        let file = (
-            super::PUBLISHED_FILE_KIND,
-            files_too.title,
-            files_too.advice,
-        );
+        let (title, meaning, advice) = (files_too.title, files_too.meaning, files_too.advice);
+        let file = (super::PUBLISHED_FILE_KIND, title, meaning, advice);
         assert_eq!(words(single(crate::sigma::Kind::File)), file);
         assert_eq!(files.title, files_too.title);
         for w in [starts, files] {

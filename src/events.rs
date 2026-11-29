@@ -1767,7 +1767,7 @@ impl Reader {
                 self.more = true;
                 return;
             }
-            if let Err((why, errno)) = self.read_keeping(&dir, &name, over, arrivals, now, budget) {
+            if let Err((why, errno)) = self.read_keeping(&name, over, arrivals, now, budget) {
                 return self.fail(why, errno);
             }
             if self.more {
@@ -1776,9 +1776,9 @@ impl Reader {
         }
     }
 
-    /// Reads on in the file the collector writes now, as the latest look told it, until
-    /// `budget` bytes of whole lines are read. Returns whether a look is owed: before the first,
-    /// or when that file is gone.
+    /// Reads on in the file the collector writes now, as the latest look told it and through the
+    /// handle that look opened, until `budget` bytes of whole lines are read. Returns whether a
+    /// look is owed: before the first.
     pub fn read_on(&mut self, now: i64, budget: u64) -> bool {
         let Some((_, name)) = self.writing.clone() else {
             return true;
@@ -1787,8 +1787,7 @@ impl Reader {
             return true;
         }
         let budget = self.batch.bytes.saturating_add(budget);
-        let dir = self.root.join(LOG);
-        match self.read_keeping(&dir, &name, false, true, now, budget) {
+        match self.read_keeping(&name, false, true, now, budget) {
             Ok(true) => false,
             Ok(false) => true,
             Err((why, errno)) => {
@@ -1838,7 +1837,6 @@ impl Reader {
     /// the reading at once.
     fn read_keeping(
         &mut self,
-        dir: &Path,
         name: &str,
         over: bool,
         arrivals: bool,
@@ -1847,7 +1845,7 @@ impl Reader {
     ) -> Result<bool, (String, Option<i32>)> {
         let before =
             (self.concluded && self.batch.owed()).then(|| (self.left.clone(), self.batch.clone()));
-        let read = self.read(dir, name, over, arrivals, now, budget);
+        let read = self.read(name, over, arrivals, now, budget);
         if let Err(failed) = &read
             && let Some((left, batch)) = before
         {
@@ -1858,12 +1856,11 @@ impl Reader {
         read
     }
 
-    /// Reads one log file of `dir` from its place: `over` says its hour is over
+    /// Reads one log file the latest look listed from its place: `over` says its hour is over
     /// (`LogFile::over`), `arrivals` that its lines say what arrives (`writing`). Whether the
     /// file was there: one the latest look did not list is not, and a look is owed.
     fn read(
         &mut self,
-        dir: &Path,
         name: &str,
         over: bool,
         arrivals: bool,
@@ -1899,16 +1896,9 @@ impl Reader {
             file: name.into(),
             budget,
             parents,
-            place: Some(Placing {
-                dir,
-                files: listed,
-                k,
-                inode: 0,
-            }),
+            place: Some(Placing { files: listed, k }),
         };
-        let Some(read) = read_file(dir, name, left.files.get(name), over, &mut into)? else {
-            return Ok(false);
-        };
+        let read = read_file(&listed[k], left.files.get(name), over, &mut into)?;
         self.times.insert(name.to_string(), read.mtime);
         self.left.files.insert(
             name.to_string(),
@@ -2093,6 +2083,7 @@ impl Reader {
     /// Lets go of what was read since the last write, which could not be written: it is read
     /// again from where the last write left the log, at the next look.
     pub fn forget(&mut self) {
+        unwritten(&mut self.parents, &mut self.sequences);
         self.left = self.base.clone();
         self.batch = Batch::default();
         self.found = Found::NotLooked;
@@ -2106,6 +2097,7 @@ impl Reader {
         self.left_out = None;
         match self.found {
             Found::Failed(..) => {
+                unwritten(&mut self.parents, &mut self.sequences);
                 self.left = self.base.clone();
                 self.found = Found::NotLooked;
             }
@@ -2907,6 +2899,16 @@ enum Stop {
     Schema(String),
 }
 
+/// A pass that is not written leaves nothing in memory: the memory of processes and the state of
+/// the sequences it fed are let go, and built again from the log at the next reading's place
+/// (`parents::Table::place`). Called wherever what was read is let go unwritten: a reading that
+/// stops (`read_file`), a write not committed (`Reader::forget`) and a look that failed
+/// (`Reader::wrote`).
+fn unwritten(parents: &mut crate::parents::Table, sequences: &mut crate::sequences::State) {
+    *parents = crate::parents::Table::default();
+    sequences.reset();
+}
+
 /// Where a reading puts what it reads: the reader's batch, and the parts of its frontier the
 /// lines move on.
 struct Into<'a> {
@@ -2943,13 +2945,11 @@ struct Into<'a> {
     place: Option<Placing<'a>>,
 }
 
-/// The file a reading reads, as `Table::place` takes it: the log's folder, the files as the latest
-/// look listed them, this one's index among them and its inode as opened.
+/// The file a reading reads, as `Table::place` takes it: the files as the latest look listed them,
+/// and this one's index among them.
 struct Placing<'a> {
-    dir: &'a Path,
     files: &'a [LogFile],
     k: usize,
-    inode: u64,
 }
 
 impl Into<'_> {
@@ -2969,8 +2969,7 @@ impl Into<'_> {
             window,
             from: window.and_then(|w| Some(crate::sequences::facts(line).time? - w)),
         };
-        self.parents
-            .place(p.dir, p.files, p.k, p.inode, from, &mut walk)
+        self.parents.place(p.files, p.k, from, &mut walk)
     }
 
     /// A line was lost before its head was read: a shadow of the sequences opens at the next
@@ -3208,9 +3207,8 @@ struct Upto {
 /// Reads the whole lines of `file` from `from` on, counts them, and evaluates each program
 /// start and file event against the rules, until the end, a line still being written, or the
 /// budget.
-fn read_from(mut file: std::fs::File, from: u64, into: &mut Into) -> Result<Upto, Stop> {
-    file.seek(SeekFrom::Start(from)).map_err(Stop::Io)?;
-    let mut lines = BufReader::new(file);
+fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, Stop> {
+    let mut lines = BufReader::new(At { file, pos: from });
     let mut at = from;
     let mut buf = Vec::new();
     loop {
@@ -3324,28 +3322,24 @@ struct FileRead {
     ended: bool,
 }
 
-/// Reads one log file of `dir` on from where `held` says it was read, when it is the same file
-/// (`FileAt::goes_on`), else from its start. `over` says that its hour is over
-/// (`LogFile::over`). `None` when the root side deleted it between the listing and now. A failure
-/// is the reason, in the program's words.
+/// Reads one log file as the look listed it, through its handle (`LogFile::file`), on from where
+/// `held` says it was read, when it is the same file (`FileAt::goes_on`), else from its start.
+/// `over` says that its hour is over (`LogFile::over`). A failure is the reason, in the program's
+/// words.
 fn read_file(
-    dir: &Path,
-    name: &str,
+    f: &LogFile,
     held: Option<&FileAt>,
     over: bool,
     into: &mut Into,
-) -> Result<Option<FileRead>, (String, Option<i32>)> {
+) -> Result<FileRead, (String, Option<i32>)> {
+    let name = f.name.as_str();
     let failed = |e: &std::io::Error| {
         let why = format!("{name} in the event level's log: {e}");
         (why, e.raw_os_error())
     };
-    let file = match std::fs::File::open(dir.join(name)) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(failed(&e)),
-    };
+    let file = f.handle().map_err(|e| failed(&e))?;
     let meta = file.metadata().map_err(|e| failed(&e))?;
-    let mut head = head_of(&file, meta.len()).map_err(|e| failed(&e))?;
+    let mut head = head_of(file, meta.len()).map_err(|e| failed(&e))?;
     let goes_on = held.is_some_and(|h| h.goes_on(meta.ino(), &head, meta.len()));
     let from = held.filter(|_| goes_on).map_or(0, |h| h.offset);
     // Another file under the name: what was read of the one held and not written is not written
@@ -3356,23 +3350,13 @@ fn read_file(
     }
     into.file = name.into();
     into.inode = meta.ino();
-    if let Some(p) = into.place.as_mut() {
-        p.inode = meta.ino();
-    }
     let stop = match read_from(file, from, into) {
         Ok(upto) => Ok(upto),
         Err(Stop::Io(e)) => Err(failed(&e)),
         Err(Stop::Schema(why)) => Err((why, None)),
     };
-    // A reading that stops is not written, and its place does not move, but the memory of
-    // processes and the state of the sequences took in the lines before the stop: they are let
-    // go, and built again at the next reading's place (`parents::Table::place`). This is the one
-    // way out of a reading after its first line; a reading that ends is written or let go whole,
-    // and the place it reached is past the next one's, which builds them again.
-    let upto = stop.inspect_err(|_| {
-        *into.parents = crate::parents::Table::default();
-        into.seq.reset();
-    })?;
+    // A reading that stops is not written.
+    let upto = stop.inspect_err(|_| unwritten(into.parents, into.seq))?;
     let mut to = upto.to;
     // A file of an hour that is over is not written to again. rotatelogs moves to the next
     // hour's file at whatever it read from the pipe, so a line can end in the old file without
@@ -3391,14 +3375,14 @@ fn read_file(
         into.parents.reached(to, meta.len());
     }
     head.truncate(to.min(HEAD as u64) as usize);
-    Ok(Some(FileRead {
+    Ok(FileRead {
         inode: meta.ino(),
         mtime: meta.mtime(),
         head,
         to,
         more: upto.full,
         ended: over && !upto.full,
-    }))
+    })
 }
 
 /// Reads the whole lines of `f` from `from` into the memory of processes, up to the line that
@@ -3406,25 +3390,19 @@ fn read_file(
 /// over as `read_file` passes it: the lines before a reader's place, which it does not evaluate
 /// and whose program starts the table needs (`parents::Table::place`). Lines are taken as a
 /// reading takes them (`next_line`), and only one that may be a program start is parsed
-/// (`parents::Table::scanned`), unless the state of the sequences asks its steps (`Walk`). A file
-/// deleted since it was listed is passed over.
+/// (`parents::Table::scanned`), unless the state of the sequences asks its steps (`Walk`). The
+/// file is read as the look listed it, through its handle (`LogFile::file`).
 pub(crate) fn scan(
-    dir: &Path,
     f: &LogFile,
     from: u64,
     upto: Option<u64>,
     table: &mut crate::parents::Table,
     walk: &mut Walk,
 ) -> std::io::Result<()> {
-    let file = match std::fs::File::open(dir.join(&f.name)) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
+    let file = f.handle()?;
     let meta = file.metadata()?;
     table.enter(f.key, &f.name, meta.ino());
-    let mut lines = BufReader::new(file);
-    lines.seek(SeekFrom::Start(from))?;
+    let mut lines = BufReader::new(At { file, pos: from });
     let (mut at, mut buf) = (from, Vec::new());
     while upto.is_none_or(|u| at < u) {
         let (n, whole) = match next_line(&mut lines, &mut buf)? {
@@ -3464,11 +3442,16 @@ struct Opened {
 /// One of the collector's log files, as listed.
 pub(crate) struct LogFile {
     pub(crate) name: String,
+    /// The file, opened once where the look listed the folder, or what kept it from being
+    /// opened. Everything the look does with the file goes through this handle and never through
+    /// its name again, so one unlinked or replaced under its name since is read whole as it was
+    /// listed. It lives as long as the listing, the look's.
+    file: std::io::Result<std::fs::File>,
     /// Where its name puts it in the order files are written (`Key`).
     pub(crate) key: Key,
     /// When it was last written to: seconds, and nanoseconds within the second.
     mtime: (i64, i64),
-    /// Its inode and length when it was listed.
+    /// Its inode and length when it was listed, from its handle.
     pub(crate) inode: u64,
     pub(crate) len: u64,
     /// It is over: a file later in the order was written to at or after this one was last.
@@ -3476,6 +3459,33 @@ pub(crate) struct LogFile {
     /// newline at the end of this one is never finished. The last file is never over, nor one
     /// written after it, as when the clock was set back.
     pub(crate) over: bool,
+}
+
+impl LogFile {
+    /// The file as the look opened it (`file`), or why it could not be opened.
+    pub(crate) fn handle(&self) -> std::io::Result<&std::fs::File> {
+        self.file.as_ref().map_err(|e| match e.raw_os_error() {
+            Some(errno) => std::io::Error::from_raw_os_error(errno),
+            None => std::io::Error::new(e.kind(), e.to_string()),
+        })
+    }
+}
+
+/// A reader of a log file by position, over the one handle a look opened (`LogFile::file`): each
+/// read reads where this reader stands, whatever another use of the handle read before, so a
+/// reading and the walk that builds the memory of processes in its midst share the handle.
+struct At<'a> {
+    file: &'a std::fs::File,
+    pos: u64,
+}
+
+impl Read for At<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::unix::fs::FileExt;
+        let n = self.file.read_at(buf, self.pos)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
 }
 
 /// Where a log file's name puts it in the order files are written. The collector names a file
@@ -3615,9 +3625,55 @@ fn open(root: &Path) -> Result<Opened, Option<(String, Option<i32>)>> {
     })
 }
 
+/// A look holds every log file it lists open, so that it has one view of the log
+/// (`LogFile::file`), and launchd starts a job allowed 256 open files, fewer than a busy log with a
+/// large cap holds. The soft limit of open files is raised toward the hard limit, once per process
+/// (`list`), within `kern.maxfilesperproc`: setrlimit(2) on macOS refuses a soft limit above the
+/// kernel's maximum for a process, and that sysctl is where the kernel gives it (the `OPEN_MAX`
+/// the man page names is a constant of the headers that `libc` does not carry for macOS). It is
+/// never lowered. When it cannot be raised, the listing goes on with the limit it has, and a file
+/// that cannot be opened is listed with why.
+fn raise_open_files() {
+    let Some(most) = open_files_most() else {
+        return;
+    };
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a plain C structure that getrlimit fills, and it outlives the call.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return;
+    }
+    // Never lower than it is.
+    limit.rlim_cur = limit.rlim_cur.max(limit.rlim_max.min(most));
+    // SAFETY: as above; a refusal leaves the limit as it was.
+    unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+}
+
+/// The most files the kernel lets one process hold open, `kern.maxfilesperproc`; `None` when it
+/// cannot be read.
+fn open_files_most() -> Option<libc::rlim_t> {
+    let mut most: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name ends in NUL, `most` holds `len` bytes, and nothing is set.
+    let r = unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            (&raw mut most).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (r == 0).then_some(most as libc::rlim_t)
+}
+
 /// The collector's log files in the log folder `dir`, in the order of their names, none yet
 /// told over, and how many files there are not the collector's.
 pub(crate) fn list(dir: &Path) -> std::io::Result<(Vec<LogFile>, u64)> {
+    static RAISED: std::sync::Once = std::sync::Once::new();
+    RAISED.call_once(raise_open_files);
     let mut files: Vec<LogFile> = Vec::new();
     let mut foreign = 0;
     for entry in std::fs::read_dir(dir)? {
@@ -3631,13 +3687,23 @@ pub(crate) fn list(dir: &Path) -> std::io::Result<(Vec<LogFile>, u64)> {
             }
             continue;
         };
-        let meta = match std::fs::metadata(dir.join(&*name)) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
+        // Opened here, once (`LogFile::file`). One there that cannot be opened is listed as the
+        // folder gives it, and its reading fails with why; one gone by now is not listed.
+        let path = dir.join(&*name);
+        let (file, meta) = match std::fs::File::open(&path) {
+            Ok(file) => {
+                let meta = file.metadata()?;
+                (Ok(file), meta)
+            }
+            Err(e) => match std::fs::metadata(&path) {
+                Ok(meta) => (Err(e), meta),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            },
         };
         files.push(LogFile {
             name: name.to_string(),
+            file,
             key,
             mtime: (meta.mtime(), meta.mtime_nsec()),
             inode: meta.ino(),
@@ -4814,9 +4880,9 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
     for f in &opened.files {
         // The file read on, as the reader takes it (`FileAt::goes_on`); any other from its start.
         let held = left.files.get(&f.name).filter(|p| !p.gone);
-        let waits = std::fs::File::open(opened.dir.join(&f.name)).and_then(|file| {
+        let waits = f.handle().and_then(|file| {
             let from = match held {
-                Some(p) if p.goes_on(f.inode, &head_of(&file, f.len)?, f.len) => p.offset,
+                Some(p) if p.goes_on(f.inode, &head_of(file, f.len)?, f.len) => p.offset,
                 _ => 0,
             };
             whole_line_from(file, from)
@@ -4827,8 +4893,6 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
                 break;
             }
             Ok(false) => {}
-            // Deleted since the folder was listed: nothing of it waits.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 let why = format!("{} in the event level's log: {e}", f.name);
                 return Ok(Source::Failed(why));
@@ -4863,9 +4927,8 @@ fn head_of(file: &std::fs::File, len: u64) -> std::io::Result<Vec<u8>> {
 }
 
 /// Whether `file` holds a newline at or after `from`: a whole line begins there.
-fn whole_line_from(mut file: std::fs::File, from: u64) -> std::io::Result<bool> {
-    file.seek(SeekFrom::Start(from))?;
-    let mut bytes = BufReader::new(file);
+fn whole_line_from(file: &std::fs::File, from: u64) -> std::io::Result<bool> {
+    let mut bytes = BufReader::new(At { file, pos: from });
     loop {
         let buf = bytes.fill_buf()?;
         if buf.is_empty() {

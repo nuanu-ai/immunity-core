@@ -956,9 +956,10 @@ fn a_step_s_file_there_and_unreadable_when_the_completion_is_recorded_fails_the_
 
 /// Two raising sequences, `A, B` over files created and `E, F` over program starts, read by one
 /// reader: `committed` is read and written, the parent in the first file and the reader standing in
-/// the second, then `then` is logged after it there and read while the first file cannot be read,
-/// so the start `F` that may complete `E, F` fails the look when its parent's line is read again;
-/// once the file can be read the same reader reads again.
+/// the second, then `then` is logged after it, there or in a later file, and read while the first
+/// file cannot be read, so the start `F` that may complete `E, F` stops the reading when its
+/// parent's line is read again: the look fails, or leaves `F`'s file out when it read a file
+/// before it. Once the file can be read the same reader reads again.
 fn stopped_then_read_again(
     tag: &str,
     committed: &[(String, String)],
@@ -979,10 +980,15 @@ fn stopped_then_read_again(
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
     r.relist(NOW, u64::MAX, |_, _| {});
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(matches!(r.found, Found::Failed(..)), "{:?}", r.found);
+    let stopped = matches!(r.found, Found::Failed(..)) || r.left_out.is_some();
+    assert!(stopped, "{:?}", r.found);
     assert!(write(&mut conn, &mut r, true, true));
     r.relist(NOW, u64::MAX, |_, _| {});
-    assert!(matches!(r.found, Found::Read), "{:?}", r.found);
+    assert!(
+        matches!(r.found, Found::Read) && r.left_out.is_none(),
+        "{:?}",
+        r.found
+    );
     assert!(write(&mut conn, &mut r, true, true));
     (dir, conn, rules)
 }
@@ -1048,21 +1054,31 @@ fn after_a_look_that_stopped_part_way_the_retry_raises_no_finding_for_a_step_rea
 fn after_a_look_that_stopped_part_way_the_retry_records_the_completion_it_read_and_raises_its_finding()
  {
     // A after the parent, then B, F: the completion of A, B in the look that stopped at F was
-    // never written, and A is still pending when B is read again.
+    // never written, and A is still pending when B is read again. Once with A written before the
+    // look, so the look fails; once with A read in the look, in the file before B and F, which is
+    // written while their file is left out.
+    let (f0, f1, f2) = (file(0, 0), file(0, 1), file(0, 2));
+    let a = created(1, 2_000, "a.txt", 77, 500);
+    let b = created(2, 3_000, "b.txt", 77, 500);
     let (parent, f) = parent_and_f(2, 4_000);
-    let (f0, f1) = (file(0, 0), file(0, 1));
-    let (_dir, conn, rules) = stopped_then_read_again(
-        "stopped-completion",
-        &[
-            (f0, parent),
-            (f1.clone(), created(1, 2_000, "a.txt", 77, 500)),
-        ],
-        &[(f1.clone(), created(2, 3_000, "b.txt", 77, 500)), (f1, f)],
-    );
-    let (_, given) = finding_of(&conn, rules, "elastic:ab").unwrap();
-    assert_eq!(given.matches, Some(1));
-    assert_eq!(given.occurrences[0].steps.len(), 2);
-    assert!(given.occurrences[0].steps.iter().all(|s| !s.gone));
+    let failed: [Vec<(String, String)>; 2] = [
+        vec![(f0.clone(), parent), (f1.clone(), a.clone())],
+        vec![(f1.clone(), b.clone()), (f1.clone(), f)],
+    ];
+    let (parent, f) = parent_and_f(3, 4_000);
+    let other = start(2, 1_000, &["x"], "k").line();
+    let left_out: [Vec<(String, String)>; 2] = [
+        vec![(f0, parent), (f1.clone(), other)],
+        vec![(f1, a), (f2.clone(), b), (f2, f)],
+    ];
+    for (tag, [committed, then]) in [("failed", failed), ("left-out", left_out)] {
+        let (_dir, conn, rules) =
+            stopped_then_read_again(&format!("stopped-completion-{tag}"), &committed, &then);
+        let (_, given) = finding_of(&conn, rules, "elastic:ab").expect(tag);
+        assert_eq!(given.matches, Some(1), "{tag}");
+        assert_eq!(given.occurrences[0].steps.len(), 2, "{tag}");
+        assert!(given.occurrences[0].steps.iter().all(|s| !s.gone), "{tag}");
+    }
 }
 
 #[test]
@@ -1088,6 +1104,247 @@ fn after_a_look_that_stopped_part_way_a_start_read_again_is_never_taken_for_a_re
         )
         .unwrap();
     assert_eq!(found, "own_start");
+}
+
+#[test]
+fn a_pass_that_is_not_written_leaves_nothing_in_memory() {
+    // Whatever the memory of processes and the state of the sequences took in of a pass that is
+    // not written is let go: a write not committed, and a look that failed after it read a file.
+    use std::os::unix::fs::PermissionsExt;
+    let rules = invented(&[rule_file("mem", &["a", "b"], &["host.id"], "9s")]);
+    let empty = |r: &Reader| {
+        r.parents() == &crate::parents::Table::default()
+            && r.sequences.held().0 == 0
+            && r.sequences.clock().is_none()
+    };
+    let a = |seq: u64| start(seq, 1_000 * seq as i64, &["a"], "k").line();
+    let (_dir, root, conn) = store("unwritten-forget");
+    logged(&root, &[(file(0, 0), a(1))]);
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(!empty(&r));
+    r.forget();
+    assert!(empty(&r));
+    // Before the store holds a conclusion, a file that cannot be read fails the look at once,
+    // with the file before it read.
+    let dir = crate::common::Scratch::new("unwritten-failed");
+    let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+    let mac =
+        "INSERT INTO meta (key, value) VALUES ('machine', 'machine:mac'), ('machine_name', 'mac')";
+    conn.execute_batch(mac).unwrap();
+    let root = installed("seq-unwritten-failed");
+    logged(&root, &[(file(0, 0), a(1)), (file(0, 1), a(2))]);
+    let path = root.join(LOG).join(file(0, 1));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(r.found, Found::Failed(..)), "{:?}", r.found);
+    assert!(!empty(&r));
+    assert!(write(&mut conn, &mut r, true, true));
+    assert!(empty(&r));
+}
+
+/// A reading of the whole log by `r` in one look, where `between` runs after the look listed the
+/// folder and before it reads a line, as the tidy job may unlink a file then.
+fn listed_then(r: &mut Reader, between: impl FnOnce(&Path)) {
+    r.relist(NOW, u64::MAX, |dir, _| between(dir));
+}
+
+#[test]
+fn the_listing_passes_over_a_name_that_leads_to_no_file_and_fails_on_a_file_it_cannot_look_at() {
+    // A name that leads nowhere, as a link to a file gone, is not a file of the log. A file there
+    // that cannot be looked at is never passed over as not there: the listing fails with why.
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, root, _conn) = store("listed-names");
+    let dir = root.join(LOG);
+    std::os::unix::fs::symlink(dir.join("nowhere"), dir.join(file(0, 0))).unwrap();
+    assert!(list(&dir).unwrap().0.is_empty());
+    logged(&root, &[(file(0, 1), start(1, 1_000, &["x"], "k").line())]);
+    let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m));
+    mode(0o555).unwrap();
+    let readable = list(&dir).map(|(files, _)| files.len());
+    mode(0o444).unwrap();
+    let failed = list(&dir).is_err();
+    mode(0o755).unwrap();
+    assert_eq!(readable.unwrap(), 1);
+    assert!(failed);
+}
+
+#[test]
+fn raising_the_limit_of_open_files_never_lowers_it_and_a_second_raise_changes_nothing() {
+    // From where the process stands it never goes down; from one below what the system allows a
+    // process it goes up to that, and a second raise leaves it there.
+    let limit = || {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is a plain C structure that getrlimit fills, and it outlives the call.
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+            0
+        );
+        limit
+    };
+    let before = limit().rlim_cur;
+    raise_open_files();
+    assert!(limit().rlim_cur >= before);
+    let allowed = limit().rlim_max.min(open_files_most().unwrap());
+    let below = libc::rlimit {
+        rlim_cur: allowed - 1,
+        ..limit()
+    };
+    // SAFETY: as above; lowering the soft limit is always allowed.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &below) }, 0);
+    raise_open_files();
+    assert_eq!(limit().rlim_cur, allowed);
+    raise_open_files();
+    assert_eq!(limit().rlim_cur, allowed);
+}
+
+#[test]
+fn a_file_unlinked_after_the_listing_is_read_whole_through_its_handle() {
+    let rules = invented(&[rule_file("ul", &["a", "b"], &["host.id"], "9s")]);
+    let (_dir, root, mut conn) = store("unlinked-read");
+    let name = file(0, 0);
+    let lines: Vec<(String, String)> = (1..=3)
+        .map(|i| (name.clone(), start(i, 1_000 * i as i64, &["x"], "k").line()))
+        .collect();
+    logged(&root, &lines);
+    let mut r = reader(&conn, &root, rules);
+    listed_then(&mut r, |dir| std::fs::remove_file(dir.join(&name)).unwrap());
+    assert!(matches!(r.found, Found::Read), "{:?}", r.found);
+    assert_eq!(r.batch.tally.starts, 3);
+    assert!(write(&mut conn, &mut r, true, true));
+}
+
+#[test]
+fn reading_on_reads_the_file_being_written_through_the_look_s_handle_and_owes_no_look() {
+    // Between looks the evaluator reads on in the file the collector writes, through the handle
+    // its latest look opened: what the collector writes after the file was unlinked is read
+    // there, and no look is owed for it.
+    use std::io::Write;
+    let rules = invented(&[rule_file("ro", &["a", "b"], &["host.id"], "9s")]);
+    let (_dir, root, mut conn) = store("read-on-handle");
+    let name = file(0, 0);
+    logged(
+        &root,
+        &[(name.clone(), start(1, 1_000, &["x"], "k").line())],
+    );
+    let path = root.join(LOG).join(&name);
+    let mut collector = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(write(&mut conn, &mut r, true, true));
+    std::fs::remove_file(&path).unwrap();
+    let line = start(2, 2_000, &["x"], "k").line();
+    collector.write_all(format!("{line}\n").as_bytes()).unwrap();
+    assert!(!r.read_on(NOW, u64::MAX));
+    assert_eq!(r.batch.tally.starts, 1);
+}
+
+#[test]
+fn a_file_replaced_under_its_name_after_the_listing_is_read_as_listed_and_never_the_new_one() {
+    use std::os::unix::fs::MetadataExt;
+    let rules = invented(&[rule_file("rp", &["a", "b"], &["host.id"], "9s")]);
+    let (_dir, root, conn) = store("replaced-read");
+    let name = file(0, 0);
+    logged(
+        &root,
+        &[
+            (name.clone(), start(1, 1_000, &["x"], "k").line()),
+            (name.clone(), start(2, 2_000, &["x"], "k").line()),
+        ],
+    );
+    let listed = std::fs::metadata(root.join(LOG).join(&name)).unwrap().ino();
+    let mut r = reader(&conn, &root, rules);
+    listed_then(&mut r, |dir| {
+        std::fs::remove_file(dir.join(&name)).unwrap();
+        let other = start(7, 7_000, &["z"], "k").line();
+        std::fs::write(dir.join(&name), format!("{other}\n")).unwrap();
+        assert_ne!(std::fs::metadata(dir.join(&name)).unwrap().ino(), listed);
+    });
+    assert_eq!(r.batch.tally.starts, 2);
+    assert_eq!(r.left.files[&name].inode, listed);
+}
+
+#[test]
+fn a_completion_let_go_unwritten_is_raised_by_the_retry_though_its_file_was_unlinked_after_the_listing()
+ {
+    // A, B read and the completion fed; the write fails and what was read is let go. The retry's
+    // look lists the file and it is unlinked before a line is read: the retry reads A, B through
+    // the handle, and the finding is raised. A's line, read again for the evidence after the
+    // look, is gone.
+    let rules = invented(&[rule_file("ug", &["f:a.txt", "f:b.txt"], &["host.id"], "9s")]);
+    let (_dir, root, mut conn) = store("unlinked-retry");
+    let name = file(0, 0);
+    logged(
+        &root,
+        &[
+            (name.clone(), created(1, 1_000, "a.txt", 77, 500)),
+            (name.clone(), created(2, 2_000, "b.txt", 77, 500)),
+        ],
+    );
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert_eq!(r.matched(), 1);
+    r.forget();
+    listed_then(&mut r, |dir| std::fs::remove_file(dir.join(&name)).unwrap());
+    assert!(write(&mut conn, &mut r, true, true));
+    let (_, given) = finding_of(&conn, rules, "elastic:ug").unwrap();
+    assert_eq!(given.matches, Some(1));
+    let gone: Vec<bool> = given.occurrences[0].steps.iter().map(|s| s.gone).collect();
+    assert_eq!(gone, [true, false]);
+}
+
+#[test]
+fn a_reader_that_builds_its_memory_walks_files_unlinked_after_the_listing_so_a_superseded_step_completes_nothing()
+ {
+    // A1, then A2 in the next file, which supersedes it and is too old to complete with B in the
+    // third: B completes nothing. A1 alone would complete with B, as a log without A2 shows. A
+    // reader that builds its memory lists the three files, and the first two are unlinked before
+    // it reads: it walks them through their handles, so A2 still supersedes A1.
+    let rules = invented(&[rule_file(
+        "sup",
+        &["f:a.txt", "f:b.txt"],
+        &["host.id"],
+        "9s",
+    )]);
+    let (f, h, g) = (file(0, 0), file(0, 1), file(0, 2));
+    // A2 is 0.7 s before A1 on the clock, within τ, so the clock is not taken for set back.
+    let a1 = (f.clone(), created(1, 10_500, "a.txt", 77, 500));
+    let a2 = (h.clone(), created(2, 9_800, "a.txt", 77, 500));
+    let b = (g.clone(), created(3, 19_300, "b.txt", 77, 500));
+    let without_a2 = |tag: &str| {
+        let (_dir, root, mut conn) = store(tag);
+        logged(&root, std::slice::from_ref(&a1));
+        whole(&mut conn, &root, rules);
+        logged(&root, std::slice::from_ref(&b));
+        whole(&mut conn, &root, rules);
+        finding_of(&conn, rules, "elastic:sup").is_some()
+    };
+    assert!(without_a2("superseded-control"));
+    for unlinked in [vec![h.clone()], vec![f.clone(), h.clone()]] {
+        let tag = format!("superseded-{}", unlinked.len());
+        let (_dir, root, mut conn) = store(&tag);
+        logged(&root, &[a1.clone(), a2.clone()]);
+        whole(&mut conn, &root, rules);
+        logged(&root, std::slice::from_ref(&b));
+        let mut r = reader(&conn, &root, rules);
+        listed_then(&mut r, |dir| {
+            for name in &unlinked {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
+        });
+        assert!(matches!(r.found, Found::Read), "{tag} {:?}", r.found);
+        assert!(write(&mut conn, &mut r, true, true), "{tag}");
+        assert_eq!(finding_of(&conn, rules, "elastic:sup"), None, "{tag}");
+        assert_eq!(rows_of(&conn, "rule_line"), 0, "{tag}");
+    }
 }
 
 #[test]
@@ -1407,7 +1664,7 @@ fn the_state_built_again_after_a_file_left_is_the_state_of_the_log_as_it_is() {
             window,
             from,
         };
-        (table.place(&dir, &files, k, end.ino(), end.len(), &mut walk)).unwrap();
+        (table.place(&files, k, end.len(), &mut walk)).unwrap();
     };
     to_the_end(&mut state);
     assert_eq!(state.held().0, 1);
@@ -1506,9 +1763,7 @@ fn a_start_s_cost_grows_by_less_than_a_third_and_the_walk_over_the_window_takes_
     };
     let begun = std::time::Instant::now();
     let mut table = crate::parents::Table::default();
-    table
-        .place(&dir, &files, 0, end.ino(), end.len(), &mut walk)
-        .unwrap();
+    table.place(&files, 0, end.len(), &mut walk).unwrap();
     let walk = begun.elapsed();
     println!(
         "a start's median: {before} ns without a sequence rule, {after} ns with twenty; \
