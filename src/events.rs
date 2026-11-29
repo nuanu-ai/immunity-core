@@ -391,11 +391,14 @@ CREATE TABLE rule_finding (
     finding TEXT PRIMARY KEY REFERENCES finding (id),
     matches INTEGER NOT NULL
 );
--- The program starts a finding from a published rule rests on: the first, which raised it,
--- and the latest five, each with the parent the rule judged it by. Arguments enter the store
--- here, the start's and its parent's, cut, and in the journal entry `sampled` of a detached
--- interpreter (`processes.rs`); the environment never does. Field names are the Elastic Common
--- Schema's; `parent_executable` is the image before the `exec`, the instigator.
+-- The program starts a finding from a published rule rests on: of its occurrences, the first,
+-- which raised it, and the latest five, each start with the parent the rule judged it by. An
+-- occurrence is one event, or for a sequence rule one completion with every step's event read
+-- again at its place, the last one included, and its earlier steps without a parent: a step whose
+-- line left has no row. Arguments enter the store here, the start's and its parent's, cut, and in
+-- the journal entry `sampled` of a detached interpreter (`processes.rs`); the environment never
+-- does. Field names are the Elastic Common Schema's; `parent_executable` is the image before the
+-- `exec`, the instigator.
 CREATE TABLE rule_evidence (
     finding           TEXT NOT NULL REFERENCES finding (id),
     read_at           INTEGER NOT NULL,
@@ -414,7 +417,9 @@ CREATE TABLE rule_evidence (
     parent_found      TEXT,           -- how the parent was found, a word of `parents::Found`
     parent_program    TEXT,           -- its program, when known
     parent_cause      TEXT,           -- why its arguments are not known, a word of `parents::Cause`
-    parent_args       TEXT            -- its arguments, cut, a JSON array of strings, when known
+    parent_args       TEXT,           -- its arguments, cut, a JSON array of strings, when known
+    occurrence        INTEGER,        -- a sequence's completion, its row of the record; NULL for one event
+    step              INTEGER         -- and the step, from 0, the last included; NULL for one event
 );
 -- File events: whether the collector installed here is established to record them, why not,
 -- and the latest sequence number of each kind read, NULL before any.
@@ -465,8 +470,9 @@ CREATE TABLE rule_step (
     line    TEXT NOT NULL,   -- the first `LINE_HASH` characters of the line's SHA-256
     PRIMARY KEY (seq, step)
 );
--- The file events a finding from a published rule rests on, the first, which raised it, and
--- the latest five: the file, the program, who it is and who signed it, as the line gave them.
+-- The file events a finding from a published rule rests on, of its occurrences the first, which
+-- raised it, and the latest five, as `rule_evidence` keeps them: the file, the program, who it is
+-- and who signed it, as the line gave them.
 CREATE TABLE rule_file_evidence (
     finding         TEXT NOT NULL REFERENCES finding (id),
     read_at         INTEGER NOT NULL,
@@ -479,7 +485,9 @@ CREATE TABLE rule_file_evidence (
     team_id         TEXT,
     platform_binary INTEGER,
     codesigning_flags INTEGER,
-    instigator      TEXT NOT NULL   -- who the program is, `Identity` as JSON
+    instigator      TEXT NOT NULL,  -- who the program is, `Identity` as JSON
+    occurrence      INTEGER,        -- as in `rule_evidence`
+    step            INTEGER
 );
 -- What the lines read say of each of `KEEPS`, by kind of event (`MARKS`): a row once a line of
 -- the kind was read, none before.
@@ -1290,14 +1298,35 @@ pub struct Judged {
     pub steps: Vec<crate::sequences::Place>,
 }
 
-/// One rule's matches in a reading.
+/// One rule's matches in a reading: for a sequence rule, its completions.
 #[derive(Clone, Debug)]
 pub struct Hits {
     pub meta: &'static Meta,
     pub count: i64,
-    /// The first event it matched in the reading, which raises its finding when none stands.
-    pub first: Option<Evidence>,
-    pub latest: VecDeque<Evidence>,
+    /// The first occurrence in the reading, which raises its finding when none stands.
+    pub first: Option<Occurrence>,
+    pub latest: VecDeque<Occurrence>,
+}
+
+impl Hits {
+    /// Keeps one more occurrence of a rule that raises: the first, and the latest `EVIDENCE`.
+    fn kept(&mut self, o: Occurrence) {
+        if self.latest.len() == EVIDENCE {
+            self.latest.pop_front();
+        }
+        self.first.get_or_insert_with(|| o.clone());
+        self.latest.push_back(o);
+    }
+}
+
+/// One occurrence of a rule a finding may keep: the event it matched, for a sequence its last,
+/// where that event's line is, and for a sequence where its earlier events are, oldest first,
+/// which are read again only if it is kept (`record`).
+#[derive(Clone, Debug)]
+pub struct Occurrence {
+    pub event: Evidence,
+    pub at: LineAt,
+    pub steps: Vec<crate::sequences::Place>,
 }
 
 /// An event a finding rests on: a rule is about one kind, so its finding keeps one kind.
@@ -1309,38 +1338,48 @@ pub enum Evidence {
 
 impl Matched {
     /// Counts what one event, the line at `at` whose hash is `line`, matched, as `Into::judge`
-    /// evaluated it, and keeps the rules that could not judge it beside the matches, uncounted.
-    fn add(&mut self, judged: &Judgement<'static>, subject: Subject, at: &LineAt, line: &str) {
+    /// evaluated it, and what the steps of the sequence rules made of it
+    /// (`sequences::State::steps`): a row for each rule it matched and each sequence it completed,
+    /// with its earlier events, counted as a match of its rule and kept as an occurrence of one
+    /// that raises; and a row for each rule, or rule a step of which, could not judge it, kept
+    /// beside the matches, uncounted.
+    fn add(
+        &mut self,
+        judged: &Judgement<'static>,
+        taken: crate::sequences::Taken,
+        rules: &'static Rules,
+        (subject, at, line): (Subject, &LineAt, &str),
+    ) {
         let parent = match subject {
             Subject::Start(s) => s.parent_seen.as_deref().cloned(),
             Subject::File(_) => None,
         };
-        let rows = (judged.matched.iter().map(|m| (m, false)))
-            .chain(judged.not_judged.iter().map(|m| (m, true)));
-        for (m, not_judged) in rows {
+        let single = (judged.matched.iter().map(|m| (m.meta, false, Vec::new())))
+            .chain(judged.not_judged.iter().map(|m| (m.meta, true, Vec::new())));
+        let sequences = (taken.completed.into_iter())
+            .map(|(r, steps)| (r, false, steps))
+            .chain(taken.not_judged.into_iter().map(|r| (r, true, Vec::new())))
+            .filter_map(|(r, nj, steps)| Some((rules.rules[r].meta.as_ref()?, nj, steps)));
+        for (meta, not_judged, steps) in single.chain(sequences) {
+            let hits = (!not_judged).then(|| self.hits(meta));
+            if let Some(hits) = hits.filter(|_| meta.raises()) {
+                hits.kept(Occurrence {
+                    event: match subject {
+                        Subject::Start(s) => Evidence::Start(s.clone()),
+                        Subject::File(f) => Evidence::File(f.clone()),
+                    },
+                    at: at.clone(),
+                    steps: steps.clone(),
+                });
+            }
             self.order.push(Judged {
                 at: at.clone(),
                 line: line.to_string(),
-                meta: m.meta,
+                meta,
                 parent: parent.clone(),
                 not_judged,
-                steps: Vec::new(),
+                steps,
             });
-            if not_judged {
-                continue;
-            }
-            let hits = self.hits(m.meta);
-            if m.meta.raises() {
-                if hits.latest.len() == EVIDENCE {
-                    hits.latest.pop_front();
-                }
-                let e = match subject {
-                    Subject::Start(s) => Evidence::Start(s.clone()),
-                    Subject::File(f) => Evidence::File(f.clone()),
-                };
-                hits.first.get_or_insert_with(|| e.clone());
-                hits.latest.push_back(e);
-            }
         }
     }
 
@@ -1354,45 +1393,6 @@ impl Matched {
         });
         hits.count += 1;
         hits
-    }
-
-    /// Keeps what the steps of the sequence rules made of the line at `at` whose hash is `line`
-    /// (`sequences::State::steps`): a row for each sequence it completed, with its earlier events,
-    /// counted as a match of its rule and raising nothing in this version; and a row marked not
-    /// judged for each rule a step of which could not judge it, as for a rule over one event.
-    fn sequences(
-        &mut self,
-        taken: crate::sequences::Taken,
-        rules: &'static Rules,
-        subject: Subject,
-        at: &LineAt,
-        line: &str,
-    ) {
-        let parent = match subject {
-            Subject::Start(s) => s.parent_seen.as_deref().cloned(),
-            Subject::File(_) => None,
-        };
-        let completed = taken
-            .completed
-            .into_iter()
-            .map(|(r, steps)| (r, steps, false));
-        let not_judged = taken.not_judged.into_iter().map(|r| (r, Vec::new(), true));
-        for (r, steps, not_judged) in completed.chain(not_judged) {
-            let Some(meta) = rules.rules[r].meta.as_ref() else {
-                continue;
-            };
-            if !not_judged {
-                self.hits(meta);
-            }
-            self.order.push(Judged {
-                at: at.clone(),
-                line: line.to_string(),
-                meta,
-                parent: parent.clone(),
-                not_judged,
-                steps,
-            });
-        }
     }
 
     /// The file `name` left, or is another file now: the matches read in it and not yet written
@@ -2063,7 +2063,13 @@ impl Reader {
             if b.went {
                 give_gone(tx)?;
             }
-            out.opened = record(tx, run_id, machine, now, &b.matched, &files)?;
+            let at = Write {
+                run_id,
+                machine,
+                now,
+                root: &self.root,
+            };
+            out.opened = record(tx, &at, &b.matched, &files)?;
             out.starts = b.tally.starts;
             // Every row of the record, the starts not judged among them: a change of the answer.
             out.matches = b.matched.order.len();
@@ -2181,7 +2187,8 @@ fn remove_file(tx: &Transaction, name: &str) -> rusqlite::Result<()> {
 /// as the largest that went, so a caller of `immunity matches` whose place is before it is told
 /// matches are gone. `sqlite_sequence` is SQLite's own count of `rule_line`'s numbers, which it
 /// lets a program raise; a number raised there is never given to a row.
-fn give_gone(tx: &Transaction) -> rusqlite::Result<()> {
+/// Returns that number.
+fn give_gone(tx: &Transaction) -> rusqlite::Result<i64> {
     tx.execute(
         "INSERT INTO sqlite_sequence (name, seq) SELECT 'rule_line', 0
          WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'rule_line')",
@@ -2196,7 +2203,11 @@ fn give_gone(tx: &Transaction) -> rusqlite::Result<()> {
              (SELECT seq FROM sqlite_sequence WHERE name = 'rule_line')",
         [],
     )?;
-    Ok(())
+    tx.query_row(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'rule_line'",
+        [],
+        |r| r.get(0),
+    )
 }
 
 /// The span of a row of `event_count`, in seconds: what one reader reads in ten seconds is added
@@ -3023,8 +3034,7 @@ impl Into<'_> {
             offset: begins,
         };
         let hash = line_hash(line);
-        self.batch.matched.add(&judged, subject, &at, &hash);
-        (self.batch.matched).sequences(taken, self.rules, subject, &at, &hash);
+        (self.batch.matched).add(&judged, taken, self.rules, (subject, &at, &hash));
     }
 
     fn parent_args(&self, s: &mut ProcessStart, wanted: bool) -> std::io::Result<()> {
@@ -3258,8 +3268,10 @@ fn read_from(mut file: std::fs::File, from: u64, into: &mut Into) -> Result<Upto
                 let kind = crate::sigma::Kind::Process;
                 into.keeps(kind, start.kept, filled_start(&start), &start.timestamp);
                 let judged = into.rules.judge(&*start);
-                // A finding's evidence keeps the parent's arguments, which no rule may have read.
-                let raises = judged.matched.iter().any(|m| m.meta.raises());
+                // A finding's evidence keeps the parent's arguments, which no rule may have read: of
+                // a start that matched a rule that raises, or that may complete a sequence that does.
+                let raises = judged.matched.iter().any(|m| m.meta.raises())
+                    || into.rules.may_complete_raising(&judged.steps);
                 if raises && crate::sigma::unknown::readable(&start) {
                     into.parent_args(&mut start, true).map_err(Stop::Io)?;
                 }
@@ -3961,18 +3973,26 @@ fn collected(conn: &Connection) -> rusqlite::Result<(bool, Option<String>)> {
         .unwrap_or((false, None)))
 }
 
+/// Who writes a reading and when, and the system root the log is under, where the earlier events
+/// of a kept occurrence of a sequence are read again.
+struct Write<'a> {
+    run_id: &'a str,
+    machine: &'a str,
+    now: i64,
+    root: &'a Path,
+}
+
 /// Records what the rules matched in a reading: every rule's count by the hour; for a rule that
-/// raises a finding, the finding, its count and its latest events; and a row of the record for
-/// every match, of every rule, in the order it was judged, with the finding it went to. `files`
-/// gives each log file's row by its name. Returns how many findings were opened.
+/// raises a finding, the finding, its count and its latest occurrences; and a row of the record
+/// for every match, of every rule, in the order it was judged, with the finding it went to.
+/// `files` gives each log file's row by its name. Returns how many findings were opened.
 fn record(
     tx: &Transaction,
-    run_id: &str,
-    machine: &str,
-    now: i64,
+    w: &Write,
     matched: &Matched,
     files: &BTreeMap<String, i64>,
 ) -> rusqlite::Result<usize> {
+    let (run_id, machine, now) = (w.run_id, w.machine, w.now);
     let mut opened = 0;
     let mut went = BTreeMap::new();
     for (id, hits) in &matched.rules {
@@ -4010,13 +4030,23 @@ fn record(
             )?;
             opened += 1;
         }
-        // The first is kept apart only when the latest no longer hold it.
-        let first = hits
-            .first
-            .iter()
-            .filter(|_| hits.count > hits.latest.len() as i64);
-        keep(tx, &finding, now, hits.count, first.chain(&hits.latest))?;
         went.insert(rule, finding);
+    }
+    // A sequence's occurrence the finding is given is told by its completion's row of the record.
+    // One whose row is not written, its line's file having left before this write, is given a
+    // number no row holds, below every row this write records (`give_gone`).
+    let row_of = |rule: &'static Meta, at: &LineAt| (at.file.clone(), at.offset, &rule.name);
+    let written: BTreeSet<_> = (matched.order.iter())
+        .map(|j| row_of(j.meta, &j.at))
+        .collect();
+    let mut numbers = BTreeMap::new();
+    for hits in matched.rules.values().filter(|h| h.meta.raises()) {
+        for o in hits.first.iter().chain(&hits.latest) {
+            let row = row_of(hits.meta, &o.at);
+            if !o.steps.is_empty() && !written.contains(&row) && !numbers.contains_key(&row) {
+                numbers.insert(row, give_gone(tx)?);
+            }
+        }
     }
     // A match judged twice would be a second row of the same line and rule, which the table
     // refuses: the write fails rather than count it again.
@@ -4049,6 +4079,9 @@ fn record(
             j.not_judged.then_some(PARENT_NOT_KNOWN),
         ])?;
         let seq = tx.last_insert_rowid();
+        if !j.steps.is_empty() {
+            numbers.insert(row_of(j.meta, &j.at), seq);
+        }
         for (n, p) in j.steps.iter().enumerate() {
             tx.execute(
                 "INSERT INTO rule_step (seq, step, file, inode, offset, line)
@@ -4064,36 +4097,129 @@ fn record(
             )?;
         }
     }
+    for hits in matched.rules.values() {
+        let Some(finding) = went.get(hits.meta.name.as_str()) else {
+            continue;
+        };
+        // The first is kept apart only when the latest no longer hold it.
+        let first = hits
+            .first
+            .iter()
+            .filter(|_| hits.count > hits.latest.len() as i64);
+        let mut kept = Vec::new();
+        for o in first.chain(&hits.latest) {
+            kept.push(match numbers.get(&row_of(hits.meta, &o.at)) {
+                Some(n) => Kept {
+                    occurrence: Some(*n),
+                    events: in_step_order(w.root, o)?,
+                },
+                None => Kept::one(o.event.clone()),
+            });
+        }
+        keep(tx, finding, now, hits.count, kept)?;
+    }
     Ok(opened)
 }
 
-/// Keeps what one occurrence of a rule found with its finding: how many events, and `events`,
-/// oldest first. Of all a finding was given, the first stays, the one that raised it, and the
-/// latest `EVIDENCE` beside it. The core's reading keeps a published rule's here, and a verdict
-/// keeps the event it is about (`verdict.rs`).
-pub fn keep<'a>(
+/// The events of a kept occurrence of a sequence by step, in step order: each earlier one read
+/// again at its place and taken only when its line is the one judged (`at_line`), so a step whose
+/// line left, or holds another line now, is left out; the last one is the event in hand. An event
+/// read again was not judged again, and holds what its line gives and nothing the reader knew
+/// then, as its parent.
+fn in_step_order(root: &Path, o: &Occurrence) -> rusqlite::Result<Vec<(Option<i64>, Evidence)>> {
+    let mut events = Vec::new();
+    for (k, p) in o.steps.iter().enumerate() {
+        let at = LineAt {
+            file: p.file.to_string(),
+            row: 0,
+            offset: p.offset,
+        };
+        match at_line(root, &at, p.inode, &p.line) {
+            Ok(AtLine::Event(e, _)) => events.push((Some(k as i64), *e)),
+            Ok(AtLine::Gone | AtLine::NoLine) => {}
+            // A log file there and unreadable fails the write with why, as it fails a reading.
+            Err(why) => return Err(rusqlite::Error::ToSqlConversionFailure(why.into())),
+        }
+    }
+    events.push((Some(o.steps.len() as i64), o.event.clone()));
+    Ok(events)
+}
+
+/// What `keep` stores of one occurrence: its events, for a sequence each with its step and the
+/// occurrence told by its completion's row of the record, a step whose line left absent.
+pub struct Kept {
+    pub occurrence: Option<i64>,
+    pub events: Vec<(Option<i64>, Evidence)>,
+}
+
+impl Kept {
+    /// An occurrence of one event.
+    pub fn one(event: Evidence) -> Kept {
+        Kept {
+            occurrence: None,
+            events: vec![(None, event)],
+        }
+    }
+}
+
+/// Keeps what occurrences of a rule found with its finding: how many matches, and `kept`, oldest
+/// first. Of all the occurrences a finding was given, the first stays, the one that raised it,
+/// and the latest `EVIDENCE` beside it, each whole. An occurrence is told by its row of the record
+/// for a sequence, by its own row here for one event; for a rule over one event that is the rule
+/// it always had. The core's reading keeps a published rule's here, and a verdict keeps the event
+/// it is about (`verdict.rs`).
+pub fn keep(
     tx: &Transaction,
     finding: &str,
     now: i64,
     count: i64,
-    events: impl IntoIterator<Item = &'a Evidence>,
+    kept: impl IntoIterator<Item = Kept>,
 ) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO rule_finding (finding, matches) VALUES (?1, ?2)
          ON CONFLICT (finding) DO UPDATE SET matches = matches + excluded.matches",
         params![finding, count],
     )?;
-    // The parent the rule judged the start by.
-    let p = |s: &'a ProcessStart| s.parent_seen.as_deref();
-    for e in events {
-        match e {
-            Evidence::Start(s) => tx.execute(
+    for o in kept {
+        for (step, e) in &o.events {
+            keep_event(tx, finding, now, (o.occurrence, *step), e)?;
+        }
+    }
+    // An occurrence's key, for a sequence's the same in both tables.
+    let keys = "SELECT IFNULL(occurrence, rowid) AS k FROM rule_evidence WHERE finding = ?1
+                UNION SELECT IFNULL(occurrence, rowid) FROM rule_file_evidence WHERE finding = ?1";
+    for table in ["rule_evidence", "rule_file_evidence"] {
+        tx.execute(
+            &format!(
+                "DELETE FROM {table} WHERE finding = ?1 AND IFNULL(occurrence, rowid) NOT IN
+                         (SELECT k FROM ({keys}) ORDER BY k DESC LIMIT ?2)
+                     AND IFNULL(occurrence, rowid) > (SELECT MIN(k) FROM ({keys}))"
+            ),
+            params![finding, EVIDENCE as i64],
+        )?;
+    }
+    Ok(())
+}
+
+/// Keeps one event of an occurrence, at `(occurrence, step)`.
+fn keep_event(
+    tx: &Transaction,
+    finding: &str,
+    now: i64,
+    (occurrence, step): (Option<i64>, Option<i64>),
+    e: &Evidence,
+) -> rusqlite::Result<usize> {
+    match e {
+        Evidence::Start(s) => {
+            // The parent the rule judged the start by.
+            let p = s.parent_seen.as_deref();
+            tx.execute(
                 "INSERT INTO rule_evidence (finding, read_at, timestamp, executable, args,
                          parent_executable, working_directory, pid, parent_pid, user_id,
                          signing_id, team_id, platform_binary, who, parent_found,
-                         parent_program, parent_cause, parent_args)
+                         parent_program, parent_cause, parent_args, occurrence, step)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                         ?16, ?17, ?18)",
+                         ?16, ?17, ?18, ?19, ?20)",
                 params![
                     finding,
                     now,
@@ -4110,48 +4236,40 @@ pub fn keep<'a>(
                     s.team_id,
                     s.platform_binary,
                     json!(s.who).to_string(),
-                    p(s).map(|p| p.found.word()),
-                    p(s).and_then(|p| p.program.as_deref()),
-                    p(s).and_then(|p| p.cause).map(|c| c.word()),
+                    p.map(|p| p.found.word()),
+                    p.and_then(|p| p.program.as_deref()),
+                    p.and_then(|p| p.cause).map(|c| c.word()),
                     // Kept cut, as the start's own are.
-                    (p(s).and_then(|p| p.args.as_deref()))
+                    (p.and_then(|p| p.args.as_deref()))
                         .map(|a| json!(crate::secrets::Args::raw(a).store()).to_string()),
+                    occurrence,
+                    step,
                 ],
-            )?,
-            Evidence::File(f) => tx.execute(
-                "INSERT INTO rule_file_evidence (finding, read_at, timestamp, action, path,
+            )
+        }
+        Evidence::File(f) => tx.execute(
+            "INSERT INTO rule_file_evidence (finding, read_at, timestamp, action, path,
                          source, executable, signing_id, team_id, platform_binary,
-                         codesigning_flags, instigator)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    finding,
-                    now,
-                    f.timestamp,
-                    f.action,
-                    f.path,
-                    f.source,
-                    f.executable,
-                    f.signing_id,
-                    f.team_id,
-                    f.platform_binary,
-                    f.codesigning_flags,
-                    json!(f.instigator).to_string()
-                ],
-            )?,
-        };
+                         codesigning_flags, instigator, occurrence, step)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                finding,
+                now,
+                f.timestamp,
+                f.action,
+                f.path,
+                f.source,
+                f.executable,
+                f.signing_id,
+                f.team_id,
+                f.platform_binary,
+                f.codesigning_flags,
+                json!(f.instigator).to_string(),
+                occurrence,
+                step,
+            ],
+        ),
     }
-    for table in ["rule_evidence", "rule_file_evidence"] {
-        tx.execute(
-            &format!(
-                "DELETE FROM {table} WHERE finding = ?1 AND rowid NOT IN
-                         (SELECT rowid FROM {table} WHERE finding = ?1
-                          ORDER BY rowid DESC LIMIT ?2)
-                     AND rowid > (SELECT MIN(rowid) FROM {table} WHERE finding = ?1)"
-            ),
-            params![finding, EVIDENCE as i64],
-        )?;
-    }
-    Ok(())
 }
 
 /// A finding's kept events, read newest first, in the order a reader is given them: when more
@@ -6893,9 +7011,9 @@ mod tests {
         let latest = &log.matched.rules[amos].latest;
         assert_eq!(latest.len(), EVIDENCE);
         assert!(
-            latest
-                .iter()
-                .all(|e| matches!(e, Evidence::File(f) if f.path == "/Users/example/.helper"))
+            latest.iter().all(
+                |o| matches!(&o.event, Evidence::File(f) if f.path == "/Users/example/.helper")
+            )
         );
         let rate = n as f64 / took.as_secs_f64();
         println!(

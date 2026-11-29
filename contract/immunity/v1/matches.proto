@@ -59,9 +59,11 @@
 // Sequences. A sequence rule matches when its steps happen in order, each an event of its own, for
 // one key, within a span, as an EQL `sequence` of Elastic's does. Its match is at its last event,
 // in `event`, and its earlier events are in `steps`, oldest first; `Rule.steps` says how many
-// events each match of the rule holds. A match of a sequence raises no finding in this version:
-// `raised` is `no_finding`. A verdict about it names its `position` and its rule, as for any
-// match. A reader built before 1.44.0 sees the last event alone. Since 1.44.0.
+// events each match of the rule holds. A match of a sequence raises a finding as a rule over one
+// event does, by its level, since 1.45.0, and the finding keeps its occurrences whole
+// (`PublishedRuleMatched.occurrences`); before, `raised` was `no_finding`. A verdict about it
+// names its `position` and its rule, as for any match. A reader built before 1.44.0 sees the last
+// event alone. Since 1.44.0.
 //
 // Values that will be added. A reader meets values of `Raised`, `CollectorState`,
 // `UnevaluatedReason` and a rule's `Level`, and those `event.proto` names, that it does not know:
@@ -304,7 +306,7 @@ enum Raised {
   reserved 3;
   reserved "RAISED_NOT_READ_YET";
   // The core's own reading read the line and no finding holds the match, as a build that lacked
-  // the rule leaves it, or as a sequence rule's match is in this version. The reader judges the
+  // the rule leaves it, or as a sequence rule's match was until 1.45.0. The reader judges the
   // match itself.
   RAISED_NO_FINDING = 4;
   // 5 was `RAISED_UNRECORDED`, a line read before the core kept which finding each match went to.

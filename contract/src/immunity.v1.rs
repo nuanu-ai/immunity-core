@@ -1852,7 +1852,7 @@ pub enum Raised {
     #[serde(rename = "finding")]
     Finding = 2,
     /// The core's own reading read the line and no finding holds the match, as a build that lacked
-    /// the rule leaves it, or as a sequence rule's match is in this version. The reader judges the
+    /// the rule leaves it, or as a sequence rule's match was until 1.45.0. The reader judges the
     /// match itself.
     #[serde(rename = "no_finding")]
     NoFinding = 4,
@@ -2676,13 +2676,14 @@ pub struct PackageRecord {
 pub struct PublishedRuleMatched {
     #[prost(message, optional, tag = "1")]
     pub rule: ::core::option::Option<Rule>,
-    /// How many events it matched since the finding was raised. Absent when the store holds no
-    /// count for it.
+    /// How many events it matched since the finding was raised, for a sequence rule how many times
+    /// its sequence completed. Absent when the store holds no count for it.
     #[prost(uint64, optional, tag = "2")]
     pub matches: ::core::option::Option<u64>,
     /// The events it matched that the store keeps: the latest five at most, newest first, and
     /// before them the event that raised the finding when the latest no longer hold it. When it
-    /// holds six, the first is that event. Since 1.30.0.
+    /// holds six, the first is that event. Since 1.30.0. For a sequence rule, the last event of each
+    /// of `occurrences`, in their order, since 1.45.0.
     #[prost(message, repeated, tag = "3")]
     pub events: ::prost::alloc::vec::Vec<Event>,
     /// Where the rule's set comes from, its repository, and the licence its files carry, by its
@@ -2691,6 +2692,35 @@ pub struct PublishedRuleMatched {
     pub source: ::prost::alloc::string::String,
     #[prost(string, tag = "5")]
     pub licence: ::prost::alloc::string::String,
+    /// For a sequence rule, the completions the store keeps, in the order of `events`: the latest
+    /// five at most, newest first, and before them the one that raised the finding when the latest
+    /// no longer hold it. Empty for a rule over one event. Since 1.45.0.
+    #[prost(message, repeated, tag = "6")]
+    pub occurrences: ::prost::alloc::vec::Vec<Occurrence>,
+}
+/// One completion of a sequence a finding keeps: one step for each step of the rule, in step
+/// order, the last event included. Since 1.45.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Occurrence {
+    #[prost(message, repeated, tag = "1")]
+    pub steps: ::prost::alloc::vec::Vec<OccurrenceStep>,
+}
+/// One step of a completion a finding keeps. Its event was read again from the log when the
+/// completion was recorded, and is given as `immunity matches` gives an event, but for an earlier
+/// step without `parent_seen`: the step was judged when its line was read, and what the evaluator
+/// knew of the parent then is not kept. Since 1.45.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct OccurrenceStep {
+    /// Absent, with `gone` true, when its line had left the log, or held another line, when the
+    /// completion was recorded.
+    #[prost(message, optional, tag = "1")]
+    pub event: ::core::option::Option<Event>,
+    #[prost(bool, tag = "2")]
+    pub gone: bool,
 }
 /// What a `verdict.suspicious` finding is about, beside its verdicts.
 #[derive(serde::Serialize, serde::Deserialize)]
