@@ -993,16 +993,24 @@ fn checked_match(
         };
     };
     match events::at_line(&args.system_root, &at, row.inode, &row.line) {
-        Ok(AtLine::Event(event, _)) => Ok(Line::Read(event)),
+        // A start is kept with the parent the record kept with the match, its arguments read
+        // again from its own line, as `immunity matches` gives them.
+        Ok(AtLine::Event(mut event, _)) => {
+            if let (events::Evidence::Start(s), Some(mut p)) = (event.as_mut(), row.parent) {
+                let token = s.who.parent.clone();
+                let read = crate::parents::read_args(&args.system_root, &mut p, &token);
+                read.map_err(|why| Refusal::of("log_unreadable", UNREADABLE, why, 1))?;
+                s.parent_seen = Some(Box::new(p));
+            }
+            Ok(Line::Read(event))
+        }
         Ok(AtLine::Gone | AtLine::NoLine) => gone(),
-        Err(why) => Err(Refusal::of(
-            "log_unreadable",
-            "the event log could not be read, so the match cannot be read again; nothing was recorded",
-            why,
-            1,
-        )),
+        Err(why) => Err(Refusal::of("log_unreadable", UNREADABLE, why, 1)),
     }
 }
+
+const UNREADABLE: &str =
+    "the event log could not be read, so the match cannot be read again; nothing was recorded";
 
 /// The verdict recorded before under the same id, when this one carries an id: the same verdict
 /// sent again, whose first answer is given whatever the state of its finding. An id names one

@@ -695,7 +695,8 @@ fn evaluator_reads(r: &mut events::Reader, store: &std::path::Path) {
 }
 
 /// What the record keeps of the parent of each match, by its line's file and offset and its rule:
-/// how it was found, its program, the cause, and the place of its own line.
+/// how it was found, its program, the cause, the place of its own line, and whether the rule could
+/// not judge the line.
 type Kept = (
     Option<String>,
     Option<String>,
@@ -703,6 +704,7 @@ type Kept = (
     Option<String>,
     Option<i64>,
     Option<i64>,
+    Option<String>,
 );
 
 fn recorded(store: &std::path::Path) -> std::collections::BTreeMap<(String, i64, String), Kept> {
@@ -710,7 +712,7 @@ fn recorded(store: &std::path::Path) -> std::collections::BTreeMap<(String, i64,
     let mut q = conn
         .prepare(
             "SELECT f.name, r.offset, r.rule, r.parent_found, r.parent_program, r.parent_cause,
-                    r.parent_file, r.parent_inode, r.parent_offset
+                    r.parent_file, r.parent_inode, r.parent_offset, r.not_judged
              FROM rule_line r JOIN event_file f ON f.id = r.file",
         )
         .unwrap();
@@ -724,6 +726,7 @@ fn recorded(store: &std::path::Path) -> std::collections::BTreeMap<(String, i64,
                 r.get(6)?,
                 r.get(7)?,
                 r.get(8)?,
+                r.get(9)?,
             ),
         ))
     })
@@ -732,12 +735,14 @@ fn recorded(store: &std::path::Path) -> std::collections::BTreeMap<(String, i64,
     .collect()
 }
 
-/// A line is given the same parent however the log was read: by the evaluator's reads in steps
-/// as the log grows, by one read of the whole log, by a full check's reader that starts at the
-/// frontier, by a reader that takes a frontier another reader moved, and after the oldest file
-/// was deleted, when the table is built again. A full check with no line to read builds none.
+/// A line is given the same parent, and every rule the same answer of three, however the log was
+/// read: by the evaluator's reads in steps as the log grows, by one read of the whole log, by a
+/// full check's reader that starts at the frontier, by a reader that takes a frontier another
+/// reader moved, and after the oldest file was deleted, when the table is built again; and the
+/// record read back for `immunity matches` gives the starts not judged the readers wrote. A full
+/// check with no line to read builds none.
 #[test]
-fn a_line_is_given_the_same_parent_however_the_log_was_read() {
+fn a_line_is_given_the_same_parent_and_answer_however_the_log_was_read() {
     let log = Log::new("parents-same");
     let steps = store_of(&log, "steps");
     let conn = crate::store::open_or_make(&steps).unwrap();
@@ -764,6 +769,15 @@ fn a_line_is_given_the_same_parent_however_the_log_was_read() {
     assert!(once != Table::default());
     assert!(!recorded(&steps).is_empty());
     assert_eq!(recorded(&steps), recorded(&store_of(&log, "once")));
+    let not_judged = |store: &std::path::Path| {
+        let all = recorded(store);
+        let rows = all.values().filter(|k| k.6.is_some()).count() as i64;
+        let conn = crate::store::open_read_only(store).unwrap();
+        let read_back = events::not_judged_after(&conn, 0).unwrap();
+        assert_eq!(read_back.values().sum::<i64>(), rows);
+        rows
+    };
+    assert!(not_judged(&steps) > 0);
     assert!(evaluator.parents() == &once);
     assert!(check_reads(&steps, &log.root) == Table::default());
     // A full check's reader, with lines past the frontier the evaluator left.
@@ -815,7 +829,9 @@ fn a_reader_that_takes_a_moved_frontier_keeps_its_memory_of_processes() {
 }
 
 /// A deleted log file can leave a parent the record gave not found, never another: every match
-/// read again after the oldest file went is given the program it was given before, or none.
+/// read again after the oldest file went is given the program it was given before, or none; a
+/// row only the later reading holds, of a rule a start with its parent not found leaves not
+/// judged, gives none.
 #[test]
 fn a_deletion_turns_a_parent_into_not_found_and_never_into_another() {
     let log = Log::new("parents-deletion");
@@ -828,7 +844,11 @@ fn a_deletion_turns_a_parent_into_not_found_and_never_into_another() {
     let (before, after) = (recorded(&before), recorded(&after));
     let mut changed = 0;
     for (line, now) in &after {
-        let was = &before[line];
+        let Some(was) = before.get(line) else {
+            assert_eq!(now.1, None, "{line:?}: {now:?}");
+            changed += 1;
+            continue;
+        };
         assert!(
             now.1.is_none() || now.1 == was.1,
             "{line:?}: {was:?} {now:?}"

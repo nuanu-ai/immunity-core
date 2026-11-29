@@ -1097,7 +1097,48 @@
     "matches_last_day": 2,
     "not_evaluated": 340,
     "not_taken": 340,
-    "not_watching": [],
+    "not_watching": [
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": "Sohan G (D4rkCiph3r)",
+          "file": "rules/macos/process_creation/proc_creation_macos_office_susp_child_processes.yml",
+          "id_text": "69483748-1525-4a6c-95ca-90dc8d431b68",
+          "level": "high",
+          "name": "sigma:69483748-1525-4a6c-95ca-90dc8d431b68",
+          "set": "SigmaHQ's rule set",
+          "source": "sigma",
+          "techniques_text": [
+            "T1059.002",
+            "T1137.002",
+            "T1204.002"
+          ],
+          "title_text": "Suspicious Microsoft Office Child Process - MacOS"
+        }
+      },
+      {
+        "not_arriving": [
+          "identity"
+        ],
+        "reason": "collector_does_not_keep",
+        "rule": {
+          "author_text": null,
+          "file": "macos/persistence_unexpected_child_process_of_macos_screensaver_engine.yml",
+          "id_text": "fba012f6-7aa8-448e-8f59-cdecce2845b5",
+          "level": "not_stated",
+          "name": "elastic-behaviour:fba012f6-7aa8-448e-8f59-cdecce2845b5",
+          "set": "Elastic's behaviour rules",
+          "source": "elastic-behaviour",
+          "techniques_text": [
+            "T1546.002"
+          ],
+          "title_text": "Unexpected Child Process of macOS Screensaver Engine"
+        }
+      }
+    ],
     "shipped": 198,
     "watching": true,
     "watching_file_rules": 13,

@@ -5,10 +5,10 @@
 //! Who the parent is. It is the process `event.exec.target.parent_audit_token` names, its pid with
 //! that process's pid version at the moment of the `exec`. That is what Elastic means by
 //! `process.parent`. The image the same process ran before its `exec`, eslogger's `process`, is
-//! Elastic's `process.previous`, not the parent: it stays the start's instigator, and in this
-//! version the rules still read it as the parent's program (`events::ECS_FIELDS`). The parent
-//! found here is put in the start (`ProcessStart::parent_seen`), kept with each of its matches in
-//! the record (`rule_line`) and handed over by `immunity matches`; no rule reads it yet.
+//! Elastic's `process.previous`, not the parent: it stays the start's instigator. The parent
+//! found here is put in the start (`ProcessStart::parent_seen`), read by the rules
+//! (`events::ECS_FIELDS`, `sigma::unknown` where a field of it is not known), kept with each of
+//! its matches in the record (`rule_line`) and handed over by `immunity matches`.
 //!
 //! How it is found, in this order, each said by `Found`:
 //! 1. `OwnStart`: the parent's own `exec` line, joined by the token `(pid, pid version)` within
@@ -171,6 +171,10 @@ pub struct Parent {
     pub cause: Option<Cause>,
     /// For `Found::OwnStart`, where its own line is, from which its arguments can be read.
     pub at: Option<LinePlace>,
+    /// Its arguments, read again from its own line by the one reader of the log only when a rule
+    /// asked about the child reads them (`arguments`), for that rule and a finding's evidence.
+    /// Never set by the table, which keeps no command line, and never written to the record.
+    pub args: Option<Vec<String>>,
 }
 
 impl Parent {
@@ -180,6 +184,7 @@ impl Parent {
             program: None,
             cause: Some(cause),
             at: None,
+            args: None,
         }
     }
 }
@@ -500,6 +505,7 @@ impl Table {
                     inode: c.inode,
                     offset: e.offset,
                 }),
+                args: None,
             };
         }
         // macOS gives an orphan to launchd, pid 1, and launchd starts a launch job through an
@@ -511,6 +517,7 @@ impl Table {
                 program: Some(Arc::from(LAUNCHD)),
                 cause: Some(Cause::ParentIsLaunchd),
                 at: None,
+                args: None,
             };
         }
         let (Some(_), Some(version)) = (pid, version) else {
@@ -529,6 +536,7 @@ impl Table {
                 program: Some(image.clone()),
                 cause: Some(Cause::ParentStartNotInLog),
                 at: None,
+                args: None,
             },
             Some((_, at)) if *at > self.mark.at => Parent::nothing(Cause::Lost),
             _ => Parent::nothing(self.mark.why),
@@ -565,6 +573,35 @@ pub fn arguments(
             Ok((start.args, n))
         }
         _ => Err(Cause::NotItsStart),
+    })
+}
+
+/// Reads the arguments of `p`, the parent the child's line names by `token`, again from its own
+/// line under `root` (`arguments`), when it was found by its own start: into `p.args`, or, when
+/// they cannot be given, why into `p.cause`, a start
+/// whose place was not kept as `LineGone`. The length of the line read, its newline counted, or 0
+/// when none was. A failure to read is the reason, in the program's words.
+pub fn read_args(
+    root: &std::path::Path,
+    p: &mut Parent,
+    token: &crate::events::Identity,
+) -> Result<usize, String> {
+    if p.found != Found::OwnStart {
+        return Ok(0);
+    }
+    let read = match &p.at {
+        Some(at) => arguments(root, at, token)?,
+        None => Err(Cause::LineGone),
+    };
+    Ok(match read {
+        Ok((args, n)) => {
+            p.args = Some(args);
+            n
+        }
+        Err(cause) => {
+            p.cause = Some(cause);
+            0
+        }
     })
 }
 

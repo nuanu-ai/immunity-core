@@ -532,6 +532,19 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
         );
         out.extend(screen.labelled(2, label, "Parents", &said, PLAIN, None, 0));
     }
+    let parent_not_known = v1::UnevaluatedReason::ParentNotKnown as i32;
+    if s.not_judged > 0 {
+        let rules = m
+            .unevaluated
+            .iter()
+            .filter(|u| u.reason == parent_not_known);
+        let said = format!(
+            "{} by {}: a field of the parent they read is not known",
+            count(s.not_judged, "program start", "program starts"),
+            count(rules.count() as u64, "rule", "rules")
+        );
+        out.extend(screen.labelled(2, label, "Undecided", &said, YELLOW, None, 0));
+    }
     let lost_value = if lost.is_empty() {
         ("nothing".to_string(), PLAIN)
     } else {
@@ -541,16 +554,18 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
     let parts = collector_said(screen, &c, now);
     let parts: Vec<(&str, Style)> = parts.iter().map(|(t, s)| (t.as_str(), *s)).collect();
     out.extend(screen.labelled_parts(2, label, "Collector", &parts, None, 0));
-    if !m.unevaluated.is_empty() {
-        let in_part = m
-            .unevaluated
+    let unevaluated: Vec<&v1::Unevaluated> = (m.unevaluated.iter())
+        .filter(|u| u.reason != parent_not_known)
+        .collect();
+    if !unevaluated.is_empty() {
+        let in_part = unevaluated
             .iter()
             .filter(|u| u.reason == v1::UnevaluatedReason::InPart as i32)
             .count() as u64;
-        let not = m.unevaluated.len() as u64 - in_part;
+        let not = unevaluated.len() as u64 - in_part;
         let in_part_reason = v1::UnevaluatedReason::InPart as i32;
         let reasons = by_reason(
-            m.unevaluated
+            unevaluated
                 .iter()
                 .map(|u| u.reason)
                 .filter(|r| *r != in_part_reason),
@@ -807,8 +822,19 @@ fn drill_said(m: &v1::Rules) -> Option<String> {
 }
 
 /// A rule's state in the full list, its style, and why: in full; in part, with what never
-/// matches; or not evaluated, with the reason.
+/// matches; or not evaluated, with the reason. A rule that reads the parent's arguments says that
+/// it judges a start only where the parent's own start is in the log.
 fn state_said(r: &v1::ShippedRule, part: Part) -> (&'static str, Style, String) {
+    let (state, style, said) = state_of(r, part);
+    if !r.reads_parent_args {
+        return (state, style, said);
+    }
+    let limit = "it judges a program start only where its parent's own start is in the log";
+    let said = [said.as_str(), limit].into_iter().filter(|s| !s.is_empty());
+    (state, style, said.collect::<Vec<_>>().join("; "))
+}
+
+fn state_of(r: &v1::ShippedRule, part: Part) -> (&'static str, Style, String) {
     let given_by = match r.events.as_deref() {
         Some(crate::sigma::FILE_CATEGORY) => "a file event",
         _ => "a program start",
@@ -2607,6 +2633,59 @@ mod tests {
             piped.contains("\n  web-1     ssh configuration, known hosts  visited  "),
             "{piped}"
         );
+    }
+
+    #[test]
+    fn the_text_says_how_many_starts_were_not_judged_and_by_how_many_rules() {
+        let parent = v1::UnevaluatedReason::ParentNotKnown as i32;
+        let mut m = v1::Matches {
+            answered_at: NOW,
+            evaluated: Some(v1::Evaluated {
+                program_starts: 9,
+                ..Default::default()
+            }),
+            unevaluated: [parent, parent, v1::UnevaluatedReason::InPart as i32]
+                .map(|reason| v1::Unevaluated {
+                    reason,
+                    ..Default::default()
+                })
+                .to_vec(),
+            ..Default::default()
+        };
+        let undecided = |m: &v1::Matches, not_judged: u64| {
+            let mut m = m.clone();
+            m.evaluated.as_mut().unwrap().not_judged = not_judged;
+            let text = matches(&m, false, &Screen::pipe());
+            (text.lines())
+                .find(|l| l.trim_start().starts_with("Undecided"))
+                .map(|l| l.trim_start()["Undecided".len()..].trim().to_string())
+        };
+        assert_eq!(undecided(&m, 0), None);
+        let said = ": a field of the parent they read is not known";
+        assert_eq!(
+            undecided(&m, 1),
+            Some(format!("1 program start by 2 rules{said}"))
+        );
+        assert_eq!(
+            undecided(&m, 7),
+            Some(format!("7 program starts by 2 rules{said}"))
+        );
+        m.unevaluated.truncate(1);
+        assert_eq!(
+            undecided(&m, 7),
+            Some(format!("7 program starts by 1 rule{said}"))
+        );
+    }
+
+    #[test]
+    fn the_full_list_says_a_rule_that_reads_the_parent_s_arguments_judges_only_where_its_start_is_in_the_log()
+     {
+        let mut m = rules_of("odd");
+        let limit = "it judges a program start only where its parent's own start is in the log";
+        assert!(!rules(&m, true, &Screen::pipe()).contains(limit));
+        m.evaluated[0].reads_parent_args = true;
+        let text = rules(&m, true, &Screen::pipe());
+        assert_eq!(text.matches(limit).count(), 1, "{text}");
     }
 
     #[test]

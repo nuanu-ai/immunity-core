@@ -44,7 +44,13 @@
             },
             "parent": null,
             "parent_pid": 401,
-            "parent_seen": null,
+            "parent_seen": {
+              "args_text": [],
+              "cause": "collector_does_not_keep",
+              "cuts": [],
+              "executable_text": null,
+              "found": "not_found"
+            },
             "process": {
               "codesigning_flags": null,
               "executable_text": "/bin/dd",
@@ -94,7 +100,13 @@
             },
             "parent": null,
             "parent_pid": 401,
-            "parent_seen": null,
+            "parent_seen": {
+              "args_text": [],
+              "cause": "collector_does_not_keep",
+              "cuts": [],
+              "executable_text": null,
+              "found": "not_found"
+            },
             "process": {
               "codesigning_flags": null,
               "executable_text": "/bin/dd",

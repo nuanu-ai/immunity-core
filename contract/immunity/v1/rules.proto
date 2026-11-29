@@ -115,6 +115,10 @@ message ShippedRule {
   // space written as one space. Whole. Absent for a rule that gives none and for one that could
   // not be read. Since 1.38.0.
   optional string description_text = 15;
+  // It reads the arguments of a program start's parent, which are known only where the parent's
+  // own start is in the log: it judges a start only there. Elsewhere a start it could match is not
+  // judged, and `immunity matches` gives it in `not_judged`. Since 1.43.0.
+  bool reads_parent_args = 16;
 }
 
 message NeverMatches {
