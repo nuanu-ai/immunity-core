@@ -87,7 +87,14 @@ pub fn run(s: &v1::Status, screen: &Screen) -> String {
         _ => 0,
     };
     let listed_whole = look.is_some_and(|n| n.items.len() as u64 >= n.total);
-    let tail = if first {
+    // A run that finished after the latest full check is not one: on this build, a run given a
+    // checkouts root other than the home folder (`status::FULL_CHECKS`).
+    let full = s.this_mac.as_ref().and_then(|m| m.checked_at);
+    let narrowed = check
+        .and_then(|c| c.finished_at)
+        .is_some_and(|end| full.is_none_or(|at| at < end));
+    // The first run is the first check of this Mac only when it is a full check.
+    let tail = if first && !narrowed {
         " · the first check of this Mac".to_string()
     } else if new > 0 && listed_whole {
         format!(" · {} new in this check", overview::grouped(new))
@@ -101,13 +108,7 @@ pub fn run(s: &v1::Status, screen: &Screen) -> String {
             "What it found is kept as the baseline: a change from now on is a finding".to_string(),
         );
     }
-    // A run that finished after the latest full check is not one: on this build, a run given a
-    // checkouts root other than the home folder (`status::FULL_CHECKS`).
-    let full = s.this_mac.as_ref().and_then(|m| m.checked_at);
-    if check
-        .and_then(|c| c.finished_at)
-        .is_some_and(|end| full.is_none_or(|at| at < end))
-    {
+    if narrowed {
         own.push(format!(
             "Not a full check: projects were looked for only in the folder given, {}",
             match full {
@@ -813,6 +814,16 @@ mod tests {
             text,
             "✓ Nothing needs a look · the first check of this Mac                   took 12 s\n  What it found is kept as the baseline: a change from now on is a finding\n  ! No watcher runs: changes are seen only at a check you run        immunity on\n"
         );
+        // A first run that is not a full check is not called the first check of this Mac.
+        let full = s.this_mac.as_mut().unwrap().checked_at.take();
+        let narrowed = run(&s, &Screen::pipe());
+        assert!(
+            narrowed.contains("baseline")
+                && narrowed.contains("Not a full check")
+                && !narrowed.contains("the first check of this Mac"),
+            "{narrowed}"
+        );
+        s.this_mac.as_mut().unwrap().checked_at = full;
         // Not the first: no word of a baseline.
         s.last_finished_run.as_mut().unwrap().first_run = false;
         assert!(!run(&s, &Screen::pipe()).contains("baseline"));

@@ -17,7 +17,11 @@ DAEMONS=/Library/LaunchDaemons
 # The reverse of the order install starts them in.
 LABELS='ai.nuanu.immunity.core.event-tidy ai.nuanu.immunity.core.eslogger ai.nuanu.immunity.core.event-filter'
 
-here=$(cd "$(/usr/bin/dirname "$0")" && pwd -P) || exit 1
+here=$(
+    # CDPATH would turn a relative folder of this script into another one.
+    unset CDPATH
+    cd "$(/usr/bin/dirname "$0")" && pwd -P
+) || exit 1
 
 fail() {
     echo "uninstall: $*" >&2

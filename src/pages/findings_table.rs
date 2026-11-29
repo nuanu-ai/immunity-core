@@ -407,7 +407,9 @@ fn finding_row(
     let verdict = verdict_word(i.l).map_or(String::new(), |w| {
         format!("<span class=\"fv\"><span class=\"src\">Response layer: </span>{w}</span>")
     });
-    let answer = i.l.answer.as_ref().filter(|_| !i.open).map(|a| {
+    // The answer is the row's only while no finding in it is open, the response layer's own
+    // included: a row with an open finding is not answered, whatever its first one says.
+    let answer = i.l.answer.as_ref().filter(|_| !row.open()).map(|a| {
         let said = match a.until_at {
             Some(u) => format!("expected until {}", view::when(u, now)),
             None => "seen".to_string(),
@@ -1173,6 +1175,61 @@ mod tests {
         let tab = format!("Open <span class=\"tn\">{}</span>", ITEMS_SHOWN + 5);
         assert!(out.contains(&tab), "{out}");
         assert!(out.contains(">5 more, the mildest;"), "{out}");
+    }
+
+    #[test]
+    fn a_row_with_an_open_finding_of_the_response_layer_in_it_never_says_answered() {
+        // The person answered the core's finding; the response layer's own finding about it came
+        // later and is open. The row needs a look, so it shows no answer.
+        let listed = |id: &str, rule: &str, state: v1::FindingState| v1::ListedFinding {
+            finding: Some(v1::FindingRef {
+                id: id.to_string(),
+                rule: Some(rule.to_string()),
+                about_text: "thing".to_string(),
+                state: state as i32,
+                ..Default::default()
+            }),
+            answer: (state == v1::FindingState::Seen).then(|| v1::Answer {
+                given: v1::AnswerKind::Seen as i32,
+                in_force: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let about = v1::Finding {
+            evidence: Some(v1::Evidence {
+                body: Some(v1::evidence::Body::VerdictGiven(v1::VerdictGiven {
+                    rule: "sigma:x".to_string(),
+                    ..Default::default()
+                })),
+            }),
+            ..Default::default()
+        };
+        let drawn = |own: v1::FindingState| {
+            let about = about.clone();
+            let answers = Answers {
+                findings: v1::Findings {
+                    findings: vec![
+                        listed("core", "sigma:x", v1::FindingState::Seen),
+                        listed("own", crate::verdict::RULE, own),
+                    ],
+                    ..Default::default()
+                },
+                finding: Box::new(move |id| Ok((id == "own").then(|| about.clone()))),
+                ..Answers::none()
+            };
+            let mut out = String::new();
+            table(&mut out, &answers, 0).unwrap();
+            out
+        };
+        let open = drawn(v1::FindingState::Open);
+        assert_eq!(open.matches("<details class=\"fr").count(), 1, "{open}");
+        assert!(!open.contains("Answered: "), "{open}");
+        let seen = drawn(v1::FindingState::Seen);
+        assert!(
+            seen.contains("<span class=\"ans\">Answered: seen "),
+            "{seen}"
+        );
     }
 
     #[test]

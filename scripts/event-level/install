@@ -36,6 +36,9 @@
 
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
+# What it makes is writable by root alone from the start, whatever umask the caller gave it; the
+# modes it sets after do not leave a moment between.
+umask 022
 
 LIB='/Library/Application Support/ai.nuanu.immunity.core/event-level'
 TOP='/Library/Application Support/ai.nuanu.immunity.core'
@@ -51,7 +54,11 @@ SCRIPTS='collect.sh filter.jq tidy.sh'
 # launchd as the filter's and the tidy job's program, so that macOS lists each job by its name.
 EXECUTED='rotated.sh immunity-event-filter immunity-log-cleanup'
 
-here=$(cd "$(/usr/bin/dirname "$0")" && pwd -P) || exit 1
+here=$(
+    # CDPATH would turn a relative folder of this script into another one.
+    unset CDPATH
+    cd "$(/usr/bin/dirname "$0")" && pwd -P
+) || exit 1
 
 # What this install has done to the collector, for a failure to say what it left: empty before
 # it stopped the one that ran before; `stopped` from then on; `partly` once it started one of the

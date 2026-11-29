@@ -5609,7 +5609,7 @@ fn feed_clause(s: &osv::State, run_id: &str) -> String {
             let reason = secrets::said(reason.as_deref().unwrap_or_default());
             match s.good_at {
                 Some(at) => format!(
-                    "{ecosystem} not read: {reason}; the {held}, read {}, stay in force",
+                    "{ecosystem} not read: {reason}; the {held}, read {}, are kept",
                     view::utc(at)
                 ),
                 None => format!("{ecosystem} not read: {reason}; nothing of it is known yet"),
