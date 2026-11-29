@@ -136,19 +136,26 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "cross-platform/credential_access_trufflehog_execution.yml",
     "cross-platform/defense_evasion_data_encrypted_via_openssl.yml",
     "cross-platform/defense_evasion_deletion_of_bash_command_line_history.yml",
+    "cross-platform/defense_evasion_elastic_agent_service_terminated.yml",
     "cross-platform/defense_evasion_genai_cli_unsafe_permission_bypass.yml",
     "cross-platform/defense_evasion_genai_process_compiling_executables.yml",
+    "cross-platform/defense_evasion_potential_kubectl_impersonation.yml",
     "cross-platform/defense_evasion_potential_kubectl_masquerading.yml",
     "cross-platform/defense_evasion_processes_with_trailing_spaces.yml",
+    "cross-platform/defense_evasion_timestomp_touch.yml",
     "cross-platform/discovery_kubectl_permission_discovery.yml",
     "cross-platform/discovery_kubectl_secrets_all_namespaces.yml",
     "cross-platform/discovery_virtual_machine_fingerprinting_grep.yml",
     "cross-platform/execution_kubernetes_direct_api_request_via_curl_or_wget.yml",
+    "cross-platform/execution_openclaw_agent_child_process.yml",
     "cross-platform/execution_privileged_container_creation_with_host_reference.yml",
+    "cross-platform/execution_prompt_injection_coercing_shell_execution.yml",
     "cross-platform/execution_register_github_actions_runner.yml",
+    "cross-platform/execution_revershell_via_shell_cmd.yml",
     "cross-platform/execution_suspicious_process_execution_by_zoom.yml",
     "cross-platform/initial_access_execution_susp_react_serv_child.yml",
     "cross-platform/initial_access_papercut_java_class_file.yml",
+    "cross-platform/privilege_escalation_setuid_setgid_bit_set_via_chmod.yml",
     "cross-platform/privilege_escalation_sudoers_file_mod.yml",
     "cross-platform/privilege_escalation_trap_execution.yml",
     "macos/collection_pbpaste_execution_via_unusual_parent.yml",
@@ -212,12 +219,14 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/credential_access_dumping_account_hashes_via_built_in_commands.yml",
     "macos/credential_access_keychain_credential_files_collected_via_archive_utility.yml",
     "macos/credential_access_potential_access_to_kerberos_cached_credentials.yml",
+    "macos/credential_access_potential_cloud_credential_harvesting_via_bun.yml",
     "macos/credential_access_potential_credential_harvesting_via_python.yml",
     "macos/credential_access_suspicious_trufflehog_execution_via_nodejs.yml",
     "macos/credential_access_user_keychain_copied_via_script_interpreter.yml",
     "macos/credential_access_user_keychain_copied_via_shell_interpreter.yml",
     "macos/credential_access_user_keychain_copied_via_suspicious_parent.yml",
     "macos/credential_access_web_browsers_password_access_via_command_line.yml",
+    "macos/defense_evasion_decoded_or_decrypted_payload_written_to_suspicious_directory.yml",
     "macos/defense_evasion_decoy_file_open_via_preview_app.yml",
     "macos/defense_evasion_dylib_load_via_ssh_keygen.yml",
     "macos/defense_evasion_elastic_endpoint_security_kernel_extension_unload.yml",
@@ -243,6 +252,7 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/execution_initial_access_discovery_via_applet_executable.yml",
     "macos/execution_macos_interactive_shell_spawned_via_hidden_process.yml",
     "macos/execution_osascript_execution_via_piped_applescript.yml",
+    "macos/execution_potential_reverse_shell_activity_via_terminal.yml",
     "macos/execution_suspicious_apple_script_execution.yml",
     "macos/execution_suspicious_audio_unit_plug_in_file_access.yml",
     "macos/execution_suspicious_elevated_command_execution.yml",
@@ -2615,20 +2625,20 @@ mod tests {
             ]
         };
         assert_eq!(totals("sigma"), [75, 0, 74, 1, 0]);
-        // Of Elastic's 185 rules for macOS, 68 translated: 16 of them with an alternative the
-        // translation left out, a field or a kind of event, and 117 not taken.
-        assert_eq!(totals("elastic"), [68, 117, 52, 16, 117]);
-        // Of Elastic's 278 behaviour rules for macOS, 58 translated: 11 of them with an
-        // alternative the translation left out, and 220 not taken.
-        assert_eq!(totals("elastic-behaviour"), [58, 220, 47, 11, 220]);
+        // Of Elastic's 185 rules for macOS, 75 translated: 16 of them with an alternative the
+        // translation left out, a field or a kind of event, and 110 not taken.
+        assert_eq!(totals("elastic"), [75, 110, 59, 16, 110]);
+        // Of Elastic's 278 behaviour rules for macOS, 61 translated: 11 of them with an
+        // alternative the translation left out, and 217 not taken.
+        assert_eq!(totals("elastic-behaviour"), [61, 217, 50, 11, 217]);
         assert_eq!(
             s.totals,
             Some(v1::RuleTotals {
-                shipped: 201,
-                not_taken: 337,
-                evaluated: 173,
+                shipped: 211,
+                not_taken: 327,
+                evaluated: 183,
                 in_part: 28,
-                not_evaluated: 337
+                not_evaluated: 327
             })
         );
         let ids = |key: &str, source: &str, events: &str| -> Vec<String> {
@@ -2649,16 +2659,16 @@ mod tests {
         assert_eq!(ids("in_part", "sigma", CATEGORY), [RENAMED_MESHAGENT]);
         // The five rules for file events, each evaluated in full over files created or renamed.
         assert_eq!(ids("evaluated", "sigma", FILE_CATEGORY), FILE_RULES);
-        assert_eq!(ids("evaluated", "elastic", CATEGORY).len(), 48);
+        assert_eq!(ids("evaluated", "elastic", CATEGORY).len(), 55);
         assert_eq!(ids("evaluated", "elastic", FILE_CATEGORY).len(), 4);
-        assert_eq!(ids("evaluated", "elastic-behaviour", CATEGORY).len(), 45);
+        assert_eq!(ids("evaluated", "elastic-behaviour", CATEGORY).len(), 48);
         assert_eq!(
             ids("evaluated", "elastic-behaviour", FILE_CATEGORY).len(),
             2
         );
         assert_eq!(
             (rules.evaluated(Kind::Process), rules.evaluated(Kind::File)),
-            (69 + 48 + 45, 5 + 4 + 2)
+            (69 + 55 + 48, 5 + 4 + 2)
         );
         // No two rules share an id: the store counts matches by a rule's id.
         let all: Vec<&str> = rules
@@ -2712,7 +2722,8 @@ mod tests {
     }
 
     /// One sample of `tests/elastic/samples.jsonl` or `tests/elastic-behaviour/samples.jsonl`
-    /// as the event level would record it.
+    /// as the event level would record it: a start that names its parent's arguments has its
+    /// parent found by its own start, and one that does not, at its fork with them not known.
     pub(super) enum Sample {
         Start(ProcessStart),
         File(FileEvent),
@@ -2722,25 +2733,35 @@ mod tests {
         pub(super) fn of(e: &Json) -> Sample {
             let text = |k: &str| e[k].as_str().map(str::to_string);
             let number = |k: &str| e[k].as_i64();
+            let texts = |k: &str| -> Option<Vec<String>> {
+                let a = e[k].as_array()?.iter();
+                Some(a.map(|a| a.as_str().unwrap().to_string()).collect())
+            };
             match e["kind"].as_str().unwrap() {
-                "exec" => Sample::Start(parented(ProcessStart {
-                    executable: text("executable").unwrap(),
-                    args: e["args"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|a| a.as_str().unwrap().to_string())
-                        .collect(),
-                    parent_executable: text("parent_executable"),
-                    working_directory: text("working_directory"),
-                    // The behaviour set's samples give no pid, which no rule reads.
-                    pid: number("pid").unwrap_or_default(),
-                    parent_pid: number("parent_pid"),
-                    user_id: number("user_id"),
-                    signing_id: text("signing_id"),
-                    team_id: text("team_id"),
-                    ..ProcessStart::default()
-                })),
+                "exec" => {
+                    let s = parented(ProcessStart {
+                        executable: text("executable").unwrap(),
+                        args: e["args"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|a| a.as_str().unwrap().to_string())
+                            .collect(),
+                        parent_executable: text("parent_executable"),
+                        working_directory: text("working_directory"),
+                        // The behaviour set's samples give no pid, which no rule reads.
+                        pid: number("pid").unwrap_or_default(),
+                        parent_pid: number("parent_pid"),
+                        user_id: number("user_id"),
+                        signing_id: text("signing_id"),
+                        team_id: text("team_id"),
+                        ..ProcessStart::default()
+                    });
+                    Sample::Start(match texts("parent_args") {
+                        Some(a) => own_start(&s, &a.iter().map(String::as_str).collect::<Vec<_>>()),
+                        None => s,
+                    })
+                }
                 kind => Sample::File(FileEvent {
                     action: crate::events::FILE_KINDS
                         .into_iter()
@@ -2766,9 +2787,9 @@ mod tests {
         let starts = samples_match_as_the_reference_said(
             &ELASTIC,
             include_str!("../tests/elastic/samples.jsonl"),
-            68,
+            75,
         );
-        assert_eq!(starts, (358, 9));
+        assert_eq!(starts, (400, 9));
     }
 
     #[test]
@@ -2779,19 +2800,21 @@ mod tests {
         let starts = samples_match_as_the_reference_said(
             &ELASTIC_BEHAVIOUR,
             include_str!("../tests/elastic-behaviour/samples.jsonl"),
-            58,
+            61,
         );
-        assert_eq!(starts, (320, 10));
+        assert_eq!(starts, (338, 10));
     }
 
     /// Every sample matches exactly the rules of `source` the reference said, and every one of
     /// its `translated` rules is held to a sample it must match and one of its kind it must not.
-    /// A start whose image before the `exec` the reference read as its parent is judged with that
-    /// image found as its parent, at its fork and by its own start, and answers the same, nothing
-    /// left not judged. One that names no such image has its parent not found: a rule never says
-    /// match where the reference, reading the parent as absent, said no match, nor no match where
-    /// it said match. Returns how many starts were judged with a parent found, and how many with
-    /// none.
+    /// A start whose parent the reference read is judged with that parent found, at its fork and
+    /// by its own start. Where the sample names the parent's arguments, found by its own start
+    /// with them it answers the same, nothing left not judged; with them not known, a rule that
+    /// reads them never says match where the reference said no match, nor no match where it said
+    /// match. Where the sample names none, the rules that do not read them answer the same, at its
+    /// fork and by its own start with invented arguments. One that names no parent has it not
+    /// found, and answers the same way as arguments not known. Returns how many starts were
+    /// judged with a parent found, and how many with none.
     fn samples_match_as_the_reference_said(
         source: &'static Source,
         samples: &str,
@@ -2808,6 +2831,31 @@ mod tests {
                 .map(|m| m.meta.name.clone())
                 .collect()
         };
+        let reads: BTreeSet<String> = rules
+            .rules
+            .iter()
+            .filter(|l| std::ptr::eq(l.source, source) && l.reads_parent_args())
+            .map(|l| l.meta.as_ref().unwrap().name.clone())
+            .collect();
+        // What a judgement must say of the rules, by what it knows of the parent's arguments.
+        let agrees = |s: &ProcessStart, args: Args, expected: &BTreeSet<String>| {
+            let j = rules.judge(s);
+            let (got, open) = (mine(&j.matched), mine(&j.not_judged));
+            let others = |x: &BTreeSet<String>| x - &reads;
+            let ok = match args {
+                Args::Known => got == *expected && open.is_empty(),
+                Args::NotKnown => {
+                    others(&got) == others(expected)
+                        && open.is_subset(&reads)
+                        && got.is_subset(expected)
+                        && expected.is_subset(&(&got | &open))
+                }
+                Args::Invented => others(&got) == others(expected) && open.is_empty(),
+            };
+            (!ok).then(|| {
+                format!("{args:?}: expected {expected:?}, matched {got:?}, not judged {open:?}")
+            })
+        };
         for line in samples.lines() {
             let sample: Json = serde_json::from_str(line).unwrap();
             let expected: BTreeSet<String> = sample["matches"]
@@ -2820,15 +2868,20 @@ mod tests {
             let kind = match &event {
                 Sample::Start(s) if s.parent_executable.is_some() => {
                     found += 1;
-                    for s in [s.clone(), own_start(s, &["sh", "-c", "x"])] {
-                        let j = rules.judge(&s);
-                        let got = mine(&j.matched);
-                        if got != expected || !mine(&j.not_judged).is_empty() {
-                            differ.push(format!(
-                                "{}: expected {expected:?}, matched {got:?}, not judged {:?}",
-                                sample["event"],
-                                mine(&j.not_judged)
-                            ));
+                    let judged = if s.parent_seen.as_deref().is_some_and(|p| p.args.is_some()) {
+                        [
+                            (s.clone(), Args::Known),
+                            (parented(s.clone()), Args::NotKnown),
+                        ]
+                    } else {
+                        [
+                            (s.clone(), Args::NotKnown),
+                            (own_start(s, &["sh", "-c", "x"]), Args::Invented),
+                        ]
+                    };
+                    for (s, args) in judged {
+                        if let Some(d) = agrees(&s, args, &expected) {
+                            differ.push(format!("{}: {d}", sample["event"]));
                         }
                     }
                     Kind::Process
@@ -2880,6 +2933,15 @@ mod tests {
         assert_eq!(matched, all);
         assert_eq!(missed, all);
         (found, not_found)
+    }
+
+    /// What a judgement of a sample knows of its parent's arguments: the sample's, none, or
+    /// invented ones where the sample names none.
+    #[derive(Clone, Copy, Debug)]
+    enum Args {
+        Known,
+        NotKnown,
+        Invented,
     }
 
     /// The start with its parent found by its own start, whose arguments are `args`.
@@ -4594,10 +4656,10 @@ mod tests {
             .iter()
             .filter(|r| level(r) == "not_stated")
             .collect();
-        assert_eq!(none.len(), 47);
+        assert_eq!(none.len(), 50);
         assert!(none.iter().all(|r| r["source"] == "elastic-behaviour"));
         assert!(
-            evaluated[evaluated.len() - 47..]
+            evaluated[evaluated.len() - 50..]
                 .iter()
                 .all(|r| level(r) == "not_stated")
         );
@@ -4639,12 +4701,12 @@ mod tests {
         assert_eq!(
             lines[..6],
             [
-                "Immunity Core evaluates 173 published rules in full and 28 in part; 337 it cannot yet",
+                "Immunity Core evaluates 183 published rules in full and 28 in part; 327 it cannot yet",
                 "",
                 "  Source                     In full  In part  Not evaluated",
                 "  SigmaHQ's rule set              74        1              0",
-                "  Elastic's detection rules       52       16            117",
-                "  Elastic's behaviour rules       47       11            220",
+                "  Elastic's detection rules       59       16            110",
+                "  Elastic's behaviour rules       50       11            217",
             ],
             "{text}"
         );
@@ -4667,12 +4729,12 @@ mod tests {
             })
             .filter(|r| r.contains(&"in full"))
             .collect();
-        assert_eq!(full.len(), 173);
+        assert_eq!(full.len(), 183);
         let first_silent = full
             .iter()
             .position(|r| r[0] == "not stated")
             .expect("rules of a set that states no level");
-        assert_eq!(full.len() - first_silent, 47);
+        assert_eq!(full.len() - first_silent, 50);
         assert!(full[first_silent..].iter().all(|r| r[0] == "not stated"));
         assert!(
             full.iter()
@@ -5096,8 +5158,10 @@ mod tests {
         for (image, args, parent) in translated {
             base.push(start(image, args, parent));
         }
-        // Elastic's behaviour rules meet the kept samples they match, the reference's events.
-        for line in include_str!("../tests/elastic-behaviour/samples.jsonl").lines() {
+        // Elastic's rules of both sets meet the kept samples they match, the reference's events:
+        // a rule that reads a parent's arguments meets only a start that names them.
+        let behaviour = include_str!("../tests/elastic-behaviour/samples.jsonl").lines();
+        for line in behaviour.chain(include_str!("../tests/elastic/samples.jsonl").lines()) {
             let sample: Json = serde_json::from_str(line).unwrap();
             if sample["matches"].as_array().is_some_and(Vec::is_empty) {
                 continue;
@@ -5169,6 +5233,7 @@ mod tests {
                 s.executable.clone(),
                 s.args.clone(),
                 s.parent_executable.clone(),
+                s.parent_seen.as_deref().and_then(|p| p.args.clone()),
             ))
         });
         let mut seen = BTreeSet::new();

@@ -14060,7 +14060,7 @@ fn each_link_on_the_summary_shows_what_its_label_says_first_thing_on_arrival() {
 fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_while_nothing_feeds_them()
  {
     /// The rules checked in full that read a program start's parent.
-    const PARENT_RULES: usize = 50;
+    const PARENT_RULES: usize = 60;
     // The pages list the published rules. While the event level does not run nothing
     // feeds them program starts: no page says a rule is watching, a rule that is not checked
     // is never listed among the checked, and the counts are the status's. Once it runs, the
@@ -14295,12 +14295,12 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
         .find(|(p, _)| p.ends_with("view/rules.html"))
         .unwrap()
         .1;
-    let told = "The event level is on, so 173 of them are watching this Mac: 162 every program start and 11 every file created or renamed; 28 more are checked in part.";
+    let told = "The event level is on, so 183 of them are watching this Mac: 172 every program start and 11 every file created or renamed; 28 more are checked in part.";
     assert!(page.contains(told), "{page}");
     assert!(!page.contains(unwatched), "{page}");
     let summary = section(&pages[0].1, "as-it-happens");
     assert!(
-        summary.contains("data-live=\"watching\">173</span>")
+        summary.contains("data-live=\"watching\">183</span>")
             && summary.contains(
                 "<span class=\"ss\" data-live=\"files\">1 file event checked in the last day</span>"
             ),

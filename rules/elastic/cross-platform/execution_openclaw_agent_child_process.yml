@@ -1,0 +1,20 @@
+title: "Execution via OpenClaw Agent"
+id: "a7c3e8f2-4b19-4d6a-9e5c-8f1a2b3c4d5e"
+status: "test"
+description: "Detects suspicious child process execution from the OpenClaw, Moltbot, or Clawdbot AI coding agents running via Node.js.\nThese tools can execute arbitrary shell commands through skills or prompt injection attacks. Malicious skills from\npublic registries like ClawHub have been observed executing obfuscated download-and-execute commands targeting\ncryptocurrency wallets and credentials. This rule identifies shells, scripting interpreters, and common LOLBins spawned\nby these AI agents."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/execution_openclaw_agent_child_process.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2026-02-02"
+modified: "2026-09-25"
+tags: ["attack.t1059.001", "attack.t1059.002", "attack.t1059.003", "attack.t1059.004", "attack.t1059.006", "attack.t1059.007", "attack.t1071.001", "attack.t1105", "attack.t1140", "attack.t1218.011"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.parent.name": ["node", "node.exe"]}
+  s2: {"process.parent.command_line": ["*openclaw*", "*moltbot*", "*clawdbot*"]}
+  s3: {"process.name": ["bash", "sh", "zsh", "bash.exe", "cmd.exe", "powershell.exe", "curl.exe", "curl", "base64", "xattr", "osascript", "python*", "chmod", "certutil.exe", "rundll32.exe"]}
+  s4: {"process.args|contains|cased": ["\u0000ip neigh show\u0000", "\u0000arp -a -n -l\u0000", "\u0000ip neighbor show dev wlan0\u0000", "\u0000ip neighbor show dev eth0\u0000", "\u0000arp -a | findstr /C:---\u0000"]}
+  s5: {"process.args|exists": true}
+  condition: "(s1 and s2 and s3 and (s5 and not s4))"
+level: "medium"
+elastic: {"rule_id": "a7c3e8f2-4b19-4d6a-9e5c-8f1a2b3c4d5e", "severity": "medium", "risk_score": 47, "query_sha256": "ff94ef8adf2006b9a0830e2f4b63406bd64adb723e3c87e56399347460d3f51e", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.args"], "folded_fields": []}

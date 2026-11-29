@@ -1,0 +1,30 @@
+title: "Elastic Agent Service Terminated"
+id: "b627cd12-dac4-11ec-9582-f661ea17fbcd"
+status: "test"
+description: "Identifies the Elastic endpoint agent has stopped and is no longer running on the host. Adversaries may attempt to\ndisable security monitoring tools in an attempt to evade detection or prevention capabilities during an intrusion. This\nmay also indicate an issue with the agent itself and should be addressed to ensure defensive measures are back in a\nstable state."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_elastic_agent_service_terminated.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2022-05-23"
+modified: "2026-09-18"
+tags: ["attack.t1489", "attack.t1562.001"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name": ["net.exe", "sc.exe", "wmic.exe", "powershell.exe", "taskkill.exe", "PsKill.exe", "ProcessHacker.exe"]}
+  s2: {"process.args|contains": ["\u0000stopservice\u0000", "\u0000uninstall\u0000", "\u0000stop\u0000", "\u0000disabled\u0000", "\u0000Stop-Process\u0000", "\u0000terminate\u0000", "\u0000suspend\u0000"]}
+  s3: {"process.args|contains": ["\u0000elasticendpoint\u0000", "\u0000Elastic Agent\u0000", "\u0000elastic-agent\u0000", "\u0000elastic-endpoint\u0000"]}
+  s4: {"process.name|cased": ["systemctl", "service", "chkconfig", "update-rc.d"]}
+  s5: {"process.args|contains": ["\u0000elastic-agent\u0000", "\u0000elastic-agent.service\u0000", "\u0000ElasticEndpoint\u0000"]}
+  s6: {"process.args|contains": ["\u0000stop\u0000", "\u0000disable\u0000", "\u0000remove\u0000", "\u0000off\u0000", "\u0000kill\u0000", "\u0000mask\u0000"]}
+  s7: {"process.parent.executable": ["/opt/Elastic/Agent/data/elastic-agent-*/components/previous/elastic-endpoint"]}
+  s8: {"process.parent.executable|exists": true}
+  s9: {"process.parent.args|contains": ["\u0000uninstall\u0000"]}
+  s10: {"process.parent.args|exists": true}
+  s11: {"process.parent.args|contains": ["\u0000--keepstate\u0000"]}
+  s12: {"process.name|cased": ["pkill", "killall", "kill"]}
+  s13: {"process.args|contains": ["\u0000elastic-agent\u0000", "\u0000elastic-endpoint\u0000"]}
+  s14: {"process.name": ["kextunload"]}
+  s15: {"process.args|contains": ["\u0000com.apple.iokit.EndpointSecurity\u0000"]}
+  condition: "((s1 and s2 and s3) or (s4 and s5 and s6 and ((s8 and not s7) or (s10 and not s9) or (s10 and not s11))) or (s12 and s13) or (s14 and s15))"
+level: "medium"
+elastic: {"rule_id": "b627cd12-dac4-11ec-9582-f661ea17fbcd", "severity": "medium", "risk_score": 47, "query_sha256": "b0190593e90b6e1b3bd5edfa5fe02c8ecd8db4abde059765bd5c51332500b3fa", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.parent.args", "process.parent.executable"], "folded_fields": []}

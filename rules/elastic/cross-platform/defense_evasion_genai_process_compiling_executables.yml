@@ -11,18 +11,22 @@ tags: ["attack.t1027.004", "attack.t1587.001"]
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
   s1: {"process.parent.name|cased": ["ollama.exe", "ollama", "Ollama", "textgen.exe", "textgen", "text-generation-webui.exe", "oobabooga.exe", "lmstudio.exe", "lmstudio", "LM Studio", "claude.exe", "claude", "Claude", "cursor.exe", "cursor", "Cursor", "Cursor Helper", "Cursor Helper (Plugin)", "copilot.exe", "copilot", "Copilot", "codex.exe", "codex", "Jan", "jan.exe", "jan", "Jan Helper", "gpt4all.exe", "gpt4all", "GPT4All", "gemini-cli.exe", "gemini-cli", "genaiscript.exe", "genaiscript", "grok.exe", "grok", "qwen.exe", "qwen", "koboldcpp.exe", "koboldcpp", "KoboldCpp", "llama-server", "llama-cli"]}
-  s2: {"process.name|cased": ["pyinstaller", "py2exe", "cx_Freeze", "nuitka", "pyarmor", "pkg"]}
-  s3: {"process.name|cased": ["gcc", "g++", "clang", "clang++", "cl.exe"]}
-  s4: {"process.command_line": ["*-o *"]}
-  s5: {"process.command_line": ["*.c *", "*.c", "*.cpp *", "*.cpp", "*.cc *", "*.cc", "*.m *", "*.m"]}
-  s6: {"process.command_line": ["*git*"]}
-  s7: {"process.name|cased": ["go"]}
-  s8: {"process.args|contains|cased": ["\u0000build\u0000"]}
-  s9: {"process.name|cased": ["cargo"]}
-  s10: {"process.name|cased": ["rustc"]}
-  s11: {"process.name|cased": ["csc.exe", "vbc.exe", "msbuild.exe"]}
-  s12: {"process.name|cased": ["dotnet"]}
-  s13: {"process.name|cased": ["javac"]}
-  condition: "(s1 and (s2 or (s3 and s4 and s5 and not s6) or (s7 and s8) or (s9 and s8) or (s10 and s4) or s11 or (s12 and s8) or s13))"
+  s2: {"process.parent.name|cased": ["node.exe", "node", "deno.exe", "deno"]}
+  s3: {"process.parent.command_line": ["*mcp-server*", "*@modelcontextprotocol*", "*langchain*", "*autogpt*", "*babyagi*", "*agentgpt*", "*crewai*", "*semantic-kernel*", "*llama-index*", "*haystack*"]}
+  s4: {"process.parent.name": ["python*"]}
+  s5: {"process.parent.command_line": ["*langchain*", "*autogpt*", "*babyagi*", "*agentgpt*", "*crewai*", "*semantic-kernel*", "*llama-index*", "*haystack*"]}
+  s6: {"process.name|cased": ["pyinstaller", "py2exe", "cx_Freeze", "nuitka", "pyarmor", "pkg"]}
+  s7: {"process.name|cased": ["gcc", "g++", "clang", "clang++", "cl.exe"]}
+  s8: {"process.command_line": ["*-o *"]}
+  s9: {"process.command_line": ["*.c *", "*.c", "*.cpp *", "*.cpp", "*.cc *", "*.cc", "*.m *", "*.m"]}
+  s10: {"process.command_line": ["*git*"]}
+  s11: {"process.name|cased": ["go"]}
+  s12: {"process.args|contains|cased": ["\u0000build\u0000"]}
+  s13: {"process.name|cased": ["cargo"]}
+  s14: {"process.name|cased": ["rustc"]}
+  s15: {"process.name|cased": ["csc.exe", "vbc.exe", "msbuild.exe"]}
+  s16: {"process.name|cased": ["dotnet"]}
+  s17: {"process.name|cased": ["javac"]}
+  condition: "((s1 or (s2 and s3) or (s4 and s5)) and (s6 or (s7 and s8 and s9 and not s10) or (s11 and s12) or (s13 and s12) or (s14 and s8) or s15 or (s16 and s12) or s17))"
 level: "medium"
-elastic: {"rule_id": "b2c3d4e5-f6a7-8901-bcde-f123456789ab", "severity": "medium", "risk_score": 47, "query_sha256": "459db0d62607e803088dd6eb34efbc41a4db248bc9acf0cd64fc47dd72526eac", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.parent.command_line"], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}
+elastic: {"rule_id": "b2c3d4e5-f6a7-8901-bcde-f123456789ab", "severity": "medium", "risk_score": 47, "query_sha256": "459db0d62607e803088dd6eb34efbc41a4db248bc9acf0cd64fc47dd72526eac", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}
