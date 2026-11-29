@@ -5010,11 +5010,12 @@ fn installing_again_keeps_the_installed_cap_and_never_one_that_is_broken_or_too_
 }
 
 #[test]
-fn a_folder_the_installer_makes_is_never_open_to_other_accounts_whatever_umask_it_was_given() {
+fn a_folder_the_installer_makes_is_never_writable_by_other_accounts_whatever_umask_it_was_given() {
     // A root caller with umask 000 would leave a new folder of the collector writable by every
     // account between the mkdir and the chmod. The installer's own umask and its loop over its
     // folders, run by /bin/sh as an ordinary user over an invented root, with the mode of each
-    // folder taken as mkdir left it and the steps after it skipped.
+    // folder taken as mkdir left it and the steps after it skipped: 755, which other accounts
+    // may enter and list but never write into.
     let dir = Dir::new("umask");
     let modes = dir.0.join("modes");
     let code = format!(

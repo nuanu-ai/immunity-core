@@ -2111,8 +2111,9 @@ fn survey(args: &ServersArgs) -> Result<Survey, Box<dyn Error>> {
 /// to the store. Reads local files and the store; never writes to the store and never runs
 /// ssh.
 fn servers_cmd(args: &ServersArgs) -> Result<(), Box<dyn Error>> {
-    // With the lock held by another, what stands on disk is left as it is: every statement
-    // writes the script again or removes it itself. The servers are listed either way.
+    // With the lock held by another, what stands on disk is left as it is and never offered to
+    // run: a statement that could neither write it again nor remove it leaves it older than the
+    // store. The servers are listed either way.
     let (s, written) = write_sweep(args)?;
     let (offered, rest): (Vec<&ServerRow>, Vec<&ServerRow>) =
         s.rows.iter().partition(|r| !r.offered.is_empty());
@@ -2172,6 +2173,7 @@ fn servers_cmd(args: &ServersArgs) -> Result<(), Box<dyn Error>> {
         spare: s.machines.iter().map(|m| m.len() as u64 - 1).sum(),
         never_read: s.rows.iter().filter(|r| !r.read).count() as u64,
         folder: known::whole(&s.dir.display().to_string()),
+        // A script not written now is not offered to run (`lists::servers`).
         not_written: (!written).then(|| SWEEP_HELD.to_string()),
         // The script's path as the shell reads it back, or where it is when that cannot be shown.
         sweep_command: format!(
@@ -6304,6 +6306,58 @@ mod tests {
         std::fs::remove_file(&script).unwrap();
         assert_eq!(rewrite_sweep(&args).unwrap(), 0);
         assert!(script.exists());
+    }
+
+    #[test]
+    fn a_sweep_script_written_after_waiting_for_the_run_lock_never_visits_a_machine_set_aside_while_it_waited()
+     {
+        // What the script visits is read under the run lock, so a statement committed while the
+        // writer waits for the lock is in what it writes.
+        let dir = crate::common::Scratch::new("sweep-after-wait");
+        let args = || ServersArgs {
+            store: dir.join("store.db"),
+            home: dir.join("home"),
+            tailscale: Some(dir.join("no-tailscale")),
+        };
+        let store = args().store;
+        drop(store::open_or_make(&store).unwrap());
+        std::fs::create_dir_all(dir.join("home/.ssh")).unwrap();
+        std::fs::write(dir.join("home/.ssh/config"), "Host web-1\nHost db-1\n").unwrap();
+        let held = store::lock_run(&home(&store)).unwrap().unwrap();
+        let started = std::time::Instant::now();
+        let (go, went) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn({
+            let args = args();
+            move || {
+                go.send(()).unwrap();
+                write_sweep(&args)
+                    .map(|(_, written)| written)
+                    .map_err(|e| e.to_string())
+            }
+        });
+        went.recv().unwrap();
+        // Long enough for the writer to be inside `write_sweep`, far inside `LOCK_WAIT`.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        store::write_held(&store, |tx| -> Result<_, Outcome> {
+            store::put_entity(tx, "machine:db-1")?;
+            Ok(owner::say(
+                tx,
+                "machine:db-1",
+                &["machine:db-1".to_string()],
+                owner::RETIRED,
+                "moved",
+                crate::findings::Via::Command,
+                1_767_412_800, // 2026-01-03 04:00:00 UTC
+                "owner-1",
+            )?)
+        })
+        .unwrap();
+        drop(held);
+        assert!(started.elapsed() < store::LOCK_WAIT);
+        assert_eq!(writer.join().unwrap(), Ok(true));
+        let script = std::fs::read_to_string(home(&store).join("sweep/sweep.sh")).unwrap();
+        assert!(script.contains("\nweb-1\n"), "{script}");
+        assert!(!script.contains("db-1"), "{script}");
     }
 
     #[test]

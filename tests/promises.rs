@@ -1900,9 +1900,9 @@ fn the_program_never_runs_ssh() {
 #[test]
 fn immunity_servers_under_a_held_run_lock_leaves_the_script_untouched_and_says_so() {
     // While another check or command holds the store, a script put together now could be older
-    // than a statement being committed. Every statement writes the script again or removes it
-    // itself, so what stands is left as it is, the answer says it was not written, and the
-    // servers are still listed.
+    // than a statement being committed, so what stands is left as it is. The answer says it was
+    // not written, never offers to run it, since it may be older than a statement the store
+    // holds, and still lists the servers.
     let h = Home::new("servers-held", Some(SSH_CONFIG), None);
     let script = put(&h.dir.0.join("store"), "sweep/sweep.sh", "# as it was\n");
     let folder = std::fs::File::open(h.dir.0.join("store")).unwrap();
@@ -1917,6 +1917,7 @@ fn immunity_servers_under_a_held_run_lock_leaves_the_script_untouched_and_says_s
         "{printed}"
     );
     assert!(printed.contains("offered for the sweep"), "{printed}");
+    assert!(!printed.contains("→ sh "), "{printed}");
     assert!(h.servers().contains("Wrote probe.sh and sweep.sh to"));
     assert_ne!(std::fs::read_to_string(&script).unwrap(), "# as it was\n");
 }

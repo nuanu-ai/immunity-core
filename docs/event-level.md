@@ -14,7 +14,7 @@ The installer copies the removal script into the collector's folder, so removing
 sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall"
 ```
 
-`scripts/event-level/uninstall` in a checkout does the same. Run the installer and the removal script one at a time: a removal that overlaps an install can delete the programs the install has just loaded. Both scripts take a job that `launchctl print` does not show, for whatever reason, as one not loaded, so a removal that cannot ask launchd about a job deletes its files, leaves it loaded in launchd until the Mac starts again, and still says it removed the collector.
+`scripts/event-level/uninstall` in a checkout does the same. Run the installer and the removal script one at a time: a removal that overlaps an install can delete the programs the install has just loaded. Both scripts take a job that `launchctl print` does not show, for whatever reason, as one not loaded, so a removal that cannot ask launchd about a job deletes its files, may leave it loaded in launchd, and still says it removed the collector; a second removal then says nothing was installed.
 
 A package installer can run `/bin/sh install --reader <uid>` directly as root. The uid selects the account that can read the log and must be between 500 and 2147483647. The installer looks up that account in the directory service. If you omit `--reader`, it uses the account that ran `sudo`. A nonnumeric or out-of-range uid gives the usage and exit code 64. A uid with no account gives exit code 1. These checks run before installation changes any files.
 
