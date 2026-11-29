@@ -1334,6 +1334,25 @@ fn a_log_file_is_kept_one_day_and_what_the_root_side_prints_stays_small() {
 }
 
 #[test]
+fn what_eslogger_prints_after_its_file_is_trimmed_reaches_the_file_that_is_read() {
+    // launchd holds eslogger.err open for appending. A file trimmed by a rename would leave it
+    // writing into one with no name, and a refusal printed after would never be seen.
+    let dir = Dir::new("trim-in-place");
+    let log = dir.0.join("log");
+    std::fs::create_dir_all(&log).unwrap();
+    let err = log.join("eslogger.err");
+    std::fs::write(&err, "x".repeat(70_000)).unwrap();
+    let mut held = std::fs::OpenOptions::new().append(true).open(&err).unwrap();
+    let out = tidy(&log, CAP);
+    assert!(out.status.success(), "{out:?}");
+    std::io::Write::write_all(&mut held, b"ES_NEW_CLIENT_RESULT_ERR_NOT_PERMITTED\n").unwrap();
+    let kept = std::fs::read_to_string(&err).unwrap();
+    assert_eq!(kept.len(), 16384 + 39, "{}", kept.len());
+    assert!(kept.ends_with("xES_NEW_CLIENT_RESULT_ERR_NOT_PERMITTED\n"));
+    assert!(!log.join("eslogger.err.new").exists());
+}
+
+#[test]
 fn the_file_being_written_is_never_deleted_by_age_after_a_mac_slept_for_more_than_a_day() {
     // Asleep for more than a day, the file being written was last written more than a day ago.
     // Deleted, the writer would write on into a file with no name and its lines would be lost.
@@ -4084,6 +4103,18 @@ fn cap_code(script: &str) -> (i32, String, String) {
 /// whether a collector ran before. `account` is shell code run before the steps that sets
 /// `user`, the account that may read the log. Its exit code, its stderr and the steps it took.
 fn install_steps(dir: &Dir, fail_at: &str, running: bool, account: &str) -> (i32, String, String) {
+    let (code, err, log, _) = install_daemons(dir, fail_at, running, account);
+    (code, err, log)
+}
+
+/// The same, and the launch daemons left in the stand-in for /Library/LaunchDaemons: the three
+/// of the collector that ran before when `running`, and each the install's step copies there.
+fn install_daemons(
+    dir: &Dir,
+    fail_at: &str,
+    running: bool,
+    account: &str,
+) -> (i32, String, String, Vec<String>) {
     let fail = install_part("left=\nfail() {", "# BEGIN the arguments\n");
     let steps = install_part(
         "# What can fail without touching the collector that runs now",
@@ -4099,12 +4130,18 @@ TOP="$T/top"; LIB="$TOP/event-level"; RUN="$LIB/run"; LOG="$LIB/log"; FIFO="$RUN
 DAEMONS="$T/daemons"; TIDY="$DAEMONS/ai.nuanu.immunity.core.event-tidy.plist"; here="$T/here"
 LABELS='ai.nuanu.immunity.core.event-filter ai.nuanu.immunity.core.eslogger ai.nuanu.immunity.core.event-tidy'
 {files}cap=2147483648
+/bin/mkdir -p "$DAEMONS"
+[ "$RUNNING" = 0 ] || for l in $LABELS; do : >"$DAEMONS/$l.plist"; done
 {fail}
 {account}
 step() {{
     echo "$*" >>"$T/log"
     case "$*" in *"$FAILAT"*) fail "this step failed, and the install stopped here: $*" ;; esac
     case $1 in launchctl_) "$@" ;; esac
+    case $1 in /usr/bin/install)
+        for to; do :; done
+        case $to in "$DAEMONS"/*) : >"$to" ;; esac
+    esac
 }}
 launchctl_() {{
     case $1 in
@@ -4126,11 +4163,16 @@ echo "left=[$left]" >>"$T/log"
         .output()
         .unwrap();
     let log = std::fs::read_to_string(t.join("log")).unwrap_or_default();
+    let mut daemons: Vec<String> = (std::fs::read_dir(t.join("daemons")).unwrap())
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    daemons.sort();
     std::fs::remove_dir_all(&t).unwrap();
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8(out.stderr).unwrap(),
         log,
+        daemons,
     )
 }
 
@@ -4650,6 +4692,43 @@ fn an_install_that_fails_after_it_stopped_the_collector_says_what_it_left_and_on
             3,
             "{log}"
         );
+    }
+}
+
+#[test]
+fn an_install_that_fails_once_it_stopped_or_placed_the_collector_leaves_no_launch_daemon_to_start_at_the_next_boot()
+ {
+    // A launch daemon left in /Library/LaunchDaemons starts at the next boot, with the shipped cap
+    // when the cap was not yet written. Once the install has stopped the collector, or a first
+    // install has put a launch daemon in place, a failure removes all three, so what it says,
+    // that nothing is recorded until it runs again, holds after a restart too. A failure before
+    // that changes nothing.
+    let dir = Dir::new("install-daemons");
+    let t = dir.0.join("steps").display().to_string();
+    let all: Vec<String> = ["eslogger", "event-filter", "event-tidy"]
+        .map(|l| format!("ai.nuanu.immunity.core.{l}.plist"))
+        .to_vec();
+    let eslogger = format!("bootstrap system {t}/daemons/ai.nuanu.immunity.core.eslogger.plist");
+    for (step, running, stays) in [
+        ("/bin/mkdir", true, true),
+        ("find ", true, true),
+        ("launchctl_ bootout", true, false),
+        ("rotated.sh", true, false),
+        ("write_cap", true, false),
+        ("write_cap", false, false),
+        ("collects", false, false),
+        ("rotated.sh", false, false),
+        (eslogger.as_str(), true, false),
+        (eslogger.as_str(), false, false),
+    ] {
+        let (code, err, _, daemons) = install_daemons(&dir, step, running, SOMEONE);
+        assert_eq!(code, 1, "{step}: {err}");
+        let want: &[String] = if stays { &all } else { &[] };
+        assert_eq!(daemons, want, "{step} {running}: {err}");
+    }
+    for running in [true, false] {
+        let (code, err, _, daemons) = install_daemons(&dir, "nothing fails", running, SOMEONE);
+        assert_eq!((code, err.as_str(), daemons), (0, "", all.clone()));
     }
 }
 

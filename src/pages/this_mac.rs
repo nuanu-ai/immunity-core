@@ -46,7 +46,7 @@ fn about(what: &str) -> &'static str {
             "Code that applications not made by Apple keep in your Library folder, outside the application itself."
         }
         covered::DEPENDENCIES => {
-            "Packages your projects list in their crates.io, npm and PyPI lockfiles, compared at every check with the known vulnerabilities and malicious packages of those ecosystems."
+            "Packages your projects list in their crates.io, npm and PyPI lockfiles. Each check compares those it can read with the known vulnerabilities and malicious packages of those ecosystems."
         }
         _ => crate::autorun::about(what),
     }
@@ -248,6 +248,9 @@ pub fn page(r: &v1::Status, m: Option<&v1::Known>, now: i64) -> String {
 /// One section per kind of watched thing, then the running programs.
 fn kinds(out: &mut String, s: &Mac, r: &v1::Status, now: i64) -> Out {
     let mac = r.this_mac.clone().unwrap_or_default();
+    // The count of a kind, as the table of what is read above gives it.
+    let count_of =
+        |what: &str| (mac.watched.iter().find(|w| w.what == what)).map_or(0, |w| w.count);
     let watched_kinds = r.watched.as_ref().map_or(&[][..], |w| &w.kinds[..]);
     let full = v1::Completeness::Full as i32;
     for (count, what, _) in covered::watched() {
@@ -275,13 +278,13 @@ fn kinds(out: &mut String, s: &Mac, r: &v1::Status, now: i64) -> Out {
                     true => NONE_IN_FOUND,
                     false => NONE_FOUND,
                 };
-                files(out, s, as_, gap.as_deref(), none, now)?;
+                files(out, s, as_, (gap.as_deref(), count_of(what)), none, now)?;
             }
             Count::Installed(kind) => {
                 let whole = installed_whole(r, kind) == Some(true);
                 let readings = s.readings(integrity::READER, &[kind.to_string()]);
                 let gap = s.gap(whole, &readings, &[], now);
-                installed(out, s, kind, gap.as_deref())?;
+                installed(out, s, kind, (gap.as_deref(), count_of(what)))?;
             }
             Count::Dependencies => {
                 let n = (mac.watched.iter())
@@ -380,11 +383,29 @@ const INDICATOR_RULE: &str = "indicator.match";
 /// The rule about places read for the first time, which is about every watched kind.
 const FIRST_READ_RULE: &str = "watched.first-read";
 
+/// What a list cannot claim, and the count of its kind the page gives above it.
+type Head<'a> = (Option<&'a str>, u64);
+
+/// What a list says above it: what it cannot claim, else `none` for an empty one whose count is 0;
+/// and, when it lists fewer than its count, how many of how many, so a short list is never read
+/// as the whole and an empty one under a count is never "none".
+fn list_head(out: &mut String, (gap, count): Head, listed: usize, none: &str) {
+    coverage_of_list(out, gap, listed == 0 && count == 0, none);
+    if count > listed as u64 {
+        let _ = writeln!(
+            out,
+            "<p class=\"muted\">{} listed of {}.</p>",
+            grouped(listed as i64),
+            grouped(count as i64)
+        );
+    }
+}
+
 /// The watched files of one kind: where each is, when it was first seen and when its content last
 /// changed, from the answer's facts. Only checksums are kept, never content. `gap` is what the
 /// list cannot claim. An entry watched only for presence says so instead of when it changed, and
 /// one whose content the latest reading did not read says that.
-fn files(out: &mut String, s: &Mac, as_: &str, gap: Option<&str>, none: &str, now: i64) -> Out {
+fn files(out: &mut String, s: &Mac, as_: &str, gap: Head, none: &str, now: i64) -> Out {
     let of_kind: Vec<(&str, &v1::Assertion)> = (s.m.parts.iter())
         .filter_map(|p| {
             let seen = (s.values(&p.id_text, "watched_as").into_iter())
@@ -394,7 +415,7 @@ fn files(out: &mut String, s: &Mac, as_: &str, gap: Option<&str>, none: &str, no
             Some((p.id_text.as_str(), seen))
         })
         .collect();
-    coverage_of_list(out, gap, of_kind.is_empty(), none);
+    list_head(out, gap, of_kind.len(), none);
     if of_kind.is_empty() {
         return Ok(());
     }
@@ -466,7 +487,7 @@ struct Installed {
 /// The installed things of one kind, from the facts its reader holds of the answer's parts: name
 /// first, who signed it where that is known, version and where it is. `gap` is what the list
 /// cannot claim.
-fn installed(out: &mut String, s: &Mac, kind: &str, gap: Option<&str>) -> Out {
+fn installed(out: &mut String, s: &Mac, kind: &str, gap: Head) -> Out {
     let mut list: Vec<Installed> = Vec::new();
     for p in &s.m.parts {
         let of = |f: &&v1::Fact| {
@@ -515,7 +536,7 @@ fn installed(out: &mut String, s: &Mac, kind: &str, gap: Option<&str>) -> Out {
         list.push(t);
     }
     list.sort_by_key(|t| t.name.to_lowercase());
-    coverage_of_list(out, gap, list.is_empty(), NONE_FOUND);
+    list_head(out, gap, list.len(), NONE_FOUND);
     if list.is_empty() {
         return Ok(());
     }
@@ -1101,6 +1122,61 @@ mod tests {
         ] {
             assert!(!section(&r, &empty, kegs).contains(NONE_FOUND));
         }
+    }
+
+    /// No false calm: a list shorter than the count the page gives for its kind says how many it
+    /// lists of how many, and an empty one under a count above zero never says "None found here.",
+    /// even where its kind was read in full and fresh.
+    #[test]
+    fn a_list_shorter_than_its_count_says_how_many_of_how_many_and_never_none_under_a_count() {
+        let whole = v1::WatchedKind {
+            kind: watched::PROFILE.to_string(),
+            coverage: Some(v1::Completeness::Full as i32),
+            fresh: true,
+            ..Default::default()
+        };
+        let files = "shell startup files";
+        let counted = |n: u64| {
+            let mut r = status(vec![whole.clone()], vec![]);
+            r.this_mac.as_mut().unwrap().watched.push(v1::WatchedThing {
+                what: files.to_string(),
+                count: n,
+                how: "live".to_string(),
+            });
+            r
+        };
+        let empty = v1::Known::default();
+        let short = section(&counted(1_234), &empty, files);
+        assert!(
+            short.contains("<p class=\"muted\">0 listed of 1,234.</p>")
+                && !short.contains(NONE_FOUND),
+            "{short}"
+        );
+        let none = section(&counted(0), &empty, files);
+        assert!(
+            none.contains(NONE_FOUND) && !none.contains(" listed of "),
+            "{none}"
+        );
+        // Installed software the same.
+        let kegs = "Homebrew packages";
+        let mut r = status(
+            vec![],
+            vec![v1::IntegrityReading {
+                kind: crate::integrity::KEGS.to_string(),
+                completeness: v1::Completeness::Full as i32,
+                ..Default::default()
+            }],
+        );
+        r.this_mac.as_mut().unwrap().watched.push(v1::WatchedThing {
+            what: kegs.to_string(),
+            count: 2,
+            how: "hourly".to_string(),
+        });
+        let short = section(&r, &empty, kegs);
+        assert!(
+            short.contains("0 listed of 2.") && !short.contains(NONE_FOUND),
+            "{short}"
+        );
     }
 
     #[test]

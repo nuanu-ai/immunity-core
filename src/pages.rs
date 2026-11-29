@@ -610,7 +610,7 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
                             false => {
                                 by(&list, unknown).unwrap_or_else(|| Standing::none(esc(unknown)))
                             }
-                            true => Standing::read("none is known to be used in attacks"),
+                            true => Standing::read("none of these is known to be used in attacks"),
                         },
                     );
                 }
@@ -1648,7 +1648,7 @@ mod tests {
         assert_eq!(
             packages(&r),
             format!(
-                "{CALM}compared at every check · {link} · {CALM}none is known to be used in attacks"
+                "{CALM}compared at every check · {link} · {CALM}none of these is known to be used in attacks"
             )
         );
         // A feed not current, a package that cannot be told: compared, not at every check.
