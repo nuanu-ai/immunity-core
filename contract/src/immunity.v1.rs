@@ -4192,7 +4192,9 @@ pub struct EventLevel {
     #[prost(message, repeated, tag = "28")]
     pub no_longer_arriving: ::prost::alloc::vec::Vec<NoLongerArriving>,
 }
-/// A count since the latest finished full check, and over the last day.
+/// A count since the latest finished full check, and over the last day. `last_day` is summed from
+/// rows that each hold what was read in ten seconds, so it may also hold what was read up to ten
+/// seconds before the day began.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
