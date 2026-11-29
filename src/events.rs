@@ -1718,7 +1718,7 @@ impl Reader {
             return;
         }
         let budget = self.batch.bytes.saturating_add(budget);
-        let opened = match open(&self.root) {
+        let opened = match open(&self.root, Some((&mut self.left, &mut self.batch))) {
             Ok(opened) => opened,
             // Every file held leaves with the uninstall, never charged as deleted unread.
             Err(None) => {
@@ -1730,10 +1730,6 @@ impl Reader {
             }
             Err(Some((why, errno))) => return self.fail(why, errno),
         };
-        if let Err(e) = removed(&opened.dir, &mut self.left, &mut self.batch) {
-            let why = format!("{REMOVED} in the event level's log: {e}");
-            return self.fail(why, e.raw_os_error());
-        }
         self.settle(&opened.files, true);
         let Opened {
             installed_at,
@@ -3597,9 +3593,13 @@ fn unread(f: &LogFile, read: Option<(u64, u64)>) -> bool {
     }
 }
 
-/// Looks at the source without reading a line. `Err(None)` is a level not installed, `Err` with
-/// a reason one that is there and cannot be read.
-fn open(root: &Path) -> Result<Opened, Option<(String, Option<i32>)>> {
+/// Looks at the source without reading a line, taking in the root side's notes of deletions into
+/// `notes`, a reader's frontier and batch, when given (`removed`). `Err(None)` is a level not
+/// installed, `Err` with a reason one that is there and cannot be read.
+fn open(
+    root: &Path,
+    notes: Option<(&mut Left, &mut Batch)>,
+) -> Result<Opened, Option<(String, Option<i32>)>> {
     let plist = root.join(PLIST);
     let daemon = match std::fs::metadata(&plist) {
         Ok(m) => m,
@@ -3611,6 +3611,16 @@ fn open(root: &Path) -> Result<Opened, Option<(String, Option<i32>)>> {
     };
     let collects = collects(root, &daemon);
     let dir = root.join(LOG);
+    // The notes are read before the folder is listed: tidy.sh unlinks a file and then appends its
+    // note (`remove()`), so a note read here names a file unlinked already, which the listing
+    // cannot hold. Listed first, the file would be read again from its start once its note let
+    // its place go.
+    if let Some((left, batch)) = notes {
+        removed(&dir, left, batch).map_err(|e| {
+            let why = format!("{REMOVED} in the event level's log: {e}");
+            Some((why, e.raw_os_error()))
+        })?;
+    }
     let (mut files, foreign) =
         list(&dir).map_err(|e| Some((format!("the event level's log: {e}"), e.raw_os_error())))?;
     for i in 0..files.len() {
@@ -4870,7 +4880,7 @@ pub struct Looked {
 
 /// Looks at the source at `now` for `immunity matches`, as a reading does before it reads.
 pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<Source> {
-    let opened = match open(root) {
+    let opened = match open(root, None) {
         Ok(opened) => opened,
         Err(None) => return Ok(Source::NotInstalled),
         Err(Some((why, _))) => return Ok(Source::Failed(why)),
