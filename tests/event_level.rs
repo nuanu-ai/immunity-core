@@ -2715,9 +2715,9 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
             &rules["judged"],
             &rules["matches_last_day"]
         ),
-        // 162 for program starts and 11 for file events, which this install collects, less the
-        // 50 that read a parent, which wait for a line that keeps who each process is.
-        (&json!(true), &json!(173 - 50), &json!("all"), &json!(1)),
+        // 172 for program starts and 11 for file events, which this install collects, less the
+        // 60 that read a parent, which wait for a line that keeps who each process is.
+        (&json!(true), &json!(183 - 60), &json!("all"), &json!(1)),
         "{rules:#}"
     );
     assert_eq!(
@@ -3618,7 +3618,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
                 &rules["judged"]
             ),
             // The rules that read a parent wait for a line that keeps who each process is.
-            (&json!(true), &json!(162 - 50), &json!(false), &json!("all")),
+            (&json!(true), &json!(172 - 60), &json!(false), &json!("all")),
             "{rules:#}"
         );
         let not_watching: Vec<Value> = rules["not_watching"]
@@ -3736,7 +3736,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             &rules["file_events_collected"],
             &rules["not_watching"]
         ),
-        (&json!(173), &json!(true), &json!([])),
+        (&json!(183), &json!(true), &json!([])),
         "{rules:#}"
     );
     let l = &r["event_level"];
@@ -3811,7 +3811,7 @@ fn file_events_lost_or_unreadable_judge_files_in_part_and_leave_program_starts_w
         ),
         (
             // The rules that read a parent wait for a line that keeps who each process is.
-            &json!(173 - 50),
+            &json!(183 - 60),
             &json!("part"),
             &json!(
                 "Over the last day some file events were lost, could not be read or were deleted before they were read, so the rules judged only those that were read."

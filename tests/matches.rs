@@ -2270,7 +2270,7 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
                 "the lines the collector installed here writes do not carry it: it is an earlier collector, and installing the event level again adds it"
             ),
         ),
-        (15 + 68, 15, 68),
+        (15 + 78, 15, 78),
         "{not_collected:#?}"
     );
     // Installed as today, the rules for file events judge, and only the rules in part, the
@@ -2286,15 +2286,15 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
     assert_eq!(
         reasons,
         [
-            ("backslash_in_wildcard", 2),
+            ("backslash_in_wildcard", 4),
             ("function", 1),
             ("in_part", 10),
             ("needs_events", 23 + 42),
-            ("needs_fields", 21 + 60),
+            ("needs_fields", 11 + 57),
             ("never_true", 4),
-            ("not_collected", 68),
+            ("not_collected", 78),
             ("not_eql", 40),
-            ("regex", 1),
+            ("regex", 1 + 1),
             ("sequence", 30 + 109),
             ("spans_kinds", 1 + 1),
             ("unsupported", 2),
@@ -2722,8 +2722,8 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
             .collect::<Vec<_>>(),
         [
             (json!("sigma"), json!(75), json!(0)),
-            (json!("elastic"), json!(68), json!(117)),
-            (json!("elastic-behaviour"), json!(58), json!(220)),
+            (json!("elastic"), json!(75), json!(110)),
+            (json!("elastic-behaviour"), json!(61), json!(217)),
         ]
     );
     let not_evaluated: Vec<Value> = rules["not_evaluated"]
@@ -2732,7 +2732,7 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
         .iter()
         .map(flat)
         .collect();
-    assert_eq!(not_evaluated.len(), 117 + 220);
+    assert_eq!(not_evaluated.len(), 110 + 217);
     assert!(
         not_evaluated
             .iter()
@@ -2751,7 +2751,7 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
         [
             ("function", 1),
             ("needs_events", 42),
-            ("needs_fields", 60),
+            ("needs_fields", 57),
             ("never_true", 4),
             ("regex", 1),
             ("sequence", 109),

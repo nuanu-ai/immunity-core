@@ -1,0 +1,26 @@
+title: "SUID/SGID Bit Set"
+id: "8a1b0278-0f9a-487d-96bd-d4833298e87a"
+status: "test"
+description: "An adversary may add the setuid or setgid bit to a file or directory in order to run a file with the privileges of the\nowning user or group. An adversary can take advantage of this to either do a shell escape or exploit a vulnerability in\nan application with the setuid or setgid bit to get code running in a different user\u2019s context. Additionally,\nadversaries can use this mechanism on their own malware to make sure they're able to execute in elevated contexts in the\nfuture."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/privilege_escalation_setuid_setgid_bit_set_via_chmod.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2020-04-23"
+modified: "2026-11-09"
+tags: ["attack.t1548.001"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["chmod"]}
+  s2: {"process.args|contains": ["\u0000+s\u0000", "\u0000u+s\u0000", "\u0000g+s\u0000", "\u0000+xs\u0000", "\u0000u+xs\u0000", "\u0000g+xs\u0000", "\u0000ug+s\u0000"]}
+  s3: {"process.name|cased": ["install"]}
+  s4: {"process.args|contains": ["\u0000-m\u0000"]}
+  s5: {"process.args|contains": ["\u0000+s\u0000", "\u0000u+s\u0000", "\u0000g+s\u0000"]}
+  s6: {"process.parent.executable": ["/usr/NX/*", "/var/lib/docker/*", "/var/lib/dpkg/info*", "/tmp/newroot/*", "/usr/bin/find", "/opt/commvault/Base/Galaxy", "/System/Library/PrivateFrameworks/PackageKit.framework/Versions/A/XPCServices/package_script_service.xpc/Contents/MacOS/package_script_service", "/opt/metallic/Base/Galaxy"]}
+  s7: {"process.parent.executable|exists": true}
+  s8: {"process.args|contains": ["\u0000/run/", "\u0000/var/run/", "\u0000/usr/bin/keybase-redirector\u0000", "\u0000/usr/local/share/fonts\u0000", "\u0000/usr/bin/ssh-agent\u0000"]}
+  s9: {"process.args|exists": true}
+  s10: {"process.parent.args|contains|cased": ["\u0000/var/lib/dpkg/info/", "\u0000/var/tmp/rpm-tmp", "\u0000/usr/NX/"]}
+  s11: {"process.parent.args|exists": true}
+  condition: "(((s1 and s2) or (s3 and s4 and s5)) and ((s7 and not s6) and (s9 and not s8) and (s11 and not s10)))"
+level: "low"
+elastic: {"rule_id": "8a1b0278-0f9a-487d-96bd-d4833298e87a", "severity": "low", "risk_score": 21, "query_sha256": "47b877f141082295eec3ebf392dd879dbaf381c012f27f886be49c1b702ce31f", "kinds": ["start"], "in_part_missing_fields": ["regex match(process.args, \"[24][0-9]{3}\")"], "also_asks_events": [], "null_sensitive": ["process.args", "process.parent.args", "process.parent.executable"], "folded_fields": []}

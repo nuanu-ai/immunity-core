@@ -48,8 +48,7 @@ macos/credential_access_crypto_wallet_or_web_browser_file_access_via_python.toml
 macos/credential_access_crypto_wallet_or_web_browser_file_access_via_ssh.toml	c9d50139-81c9-4080-a091-0c18eed50b11	Crypto Wallet or Web Browser File Access via SSH		needs_events	file: open
 macos/credential_access_kerberos_config_file_accessed_by_untrusted_or_unsigned_process.toml	143a7c98-62d3-4294-b660-6a98ae0a477c	Kerberos Config File Accessed by Untrusted or Unsigned Process		needs_events	file: open
 macos/credential_access_keychain_dump_via_native_security_tool.toml	549344d6-aaef-4495-9ca2-7a0b849bf571	Keychain Dump via Native Security Tool		needs_fields	needs_fields process.Ext.effective_parent.executable
-macos/credential_access_potential_cloud_credential_harvesting_via_bun.toml	a8c3e891-4f2d-4b7e-9c1a-6e5d8b2f0a43	Potential Cloud Credential Harvesting via Bun		needs_fields	needs_fields process.parent.command_line
-macos/credential_access_potential_credentials_phishing_via_osascript.toml	318d3d9d-ba60-40e3-bc8c-3d3304209a3c	Potential Credentials Phishing via Osascript		needs_fields	needs_fields process.Ext.effective_parent.executable; needs_fields process.parent.command_line
+macos/credential_access_potential_credentials_phishing_via_osascript.toml	318d3d9d-ba60-40e3-bc8c-3d3304209a3c	Potential Credentials Phishing via Osascript		needs_fields	needs_fields process.Ext.effective_parent.executable
 macos/credential_access_potential_python_stealer.toml	107fe9a2-6743-4136-a055-fa070fd38f2f	Potential Python Stealer		sequence	Sequence with steps named and compared (3)
 macos/credential_access_sensitive_file_access_via_perl.toml	7d5a6969-3da8-4b41-a016-87077f49fb1c	Sensitive File Access via Perl		needs_events	file: open
 macos/credential_access_slack_workspace_files_accessed_by_osascript.toml	0e99bc1e-caeb-4a6e-b5ca-5d0d1ee6916c	Slack Workspace Files Accessed by Osascript		needs_events	file: open
@@ -68,7 +67,6 @@ macos/credential_access_web_browser_credential_data_accessed_by_unsigned_or_untr
 macos/defense_evasion_applescript_decoded_via_base64.toml	9602ed93-b5cf-4397-ba37-6e752082847c	AppleScript Decoded via Base64		sequence	Sequence
 macos/defense_evasion_application_javascript_injection_via_nodejs.toml	9c20c94b-aad6-4052-b5b4-70d968e70971	Application Javascript Injection via Nodejs		needs_events	file: modification
 macos/defense_evasion_base64_encoded_string_execution_via_osascript.toml	32b43493-dd69-47b3-ad63-34242aeebe39	Base64 Encoded String Execution via Osascript		needs_fields	needs_fields process.Ext.effective_parent.executable; needs_fields process.parent.code_signature.team_id; regex match~(process.args, ".*[A-Za-z0-9\\+\\/]{30,}\\={0,2}.*")
-macos/defense_evasion_decoded_or_decrypted_payload_written_to_suspicious_directory.toml	4dd92062-2871-43bc-adda-82f15cf6e189	Decoded or Decrypted Payload Written to Suspicious Directory		needs_fields	needs_fields process.parent.command_line
 macos/defense_evasion_dylib_loaded_by_process_in_suspicious_location.toml	b97ecb91-b4bb-480e-a855-47f2a9ec107c	Dylib Loaded by Process in Suspicious Location		sequence	Sequence
 macos/defense_evasion_embedded_payload_dropped_and_executed.toml	ec3abfa9-499a-40d7-a23d-413ce878db10	Embedded Payload Dropped and Executed		sequence	Sequence
 macos/defense_evasion_executable_file_creation_via_base64.toml	9e393ee9-9ac6-4bcc-81ff-515bfd7f6479	Executable File Creation via Base64		needs_events	file: modification
@@ -107,8 +105,8 @@ macos/defense_evasion_suspicious_openssl_execution_via_macos_application.toml	8f
 macos/defense_evasion_suspicious_perl_file_modification.toml	7f7a0f09-a2f3-4449-a83d-5b5279c6f704	Suspicious Perl File Modification		needs_fields	needs_fields Effective_process.executable
 macos/defense_evasion_suspicious_stop_of_tccd_via_launchctl.toml	ffda6af2-fa65-4ef6-88a4-318b396844fe	Suspicious Stop of TCCD via Launchctl		needs_fields	needs_fields process.Ext.effective_parent.executable
 macos/defense_evasion_suspicious_task_for_pid_system_call.toml	572ec53e-fc79-43ad-8bdd-573999ff70d7	Suspicious Task for Pid System Call		needs_events	process: process_open
-macos/defense_evasion_suspicious_unload_of_elastic_agent_via_launchctl.toml	4abdbb10-6653-4a3b-8e7a-9c4f9382f03b	Suspicious Unload of Elastic Agent via Launchctl		needs_fields	needs_fields process.Ext.effective_parent.executable; needs_fields process.parent.command_line
-macos/defense_evasion_terminal_closed_with_pkill_or_killall.toml	266f9d58-2277-4e78-b551-7d07b3ed9020	Terminal closed with Pkill or Killall		needs_fields	needs_fields process.parent.command_line
+macos/defense_evasion_suspicious_unload_of_elastic_agent_via_launchctl.toml	4abdbb10-6653-4a3b-8e7a-9c4f9382f03b	Suspicious Unload of Elastic Agent via Launchctl		needs_fields	needs_fields process.Ext.effective_parent.executable
+macos/defense_evasion_terminal_closed_with_pkill_or_killall.toml	266f9d58-2277-4e78-b551-7d07b3ed9020	Terminal closed with Pkill or Killall		needs_fields	needs_fields process.Ext.effective_parent.executable; needs_fields process.parent.code_signature.exists; needs_fields process.parent.code_signature.trusted
 macos/defense_evasion_unsigned_or_untrusted_process_execution_and_immediate_self_deletion.toml	43d525a1-fe8a-4b24-b973-8e708fabaf4c	Unsigned or Untrusted Process Execution and Immediate Self-Deletion		sequence	Sequence
 macos/defense_evasion_unusual_dylib_load_from_users_shared_directory.toml	99ab55b4-03c9-4d1c-8766-6cf6d01fd5a2	Unusual Dylib Load from Users Shared Directory		needs_events	library: load
 macos/discovery_kerberos_config_file_accessed_by_osascript.toml	ac72d6b3-c647-42e3-bafc-03ccf3180204	Kerberos Config File Accessed by Osascript		needs_events	file: open
@@ -148,7 +146,6 @@ macos/execution_perl_script_file_creation_or_modification.toml	f2fa4350-6700-46d
 macos/execution_possible_java_reverse_shell.toml	41dcfe9e-9170-4ffe-b620-351736366ced	Possible JAVA Reverse Shell		sequence	Sequence
 macos/execution_potential_decoy_document_via_open.toml	3f2c51ce-5da8-4c9b-8a39-17677ed08eb9	Potential Decoy Document via Open		needs_fields	needs_fields process.Ext.effective_parent.executable
 macos/execution_potential_python_reverse_shell.toml	01898b20-1504-49d1-98b2-777e32c207be	Potential Python Reverse Shell		sequence	Sequence
-macos/execution_potential_reverse_shell_activity_via_terminal.toml	d0e45f6c-1f83-4d97-a8d9-c8f9eb61c15c	Potential Reverse Shell Activity via Terminal		needs_fields	needs_fields process.parent.args; needs_fields process.parent.command_line
 macos/execution_powershell_encoded_command.toml	4abb4f46-2066-4769-b073-dca491067e1b	Powershell Encoded Command		needs_fields	needs_fields process.Ext.effective_parent.name; needs_fields process.parent.code_signature.team_id
 macos/execution_powershell_outbound_network_connection.toml	53aa049c-72d1-4ddf-b089-a86059642a35	Powershell Outbound Network Connection		sequence	Sequence
 macos/execution_python_initial_access_via_google_drive.toml	dee4badb-aa5b-477b-9bfc-708d45fee7c7	Python Initial Access via Google Drive		sequence	Sequence
@@ -177,7 +174,7 @@ macos/execution_suspicious_python_script_execution_and_network_connection.toml	c
 macos/execution_suspicious_remote_javascript_evaluation_via_nodejs.toml	57bb41f8-091f-42d5-9eaf-588dfa32d7e3	Suspicious Remote Javascript Evaluation via Nodejs		sequence	Sequence
 macos/execution_suspicious_script_compilation_via_osacompile.toml	60a14513-1793-4798-bad6-99c40fc4791e	Suspicious Script Compilation via Osacompile		sequence	Sequence
 macos/execution_suspicious_script_or_process_execution_from_mounted_device.toml	c6ee0cc0-efc4-4353-bbfc-da16ebc4e1a5	Suspicious Script or Process Execution from Mounted Device		sequence	Sequence with steps named and compared (2)
-macos/execution_suspicious_unsigned_application_execution_via_shell.toml	e9aa04eb-7d71-4c6e-aa86-f1f7c3003b67	Suspicious Unsigned Application Execution via Shell		needs_fields	needs_fields process.code_signature.exists; needs_fields process.parent.args_count
+macos/execution_suspicious_unsigned_application_execution_via_shell.toml	e9aa04eb-7d71-4c6e-aa86-f1f7c3003b67	Suspicious Unsigned Application Execution via Shell		needs_fields	needs_fields process.code_signature.exists
 macos/execution_suspicious_xpc_service_child_process.toml	fdb36c69-9a1d-4ab3-863d-91b3301b6c6d	Suspicious XPC Service Child Process		needs_fields	needs_fields process.Ext.effective_parent.executable; needs_fields process.parent.code_signature.exists; needs_fields process.parent.code_signature.trusted
 macos/execution_tclsh_execution_followed_by_immediate_network_connection.toml	ac1eaed8-2aee-48d7-9824-2be1f00eda0e	Tclsh Execution followed by immediate Network Connection		sequence	Sequence
 macos/execution_unsigned_or_untrusted_application_launch_via_xpc.toml	88d5495f-f1fa-4137-bc5d-e96abd7d199b	Unsigned or Untrusted Application Launch via XPC		needs_fields	needs_fields process.code_signature.exists; needs_fields process.code_signature.trusted

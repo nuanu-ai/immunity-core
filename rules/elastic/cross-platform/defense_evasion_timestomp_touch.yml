@@ -1,0 +1,32 @@
+title: "Timestomping using Touch Command"
+id: "b0046934-486e-462f-9487-0d4cf9e429c6"
+status: "test"
+description: "Timestomping is an anti-forensics technique which is used to modify the timestamps of a file, often to mimic files that\nare in the same folder."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_timestomp_touch.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2020-11-03"
+modified: "2026-10-05"
+tags: ["attack.t1070.006"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["touch"]}
+  s2: {"process.parent.executable|exists": true}
+  s3: {"process.args|contains|cased": ["\u0000-t", "\u0000-d", "\u0000-a", "\u0000-m", "\u0000-r", "\u0000--date=", "\u0000--reference=", "\u0000--time="]}
+  s4: {"process.parent.executable|cased": ["/usr/local/bin/manage_omnimesh_logs", "/pro/bin/sys/install/packageUtils.sh", "/bin/dracut", "/usr/libexec/postfix/aliasesdb", "pwsh-preview", "/usr/bin/dracut", "/usr/share/initramfs-tools/hooks/amd64_microcode", "/usr/local/bin/start-mailserver.sh", "/usr/bin/ssm-agent-worker", "/bin/ssm-agent-worker", "/usr/local/cpanel/scripts/restartsrv_bind"]}
+  s5: {"process.parent.executable|cased": ["/opt/sw/tomcat/rc_scripts/*", "/tmp/newroot/var/lib/docker/overlay2/*", "/snap/*", "/opt/zeek/*"]}
+  s6: {"process.parent.name|cased": ["xargs", "find", "sudo", "make", "pmlogger_check", "pmlogger_daily", "pmlogger_janitor", "autoupdate", "pmlogctl", "spyglass", "desktop-launch", "pmiectl", "systemd"]}
+  s7: {"process.parent.name|exists": true}
+  s8: [{"process.parent.args|contains|cased": ["\u0000/var/lib/dpkg/info/", "\u0000bazel-out/k8-dbg/bin/dependencies/thirdparty/libjansson_foreign_cc/build_script.sh\u0000", "\u0000/var/tmp/rpm-tmp.", "\u0000/usr/lib/pcp/bin/pmlogger_janitor\u0000", "\u0000/usr/libexec/pcp/bin/pmlogger_janitor\u0000", "\u0000/usr/libexec/pcp/bin/pmlogger_daily\u0000", "\u0000/usr/lib/pcp/bin/pmlogger_daily\u0000", "\u0000/opt/oracle.ExaWatcher/GetExaWatcherResults.sh\u0000"]}, {"process.parent.args|re": ["(?s)\\x00/home/[^\\x00]*/scripts/auto_download_process\\.py\\x00", "(?s)\\x00/home/[^\\x00]*/scripts/perl_python_eagu1p\\.py\\x00", "(?s)\\x00/usr/lib/portage/python[^\\x00]*/ebuild\\.sh\\x00"]}]
+  s9: {"process.parent.args|exists": true}
+  s10: {"process.args|contains|cased": ["\u0000/usr/bin/coreutils\u0000", "\u0000--no-create\u0000", "\u0000/etc/opt/lumu/lumud.conf\u0000", "\u0000/opt/vuso\\*\u0000", "\u0000/opt/diff\u0000", "\u0000/etc/aliases.db\u0000", "\u0000/opt/cursor/cursor\u0000"]}
+  s11: {"process.args|exists": true}
+  s12: [{"process.args|contains|cased": ["\u0000--checkpoint=", "\u0000/root/.config/envman/", "\u0000/var/tmp/dracut", "\u0000/var/tmp/portage", "\u0000/snap/", "\u0000/usr/lib/dracut/dracut-functions.sh\u0000"]}, {"process.args|re": ["(?s)\\x00/var/tmp/pmlogger_[^\\x00]*/stamp\\x00", "(?s)\\x00/opt/ubki/[^\\x00]*\\.jar\\x00", "(?s)\\x00/usr/lib/go\\-[^\\x00]*/bin/go\\x00", "(?s)\\x00/tmp/KSInstallAction\\.[^\\x00]*/m/\\.patch/[^\\x00]*\\x00"]}]
+  s13: {"process.command_line|cased": ["/bin/touch -a /tmp/au_status", "touch -d 2 seconds ago /etc/postfix/main.cf"]}
+  s14: {"process.parent.command_line|cased": ["runc init"]}
+  s15: {"process.parent.command_line|exists": true}
+  s16: {"process.working_directory|cased": ["/opt/libexec"]}
+  s17: {"process.working_directory|exists": true}
+  condition: "(s1 and s2 and s3 and ((s2 and not s4) and (s2 and not s5) and (s7 and not s6) and (s9 and not s8) and (s11 and not s10) and (s11 and not s12) and not s13 and (s15 and not s14) and (s17 and not s16)))"
+level: "medium"
+elastic: {"rule_id": "b0046934-486e-462f-9487-0d4cf9e429c6", "severity": "medium", "risk_score": 47, "query_sha256": "2945a069ad030289513ff50a0e8aba8381c7d463db0f6939e72967c325442dbf", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.args", "process.parent.args", "process.parent.command_line", "process.parent.executable", "process.parent.name", "process.working_directory"], "folded_fields": []}
