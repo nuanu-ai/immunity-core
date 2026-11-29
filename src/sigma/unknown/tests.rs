@@ -650,3 +650,17 @@ fn every_shipped_rule_that_reads_the_parent_s_arguments_is_marked_so_and_no_othe
         [true]
     );
 }
+
+#[test]
+fn no_shipped_rule_compares_fields_with_fieldref_which_open_of_does_not_read() {
+    // `Open::of` tells which of the parent's fields a rule reads by the keys of its detection,
+    // and a value under the modifier `fieldref` names a field too, which `sigma-rust` 0.7.0
+    // compares. A rule that compared a field with the parent's that way would be asked as if it
+    // did not read the parent, and say "no match" of a start whose parent is not known. None is
+    // shipped; one that comes is taught to `Open::of` or placed as not evaluated first.
+    let shipped = Rules::shipped();
+    for l in shipped.rules.iter().filter(|l| !l.not_taken()) {
+        let text = l.source.files.iter().find(|(f, _)| *f == l.file).unwrap().1;
+        assert!(!text.to_lowercase().contains("|fieldref"), "{}", l.file);
+    }
+}

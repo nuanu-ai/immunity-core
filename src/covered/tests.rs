@@ -450,6 +450,26 @@ fn a_kind_of_watched_files_is_full_only_when_every_kind_of_its_list_was_read_in_
     assert_eq!(of(&mine, watched::HOOK).0, Some("full"));
     let other = hooks(&format!("checkout:{MAC}-2/dev/app"));
     assert_eq!(of(&other, watched::HOOK).0, None);
+    // And a file is this Mac's on the same terms.
+    assert!(on_this_mac_or_in(&format!("file:{MAC}/.zshrc"), MAC));
+    assert!(!on_this_mac_or_in(&format!("file:{MAC}-2/.zshrc"), MAC));
+}
+
+#[test]
+fn a_kind_of_what_runs_by_itself_read_only_at_checks_is_never_told_as_watched_live() {
+    // No false calm: a change to a file read only at checks shows at the next check, not within
+    // seconds, and what is watched says so of each kind, as the table of autorun points has it.
+    let told: BTreeMap<&str, bool> = (watched().into_iter())
+        .filter_map(|(count, _, live)| match count {
+            Count::Files(as_) => Some((as_, live)),
+            _ => None,
+        })
+        .collect();
+    let kinds = autorun::watched();
+    for (as_, ..) in &kinds {
+        assert_eq!(told[as_], autorun::live(as_), "{as_}");
+    }
+    assert!(kinds.iter().any(|(as_, ..)| !autorun::live(as_)));
 }
 
 #[test]

@@ -810,6 +810,47 @@ mod tests {
     }
 
     #[test]
+    fn a_program_another_kind_met_and_did_not_read_is_never_judged_there_and_leaves_it_short() {
+        // Judged there only when that kind read its bytes. One it met and did not read, such as
+        // one in a folder macOS asks permission for, is not read here either, and says so.
+        let (_removed, dir) = scratch("not-read-there");
+        let conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        let roots = Roots {
+            home: &dir,
+            system: &dir,
+        };
+        let program = "/Library/Example/runner";
+        let agent = (AGENT.replace("/Users/example/bin/agent", program))
+            .replace("/Users/example/agent.conf", "agent.conf");
+        let mut items = Look::default();
+        items.entries.push(Entry {
+            unit: Unit::whole("Library/LaunchAgents/org.example.agent.plist"),
+            watched_as: watched::AUTOSTART,
+            content: Content::Hash("sha256:00".to_string()),
+            link: None,
+            bytes: Some(std::sync::Arc::from(agent.into_bytes())),
+        });
+        let mut places = Look::default();
+        places.entries.push(Entry {
+            unit: Unit::whole(program),
+            watched_as: watched::AUTOSTART,
+            content: Content::Unread(Cause::NotGiven, "not looked into".to_string(), None),
+            link: None,
+            bytes: None,
+        });
+        let others = [&items, &places];
+        let (mut look, t) = read(&tx, "example-mac", &roots, &[&items], &others).unwrap();
+        t.short_of(&mut look);
+        let (completeness, reason, _) = t.coverage(&look);
+        assert_eq!(completeness, "partial");
+        assert_eq!(
+            reason.as_deref(),
+            Some(format!("not read in full: {NOT_THERE}: 1; {AT_CHECKS}").as_str())
+        );
+    }
+
+    #[test]
     fn a_program_a_startup_item_runs_that_could_not_be_opened_counts_by_the_one_decision() {
         // Another account's program closed to this one and never read here is not given, and
         // the reading is never full; the person's own closed program, read by `read`, failed.

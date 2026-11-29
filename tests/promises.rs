@@ -1898,6 +1898,30 @@ fn the_program_never_runs_ssh() {
 }
 
 #[test]
+fn immunity_servers_under_a_held_run_lock_leaves_the_script_untouched_and_says_so() {
+    // While another check or command holds the store, a script put together now could be older
+    // than a statement being committed. Every statement writes the script again or removes it
+    // itself, so what stands is left as it is, the answer says it was not written, and the
+    // servers are still listed.
+    let h = Home::new("servers-held", Some(SSH_CONFIG), None);
+    let script = put(&h.dir.0.join("store"), "sweep/sweep.sh", "# as it was\n");
+    let folder = std::fs::File::open(h.dir.0.join("store")).unwrap();
+    folder.try_lock().unwrap();
+    let printed = h.servers();
+    drop(folder);
+    assert_eq!(std::fs::read_to_string(&script).unwrap(), "# as it was\n");
+    assert!(
+        printed.contains(
+            "Did not write probe.sh and sweep.sh again, since another check or command holds the store"
+        ),
+        "{printed}"
+    );
+    assert!(printed.contains("offered for the sweep"), "{printed}");
+    assert!(h.servers().contains("Wrote probe.sh and sweep.sh to"));
+    assert_ne!(std::fs::read_to_string(&script).unwrap(), "# as it was\n");
+}
+
+#[test]
 fn known_hosts_that_hide_hosts_make_the_reading_partial_with_their_count_and_no_key_is_stored() {
     // A hashed entry hides a host we may have, a pattern covers hosts it does not name, and
     // ssh writes no key for a host a certificate authority vouches for: the reading must

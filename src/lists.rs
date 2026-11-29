@@ -1386,6 +1386,9 @@ pub struct Servers {
     /// The folder the scripts were written to, shown as a name, and the command that runs the
     /// sweep.
     pub folder: String,
+    /// Why the scripts were not written again, when they were not: what stands in the folder is
+    /// as it was.
+    pub not_written: Option<String>,
     pub sweep_command: String,
 }
 
@@ -1561,14 +1564,14 @@ pub fn servers(s: &Servers, screen: &Screen) -> String {
         ));
     }
     out.push(String::new());
-    out.extend(opening(
-        screen,
-        &format!(
-            "Wrote probe.sh and sweep.sh to {}. Nothing was run.",
+    let wrote = match &s.not_written {
+        None => format!("Wrote probe.sh and sweep.sh to {}.", s.folder),
+        Some(why) => format!(
+            "Did not write probe.sh and sweep.sh again, since {why}: what is in {} is as it was.",
             s.folder
         ),
-        PLAIN,
-    ));
+    };
+    out.extend(opening(screen, &format!("{wrote} Nothing was run."), PLAIN));
     out.push(String::new());
     // The command is never cut: it is what the person runs.
     out.push(screen.paint(CYAN, &format!("→ {}", s.sweep_command)));
@@ -1906,6 +1909,7 @@ mod tests {
             spare: 2,
             never_read: 1,
             folder: src(&format!("/Users/example/.immunity/sweep{odd}")),
+            not_written: None,
             sweep_command: format!(
                 "sh '{}'",
                 src(&format!("/Users/example/.immunity/sweep{odd}/sweep.sh"))

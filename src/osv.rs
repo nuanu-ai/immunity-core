@@ -95,10 +95,12 @@ pub struct Feed {
     pub current_for: i64,
 }
 
-/// How long data asked for at every check stays current after its last good reading: two
-/// checks. One check whose download failed leaves it current until the next check asks again,
-/// and a second failure makes it not current. The OSV data of crates.io and the CISA catalogue
-/// (`threats::CURRENT_FOR`) are both asked for at every check.
+/// How long data asked for at every check stays current after the start of the check whose
+/// reading was good: two hours, twice the period of the background check. With the service, one
+/// check whose download failed leaves it current until the next check asks again. The bound is
+/// time and not a count of checks: two checks run by hand a few minutes apart can both fail while
+/// it is current, and after a long sleep the first failure finds it not current. The OSV data of
+/// crates.io and the CISA catalogue (`threats::CURRENT_FOR`) are both asked for at every check.
 pub const CURRENT_FOR_EVERY_CHECK: i64 = 2 * crate::background::EVERY;
 
 // The time limits of one background check, which has 30 minutes in all: crates.io 120 s, npm
