@@ -1,0 +1,50 @@
+title: "Suspicious Python Package Child Process Execution, step 1"
+id: "ccea07a6-28d3-5821-8692-b249f1da4abc"
+status: "test"
+description: "Step 1 of the sequence Suspicious Python Package Child Process Execution."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_python_package_child_process_execution.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name": ["python*"]}
+  s2: {"immunity.folded.process.args|re": ["(?s)\\x00[^\\x00]*/lib/python[^\\x00]*/site\\-packages/[^\\x00]*\\x00"]}
+  s3: [{"process.args|contains": ["\u0000/Applications/", "\u0000/private/var/folders/"]}, {"immunity.folded.process.args|re": ["(?s)\\x00[^\\x00]*/lib/python[^\\x00]*/site\\-packages/pip\\x00", "(?s)\\x00[^\\x00]*/lib/python[^\\x00]*/site\\-packages/pipenv/[^\\x00]*\\x00", "(?s)\\x00/users/[^\\x00]*/\\.platformio/packages/[^\\x00]*\\x00", "(?s)\\x00[^\\x00]*/lib/python[^\\x00]*/site\\-packages/pip/[^\\x00]*\\x00"]}]
+  s4: {"process.args|exists": true}
+  condition: "(s1 and s2 and (s4 and not s3))"
+elastic: {"rule_id": "ccea07a6-28d3-5821-8692-b249f1da4abc", "query_sha256": "0745afd229a5fd2becbce38c5da07822894dd98ce4e86353bf38dfe3fefc915a", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.args"], "folded_fields": ["process.args"], "step_keys": ["process.entity_id"]}
+---
+title: "Suspicious Python Package Child Process Execution, step 2"
+id: "c8d09f63-3314-5ce9-8e37-ca778210482e"
+status: "test"
+description: "Step 2 of the sequence Suspicious Python Package Child Process Execution."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_python_package_child_process_execution.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.parent.name": ["python*"]}
+  s2: {"process.name|cased": ["bash", "sh", "zsh", "dash", "csh", "tcsh", "ksh", "tclsh", "fish"]}
+  s3: {"process.name|cased": ["tclsh*"]}
+  s4: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s5: {"process.command_line|cased": ["*curl*", "*wget*", "*osascript*", "*whoami*", "*nohup*"]}
+  s6: {"process.name|cased": ["osascript"]}
+  s7: {"process.name|cased": ["curl"]}
+  s8: {"process.name|cased": ["wget"]}
+  s9: {"process.name|cased": ["cp"]}
+  s10: {"process.name|cased": ["mv"]}
+  condition: "(s1 and (((s2 or s3) and s4 and s5) or s6 or s7 or s8 or s9 or s10))"
+elastic: {"rule_id": "c8d09f63-3314-5ce9-8e37-ca778210482e", "query_sha256": "c3fc376dac790889bc8148e474812b4038852cca6b554357459f558f51e80a9b", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Suspicious Python Package Child Process Execution"
+id: "d8cbba0d-7275-4bcd-be22-79ee6fea2951"
+status: "test"
+description: "Detects the suspicious execution of a suspcious process by a Python package. This activity could indicate the existence\nof a malicious Python package installed on the system."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_python_package_child_process_execution.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.004", "attack.t1059.006"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["ccea07a6-28d3-5821-8692-b249f1da4abc", "c8d09f63-3314-5ce9-8e37-ca778210482e"]
+  group-by: ["key_1"]
+  timespan: "60s"
+  aliases: {"key_1": {"ccea07a6-28d3-5821-8692-b249f1da4abc": "process.entity_id", "c8d09f63-3314-5ce9-8e37-ca778210482e": "process.parent.entity_id"}}
+elastic: {"rule_id": "d8cbba0d-7275-4bcd-be22-79ee6fea2951", "severity": null, "risk_score": null, "query_sha256": "887f395430b06e27cb59a9b559aa0c7ca9467177768b702c4f746eaceaed4392", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 60000, "in_part_missing_fields": [], "version": "1.0.23", "actions_ignored": ["kill_process process.entity_id", "kill_process process.entity_id"]}

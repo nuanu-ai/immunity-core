@@ -1,0 +1,39 @@
+title: "Shell Command Curl Execution via Osascript, step 1"
+id: "bf1a83c8-fa80-584a-b3a2-7fcbc7a4dd5d"
+status: "test"
+description: "Step 1 of the sequence Shell Command Curl Execution via Osascript."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_shell_command_curl_execution_via_osascript.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s2: {"process.name|cased": ["bash", "sh", "zsh"]}
+  s3: {"process.parent.name|cased": ["osascript"]}
+  condition: "(s1 and s2 and s3)"
+elastic: {"rule_id": "bf1a83c8-fa80-584a-b3a2-7fcbc7a4dd5d", "query_sha256": "9fc53fa6680f13d3ee745463a4759ca87c0832bfd81b12a730e2e614613ae35d", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Shell Command Curl Execution via Osascript, step 2"
+id: "d9a1af7f-1551-5c4a-8594-4725dd922880"
+status: "test"
+description: "Step 2 of the sequence Shell Command Curl Execution via Osascript."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_shell_command_curl_execution_via_osascript.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["curl", "nscurl"]}
+  condition: "s1"
+elastic: {"rule_id": "d9a1af7f-1551-5c4a-8594-4725dd922880", "query_sha256": "b7df0d97efa7e33931620547e2cedc58a84570256db04d6f2c633195f3e7bae3", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Shell Command Curl Execution via Osascript"
+id: "92840250-1d07-4e8b-9a72-d2ed03dc6bc6"
+status: "test"
+description: "Detects osascript spawning shell interpreters to execute curl commands within 15 seconds. This pattern indicates\nmalicious AppleScript workflows used for payload downloads or C2 communication."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_shell_command_curl_execution_via_osascript.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.002", "attack.t1105"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["bf1a83c8-fa80-584a-b3a2-7fcbc7a4dd5d", "d9a1af7f-1551-5c4a-8594-4725dd922880"]
+  group-by: ["process.parent.entity_id"]
+  timespan: "15s"
+elastic: {"rule_id": "92840250-1d07-4e8b-9a72-d2ed03dc6bc6", "severity": null, "risk_score": null, "query_sha256": "e10568a24953571d41c189080e8ab009e4682a9e6feb69603e897e16944e76b3", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 15000, "in_part_missing_fields": [], "version": "1.0.3", "actions_ignored": ["kill_process process.entity_id"]}

@@ -2715,9 +2715,10 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
             &rules["judged"],
             &rules["matches_last_day"]
         ),
-        // 172 for program starts and 11 for file events, which this install collects, less the
-        // 60 that read a parent, which wait for a line that keeps who each process is.
-        (&json!(true), &json!(183 - 60), &json!("all"), &json!(1)),
+        // 188 for program starts and 15 for file events, which this install collects, less the
+        // 77 that wait for a line that keeps who each process is: 60 that read a parent and 17
+        // sequences keyed by who a process is.
+        (&json!(true), &json!(203 - 77), &json!("all"), &json!(1)),
         "{rules:#}"
     );
     assert_eq!(
@@ -3119,6 +3120,15 @@ const FILE_RULES: [&str; 11] = [
     "e3f5a566-df31-40cc-987c-24bc4bb94ba5",
     "ced79436-2518-4aac-8939-c775b4b4ccd5",
     "31151602-1de1-4301-9b75-215ac8902b75",
+];
+/// The sequences evaluated in full with a step over file events, by id: ROT Encoded Python Script
+/// Execution, At Job and Cron Tab Creation or Modification via Shell Command, and Execution of a
+/// File Dropped by OpenSSL.
+const FILE_SEQUENCES: [&str; 4] = [
+    "5ab49127-b1b3-46e6-8a38-9e8512a2a363",
+    "779f18ce-1457-457c-80e1-3a5d146c2dc0",
+    "e5fc1285-d312-4b45-9e6b-e6c037276c17",
+    "d2017990-b448-4617-8d4a-55aa45abe354",
 ];
 /// What the level says it cannot see while the collector here does not record file events.
 const FILES_NOT_SEEN: &str =
@@ -3617,8 +3627,9 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
                 &rules["file_events_collected"],
                 &rules["judged"]
             ),
-            // The rules that read a parent wait for a line that keeps who each process is.
-            (&json!(true), &json!(172 - 60), &json!(false), &json!("all")),
+            // The rules that read a parent, and the sequences keyed by who a process is, wait for
+            // a line that keeps who each process is: 60 and 14 of those for program starts.
+            (&json!(true), &json!(188 - 74), &json!(false), &json!("all")),
             "{rules:#}"
         );
         let not_watching: Vec<Value> = rules["not_watching"]
@@ -3636,7 +3647,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             .map(|n| n["id_text"].as_str().unwrap())
             .collect();
         named.sort();
-        let mut all = FILE_RULES;
+        let mut all = [FILE_RULES.as_slice(), FILE_SEQUENCES.as_slice()].concat();
         all.sort();
         assert_eq!(named, all);
         // A rule of a set that states no level is named with none.
@@ -3736,7 +3747,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             &rules["file_events_collected"],
             &rules["not_watching"]
         ),
-        (&json!(183), &json!(true), &json!([])),
+        (&json!(203), &json!(true), &json!([])),
         "{rules:#}"
     );
     let l = &r["event_level"];
@@ -3810,8 +3821,9 @@ fn file_events_lost_or_unreadable_judge_files_in_part_and_leave_program_starts_w
             &rules["judged_note"]
         ),
         (
-            // The rules that read a parent wait for a line that keeps who each process is.
-            &json!(183 - 60),
+            // The rules that read a parent, and the sequences keyed by who a process is, wait for
+            // a line that keeps who each process is.
+            &json!(203 - 77),
             &json!("part"),
             &json!(
                 "Over the last day some file events were lost, could not be read or were deleted before they were read, so the rules judged only those that were read."

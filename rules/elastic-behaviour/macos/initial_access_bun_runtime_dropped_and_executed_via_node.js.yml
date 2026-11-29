@@ -1,0 +1,42 @@
+title: "Bun Runtime Dropped and Executed via Node.js, step 1"
+id: "2d14b865-f5f6-5666-bd40-1179b1268bea"
+status: "test"
+description: "Step 1 of the sequence Bun Runtime Dropped and Executed via Node.js."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/initial_access_bun_runtime_dropped_and_executed_via_node.js.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "file_event"}
+detection:
+  s1: {"event.type|cased": ["creation"]}
+  s2: {"process.name": ["curl", "curl.exe", "wget", "wget.exe", "powershell.exe", "pwsh.exe", "node", "node.exe", "tar", "tar.exe", "unzip", "unzip.exe"]}
+  s3: {"file.name": ["bun", "bun.exe"]}
+  condition: "(s1 and s2 and s3)"
+elastic: {"rule_id": "2d14b865-f5f6-5666-bd40-1179b1268bea", "query_sha256": "72007082cc3a8349a4f31f5ffd39ebd52e8a2b48e9d8d2a067813cc76bbf7c6a", "kinds": ["create"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["user.id"]}
+---
+title: "Bun Runtime Dropped and Executed via Node.js, step 2"
+id: "c62f3177-c59f-5a5b-a281-73e5957ceb4a"
+status: "test"
+description: "Step 2 of the sequence Bun Runtime Dropped and Executed via Node.js."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/initial_access_bun_runtime_dropped_and_executed_via_node.js.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name": ["bun", "bun.exe"]}
+  s2: {"process.parent.name": ["node", "node.exe"]}
+  s3: {"process.args|contains|cased": ["\u0000--revision\u0000", "\u0000--version\u0000", "\u0000/builds/stovetv-backend/partners-chat-fe/scripts/update-app-version.mjs\u0000"]}
+  s4: {"process.args|exists": true}
+  condition: "(s1 and s2 and (s4 and not s3))"
+elastic: {"rule_id": "c62f3177-c59f-5a5b-a281-73e5957ceb4a", "query_sha256": "c0aca658fb5a2eb4221ea0224691a8d19e149db689e953b235847df6a2f3bbff", "kinds": ["start"], "in_part_missing_fields": ["descendant_of descendant of [...]"], "also_asks_events": ["start"], "null_sensitive": ["process.args"], "folded_fields": [], "step_keys": ["user.id"]}
+---
+title: "Bun Runtime Dropped and Executed via Node.js"
+id: "8d439fa0-a386-4dc8-a5ce-daa669a80fc5"
+status: "test"
+description: "Detects creation of a Bun runtime binary (bun/bun.exe) by common download, archive, shell, or Node.js processes,\nfollowed within one minute by execution of Bun as a child or descendant of Node.js. Multiple npm supply chain campaigns\n(including Mini Shai-Hulud / Team PCP style attacks) use a Node install/preinstall script to fetch a standalone Bun\nbinary, then invoke Bun to run a heavily obfuscated second-stage payload and evade Node-focused monitoring."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/initial_access_bun_runtime_dropped_and_executed_via_node.js.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.007", "attack.t1105", "attack.t1195.002"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["2d14b865-f5f6-5666-bd40-1179b1268bea", "c62f3177-c59f-5a5b-a281-73e5957ceb4a"]
+  group-by: ["user.id"]
+  timespan: "60s"
+elastic: {"rule_id": "8d439fa0-a386-4dc8-a5ce-daa669a80fc5", "severity": null, "risk_score": null, "query_sha256": "c9dfcf485782d8af6973d1ebbab1f13a3f4a78ed86a4dfc780e488eb0aa589ba", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 60000, "in_part_missing_fields": ["step 2 descendant_of descendant of [...]"], "version": "1.0.1", "actions_ignored": ["kill_process process.entity_id"]}

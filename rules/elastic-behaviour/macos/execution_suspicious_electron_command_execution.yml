@@ -1,0 +1,39 @@
+title: "Suspicious Electron Command Execution, step 1"
+id: "fc5b1bf8-429d-5f46-810c-4a9ff0b06fb5"
+status: "test"
+description: "Step 1 of the sequence Suspicious Electron Command Execution."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_electron_command_execution.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"immunity.folded.process.command_line|re": ["(?s)\\A.*\\-\\-gpu\\-launcher=..*\\z", "(?s)\\A.*\\-\\-utility\\-cmd\\-prefix=..*\\z", "(?s)\\A.*\\-\\-browser\\-subprocess\\-path=..*\\z", "(?s)\\A.*\\-\\-renderer\\-cmd\\-prefix=..*\\z"]}
+  s2: {"process.command_line": ["*--browser-subprocess-path=/Users/*Chromium Helper*"]}
+  condition: "(s1 and not s2)"
+elastic: {"rule_id": "fc5b1bf8-429d-5f46-810c-4a9ff0b06fb5", "query_sha256": "d50c0721ee8fad92acd6e8ce65df183945f59fad4385e7a6b94c04b6536f2921", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": ["process.command_line"], "step_keys": ["process.entity_id"]}
+---
+title: "Suspicious Electron Command Execution, step 2"
+id: "f6514c6b-b012-5f9a-b4b5-80764d228db4"
+status: "test"
+description: "Step 2 of the sequence Suspicious Electron Command Execution."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_electron_command_execution.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s0: {"process.executable|exists": true}
+  condition: "s0"
+elastic: {"rule_id": "f6514c6b-b012-5f9a-b4b5-80764d228db4", "query_sha256": "28dd0c019e1be34949b46792558467c5b53c30c6190ade352d452f48d538390a", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Suspicious Electron Command Execution"
+id: "1f1b8910-e6b3-4d9d-9bf0-7a7728f5bce6"
+status: "test"
+description: "Detects the use of specific commandline arguments that can be used with certain Electron based applications to covertly\nexecute code for a variety of purposes."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_electron_command_execution.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.004"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["fc5b1bf8-429d-5f46-810c-4a9ff0b06fb5", "f6514c6b-b012-5f9a-b4b5-80764d228db4"]
+  group-by: ["key_1"]
+  timespan: "15s"
+  aliases: {"key_1": {"fc5b1bf8-429d-5f46-810c-4a9ff0b06fb5": "process.entity_id", "f6514c6b-b012-5f9a-b4b5-80764d228db4": "process.parent.entity_id"}}
+elastic: {"rule_id": "1f1b8910-e6b3-4d9d-9bf0-7a7728f5bce6", "severity": null, "risk_score": null, "query_sha256": "60a93717ced4527224ecceb99b91985d72499a39bbc9bf799eccaf0f0e5767c8", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 15000, "in_part_missing_fields": [], "version": "1.0.11", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

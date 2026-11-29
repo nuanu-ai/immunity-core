@@ -1,0 +1,44 @@
+title: "Payload Piped to Script Interpreter, step 1"
+id: "e0cc8c41-bffd-5cd2-8d7a-363fc814aac7"
+status: "test"
+description: "Step 1 of the sequence Payload Piped to Script Interpreter."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_payload_piped_to_script_interpreter.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name": ["zsh", "sh", "bash", "python*", "terminal"]}
+  s2: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s3: {"process.command_line": ["*curl*|*", "*nscurl*|*", "*wget*|*", "*osascript*|*", "*/dev/tcp/*", "*base64*|*", "*openssl*|*", "*nc *|*"]}
+  s4: {"process.command_line": ["*curl*>*", "*wget*>*"]}
+  s5: {"process.command_line": ["*http*|*"]}
+  condition: "(s1 and s2 and (s3 or s4 or s5))"
+elastic: {"rule_id": "e0cc8c41-bffd-5cd2-8d7a-363fc814aac7", "query_sha256": "b0601783baae49069e7f6c35109c41be4299c5c9dfbf6feb7548f2a3a123efa3", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Payload Piped to Script Interpreter, step 2"
+id: "c14ca2b0-aac1-55f3-80d6-7e37c4ce8eda"
+status: "test"
+description: "Step 2 of the sequence Payload Piped to Script Interpreter."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_payload_piped_to_script_interpreter.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name": ["python*", "perl*", "ruby*", "osascript"]}
+  s2: {"process.parent.name|cased": ["sh", "bash", "zsh", "osascript"]}
+  s3: {"process.args|contains": ["\u0000python", "\u0000perl", "\u0000ruby", "\u0000osascript\u0000"]}
+  s4: {"process.args_count": 1}
+  condition: "(s1 and s2 and s3 and s4)"
+elastic: {"rule_id": "c14ca2b0-aac1-55f3-80d6-7e37c4ce8eda", "query_sha256": "cd781a25012cf31e6e3bbb416c0e3f4bfe1d6b4b31f48f86f208a0cad24348a3", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Payload Piped to Script Interpreter"
+id: "e413073c-4d6b-40d4-9ef1-b4de22d137d3"
+status: "test"
+description: "Detects when a script interpreter executes via a shell (sh, bash, zsh) or osascript with only a single argument, being\nthe process name and followed immediately by a network connection. This activity occurs when script code gets piped to\nthe interpreter via a shell and that code is intended to reach out to an external destination like a C2 server."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_payload_piped_to_script_interpreter.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.006"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["e0cc8c41-bffd-5cd2-8d7a-363fc814aac7", "c14ca2b0-aac1-55f3-80d6-7e37c4ce8eda"]
+  group-by: ["process.parent.entity_id"]
+  timespan: "10s"
+elastic: {"rule_id": "e413073c-4d6b-40d4-9ef1-b4de22d137d3", "severity": null, "risk_score": null, "query_sha256": "c275770c9e14124560329b318bbd69c9da720a104bafa187ac52ef5528ad4771", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 10000, "in_part_missing_fields": [], "version": "1.0.14", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

@@ -1,0 +1,43 @@
+title: "Node.js Pre or Post-Install Script Execution, step 1"
+id: "82e68b2e-e117-5a23-90e5-926fa34c5193"
+status: "test"
+description: "Step 1 of the sequence Node.js Pre or Post-Install Script Execution."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/execution_nodejs_pre_or_post_install_script_execution.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["node"]}
+  s2: {"process.args|contains|cased": ["\u0000install\u0000", "\u0000ci\u0000", "\u0000i\u0000", "\u0000install-ci-test\u0000", "\u0000cit\u0000"]}
+  condition: "(s1 and s2)"
+elastic: {"rule_id": "82e68b2e-e117-5a23-90e5-926fa34c5193", "query_sha256": "89d4d656216e8cc059c8e84cf91d106b4097981ee24ef6e12447c7e3d0a49c9d", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["ProcessRollup2", "start"], "null_sensitive": [], "folded_fields": [], "step_keys": ["host.id", "process.entity_id"]}
+---
+title: "Node.js Pre or Post-Install Script Execution, step 2"
+id: "a08e6e05-cafa-52d0-b0aa-e1cf0df401f7"
+status: "test"
+description: "Step 2 of the sequence Node.js Pre or Post-Install Script Execution."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/execution_nodejs_pre_or_post_install_script_execution.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.parent.name|cased": ["node"]}
+  condition: "s1"
+elastic: {"rule_id": "a08e6e05-cafa-52d0-b0aa-e1cf0df401f7", "query_sha256": "83bc56a998edea62febab10a6f412cbddab836535d08f4a1a7081294b4889a05", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["ProcessRollup2", "start"], "null_sensitive": [], "folded_fields": [], "step_keys": ["host.id", "process.parent.entity_id"]}
+---
+title: "Node.js Pre or Post-Install Script Execution"
+id: "0871a5d8-6b5f-4a12-a568-fd7bc05bd8db"
+status: "test"
+description: "This rule detects the execution of Node.js pre or post-install scripts. These scripts are executed\nby the Node.js package manager (npm) during the installation of packages. Adversaries may abuse\nthis technique to execute arbitrary commands on the system and establish persistence. This activity\nwas observed in the wild as part of the Shai-Hulud worm."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/execution_nodejs_pre_or_post_install_script_execution.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2025-09-18"
+modified: "2026-09-25"
+tags: ["attack.t1059.004", "attack.t1059.007", "attack.t1195.001", "attack.t1204.005", "attack.t1543", "attack.t1574"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["82e68b2e-e117-5a23-90e5-926fa34c5193", "a08e6e05-cafa-52d0-b0aa-e1cf0df401f7"]
+  group-by: ["host.id", "key_2"]
+  timespan: "10s"
+  aliases: {"key_2": {"82e68b2e-e117-5a23-90e5-926fa34c5193": "process.entity_id", "a08e6e05-cafa-52d0-b0aa-e1cf0df401f7": "process.parent.entity_id"}}
+level: "medium"
+elastic: {"rule_id": "0871a5d8-6b5f-4a12-a568-fd7bc05bd8db", "severity": "medium", "risk_score": 47, "query_sha256": "3e6cebfd35b032206d919d95b58f7ab9e0c28d7926e5b829d2a118075a8b1d84", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 10000, "in_part_missing_fields": []}

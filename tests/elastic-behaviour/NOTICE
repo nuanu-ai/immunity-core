@@ -19,3 +19,10 @@ spread over the order they were made in. The three it does not match are each on
 from an event made for it that it matches. One rule, Potential Privilege Escalation via Root
 Crontab File Modification, matched only 2 of the events made for it when its samples were
 chosen, and both are kept.
+
+`sequences.jsonl` holds what the translator made for the 16 sequences, one object per line. A
+line with `step` is an event for one step of the sequence `rule`, with `matches` naming the steps
+it matches: for each step one it matches and one it does not. A line with `case` is a stream of
+events for the sequence, as the collector's log would hold them, with `expected` giving the places
+of the events of each completion the reference found: for each sequence one stream that completes
+and one near miss that does not. Every name, path and address in them is invented.

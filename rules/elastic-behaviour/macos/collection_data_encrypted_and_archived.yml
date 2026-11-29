@@ -1,0 +1,54 @@
+title: "Data Encrypted and Archived, step 1"
+id: "a8f0ebac-ec5f-5b67-9de4-00023cca8a25"
+status: "test"
+description: "Step 1 of the sequence Data Encrypted and Archived."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/collection_data_encrypted_and_archived.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name": ["openssl", "openssl.exe"]}
+  s2: {"process.args|contains": ["\u0000enc\u0000", "\u0000pkeyutl\u0000", "\u0000cms\u0000", "\u0000smime\u0000"]}
+  condition: "(s1 and s2)"
+elastic: {"rule_id": "a8f0ebac-ec5f-5b67-9de4-00023cca8a25", "query_sha256": "332d28198d10565f556548bcd77c11fc1eed8353c1eb55170df28cb7c8bcd59f", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["start"], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Data Encrypted and Archived, step 2"
+id: "b731c4a0-6347-56f3-bc4b-1e254e38b0ca"
+status: "test"
+description: "Step 2 of the sequence Data Encrypted and Archived."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/collection_data_encrypted_and_archived.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name": ["tar", "zip", "gzip", "xz", "7z", "7za", "7zr", "bzip2", "zstd", "tar.exe", "zip.exe", "gzip.exe", "7z.exe", "7za.exe", "7zr.exe", "bzip2.exe", "zstd.exe", "zstd64.exe"]}
+  s2: {"process.parent.args|contains|cased": ["\u0000/opt/rudder/share/commands/agent-run\u0000", "\u0000/usr/sbin/backup_orbini\u0000", "\u0000/usr/local/bin/mariadb-backup.sh\u0000", "\u0000/usr/local/bin/drupal-per-site-backup.sh\u0000"]}
+  s3: {"process.parent.args|exists": true}
+  s4: {"process.parent.args|re": ["(?s)\\x00mariabackup[^\\x00]*db_backup[^\\x00]*\\x00"]}
+  s5: {"process.parent.command_line|cased": ["*mysqldump*localhost*/storage/backup*", "*/etc/pve*prox_backup*", "*/home/*/.local/bin/authd*"]}
+  s6: {"process.parent.command_line|exists": true}
+  s7: {"process.parent.executable|cased": ["/opt/rudder/bin/rudder"]}
+  s8: {"process.parent.executable|exists": true}
+  s9: {"process.working_directory|cased": ["/mnt/vstk/queue/*"]}
+  s10: {"process.working_directory|exists": true}
+  s11: {"process.args|contains|cased": ["\u0000/var/rudder/tmp/reports/"]}
+  s12: {"process.args|exists": true}
+  s13: {"process.name|cased": ["tar"]}
+  s14: {"process.working_directory|cased": ["/u/sysdat/*"]}
+  s15: {"process.parent.executable|cased": ["/home/backup/backup.sh"]}
+  s16: {"process.parent.args|contains|cased": ["\u0000/backup/backup_temp\u0000"]}
+  s17: {"process.working_directory|cased": ["/storage/*"]}
+  condition: "(s1 and ((s3 and not s2) and (s3 and not s4) and (s6 and not s5) and (s8 and not s7) and (s10 and not s9) and (s12 and not s11) and (not s13 or (s10 and not s14)) and (((s8 and not s15) and (s3 and not s16)) or (s10 and not s17))))"
+elastic: {"rule_id": "b731c4a0-6347-56f3-bc4b-1e254e38b0ca", "query_sha256": "77a8591a49c15d2d731e59d9ed1667f88e3bca5444592c54a93f07eb202b8e7e", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["start"], "null_sensitive": ["process.args", "process.parent.args", "process.parent.command_line", "process.parent.executable", "process.working_directory"], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Data Encrypted and Archived"
+id: "2454d6fc-1ff8-4a59-8bcf-d6e8c4bb2c09"
+status: "test"
+description: "Identifies when data is encrypted and archived using common compression and encryption tools. This activity can indicate\nan attempt to collect sensitive data and stage it for exfiltration."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/collection_data_encrypted_and_archived.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1027.013", "attack.t1074.001"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["a8f0ebac-ec5f-5b67-9de4-00023cca8a25", "b731c4a0-6347-56f3-bc4b-1e254e38b0ca"]
+  group-by: ["process.parent.entity_id"]
+  timespan: "10s"
+elastic: {"rule_id": "2454d6fc-1ff8-4a59-8bcf-d6e8c4bb2c09", "severity": null, "risk_score": null, "query_sha256": "56a0337a78191c3805a3b8ec72ff3c053937c668d32bf4cc80efe38959d6c08c", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 10000, "in_part_missing_fields": [], "version": "1.0.4", "actions_ignored": ["kill_process process.entity_id", "kill_process process.entity_id", "kill_process process.parent.entity_id", "kill_process process.parent.entity_id"]}

@@ -1,9 +1,9 @@
 Detection rules for macOS from Elastic's rule set, https://github.com/elastic/detection-rules,
 at commit 032ac5ecb0b4035a12b03dd25164e2fbcfae9fad, translated into Sigma.
 
-Of the 185 rules there that apply to macOS, 75 are here as Sigma files, at the path their
+Of the 185 rules there that apply to macOS, 82 are here as Sigma files, at the path their
 upstream rule has under that repository's `rules/` folder (`macos/` or `cross-platform/`),
-with `.yml` for `.toml`. Each file is a mechanical translation of the upstream rule it names,
+with `.yml` for `.toml`: 75 rules of one event and 7 sequences. Each file is a mechanical translation of the upstream rule it names,
 and is not the upstream file. Its `references` link to the upstream file at that commit, and
 its `elastic` block gives the upstream rule's `rule_id`, severity and risk score, the sha256 of
 its query, the kinds of event it is evaluated over, what the translation left out of it, and
@@ -14,21 +14,32 @@ and of `not-taken.tsv`, and a test fails when a file differs from it. Immunity C
 this set only in the shape the translator writes, with the record's `severity` equal to the
 rule's `level`.
 
+A sequence file holds one Sigma rule for each of its steps, with its own `elastic` block and
+the keys its step is joined by (`step_keys`), and last a Sigma correlation of type
+`temporal_ordered` over those steps, with the upstream rule's `rule_id`, severity, risk score
+and the sha256 of its query in its `elastic` block, its `maxspan` in milliseconds, and what each
+step lacks, named by step. The 7 have 13 steps; their longest `maxspan` is 60 seconds. One,
+Suspicious File Creation via Pkg Install Script, is evaluated in part: an alternative of its
+step 2 reads `file.Ext.header_bytes`, which the log does not give, and never matches.
+
 Each translation was checked against a reference that follows Elasticsearch's documented
 meaning of the upstream query, on 37,971 invented events evaluated by `sigma-rust` 0.7.0, the
 evaluator this program uses, over events built as this program builds them. They disagreed on
-none.
+none. The 7 sequences were checked against a reference that follows Elasticsearch's documented
+matching of a sequence (the newest partial match of a step for each key, `maxspan` from the
+first event, a partial match used once), on 98 invented streams of events run through this
+program's own matcher. They agreed on every stream.
 
-The 21 rules whose `null_sensitive` list is not empty negate a field that an event may lack:
+The 21 rules, and the steps of 3 sequences, whose `null_sensitive` list is not empty negate a field that an event may lack:
 `process.args`, `process.parent.executable`, `process.parent.name`, `process.parent.args`,
 `process.parent.command_line`, `process.working_directory` or `user.id`. Their translation rests on an
 assumption about how Elasticsearch treats a missing field: that a comparison with a field the
 event does not have is neither true nor false, so its negation does not hold either. The
 translation asks for the field to be present wherever it is negated.
 
-`not-taken.tsv` lists the other 110 rules, each with its upstream path, rule id, name,
-severity, the reason it was not taken and the translation's detail: `sequence` (it correlates
-several events), `not_eql` (it is written in KQL or ES|QL), `needs_events` (it is about events
+`not-taken.tsv` lists the other 103 rules, each with its upstream path, rule id, name,
+severity, the reason it was not taken and the translation's detail: `sequence` (a sequence a step
+of which cannot be evaluated here, with what stops each such step in the detail), `not_eql` (it is written in KQL or ES|QL), `needs_events` (it is about events
 this program does not record), `needs_fields` (a part it cannot do without reads a field the
 events do not give), `backslash_in_wildcard` (a pattern holds a backslash among wildcards,
 whose meaning in Elasticsearch is not documented), `regex` (a part it cannot do without is a

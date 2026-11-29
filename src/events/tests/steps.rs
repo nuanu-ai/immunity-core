@@ -12,9 +12,18 @@ fn named(hour: u32) -> String {
     format!("exec-20261004T000013-20261004T{hour:02}0000.jsonl")
 }
 
+/// A program start numbered `seq`, given to launchd by its parent token: a start without a parent
+/// token leaves a sequence keyed by the parent not judged, which would be a row of its own.
+fn start(seq: u64) -> String {
+    exec(seq, OBJECT).replace(
+        r#""ppid":401"#,
+        r#""parent_audit_token":{"pid":1,"pidversion":1},"ppid":1"#,
+    )
+}
+
 /// A program start that the rule `HIGH` matches.
 fn high(seq: u64) -> String {
-    exec(seq, OBJECT)
+    start(seq)
         .replace(
             r#"["git","status","--short"]"#,
             r#"["grep","-r","password","."]"#,
@@ -25,7 +34,7 @@ fn high(seq: u64) -> String {
 
 /// A program start no shipped rule of high level matches.
 fn plain(seq: u64) -> String {
-    exec(seq, OBJECT) + "\n"
+    start(seq) + "\n"
 }
 
 /// A store of its own that holds this Mac, and a whole reading of an empty log an hour before

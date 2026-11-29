@@ -1,0 +1,43 @@
+title: "AppleScript Decoded via Base64, step 1"
+id: "f73cfc8c-c51c-59c9-8810-b0e65195d427"
+status: "test"
+description: "Step 1 of the sequence AppleScript Decoded via Base64."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_applescript_decoded_via_base64.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.parent.name|cased": ["osascript"]}
+  s2: {"process.name|cased": ["bash", "zsh", "sh", "dash", "csh", "tcsh", "ksh", "tclsh", "fish"]}
+  s3: {"process.name|cased": ["tclsh*"]}
+  s4: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  condition: "(s1 and (s2 or s3) and s4)"
+elastic: {"rule_id": "f73cfc8c-c51c-59c9-8810-b0e65195d427", "query_sha256": "ca2d37db22183b98aa3671de26528cd771eae9a81828b5701ade262419cd17a2", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "AppleScript Decoded via Base64, step 2"
+id: "637b4c79-3779-513e-b286-3c62989d03af"
+status: "test"
+description: "Step 2 of the sequence AppleScript Decoded via Base64."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_applescript_decoded_via_base64.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["bash", "zsh", "sh", "dash", "csh", "tcsh", "ksh", "tclsh", "fish", "base64"]}
+  s2: {"process.name|cased": ["tclsh*"]}
+  s3: {"process.command_line": ["*base64*-d*"]}
+  condition: "((s1 or s2) and s3)"
+elastic: {"rule_id": "637b4c79-3779-513e-b286-3c62989d03af", "query_sha256": "f79aa005a2f9b8dc4b05c7faa9916fb51e85a7a45ab82bb084351ce53cd4acbf", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "AppleScript Decoded via Base64"
+id: "9602ed93-b5cf-4397-ba37-6e752082847c"
+status: "test"
+description: "Detects when AppleScript is executed followed by the execution of the Base64 binary with the decode option set. Several\nmalware samples have been observed executing base64 encoded AppleScript in order to avoid detection."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_applescript_decoded_via_base64.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1027", "attack.t1059.002", "attack.t1140"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["f73cfc8c-c51c-59c9-8810-b0e65195d427", "637b4c79-3779-513e-b286-3c62989d03af"]
+  group-by: ["key_1"]
+  timespan: "10s"
+  aliases: {"key_1": {"f73cfc8c-c51c-59c9-8810-b0e65195d427": "process.entity_id", "637b4c79-3779-513e-b286-3c62989d03af": "process.parent.entity_id"}}
+elastic: {"rule_id": "9602ed93-b5cf-4397-ba37-6e752082847c", "severity": null, "risk_score": null, "query_sha256": "3d389879bdc68cbcff56d25f6a6e99a0002514923be7f7a49f48799da1b10831", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 10000, "in_part_missing_fields": [], "version": "1.0.8", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

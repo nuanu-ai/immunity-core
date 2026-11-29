@@ -1,0 +1,41 @@
+title: "Suspicious Curl Execution via Automator Workflow, step 1"
+id: "49c9f7e8-7a35-56a2-a541-2c5b3e30cd97"
+status: "test"
+description: "Step 1 of the sequence Suspicious Curl Execution via Automator Workflow."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_curl_execution_via_automator_workflow.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["bash", "zsh", "sh"]}
+  s2: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s3: {"process.parent.name|cased": ["Automator"]}
+  condition: "(s1 and s2 and s3)"
+elastic: {"rule_id": "49c9f7e8-7a35-56a2-a541-2c5b3e30cd97", "query_sha256": "6f95874fa04fc6eaa349755e1d7c04c46c2973444406b99db7d8ed5ec775c165", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Suspicious Curl Execution via Automator Workflow, step 2"
+id: "dd6ddbbf-0ca8-5c15-9553-65f2eecb31b1"
+status: "test"
+description: "Step 2 of the sequence Suspicious Curl Execution via Automator Workflow."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_curl_execution_via_automator_workflow.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["curl", "nscurl"]}
+  s2: {"process.args|contains|cased": ["\u0000-o\u0000", "\u0000--output\u0000", "\u0000-O\u0000", "\u0000--remote-name\u0000"]}
+  condition: "(s1 and s2)"
+elastic: {"rule_id": "dd6ddbbf-0ca8-5c15-9553-65f2eecb31b1", "query_sha256": "40e6189ec7d1c97b4413f9cde2879a661630e7da5e3c3dc2322ea90c6c2c720e", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Suspicious Curl Execution via Automator Workflow"
+id: "45d8fbd2-f441-4d0b-a575-613591d45738"
+status: "test"
+description: "Detects Automator spawning shell interpreters to execute curl with file output arguments within 10 seconds. This\nindicates abuse of trusted Automator workflows for malicious file downloads."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_curl_execution_via_automator_workflow.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.004", "attack.t1105"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["49c9f7e8-7a35-56a2-a541-2c5b3e30cd97", "dd6ddbbf-0ca8-5c15-9553-65f2eecb31b1"]
+  group-by: ["key_1"]
+  timespan: "10s"
+  aliases: {"key_1": {"49c9f7e8-7a35-56a2-a541-2c5b3e30cd97": "process.entity_id", "dd6ddbbf-0ca8-5c15-9553-65f2eecb31b1": "process.parent.entity_id"}}
+elastic: {"rule_id": "45d8fbd2-f441-4d0b-a575-613591d45738", "severity": null, "risk_score": null, "query_sha256": "7f0ea20eaf885c0b77e47f93d695e45967e7556e5d31377a15a9a83813c2959e", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 10000, "in_part_missing_fields": [], "version": "1.0.3", "actions_ignored": ["kill_process process.entity_id"]}

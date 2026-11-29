@@ -1,0 +1,47 @@
+title: "ROT Encoded Python Script Execution, step 1"
+id: "2854b380-5da6-5ccc-9163-7c2c79727b57"
+status: "test"
+description: "Step 1 of the sequence ROT Encoded Python Script Execution."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_encoding_rot13_python_script.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name": ["python*"]}
+  s2: {"process.args|contains": ["gcloud.py\u0000", "conda-script.py\u0000", "compileall.py\u0000", ".lmstudio"]}
+  s3: {"process.args|exists": true}
+  s4: {"process.parent.args|contains": ["gcloud.py\u0000", "conda-script.py\u0000", "compileall.py\u0000", ".lmstudio"]}
+  s5: {"process.parent.args|exists": true}
+  condition: "(s1 and ((s3 and not s2) and (s5 and not s4)))"
+elastic: {"rule_id": "2854b380-5da6-5ccc-9163-7c2c79727b57", "query_sha256": "5ae5897b5e581bf0a93a602f752d37fce2e278d31d400fc22785e14df3657c92", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.args", "process.parent.args"], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "ROT Encoded Python Script Execution, step 2"
+id: "ccb93c63-007c-5940-a82a-79df3548e4ba"
+status: "test"
+description: "Step 2 of the sequence ROT Encoded Python Script Execution."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_encoding_rot13_python_script.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "file_event"}
+detection:
+  s1: {"event.action|cased": ["deletion"]}
+  s2: {"process.name": ["python*"]}
+  s3: {"file.name": ["rot_??.cpython-*.pyc*"]}
+  condition: "(not s1 and s2 and s3)"
+elastic: {"rule_id": "ccb93c63-007c-5940-a82a-79df3548e4ba", "query_sha256": "c8897aee409713b658b5bd56e241986da36f1a3691506efdd6647d5f4e7b5ce2", "kinds": ["create", "rename"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "ROT Encoded Python Script Execution"
+id: "5ab49127-b1b3-46e6-8a38-9e8512a2a363"
+status: "test"
+description: "Identifies the execution of a Python script that uses the ROT cipher for letters substitution. Adversaries may\nuse this method to encode and obfuscate part of their malicious code in legit python packages."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_encoding_rot13_python_script.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2024-09-17"
+modified: "2026-09-18"
+tags: ["attack.t1027.013", "attack.t1059.006", "attack.t1140"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["2854b380-5da6-5ccc-9163-7c2c79727b57", "ccb93c63-007c-5940-a82a-79df3548e4ba"]
+  group-by: ["process.entity_id"]
+  timespan: "60s"
+level: "medium"
+elastic: {"rule_id": "5ab49127-b1b3-46e6-8a38-9e8512a2a363", "severity": "medium", "risk_score": 47, "query_sha256": "9a0b05e840f76c2bee1cdf3e6bcb63b2f9311e6771c27352cbccaed493009725", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 60000, "in_part_missing_fields": []}

@@ -1,0 +1,48 @@
+title: "Curl Execution via Shell Profile, step 1"
+id: "2d75c12d-256a-53db-80b3-415c69de7e9b"
+status: "test"
+description: "Step 1 of the sequence Curl Execution via Shell Profile."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_curl_execution_via_shell_profile.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["bash", "zsh", "sh"]}
+  s2: {"process.args|contains|cased": ["\u0000-zsh\u0000", "\u0000-sh\u0000", "\u0000-bash\u0000"]}
+  s3: {"process.args_count": 1}
+  s4: {"process.parent.name|cased": ["login"]}
+  condition: "(s1 and s2 and s3 and s4)"
+elastic: {"rule_id": "2d75c12d-256a-53db-80b3-415c69de7e9b", "query_sha256": "0f0d66ea31a7ef651547bb48bbd724e5c07b00e6b8b990d1ac856d21e84d9f83", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Curl Execution via Shell Profile, step 2"
+id: "00b14344-acdc-5690-a705-55803283c3c1"
+status: "test"
+description: "Step 2 of the sequence Curl Execution via Shell Profile."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_curl_execution_via_shell_profile.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["curl", "nscurl"]}
+  s2: {"process.args|contains|cased": ["\u0000-o\u0000", "\u0000--output\u0000", "\u0000--download\u0000", "\u0000-dl\u0000", "\u0000-dir\u0000", "\u0000--directory\u0000", "\u0000-F\u0000", "\u0000--form\u0000"]}
+  s3: {"process.args|contains|cased": ["\u0000https://upload.elastic.co", "\u0000https://artifacts.elastic.co"]}
+  s4: {"process.args|exists": true}
+  condition: "(s1 and s2 and (s4 and not s3))"
+elastic: {"rule_id": "00b14344-acdc-5690-a705-55803283c3c1", "query_sha256": "2453325f31d8613ed337b0fd182f201d8165973ed6285fcac6f945f4ae8b8ac7", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.args"], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Curl Execution via Shell Profile"
+id: "afdca1e0-0f8a-4fcf-9e1e-95e09791e3cd"
+status: "test"
+description: "Detects when curl is executed via a shell profile upon login. This indicates a curl command was added to the \nuser's shell profile (like .zshrc or .bashrc) and is executed automatically at login, which could be used for \npersistence and payload delivery."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_curl_execution_via_shell_profile.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2026-01-30"
+modified: "2026-10-05"
+tags: ["attack.t1059.004", "attack.t1105", "attack.t1546.004"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["2d75c12d-256a-53db-80b3-415c69de7e9b", "00b14344-acdc-5690-a705-55803283c3c1"]
+  group-by: ["key_1"]
+  timespan: "10s"
+  aliases: {"key_1": {"2d75c12d-256a-53db-80b3-415c69de7e9b": "process.entity_id", "00b14344-acdc-5690-a705-55803283c3c1": "process.parent.entity_id"}}
+level: "high"
+elastic: {"rule_id": "afdca1e0-0f8a-4fcf-9e1e-95e09791e3cd", "severity": "high", "risk_score": 73, "query_sha256": "b39825daddd0d2e1167b2474d134177f1f38fc992a9d73f2806469693f8ce4e5", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 10000, "in_part_missing_fields": []}

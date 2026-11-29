@@ -137,6 +137,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "cross-platform/defense_evasion_data_encrypted_via_openssl.yml",
     "cross-platform/defense_evasion_deletion_of_bash_command_line_history.yml",
     "cross-platform/defense_evasion_elastic_agent_service_terminated.yml",
+    "cross-platform/defense_evasion_encoding_rot13_python_script.yml",
     "cross-platform/defense_evasion_genai_cli_unsafe_permission_bypass.yml",
     "cross-platform/defense_evasion_genai_process_compiling_executables.yml",
     "cross-platform/defense_evasion_potential_kubectl_impersonation.yml",
@@ -146,7 +147,9 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "cross-platform/discovery_kubectl_permission_discovery.yml",
     "cross-platform/discovery_kubectl_secrets_all_namespaces.yml",
     "cross-platform/discovery_virtual_machine_fingerprinting_grep.yml",
+    "cross-platform/execution_git_exploit_cve_2025_48384.yml",
     "cross-platform/execution_kubernetes_direct_api_request_via_curl_or_wget.yml",
+    "cross-platform/execution_nodejs_pre_or_post_install_script_execution.yml",
     "cross-platform/execution_openclaw_agent_child_process.yml",
     "cross-platform/execution_privileged_container_creation_with_host_reference.yml",
     "cross-platform/execution_prompt_injection_coercing_shell_execution.yml",
@@ -162,6 +165,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/command_and_control_etherhiding_c2_via_blockchain_rpc_request.yml",
     "macos/credential_access_dumping_hashes_bi_cmds.yml",
     "macos/credential_access_dumping_keychain_security.yml",
+    "macos/credential_access_high_volume_of_pbpaste.yml",
     "macos/credential_access_kerberosdump_kcc.yml",
     "macos/credential_access_keychain_pwd_retrieval_security_cmd.yml",
     "macos/credential_access_mitm_localhost_webproxy.yml",
@@ -179,6 +183,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/discovery_users_domain_built_in_commands.yml",
     "macos/execution_defense_evasion_electron_app_childproc_node_js.yml",
     "macos/execution_initial_access_suspicious_browser_childproc.yml",
+    "macos/execution_shell_execution_via_apple_scripting.yml",
     "macos/lateral_movement_credential_access_kerberos_bifrostconsole.yml",
     "macos/lateral_movement_mounting_smb_share.yml",
     "macos/lateral_movement_remote_ssh_login_enabled.yml",
@@ -188,6 +193,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/persistence_apple_mail_rule_modification.yml",
     "macos/persistence_creation_hidden_login_item_osascript.yml",
     "macos/persistence_crontab_creation.yml",
+    "macos/persistence_curl_execution_via_shell_profile.yml",
     "macos/persistence_defense_evasion_hidden_launch_agent_deamon_logonitem_process.yml",
     "macos/persistence_emond_rules_process_execution.yml",
     "macos/persistence_enable_root_account.yml",
@@ -197,6 +203,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/persistence_login_logout_hooks_defaults.yml",
     "macos/persistence_manual_chromium_extension_loading.yml",
     "macos/persistence_screensaver_engine_unexpected_child_process.yml",
+    "macos/persistence_suspicious_file_creation_via_pkg_install_script.yml",
     "macos/privilege_escalation_explicit_creds_via_scripting.yml",
     "macos/privilege_escalation_exploit_adobe_acrobat_updater.yml",
 ];
@@ -207,8 +214,11 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
 /// `rules/elastic-behaviour/SHA256SUMS`.
 pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "rules/elastic-behaviour";
+    "macos/collection_data_encrypted_and_archived.yml",
     "macos/collection_sensitive_file_copy_via_ditto.yml",
+    "macos/command_and_control_curl_download_and_osascript_payload_execution_via_node.yml",
     "macos/command_and_control_curl_execution_via_automator_application.yml",
+    "macos/command_and_control_curl_execution_via_env_binary.yml",
     "macos/command_and_control_curl_local_file_read_or_write_via_osascript.yml",
     "macos/command_and_control_malicious_homebrew_initial_access.yml",
     "macos/command_and_control_potential_payload_download_via_applescript_applet.yml",
@@ -226,10 +236,12 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/credential_access_user_keychain_copied_via_shell_interpreter.yml",
     "macos/credential_access_user_keychain_copied_via_suspicious_parent.yml",
     "macos/credential_access_web_browsers_password_access_via_command_line.yml",
+    "macos/defense_evasion_applescript_decoded_via_base64.yml",
     "macos/defense_evasion_decoded_or_decrypted_payload_written_to_suspicious_directory.yml",
     "macos/defense_evasion_decoy_file_open_via_preview_app.yml",
     "macos/defense_evasion_dylib_load_via_ssh_keygen.yml",
     "macos/defense_evasion_elastic_endpoint_security_kernel_extension_unload.yml",
+    "macos/defense_evasion_execution_of_a_file_dropped_by_openssl.yml",
     "macos/defense_evasion_execution_of_non_executable_file_via_shell.yml",
     "macos/defense_evasion_file_hidden_via_setfile.yml",
     "macos/defense_evasion_killall_execution_via_python.yml",
@@ -246,24 +258,35 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/execution_arbitrary_python_code_execution_via_nodejs.yml",
     "macos/execution_background_process_execution_via_shell.yml",
     "macos/execution_cocoa_applet_binary_execution.yml",
+    "macos/execution_curl_output_piped_to_osascript.yml",
     "macos/execution_disown_execution_via_shell_command_from_volume_mount.yml",
     "macos/execution_dscl_execution_via_osascript.yml",
     "macos/execution_hidden_folder_or_file_access_in_tmp_via_python.yml",
     "macos/execution_initial_access_discovery_via_applet_executable.yml",
     "macos/execution_macos_interactive_shell_spawned_via_hidden_process.yml",
     "macos/execution_osascript_execution_via_piped_applescript.yml",
+    "macos/execution_payload_piped_to_script_interpreter.yml",
     "macos/execution_potential_reverse_shell_activity_via_terminal.yml",
+    "macos/execution_shell_command_curl_execution_via_osascript.yml",
     "macos/execution_suspicious_apple_script_execution.yml",
     "macos/execution_suspicious_audio_unit_plug_in_file_access.yml",
+    "macos/execution_suspicious_curl_execution_via_automator_workflow.yml",
+    "macos/execution_suspicious_electron_command_execution.yml",
     "macos/execution_suspicious_elevated_command_execution.yml",
     "macos/execution_suspicious_installer_remote_plugin_service_child_process.yml",
+    "macos/execution_suspicious_python_package_child_process_execution.yml",
     "macos/execution_suspicious_terminal_child_process_execution.yml",
     "macos/execution_temporary_binary_execution_via_osascript.yml",
     "macos/execution_volume_muted_via_osascript.yml",
     "macos/execution_vscode_extension_install_via_uri_handler.yml",
     "macos/exfiltration_user_keychain_exfiltration_via_curl.yml",
+    "macos/initial_access_bun_runtime_dropped_and_executed_via_node.js.yml",
+    "macos/initial_access_potential_execution_via_vs_code_tasks.yml",
     "macos/initial_access_suspicious_execution_via_script_editor.yml",
     "macos/lateral_movement_potential_kerberos_attack_via_bifrost.yml",
+    "macos/persistence_at_job_creation_or_modification_via_shell_command.yml",
+    "macos/persistence_cron_tab_creation_or_modification_via_shell_command.yml",
+    "macos/persistence_new_system_kext_file_and_immediate_load_via_kextload.yml",
     "macos/persistence_potential_persistence_via_emond.yml",
     "macos/persistence_unexpected_child_process_of_macos_screensaver_engine.yml",
     "macos/privilege_escalation_potential_privilege_escalation_via_root_crontab_file_modification.yml",
@@ -2909,7 +2932,7 @@ mod tests {
         for (n, layout) in rules.layouts.iter().enumerate() {
             for values in layout.forms(Subject::Start(s)) {
                 let asked = rules.asked(n, Kind::Process, s.kept, &values, unknown::of(s), 0);
-                files.extend(asked.into_iter().map(|i| rules.rules[i].file));
+                files.extend(asked.into_iter().map(|i| rules.loaded(i).file));
             }
         }
         files
@@ -2953,6 +2976,15 @@ mod tests {
         on_disk
     }
 
+    /// The documents of a shipped file as the reader splits them (`Rules::add`): the rule, or a
+    /// sequence's steps and then its correlation.
+    fn documents(text: &str) -> Vec<Value> {
+        (text.split("\n---\n"))
+            .filter(|d| !d.trim().is_empty())
+            .map(|d| serde_norway::from_str(d).unwrap())
+            .collect()
+    }
+
     /// No false calm: every file in each set's folder is shipped, every rule is placed as
     /// evaluated, evaluated in part or not evaluated with a reason, every upstream rule a
     /// translated set did not take is named with its reason, and the numbers add up. A rule
@@ -2973,12 +3005,15 @@ mod tests {
             for (path, text) in source.files {
                 let on_disk = std::fs::read_to_string(root.join(path)).unwrap();
                 assert_eq!(&on_disk, text, "{path} is compiled in as it is on disk");
-                let yaml: Value = serde_norway::from_str(text).unwrap();
-                assert_eq!(
-                    yaml["logsource"]["product"].as_str(),
-                    Some("macos"),
-                    "{path}"
-                );
+                // A sequence's correlation has no events of its own: its steps have.
+                let docs = documents(text);
+                for yaml in &docs[..docs.len() - usize::from(docs.len() > 1)] {
+                    assert_eq!(
+                        yaml["logsource"]["product"].as_str(),
+                        Some("macos"),
+                        "{path}"
+                    );
+                }
             }
         }
 
@@ -3000,20 +3035,22 @@ mod tests {
             ]
         };
         assert_eq!(totals("sigma"), [75, 0, 74, 1, 0]);
-        // Of Elastic's 185 rules for macOS, 75 translated: 16 of them with an alternative the
-        // translation left out, a field or a kind of event, and 110 not taken.
-        assert_eq!(totals("elastic"), [75, 110, 59, 16, 110]);
-        // Of Elastic's 278 behaviour rules for macOS, 61 translated: 11 of them with an
-        // alternative the translation left out, and 217 not taken.
-        assert_eq!(totals("elastic-behaviour"), [61, 217, 50, 11, 217]);
+        // Of Elastic's 185 rules for macOS, 82 translated, 7 of them sequences: 17 of them with
+        // an alternative the translation left out, a field or a kind of event, one of those a
+        // sequence, and 103 not taken.
+        assert_eq!(totals("elastic"), [82, 103, 65, 17, 103]);
+        // Of Elastic's 278 behaviour rules for macOS, 77 translated, 16 of them sequences: 13
+        // of them with an alternative the translation left out, two of those sequences, and 201
+        // not taken.
+        assert_eq!(totals("elastic-behaviour"), [77, 201, 64, 13, 201]);
         assert_eq!(
             s.totals,
             Some(v1::RuleTotals {
-                shipped: 211,
-                not_taken: 327,
-                evaluated: 183,
-                in_part: 28,
-                not_evaluated: 327
+                shipped: 234,
+                not_taken: 304,
+                evaluated: 203,
+                in_part: 31,
+                not_evaluated: 304
             })
         );
         let ids = |key: &str, source: &str, events: &str| -> Vec<String> {
@@ -3034,16 +3071,17 @@ mod tests {
         assert_eq!(ids("in_part", "sigma", CATEGORY), [RENAMED_MESHAGENT]);
         // The five rules for file events, each evaluated in full over files created or renamed.
         assert_eq!(ids("evaluated", "sigma", FILE_CATEGORY), FILE_RULES);
-        assert_eq!(ids("evaluated", "elastic", CATEGORY).len(), 55);
-        assert_eq!(ids("evaluated", "elastic", FILE_CATEGORY).len(), 4);
-        assert_eq!(ids("evaluated", "elastic-behaviour", CATEGORY).len(), 48);
+        // A sequence with a step over file events is listed with the rules for file events.
+        assert_eq!(ids("evaluated", "elastic", CATEGORY).len(), 60);
+        assert_eq!(ids("evaluated", "elastic", FILE_CATEGORY).len(), 5);
+        assert_eq!(ids("evaluated", "elastic-behaviour", CATEGORY).len(), 59);
         assert_eq!(
             ids("evaluated", "elastic-behaviour", FILE_CATEGORY).len(),
-            2
+            5
         );
         assert_eq!(
             (rules.evaluated(Kind::Process), rules.evaluated(Kind::File)),
-            (69 + 55 + 48, 5 + 4 + 2)
+            (69 + 60 + 59, 5 + 5 + 5)
         );
         // No two rules share an id: the store counts matches by a rule's id.
         let all: Vec<&str> = rules
@@ -3180,6 +3218,131 @@ mod tests {
         assert_eq!(starts, (338, 10));
     }
 
+    #[test]
+    fn elastic_s_sequences_complete_on_the_samples_exactly_as_the_model_said() {
+        // Each sequence's translation was checked against Elasticsearch's meaning on invented
+        // streams (`rules/elastic/NOTICE`); `tests/elastic/sequences.jsonl` keeps, for each of
+        // the 7, an event each step matches and one it does not, the stream that fires it and
+        // the near miss of its last step, as the collector's filter writes the lines.
+        let held = sequences_complete_as_the_model_said(
+            &ELASTIC,
+            include_str!("../tests/elastic/sequences.jsonl"),
+        );
+        assert_eq!(held, (7, 13));
+    }
+
+    #[test]
+    fn elastic_s_behaviour_sequences_complete_on_the_samples_exactly_as_the_model_said() {
+        let held = sequences_complete_as_the_model_said(
+            &ELASTIC_BEHAVIOUR,
+            include_str!("../tests/elastic-behaviour/sequences.jsonl"),
+        );
+        assert_eq!(held, (16, 33));
+    }
+
+    /// Every sample of a step is answered by that step as the reference said, judged as the
+    /// samples of rules over one event are (`Sample`), and every stream, written to a log and read
+    /// as the core reads one (`events::replay`), completes the sequence exactly where the model of
+    /// Elasticsearch's matcher said, places as the lines' numbers, none more and none fewer. Every
+    /// sequence of `source` is held to a stream that fires it and one that does not, and each of
+    /// its steps to an event it matches and one it does not. Returns how many sequences and steps
+    /// were held.
+    fn sequences_complete_as_the_model_said(
+        source: &'static Source,
+        samples: &str,
+    ) -> (usize, usize) {
+        let rules = Rules::shipped();
+        // Each step by its document's id: its rule, and its place among the steps, the file's
+        // documents being read in order (`Rules::add`).
+        let mut steps: BTreeMap<String, (String, usize)> = BTreeMap::new();
+        for (r, seq) in rules.sequences() {
+            let l = &rules.rules[r];
+            if !std::ptr::eq(l.source, source) {
+                continue;
+            }
+            let text = source.files.iter().find(|(f, _)| *f == l.file).unwrap().1;
+            let docs = documents(text);
+            let at = *seq.steps.iter().min().unwrap();
+            for (i, d) in docs[..docs.len() - 1].iter().enumerate() {
+                let name = l.meta.as_ref().unwrap().name.clone();
+                steps.insert(d["id"].as_str().unwrap().to_string(), (name, at + i));
+            }
+        }
+        let (mut differ, mut held) = (Vec::new(), BTreeSet::new());
+        for line in samples.lines() {
+            let sample: Json = serde_json::from_str(line).unwrap();
+            let rule = sample["rule"].as_str().unwrap();
+            if let Some(step) = sample["step"].as_str() {
+                let (of, i) = &steps[step];
+                assert_eq!(of, rule);
+                let answers = match Sample::of(&sample["event"]) {
+                    Sample::Start(s) => rules.judge(&s).steps,
+                    Sample::File(f) => rules.judge(&f).steps,
+                };
+                let want = sample["matches"].as_bool().unwrap();
+                if answers[*i] != if want { Answer::Match } else { Answer::No } {
+                    differ.push(format!("{step}: {:?}, {line}", answers[*i]));
+                }
+                held.insert((step.to_string(), want));
+            } else {
+                let lines: Vec<&str> = (sample["lines"].as_array().unwrap().iter())
+                    .map(|l| l.as_str().unwrap())
+                    .collect();
+                let expected: Vec<Vec<usize>> =
+                    serde_json::from_value(sample["expected"].clone()).unwrap();
+                let got = completed(&lines, rule);
+                if got != expected {
+                    differ.push(format!(
+                        "{rule} {}: expected {expected:?}, got {got:?}",
+                        sample["case"]
+                    ));
+                }
+                held.insert((rule.to_string(), !expected.is_empty()));
+            }
+        }
+        assert!(differ.is_empty(), "{}", differ.join("\n"));
+        let names: BTreeSet<&String> = steps.values().map(|(n, _)| n).collect();
+        for key in steps.keys().chain(names.iter().copied()) {
+            for want in [true, false] {
+                assert!(held.contains(&(key.clone(), want)), "{key} {want}");
+            }
+        }
+        (names.len(), steps.len())
+    }
+
+    /// The sequences of `rule` the core completes over these lines, written as one log file of
+    /// one run of the collector and read whole: each the numbers of its events' lines, oldest
+    /// first, its last line last.
+    fn completed(lines: &[&str], rule: &str) -> Vec<Vec<usize>> {
+        let root = crate::common::Scratch::new("sequence-samples");
+        let log = root.join(crate::events::LOG);
+        std::fs::create_dir_all(&log).unwrap();
+        let plist = root.join(crate::events::PLIST);
+        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        std::fs::write(&plist, "<plist/>").unwrap();
+        let mut at = BTreeMap::new();
+        let mut text = String::new();
+        for (i, l) in lines.iter().enumerate() {
+            at.insert(text.len() as u64, i);
+            text.push_str(l);
+            text.push('\n');
+        }
+        std::fs::write(log.join("exec-20260115T090000-20260115T090000.jsonl"), text).unwrap();
+        let crate::events::Replay::Read { matched, .. } =
+            crate::events::replay(&root, 1_791_090_000)
+        else {
+            panic!("the log is read");
+        };
+        (matched.order.iter())
+            .filter(|j| j.meta.name == rule && !j.not_judged)
+            .map(|j| {
+                let mut places: Vec<usize> = j.steps.iter().map(|p| at[&p.offset]).collect();
+                places.push(at[&j.at.offset]);
+                places
+            })
+            .collect()
+    }
+
     /// Every sample matches exactly the rules of `source` the reference said, and every one of
     /// its `translated` rules is held to a sample it must match and one of its kind it must not.
     /// A start whose parent the reference read is judged with that parent found, at its fork and
@@ -3284,7 +3447,7 @@ mod tests {
                     Kind::File
                 }
             };
-            for l in rules.rules.iter().filter(|l| l.kind == Some(kind)) {
+            for l in (rules.rules.iter()).filter(|l| l.kind == Some(kind) && l.sequence.is_none()) {
                 let Some(m) = l.meta.as_ref().filter(|m| std::ptr::eq(m.source, source)) else {
                     continue;
                 };
@@ -3296,12 +3459,12 @@ mod tests {
             }
         }
         assert!(differ.is_empty(), "{}", differ.join("\n"));
-        // Every translated rule is held to a sample it must match and one of its kind it must
-        // not.
+        // Every translated rule over one event is held to a sample it must match and one of its
+        // kind it must not; a sequence, to its own (`sequences_complete_as_the_model_said`).
         let all: BTreeSet<String> = rules
             .rules
             .iter()
-            .filter(|l| std::ptr::eq(l.source, source) && !l.not_taken())
+            .filter(|l| std::ptr::eq(l.source, source) && !l.not_taken() && l.sequence.is_none())
             .map(|l| l.meta.as_ref().unwrap().name.clone())
             .collect();
         assert_eq!(all.len(), translated);
@@ -3931,7 +4094,8 @@ mod tests {
     fn an_elastic_rule_keeps_its_severity_id_and_name() {
         let rules = Rules::shipped();
         for (path, text) in ELASTIC_SHIPPED {
-            let yaml: Value = serde_norway::from_str(text).unwrap();
+            // A sequence's own fields are in its correlation, its last document.
+            let yaml = documents(text).pop().unwrap();
             let l = rules
                 .rules
                 .iter()
@@ -3942,11 +4106,8 @@ mod tests {
             assert_eq!(Some(m.id.as_str()), yaml["elastic"]["rule_id"].as_str());
             assert_eq!(m.name, format!("elastic:{}", m.id));
             assert_eq!(Some(m.title.as_str()), yaml["title"].as_str());
-            assert!(
-                m.author
-                    .as_deref()
-                    .is_some_and(|a| a.starts_with("Elastic"))
-            );
+            assert_eq!(m.author.as_deref(), yaml["author"].as_str(), "{path}");
+            assert!(m.author.is_some(), "{path}");
         }
     }
 
@@ -3958,7 +4119,7 @@ mod tests {
     fn an_elastic_behaviour_rule_keeps_its_id_and_name_and_states_no_level() {
         let rules = Rules::shipped();
         for (path, text) in ELASTIC_BEHAVIOUR_SHIPPED {
-            let yaml: Value = serde_norway::from_str(text).unwrap();
+            let yaml = documents(text).pop().unwrap();
             let l = rules
                 .rules
                 .iter()
@@ -4786,13 +4947,15 @@ mod tests {
     fn a_translated_rule_is_read_only_in_the_shape_its_translator_writes() {
         for source in SOURCES {
             for (path, text) in source.files {
-                let yaml: Value = serde_norway::from_str(text).unwrap();
-                assert_eq!(
-                    shape(&yaml, source, Doc::Rule),
-                    Ok(()),
-                    "{}/{path}",
-                    source.folder
-                );
+                let docs = documents(text);
+                for (i, yaml) in docs.iter().enumerate() {
+                    let doc = match (docs.len(), i + 1 == docs.len()) {
+                        (1, _) => Doc::Rule,
+                        (_, true) => Doc::Correlation,
+                        (_, false) => Doc::Step,
+                    };
+                    assert_eq!(shape(yaml, source, doc), Ok(()), "{}/{path}", source.folder);
+                }
             }
         }
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
@@ -5048,10 +5211,10 @@ mod tests {
             .iter()
             .filter(|r| level(r) == "not_stated")
             .collect();
-        assert_eq!(none.len(), 50);
+        assert_eq!(none.len(), 64);
         assert!(none.iter().all(|r| r["source"] == "elastic-behaviour"));
         assert!(
-            evaluated[evaluated.len() - 50..]
+            evaluated[evaluated.len() - 64..]
                 .iter()
                 .all(|r| level(r) == "not_stated")
         );
@@ -5093,12 +5256,12 @@ mod tests {
         assert_eq!(
             lines[..6],
             [
-                "Immunity Core evaluates 183 published rules in full and 28 in part; 327 it cannot yet",
+                "Immunity Core evaluates 203 published rules in full and 31 in part; 304 it cannot yet",
                 "",
                 "  Source                     In full  In part  Not evaluated",
                 "  SigmaHQ's rule set              74        1              0",
-                "  Elastic's detection rules       59       16            110",
-                "  Elastic's behaviour rules       50       11            217",
+                "  Elastic's detection rules       65       17            103",
+                "  Elastic's behaviour rules       64       13            201",
             ],
             "{text}"
         );
@@ -5121,12 +5284,12 @@ mod tests {
             })
             .filter(|r| r.contains(&"in full"))
             .collect();
-        assert_eq!(full.len(), 183);
+        assert_eq!(full.len(), 203);
         let first_silent = full
             .iter()
             .position(|r| r[0] == "not stated")
             .expect("rules of a set that states no level");
-        assert_eq!(full.len() - first_silent, 50);
+        assert_eq!(full.len() - first_silent, 64);
         assert!(full[first_silent..].iter().all(|r| r[0] == "not stated"));
         assert!(
             full.iter()
@@ -5263,40 +5426,44 @@ mod tests {
                 .unwrap_or(1)
         };
         let (mut all_starts, mut all_files) = (Vec::new(), Vec::new());
+        // A sequence's steps each, as a rule over one event; its correlation has no detection.
         for (_, text) in SOURCES.iter().flat_map(|s| s.files) {
-            let yaml: Value = serde_norway::from_str(text).unwrap();
-            let Some(detection) = yaml["detection"].as_mapping() else {
-                continue;
-            };
-            let mut starts = Vec::new();
-            let mut together: Vec<Vec<&serde_norway::Mapping>> = Vec::new();
-            for (name, selection) in detection {
-                let Some(name) = name.as_str().filter(|n| *n != "condition") else {
+            for yaml in documents(text) {
+                let Some(detection) = yaml["detection"].as_mapping() else {
                     continue;
                 };
-                let maps: Vec<&serde_norway::Mapping> = match selection {
-                    Value::Mapping(m) => vec![m],
-                    Value::Sequence(items) => items.iter().filter_map(Value::as_mapping).collect(),
-                    _ => vec![],
-                };
-                for map in &maps {
-                    starts.extend((0..widest(map)).map(|k| start_from_maps(&[map], k)));
+                let mut starts = Vec::new();
+                let mut together: Vec<Vec<&serde_norway::Mapping>> = Vec::new();
+                for (name, selection) in detection {
+                    let Some(name) = name.as_str().filter(|n| *n != "condition") else {
+                        continue;
+                    };
+                    let maps: Vec<&serde_norway::Mapping> = match selection {
+                        Value::Mapping(m) => vec![m],
+                        Value::Sequence(items) => {
+                            items.iter().filter_map(Value::as_mapping).collect()
+                        }
+                        _ => vec![],
+                    };
+                    for map in &maps {
+                        starts.extend((0..widest(map)).map(|k| start_from_maps(&[map], k)));
+                    }
+                    if !name.starts_with("filter") && !maps.is_empty() {
+                        together.push(maps);
+                    }
                 }
-                if !name.starts_with("filter") && !maps.is_empty() {
-                    together.push(maps);
+                let rounds = together.iter().flatten().map(|m| widest(m)).max();
+                for k in 0..rounds.unwrap_or(0) {
+                    let maps: Vec<&serde_norway::Mapping> =
+                        together.iter().map(|maps| maps[k % maps.len()]).collect();
+                    starts.push(start_from_maps(&maps, k));
                 }
-            }
-            let rounds = together.iter().flatten().map(|m| widest(m)).max();
-            for k in 0..rounds.unwrap_or(0) {
-                let maps: Vec<&serde_norway::Mapping> =
-                    together.iter().map(|maps| maps[k % maps.len()]).collect();
-                starts.push(start_from_maps(&maps, k));
-            }
-            let (s, f): (Vec<_>, Vec<_>) = starts.into_iter().unzip();
-            if yaml["logsource"]["category"].as_str() == Some(FILE_CATEGORY) {
-                all_files.extend(f);
-            } else {
-                all_starts.extend(s);
+                let (s, f): (Vec<_>, Vec<_>) = starts.into_iter().unzip();
+                if yaml["logsource"]["category"].as_str() == Some(FILE_CATEGORY) {
+                    all_files.extend(f);
+                } else {
+                    all_starts.extend(s);
+                }
             }
         }
         (all_starts, all_files)
@@ -5669,11 +5836,13 @@ mod tests {
         let (matched, mut rules_matched) = same(corpus.iter().map(Subject::Start).collect());
         let (file_matched, file_rules) = same(file_corpus.iter().map(Subject::File).collect());
         rules_matched.extend(file_rules);
-        // The corpus has teeth: every rule that is evaluated meets an event it matches.
+        // The corpus has teeth: every rule over one event that is evaluated meets an event it
+        // matches. A sequence matches no single event; its samples hold it
+        // (`sequences_complete_as_the_model_said`).
         let unmatched: Vec<&str> = rules
             .rules
             .iter()
-            .filter(|l| !matches!(l.placement, Placement::NotEvaluated(_)))
+            .filter(|l| !matches!(l.placement, Placement::NotEvaluated(_)) && l.sequence.is_none())
             .map(|l| l.file)
             .filter(|f| !rules_matched.contains(f))
             .collect();
@@ -5693,18 +5862,26 @@ mod tests {
     fn a_start_asks_only_the_rules_whose_texts_it_holds() {
         let rules = Rules::shipped();
         let asked = |s: &ProcessStart| -> Vec<&str> { asked_of(rules, s) };
+        // Three steps of two behaviour sequences hold no text and are asked about every start:
+        // the first of Suspicious Electron Command Execution is a regular expression, and its
+        // second and the second of Execution of a File Dropped by OpenSSL take any program.
+        let always = [
+            "macos/defense_evasion_execution_of_a_file_dropped_by_openssl.yml",
+            "macos/execution_suspicious_electron_command_execution.yml",
+            "macos/execution_suspicious_electron_command_execution.yml",
+        ];
         let git = start("/usr/bin/git", &["git", "status", "--short"], "/bin/zsh");
-        assert_eq!(asked(&git), Vec::<&str>::new());
+        assert_eq!(asked(&git), always);
         let compile = start(
             "/usr/bin/clang",
             &["clang", "-O2", "-c", "src/file1.c", "-o", "obj/file1.o"],
             "/bin/zsh",
         );
-        assert_eq!(asked(&compile), Vec::<&str>::new());
+        assert_eq!(asked(&compile), always);
         let (_, image, args) = DRILL[0];
         let dd = asked(&drill_start(image, args));
         assert!(dd.contains(&by_id(rules, BINARY_PADDING).file), "{dd:?}");
-        assert!(dd.len() <= 3, "{dd:?}");
+        assert!(dd.len() <= 3 + always.len(), "{dd:?}");
     }
 
     /// Case is folded one character at a time, as the evaluator folds it, not as a word is

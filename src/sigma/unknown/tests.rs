@@ -610,8 +610,9 @@ fn a_parent_s_field_a_set_does_not_give_is_absent_and_not_unknown() {
 fn every_shipped_rule_that_reads_the_parent_s_arguments_is_marked_so_and_no_other() {
     // Such a rule judges a start only where the parent's own start is in the log, and `immunity
     // rules` says so of it (`reads_parent_args`). Whether a shipped rule reads them is read here
-    // from its file: a key of its detection names one of the three fields, or its folded copy.
-    // Ten of Elastic's detection rules and three of its behaviour rules read them.
+    // from its file: a key of its detection, or of a sequence's step's, names one of the three
+    // fields, or its folded copy. Eleven of Elastic's detection rules and four of its behaviour
+    // rules read them, one of each a sequence.
     let marked = |rules: &Rules| -> BTreeMap<String, bool> {
         let m = rules.message(None);
         (m.evaluated.iter().chain(&m.in_part))
@@ -619,8 +620,6 @@ fn every_shipped_rule_that_reads_the_parent_s_arguments_is_marked_so_and_no_othe
             .collect()
     };
     let reads = |text: &str| {
-        let detection = text.split("\ndetection:\n").nth(1).unwrap_or_default();
-        let keys = detection.lines().take_while(|l| l.starts_with("  "));
         let named = |l: &str| {
             FIELDS.iter().filter(|(_, g)| *g == ARGS).any(|(f, _)| {
                 ["\"", "\"immunity.folded."]
@@ -628,7 +627,12 @@ fn every_shipped_rule_that_reads_the_parent_s_arguments_is_marked_so_and_no_othe
                     .any(|p| l.contains(&format!("{p}{f}\"")) || l.contains(&format!("{p}{f}|")))
             })
         };
-        keys.into_iter().any(named)
+        (text.split("\ndetection:\n").skip(1)).any(|detection| {
+            detection
+                .lines()
+                .take_while(|l| l.starts_with("  "))
+                .any(named)
+        })
     };
     let shipped = Rules::shipped();
     let marks = marked(shipped);
@@ -643,7 +647,7 @@ fn every_shipped_rule_that_reads_the_parent_s_arguments_is_marked_so_and_no_othe
     }
     assert_eq!(
         read,
-        BTreeMap::from([("elastic", 10), ("elastic-behaviour", 3)])
+        BTreeMap::from([("elastic", 11), ("elastic-behaviour", 4)])
     );
     assert_eq!(
         marked(&touch_rule()).into_values().collect::<Vec<_>>(),

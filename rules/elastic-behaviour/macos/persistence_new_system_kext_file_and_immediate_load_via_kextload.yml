@@ -1,0 +1,38 @@
+title: "New System Kext File and Immediate Load via KextLoad, step 1"
+id: "b77cc44d-cbe6-544d-8718-0bc8996b786a"
+status: "test"
+description: "Step 1 of the sequence New System Kext File and Immediate Load via KextLoad."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/persistence_new_system_kext_file_and_immediate_load_via_kextload.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["mv", "cp"]}
+  s2: {"process.args|re": ["(?s)\\x00/System/Library/Extensions/[^\\x00]*\\.kext\\x00"]}
+  condition: "(s1 and s2)"
+elastic: {"rule_id": "b77cc44d-cbe6-544d-8718-0bc8996b786a", "query_sha256": "197d98fd5a097e4d15ba920b66714958b30db2a72f2195878a397506f4a50df0", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.pid"]}
+---
+title: "New System Kext File and Immediate Load via KextLoad, step 2"
+id: "78cf6c46-3bf4-5ed5-a3aa-6ddb8eb1f86a"
+status: "test"
+description: "Step 2 of the sequence New System Kext File and Immediate Load via KextLoad."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/persistence_new_system_kext_file_and_immediate_load_via_kextload.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["kextload"]}
+  condition: "s1"
+elastic: {"rule_id": "78cf6c46-3bf4-5ed5-a3aa-6ddb8eb1f86a", "query_sha256": "5badb32b6137d6b25938f48ad578e726d743640ad9678df86a8eb5e27f9e82e1", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.pid"]}
+---
+title: "New System Kext File and Immediate Load via KextLoad"
+id: "de869aa1-c63a-451e-a953-7069ec39ba60"
+status: "test"
+description: "Detects the use of the cp or mv binaries to add a kext file in the System extensions directory and then immediately load\nit via the kextload utility. Threat actors have created malicious kernel extensions and attempted to load them on\ncompromised systems in order to bypass defences and manipulate their presence on the machine."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/persistence_new_system_kext_file_and_immediate_load_via_kextload.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.004", "attack.t1547.006"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["b77cc44d-cbe6-544d-8718-0bc8996b786a", "78cf6c46-3bf4-5ed5-a3aa-6ddb8eb1f86a"]
+  group-by: ["process.parent.pid"]
+  timespan: "20s"
+elastic: {"rule_id": "de869aa1-c63a-451e-a953-7069ec39ba60", "severity": null, "risk_score": null, "query_sha256": "16041380715a5f72a7ee32845a9487d9db0b59912f4d5e37c3fdced4a08681dc", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 20000, "in_part_missing_fields": [], "version": "1.0.19", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

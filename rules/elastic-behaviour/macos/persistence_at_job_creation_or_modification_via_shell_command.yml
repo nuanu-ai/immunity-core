@@ -1,0 +1,41 @@
+title: "At Job Creation or Modification via Shell Command, step 1"
+id: "e838e1b2-f147-5ee5-b306-68683b33cbd5"
+status: "test"
+description: "Step 1 of the sequence At Job Creation or Modification via Shell Command."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/persistence_at_job_creation_or_modification_via_shell_command.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["bash", "sh", "zsh", "dash", "csh", "tcsh", "ksh", "tclsh", "fish"]}
+  s2: {"process.name|cased": ["tclsh*"]}
+  s3: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  condition: "((s1 or s2) and s3)"
+elastic: {"rule_id": "e838e1b2-f147-5ee5-b306-68683b33cbd5", "query_sha256": "2633b19bd644a23e464dbcafaf4bc994afa8117437ede8cca4d30f1caf7570c5", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "At Job Creation or Modification via Shell Command, step 2"
+id: "ce64e989-70f3-51d0-9637-6d2bd97f531f"
+status: "test"
+description: "Step 2 of the sequence At Job Creation or Modification via Shell Command."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/persistence_at_job_creation_or_modification_via_shell_command.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "file_event"}
+detection:
+  s1: {"event.action|cased": ["deletion"]}
+  s2: {"file.path|cased": ["/private/var/at/jobs/*"]}
+  s3: {"file.path|cased": ["/private/var/at/jobs/root"]}
+  condition: "(not s1 and s2 and not s3)"
+elastic: {"rule_id": "ce64e989-70f3-51d0-9637-6d2bd97f531f", "query_sha256": "3f8f953fb903c08c5209987207f7449c50c6c34b1135d8017beab5f53770e9aa", "kinds": ["create", "rename"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "At Job Creation or Modification via Shell Command"
+id: "779f18ce-1457-457c-80e1-3a5d146c2dc0"
+status: "test"
+description: "Detects the creation or modification of an At job by a suspicious process. This activity should almost never take place\nas Apple is slowly deprecating it and atrun execution is disabled by default. If this rule fires it should indicate\nhighly abnormal or malicious activity. Threat actors can abuse the atrun scheduler to persist their binaries on a\nsystem."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/persistence_at_job_creation_or_modification_via_shell_command.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1053.002"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["e838e1b2-f147-5ee5-b306-68683b33cbd5", "ce64e989-70f3-51d0-9637-6d2bd97f531f"]
+  group-by: ["process.entity_id"]
+  timespan: "5s"
+elastic: {"rule_id": "779f18ce-1457-457c-80e1-3a5d146c2dc0", "severity": null, "risk_score": null, "query_sha256": "c85f7079630981be0a8934498c64e55a9ba0cdf75aadcf588ab55952eb0fd90f", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 5000, "in_part_missing_fields": [], "version": "1.0.23", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}
