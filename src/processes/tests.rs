@@ -615,3 +615,17 @@ fn an_empty_first_argument_of_a_running_process_is_read_as_it_is() {
     child.wait().unwrap();
     assert_eq!(read, Some(("/bin/sleep".to_string(), strings(&["", "30"]))));
 }
+
+#[test]
+fn a_list_of_this_user_s_processes_without_the_sampler_is_a_failed_reading_never_none_running() {
+    // The sampler is one of this user's processes, so an empty list, or one cut short before
+    // it, counts one process that could not be read; the real list holds it.
+    let me = std::process::id() as i32;
+    assert_eq!(without_self(&HashSet::new()), 1);
+    assert_eq!(without_self(&HashSet::from([me + 1])), 1);
+    assert_eq!(without_self(&HashSet::from([me, me + 1])), 0);
+    // SAFETY: a plain call without arguments.
+    let uid = unsafe { libc::geteuid() };
+    let mine: HashSet<i32> = pids(PROC_UID_ONLY, uid).into_iter().collect();
+    assert_eq!(without_self(&mine), 0);
+}
