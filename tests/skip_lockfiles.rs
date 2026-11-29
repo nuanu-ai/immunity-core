@@ -101,6 +101,9 @@ struct Estate {
     root: common::Scratch,
     /// The first second of the test: a time in a store from before it is not one of its runs.
     began: i64,
+    /// Its minute as an answer writes a time for a person, `2026-01-02 03:04 UTC`, by the
+    /// system's `date`: times written so compare as texts.
+    began_written: String,
 }
 
 /// One store and the seconds each of its checks ran in, by the check's number.
@@ -119,7 +122,19 @@ fn now() -> i64 {
 impl Estate {
     fn new(tag: &str) -> Estate {
         let root = common::Scratch::new(tag);
-        let estate = Estate { root, began: now() };
+        let began = now();
+        let written = Command::new("/bin/date")
+            .args(["-u", "-r", &began.to_string(), "+%Y-%m-%d %H:%M UTC"])
+            .output()
+            .unwrap();
+        let estate = Estate {
+            root,
+            began,
+            began_written: String::from_utf8(written.stdout)
+                .unwrap()
+                .trim()
+                .to_string(),
+        };
         estate.lay();
         let src = estate.root.join("osv-src");
         std::fs::create_dir_all(&src).unwrap();
@@ -218,7 +233,7 @@ impl Estate {
     fn answer(&self, store: &Store, args: &[&str]) -> String {
         let text = self.json(store, args);
         let text = text.replace(&store.dir.display().to_string(), "<store>");
-        store.timeless(&text, self.began)
+        store.timeless(&text, self)
     }
 
     /// The answer of a command of the contract on `store`, as JSON.
@@ -274,8 +289,11 @@ impl Store {
     }
 
     /// `text` with each time of one of this store's checks written as the check's number, a run's
-    /// id as `run` and that number, and any other time since the test began as `later`.
-    fn timeless(&self, text: &str, began: i64) -> String {
+    /// id as `run` and that number, and any other time since the test began as `later`. A time
+    /// written for a person, to the minute, is `later` too when it is since the test began: two
+    /// stores checked seconds apart may stand on either side of a minute.
+    fn timeless(&self, text: &str, estate: &Estate) -> String {
+        let began = estate.began;
         let of = |secs: i64| {
             (self.checks.iter())
                 .find(|(from, to, _)| (*from..=*to).contains(&secs))
@@ -287,13 +305,20 @@ impl Store {
             format!("run-{}", of(secs).unwrap_or_else(|| c[0].to_string()))
         });
         let times = regex::Regex::new(r"\b\d{10}\b").unwrap();
-        times
+        let text = times.replace_all(&text, |c: &regex::Captures| {
+            let secs: i64 = c[0].parse().unwrap();
+            match of(secs) {
+                Some(t) => t,
+                None if secs >= began => "later".to_string(),
+                None => c[0].to_string(),
+            }
+        });
+        let written = regex::Regex::new(r"\b\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\b").unwrap();
+        written
             .replace_all(&text, |c: &regex::Captures| {
-                let secs: i64 = c[0].parse().unwrap();
-                match of(secs) {
-                    Some(t) => t,
-                    None if secs >= began => "later".to_string(),
-                    None => c[0].to_string(),
+                match &c[0] >= estate.began_written.as_str() {
+                    true => "later".to_string(),
+                    false => c[0].to_string(),
                 }
             })
             .into_owned()
@@ -301,7 +326,7 @@ impl Store {
 
     /// Every row of every table but the record of the files readings opened, each value as text,
     /// times and run ids written by `timeless`.
-    fn dump(&self, began: i64) -> Vec<String> {
+    fn dump(&self, estate: &Estate) -> Vec<String> {
         let conn = Connection::open(self.db()).unwrap();
         let tables: Vec<String> = conn
             .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -331,7 +356,7 @@ impl Store {
                 .collect::<Result<_, _>>()
                 .unwrap();
             rows.sort();
-            out.extend(rows.into_iter().map(|row| self.timeless(&row, began)));
+            out.extend(rows.into_iter().map(|row| self.timeless(&row, estate)));
         }
         out
     }
@@ -363,7 +388,7 @@ fn answers(estate: &Estate, store: &Store) -> Vec<String> {
 /// The store that skips and the store read in full every time are the same, and so is every
 /// answer, at `when`.
 fn same(estate: &Estate, skipping: &Store, full: &Store, when: &str) {
-    let (a, b) = (skipping.dump(estate.began), full.dump(estate.began));
+    let (a, b) = (skipping.dump(estate), full.dump(estate));
     let differ: Vec<(&String, &String)> = a.iter().zip(&b).filter(|(x, y)| x != y).collect();
     assert!(
         a.len() == b.len() && differ.is_empty(),
