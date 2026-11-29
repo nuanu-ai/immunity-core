@@ -45,7 +45,7 @@ What the translations rest on:
 - 1 more is evaluated in part, Suspicious DMG File Creation in Tmp Directory. It also asks for
   files modified, which the log does not hold, and the translation left that kind out as an
   alternative, `needs_events modification`.
-- 3 sequences are evaluated in part. In Bun Runtime Dropped and Executed via Node.js, step 2
+- 2 sequences are evaluated in part. In Bun Runtime Dropped and Executed via Node.js, step 2
   asks whether a process descends from another (`descendant_of`), which is not translated. In
   Potential Execution via VS Code Tasks, step 1 also asks for files modified
   (`needs_events modification`) and holds a backslash among wildcards
