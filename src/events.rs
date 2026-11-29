@@ -3359,11 +3359,20 @@ fn read_file(
     if let Some(p) = into.place.as_mut() {
         p.inode = meta.ino();
     }
-    let upto = match read_from(file, from, into) {
-        Ok(upto) => upto,
-        Err(Stop::Io(e)) => return Err(failed(&e)),
-        Err(Stop::Schema(why)) => return Err((why, None)),
+    let stop = match read_from(file, from, into) {
+        Ok(upto) => Ok(upto),
+        Err(Stop::Io(e)) => Err(failed(&e)),
+        Err(Stop::Schema(why)) => Err((why, None)),
     };
+    // A reading that stops is not written, and its place does not move, but the memory of
+    // processes and the state of the sequences took in the lines before the stop: they are let
+    // go, and built again at the next reading's place (`parents::Table::place`). This is the one
+    // way out of a reading after its first line; a reading that ends is written or let go whole,
+    // and the place it reached is past the next one's, which builds them again.
+    let upto = stop.inspect_err(|_| {
+        *into.parents = crate::parents::Table::default();
+        into.seq.reset();
+    })?;
     let mut to = upto.to;
     // A file of an hour that is over is not written to again. rotatelogs moves to the next
     // hour's file at whatever it read from the pipe, so a line can end in the old file without

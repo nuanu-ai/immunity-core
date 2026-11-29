@@ -954,6 +954,142 @@ fn a_step_s_file_there_and_unreadable_when_the_completion_is_recorded_fails_the_
     assert!(why.contains(&f0), "{why}");
 }
 
+/// Two raising sequences, `A, B` over files created and `E, F` over program starts, read by one
+/// reader: `committed` is read and written, the parent in the first file and the reader standing in
+/// the second, then `then` is logged after it there and read while the first file cannot be read,
+/// so the start `F` that may complete `E, F` fails the look when its parent's line is read again;
+/// once the file can be read the same reader reads again.
+fn stopped_then_read_again(
+    tag: &str,
+    committed: &[(String, String)],
+    then: &[(String, String)],
+) -> (crate::common::Scratch, Connection, &'static Rules) {
+    use std::os::unix::fs::PermissionsExt;
+    let rules = invented(&[
+        rule_file("ab", &["f:a.txt", "f:b.txt"], &["host.id"], "9s"),
+        rule_file("ef", &["e", "f"], &["host.id"], "9s"),
+    ]);
+    let (dir, root, mut conn) = store(tag);
+    logged(&root, committed);
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(write(&mut conn, &mut r, true, true));
+    logged(&root, then);
+    let path = root.join(LOG).join(file(0, 0));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    r.relist(NOW, u64::MAX, |_, _| {});
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(r.found, Found::Failed(..)), "{:?}", r.found);
+    assert!(write(&mut conn, &mut r, true, true));
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(matches!(r.found, Found::Read), "{:?}", r.found);
+    assert!(write(&mut conn, &mut r, true, true));
+    (dir, conn, rules)
+}
+
+/// The parent every start of `stopped_then_read_again` has, and a start `F` of it.
+fn parent_and_f(seq: u64, ms: i64) -> (String, String) {
+    let parent = start(1, 1_900, &[], "k");
+    let mut f = start(seq, ms, &["f"], "k");
+    f.parent = (parent.pid, parent.version);
+    (parent.line(), f.line())
+}
+
+#[test]
+fn after_a_look_that_stopped_part_way_the_retry_raises_no_finding_for_a_step_read_before_the_one_it_follows()
+ {
+    // B, A, F after the parent: what the look that stopped at F took in of A is not pending when
+    // B is read again, so B completes nothing. Every line is within τ of the others, so no clock
+    // is taken for set back, which would drop what is pending by itself.
+    let (parent, f) = parent_and_f(3, 2_400);
+    let (f0, f1) = (file(0, 0), file(0, 1));
+    let other = start(2, 2_100, &["x"], "k").line();
+    let (_dir, conn, rules) = stopped_then_read_again(
+        "stopped-early",
+        &[(f0, parent), (f1.clone(), other)],
+        &[
+            (f1.clone(), created(1, 2_200, "b.txt", 77, 500)),
+            (f1.clone(), created(2, 2_300, "a.txt", 77, 500)),
+            (f1, f),
+        ],
+    );
+    assert_eq!(finding_of(&conn, rules, "elastic:ab"), None);
+    assert_eq!(rows_of(&conn, "finding"), 0);
+    assert_eq!(rows_of(&conn, "rule_line"), 0);
+    // The same with no program start in the log, which the walk would take in again as a restart
+    // of the collector and clear the state by itself, and the stop at a line of another schema,
+    // written over before the retry.
+    let (_dir, root, mut conn) = store("stopped-schema");
+    let f0 = file(0, 0);
+    let first = created(1, 2_000, "c.txt", 77, 500);
+    logged(&root, &[(f0.clone(), first.clone())]);
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(write(&mut conn, &mut r, true, true));
+    let b = created(2, 2_200, "b.txt", 77, 500);
+    let a = created(3, 2_300, "a.txt", 77, 500);
+    let last = created(4, 2_400, "c.txt", 77, 500);
+    let other_schema = last.replace("\"schema_version\":1", "\"schema_version\":99");
+    assert_ne!(other_schema, last);
+    let then = [b.clone(), a.clone(), other_schema].map(|l| (f0.clone(), l));
+    logged(&root, &then);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(matches!(r.found, Found::Failed(..)), "{:?}", r.found);
+    assert!(write(&mut conn, &mut r, true, true));
+    let whole = format!("{first}\n{b}\n{a}\n{last}\n");
+    std::fs::write(root.join(LOG).join(&f0), whole).unwrap();
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(matches!(r.found, Found::Read), "{:?}", r.found);
+    assert!(write(&mut conn, &mut r, true, true));
+    assert_eq!(finding_of(&conn, rules, "elastic:ab"), None);
+}
+
+#[test]
+fn after_a_look_that_stopped_part_way_the_retry_records_the_completion_it_read_and_raises_its_finding()
+ {
+    // A after the parent, then B, F: the completion of A, B in the look that stopped at F was
+    // never written, and A is still pending when B is read again.
+    let (parent, f) = parent_and_f(2, 4_000);
+    let (f0, f1) = (file(0, 0), file(0, 1));
+    let (_dir, conn, rules) = stopped_then_read_again(
+        "stopped-completion",
+        &[
+            (f0, parent),
+            (f1.clone(), created(1, 2_000, "a.txt", 77, 500)),
+        ],
+        &[(f1.clone(), created(2, 3_000, "b.txt", 77, 500)), (f1, f)],
+    );
+    let (_, given) = finding_of(&conn, rules, "elastic:ab").unwrap();
+    assert_eq!(given.matches, Some(1));
+    assert_eq!(given.occurrences[0].steps.len(), 2);
+    assert!(given.occurrences[0].steps.iter().all(|s| !s.gone));
+}
+
+#[test]
+fn after_a_look_that_stopped_part_way_a_start_read_again_is_never_taken_for_a_restart() {
+    // The look that stopped took F into the memory of processes before its parent's line failed:
+    // read again, its number is no higher than the last taken in, which a memory kept from that
+    // look would take for a restart of the collector, losing F's parent and E pending. F
+    // completes E, F on the retry, and its evidence keeps its parent as found by its own start.
+    let (parent, f) = parent_and_f(3, 4_000);
+    let (f0, f1) = (file(0, 0), file(0, 1));
+    let e = start(2, 2_000, &["e"], "k").line();
+    let (_dir, conn, rules) = stopped_then_read_again(
+        "stopped-parent",
+        &[(f0, parent), (f1.clone(), e)],
+        &[(f1, f)],
+    );
+    assert!(finding_of(&conn, rules, "elastic:ef").is_some());
+    let found: String = conn
+        .query_row(
+            "SELECT parent_found FROM rule_evidence WHERE parent_found IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(found, "own_start");
+}
+
 #[test]
 fn a_parent_s_arguments_are_read_for_a_start_only_where_it_may_complete_a_sequence_that_raises() {
     // Reading a parent's line again costs a read of the log: a completion of a sequence marked
