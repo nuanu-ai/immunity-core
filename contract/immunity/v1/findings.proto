@@ -522,17 +522,39 @@ message PackageRecord {
 // finding stands adds to it.
 message PublishedRuleMatched {
   Rule rule = 1;
-  // How many events it matched since the finding was raised. Absent when the store holds no
-  // count for it.
+  // How many events it matched since the finding was raised, for a sequence rule how many times
+  // its sequence completed. Absent when the store holds no count for it.
   optional uint64 matches = 2;
   // The events it matched that the store keeps: the latest five at most, newest first, and
   // before them the event that raised the finding when the latest no longer hold it. When it
-  // holds six, the first is that event. Since 1.30.0.
+  // holds six, the first is that event. Since 1.30.0. For a sequence rule, the last event of each
+  // of `occurrences`, in their order, since 1.45.0.
   repeated Event events = 3;
   // Where the rule's set comes from, its repository, and the licence its files carry, by its
   // SPDX identifier.
   string source = 4;
   string licence = 5;
+  // For a sequence rule, the completions the store keeps, in the order of `events`: the latest
+  // five at most, newest first, and before them the one that raised the finding when the latest
+  // no longer hold it. Empty for a rule over one event. Since 1.45.0.
+  repeated Occurrence occurrences = 6;
+}
+
+// One completion of a sequence a finding keeps: one step for each step of the rule, in step
+// order, the last event included. Since 1.45.0.
+message Occurrence {
+  repeated OccurrenceStep steps = 1;
+}
+
+// One step of a completion a finding keeps. Its event was read again from the log when the
+// completion was recorded, and is given as `immunity matches` gives an event, but for an earlier
+// step without `parent_seen`: the step was judged when its line was read, and what the evaluator
+// knew of the parent then is not kept. Since 1.45.0.
+message OccurrenceStep {
+  // Absent, with `gone` true, when its line had left the log, or held another line, when the
+  // completion was recorded.
+  Event event = 1;
+  bool gone = 2;
 }
 
 // What a `verdict.suspicious` finding is about, beside its verdicts.

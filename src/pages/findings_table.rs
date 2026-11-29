@@ -938,9 +938,14 @@ fn evidence(
                 facts.push(("Matched", word(&counted(n as i64, "time", "times"))));
             }
             for (i, e) in p.events.iter().enumerate() {
-                // Beside the latest, the first is the event that raised the finding.
+                // Beside the latest, the first is the event that raised the finding: for a
+                // sequence rule, the last event of the sequence that raised it.
                 if i == 0 && p.events.len() > crate::events::EVIDENCE {
-                    facts.push(("Raised by", "the event below".to_string()));
+                    let raised = match rule.steps {
+                        0 => "the event below",
+                        _ => "the event below, the last of the sequence that raised it",
+                    };
+                    facts.push(("Raised by", raised.to_string()));
                 }
                 facts.extend(event_facts(e, now));
             }
@@ -1359,6 +1364,34 @@ mod tests {
         };
         assert_eq!(raised(crate::events::EVIDENCE), Vec::<usize>::new());
         assert_eq!(raised(crate::events::EVIDENCE + 1), [0]);
+    }
+
+    #[test]
+    fn a_finding_of_a_sequence_says_on_the_page_it_rests_on_a_sequence_and_never_on_one_event() {
+        // The page's events of a sequence rule's finding are the last of each completion kept:
+        // the one beside the latest is named as the last event of the sequence that raised it.
+        let said = |steps: u32| {
+            let start = v1::Event {
+                body: Some(v1::event::Body::ProgramStart(v1::ProgramStart::default())),
+            };
+            let f = with_evidence(
+                v1::evidence::Body::PublishedRuleMatched(v1::PublishedRuleMatched {
+                    rule: Some(v1::Rule {
+                        steps,
+                        ..Default::default()
+                    }),
+                    events: vec![start; crate::events::EVIDENCE + 1],
+                    ..Default::default()
+                }),
+                Vec::new(),
+            );
+            facts_under(&f, "Raised by")
+        };
+        assert_eq!(said(0), ["the event below"]);
+        assert_eq!(
+            said(2),
+            ["the event below, the last of the sequence that raised it"]
+        );
     }
 
     /// The facts the evidence of `f` gives its opened row.

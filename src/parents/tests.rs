@@ -181,9 +181,7 @@ fn read_named(table: &mut Table, dir: &std::path::Path, at: &LinePlace) -> (Pare
     let k = files.iter().position(|f| f.name == at.file).unwrap();
     let mut state = crate::sequences::State::default();
     let mut walk = events::Walk::idle(&mut state);
-    table
-        .place(dir, &files, k, at.inode, at.offset, &mut walk)
-        .unwrap();
+    table.place(&files, k, at.offset, &mut walk).unwrap();
     let bytes = std::fs::read(dir.join(&at.file)).unwrap();
     let line = bytes[at.offset as usize..]
         .split(|b| *b == b'\n')
@@ -801,9 +799,11 @@ fn a_line_is_given_the_same_parent_and_answer_however_the_log_was_read() {
     let fresh = store_of(&log, "fresh");
     assert!(evaluator.parents() == &check_reads(&fresh, &log.root));
     assert_eq!(recorded(&steps), recorded(&fresh));
-    // The oldest file deleted: what the evaluator reads next, it reads as a table built again.
+    // The oldest file deleted: from its next look, which lists the log without it, the evaluator
+    // reads as a table built again.
     std::fs::remove_file(log.dir().join(F1)).unwrap();
     log.add(RUN2, &lines(&[dd(6, 412, 9411).by(401, 9401)]));
+    evaluator.relist(NOW, BUDGET, |_, _| {});
     evaluator_reads(&mut evaluator, &steps);
     let after = store_of(&log, "after");
     assert!(evaluator.parents() == &check_reads(&after, &log.root));
@@ -1003,26 +1003,42 @@ fn a_parent_s_line_that_cannot_be_read_fails_and_is_never_gone() {
     assert!(given.is_err(), "{given:?}");
 }
 
-/// A log file deleted since the look that listed it is passed over, as not there; one that is
-/// there and cannot be read fails the reading, and is never taken as holding no start.
+/// The walk that builds the memory of processes reads each file the look listed through the
+/// handle the listing opened: one deleted since is walked whole, as the look saw it, and the table
+/// is the one built before; one there that could not be opened when it was listed fails the walk,
+/// and is never taken as holding no start.
 #[test]
-fn a_log_file_deleted_since_the_look_is_passed_over_and_an_unreadable_one_fails() {
+fn the_walk_reads_a_file_deleted_since_the_listing_through_its_handle_and_an_unreadable_one_fails()
+{
     use std::os::unix::fs::PermissionsExt;
-    let log = Log::new("parents-listed");
-    varied(&log);
-    let dir = log.dir();
-    let (files, _) = events::list(&dir).unwrap();
-    let k = files.iter().position(|f| f.name == F2).unwrap();
-    let a = log.at(F2, 1);
-    let place = || {
+    let place = |log: &Log| {
+        let (files, _) = events::list(&log.dir()).unwrap();
+        let k = files.iter().position(|f| f.name == F2).unwrap();
         let mut state = crate::sequences::State::default();
         let mut walk = events::Walk::idle(&mut state);
-        Table::default().place(&dir, &files, k, a.inode, a.offset, &mut walk)
+        let mut table = Table::default();
+        let placed = table.place(&files, k, log.at(F2, 1).offset, &mut walk);
+        (files, placed.map(|_| table))
     };
-    std::fs::set_permissions(dir.join(F1), std::fs::Permissions::from_mode(0o000)).unwrap();
-    assert!(place().is_err());
-    std::fs::remove_file(dir.join(F1)).unwrap();
-    assert!(place().is_ok());
+    let log = Log::new("parents-listed");
+    varied(&log);
+    let (files, before) = place(&log);
+    std::fs::remove_file(log.dir().join(F1)).unwrap();
+    let k = files.iter().position(|f| f.name == F2).unwrap();
+    let mut state = crate::sequences::State::default();
+    let mut walk = events::Walk::idle(&mut state);
+    let mut after = Table::default();
+    after
+        .place(&files, k, log.at(F2, 1).offset, &mut walk)
+        .unwrap();
+    assert!(after == before.unwrap());
+    let log = Log::new("parents-unreadable");
+    varied(&log);
+    let mode = |m| std::fs::set_permissions(log.dir().join(F1), std::fs::Permissions::from_mode(m));
+    mode(0o000).unwrap();
+    let (_, placed) = place(&log);
+    mode(0o644).unwrap();
+    assert!(placed.is_err());
 }
 
 #[test]

@@ -391,11 +391,14 @@ CREATE TABLE rule_finding (
     finding TEXT PRIMARY KEY REFERENCES finding (id),
     matches INTEGER NOT NULL
 );
--- The program starts a finding from a published rule rests on: the first, which raised it,
--- and the latest five, each with the parent the rule judged it by. Arguments enter the store
--- here, the start's and its parent's, cut, and in the journal entry `sampled` of a detached
--- interpreter (`processes.rs`); the environment never does. Field names are the Elastic Common
--- Schema's; `parent_executable` is the image before the `exec`, the instigator.
+-- The program starts a finding from a published rule rests on: of its occurrences, the first,
+-- which raised it, and the latest five, each start with the parent the rule judged it by. An
+-- occurrence is one event, or for a sequence rule one completion with every step's event read
+-- again at its place, the last one included, and its earlier steps without a parent: a step whose
+-- line left has no row. Arguments enter the store here, the start's and its parent's, cut, and in
+-- the journal entry `sampled` of a detached interpreter (`processes.rs`); the environment never
+-- does. Field names are the Elastic Common Schema's; `parent_executable` is the image before the
+-- `exec`, the instigator.
 CREATE TABLE rule_evidence (
     finding           TEXT NOT NULL REFERENCES finding (id),
     read_at           INTEGER NOT NULL,
@@ -414,7 +417,9 @@ CREATE TABLE rule_evidence (
     parent_found      TEXT,           -- how the parent was found, a word of `parents::Found`
     parent_program    TEXT,           -- its program, when known
     parent_cause      TEXT,           -- why its arguments are not known, a word of `parents::Cause`
-    parent_args       TEXT            -- its arguments, cut, a JSON array of strings, when known
+    parent_args       TEXT,           -- its arguments, cut, a JSON array of strings, when known
+    occurrence        INTEGER,        -- a sequence's completion, its row of the record; NULL for one event
+    step              INTEGER         -- and the step, from 0, the last included; NULL for one event
 );
 -- File events: whether the collector installed here is established to record them, why not,
 -- and the latest sequence number of each kind read, NULL before any.
@@ -465,8 +470,9 @@ CREATE TABLE rule_step (
     line    TEXT NOT NULL,   -- the first `LINE_HASH` characters of the line's SHA-256
     PRIMARY KEY (seq, step)
 );
--- The file events a finding from a published rule rests on, the first, which raised it, and
--- the latest five: the file, the program, who it is and who signed it, as the line gave them.
+-- The file events a finding from a published rule rests on, of its occurrences the first, which
+-- raised it, and the latest five, as `rule_evidence` keeps them: the file, the program, who it is
+-- and who signed it, as the line gave them.
 CREATE TABLE rule_file_evidence (
     finding         TEXT NOT NULL REFERENCES finding (id),
     read_at         INTEGER NOT NULL,
@@ -479,7 +485,9 @@ CREATE TABLE rule_file_evidence (
     team_id         TEXT,
     platform_binary INTEGER,
     codesigning_flags INTEGER,
-    instigator      TEXT NOT NULL   -- who the program is, `Identity` as JSON
+    instigator      TEXT NOT NULL,  -- who the program is, `Identity` as JSON
+    occurrence      INTEGER,        -- as in `rule_evidence`
+    step            INTEGER
 );
 -- What the lines read say of each of `KEEPS`, by kind of event (`MARKS`): a row once a line of
 -- the kind was read, none before.
@@ -1290,14 +1298,35 @@ pub struct Judged {
     pub steps: Vec<crate::sequences::Place>,
 }
 
-/// One rule's matches in a reading.
+/// One rule's matches in a reading: for a sequence rule, its completions.
 #[derive(Clone, Debug)]
 pub struct Hits {
     pub meta: &'static Meta,
     pub count: i64,
-    /// The first event it matched in the reading, which raises its finding when none stands.
-    pub first: Option<Evidence>,
-    pub latest: VecDeque<Evidence>,
+    /// The first occurrence in the reading, which raises its finding when none stands.
+    pub first: Option<Occurrence>,
+    pub latest: VecDeque<Occurrence>,
+}
+
+impl Hits {
+    /// Keeps one more occurrence of a rule that raises: the first, and the latest `EVIDENCE`.
+    fn kept(&mut self, o: Occurrence) {
+        if self.latest.len() == EVIDENCE {
+            self.latest.pop_front();
+        }
+        self.first.get_or_insert_with(|| o.clone());
+        self.latest.push_back(o);
+    }
+}
+
+/// One occurrence of a rule a finding may keep: the event it matched, for a sequence its last,
+/// where that event's line is, and for a sequence where its earlier events are, oldest first,
+/// which are read again only if it is kept (`record`).
+#[derive(Clone, Debug)]
+pub struct Occurrence {
+    pub event: Evidence,
+    pub at: LineAt,
+    pub steps: Vec<crate::sequences::Place>,
 }
 
 /// An event a finding rests on: a rule is about one kind, so its finding keeps one kind.
@@ -1309,38 +1338,48 @@ pub enum Evidence {
 
 impl Matched {
     /// Counts what one event, the line at `at` whose hash is `line`, matched, as `Into::judge`
-    /// evaluated it, and keeps the rules that could not judge it beside the matches, uncounted.
-    fn add(&mut self, judged: &Judgement<'static>, subject: Subject, at: &LineAt, line: &str) {
+    /// evaluated it, and what the steps of the sequence rules made of it
+    /// (`sequences::State::steps`): a row for each rule it matched and each sequence it completed,
+    /// with its earlier events, counted as a match of its rule and kept as an occurrence of one
+    /// that raises; and a row for each rule, or rule a step of which, could not judge it, kept
+    /// beside the matches, uncounted.
+    fn add(
+        &mut self,
+        judged: &Judgement<'static>,
+        taken: crate::sequences::Taken,
+        rules: &'static Rules,
+        (subject, at, line): (Subject, &LineAt, &str),
+    ) {
         let parent = match subject {
             Subject::Start(s) => s.parent_seen.as_deref().cloned(),
             Subject::File(_) => None,
         };
-        let rows = (judged.matched.iter().map(|m| (m, false)))
-            .chain(judged.not_judged.iter().map(|m| (m, true)));
-        for (m, not_judged) in rows {
+        let single = (judged.matched.iter().map(|m| (m.meta, false, Vec::new())))
+            .chain(judged.not_judged.iter().map(|m| (m.meta, true, Vec::new())));
+        let sequences = (taken.completed.into_iter())
+            .map(|(r, steps)| (r, false, steps))
+            .chain(taken.not_judged.into_iter().map(|r| (r, true, Vec::new())))
+            .filter_map(|(r, nj, steps)| Some((rules.rules[r].meta.as_ref()?, nj, steps)));
+        for (meta, not_judged, steps) in single.chain(sequences) {
+            let hits = (!not_judged).then(|| self.hits(meta));
+            if let Some(hits) = hits.filter(|_| meta.raises()) {
+                hits.kept(Occurrence {
+                    event: match subject {
+                        Subject::Start(s) => Evidence::Start(s.clone()),
+                        Subject::File(f) => Evidence::File(f.clone()),
+                    },
+                    at: at.clone(),
+                    steps: steps.clone(),
+                });
+            }
             self.order.push(Judged {
                 at: at.clone(),
                 line: line.to_string(),
-                meta: m.meta,
+                meta,
                 parent: parent.clone(),
                 not_judged,
-                steps: Vec::new(),
+                steps,
             });
-            if not_judged {
-                continue;
-            }
-            let hits = self.hits(m.meta);
-            if m.meta.raises() {
-                if hits.latest.len() == EVIDENCE {
-                    hits.latest.pop_front();
-                }
-                let e = match subject {
-                    Subject::Start(s) => Evidence::Start(s.clone()),
-                    Subject::File(f) => Evidence::File(f.clone()),
-                };
-                hits.first.get_or_insert_with(|| e.clone());
-                hits.latest.push_back(e);
-            }
         }
     }
 
@@ -1354,45 +1393,6 @@ impl Matched {
         });
         hits.count += 1;
         hits
-    }
-
-    /// Keeps what the steps of the sequence rules made of the line at `at` whose hash is `line`
-    /// (`sequences::State::steps`): a row for each sequence it completed, with its earlier events,
-    /// counted as a match of its rule and raising nothing in this version; and a row marked not
-    /// judged for each rule a step of which could not judge it, as for a rule over one event.
-    fn sequences(
-        &mut self,
-        taken: crate::sequences::Taken,
-        rules: &'static Rules,
-        subject: Subject,
-        at: &LineAt,
-        line: &str,
-    ) {
-        let parent = match subject {
-            Subject::Start(s) => s.parent_seen.as_deref().cloned(),
-            Subject::File(_) => None,
-        };
-        let completed = taken
-            .completed
-            .into_iter()
-            .map(|(r, steps)| (r, steps, false));
-        let not_judged = taken.not_judged.into_iter().map(|r| (r, Vec::new(), true));
-        for (r, steps, not_judged) in completed.chain(not_judged) {
-            let Some(meta) = rules.rules[r].meta.as_ref() else {
-                continue;
-            };
-            if !not_judged {
-                self.hits(meta);
-            }
-            self.order.push(Judged {
-                at: at.clone(),
-                line: line.to_string(),
-                meta,
-                parent: parent.clone(),
-                not_judged,
-                steps,
-            });
-        }
     }
 
     /// The file `name` left, or is another file now: the matches read in it and not yet written
@@ -1718,7 +1718,7 @@ impl Reader {
             return;
         }
         let budget = self.batch.bytes.saturating_add(budget);
-        let opened = match open(&self.root) {
+        let opened = match open(&self.root, Some((&mut self.left, &mut self.batch))) {
             Ok(opened) => opened,
             // Every file held leaves with the uninstall, never charged as deleted unread.
             Err(None) => {
@@ -1730,10 +1730,6 @@ impl Reader {
             }
             Err(Some((why, errno))) => return self.fail(why, errno),
         };
-        if let Err(e) = removed(&opened.dir, &mut self.left, &mut self.batch) {
-            let why = format!("{REMOVED} in the event level's log: {e}");
-            return self.fail(why, e.raw_os_error());
-        }
         self.settle(&opened.files, true);
         let Opened {
             installed_at,
@@ -1767,7 +1763,7 @@ impl Reader {
                 self.more = true;
                 return;
             }
-            if let Err((why, errno)) = self.read_keeping(&dir, &name, over, arrivals, now, budget) {
+            if let Err((why, errno)) = self.read_keeping(&name, over, arrivals, now, budget) {
                 return self.fail(why, errno);
             }
             if self.more {
@@ -1776,9 +1772,9 @@ impl Reader {
         }
     }
 
-    /// Reads on in the file the collector writes now, as the latest look told it, until
-    /// `budget` bytes of whole lines are read. Returns whether a look is owed: before the first,
-    /// or when that file is gone.
+    /// Reads on in the file the collector writes now, as the latest look told it and through the
+    /// handle that look opened, until `budget` bytes of whole lines are read. Returns whether a
+    /// look is owed: before the first.
     pub fn read_on(&mut self, now: i64, budget: u64) -> bool {
         let Some((_, name)) = self.writing.clone() else {
             return true;
@@ -1787,8 +1783,7 @@ impl Reader {
             return true;
         }
         let budget = self.batch.bytes.saturating_add(budget);
-        let dir = self.root.join(LOG);
-        match self.read_keeping(&dir, &name, false, true, now, budget) {
+        match self.read_keeping(&name, false, true, now, budget) {
             Ok(true) => false,
             Ok(false) => true,
             Err((why, errno)) => {
@@ -1838,7 +1833,6 @@ impl Reader {
     /// the reading at once.
     fn read_keeping(
         &mut self,
-        dir: &Path,
         name: &str,
         over: bool,
         arrivals: bool,
@@ -1847,7 +1841,7 @@ impl Reader {
     ) -> Result<bool, (String, Option<i32>)> {
         let before =
             (self.concluded && self.batch.owed()).then(|| (self.left.clone(), self.batch.clone()));
-        let read = self.read(dir, name, over, arrivals, now, budget);
+        let read = self.read(name, over, arrivals, now, budget);
         if let Err(failed) = &read
             && let Some((left, batch)) = before
         {
@@ -1858,12 +1852,11 @@ impl Reader {
         read
     }
 
-    /// Reads one log file of `dir` from its place: `over` says its hour is over
+    /// Reads one log file the latest look listed from its place: `over` says its hour is over
     /// (`LogFile::over`), `arrivals` that its lines say what arrives (`writing`). Whether the
     /// file was there: one the latest look did not list is not, and a look is owed.
     fn read(
         &mut self,
-        dir: &Path,
         name: &str,
         over: bool,
         arrivals: bool,
@@ -1899,16 +1892,9 @@ impl Reader {
             file: name.into(),
             budget,
             parents,
-            place: Some(Placing {
-                dir,
-                files: listed,
-                k,
-                inode: 0,
-            }),
+            place: Some(Placing { files: listed, k }),
         };
-        let Some(read) = read_file(dir, name, left.files.get(name), over, &mut into)? else {
-            return Ok(false);
-        };
+        let read = read_file(&listed[k], left.files.get(name), over, &mut into)?;
         self.times.insert(name.to_string(), read.mtime);
         self.left.files.insert(
             name.to_string(),
@@ -2063,7 +2049,13 @@ impl Reader {
             if b.went {
                 give_gone(tx)?;
             }
-            out.opened = record(tx, run_id, machine, now, &b.matched, &files)?;
+            let at = Write {
+                run_id,
+                machine,
+                now,
+                root: &self.root,
+            };
+            out.opened = record(tx, &at, &b.matched, &files)?;
             out.starts = b.tally.starts;
             // Every row of the record, the starts not judged among them: a change of the answer.
             out.matches = b.matched.order.len();
@@ -2087,6 +2079,7 @@ impl Reader {
     /// Lets go of what was read since the last write, which could not be written: it is read
     /// again from where the last write left the log, at the next look.
     pub fn forget(&mut self) {
+        unwritten(&mut self.parents, &mut self.sequences);
         self.left = self.base.clone();
         self.batch = Batch::default();
         self.found = Found::NotLooked;
@@ -2100,6 +2093,7 @@ impl Reader {
         self.left_out = None;
         match self.found {
             Found::Failed(..) => {
+                unwritten(&mut self.parents, &mut self.sequences);
                 self.left = self.base.clone();
                 self.found = Found::NotLooked;
             }
@@ -2181,7 +2175,8 @@ fn remove_file(tx: &Transaction, name: &str) -> rusqlite::Result<()> {
 /// as the largest that went, so a caller of `immunity matches` whose place is before it is told
 /// matches are gone. `sqlite_sequence` is SQLite's own count of `rule_line`'s numbers, which it
 /// lets a program raise; a number raised there is never given to a row.
-fn give_gone(tx: &Transaction) -> rusqlite::Result<()> {
+/// Returns that number.
+fn give_gone(tx: &Transaction) -> rusqlite::Result<i64> {
     tx.execute(
         "INSERT INTO sqlite_sequence (name, seq) SELECT 'rule_line', 0
          WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'rule_line')",
@@ -2196,7 +2191,11 @@ fn give_gone(tx: &Transaction) -> rusqlite::Result<()> {
              (SELECT seq FROM sqlite_sequence WHERE name = 'rule_line')",
         [],
     )?;
-    Ok(())
+    tx.query_row(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'rule_line'",
+        [],
+        |r| r.get(0),
+    )
 }
 
 /// The span of a row of `event_count`, in seconds: what one reader reads in ten seconds is added
@@ -2896,6 +2895,16 @@ enum Stop {
     Schema(String),
 }
 
+/// A pass that is not written leaves nothing in memory: the memory of processes and the state of
+/// the sequences it fed are let go, and built again from the log at the next reading's place
+/// (`parents::Table::place`). Called wherever what was read is let go unwritten: a reading that
+/// stops (`read_file`), a write not committed (`Reader::forget`) and a look that failed
+/// (`Reader::wrote`).
+fn unwritten(parents: &mut crate::parents::Table, sequences: &mut crate::sequences::State) {
+    *parents = crate::parents::Table::default();
+    sequences.reset();
+}
+
 /// Where a reading puts what it reads: the reader's batch, and the parts of its frontier the
 /// lines move on.
 struct Into<'a> {
@@ -2932,13 +2941,11 @@ struct Into<'a> {
     place: Option<Placing<'a>>,
 }
 
-/// The file a reading reads, as `Table::place` takes it: the log's folder, the files as the latest
-/// look listed them, this one's index among them and its inode as opened.
+/// The file a reading reads, as `Table::place` takes it: the files as the latest look listed them,
+/// and this one's index among them.
 struct Placing<'a> {
-    dir: &'a Path,
     files: &'a [LogFile],
     k: usize,
-    inode: u64,
 }
 
 impl Into<'_> {
@@ -2958,8 +2965,7 @@ impl Into<'_> {
             window,
             from: window.and_then(|w| Some(crate::sequences::facts(line).time? - w)),
         };
-        self.parents
-            .place(p.dir, p.files, p.k, p.inode, from, &mut walk)
+        self.parents.place(p.files, p.k, from, &mut walk)
     }
 
     /// A line was lost before its head was read: a shadow of the sequences opens at the next
@@ -3023,8 +3029,7 @@ impl Into<'_> {
             offset: begins,
         };
         let hash = line_hash(line);
-        self.batch.matched.add(&judged, subject, &at, &hash);
-        (self.batch.matched).sequences(taken, self.rules, subject, &at, &hash);
+        (self.batch.matched).add(&judged, taken, self.rules, (subject, &at, &hash));
     }
 
     fn parent_args(&self, s: &mut ProcessStart, wanted: bool) -> std::io::Result<()> {
@@ -3198,9 +3203,8 @@ struct Upto {
 /// Reads the whole lines of `file` from `from` on, counts them, and evaluates each program
 /// start and file event against the rules, until the end, a line still being written, or the
 /// budget.
-fn read_from(mut file: std::fs::File, from: u64, into: &mut Into) -> Result<Upto, Stop> {
-    file.seek(SeekFrom::Start(from)).map_err(Stop::Io)?;
-    let mut lines = BufReader::new(file);
+fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, Stop> {
+    let mut lines = BufReader::new(At { file, pos: from });
     let mut at = from;
     let mut buf = Vec::new();
     loop {
@@ -3258,8 +3262,10 @@ fn read_from(mut file: std::fs::File, from: u64, into: &mut Into) -> Result<Upto
                 let kind = crate::sigma::Kind::Process;
                 into.keeps(kind, start.kept, filled_start(&start), &start.timestamp);
                 let judged = into.rules.judge(&*start);
-                // A finding's evidence keeps the parent's arguments, which no rule may have read.
-                let raises = judged.matched.iter().any(|m| m.meta.raises());
+                // A finding's evidence keeps the parent's arguments, which no rule may have read: of
+                // a start that matched a rule that raises, or that may complete a sequence that does.
+                let raises = judged.matched.iter().any(|m| m.meta.raises())
+                    || into.rules.may_complete_raising(&judged.steps);
                 if raises && crate::sigma::unknown::readable(&start) {
                     into.parent_args(&mut start, true).map_err(Stop::Io)?;
                 }
@@ -3312,28 +3318,24 @@ struct FileRead {
     ended: bool,
 }
 
-/// Reads one log file of `dir` on from where `held` says it was read, when it is the same file
-/// (`FileAt::goes_on`), else from its start. `over` says that its hour is over
-/// (`LogFile::over`). `None` when the root side deleted it between the listing and now. A failure
-/// is the reason, in the program's words.
+/// Reads one log file as the look listed it, through its handle (`LogFile::file`), on from where
+/// `held` says it was read, when it is the same file (`FileAt::goes_on`), else from its start.
+/// `over` says that its hour is over (`LogFile::over`). A failure is the reason, in the program's
+/// words.
 fn read_file(
-    dir: &Path,
-    name: &str,
+    f: &LogFile,
     held: Option<&FileAt>,
     over: bool,
     into: &mut Into,
-) -> Result<Option<FileRead>, (String, Option<i32>)> {
+) -> Result<FileRead, (String, Option<i32>)> {
+    let name = f.name.as_str();
     let failed = |e: &std::io::Error| {
         let why = format!("{name} in the event level's log: {e}");
         (why, e.raw_os_error())
     };
-    let file = match std::fs::File::open(dir.join(name)) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(failed(&e)),
-    };
+    let file = f.handle().map_err(|e| failed(&e))?;
     let meta = file.metadata().map_err(|e| failed(&e))?;
-    let mut head = head_of(&file, meta.len()).map_err(|e| failed(&e))?;
+    let mut head = head_of(file, meta.len()).map_err(|e| failed(&e))?;
     let goes_on = held.is_some_and(|h| h.goes_on(meta.ino(), &head, meta.len()));
     let from = held.filter(|_| goes_on).map_or(0, |h| h.offset);
     // Another file under the name: what was read of the one held and not written is not written
@@ -3344,14 +3346,13 @@ fn read_file(
     }
     into.file = name.into();
     into.inode = meta.ino();
-    if let Some(p) = into.place.as_mut() {
-        p.inode = meta.ino();
-    }
-    let upto = match read_from(file, from, into) {
-        Ok(upto) => upto,
-        Err(Stop::Io(e)) => return Err(failed(&e)),
-        Err(Stop::Schema(why)) => return Err((why, None)),
+    let stop = match read_from(file, from, into) {
+        Ok(upto) => Ok(upto),
+        Err(Stop::Io(e)) => Err(failed(&e)),
+        Err(Stop::Schema(why)) => Err((why, None)),
     };
+    // A reading that stops is not written.
+    let upto = stop.inspect_err(|_| unwritten(into.parents, into.seq))?;
     let mut to = upto.to;
     // A file of an hour that is over is not written to again. rotatelogs moves to the next
     // hour's file at whatever it read from the pipe, so a line can end in the old file without
@@ -3370,14 +3371,14 @@ fn read_file(
         into.parents.reached(to, meta.len());
     }
     head.truncate(to.min(HEAD as u64) as usize);
-    Ok(Some(FileRead {
+    Ok(FileRead {
         inode: meta.ino(),
         mtime: meta.mtime(),
         head,
         to,
         more: upto.full,
         ended: over && !upto.full,
-    }))
+    })
 }
 
 /// Reads the whole lines of `f` from `from` into the memory of processes, up to the line that
@@ -3385,25 +3386,19 @@ fn read_file(
 /// over as `read_file` passes it: the lines before a reader's place, which it does not evaluate
 /// and whose program starts the table needs (`parents::Table::place`). Lines are taken as a
 /// reading takes them (`next_line`), and only one that may be a program start is parsed
-/// (`parents::Table::scanned`), unless the state of the sequences asks its steps (`Walk`). A file
-/// deleted since it was listed is passed over.
+/// (`parents::Table::scanned`), unless the state of the sequences asks its steps (`Walk`). The
+/// file is read as the look listed it, through its handle (`LogFile::file`).
 pub(crate) fn scan(
-    dir: &Path,
     f: &LogFile,
     from: u64,
     upto: Option<u64>,
     table: &mut crate::parents::Table,
     walk: &mut Walk,
 ) -> std::io::Result<()> {
-    let file = match std::fs::File::open(dir.join(&f.name)) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
+    let file = f.handle()?;
     let meta = file.metadata()?;
     table.enter(f.key, &f.name, meta.ino());
-    let mut lines = BufReader::new(file);
-    lines.seek(SeekFrom::Start(from))?;
+    let mut lines = BufReader::new(At { file, pos: from });
     let (mut at, mut buf) = (from, Vec::new());
     while upto.is_none_or(|u| at < u) {
         let (n, whole) = match next_line(&mut lines, &mut buf)? {
@@ -3443,11 +3438,16 @@ struct Opened {
 /// One of the collector's log files, as listed.
 pub(crate) struct LogFile {
     pub(crate) name: String,
+    /// The file, opened once where the look listed the folder, or what kept it from being
+    /// opened. Everything the look does with the file goes through this handle and never through
+    /// its name again, so one unlinked or replaced under its name since is read whole as it was
+    /// listed. It lives as long as the listing, the look's.
+    file: std::io::Result<std::fs::File>,
     /// Where its name puts it in the order files are written (`Key`).
     pub(crate) key: Key,
     /// When it was last written to: seconds, and nanoseconds within the second.
     mtime: (i64, i64),
-    /// Its inode and length when it was listed.
+    /// Its inode and length when it was listed, from its handle.
     pub(crate) inode: u64,
     pub(crate) len: u64,
     /// It is over: a file later in the order was written to at or after this one was last.
@@ -3455,6 +3455,33 @@ pub(crate) struct LogFile {
     /// newline at the end of this one is never finished. The last file is never over, nor one
     /// written after it, as when the clock was set back.
     pub(crate) over: bool,
+}
+
+impl LogFile {
+    /// The file as the look opened it (`file`), or why it could not be opened.
+    pub(crate) fn handle(&self) -> std::io::Result<&std::fs::File> {
+        self.file.as_ref().map_err(|e| match e.raw_os_error() {
+            Some(errno) => std::io::Error::from_raw_os_error(errno),
+            None => std::io::Error::new(e.kind(), e.to_string()),
+        })
+    }
+}
+
+/// A reader of a log file by position, over the one handle a look opened (`LogFile::file`): each
+/// read reads where this reader stands, whatever another use of the handle read before, so a
+/// reading and the walk that builds the memory of processes in its midst share the handle.
+struct At<'a> {
+    file: &'a std::fs::File,
+    pos: u64,
+}
+
+impl Read for At<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::unix::fs::FileExt;
+        let n = self.file.read_at(buf, self.pos)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
 }
 
 /// Where a log file's name puts it in the order files are written. The collector names a file
@@ -3566,9 +3593,13 @@ fn unread(f: &LogFile, read: Option<(u64, u64)>) -> bool {
     }
 }
 
-/// Looks at the source without reading a line. `Err(None)` is a level not installed, `Err` with
-/// a reason one that is there and cannot be read.
-fn open(root: &Path) -> Result<Opened, Option<(String, Option<i32>)>> {
+/// Looks at the source without reading a line, taking in the root side's notes of deletions into
+/// `notes`, a reader's frontier and batch, when given (`removed`). `Err(None)` is a level not
+/// installed, `Err` with a reason one that is there and cannot be read.
+fn open(
+    root: &Path,
+    notes: Option<(&mut Left, &mut Batch)>,
+) -> Result<Opened, Option<(String, Option<i32>)>> {
     let plist = root.join(PLIST);
     let daemon = match std::fs::metadata(&plist) {
         Ok(m) => m,
@@ -3580,6 +3611,16 @@ fn open(root: &Path) -> Result<Opened, Option<(String, Option<i32>)>> {
     };
     let collects = collects(root, &daemon);
     let dir = root.join(LOG);
+    // The notes are read before the folder is listed: tidy.sh unlinks a file and then appends its
+    // note (`remove()`), so a note read here names a file unlinked already, which the listing
+    // cannot hold. Listed first, the file would be read again from its start once its note let
+    // its place go.
+    if let Some((left, batch)) = notes {
+        removed(&dir, left, batch).map_err(|e| {
+            let why = format!("{REMOVED} in the event level's log: {e}");
+            Some((why, e.raw_os_error()))
+        })?;
+    }
     let (mut files, foreign) =
         list(&dir).map_err(|e| Some((format!("the event level's log: {e}"), e.raw_os_error())))?;
     for i in 0..files.len() {
@@ -3594,9 +3635,55 @@ fn open(root: &Path) -> Result<Opened, Option<(String, Option<i32>)>> {
     })
 }
 
+/// A look holds every log file it lists open, so that it has one view of the log
+/// (`LogFile::file`), and launchd starts a job allowed 256 open files, fewer than a busy log with a
+/// large cap holds. The soft limit of open files is raised toward the hard limit, once per process
+/// (`list`), within `kern.maxfilesperproc`: setrlimit(2) on macOS refuses a soft limit above the
+/// kernel's maximum for a process, and that sysctl is where the kernel gives it (the `OPEN_MAX`
+/// the man page names is a constant of the headers that `libc` does not carry for macOS). It is
+/// never lowered. When it cannot be raised, the listing goes on with the limit it has, and a file
+/// that cannot be opened is listed with why.
+fn raise_open_files() {
+    let Some(most) = open_files_most() else {
+        return;
+    };
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a plain C structure that getrlimit fills, and it outlives the call.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return;
+    }
+    // Never lower than it is.
+    limit.rlim_cur = limit.rlim_cur.max(limit.rlim_max.min(most));
+    // SAFETY: as above; a refusal leaves the limit as it was.
+    unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+}
+
+/// The most files the kernel lets one process hold open, `kern.maxfilesperproc`; `None` when it
+/// cannot be read.
+fn open_files_most() -> Option<libc::rlim_t> {
+    let mut most: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name ends in NUL, `most` holds `len` bytes, and nothing is set.
+    let r = unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            (&raw mut most).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (r == 0).then_some(most as libc::rlim_t)
+}
+
 /// The collector's log files in the log folder `dir`, in the order of their names, none yet
 /// told over, and how many files there are not the collector's.
 pub(crate) fn list(dir: &Path) -> std::io::Result<(Vec<LogFile>, u64)> {
+    static RAISED: std::sync::Once = std::sync::Once::new();
+    RAISED.call_once(raise_open_files);
     let mut files: Vec<LogFile> = Vec::new();
     let mut foreign = 0;
     for entry in std::fs::read_dir(dir)? {
@@ -3610,13 +3697,23 @@ pub(crate) fn list(dir: &Path) -> std::io::Result<(Vec<LogFile>, u64)> {
             }
             continue;
         };
-        let meta = match std::fs::metadata(dir.join(&*name)) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
+        // Opened here, once (`LogFile::file`). One there that cannot be opened is listed as the
+        // folder gives it, and its reading fails with why; one gone by now is not listed.
+        let path = dir.join(&*name);
+        let (file, meta) = match std::fs::File::open(&path) {
+            Ok(file) => {
+                let meta = file.metadata()?;
+                (Ok(file), meta)
+            }
+            Err(e) => match std::fs::metadata(&path) {
+                Ok(meta) => (Err(e), meta),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            },
         };
         files.push(LogFile {
             name: name.to_string(),
+            file,
             key,
             mtime: (meta.mtime(), meta.mtime_nsec()),
             inode: meta.ino(),
@@ -3961,18 +4058,26 @@ fn collected(conn: &Connection) -> rusqlite::Result<(bool, Option<String>)> {
         .unwrap_or((false, None)))
 }
 
+/// Who writes a reading and when, and the system root the log is under, where the earlier events
+/// of a kept occurrence of a sequence are read again.
+struct Write<'a> {
+    run_id: &'a str,
+    machine: &'a str,
+    now: i64,
+    root: &'a Path,
+}
+
 /// Records what the rules matched in a reading: every rule's count by the hour; for a rule that
-/// raises a finding, the finding, its count and its latest events; and a row of the record for
-/// every match, of every rule, in the order it was judged, with the finding it went to. `files`
-/// gives each log file's row by its name. Returns how many findings were opened.
+/// raises a finding, the finding, its count and its latest occurrences; and a row of the record
+/// for every match, of every rule, in the order it was judged, with the finding it went to.
+/// `files` gives each log file's row by its name. Returns how many findings were opened.
 fn record(
     tx: &Transaction,
-    run_id: &str,
-    machine: &str,
-    now: i64,
+    w: &Write,
     matched: &Matched,
     files: &BTreeMap<String, i64>,
 ) -> rusqlite::Result<usize> {
+    let (run_id, machine, now) = (w.run_id, w.machine, w.now);
     let mut opened = 0;
     let mut went = BTreeMap::new();
     for (id, hits) in &matched.rules {
@@ -4010,13 +4115,23 @@ fn record(
             )?;
             opened += 1;
         }
-        // The first is kept apart only when the latest no longer hold it.
-        let first = hits
-            .first
-            .iter()
-            .filter(|_| hits.count > hits.latest.len() as i64);
-        keep(tx, &finding, now, hits.count, first.chain(&hits.latest))?;
         went.insert(rule, finding);
+    }
+    // A sequence's occurrence the finding is given is told by its completion's row of the record.
+    // One whose row is not written, its line's file having left before this write, is given a
+    // number no row holds, below every row this write records (`give_gone`).
+    let row_of = |rule: &'static Meta, at: &LineAt| (at.file.clone(), at.offset, &rule.name);
+    let written: BTreeSet<_> = (matched.order.iter())
+        .map(|j| row_of(j.meta, &j.at))
+        .collect();
+    let mut numbers = BTreeMap::new();
+    for hits in matched.rules.values().filter(|h| h.meta.raises()) {
+        for o in hits.first.iter().chain(&hits.latest) {
+            let row = row_of(hits.meta, &o.at);
+            if !o.steps.is_empty() && !written.contains(&row) && !numbers.contains_key(&row) {
+                numbers.insert(row, give_gone(tx)?);
+            }
+        }
     }
     // A match judged twice would be a second row of the same line and rule, which the table
     // refuses: the write fails rather than count it again.
@@ -4049,6 +4164,9 @@ fn record(
             j.not_judged.then_some(PARENT_NOT_KNOWN),
         ])?;
         let seq = tx.last_insert_rowid();
+        if !j.steps.is_empty() {
+            numbers.insert(row_of(j.meta, &j.at), seq);
+        }
         for (n, p) in j.steps.iter().enumerate() {
             tx.execute(
                 "INSERT INTO rule_step (seq, step, file, inode, offset, line)
@@ -4064,36 +4182,129 @@ fn record(
             )?;
         }
     }
+    for hits in matched.rules.values() {
+        let Some(finding) = went.get(hits.meta.name.as_str()) else {
+            continue;
+        };
+        // The first is kept apart only when the latest no longer hold it.
+        let first = hits
+            .first
+            .iter()
+            .filter(|_| hits.count > hits.latest.len() as i64);
+        let mut kept = Vec::new();
+        for o in first.chain(&hits.latest) {
+            kept.push(match numbers.get(&row_of(hits.meta, &o.at)) {
+                Some(n) => Kept {
+                    occurrence: Some(*n),
+                    events: in_step_order(w.root, o)?,
+                },
+                None => Kept::one(o.event.clone()),
+            });
+        }
+        keep(tx, finding, now, hits.count, kept)?;
+    }
     Ok(opened)
 }
 
-/// Keeps what one occurrence of a rule found with its finding: how many events, and `events`,
-/// oldest first. Of all a finding was given, the first stays, the one that raised it, and the
-/// latest `EVIDENCE` beside it. The core's reading keeps a published rule's here, and a verdict
-/// keeps the event it is about (`verdict.rs`).
-pub fn keep<'a>(
+/// The events of a kept occurrence of a sequence by step, in step order: each earlier one read
+/// again at its place and taken only when its line is the one judged (`at_line`), so a step whose
+/// line left, or holds another line now, is left out; the last one is the event in hand. An event
+/// read again was not judged again, and holds what its line gives and nothing the reader knew
+/// then, as its parent.
+fn in_step_order(root: &Path, o: &Occurrence) -> rusqlite::Result<Vec<(Option<i64>, Evidence)>> {
+    let mut events = Vec::new();
+    for (k, p) in o.steps.iter().enumerate() {
+        let at = LineAt {
+            file: p.file.to_string(),
+            row: 0,
+            offset: p.offset,
+        };
+        match at_line(root, &at, p.inode, &p.line) {
+            Ok(AtLine::Event(e, _)) => events.push((Some(k as i64), *e)),
+            Ok(AtLine::Gone | AtLine::NoLine) => {}
+            // A log file there and unreadable fails the write with why, as it fails a reading.
+            Err(why) => return Err(rusqlite::Error::ToSqlConversionFailure(why.into())),
+        }
+    }
+    events.push((Some(o.steps.len() as i64), o.event.clone()));
+    Ok(events)
+}
+
+/// What `keep` stores of one occurrence: its events, for a sequence each with its step and the
+/// occurrence told by its completion's row of the record, a step whose line left absent.
+pub struct Kept {
+    pub occurrence: Option<i64>,
+    pub events: Vec<(Option<i64>, Evidence)>,
+}
+
+impl Kept {
+    /// An occurrence of one event.
+    pub fn one(event: Evidence) -> Kept {
+        Kept {
+            occurrence: None,
+            events: vec![(None, event)],
+        }
+    }
+}
+
+/// Keeps what occurrences of a rule found with its finding: how many matches, and `kept`, oldest
+/// first. Of all the occurrences a finding was given, the first stays, the one that raised it,
+/// and the latest `EVIDENCE` beside it, each whole. An occurrence is told by its row of the record
+/// for a sequence, by its own row here for one event; for a rule over one event that is the rule
+/// it always had. The core's reading keeps a published rule's here, and a verdict keeps the event
+/// it is about (`verdict.rs`).
+pub fn keep(
     tx: &Transaction,
     finding: &str,
     now: i64,
     count: i64,
-    events: impl IntoIterator<Item = &'a Evidence>,
+    kept: impl IntoIterator<Item = Kept>,
 ) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO rule_finding (finding, matches) VALUES (?1, ?2)
          ON CONFLICT (finding) DO UPDATE SET matches = matches + excluded.matches",
         params![finding, count],
     )?;
-    // The parent the rule judged the start by.
-    let p = |s: &'a ProcessStart| s.parent_seen.as_deref();
-    for e in events {
-        match e {
-            Evidence::Start(s) => tx.execute(
+    for o in kept {
+        for (step, e) in &o.events {
+            keep_event(tx, finding, now, (o.occurrence, *step), e)?;
+        }
+    }
+    // An occurrence's key, for a sequence's the same in both tables.
+    let keys = "SELECT IFNULL(occurrence, rowid) AS k FROM rule_evidence WHERE finding = ?1
+                UNION SELECT IFNULL(occurrence, rowid) FROM rule_file_evidence WHERE finding = ?1";
+    for table in ["rule_evidence", "rule_file_evidence"] {
+        tx.execute(
+            &format!(
+                "DELETE FROM {table} WHERE finding = ?1 AND IFNULL(occurrence, rowid) NOT IN
+                         (SELECT k FROM ({keys}) ORDER BY k DESC LIMIT ?2)
+                     AND IFNULL(occurrence, rowid) > (SELECT MIN(k) FROM ({keys}))"
+            ),
+            params![finding, EVIDENCE as i64],
+        )?;
+    }
+    Ok(())
+}
+
+/// Keeps one event of an occurrence, at `(occurrence, step)`.
+fn keep_event(
+    tx: &Transaction,
+    finding: &str,
+    now: i64,
+    (occurrence, step): (Option<i64>, Option<i64>),
+    e: &Evidence,
+) -> rusqlite::Result<usize> {
+    match e {
+        Evidence::Start(s) => {
+            // The parent the rule judged the start by.
+            let p = s.parent_seen.as_deref();
+            tx.execute(
                 "INSERT INTO rule_evidence (finding, read_at, timestamp, executable, args,
                          parent_executable, working_directory, pid, parent_pid, user_id,
                          signing_id, team_id, platform_binary, who, parent_found,
-                         parent_program, parent_cause, parent_args)
+                         parent_program, parent_cause, parent_args, occurrence, step)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                         ?16, ?17, ?18)",
+                         ?16, ?17, ?18, ?19, ?20)",
                 params![
                     finding,
                     now,
@@ -4110,48 +4321,40 @@ pub fn keep<'a>(
                     s.team_id,
                     s.platform_binary,
                     json!(s.who).to_string(),
-                    p(s).map(|p| p.found.word()),
-                    p(s).and_then(|p| p.program.as_deref()),
-                    p(s).and_then(|p| p.cause).map(|c| c.word()),
+                    p.map(|p| p.found.word()),
+                    p.and_then(|p| p.program.as_deref()),
+                    p.and_then(|p| p.cause).map(|c| c.word()),
                     // Kept cut, as the start's own are.
-                    (p(s).and_then(|p| p.args.as_deref()))
+                    (p.and_then(|p| p.args.as_deref()))
                         .map(|a| json!(crate::secrets::Args::raw(a).store()).to_string()),
+                    occurrence,
+                    step,
                 ],
-            )?,
-            Evidence::File(f) => tx.execute(
-                "INSERT INTO rule_file_evidence (finding, read_at, timestamp, action, path,
+            )
+        }
+        Evidence::File(f) => tx.execute(
+            "INSERT INTO rule_file_evidence (finding, read_at, timestamp, action, path,
                          source, executable, signing_id, team_id, platform_binary,
-                         codesigning_flags, instigator)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    finding,
-                    now,
-                    f.timestamp,
-                    f.action,
-                    f.path,
-                    f.source,
-                    f.executable,
-                    f.signing_id,
-                    f.team_id,
-                    f.platform_binary,
-                    f.codesigning_flags,
-                    json!(f.instigator).to_string()
-                ],
-            )?,
-        };
+                         codesigning_flags, instigator, occurrence, step)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                finding,
+                now,
+                f.timestamp,
+                f.action,
+                f.path,
+                f.source,
+                f.executable,
+                f.signing_id,
+                f.team_id,
+                f.platform_binary,
+                f.codesigning_flags,
+                json!(f.instigator).to_string(),
+                occurrence,
+                step,
+            ],
+        ),
     }
-    for table in ["rule_evidence", "rule_file_evidence"] {
-        tx.execute(
-            &format!(
-                "DELETE FROM {table} WHERE finding = ?1 AND rowid NOT IN
-                         (SELECT rowid FROM {table} WHERE finding = ?1
-                          ORDER BY rowid DESC LIMIT ?2)
-                     AND rowid > (SELECT MIN(rowid) FROM {table} WHERE finding = ?1)"
-            ),
-            params![finding, EVIDENCE as i64],
-        )?;
-    }
-    Ok(())
 }
 
 /// A finding's kept events, read newest first, in the order a reader is given them: when more
@@ -4677,7 +4880,7 @@ pub struct Looked {
 
 /// Looks at the source at `now` for `immunity matches`, as a reading does before it reads.
 pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<Source> {
-    let opened = match open(root) {
+    let opened = match open(root, None) {
         Ok(opened) => opened,
         Err(None) => return Ok(Source::NotInstalled),
         Err(Some((why, _))) => return Ok(Source::Failed(why)),
@@ -4687,9 +4890,9 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
     for f in &opened.files {
         // The file read on, as the reader takes it (`FileAt::goes_on`); any other from its start.
         let held = left.files.get(&f.name).filter(|p| !p.gone);
-        let waits = std::fs::File::open(opened.dir.join(&f.name)).and_then(|file| {
+        let waits = f.handle().and_then(|file| {
             let from = match held {
-                Some(p) if p.goes_on(f.inode, &head_of(&file, f.len)?, f.len) => p.offset,
+                Some(p) if p.goes_on(f.inode, &head_of(file, f.len)?, f.len) => p.offset,
                 _ => 0,
             };
             whole_line_from(file, from)
@@ -4700,8 +4903,6 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
                 break;
             }
             Ok(false) => {}
-            // Deleted since the folder was listed: nothing of it waits.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 let why = format!("{} in the event level's log: {e}", f.name);
                 return Ok(Source::Failed(why));
@@ -4736,9 +4937,8 @@ fn head_of(file: &std::fs::File, len: u64) -> std::io::Result<Vec<u8>> {
 }
 
 /// Whether `file` holds a newline at or after `from`: a whole line begins there.
-fn whole_line_from(mut file: std::fs::File, from: u64) -> std::io::Result<bool> {
-    file.seek(SeekFrom::Start(from))?;
-    let mut bytes = BufReader::new(file);
+fn whole_line_from(file: &std::fs::File, from: u64) -> std::io::Result<bool> {
+    let mut bytes = BufReader::new(At { file, pos: from });
     loop {
         let buf = bytes.fill_buf()?;
         if buf.is_empty() {
@@ -6893,9 +7093,9 @@ mod tests {
         let latest = &log.matched.rules[amos].latest;
         assert_eq!(latest.len(), EVIDENCE);
         assert!(
-            latest
-                .iter()
-                .all(|e| matches!(e, Evidence::File(f) if f.path == "/Users/example/.helper"))
+            latest.iter().all(
+                |o| matches!(&o.event, Evidence::File(f) if f.path == "/Users/example/.helper")
+            )
         );
         let rate = n as f64 / took.as_secs_f64();
         println!(

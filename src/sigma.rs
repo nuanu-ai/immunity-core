@@ -924,11 +924,11 @@ pub struct Meta {
 }
 
 impl Meta {
-    /// Whether a match of this rule raises a finding: only a rule over one event that states a
-    /// level that raises (`Level::raises`). A rule with no level is counted and handed over, like
-    /// one below high, and so is a sequence rule's match, whatever its level, in this version.
+    /// Whether a match of this rule raises a finding, a sequence rule's completion as a rule over
+    /// one event's match: only a rule that states a level that raises (`Level::raises`). A rule
+    /// with no level is counted and handed over, like one below high.
     pub fn raises(&self) -> bool {
-        self.steps == 0 && self.level.is_some_and(Level::raises)
+        self.level.is_some_and(Level::raises)
     }
 
     /// Its level's name for a machine, `None` when it states none.
@@ -1288,6 +1288,16 @@ impl Rules {
     /// The sequence rules, each by its place among `rules`, with its steps and keys.
     pub(crate) fn sequences(&self) -> impl Iterator<Item = (usize, &crate::sequences::Sequence)> {
         (self.sequences.iter()).filter_map(|r| Some((*r, self.rules[*r].sequence.as_deref()?)))
+    }
+
+    /// Whether an event whose steps answered `steps` (by their place among `steps`) is the last
+    /// step of a sequence rule that raises, so that it may complete one and be kept as a
+    /// finding's evidence.
+    pub fn may_complete_raising(&self, steps: &[Answer]) -> bool {
+        self.sequences().any(|(r, seq)| {
+            self.rules[r].meta.as_ref().is_some_and(Meta::raises)
+                && (seq.steps.last()).is_some_and(|d| steps.get(*d) == Some(&Answer::Match))
+        })
     }
 
     /// The window a reader builds the sequences' state over, and how long a shadow lasts: the

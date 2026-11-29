@@ -290,20 +290,11 @@ pub fn evidence(
 ) -> rusqlite::Result<Option<v1::evidence::Body>> {
     use v1::evidence::Body;
     if let Some(l) = findings::published(&f.rule) {
-        let (Some(meta), Some(kind)) = (&l.meta, l.kind) else {
-            return Ok(None);
-        };
-        return Ok(Some(Body::PublishedRuleMatched(v1::PublishedRuleMatched {
-            rule: Some(matches::rule(l.file, meta)),
-            matches: rule_count(conn, &f.id)?,
-            events: events::raised_first(rule_events(conn, &f.id, kind)?),
-            source: meta.source.url.to_string(),
-            licence: meta.source.licence.to_string(),
-        })));
+        return Ok(published(conn, &f.id, l)?.map(Body::PublishedRuleMatched));
     }
     if let Some(subject) = f.rule.strip_prefix(verdict::PREFIX) {
         let events = match findings::published(subject).and_then(|l| l.kind) {
-            Some(kind) => rule_events(conn, &f.id, kind)?,
+            Some(_) => rule_events(conn, &f.id)?.into_iter().map(|k| k.2).collect(),
             None => Vec::new(),
         };
         return Ok(Some(Body::VerdictGiven(v1::VerdictGiven {
@@ -522,14 +513,61 @@ fn rule_count(conn: &Connection, finding: &str) -> rusqlite::Result<Option<u64>>
     Ok(n.map(|n| n as u64))
 }
 
-/// The events a published rule's finding keeps, newest first, as `immunity matches` gives an
-/// event: the rows are made back into what the collector's reading made them from, whole but
-/// for a start's arguments, and printed by the same code.
+/// What a published rule's finding rests on: the rule, how many matches it counts, where its set
+/// comes from, and the occurrences the store keeps (`events::keep`), newest first after the one
+/// that raised the finding when the latest no longer hold it (`events::raised_first`). `events`
+/// holds the last event of each, which for a rule over one event is the event itself; a sequence
+/// rule's are also given whole in `occurrences`, a step with no row marked gone. `None` for a rule
+/// that could not be read or is about no kind of event this level reads.
+pub fn published(
+    conn: &Connection,
+    finding: &str,
+    l: &sigma::Loaded,
+) -> rusqlite::Result<Option<v1::PublishedRuleMatched>> {
+    let (Some(meta), Some(_)) = (&l.meta, l.kind) else {
+        return Ok(None);
+    };
+    let (mut events, mut occurrences) = (Vec::new(), Vec::new());
+    for kept in rule_events(conn, finding)?.chunk_by(|a, b| a.0 == b.0) {
+        let (_, last, event) = kept.last().expect("a chunk is never empty");
+        events.push(event.clone());
+        let Some(last) = last else {
+            continue;
+        };
+        let gone = v1::OccurrenceStep {
+            event: None,
+            gone: true,
+        };
+        let mut steps = vec![gone; meta.steps.max(*last as usize + 1)];
+        for (_, step, event) in kept {
+            if let Some(step) = step.and_then(|k| steps.get_mut(k as usize)) {
+                *step = v1::OccurrenceStep {
+                    event: Some(event.clone()),
+                    gone: false,
+                };
+            }
+        }
+        occurrences.push(v1::Occurrence { steps });
+    }
+    Ok(Some(v1::PublishedRuleMatched {
+        rule: Some(matches::rule(l.file, meta)),
+        matches: rule_count(conn, finding)?,
+        events: events::raised_first(events),
+        source: meta.source.url.to_string(),
+        licence: meta.source.licence.to_string(),
+        occurrences: events::raised_first(occurrences),
+    }))
+}
+
+/// The events a finding keeps, each with its occurrence (its row of the record for a sequence,
+/// its own row for one event) and its step, newest occurrence first and in step order, as
+/// `immunity matches` gives an event: the rows are made back into what the collector's reading
+/// made them from, whole but for a start's arguments, and printed by the same code. Both kinds
+/// are read, since a sequence's steps may be of either.
 fn rule_events(
     conn: &Connection,
     finding: &str,
-    kind: sigma::Kind,
-) -> rusqlite::Result<Vec<v1::Event>> {
+) -> rusqlite::Result<Vec<(i64, Option<i64>, v1::Event)>> {
     // A row's arguments are read back cut, and cut again, so a set newer than the one that kept
     // them applies; the start made from the row holds none. Who the processes are is kept as
     // JSON, read back with the same derive that wrote it.
@@ -539,83 +577,83 @@ fn rule_events(
     ) -> rusqlite::Result<T> {
         Ok(serde_json::from_str(&r.get::<_, String>(i)?).unwrap_or_default())
     }
-    let read: Vec<(Evidence, Args)> = match kind {
-        sigma::Kind::Process => conn
-            .prepare(
-                "SELECT timestamp, executable, args, parent_executable, working_directory, pid,
-                        parent_pid, user_id, signing_id, team_id, platform_binary, who,
-                        parent_found, parent_program, parent_cause, parent_args
-                 FROM rule_evidence WHERE finding = ?1 ORDER BY rowid DESC",
-            )?
-            .query_map([finding], |r| {
-                let args: String = r.get(2)?;
-                let args: Vec<String> = serde_json::from_str(&args).unwrap_or_default();
-                // The parent the rule judged the start by, its arguments kept cut; none for a
-                // start kept without one. A word no build of this format writes is read as not
-                // found, so nothing is claimed of the parent.
-                let found: Option<String> = r.get(12)?;
-                let (program, cause): (Option<String>, Option<String>) = (r.get(13)?, r.get(14)?);
-                let parent_args: Option<String> = r.get(15)?;
-                let parent = found.map(|found| crate::parents::Parent {
-                    found: crate::parents::Found::of(&found)
-                        .unwrap_or(crate::parents::Found::Nothing),
-                    program: program.map(Into::into),
-                    cause: cause.and_then(|c| crate::parents::Cause::of(&c)),
-                    at: None,
-                    args: parent_args.and_then(|a| serde_json::from_str(&a).ok()),
-                });
-                let start = Evidence::Start(ProcessStart {
-                    timestamp: r.get(0)?,
-                    executable: r.get(1)?,
-                    parent_executable: r.get(3)?,
-                    working_directory: r.get(4)?,
-                    pid: r.get(5)?,
-                    parent_pid: r.get(6)?,
-                    user_id: r.get(7)?,
-                    signing_id: r.get(8)?,
-                    team_id: r.get(9)?,
-                    platform_binary: r.get(10)?,
-                    who: Box::new(json(r, 11)?),
-                    parent_seen: parent.map(Box::new),
-                    ..ProcessStart::default()
-                });
-                Ok((start, Args::stored(&args)))
-            })?
-            .collect::<rusqlite::Result<_>>()?,
-        sigma::Kind::File => conn
-            .prepare(
-                "SELECT timestamp, action, path, source, executable, signing_id, team_id,
-                        platform_binary, codesigning_flags, instigator
-                 FROM rule_file_evidence WHERE finding = ?1 ORDER BY rowid DESC",
-            )?
-            .query_map([finding], |r| {
-                let action: String = r.get(1)?;
-                let event = Evidence::File(FileEvent {
-                    timestamp: r.get(0)?,
-                    // A word the collector's reading does not write is no action: it prints
-                    // as unspecified, which a reader cannot judge.
-                    action: events::FILE_KINDS
-                        .iter()
-                        .find(|k| **k == action)
-                        .copied()
-                        .unwrap_or_default(),
-                    path: r.get(2)?,
-                    source: r.get(3)?,
-                    executable: r.get(4)?,
-                    signing_id: r.get(5)?,
-                    team_id: r.get(6)?,
-                    platform_binary: r.get(7)?,
-                    codesigning_flags: r.get(8)?,
-                    instigator: json(r, 9)?,
-                    ..FileEvent::default()
-                });
-                Ok((event, Args(Vec::new())))
-            })?
-            .collect::<rusqlite::Result<_>>()?,
-    };
+    let mut read: Vec<(i64, Option<i64>, Evidence, Args)> = conn
+        .prepare(
+            "SELECT timestamp, executable, args, parent_executable, working_directory, pid,
+                    parent_pid, user_id, signing_id, team_id, platform_binary, who,
+                    parent_found, parent_program, parent_cause, parent_args,
+                    IFNULL(occurrence, rowid), step
+             FROM rule_evidence WHERE finding = ?1",
+        )?
+        .query_map([finding], |r| {
+            let args: String = r.get(2)?;
+            let args: Vec<String> = serde_json::from_str(&args).unwrap_or_default();
+            // The parent the rule judged the start by, its arguments kept cut; none for a
+            // start kept without one. A word no build of this format writes is read as not
+            // found, so nothing is claimed of the parent.
+            let found: Option<String> = r.get(12)?;
+            let (program, cause): (Option<String>, Option<String>) = (r.get(13)?, r.get(14)?);
+            let parent_args: Option<String> = r.get(15)?;
+            let parent = found.map(|found| crate::parents::Parent {
+                found: crate::parents::Found::of(&found).unwrap_or(crate::parents::Found::Nothing),
+                program: program.map(Into::into),
+                cause: cause.and_then(|c| crate::parents::Cause::of(&c)),
+                at: None,
+                args: parent_args.and_then(|a| serde_json::from_str(&a).ok()),
+            });
+            let start = Evidence::Start(ProcessStart {
+                timestamp: r.get(0)?,
+                executable: r.get(1)?,
+                parent_executable: r.get(3)?,
+                working_directory: r.get(4)?,
+                pid: r.get(5)?,
+                parent_pid: r.get(6)?,
+                user_id: r.get(7)?,
+                signing_id: r.get(8)?,
+                team_id: r.get(9)?,
+                platform_binary: r.get(10)?,
+                who: Box::new(json(r, 11)?),
+                parent_seen: parent.map(Box::new),
+                ..ProcessStart::default()
+            });
+            Ok((r.get(16)?, r.get(17)?, start, Args::stored(&args)))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let files = conn
+        .prepare(
+            "SELECT timestamp, action, path, source, executable, signing_id, team_id,
+                    platform_binary, codesigning_flags, instigator, IFNULL(occurrence, rowid), step
+             FROM rule_file_evidence WHERE finding = ?1",
+        )?
+        .query_map([finding], |r| {
+            let action: String = r.get(1)?;
+            let event = Evidence::File(FileEvent {
+                timestamp: r.get(0)?,
+                // A word the collector's reading does not write is no action: it prints
+                // as unspecified, which a reader cannot judge.
+                action: events::FILE_KINDS
+                    .iter()
+                    .find(|k| **k == action)
+                    .copied()
+                    .unwrap_or_default(),
+                path: r.get(2)?,
+                source: r.get(3)?,
+                executable: r.get(4)?,
+                signing_id: r.get(5)?,
+                team_id: r.get(6)?,
+                platform_binary: r.get(7)?,
+                codesigning_flags: r.get(8)?,
+                instigator: json(r, 9)?,
+                ..FileEvent::default()
+            });
+            Ok((r.get(10)?, r.get(11)?, event, Args(Vec::new())))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    read.extend(files);
+    read.sort_by_key(|(occurrence, step, ..)| (std::cmp::Reverse(*occurrence), *step));
     Ok(read
         .iter()
-        .map(|(e, args)| matches::event_cut(e, args))
+        .map(|(o, step, e, args)| (*o, *step, matches::event_cut(e, args)))
         .collect())
 }
 

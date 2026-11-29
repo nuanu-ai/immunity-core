@@ -156,9 +156,10 @@ struct Event {
 /// older one goes; a sequence spans from its first event's own time to its last's, at most the
 /// rule's span; an event is taken for the later steps first; a time more
 /// than τ before the latest is the clock set back, and nothing pending before it is joined. Every
-/// pending sequence is kept in a list, none dropped.
-fn naive(events: &[Event]) -> Vec<String> {
-    let mut rows = Vec::new();
+/// pending sequence is kept in a list, none dropped. With the rows, each rule's completions in the
+/// order of the log, each its events by their place in `events`.
+fn naive(events: &[Event]) -> (Vec<String>, BTreeMap<String, Vec<Vec<usize>>>) {
+    let (mut rows, mut completed) = (Vec::new(), BTreeMap::new());
     for (name, steps, keyed, span) in STREAM_RULES {
         // By step reached and key, every pending sequence: its first time and its events.
         type Pending = (i64, Vec<usize>);
@@ -192,6 +193,7 @@ fn naive(events: &[Event]) -> Vec<String> {
                         .collect();
                     let rule = format!("elastic:{name}");
                     rows.push(row(&e.file, e.offset, &rule, false, &earlier.join(" ")));
+                    completed.entry(rule).or_insert_with(Vec::new).push(seq);
                 } else {
                     lists.entry((k, key)).or_default().push((first, seq));
                 }
@@ -204,7 +206,54 @@ fn naive(events: &[Event]) -> Vec<String> {
         rows.push(row(&e.file, e.offset, "elastic:r4", true, ""));
     }
     rows.sort();
-    rows
+    (rows, completed)
+}
+
+/// What a finding of each rule should keep of `completed` (`naive`): how many completions, and of
+/// them the first and the latest `EVIDENCE`, oldest first, each its events' process ids in step
+/// order, the stream's `n`-th line being the start of pid 900 + `n`.
+fn kept_of(completed: &BTreeMap<String, Vec<Vec<usize>>>) -> BTreeMap<String, Kept> {
+    let pid = |i: &usize| 901 + *i as i64;
+    (completed.iter())
+        .map(|(rule, all)| {
+            let latest = all.len().saturating_sub(EVIDENCE);
+            let kept = (all.iter().enumerate())
+                .filter(|(n, _)| *n == 0 || *n >= latest)
+                .map(|(_, events)| events.iter().map(pid).collect())
+                .collect();
+            (rule.clone(), (all.len() as i64, kept))
+        })
+        .collect()
+}
+
+/// A finding's count, and the process ids of the events of each occurrence it keeps.
+type Kept = (i64, Vec<Vec<i64>>);
+
+/// What each finding of a published rule keeps in the store, by its rule: its count, and its
+/// occurrences oldest first, each its program starts' process ids by step.
+fn kept(conn: &Connection) -> BTreeMap<String, Kept> {
+    let mut q = conn
+        .prepare(
+            "SELECT f.rule, c.matches, e.occurrence, e.pid FROM finding f
+             JOIN rule_finding c ON c.finding = f.id JOIN rule_evidence e ON e.finding = f.id
+             ORDER BY f.rule, IFNULL(e.occurrence, e.rowid), e.step",
+        )
+        .unwrap();
+    let mut out: BTreeMap<String, (Kept, Option<i64>)> = BTreeMap::new();
+    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)));
+    for r in rows.unwrap() {
+        let (rule, count, occurrence, pid): (String, i64, Option<i64>, i64) = r.unwrap();
+        let ((n, kept), last) = out.entry(rule).or_default();
+        *n = count;
+        if kept.is_empty() || *last != occurrence {
+            kept.push(Vec::new());
+        }
+        kept.last_mut().unwrap().push(pid);
+        *last = occurrence;
+    }
+    out.into_iter()
+        .map(|(rule, (kept, _))| (rule, kept))
+        .collect()
 }
 
 /// The rule of the random streams a step of which is never judged: `n, a` for the one Mac, where
@@ -242,11 +291,12 @@ fn stream(random: &mut Random) -> Vec<(String, String, i64, Vec<&'static str>, &
 }
 
 #[test]
-fn the_same_rows_however_the_log_is_read_and_as_the_meaning_gives_them() {
+fn the_same_rows_and_findings_however_the_log_is_read_and_as_the_meaning_gives_them() {
     // In one pass, in readings cut at random places, with the state built again at random places
     // by a restart or a reload, by two readers taking turns, and by `immunity rules --over-log`:
     // the same rows, the rows the meaning gives, and the same events counted in a shadow, steps
-    // not judged among them. A failure names its seed.
+    // not judged among them; and in the store the same findings, each with its count and the
+    // events of its first and latest completions. A failure names its seed.
     let files: Vec<String> = (STREAM_RULES.iter())
         .map(|(name, steps, keyed, span)| {
             let key = if *keyed {
@@ -278,11 +328,17 @@ fn the_same_rows_however_the_log_is_read_and_as_the_meaning_gives_them() {
                 key,
             })
             .collect();
-        let meaning = naive(&events);
+        let (meaning, completed) = naive(&events);
+        let evidence = kept_of(&completed);
         whole(&mut one, &root, rules);
         let mut got = recorded(&one);
         got.sort();
         assert_eq!(got, meaning, "seed {seed}: one pass");
+        assert_eq!(
+            kept(&one),
+            evidence,
+            "seed {seed}: the findings in one pass"
+        );
         assert_eq!(replayed(&root, rules), meaning, "seed {seed}: over the log");
         // The same log read again into a store of its own, in parts.
         let (_d2, _r2, mut parts) = store(&format!("rows-parts-{seed}"));
@@ -311,6 +367,7 @@ fn the_same_rows_however_the_log_is_read_and_as_the_meaning_gives_them() {
         let mut got = recorded(&parts);
         got.sort();
         assert_eq!(got, meaning, "seed {seed}: in parts");
+        assert_eq!(kept(&parts), evidence, "seed {seed}: the findings in parts");
         assert_eq!(
             shadowed(&parts),
             shadowed(&one),
@@ -611,8 +668,818 @@ fn a_step_not_judged_is_told_as_not_judged_and_never_a_silent_no_hit() {
     assert_eq!(told.name.as_deref(), Some("elastic:nj"));
 }
 
+/// The finding of the rule `name` under `rules`, by its id, with what it rests on as
+/// `immunity finding` gives it; `None` when there is none.
+fn finding_of(
+    conn: &Connection,
+    rules: &'static Rules,
+    name: &str,
+) -> Option<(String, v1::PublishedRuleMatched)> {
+    let id: String = conn
+        .query_row("SELECT id FROM finding WHERE rule = ?1", [name], |r| {
+            r.get(0)
+        })
+        .optional()
+        .unwrap()?;
+    let l = rules.by_name(name).unwrap();
+    let given = crate::finding_answer::published(conn, &id, l).unwrap();
+    Some((id, given.unwrap()))
+}
+
+/// The process id of a program start as an answer gives it.
+fn pid(e: &v1::Event) -> i64 {
+    match &e.body {
+        Some(v1::event::Body::ProgramStart(s)) => s.process.as_ref().unwrap().pid.unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The process ids of an occurrence's steps, a step that left as 0.
+fn pids(o: &v1::Occurrence) -> Vec<i64> {
+    (o.steps.iter())
+        .map(|s| {
+            assert_eq!(s.gone, s.event.is_none());
+            s.event.as_ref().map_or(0, pid)
+        })
+        .collect()
+}
+
+/// A count of the rows of `table`.
+fn rows_of(conn: &Connection, table: &str) -> i64 {
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+/// The rule file `rule_file` makes, at `level` in place of high.
+fn at_level(file: String, level: &str) -> String {
+    file.replace("level: \"high\"", &format!("level: \"{level}\""))
+        .replace(
+            "\"severity\": \"high\"",
+            &format!("\"severity\": \"{level}\""),
+        )
+}
+
 #[test]
-fn a_sequence_raises_no_finding_and_a_verdict_about_its_match_is_taken_as_for_any_match() {
+fn a_high_sequence_raises_one_finding_at_its_first_completion_in_its_transaction_and_a_lower_one_or_one_with_no_level_none()
+ {
+    let lines = |from: u64| {
+        [
+            (
+                file(0, 0),
+                start(from, from as i64 * 1_000, &["a"], "k").line(),
+            ),
+            (
+                file(0, 0),
+                start(from + 1, from as i64 * 1_000 + 500, &["b"], "k").line(),
+            ),
+        ]
+    };
+    let rules = invented(&[rule_file("hi", &["a", "b"], &["host.id"], "9s")]);
+    let (dir, root, mut conn) = store("raise-high");
+    logged(&root, &lines(1));
+    // A write not committed raised nothing.
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(!write(&mut conn, &mut r, true, false));
+    assert_eq!(rows_of(&conn, "finding"), 0);
+    whole(&mut conn, &root, rules);
+    let (id, given) = finding_of(&conn, rules, "elastic:hi").unwrap();
+    assert_eq!(given.matches, Some(1));
+    let answer = ask(rules, &dir.join("store.db"), &root, None);
+    let m = &answer.matches[0];
+    assert_eq!(m.raised, v1::Raised::Finding as i32);
+    assert_eq!(m.findings[0].id, id);
+    assert!(
+        !answer.evaluated.as_ref().unwrap().gone,
+        "a completion recorded is never told as gone"
+    );
+    // A later completion adds to it.
+    logged(&root, &lines(3));
+    whole(&mut conn, &root, rules);
+    assert_eq!(rows_of(&conn, "finding"), 1);
+    assert_eq!(
+        finding_of(&conn, rules, "elastic:hi").unwrap().1.matches,
+        Some(2)
+    );
+    // Below high, and with no level stated, it is counted and handed over, and raises nothing.
+    let medium = at_level(rule_file("lo", &["a", "b"], &["host.id"], "9s"), "medium");
+    let mut none = Rules::load_as(
+        crate::sequences::tests::SET,
+        &[(
+            "none.yml",
+            &*Box::leak(rule_file("no", &["a", "b"], &["host.id"], "9s").into_boxed_str()),
+        )],
+    );
+    none.rules[0].meta.as_mut().unwrap().level = None;
+    let none: &'static Rules = Box::leak(Box::new(none));
+    for (rules, raised) in [
+        (invented(&[medium]), v1::Raised::BelowHigh),
+        (none, v1::Raised::LevelNotStated),
+    ] {
+        let (dir, root, mut conn) = store(&format!("raise-{}", raised as i32));
+        logged(&root, &lines(1));
+        whole(&mut conn, &root, rules);
+        assert_eq!(rows_of(&conn, "finding"), 0);
+        assert_eq!(rows_of(&conn, "rule_evidence"), 0);
+        let answer = ask(rules, &dir.join("store.db"), &root, None);
+        assert_eq!(answer.matches.len(), 1);
+        assert_eq!(answer.matches[0].raised, raised as i32);
+    }
+}
+
+#[test]
+fn a_finding_keeps_every_step_of_its_first_and_latest_five_completions_in_step_order_and_counts_completions()
+ {
+    let rules = invented(&[rule_file("ev", &["a", "b", "c"], &["host.id"], "9s")]);
+    let (_dir, root, mut conn) = store("evidence");
+    // Eight completions, each of three starts 1 s apart, ten seconds after the one before; the
+    // first four read in one write and the rest in another.
+    let completion = |i: u64| -> Vec<(String, String)> {
+        (0..3)
+            .map(|k| {
+                let seq = 1 + 3 * i + k;
+                let at = 10_000 * i as i64 + 1_000 * k as i64;
+                (
+                    file(0, 0),
+                    start(seq, at, &[["a", "b", "c"][k as usize]], "k").line(),
+                )
+            })
+            .collect()
+    };
+    for part in [0..4, 4..8] {
+        logged(&root, &part.flat_map(completion).collect::<Vec<_>>());
+        whole(&mut conn, &root, rules);
+    }
+    let (_, given) = finding_of(&conn, rules, "elastic:ev").unwrap();
+    assert_eq!(given.matches, Some(8), "the count is of completions");
+    let pids_of = |i: i64| vec![901 + 3 * i, 902 + 3 * i, 903 + 3 * i];
+    let kept: Vec<Vec<i64>> = given.occurrences.iter().map(pids).collect();
+    // The one that raised the finding, then the latest five, newest first.
+    let wanted: Vec<Vec<i64>> = [0, 7, 6, 5, 4, 3].into_iter().map(pids_of).collect();
+    assert_eq!(kept, wanted);
+    let last: Vec<i64> = given.events.iter().map(pid).collect();
+    assert_eq!(last, wanted.iter().map(|o| o[2]).collect::<Vec<_>>());
+    assert_eq!(rows_of(&conn, "rule_evidence"), 18);
+}
+
+#[test]
+fn a_sequence_of_a_file_event_then_a_start_keeps_each_completion_whole_and_in_step_order_across_both_kinds()
+ {
+    // Seven completions of "a file created, then a program started": the first and the latest
+    // five are kept, each with its file event and its start, whichever table holds each.
+    let rules = invented(&[rule_file("mix", &["f:a.txt", "b"], &["host.id"], "9s")]);
+    let (_dir, root, mut conn) = store("mixed");
+    let lines: Vec<(String, String)> = (0..7)
+        .flat_map(|i: u64| {
+            let at = 10_000 * i as i64 + 1_000;
+            [
+                (file(0, 0), created(1 + i, at, "a.txt", 77, 500)),
+                (file(0, 0), start(1 + i, at + 1_000, &["b"], "k").line()),
+            ]
+        })
+        .collect();
+    logged(&root, &lines);
+    whole(&mut conn, &root, rules);
+    let (_, given) = finding_of(&conn, rules, "elastic:mix").unwrap();
+    assert_eq!(given.matches, Some(7));
+    let shape: Vec<(bool, i64)> = (given.occurrences.iter())
+        .map(|o| {
+            assert_eq!(o.steps.len(), 2);
+            let file = matches!(
+                o.steps[0].event.as_ref().and_then(|e| e.body.as_ref()),
+                Some(v1::event::Body::FileEvent(_))
+            );
+            (file, pid(o.steps[1].event.as_ref().unwrap()))
+        })
+        .collect();
+    let wanted: Vec<(bool, i64)> = [0, 6, 5, 4, 3, 2].map(|i| (true, 901 + i)).to_vec();
+    assert_eq!(shape, wanted);
+    let rows = ["rule_evidence", "rule_file_evidence"].map(|t| rows_of(&conn, t));
+    assert_eq!(rows, [6, 6]);
+}
+
+#[test]
+fn a_step_whose_line_left_or_holds_another_line_is_kept_as_gone_and_the_occurrence_and_finding_stand()
+ {
+    let rules = invented(&[rule_file("gone", &["a", "b"], &["host.id"], "9s")]);
+    let (f0, f1) = (file(0, 0), file(0, 1));
+    let a = start(1, 1_000, &["a"], "k").line();
+    let left: fn(&Path, &str, &str) = |root, f0, _| {
+        std::fs::remove_file(root.join(LOG).join(f0)).unwrap();
+    };
+    // The same length, another line, in the same file.
+    let rewritten: fn(&Path, &str, &str) = |root, f0, a| {
+        let other = a.replace("\"a\"", "\"z\"");
+        assert!(other != a && other.len() == a.len());
+        std::fs::write(root.join(LOG).join(f0), format!("{other}\n")).unwrap();
+    };
+    for (tag, between) in [("left", left), ("rewritten", rewritten)] {
+        let (_dir, root, mut conn) = store(&format!("gone-{tag}"));
+        logged(
+            &root,
+            &[
+                (f0.clone(), a.clone()),
+                (f1.clone(), start(2, 2_000, &["b"], "k").line()),
+            ],
+        );
+        // The completion is read, then its earlier step's line goes before it is recorded.
+        let mut r = reader(&conn, &root, rules);
+        r.relist(NOW, u64::MAX, |_, _| {});
+        between(&root, &f0, &a);
+        assert!(write(&mut conn, &mut r, true, true), "{tag}");
+        let (_, given) = finding_of(&conn, rules, "elastic:gone").unwrap();
+        assert_eq!(given.matches, Some(1), "{tag}");
+        assert_eq!(given.occurrences.len(), 1, "{tag}");
+        assert_eq!(pids(&given.occurrences[0]), [0, 902], "{tag}");
+        assert_eq!(rows_of(&conn, "rule_evidence"), 1, "{tag}");
+    }
+}
+
+#[test]
+fn a_completion_whose_file_left_before_its_write_keeps_its_occurrence_under_a_number_no_row_holds()
+{
+    // Matches read in a file that left before they were written are not recorded, and what they
+    // raise stays: the occurrence is told by a number of the record that no row holds.
+    let rules = invented(&[rule_file("drop", &["a", "b"], &["host.id"], "9s")]);
+    let (_dir, root, mut conn) = store("dropped");
+    let (f0, f1) = (file(0, 0), file(0, 1));
+    logged(
+        &root,
+        &[
+            (f0.clone(), start(1, 1_000, &["a"], "k").line()),
+            (f1.clone(), start(2, 2_000, &["b"], "k").line()),
+        ],
+    );
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    std::fs::remove_file(root.join(LOG).join(&f1)).unwrap();
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(write(&mut conn, &mut r, true, true));
+    assert_eq!(rows_of(&conn, "rule_line"), 0);
+    let (_, given) = finding_of(&conn, rules, "elastic:drop").unwrap();
+    assert_eq!(pids(&given.occurrences[0]), [901, 902]);
+    let (occurrence, removed): (i64, i64) = conn
+        .query_row(
+            "SELECT MAX(e.occurrence), (SELECT removed_seq FROM event_level) FROM rule_evidence e",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(occurrence, removed, "a number given as gone");
+}
+
+#[test]
+fn a_step_s_file_there_and_unreadable_when_the_completion_is_recorded_fails_the_write_with_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let rules = invented(&[rule_file("unread", &["a", "b"], &["host.id"], "9s")]);
+    let (_dir, root, conn) = store("unreadable-step");
+    let (f0, f1) = (file(0, 0), file(0, 1));
+    logged(
+        &root,
+        &[
+            (f0.clone(), start(1, 1_000, &["a"], "k").line()),
+            (f1.clone(), start(2, 2_000, &["b"], "k").line()),
+        ],
+    );
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    let path = root.join(LOG).join(&f0);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let mut conn = conn;
+    let tx = conn.transaction().unwrap();
+    crate::store::put_entity(&tx, "machine:mac").unwrap();
+    let failed = r.write(&tx, "events-1", "machine:mac", NOW, true);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let why = failed.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(why.contains(&f0), "{why}");
+}
+
+/// Two raising sequences, `A, B` over files created and `E, F` over program starts, read by one
+/// reader: `committed` is read and written, the parent in the first file and the reader standing in
+/// the second, then `then` is logged after it, there or in a later file, and read while the first
+/// file cannot be read, so the start `F` that may complete `E, F` stops the reading when its
+/// parent's line is read again: the look fails, or leaves `F`'s file out when it read a file
+/// before it. Once the file can be read the same reader reads again.
+fn stopped_then_read_again(
+    tag: &str,
+    committed: &[(String, String)],
+    then: &[(String, String)],
+) -> (crate::common::Scratch, Connection, &'static Rules) {
+    use std::os::unix::fs::PermissionsExt;
+    let rules = invented(&[
+        rule_file("ab", &["f:a.txt", "f:b.txt"], &["host.id"], "9s"),
+        rule_file("ef", &["e", "f"], &["host.id"], "9s"),
+    ]);
+    let (dir, root, mut conn) = store(tag);
+    logged(&root, committed);
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(write(&mut conn, &mut r, true, true));
+    logged(&root, then);
+    let path = root.join(LOG).join(file(0, 0));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    r.relist(NOW, u64::MAX, |_, _| {});
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let stopped = matches!(r.found, Found::Failed(..)) || r.left_out.is_some();
+    assert!(stopped, "{:?}", r.found);
+    assert!(write(&mut conn, &mut r, true, true));
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(
+        matches!(r.found, Found::Read) && r.left_out.is_none(),
+        "{:?}",
+        r.found
+    );
+    assert!(write(&mut conn, &mut r, true, true));
+    (dir, conn, rules)
+}
+
+/// The parent every start of `stopped_then_read_again` has, and a start `F` of it.
+fn parent_and_f(seq: u64, ms: i64) -> (String, String) {
+    let parent = start(1, 1_900, &[], "k");
+    let mut f = start(seq, ms, &["f"], "k");
+    f.parent = (parent.pid, parent.version);
+    (parent.line(), f.line())
+}
+
+#[test]
+fn after_a_look_that_stopped_part_way_the_retry_raises_no_finding_for_a_step_read_before_the_one_it_follows()
+ {
+    // B, A, F after the parent: what the look that stopped at F took in of A is not pending when
+    // B is read again, so B completes nothing. Every line is within τ of the others, so no clock
+    // is taken for set back, which would drop what is pending by itself.
+    let (parent, f) = parent_and_f(3, 2_400);
+    let (f0, f1) = (file(0, 0), file(0, 1));
+    let other = start(2, 2_100, &["x"], "k").line();
+    let (_dir, conn, rules) = stopped_then_read_again(
+        "stopped-early",
+        &[(f0, parent), (f1.clone(), other)],
+        &[
+            (f1.clone(), created(1, 2_200, "b.txt", 77, 500)),
+            (f1.clone(), created(2, 2_300, "a.txt", 77, 500)),
+            (f1, f),
+        ],
+    );
+    assert_eq!(finding_of(&conn, rules, "elastic:ab"), None);
+    assert_eq!(rows_of(&conn, "finding"), 0);
+    assert_eq!(rows_of(&conn, "rule_line"), 0);
+    // The same with no program start in the log, which the walk would take in again as a restart
+    // of the collector and clear the state by itself, and the stop at a line of another schema,
+    // written over before the retry.
+    let (_dir, root, mut conn) = store("stopped-schema");
+    let f0 = file(0, 0);
+    let first = created(1, 2_000, "c.txt", 77, 500);
+    logged(&root, &[(f0.clone(), first.clone())]);
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(write(&mut conn, &mut r, true, true));
+    let b = created(2, 2_200, "b.txt", 77, 500);
+    let a = created(3, 2_300, "a.txt", 77, 500);
+    let last = created(4, 2_400, "c.txt", 77, 500);
+    let other_schema = last.replace("\"schema_version\":1", "\"schema_version\":99");
+    assert_ne!(other_schema, last);
+    let then = [b.clone(), a.clone(), other_schema].map(|l| (f0.clone(), l));
+    logged(&root, &then);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(matches!(r.found, Found::Failed(..)), "{:?}", r.found);
+    assert!(write(&mut conn, &mut r, true, true));
+    let whole = format!("{first}\n{b}\n{a}\n{last}\n");
+    std::fs::write(root.join(LOG).join(&f0), whole).unwrap();
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(matches!(r.found, Found::Read), "{:?}", r.found);
+    assert!(write(&mut conn, &mut r, true, true));
+    assert_eq!(finding_of(&conn, rules, "elastic:ab"), None);
+}
+
+#[test]
+fn after_a_look_that_stopped_part_way_the_retry_records_the_completion_it_read_and_raises_its_finding()
+ {
+    // A after the parent, then B, F: the completion of A, B in the look that stopped at F was
+    // never written, and A is still pending when B is read again. Once with A written before the
+    // look, so the look fails; once with A read in the look, in the file before B and F, which is
+    // written while their file is left out.
+    let (f0, f1, f2) = (file(0, 0), file(0, 1), file(0, 2));
+    let a = created(1, 2_000, "a.txt", 77, 500);
+    let b = created(2, 3_000, "b.txt", 77, 500);
+    let (parent, f) = parent_and_f(2, 4_000);
+    let failed: [Vec<(String, String)>; 2] = [
+        vec![(f0.clone(), parent), (f1.clone(), a.clone())],
+        vec![(f1.clone(), b.clone()), (f1.clone(), f)],
+    ];
+    let (parent, f) = parent_and_f(3, 4_000);
+    let other = start(2, 1_000, &["x"], "k").line();
+    let left_out: [Vec<(String, String)>; 2] = [
+        vec![(f0, parent), (f1.clone(), other)],
+        vec![(f1, a), (f2.clone(), b), (f2, f)],
+    ];
+    for (tag, [committed, then]) in [("failed", failed), ("left-out", left_out)] {
+        let (_dir, conn, rules) =
+            stopped_then_read_again(&format!("stopped-completion-{tag}"), &committed, &then);
+        let (_, given) = finding_of(&conn, rules, "elastic:ab").expect(tag);
+        assert_eq!(given.matches, Some(1), "{tag}");
+        assert_eq!(given.occurrences[0].steps.len(), 2, "{tag}");
+        assert!(given.occurrences[0].steps.iter().all(|s| !s.gone), "{tag}");
+    }
+}
+
+#[test]
+fn after_a_look_that_stopped_part_way_a_start_read_again_is_never_taken_for_a_restart() {
+    // The look that stopped took F into the memory of processes before its parent's line failed:
+    // read again, its number is no higher than the last taken in, which a memory kept from that
+    // look would take for a restart of the collector, losing F's parent and E pending. F
+    // completes E, F on the retry, and its evidence keeps its parent as found by its own start.
+    let (parent, f) = parent_and_f(3, 4_000);
+    let (f0, f1) = (file(0, 0), file(0, 1));
+    let e = start(2, 2_000, &["e"], "k").line();
+    let (_dir, conn, rules) = stopped_then_read_again(
+        "stopped-parent",
+        &[(f0, parent), (f1.clone(), e)],
+        &[(f1, f)],
+    );
+    assert!(finding_of(&conn, rules, "elastic:ef").is_some());
+    let found: String = conn
+        .query_row(
+            "SELECT parent_found FROM rule_evidence WHERE parent_found IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(found, "own_start");
+}
+
+#[test]
+fn a_pass_that_is_not_written_leaves_nothing_in_memory() {
+    // Whatever the memory of processes and the state of the sequences took in of a pass that is
+    // not written is let go: a write not committed, and a look that failed after it read a file.
+    use std::os::unix::fs::PermissionsExt;
+    let rules = invented(&[rule_file("mem", &["a", "b"], &["host.id"], "9s")]);
+    let empty = |r: &Reader| {
+        r.parents() == &crate::parents::Table::default()
+            && r.sequences.held().0 == 0
+            && r.sequences.clock().is_none()
+    };
+    let a = |seq: u64| start(seq, 1_000 * seq as i64, &["a"], "k").line();
+    let (_dir, root, conn) = store("unwritten-forget");
+    logged(&root, &[(file(0, 0), a(1))]);
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(!empty(&r));
+    r.forget();
+    assert!(empty(&r));
+    // Before the store holds a conclusion, a file that cannot be read fails the look at once,
+    // with the file before it read.
+    let dir = crate::common::Scratch::new("unwritten-failed");
+    let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+    let mac =
+        "INSERT INTO meta (key, value) VALUES ('machine', 'machine:mac'), ('machine_name', 'mac')";
+    conn.execute_batch(mac).unwrap();
+    let root = installed("seq-unwritten-failed");
+    logged(&root, &[(file(0, 0), a(1)), (file(0, 1), a(2))]);
+    let path = root.join(LOG).join(file(0, 1));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(r.found, Found::Failed(..)), "{:?}", r.found);
+    assert!(!empty(&r));
+    assert!(write(&mut conn, &mut r, true, true));
+    assert!(empty(&r));
+}
+
+/// A reading of the whole log by `r` in one look, where `between` runs after the look listed the
+/// folder and before it reads a line, as the tidy job may unlink a file then.
+fn listed_then(r: &mut Reader, between: impl FnOnce(&Path)) {
+    r.relist(NOW, u64::MAX, |dir, _| between(dir));
+}
+
+#[test]
+fn the_listing_passes_over_a_name_that_leads_to_no_file_and_fails_on_a_file_it_cannot_look_at() {
+    // A name that leads nowhere, as a link to a file gone, is not a file of the log. A file there
+    // that cannot be looked at is never passed over as not there: the listing fails with why.
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, root, _conn) = store("listed-names");
+    let dir = root.join(LOG);
+    std::os::unix::fs::symlink(dir.join("nowhere"), dir.join(file(0, 0))).unwrap();
+    assert!(list(&dir).unwrap().0.is_empty());
+    logged(&root, &[(file(0, 1), start(1, 1_000, &["x"], "k").line())]);
+    let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m));
+    mode(0o555).unwrap();
+    let readable = list(&dir).map(|(files, _)| files.len());
+    mode(0o444).unwrap();
+    let failed = list(&dir).is_err();
+    mode(0o755).unwrap();
+    assert_eq!(readable.unwrap(), 1);
+    assert!(failed);
+}
+
+#[test]
+fn raising_the_limit_of_open_files_never_lowers_it_and_a_second_raise_changes_nothing() {
+    // From where the process stands it never goes down; from one below what the system allows a
+    // process it goes up to that, and a second raise leaves it there.
+    let limit = || {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is a plain C structure that getrlimit fills, and it outlives the call.
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+            0
+        );
+        limit
+    };
+    let before = limit().rlim_cur;
+    raise_open_files();
+    assert!(limit().rlim_cur >= before);
+    let allowed = limit().rlim_max.min(open_files_most().unwrap());
+    let below = libc::rlimit {
+        rlim_cur: allowed - 1,
+        ..limit()
+    };
+    // SAFETY: as above; lowering the soft limit is always allowed.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &below) }, 0);
+    raise_open_files();
+    assert_eq!(limit().rlim_cur, allowed);
+    raise_open_files();
+    assert_eq!(limit().rlim_cur, allowed);
+}
+
+#[test]
+fn a_file_unlinked_after_the_listing_is_read_whole_through_its_handle() {
+    let rules = invented(&[rule_file("ul", &["a", "b"], &["host.id"], "9s")]);
+    let (_dir, root, mut conn) = store("unlinked-read");
+    let name = file(0, 0);
+    let lines: Vec<(String, String)> = (1..=3)
+        .map(|i| (name.clone(), start(i, 1_000 * i as i64, &["x"], "k").line()))
+        .collect();
+    logged(&root, &lines);
+    let mut r = reader(&conn, &root, rules);
+    listed_then(&mut r, |dir| std::fs::remove_file(dir.join(&name)).unwrap());
+    assert!(matches!(r.found, Found::Read), "{:?}", r.found);
+    assert_eq!(r.batch.tally.starts, 3);
+    assert!(write(&mut conn, &mut r, true, true));
+}
+
+#[test]
+fn reading_on_reads_the_file_being_written_through_the_look_s_handle_and_owes_no_look() {
+    // Between looks the evaluator reads on in the file the collector writes, through the handle
+    // its latest look opened: what the collector writes after the file was unlinked is read
+    // there, and no look is owed for it.
+    use std::io::Write;
+    let rules = invented(&[rule_file("ro", &["a", "b"], &["host.id"], "9s")]);
+    let (_dir, root, mut conn) = store("read-on-handle");
+    let name = file(0, 0);
+    logged(
+        &root,
+        &[(name.clone(), start(1, 1_000, &["x"], "k").line())],
+    );
+    let path = root.join(LOG).join(&name);
+    let mut collector = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(write(&mut conn, &mut r, true, true));
+    std::fs::remove_file(&path).unwrap();
+    let line = start(2, 2_000, &["x"], "k").line();
+    collector.write_all(format!("{line}\n").as_bytes()).unwrap();
+    assert!(!r.read_on(NOW, u64::MAX));
+    assert_eq!(r.batch.tally.starts, 1);
+}
+
+#[test]
+fn a_file_replaced_under_its_name_after_the_listing_is_read_as_listed_and_never_the_new_one() {
+    use std::os::unix::fs::MetadataExt;
+    let rules = invented(&[rule_file("rp", &["a", "b"], &["host.id"], "9s")]);
+    let (_dir, root, conn) = store("replaced-read");
+    let name = file(0, 0);
+    logged(
+        &root,
+        &[
+            (name.clone(), start(1, 1_000, &["x"], "k").line()),
+            (name.clone(), start(2, 2_000, &["x"], "k").line()),
+        ],
+    );
+    let listed = std::fs::metadata(root.join(LOG).join(&name)).unwrap().ino();
+    let mut r = reader(&conn, &root, rules);
+    listed_then(&mut r, |dir| {
+        std::fs::remove_file(dir.join(&name)).unwrap();
+        let other = start(7, 7_000, &["z"], "k").line();
+        std::fs::write(dir.join(&name), format!("{other}\n")).unwrap();
+        assert_ne!(std::fs::metadata(dir.join(&name)).unwrap().ino(), listed);
+    });
+    assert_eq!(r.batch.tally.starts, 2);
+    assert_eq!(r.left.files[&name].inode, listed);
+}
+
+#[test]
+fn a_completion_let_go_unwritten_is_raised_by_the_retry_though_its_file_was_unlinked_after_the_listing()
+ {
+    // A, B read and the completion fed; the write fails and what was read is let go. The retry's
+    // look lists the file and it is unlinked before a line is read: the retry reads A, B through
+    // the handle, and the finding is raised. A's line, read again for the evidence after the
+    // look, is gone.
+    let rules = invented(&[rule_file("ug", &["f:a.txt", "f:b.txt"], &["host.id"], "9s")]);
+    let (_dir, root, mut conn) = store("unlinked-retry");
+    let name = file(0, 0);
+    logged(
+        &root,
+        &[
+            (name.clone(), created(1, 1_000, "a.txt", 77, 500)),
+            (name.clone(), created(2, 2_000, "b.txt", 77, 500)),
+        ],
+    );
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert_eq!(r.matched(), 1);
+    r.forget();
+    listed_then(&mut r, |dir| std::fs::remove_file(dir.join(&name)).unwrap());
+    assert!(write(&mut conn, &mut r, true, true));
+    let (_, given) = finding_of(&conn, rules, "elastic:ug").unwrap();
+    assert_eq!(given.matches, Some(1));
+    let gone: Vec<bool> = given.occurrences[0].steps.iter().map(|s| s.gone).collect();
+    assert_eq!(gone, [true, false]);
+}
+
+#[test]
+fn a_reader_that_builds_its_memory_walks_files_unlinked_after_the_listing_so_a_superseded_step_completes_nothing()
+ {
+    // A1, then A2 in the next file, which supersedes it and is too old to complete with B in the
+    // third: B completes nothing. A1 alone would complete with B, as a log without A2 shows. A
+    // reader that builds its memory lists the three files, and the first two are unlinked before
+    // it reads: it walks them through their handles, so A2 still supersedes A1.
+    let rules = invented(&[rule_file(
+        "sup",
+        &["f:a.txt", "f:b.txt"],
+        &["host.id"],
+        "9s",
+    )]);
+    let (f, h, g) = (file(0, 0), file(0, 1), file(0, 2));
+    // A2 is 0.7 s before A1 on the clock, within τ, so the clock is not taken for set back.
+    let a1 = (f.clone(), created(1, 10_500, "a.txt", 77, 500));
+    let a2 = (h.clone(), created(2, 9_800, "a.txt", 77, 500));
+    let b = (g.clone(), created(3, 19_300, "b.txt", 77, 500));
+    let without_a2 = |tag: &str| {
+        let (_dir, root, mut conn) = store(tag);
+        logged(&root, std::slice::from_ref(&a1));
+        whole(&mut conn, &root, rules);
+        logged(&root, std::slice::from_ref(&b));
+        whole(&mut conn, &root, rules);
+        finding_of(&conn, rules, "elastic:sup").is_some()
+    };
+    assert!(without_a2("superseded-control"));
+    for unlinked in [vec![h.clone()], vec![f.clone(), h.clone()]] {
+        let tag = format!("superseded-{}", unlinked.len());
+        let (_dir, root, mut conn) = store(&tag);
+        logged(&root, &[a1.clone(), a2.clone()]);
+        whole(&mut conn, &root, rules);
+        logged(&root, std::slice::from_ref(&b));
+        let mut r = reader(&conn, &root, rules);
+        listed_then(&mut r, |dir| {
+            for name in &unlinked {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
+        });
+        assert!(matches!(r.found, Found::Read), "{tag} {:?}", r.found);
+        assert!(write(&mut conn, &mut r, true, true), "{tag}");
+        assert_eq!(finding_of(&conn, rules, "elastic:sup"), None, "{tag}");
+        assert_eq!(rows_of(&conn, "rule_line"), 0, "{tag}");
+    }
+}
+
+#[test]
+fn a_parent_s_arguments_are_read_for_a_start_only_where_it_may_complete_a_sequence_that_raises() {
+    // Reading a parent's line again costs a read of the log: a completion of a sequence marked
+    // medium leaves them unread though one marked high is loaded, whose last step it is not.
+    let rules = invented(&[
+        rule_file("pr", &["a", "b"], &["host.id"], "9s"),
+        at_level(rule_file("pm", &["c", "d"], &["host.id"], "9s"), "medium"),
+    ]);
+    let (_dir, root, conn) = store("parent-read");
+    let mut parent = start(1, 500, &[], "k");
+    parent.args = vec!["parent-tool".into()];
+    let child = |seq: u64, step: &str| {
+        let mut l = start(seq, 500 + seq as i64 * 100, &[step], "k");
+        l.parent = (parent.pid, parent.version);
+        (file(0, 0), l.line())
+    };
+    let lines = [(file(0, 0), parent.line()), child(2, "c"), child(3, "d")];
+    logged(&root, &lines);
+    logged(&root, &[child(4, "a"), child(5, "b")]);
+    let mut r = reader(&conn, &root, rules);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    let args = |name: &str| {
+        let j = (r.batch.matched.order.iter()).find(|j| j.meta.name == name);
+        j.unwrap().parent.as_ref().unwrap().args.clone()
+    };
+    assert_eq!(args("elastic:pm"), None);
+    assert_eq!(args("elastic:pr"), Some(vec!["parent-tool".to_string()]));
+}
+
+#[test]
+fn the_last_event_of_a_completion_keeps_its_parent_and_an_earlier_step_only_what_its_line_gives() {
+    // The last event is kept as a rule over one event's match is, with the parent the reader
+    // found, its arguments read for the evidence though no rule reads them; an earlier step is
+    // read again and holds what its line gives.
+    let rules = invented(&[rule_file("pa", &["a", "b"], &["host.id"], "9s")]);
+    let (_dir, root, mut conn) = store("parent-kept");
+    let mut parent = start(1, 500, &[], "k");
+    parent.args = vec!["parent-tool".into(), "--flag".into()];
+    let mut a = start(2, 1_000, &["a"], "k");
+    let mut b = start(3, 2_000, &["b"], "k");
+    (a.parent, b.parent) = ((parent.pid, parent.version), (parent.pid, parent.version));
+    logged(
+        &root,
+        &[
+            (file(0, 0), parent.line()),
+            (file(0, 0), a.line()),
+            (file(0, 0), b.line()),
+        ],
+    );
+    whole(&mut conn, &root, rules);
+    let mut q = conn
+        .prepare("SELECT step, parent_found, parent_args FROM rule_evidence ORDER BY step")
+        .unwrap();
+    let rows: Vec<(i64, Option<String>, Option<String>)> = q
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], (0, None, None));
+    assert_eq!(rows[1].1.as_deref(), Some("own_start"));
+    assert!(
+        rows[1]
+            .2
+            .as_deref()
+            .is_some_and(|a| a.contains("parent-tool")),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_step_alone_or_a_step_not_judged_raises_nothing_and_keeps_no_evidence() {
+    let rules = invented(&[rule_file("lone", &["a", "b"], &["host.id"], "9s")]);
+    let (_dir, root, mut conn) = store("lone");
+    logged(
+        &root,
+        &[
+            (file(0, 0), start(1, 1_000, &["a"], "k").line()),
+            (file(0, 0), start(2, 2_000, &["a"], "k").line()),
+        ],
+    );
+    whole(&mut conn, &root, rules);
+    let nothing = |conn: &Connection| {
+        ["finding", "rule_line", "rule_finding", "rule_evidence"].map(|t| rows_of(conn, t))
+    };
+    assert_eq!(nothing(&conn), [0; 4]);
+    // The second step reads the parent's arguments, never known here: not judged, and nothing
+    // raised by it.
+    let rule = rule_file("nj2", &["a", "b"], &["host.id"], "9s").replace(
+        "process.command_line|contains: ' b '",
+        "process.command_line|contains: ' b '\n    process.parent.args: 'x'",
+    );
+    let rules = invented(&[rule]);
+    let (_dir, root, mut conn) = store("lone-not-judged");
+    logged(
+        &root,
+        &[
+            (file(0, 0), start(1, 1_000, &["a"], "k").line()),
+            (file(0, 0), start(2, 2_000, &["b"], "k").line()),
+        ],
+    );
+    whole(&mut conn, &root, rules);
+    assert_eq!(rows_of(&conn, "rule_line"), 1, "the row marked not judged");
+    assert_eq!(
+        ["finding", "rule_finding", "rule_evidence"].map(|t| rows_of(&conn, t)),
+        [0; 3]
+    );
+}
+
+#[test]
+fn a_completion_judged_in_a_shadow_raises_like_any_other_and_the_shadow_s_count_is_the_same() {
+    // At the start of the log every event is judged in a shadow for as long as the window.
+    let lines = [
+        (file(0, 0), start(1, 1_000, &["a"], "k").line()),
+        (file(0, 0), start(2, 2_000, &["b"], "k").line()),
+    ];
+    let mut counted = Vec::new();
+    for level in ["high", "medium"] {
+        let rules = invented(&[at_level(
+            rule_file("sd", &["a", "b"], &["host.id"], "9s"),
+            level,
+        )]);
+        let (_dir, root, mut conn) = store(&format!("shadow-raise-{level}"));
+        logged(&root, &lines);
+        whole(&mut conn, &root, rules);
+        counted.push((rows_of(&conn, "finding"), shadowed(&conn)));
+    }
+    assert_eq!(counted, [(1, 2), (0, 2)]);
+}
+
+#[test]
+fn a_verdict_about_a_completion_is_taken_as_for_any_match_and_never_writes_into_the_core_s_finding()
+{
     let rules = invented(&[rule_file("v", &["a", "b"], &["host.id"], "9s")]);
     let (dir, root, mut conn) = store("verdict");
     logged(
@@ -623,15 +1490,12 @@ fn a_sequence_raises_no_finding_and_a_verdict_about_its_match_is_taken_as_for_an
         ],
     );
     whole(&mut conn, &root, rules);
-    let findings = |conn: &Connection| -> i64 {
-        conn.query_row("SELECT COUNT(*) FROM finding", [], |r| r.get(0))
-            .unwrap()
-    };
-    assert_eq!(findings(&conn), 0, "the rule is marked high");
+    let (core, before) = finding_of(&conn, rules, "elastic:v").unwrap();
+    assert_eq!(rows_of(&conn, "finding"), 1, "the rule is marked high");
     let store_db = dir.join("store.db");
     let answer = ask(rules, &store_db, &root, None);
     let m = &answer.matches[0];
-    assert_eq!(m.raised, v1::Raised::NoFinding as i32);
+    assert_eq!(m.raised, v1::Raised::Finding as i32);
     let store_id: String = conn
         .query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| {
             r.get(0)
@@ -655,9 +1519,17 @@ fn a_sequence_raises_no_finding_and_a_verdict_about_its_match_is_taken_as_for_an
     let bytes = verdict.to_string().into_bytes();
     let recorded = crate::verdict::taken(&args, &bytes, rules).ok().unwrap();
     assert!(!recorded.already_recorded);
-    assert_eq!(findings(&conn), 1, "the verdict's own finding");
+    assert_eq!(rows_of(&conn, "finding"), 2, "the verdict's own finding");
     let answer = ask(rules, &store_db, &root, None);
     assert_eq!(answer.matches[0].verdicts.as_ref().unwrap().suspicious, 1);
+    let (_, after) = finding_of(&conn, rules, "elastic:v").unwrap();
+    assert_eq!(after, before, "the core's finding is as it was");
+    let open: String = conn
+        .query_row("SELECT state FROM finding WHERE id = ?1", [&core], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(open, "open");
 }
 
 #[test]
@@ -792,7 +1664,7 @@ fn the_state_built_again_after_a_file_left_is_the_state_of_the_log_as_it_is() {
             window,
             from,
         };
-        (table.place(&dir, &files, k, end.ino(), end.len(), &mut walk)).unwrap();
+        (table.place(&files, k, end.len(), &mut walk)).unwrap();
     };
     to_the_end(&mut state);
     assert_eq!(state.held().0, 1);
@@ -891,9 +1763,7 @@ fn a_start_s_cost_grows_by_less_than_a_third_and_the_walk_over_the_window_takes_
     };
     let begun = std::time::Instant::now();
     let mut table = crate::parents::Table::default();
-    table
-        .place(&dir, &files, 0, end.ino(), end.len(), &mut walk)
-        .unwrap();
+    table.place(&files, 0, end.len(), &mut walk).unwrap();
     let walk = begun.elapsed();
     println!(
         "a start's median: {before} ns without a sequence rule, {after} ns with twenty; \
