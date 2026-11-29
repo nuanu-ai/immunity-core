@@ -1386,6 +1386,9 @@ pub struct Servers {
     /// The folder the scripts were written to, shown as a name, and the command that runs the
     /// sweep.
     pub folder: String,
+    /// Why the scripts were not written again, when they were not: what stands in the folder is
+    /// as it was.
+    pub not_written: Option<String>,
     pub sweep_command: String,
 }
 
@@ -1561,25 +1564,32 @@ pub fn servers(s: &Servers, screen: &Screen) -> String {
         ));
     }
     out.push(String::new());
-    out.extend(opening(
-        screen,
-        &format!(
+    // A script not written now may be older than a statement the store already holds, so it is
+    // never offered to run: only one written now is.
+    if let Some(why) = &s.not_written {
+        let said = format!(
+            "Did not write probe.sh and sweep.sh again, since {why}. The script in {} may be older than what is listed here: do not run it until immunity servers has written it again. Nothing was run.",
+            s.folder
+        );
+        out.extend(opening(screen, &said, PLAIN));
+    } else {
+        let said = format!(
             "Wrote probe.sh and sweep.sh to {}. Nothing was run.",
             s.folder
-        ),
-        PLAIN,
-    ));
-    out.push(String::new());
-    // The command is never cut: it is what the person runs.
-    out.push(screen.paint(CYAN, &format!("→ {}", s.sweep_command)));
-    out.extend(under(
-        screen,
-        &format!(
-            "reads the offered servers. Name aliases after it to visit only those again, such as those that failed. To choose which alias the sweep uses, add the others to {} in the same folder, one per line, then run immunity run.",
-            crate::sweep::SKIP
-        ),
-        PLAIN,
-    ));
+        );
+        out.extend(opening(screen, &said, PLAIN));
+        out.push(String::new());
+        // The command is never cut: it is what the person runs.
+        out.push(screen.paint(CYAN, &format!("→ {}", s.sweep_command)));
+        out.extend(under(
+            screen,
+            &format!(
+                "reads the offered servers. Name aliases after it to visit only those again, such as those that failed. To choose which alias the sweep uses, add the others to {} in the same folder, one per line, then run immunity run.",
+                crate::sweep::SKIP
+            ),
+            PLAIN,
+        ));
+    }
     out.push(screen.next(
         "immunity owner <name> retired --reason <text>",
         "sets a server aside",
@@ -1906,6 +1916,7 @@ mod tests {
             spare: 2,
             never_read: 1,
             folder: src(&format!("/Users/example/.immunity/sweep{odd}")),
+            not_written: None,
             sweep_command: format!(
                 "sh '{}'",
                 src(&format!("/Users/example/.immunity/sweep{odd}/sweep.sh"))
@@ -2633,6 +2644,25 @@ mod tests {
             piped.contains("\n  web-1     ssh configuration, known hosts  visited  "),
             "{piped}"
         );
+    }
+
+    #[test]
+    fn a_sweep_script_not_written_now_is_never_offered_to_run() {
+        // It may be older than a statement the store holds, and visit a machine set aside.
+        let mut s = servers_of("");
+        s.not_written = Some("another check or command holds the store".to_string());
+        for screen in [Screen::terminal(80, false), Screen::pipe()] {
+            let text = servers(&s, &screen);
+            assert!(!text.contains(&s.sweep_command), "{text}");
+            assert!(!text.contains("reads the offered servers"), "{text}");
+            assert!(
+                text.contains("do not run it until immunity servers has written it again"),
+                "{text}"
+            );
+        }
+        s.not_written = None;
+        let text = servers(&s, &Screen::pipe());
+        assert!(text.contains(&format!("→ {}", s.sweep_command)), "{text}");
     }
 
     #[test]

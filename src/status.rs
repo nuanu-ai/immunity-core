@@ -271,10 +271,11 @@ fn no_reader_for(conn: &Connection) -> rusqlite::Result<Vec<NoReader>> {
     .collect()
 }
 
-/// Reads what `run` left. `home` is the store's folder, where the sweep's skip list is.
-/// The run calls this inside its transaction before it finishes; `immunity status` calls it on
-/// the latest finished run.
-pub fn summary(conn: &Connection, run: RunMark, home: &Path) -> Res<Summary> {
+/// Reads what `run` left. `home` is the store's folder, where the sweep's skip list is. The
+/// vulnerability data is judged current or not at `now`, the time the rest of the answer is
+/// judged at. The run calls this inside its transaction before it finishes; `immunity status`
+/// calls it on the latest finished run.
+pub fn summary(conn: &Connection, run: RunMark, home: &Path, now: i64) -> Res<Summary> {
     let base = baselines(conn)?;
     let changes = file_changes(conn, &base)?;
     let machine = this_machine(conn, &run.id)?;
@@ -294,7 +295,7 @@ pub fn summary(conn: &Connection, run: RunMark, home: &Path) -> Res<Summary> {
         no_reader_for: no_reader_for(conn)?,
         integrity: crate::integrity::summary(conn, &run.id)?,
         feeds: crate::osv::states(conn)?,
-        vulnerabilities: crate::vulnerabilities::totals(conn, crate::now_secs())?,
+        vulnerabilities: crate::vulnerabilities::totals(conn, now)?,
         changes,
         run,
     })
@@ -686,7 +687,7 @@ pub struct State {
 
 pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
     let summary = match latest_finished(conn)? {
-        Some(run) => Some(summary(conn, run, home)?),
+        Some(run) => Some(summary(conn, run, home, now)?),
         None => None,
     };
     let mut files = BTreeMap::new();
