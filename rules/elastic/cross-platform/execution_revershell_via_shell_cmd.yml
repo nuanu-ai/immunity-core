@@ -1,0 +1,23 @@
+title: "Potential Reverse Shell Activity via Terminal"
+id: "a1a0375f-22c2-48c0-81a4-7c2d11cc6856"
+status: "test"
+description: "Identifies the execution of a shell process with suspicious arguments which may be indicative of reverse shell activity."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/execution_revershell_via_shell_cmd.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2020-01-07"
+modified: "2026-10-05"
+tags: ["attack.t1059", "attack.t1095"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["sh", "bash", "zsh", "dash", "zmodload"]}
+  s2: {"process.args|contains": ["/dev/tcp/", "/dev/udp/", "zsh/net/tcp", "zsh/net/udp"]}
+  s3: {"process.parent.name": ["timeout"]}
+  s4: {"process.parent.name|exists": true}
+  s5: {"process.executable": ["/var/lib/docker/overlay*"]}
+  s6: {"process.command_line": ["*/dev/tcp/remoteiot.com/*", "*dev/tcp/kafka/*", "*/dev/tcp/$0/$1*", "*/dev/tcp/127.*", "*/dev/udp/127.*", "*/dev/tcp/localhost/*"]}
+  s7: {"process.parent.command_line": ["runc init"]}
+  s8: {"process.parent.command_line|exists": true}
+  condition: "(s1 and s2 and ((s4 and not s3) or not s5) and not s6 and (s8 and not s7))"
+level: "high"
+elastic: {"rule_id": "a1a0375f-22c2-48c0-81a4-7c2d11cc6856", "severity": "high", "risk_score": 73, "query_sha256": "ba36d4d191179f1436ddaac95c028ed4577a89e96778bba61a09fee1b9718016", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["process_started"], "null_sensitive": ["process.parent.command_line", "process.parent.name"], "folded_fields": []}

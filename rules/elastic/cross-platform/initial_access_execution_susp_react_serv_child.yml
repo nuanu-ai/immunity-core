@@ -37,10 +37,13 @@ detection:
   s25: {"process.name|cased": ["rvim", "vim", "vimdiff", "rview", "view"]}
   s26: {"process.args|contains|cased": ["\u0000-c\u0000"]}
   s27: {"process.working_directory": ["*react-dom*", "*.next*", "*node_modules/next*", "*react-server*", "*bin/next*", "*.pnpm/next*", "*next/dist/server*", "*react-scripts*"]}
-  s28: {"process.parent.executable|cased": ["./runc", "/opt/google/chrome/chrome"]}
-  s29: {"process.parent.executable|exists": true}
-  s30: {"process.command_line|cased": ["/bin/sh -c git config*"]}
-  s31: {"process.command_line|exists": true}
-  condition: "((s1 or (s2 and s3 and s4) or (s5 and s6 and s7 and s8) or (s9 and s10 and s11) or (s12 and s6 and s13 and s14) or (s15 and s16 and s17 and s18) or (s19 and s20 and s21 and s22) or (s23 and s24) or (s25 and s26 and s7)) and s27 and (((s29 and not s28) or not s29) and (not s30 or not s31)))"
+  s28: {"process.parent.name|cased": ["node", "bun", "node.exe", "bun.exe"]}
+  s29: {"process.parent.command_line": ["*react-dom*", "*.next*", "*node_modules/next*", "*react-server*", "*next-server*", "* server.js*", "*start-server.js*", "*bin/next*", "*--experimental-https*", "*app/server*", "*.pnpm/next*", "*next start*", "*next dev*", "*react-scripts start*", "*next/dist/server*"]}
+  s30: {"process.parent.command_line|exists": true}
+  s31: {"process.parent.executable|cased": ["./runc", "/opt/google/chrome/chrome"]}
+  s32: {"process.parent.executable|exists": true}
+  s33: {"process.command_line|cased": ["/bin/sh -c git config*"]}
+  s34: {"process.command_line|exists": true}
+  condition: "((s1 or (s2 and s3 and s4) or (s5 and s6 and s7 and s8) or (s9 and s10 and s11) or (s12 and s6 and s13 and s14) or (s15 and s16 and s17 and s18) or (s19 and s20 and s21 and s22) or (s23 and s24) or (s25 and s26 and s7)) and (s27 or (s28 and (s29 and s30))) and (((s32 and not s31) or not s32) and (not s33 or not s34)))"
 level: "high"
-elastic: {"rule_id": "ae3e9625-89ad-4fc3-a7bf-fced5e64f01b", "severity": "high", "risk_score": 73, "query_sha256": "f708cdcdaa7c3d6a9b94fd76e4bbf9389d66c0403c8fb0eeac4bd644dceaacca", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.parent.command_line"], "also_asks_events": ["executed", "process_started", "start"], "null_sensitive": ["process.parent.executable"], "folded_fields": ["process.args"]}
+elastic: {"rule_id": "ae3e9625-89ad-4fc3-a7bf-fced5e64f01b", "severity": "high", "risk_score": 73, "query_sha256": "f708cdcdaa7c3d6a9b94fd76e4bbf9389d66c0403c8fb0eeac4bd644dceaacca", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["executed", "process_started", "start"], "null_sensitive": ["process.parent.executable"], "folded_fields": ["process.args"]}

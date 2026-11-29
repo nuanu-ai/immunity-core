@@ -3,7 +3,7 @@ use super::super::{CATEGORY, ELASTIC, Judgement, Kind, Loaded, Match, Rules, Sub
 use super::*;
 use crate::parents::{Cause, Found, LinePlace, Parent};
 use serde_json::Value as Json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// `s` with the parent the memory of processes found: how, its program and its arguments.
 fn with_parent(
@@ -148,17 +148,22 @@ fn touch_rule() -> Rules {
 #[test]
 fn every_sigmahq_sample_answers_alike_with_its_parent_found_at_its_fork_or_by_its_own_start() {
     // Where the parent is the image before the `exec`, at its fork or by its own start, every
-    // shipped rule answers what it answered when it read that image: each sample fires its rule,
-    // each near miss does not, and nothing is left not judged. Elastic's samples are held to
-    // the same in `samples_match_as_the_reference_said`.
+    // shipped rule that does not read the parent's arguments answers what it answered when it
+    // read that image: each sample fires its rule, each near miss does not, and nothing is left
+    // not judged. Elastic's samples are held to the same in `samples_match_as_the_reference_said`.
     let rules = Rules::shipped();
+    let reads: BTreeSet<String> = (rules.rules.iter())
+        .filter(|l| l.reads_parent_args())
+        .map(|l| name(l).to_string())
+        .collect();
+    let others = |m: &[Match]| &names(m) - &reads;
     let mut n = 0;
     for (id, hit, miss) in high_samples() {
         for (s, fires) in [(hit, true), (miss, false)] {
             let at_fork = rules.judge(&s);
             let own = rules.judge(&own_start(&s, &["sh", "-c", "x"]));
-            assert_eq!(names(&at_fork.matched), names(&own.matched), "{id}");
-            assert!(at_fork.not_judged.is_empty() && own.not_judged.is_empty());
+            assert_eq!(others(&at_fork.matched), others(&own.matched), "{id}");
+            assert!(others(&at_fork.not_judged).is_empty() && own.not_judged.is_empty());
             assert_eq!(at_fork.matched.iter().any(|m| m.meta.id == id), fires);
             n += 1;
         }
@@ -473,8 +478,7 @@ fn bounds_are_made_at_first_use_and_only_for_the_fields_a_start_does_not_know() 
 #[test]
 fn the_parent_s_arguments_are_read_only_for_a_rule_asked_about_the_start_that_reads_them() {
     // Reading a parent's line again costs a read of the log: it is done only where a rule asked
-    // about the start reads the parent's arguments, never for the shipped rules, none of which
-    // does, and never where they cannot be read.
+    // about the start reads the parent's arguments, and never where they cannot be read.
     let place = LinePlace {
         file: "exec-20261004T00.jsonl".to_string(),
         inode: 7,
@@ -493,8 +497,6 @@ fn the_parent_s_arguments_are_read_only_for_a_rule_asked_about_the_start_that_re
     );
     let t = own(&s);
     assert!(readable(&t));
-    assert!(!Rules::shipped().wants_parent_args(&t));
-    assert!(!Rules::shipped().rules.iter().any(Loaded::reads_parent_args));
     let rules = touch_rule();
     assert!(rules.wants_parent_args(&t));
     // Not asked: the start is not touch.
@@ -605,13 +607,46 @@ fn a_parent_s_field_a_set_does_not_give_is_absent_and_not_unknown() {
 }
 
 #[test]
-fn immunity_rules_marks_only_a_rule_that_reads_the_parent_s_arguments() {
-    let marked = |rules: &Rules| -> Vec<bool> {
+fn every_shipped_rule_that_reads_the_parent_s_arguments_is_marked_so_and_no_other() {
+    // Such a rule judges a start only where the parent's own start is in the log, and `immunity
+    // rules` says so of it (`reads_parent_args`). Whether a shipped rule reads them is read here
+    // from its file: a key of its detection names one of the three fields, or its folded copy.
+    // Ten of Elastic's detection rules and three of its behaviour rules read them.
+    let marked = |rules: &Rules| -> BTreeMap<String, bool> {
         let m = rules.message(None);
         (m.evaluated.iter().chain(&m.in_part))
-            .map(|r| r.reads_parent_args)
+            .map(|r| (r.rule.as_ref().unwrap().name.clone(), r.reads_parent_args))
             .collect()
     };
-    assert!(marked(Rules::shipped()).iter().all(|r| !r));
-    assert_eq!(marked(&touch_rule()), [true]);
+    let reads = |text: &str| {
+        let detection = text.split("\ndetection:\n").nth(1).unwrap_or_default();
+        let keys = detection.lines().take_while(|l| l.starts_with("  "));
+        let named = |l: &str| {
+            FIELDS.iter().filter(|(_, g)| *g == ARGS).any(|(f, _)| {
+                ["\"", "\"immunity.folded."]
+                    .iter()
+                    .any(|p| l.contains(&format!("{p}{f}\"")) || l.contains(&format!("{p}{f}|")))
+            })
+        };
+        keys.into_iter().any(named)
+    };
+    let shipped = Rules::shipped();
+    let marks = marked(shipped);
+    let mut read = BTreeMap::new();
+    for l in shipped.rules.iter().filter(|l| !l.not_taken()) {
+        let text = l.source.files.iter().find(|(f, _)| *f == l.file).unwrap().1;
+        let name = l.meta.as_ref().unwrap().name.clone();
+        assert_eq!(marks[&name], reads(text), "{name}");
+        if reads(text) {
+            *read.entry(l.source.name).or_insert(0) += 1;
+        }
+    }
+    assert_eq!(
+        read,
+        BTreeMap::from([("elastic", 10), ("elastic-behaviour", 3)])
+    );
+    assert_eq!(
+        marked(&touch_rule()).into_values().collect::<Vec<_>>(),
+        [true]
+    );
 }

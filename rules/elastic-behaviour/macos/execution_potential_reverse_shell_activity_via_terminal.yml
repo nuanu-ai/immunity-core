@@ -1,0 +1,35 @@
+title: "Potential Reverse Shell Activity via Terminal"
+id: "d0e45f6c-1f83-4d97-a8d9-c8f9eb61c15c"
+status: "test"
+description: "Identifies the execution of a shell process with suspicious arguments which may be indicative of reverse shell activity."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_potential_reverse_shell_activity_via_terminal.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059", "attack.t1071"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["sh", "bash", "zsh", "dash", "zmodload"]}
+  s2: {"process.command_line": ["*/dev/tcp/*", "*/dev/udp/*", "*zsh/net/tcp*", "*zsh/net/udp*"]}
+  s3: {"process.parent.executable|exists": true}
+  s4: {"process.parent.name|cased": ["timeout"]}
+  s5: {"process.parent.name|exists": true}
+  s6: {"process.command_line": ["*/dev/tcp/sirh_db/*", "*/dev/tcp/itom-vault/8200*", "*/dev/tcp/remoteiot.com/*", "*dev/tcp/elk.stag.one/*", "*dev/tcp/kafka/*", "*/dev/tcp/$0/$1*", "*/dev/tcp/::1/*", "*/dev/tcp/livelog.default.svc.cluster.local*", "*/dev/tcp/db.default.svc.cluster.local*", "*/dev/tcp/127.*", "*/dev/udp/127.*", "*/dev/tcp/localhost/*", "*/dev/tcp/splunk*/*", "bash -c timeout 2 bash -c 'echo > /dev/tcp/kafka*' 2>/dev/null && echo 'Connected' || echo 'Failed'", "*/dev/tcp/*echo*", "*.claude/shell-snapshots/*echo*"]}
+  s7: {"process.parent.command_line|cased": ["runc init", "/usr/bin/python /opt/oracle/dcs/exacd_netchk/exacd_netchk.py"]}
+  s8: {"process.parent.command_line|exists": true}
+  s9: {"process.parent.args|contains|cased": ["\u0000/usr/local/bin/runc\u0000", "\u0000/opt/bitnami/scripts/keycloak/setup.sh\u0000", "\u0000/usr/bin/testssl.sh\u0000"]}
+  s10: {"process.parent.args|exists": true}
+  s11: {"process.working_directory|cased": ["/opt/rapid7/ir_agent/components/endpoint_broker/common"]}
+  s12: {"process.working_directory|exists": true}
+  s13: {"process.parent.executable|cased": ["/opt/cdf/data/containerd/*", "/usr/bin/consul", "/usr/sbin/sshd", "/usr/bin/runc", "/usr/share/cursor/cursor", "/home/*/.nvm/versions/node/*/bin/node", "/home/*/t38-k8s/*/k8sts", "/home/*/.opencode/bin/opencode", "/usr/bin/gnome-shell", "/usr/bin/coreutils", "/home/*/.local/bin/kiro-cli-chat", "/opt/Tychon/Endpoint/bin/TychonCoreService", "/usr/local/bin/teleport", "/opt/teleport/system/bin/teleport", "/usr/bin/claude-bin", "/usr/local/share/npm-global/lib/node_modules/opencode-ai/bin/.opencode", "/home/*/.local/share/claude/versions/*", "/home/linuxbrew/.linuxbrew/Caskroom/codex/*/codex-x86_64-unknown-linux-musl", "/opt/homebrew/Cellar/coreutils/*/bin/gtimeout", "/usr/local/Cellar/coreutils/*/bin/gtimeout"]}
+  s14: {"process.parent.name|cased": ["sudo"]}
+  s15: {"process.parent.command_line|cased": ["*teleport-installer*"]}
+  s16: {"process.args|contains|cased": ["\u0000/dev/tcp/nomzk-client-svc/"]}
+  s17: {"process.args|exists": true}
+  s18: {"process.executable|cased": ["/opt/cdf/data/containerd/state/io.containerd.runtime.v2.task/k8s.io/*/rootfs/usr/bin/bash"]}
+  s19: {"process.args|re": ["(?s)\\x00\\-l source[^\\x00]*/tmp/claude[^\\x00]*\\x00"]}
+  s20: {"process.parent.name|cased": ["node"]}
+  s21: {"process.working_directory|cased": ["/opt/Tychon/Endpoint/bin"]}
+  s22: {"process.parent.command_line|cased": ["/usr/bin/bash -s"]}
+  s23: {"process.command_line|cased": ["*claude*"]}
+  s24: {"process.parent.command_line|cased": ["claude"]}
+  condition: "(s1 and s2 and s3 and ((s5 and not s4) and not s6 and (s8 and not s7) and (s10 and not s9) and (s12 and not s11) and (s3 and not s13) and ((s5 and not s14) or (s8 and not s15)) and ((s17 and not s16) or not s18) and ((s17 and not s19) or (s5 and not s20)) and ((s12 and not s21) or (s8 and not s22)) and (not s23 or (s8 and not s24))))"
+elastic: {"rule_id": "d0e45f6c-1f83-4d97-a8d9-c8f9eb61c15c", "severity": null, "risk_score": null, "query_sha256": "ab379295b3c8a09254c0e1e4463a101823a48df4d4576318f533123ca2335243", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.args", "process.parent.args", "process.parent.command_line", "process.parent.executable", "process.parent.name", "process.working_directory"], "folded_fields": [], "version": "1.0.48", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": []}

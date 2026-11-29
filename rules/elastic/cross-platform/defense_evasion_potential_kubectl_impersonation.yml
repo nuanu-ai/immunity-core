@@ -1,0 +1,22 @@
+title: "Potential Impersonation Attempt via Kubectl"
+id: "3c6685eb-9eaa-43a4-be1b-a7f9f1f5e63d"
+status: "test"
+description: "This rule detects potential impersonation attempts via the \"kubectl\" command in Linux and macOS environments. It identifies\nprocess events where \"kubectl\" is executed with arguments that suggest an attempt to impersonate another user or\ngroup, such as using \"--kubeconfig\", \"--token\", \"--as\", or \"--as-group\". This could indicate an adversary trying\nto gain unauthorized access or escalate privileges within a Kubernetes cluster. If this rule is triggered, in\nconjunction with rules related to secret access or kubeconfig file discovery, it may indicate a potential\nimpersonation attempt."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/cross-platform/defense_evasion_potential_kubectl_impersonation.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2025-06-19"
+modified: "2026-11-03"
+tags: ["attack.t1078", "attack.t1528", "attack.t1550.001", "attack.t1552"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["kubectl"]}
+  s2: {"process.parent.name|cased": ["bash", "dash", "sh", "tcsh", "csh", "zsh", "ksh", "fish"]}
+  s3: {"process.parent.executable|cased": ["/tmp/*", "/private/tmp/*", "/var/tmp/*", "/private/var/tmp/*", "/dev/shm/*", "/root/*", "/home/*", "/Users/*"]}
+  s4: {"process.parent.name|cased": [".*", "*.sh", "python*"]}
+  s5: {"process.args|contains": ["\u0000--kubeconfig", "\u0000--token", "\u0000--as", "\u0000--as-group", "\u0000--as-uid"]}
+  s6: {"process.parent.args|re": ["(?s)\\x00/snap/microk8s/[^\\x00]*/apiservice\\-kicker\\x00", "(?s)\\x00/snap/microk8s/[^\\x00]*/microk8s\\-start\\.wrapper\\x00"]}
+  s7: {"process.parent.args|exists": true}
+  condition: "(s1 and (s2 or (s3 or s4)) and s5 and (s7 and not s6))"
+level: "medium"
+elastic: {"rule_id": "3c6685eb-9eaa-43a4-be1b-a7f9f1f5e63d", "severity": "medium", "risk_score": 47, "query_sha256": "c38e15dd1d6420d88b9e9ed4978d53589453fa44c0281d44ca925b4b57d4eb2b", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["exec_event", "executed", "process_started", "start"], "null_sensitive": ["process.parent.args"], "folded_fields": []}
