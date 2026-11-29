@@ -464,9 +464,7 @@ message EventLevel {
   repeated NoLongerArriving no_longer_arriving = 28;
 }
 
-// A count since the latest finished full check, and over the last day. `last_day` is summed from
-// rows that each hold what was read in ten seconds, so it may also hold what was read up to ten
-// seconds before the day began.
+// A count since the latest finished full check, and over the last day.
 message Span {
   uint64 since_check = 1;
   uint64 last_day = 2;
