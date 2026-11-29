@@ -819,7 +819,7 @@ fn unread(
     }
     said.extend(extra.iter().cloned());
     if readings.is_empty() && extra.is_empty() {
-        return Some("Not read yet, so what is here is not known.".to_string());
+        return Some(NOT_READ_YET.to_string());
     }
     (!said.is_empty()).then(|| {
         format!(
@@ -828,6 +828,9 @@ fn unread(
         )
     })
 }
+
+/// What a list says of a kind that has no reading yet.
+const NOT_READ_YET: &str = "Not read yet, so what is here is not known.";
 
 /// Writes what a list rests on when it is not whole, as safe HTML, and, for an empty list, that
 /// nothing is there only when it is (`unread`).

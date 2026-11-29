@@ -10,7 +10,7 @@
 //! and `secrets::Said`.
 
 use super::{FOOT, NOT_READ, THIS_MAC_TITLE, VULNERABILITIES, anchor, capital};
-use super::{coverage_of_list, grouped, installed_whole, said, top, unread};
+use super::{NOT_READ_YET, coverage_of_list, grouped, installed_whole, said, top, unread};
 use crate::contract::{self, v1};
 use crate::covered::{self, Count, Latest};
 use crate::findings::{self, This};
@@ -388,17 +388,25 @@ type Head<'a> = (Option<&'a str>, u64);
 
 /// What a list says above it: what it cannot claim, else `none` for an empty one whose count is 0;
 /// and, when it lists fewer than its count, how many of how many, so a short list is never read
-/// as the whole and an empty one under a count is never "none".
+/// as the whole and an empty one under a count is never "none". A kind not read yet has nothing
+/// to count, and its line stands alone.
 fn list_head(out: &mut String, (gap, count): Head, listed: usize, none: &str) {
     coverage_of_list(out, gap, listed == 0 && count == 0, none);
-    if count > listed as u64 {
-        let _ = writeln!(
-            out,
-            "<p class=\"muted\">{} listed of {}.</p>",
-            grouped(listed as i64),
-            grouped(count as i64)
-        );
+    if gap == Some(NOT_READ_YET) || count <= listed as u64 {
+        return;
     }
+    let of = grouped(count as i64);
+    let _ = match listed {
+        0 => writeln!(
+            out,
+            "<p class=\"muted\">None of the {of} is listed here.</p>"
+        ),
+        n => writeln!(
+            out,
+            "<p class=\"muted\">{} listed of {of}.</p>",
+            grouped(n as i64)
+        ),
+    };
 }
 
 /// The watched files of one kind: where each is, when it was first seen and when its content last
@@ -1128,7 +1136,8 @@ mod tests {
     /// lists of how many, and an empty one under a count above zero never says "None found here.",
     /// even where its kind was read in full and fresh.
     #[test]
-    fn a_list_shorter_than_its_count_says_how_many_of_how_many_and_never_none_under_a_count() {
+    fn a_list_shorter_than_its_count_says_how_many_of_how_many_and_never_none_under_a_count_unless_not_read_yet()
+     {
         let whole = v1::WatchedKind {
             kind: watched::PROFILE.to_string(),
             coverage: Some(v1::Completeness::Full as i32),
@@ -1148,14 +1157,52 @@ mod tests {
         let empty = v1::Known::default();
         let short = section(&counted(1_234), &empty, files);
         assert!(
-            short.contains("<p class=\"muted\">0 listed of 1,234.</p>")
-                && !short.contains(NONE_FOUND),
+            short.contains("<p class=\"muted\">None of the 1,234 is listed here.</p>")
+                && !short.contains(NONE_FOUND)
+                && !short.contains(" listed of "),
             "{short}"
         );
         let none = section(&counted(0), &empty, files);
         assert!(
-            none.contains(NONE_FOUND) && !none.contains(" listed of "),
+            none.contains(NONE_FOUND) && !none.contains(" listed"),
             "{none}"
+        );
+        // Three files of the kind listed, under a count of 14.
+        let names = [".zshrc", ".zprofile", ".zshenv"];
+        let three = v1::Known {
+            parts: (names.iter())
+                .map(|n| v1::Entity {
+                    id_text: format!("file:{MAC}/{n}"),
+                    r#type: "file".to_string(),
+                    parts_total: Some(0),
+                })
+                .collect(),
+            facts: (names.iter())
+                .map(|n| v1::Fact {
+                    subject_text: format!("file:{MAC}/{n}"),
+                    predicate: "watched_as".to_string(),
+                    object_text: watched::PROFILE.to_string(),
+                    assertions: vec![v1::Assertion {
+                        observed_at: NOW - 30,
+                        ..Default::default()
+                    }],
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let some = section(&counted(14), &three, files);
+        assert!(
+            some.contains("<p class=\"muted\">3 listed of 14.</p>"),
+            "{some}"
+        );
+        assert!(!section(&counted(3), &three, files).contains(" listed"));
+        // A kind not read yet says that alone.
+        let mut unread = status(vec![], vec![]);
+        unread.this_mac.as_mut().unwrap().watched = counted(14).this_mac.unwrap().watched;
+        let said = section(&unread, &empty, files);
+        assert!(
+            said.contains(NOT_READ_YET) && !said.contains(" listed"),
+            "{said}"
         );
         // Installed software the same.
         let kegs = "Homebrew packages";
@@ -1174,7 +1221,7 @@ mod tests {
         });
         let short = section(&r, &empty, kegs);
         assert!(
-            short.contains("0 listed of 2.") && !short.contains(NONE_FOUND),
+            short.contains("None of the 2 is listed here.") && !short.contains(NONE_FOUND),
             "{short}"
         );
     }

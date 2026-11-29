@@ -12,17 +12,16 @@
 # Each deletion is a line in `removed`: when, the file's name, its size, and `age` or `cap`, so
 # the reader can say when lines went before it read them or before their day was over. What
 # eslogger and these scripts print, and `removed` itself, are kept small: a file of it over
-# 64 KiB is cut to its last 16 KiB, copied through a new file and written back into the same
-# one, so launchd, which holds eslogger.err and scripts.err open for appending, writes on into
-# the file that is read and not into one with no name. Only files of these names in the log
-# folder are touched. The programs this starts are themselves program starts eslogger records,
-# so a level that runs writes a line at least every ten minutes on a Mac that is awake.
+# 64 KiB is replaced by its last 16 KiB, through a new file and a rename. Only files of these
+# names in the log folder are touched. The programs this starts are themselves program starts
+# eslogger records, so a level that runs writes a line at least every ten minutes on a Mac
+# that is awake.
 #
 # Since each start is a line in the log, a pass asks about all the log files at once: one `ls`
 # for the order they were last written in, and one `stat` for when each was last written and
 # its size. One more `stat` gives the sizes of what eslogger and these scripts print. Besides
 # these it starts `date`, `mkdir` and `rmdir` for the time and the lock, `rm` for each file it
-# deletes, and `tail` twice and `rm` for each file it trims. So the number of programs a pass starts
+# deletes, and `tail` and `mv` for each file it trims. So the number of programs a pass starts
 # does not grow with the number of log files, and no shipped detection rule matches any of them
 # by its start. `find` is not used: a published discovery rule matches its start by the name of
 # the program alone.
@@ -160,7 +159,6 @@ for line; do
     size=${line%% *}
     f=${line#* }
     if [ "$size" -gt 65536 ]; then
-        /usr/bin/tail -c 16384 "$f" >"$f.new" && /usr/bin/tail -c 16384 "$f.new" >"$f"
-        /bin/rm -f "$f.new"
+        /usr/bin/tail -c 16384 "$f" >"$f.new" && /bin/mv -f "$f.new" "$f"
     fi
 done

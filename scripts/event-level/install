@@ -61,19 +61,11 @@ here=$(
 ) || exit 1
 
 # What this install has done to the collector, for a failure to say what it left: empty before
-# it stopped the one that ran before, or before a first install puts its launch daemons in place;
-# `stopped` from then on; `partly` once it started one of the launch daemons again; empty again
-# once all are started. A failure while it is not empty removes the launch daemons, so none
-# starts at the next boot with what this install did not finish, such as a cap not yet written.
+# it stopped the one that ran before; `stopped` from then on; `partly` once it started one of the
+# launch daemons again; empty again once all are started.
 left=
 fail() {
     echo "install: $*" >&2
-    if [ -n "$left" ]; then
-        for l in $LABELS; do
-            /bin/rm -f "$DAEMONS/$l.plist" ||
-                echo "install: $DAEMONS/$l.plist could not be removed, so it starts at the next boot" >&2
-        done
-    fi
     case $left in
     stopped)
         echo "install: the collector is stopped, so nothing is recorded until this script runs again and succeeds. Immunity Core goes on showing the level as running for up to 15 minutes after the last line was written, and then says it is silent." >&2
@@ -430,7 +422,6 @@ done
 # The removal script, so that removing the collector needs no checkout.
 step /usr/bin/install -o root -g wheel -m 755 "$here/uninstall" "$LIB/uninstall"
 
-left=stopped
 for l in $LABELS; do
     step /usr/bin/install -o root -g wheel -m 644 "$here/$l.plist" "$DAEMONS/$l.plist"
 done

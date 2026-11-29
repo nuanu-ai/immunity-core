@@ -14189,7 +14189,7 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
         padding.contains("<p class=\"meta\">Matched 1 time in the last day.</p>"),
         "{padding}"
     );
-    let quiet = "<p class=\"meta\">No match in the last day; 1 program start was read in it.</p>";
+    let quiet = "<p class=\"meta\">No match in the last day.</p>";
     assert_eq!(
         section(page, "evaluated").matches(quiet).count(),
         n(&r["evaluated"]) - n(&r["file_rules"]) - 1

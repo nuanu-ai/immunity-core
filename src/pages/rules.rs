@@ -114,7 +114,26 @@ pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
             .find(|n| (n.rule.as_ref()).is_some_and(|x| x.name == name))
     };
     let on = r.watching == Some(true);
-    let level_now = status.event_level.as_ref();
+    // While rules watch, how many events they read in the last day, said once above them: a
+    // day of no match by a collector that ran minutes is a day of few events.
+    if let Some(l) = status.event_level.as_ref().filter(|_| on) {
+        let day = |s: Option<&v1::Span>| s.map_or(0, |s| s.last_day) as i64;
+        let starts = crate::view::counted(
+            day(l.program_starts.as_ref()),
+            "program start",
+            "program starts",
+        );
+        let read = match l.file_events.as_ref().filter(|f| f.collected) {
+            Some(f) => format!(
+                "{starts} and {}",
+                crate::view::counted(day(f.events.as_ref()), "file event", "file events")
+            ),
+            None => starts,
+        };
+        w(format!(
+            "<p class=\"meta\">In the last day the rules read {read}.</p>\n"
+        ));
+    }
     let names = |list: &[String]| {
         let named: Vec<String> = list
             .iter()
@@ -159,35 +178,16 @@ pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
                 esc(&s.set)
             ));
             // How many times it matched in the last day; and, only of a rule that watches now,
-            // that it did not match, with how many of its events the day read, since a collector
-            // that ran minutes has judged a day of nothing.
+            // that it did not match.
             let missing = rule.and_then(|x| unwatched(&x.name));
             let matched = s.matches_last_day.unwrap_or(0);
-            let file_rule = s.events.as_deref() == Some(m.file_events.as_str());
             if matched > 0 {
                 w(format!(
                     "<p class=\"meta\">Matched {} in the last day.</p>\n",
                     crate::sigma::times(matched as i64)
                 ));
-            } else if let Some(level) =
-                level_now.filter(|_| on && full && rule.is_some() && missing.is_none())
-            {
-                let (span, one, many) = match file_rule {
-                    true => (
-                        level.file_events.as_ref().and_then(|f| f.events.as_ref()),
-                        "file event was",
-                        "file events were",
-                    ),
-                    false => (
-                        level.program_starts.as_ref(),
-                        "program start was",
-                        "program starts were",
-                    ),
-                };
-                let read = crate::view::counted(span.map_or(0, |s| s.last_day) as i64, one, many);
-                w(format!(
-                    "<p class=\"meta\">No match in the last day; {read} read in it.</p>\n"
-                ));
+            } else if on && full && rule.is_some() && missing.is_none() {
+                w("<p class=\"meta\">No match in the last day.</p>\n".to_string());
             }
             if let Some(n) = missing.filter(|_| on && full) {
                 w(format!(
@@ -197,7 +197,7 @@ pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
             }
             // What a rule checked in part goes without is a detail of the rule, said with its
             // other details.
-            let given_by = match file_rule {
+            let given_by = match s.events.as_deref() == Some(m.file_events.as_str()) {
                 true => "a file event",
                 false => "a program start",
             };
@@ -301,11 +301,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn the_rules_page_says_no_match_only_of_a_rule_the_status_counts_as_watching_with_the_events_the_day_read_and_names_why_one_does_not()
+    fn the_rules_page_says_no_match_only_of_a_rule_the_status_counts_as_watching_under_the_events_read_and_names_why_one_does_not()
      {
         // "No match in the last day" is calm: it is said only of a rule the status counts as
-        // watching, and beside it how many events of the rule's kind the day read, so a collector
-        // that ran minutes is not read as a day without a match. A rule checked in full that reads what no line has given a value for has
+        // watching. A rule checked in full that reads what no line has given a value for has
         // judged nothing, and says so instead, with which, as the status names it: the collector
         // does not keep it, keeps it and never filled it, or no line was read yet. A rule checked
         // in part is never counted as watching, so it says neither.
@@ -385,17 +384,18 @@ mod tests {
             let none = BTreeMap::new();
             let m = rules.message(Some((&none, &none)));
             let r = crate::status::rules_now_of(rules, Some(l));
-            // The day read 7 program starts and 2 file events, whatever the store's tallies.
-            let day = |n| {
+            // The last day read 7 program starts and 2 file events; since the check, other counts.
+            let span = |since_check, last_day| {
                 Some(v1::Span {
-                    since_check: n,
-                    last_day: n,
+                    since_check,
+                    last_day,
                 })
             };
             let event_level = v1::EventLevel {
-                program_starts: day(7),
+                program_starts: span(70, 7),
                 file_events: Some(v1::FileEvents {
-                    events: day(2),
+                    collected: l.files.collected,
+                    events: span(20, 2),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -451,12 +451,29 @@ mod tests {
         );
         let now = page(&level(sig(on)));
         assert!(!now.contains(said), "{now}");
-        // A rule for file events says how many file events the day read beside its calm.
-        let calm = "<p class=\"meta\">No match in the last day; 2 file events were read in it.</p>";
-        assert_eq!(now.matches(calm).count(), 1, "{now}");
+        assert_eq!(now.matches("No match in the last day.").count(), 1, "{now}");
+        // How many events the watching rules read in the last day is said once, above them.
+        let read = "In the last day the rules read 7 program starts and 2 file events.";
+        assert_eq!(now.matches(read).count(), 1, "{now}");
+        assert!(
+            now.find(read) < now.find("No match in the last day."),
+            "{now}"
+        );
+        // Without file events collected, the program starts alone.
+        let no_files = page(&level_as(RUNNING, false, sig(on)));
+        assert!(
+            no_files.contains("In the last day the rules read 7 program starts.</p>"),
+            "{no_files}"
+        );
         // A kind of event the log does not hold, left out of a rule, is said in words.
         assert!(
             now.contains("left out in translation: <bdi class=\"src\">needs events this version does not collect: open</bdi>."),
+            "{now}"
+        );
+        // What a rule for file events is checked without is what a file event does not give.
+        assert!(
+            now.contains("; a file event does not give it.</li>")
+                && !now.contains("a program start does not give it"),
             "{now}"
         );
         // One reason at a time: while file events are not collected, that is the one said.
@@ -471,16 +488,12 @@ mod tests {
         let off = page(&level_as("not_installed", false, Arrivals::default()));
         assert!(!off.contains("Not watching on this Mac: it reads"), "{off}");
         assert!(!off.contains("No match in the last day"), "{off}");
+        assert!(!off.contains("In the last day the rules read"), "{off}");
         // The same for a rule about program starts, which no change of file events covers.
         let starts = crate::sigma::testing::process_kept();
         let page = |l: &Level| drawn(&starts, l);
         let earlier = page(&level(script(Arrival::NotKept)));
         assert_eq!(earlier.matches(said).count(), 1, "{earlier}");
-        let now = page(&level(script(on)));
-        assert!(
-            now.contains("No match in the last day; 7 program starts were read in it."),
-            "{now}"
-        );
         let off = page(&level_as("not_installed", false, Arrivals::default()));
         assert!(!off.contains(said), "{off}");
     }

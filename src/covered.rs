@@ -1062,12 +1062,26 @@ fn with_reason(place: String, reason: Option<&str>) -> Example {
 
 /// What the program does not cover, one item per cause, in the order of `CAUSES`: what the
 /// owner can fix first. `level` is the event level as the answer serves it (`events::served`).
+/// The threat data is judged at this moment (`not_covered_at`).
 pub fn not_covered(
     conn: &Connection,
     latest: &[Latest],
     p: &Problems,
     catalogue: Option<&Catalogue>,
     level: Option<&crate::events::Level>,
+) -> rusqlite::Result<Vec<Uncovered>> {
+    not_covered_at(conn, latest, p, catalogue, level, crate::now_secs())
+}
+
+/// The same, with the catalogue and the vulnerability data judged current or not at `now`, the
+/// time the answer gives as its own, as the answers resting on them are.
+pub fn not_covered_at(
+    conn: &Connection,
+    latest: &[Latest],
+    p: &Problems,
+    catalogue: Option<&Catalogue>,
+    level: Option<&crate::events::Level>,
+    now: i64,
 ) -> rusqlite::Result<Vec<Uncovered>> {
     let mac = findings::This::of(conn, this_machine(conn)?)?;
     let this = mac.as_ref().map(|m| m.id.as_str());
@@ -1390,7 +1404,7 @@ pub fn not_covered(
     if let Some(Catalogue::Failed { reason, last, .. }) = catalogue
         && crate::vulnerabilities::read_not_current(
             last.map(|(at, _)| at),
-            crate::now_secs(),
+            now,
             crate::threats::CURRENT_FOR,
         )
         .is_some()
@@ -1415,7 +1429,6 @@ pub fn not_covered(
     // matched feed (`vulnerabilities::matched_feeds`): why its latest download failed, else why
     // what it holds is not current. A feed of an ecosystem not matched has its failure on the
     // line of downloads alone.
-    let now = crate::now_secs();
     if status::latest_finished(conn)?.is_some()
         && let Some(since) = crate::vulnerabilities::stale(conn, now)?
     {
@@ -1453,7 +1466,7 @@ pub fn not_covered(
     // Packages whose answer is "don't know", one count, with each reason and its count. The
     // data not being current is the item above, and here it is the reason for the packages
     // it leaves untold.
-    let t = crate::vulnerabilities::totals(conn, crate::now_secs())?;
+    let t = crate::vulnerabilities::totals(conn, now)?;
     if t.packages_unknown > 0 {
         out.push(Uncovered {
             reasons: t
