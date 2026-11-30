@@ -744,7 +744,8 @@ fn package_lines(s: &Screen, f: &v1::Finding, p: &v1::VulnerablePackage) -> Vec<
 /// The evidence of a published rule's finding: the rule by its own title with its name dim, its
 /// author, its set and its file in the set, how many events it matched, and the events kept:
 /// the one that raised it on its own and marked, when the message holds it beside the latest,
-/// then the latest, newest first, with how many more there are.
+/// then the latest, newest first, with how many more there are. For a sequence rule, the same of
+/// its completions, each with its steps in order and a step whose line left said so.
 fn published_lines(s: &Screen, f: &v1::Finding, p: &v1::PublishedRuleMatched) -> Vec<String> {
     let e = |label: &str, parts: &[(&str, Style)]| field(s, 4, EVIDENCE_LABEL, label, parts);
     let rule = p.rule.clone().unwrap_or_default();
@@ -768,24 +769,50 @@ fn published_lines(s: &Screen, f: &v1::Finding, p: &v1::PublishedRuleMatched) ->
     if !rule.file.is_empty() {
         out.extend(e("File", &[(&crate::known::whole(&rule.file), PLAIN)]));
     }
-    let (one, many) = if f.kind == findings::PUBLISHED_FILE_KIND {
-        ("file event", "file events")
-    } else {
-        ("program start", "program starts")
+    let (one, many) = match (rule.steps, f.kind == findings::PUBLISHED_FILE_KIND) {
+        (0, true) => ("file event", "file events"),
+        (0, false) => ("program start", "program starts"),
+        _ => ("completed sequence", "completed sequences"),
     };
     let matched = match p.matches {
         Some(n) => format!("{} since it was raised", count(n, one, many)),
         None => "the store keeps no count of its matches".to_string(),
     };
     out.extend(e("Matched", &[(&matched, PLAIN)]));
-    let latest = match p.events.split_first() {
-        Some((first, latest)) if p.events.len() > crate::events::EVIDENCE => {
+    const RAISED: &str = ", the one that raised the finding";
+    let raised = |kept: usize, i: usize| match i == 0 && kept > crate::events::EVIDENCE {
+        true => RAISED,
+        false => "",
+    };
+    // A sequence rule's completions, each with its steps in order.
+    for (i, o) in p.occurrences.iter().enumerate() {
+        out.push(String::new());
+        let heading = format!("Completed sequence{}", raised(p.occurrences.len(), i));
+        out.extend(parts_line(s, 4, &[(&heading, BOLD)]));
+        let n = o.steps.len();
+        for (k, step) in o.steps.iter().enumerate() {
+            let at = format!(", step {} of {n}", k + 1);
+            out.extend(match &step.event {
+                Some(event) => event_lines(s, &[event], f.answered_at, &at),
+                None => {
+                    let gone = "its line had left the log when the sequence was recorded";
+                    let step = format!("Step {} of {n}", k + 1);
+                    parts_line(s, 4, &[(&step, BOLD), (" · ", PLAIN), (gone, DIM)])
+                }
+            });
+        }
+    }
+    let shown = match p.occurrences.is_empty() {
+        true => &p.events[..],
+        false => &[],
+    };
+    let latest = match shown.split_first() {
+        Some((first, latest)) if !raised(shown.len(), 0).is_empty() => {
             out.push(String::new());
-            let mark = ", the one that raised the finding";
-            out.extend(event_lines(s, &[first], f.answered_at, mark));
+            out.extend(event_lines(s, &[first], f.answered_at, RAISED));
             latest
         }
-        _ => &p.events[..],
+        _ => shown,
     };
     out.extend(events_lines(s, latest, f.answered_at));
     let kept = p.events.len() as u64;
@@ -1601,6 +1628,41 @@ mod tests {
                     events: events(odd),
                     source: "https://example.invalid".to_string(),
                     licence: "DRL-1.1".to_string(),
+                    occurrences: Vec::new(),
+                }),
+            ),
+            (
+                "sequence",
+                Body::PublishedRuleMatched(v1::PublishedRuleMatched {
+                    rule: Some(v1::Rule {
+                        name: "elastic:00000000-0000-0000-0000-000000000000".to_string(),
+                        title_text: format!("Rule title {odd}"),
+                        source: "elastic".to_string(),
+                        set: "Elastic's detection rules".to_string(),
+                        steps: 3,
+                        ..Default::default()
+                    }),
+                    matches: Some(7),
+                    events: vec![events(odd)[0].clone(); 6],
+                    source: "https://example.invalid".to_string(),
+                    licence: "Elastic-2.0".to_string(),
+                    occurrences: vec![
+                        v1::Occurrence {
+                            // The middle step's line had left.
+                            steps: [
+                                Some(events(odd)[0].clone()),
+                                None,
+                                Some(events(odd)[1].clone())
+                            ]
+                            .into_iter()
+                            .map(|event| v1::OccurrenceStep {
+                                gone: event.is_none(),
+                                event,
+                            })
+                            .collect(),
+                        };
+                        6
+                    ],
                 }),
             ),
             (
@@ -1985,6 +2047,19 @@ mod tests {
                 ],
             ),
             (
+                "sequence",
+                &[
+                    "Rule",
+                    "Set",
+                    "Matched",
+                    "Completed sequence, the one that raised the finding",
+                    "Program start, step 1 of 3",
+                    "Step 2 of 3 · its line had left the log",
+                    "File event, step 3 of 3",
+                    "… 1 more",
+                ],
+            ),
+            (
                 "verdict given",
                 &[
                     "About rule",
@@ -2015,7 +2090,7 @@ mod tests {
                 "A harmless verdict",
                 "The response layer's own finding",
                 // A published rule is named once, in the evidence.
-                if kind == "published" {
+                if kind == "published" || kind == "sequence" {
                     "confidence low"
                 } else {
                     "rule autorun.agent-start"
@@ -2024,6 +2099,12 @@ mod tests {
                 "→ immunity finding f1e26d7c725 expected",
                 "→ immunity finding f1e26d7c725 seen --with f7a76b7b86f --journal-seq 57",
             ]);
+            if kind == "sequence" {
+                assert!(
+                    text.contains("7 completed sequences since it was raised"),
+                    "{text}"
+                );
+            }
             let at = order_of(&text, &wanted);
             assert!(
                 at.windows(2).all(|w| w[0] < w[1]),
@@ -2686,5 +2767,49 @@ mod tests {
             None => {}
         }
         e
+    }
+
+    #[test]
+    fn a_published_finding_counts_in_its_own_unit_and_marks_the_one_that_raised_it_once_and_only_beside_the_latest_five()
+     {
+        let s = Screen::terminal(80, false);
+        let count = |text: &str| text.matches("the one that raised the finding").count();
+        let ([(_, published), (_, sequence)], kind) = (
+            ["published", "sequence"]
+                .map(|name| (bodies("odd").into_iter().find(|(n, _)| *n == name)).unwrap()),
+            findings::PUBLISHED_FILE_KIND,
+        );
+        let Body::PublishedRuleMatched(mut p) = published else {
+            panic!("a published rule's evidence");
+        };
+        // Two events: none is marked; a rule about file events counts file events.
+        let mut f = finding_of(Body::PublishedRuleMatched(p.clone()), "odd");
+        f.kind = kind.to_string();
+        let text = finding(&f, &s);
+        assert_eq!(count(&text), 0, "{text}");
+        assert!(
+            text.contains("1,234,567 file events since it was raised"),
+            "{text}"
+        );
+        // Exactly the latest five: still none is marked.
+        p.events = vec![p.events[0].clone(); crate::events::EVIDENCE];
+        let text = finding(&finding_of(Body::PublishedRuleMatched(p), "odd"), &s);
+        assert_eq!(count(&text), 0, "{text}");
+        assert!(
+            text.contains("1,234,567 program starts since it was raised"),
+            "{text}"
+        );
+        // Six completions: the first alone is marked.
+        let Body::PublishedRuleMatched(mut q) = sequence else {
+            panic!("a published rule's evidence");
+        };
+        let text = finding(
+            &finding_of(Body::PublishedRuleMatched(q.clone()), "odd"),
+            &s,
+        );
+        assert_eq!(count(&text), 1, "{text}");
+        q.occurrences.truncate(crate::events::EVIDENCE);
+        let text = finding(&finding_of(Body::PublishedRuleMatched(q), "odd"), &s);
+        assert_eq!(count(&text), 0, "{text}");
     }
 }

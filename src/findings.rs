@@ -2003,26 +2003,19 @@ const START_ADVICE: &str = "Look at the program, its arguments and what started 
 const FILE_TITLE: &str = "A file was created or renamed on this Mac where a published detection rule marks it as high risk.";
 const FILE_ORDINARY: &str = "Installers, updaters and people put files in the same places for ordinary work, so a match is often harmless.";
 const FILE_ADVICE: &str = "Look at the file and the program that wrote it, shown here. The finding keeps a few file events, and immunity matches --json gives every match the log still holds, each with its event. If you or a tool you use put it there, mark it expected; if nobody knows it, ask your agent to look into it.";
+/// For a sequence rule, whatever the kind of its events: what happened is the sequence, never
+/// one event of it.
+const SEQUENCE_TITLE: &str =
+    "Events happened on this Mac in an order that a published detection rule marks as high risk.";
+const SEQUENCE_ORDINARY: &str = "Coding agents, build tools and people do the same things one after another for ordinary work, so a match is often harmless.";
+const SEQUENCE_ADVICE: &str = "Look at the events of the sequence, each step in order, which immunity finding gives for this finding's id. The finding keeps a few completions of the sequence with the event of each step the log still held, and immunity matches --json gives every match the log still holds, each with its steps. If you or a tool you use did it, mark it expected; if nobody knows it, ask your agent to look into it.";
 
 /// The words for a finding of a rule of this set: for a rule about program starts, then for
 /// one about file events. They differ between sets only in the set's name, `Source::set`, which
 /// a person reads in the meaning, so no set can be given another's name. Each set's meanings are
 /// made once and kept for as long as the program runs.
 pub fn published_words(source: &crate::sigma::Source) -> (Words, Words) {
-    type Made = std::collections::BTreeMap<&'static str, [&'static str; 2]>;
-    static MADE: std::sync::Mutex<Made> = std::sync::Mutex::new(Made::new());
-    let mut made = MADE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let [starts, files] = *made.entry(source.set).or_insert_with(|| {
-        [START_ORDINARY, FILE_ORDINARY].map(|ordinary| {
-            let meaning = format!(
-                "The rule, named with this finding, comes from {} and was written from attacks seen elsewhere. {ordinary}",
-                source.set
-            );
-            &*Box::leak(meaning.into_boxed_str())
-        })
-    });
+    let [starts, files, _] = meanings(source);
     (
         Words {
             title: START_TITLE,
@@ -2039,6 +2032,53 @@ pub fn published_words(source: &crate::sigma::Source) -> (Words, Words) {
     )
 }
 
+/// The words for a finding of a sequence rule of this set, whatever the kinds of its steps.
+pub fn sequence_words(source: &crate::sigma::Source) -> Words {
+    Words {
+        title: SEQUENCE_TITLE,
+        short: "Sequence a published rule marks risky",
+        meaning: meanings(source)[2],
+        advice: SEQUENCE_ADVICE,
+    }
+}
+
+/// The meanings of a set's findings, for a rule about program starts, about file events and
+/// a sequence rule, each naming the set, made once and kept for as long as the program runs.
+fn meanings(source: &crate::sigma::Source) -> [&'static str; 3] {
+    type Made = std::collections::BTreeMap<&'static str, [&'static str; 3]>;
+    static MADE: std::sync::Mutex<Made> = std::sync::Mutex::new(Made::new());
+    let mut made = MADE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *made.entry(source.set).or_insert_with(|| {
+        [START_ORDINARY, FILE_ORDINARY, SEQUENCE_ORDINARY].map(|ordinary| {
+            let meaning = format!(
+                "The rule, named with this finding, comes from {} and was written from attacks seen elsewhere. {ordinary}",
+                source.set
+            );
+            &*Box::leak(meaning.into_boxed_str())
+        })
+    })
+}
+
+/// The kind of a published rule's finding, by the kind of event it is about, and its words: a
+/// sequence rule's say it rests on a sequence, decided by its steps and never by the kind of
+/// its last event.
+fn published_kind_and_words(
+    l: &crate::sigma::Loaded,
+    m: &crate::sigma::Meta,
+) -> (&'static str, Words) {
+    let (starts, files) = published_words(m.source);
+    let (kind, words) = match l.kind {
+        Some(crate::sigma::Kind::File) => (PUBLISHED_FILE_KIND, files),
+        _ => (PUBLISHED_KIND, starts),
+    };
+    match m.steps {
+        0 => (kind, words),
+        _ => (kind, sequence_words(m.source)),
+    }
+}
+
 /// A finding of a published rule as an item: how bad is the rule's level, how sure follows its
 /// status (`sigma::Status::confidence`), and its first ATT&CK technique stands as the item's;
 /// every technique, the authors and the evidence are in `detail`. `None` for a rule whose set
@@ -2047,11 +2087,7 @@ pub fn published_words(source: &crate::sigma::Source) -> (Words, Words) {
 fn published_item(f: &Found, l: &'static crate::sigma::Loaded) -> Option<Item> {
     let m = l.meta.as_ref()?;
     let severity = m.level_name()?;
-    let (starts, files) = published_words(m.source);
-    let (kind, words) = match l.kind {
-        Some(crate::sigma::Kind::File) => (PUBLISHED_FILE_KIND, files),
-        _ => (PUBLISHED_KIND, starts),
-    };
+    let (kind, words) = published_kind_and_words(l, m);
     Some(Item {
         id: f.id.clone(),
         kind,
@@ -2408,13 +2444,64 @@ mod tests {
     use super::{CONFIDENCES, Connection, SEVERITIES, This, place, urgent};
 
     #[test]
+    fn a_finding_of_a_sequence_says_it_rests_on_a_sequence_and_never_on_one_event() {
+        // Decided by the rule's steps, never by the kind of its last event: a sequence that ends
+        // in a start and one that ends in a file event both say a sequence; a rule over one event
+        // keeps its words exactly. The advice names where the steps are given, which the page does
+        // not show.
+        use crate::sequences::tests::{invented, rule_file};
+        let words = |l: &crate::sigma::Loaded| {
+            let (kind, w) = super::published_kind_and_words(l, l.meta.as_ref().unwrap());
+            (kind, w.title, w.meaning, w.advice)
+        };
+        let sequences = invented(&[
+            rule_file("sw1", &["f:a.txt", "b"], &["host.id"], "9s"),
+            rule_file("sw2", &["a", "f:b.txt"], &["host.id"], "9s"),
+        ]);
+        let source = sequences.rules[0].source;
+        let said = super::sequence_words(source);
+        for l in &sequences.rules {
+            let kind = super::PUBLISHED_FILE_KIND;
+            assert_eq!(words(l), (kind, said.title, said.meaning, said.advice));
+        }
+        assert!(said.meaning.contains("one after another"));
+        assert!(
+            said.advice
+                .contains("with the event of each step the log still held")
+        );
+        assert!(said.advice.contains("immunity finding") && !said.advice.contains("shown here"));
+        let shipped = crate::sigma::Rules::shipped();
+        let single = |kind: crate::sigma::Kind| {
+            (shipped.rules.iter())
+                .find(|l| l.kind == Some(kind) && l.meta.as_ref().is_some_and(|m| m.steps == 0))
+                .unwrap()
+        };
+        let (starts, files) = super::published_words(single(crate::sigma::Kind::Process).source);
+        let start = (
+            super::PUBLISHED_KIND,
+            starts.title,
+            starts.meaning,
+            starts.advice,
+        );
+        assert_eq!(words(single(crate::sigma::Kind::Process)), start);
+        let (_, files_too) = super::published_words(single(crate::sigma::Kind::File).source);
+        let (title, meaning, advice) = (files_too.title, files_too.meaning, files_too.advice);
+        let file = (super::PUBLISHED_FILE_KIND, title, meaning, advice);
+        assert_eq!(words(single(crate::sigma::Kind::File)), file);
+        assert_eq!(files.title, files_too.title);
+        for w in [starts, files] {
+            assert!(!w.title.contains("order") && !w.advice.contains("completions"));
+        }
+    }
+
+    #[test]
     fn a_finding_of_a_published_rule_names_the_set_its_rule_came_from() {
         // A person reading such a finding is told whose rule it is: the meaning names the
         // set in words, for every set shipped and for both kinds of event. A set added
         // without words of its own fails here.
         for source in crate::sigma::SOURCES {
             let (starts, files) = super::published_words(source);
-            for words in [starts, files] {
+            for words in [starts, files, super::sequence_words(source)] {
                 assert!(
                     words
                         .meaning
@@ -2812,6 +2899,7 @@ mod tests {
         all.extend([
             starts,
             files,
+            super::sequence_words(set),
             crate::verdict::WORDS,
             crate::verdict::WORDS_EVENT_GONE,
             super::KEPT_WORDS,

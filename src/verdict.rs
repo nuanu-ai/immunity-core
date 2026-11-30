@@ -41,7 +41,7 @@ use crate::{answer, store};
 use prost::Message;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -858,7 +858,7 @@ fn record(
             }
             // A line no longer in the log gives no event to keep.
             if let Some(Line::Read(e)) = line {
-                events::keep(tx, &finding, now, 1, &VecDeque::from([*e]))?;
+                events::keep(tx, &finding, now, 1, [events::Kept::one(*e)])?;
             }
             (Some(finding), raised)
         }

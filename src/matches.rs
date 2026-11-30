@@ -537,10 +537,6 @@ fn raised(
     finding: Option<&str>,
     refs: &BTreeMap<String, v1::FindingRef>,
 ) -> (v1::Raised, Vec<v1::FindingRef>) {
-    // A sequence's match raises nothing in this version, whatever its rule's level.
-    if meta.steps > 0 {
-        return (v1::Raised::NoFinding, Vec::new());
-    }
     // A rule raises by its level; one whose set states none has a value of its own, so that
     // `below_high` keeps the meaning it had.
     if meta.level.is_none() {

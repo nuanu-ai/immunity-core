@@ -2699,6 +2699,8 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
             }}],
             "source": "https://github.com/SigmaHQ/sigma",
             "licence": "DRL-1.1",
+            // A rule over one event keeps no completions of a sequence.
+            "occurrences": [],
         }})
     );
     // The status, the page and the app's card carry the authors with the rule's title.

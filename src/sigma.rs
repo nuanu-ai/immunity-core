@@ -947,11 +947,11 @@ pub struct Meta {
 }
 
 impl Meta {
-    /// Whether a match of this rule raises a finding: only a rule over one event that states a
-    /// level that raises (`Level::raises`). A rule with no level is counted and handed over, like
-    /// one below high, and so is a sequence rule's match, whatever its level, in this version.
+    /// Whether a match of this rule raises a finding, a sequence rule's completion as a rule over
+    /// one event's match: only a rule that states a level that raises (`Level::raises`). A rule
+    /// with no level is counted and handed over, like one below high.
     pub fn raises(&self) -> bool {
-        self.steps == 0 && self.level.is_some_and(Level::raises)
+        self.level.is_some_and(Level::raises)
     }
 
     /// Its level's name for a machine, `None` when it states none.
@@ -1313,6 +1313,16 @@ impl Rules {
         (self.sequences.iter()).filter_map(|r| Some((*r, self.rules[*r].sequence.as_deref()?)))
     }
 
+    /// Whether an event whose steps answered `steps` (by their place among `steps`) is the last
+    /// step of a sequence rule that raises, so that it may complete one and be kept as a
+    /// finding's evidence.
+    pub fn may_complete_raising(&self, steps: &[Answer]) -> bool {
+        self.sequences().any(|(r, seq)| {
+            self.rules[r].meta.as_ref().is_some_and(Meta::raises)
+                && (seq.steps.last()).is_some_and(|d| steps.get(*d) == Some(&Answer::Match))
+        })
+    }
+
     /// The window a reader builds the sequences' state over, and how long a shadow lasts: the
     /// longest `maxspan` of the sequence rules and τ (`crate::sequences::TAU`), in milliseconds.
     /// `None` without a sequence rule: nothing of the sequences is done.
@@ -1666,15 +1676,16 @@ impl Loading {
             .filter(|d| !d.trim().is_empty())
             .collect();
         let mut wanted = std::mem::take(&mut self.layouts[n].wanted);
-        let loaded = match docs.len() {
-            0 | 1 => load(source, file, text, n, &self.layouts[n], &mut wanted),
-            _ => {
+        let loaded = match docs.split_last() {
+            Some((last, firsts)) if !firsts.is_empty() => {
                 let at = self.steps.len();
+                let layout = &self.layouts[n];
                 let (loaded, steps) =
-                    sequence(source, file, &docs, n, &self.layouts[n], &mut wanted, at);
+                    sequence(source, file, firsts, last, n, layout, &mut wanted, at);
                 self.steps.extend(steps);
                 loaded
             }
+            _ => load(source, file, text, n, &self.layouts[n], &mut wanted),
         };
         self.layouts[n].wanted = wanted;
         self.rules.push(loaded);
@@ -1937,8 +1948,8 @@ const SEQUENCE_RECORD: [&str; 2] = ["meaning", "maxspan_ms"];
 const MEANING: &str = "elasticsearch-eql-sequence";
 
 /// A sequence rule, a file of several YAML documents in the shape of Sigma's correlation
-/// specification 2.1.0. Each document but the last is a step, a Sigma rule over one event with an
-/// id, asked like any rule (`Rules::steps`); the last is the correlation (`sequences::correlation`)
+/// specification 2.1.0. Each document of `firsts` is a step, a Sigma rule over one event with an
+/// id, asked like any rule (`Rules::steps`); `last` is the correlation (`sequences::correlation`)
 /// with what names and weighs the rule, as a rule over one event has it. The rule is placed by its
 /// steps: not evaluated when one is not, in part where one is, its alternatives named by the
 /// step's id. Its steps are given back, from place `at` of `Rules::steps`, only when it is
@@ -1947,18 +1958,15 @@ const MEANING: &str = "elasticsearch-eql-sequence";
 fn sequence(
     source: &'static Source,
     file: &'static str,
-    docs: &[&'static str],
+    firsts: &[&'static str],
+    last: &str,
     n: usize,
     layout: &Layout,
     texts: &mut Wanted,
     at: usize,
 ) -> (Loaded, Vec<Loaded>) {
-    use crate::sequences::Refused;
     let not_read = |reason| (Loaded::not_read(file, source, n, reason), Vec::new());
     let parse = |text: &str| serde_norway::from_str::<Value>(text).map_err(|e| e.to_string());
-    let Some((last, firsts)) = docs.split_last() else {
-        return not_read(Reason::NotParsed("the file has no document".into()));
-    };
     let head = (|| {
         let yaml = parse(last)?;
         shape(&yaml, source, Doc::Correlation)?;
@@ -2026,29 +2034,16 @@ fn sequence(
             "the correlation's record does not list what its steps' records left out".into(),
         ));
     }
-    let kinds: Vec<(String, usize, Kind)> = (steps.iter().enumerate())
-        .filter_map(|(i, (id, _, s))| Some((id.clone(), at + i, s.kind?)))
+    // A step about a kind of event that is not read is not evaluated (`place`), and its rule is
+    // refused below before a sequence is made of its steps.
+    let docs: Vec<(String, usize, Kind, Option<Vec<String>>)> = (steps.iter().enumerate())
+        .filter_map(|(i, (id, keys, s))| Some((id.clone(), at + i, s.kind?, keys.clone())))
         .collect();
     let placement = match (reason, lacking.is_empty()) {
         (Some(r), _) => Err(r.clone()),
         (None, false) => Err(Reason::NeedsFields(lacking.into_iter().collect())),
-        (None, true) => {
-            crate::sequences::sequence(&c, &kinds, source.schema).map_err(|r| match r {
-                Refused::NotRead(said) => Reason::NotParsed(said),
-                Refused::Fields(f) => Reason::NeedsFields(f),
-            })
-        }
+        (None, true) => crate::sequences::sequence(&c, &docs, source.schema),
     };
-    // A translated step states the fields of its key, which must be those the correlation gives it.
-    let stated = |(id, keys, _): &(String, Option<Vec<String>>, Loaded)| {
-        keys.as_ref().is_none_or(|k| *k == c.names(id))
-    };
-    let placement = placement.and_then(|seq| match steps.iter().all(stated) {
-        true => Ok(seq),
-        false => Err(Reason::NotParsed(
-            "a step's `step_keys` are not the fields the correlation keys it by".into(),
-        )),
-    });
     let seq = match placement {
         Ok(seq) => seq,
         Err(reason) => {
@@ -2066,7 +2061,7 @@ fn sequence(
     open.reads = steps.iter().fold(0, |r, s| r | s.open.reads);
     let mut needs_fields: BTreeSet<String> =
         steps.iter().flat_map(|s| s.needs_fields.clone()).collect();
-    needs_fields.extend(seq.who.iter().cloned());
+    needs_fields.extend(seq.needs_fields.iter().cloned());
     let loaded = Loaded {
         meta: Some(meta),
         placement: match branches.is_empty() {
@@ -2077,12 +2072,7 @@ fn sequence(
             true => Kind::File,
             false => Kind::Process,
         }),
-        needs: steps.iter().fold(0, |k, s| k | s.needs)
-            | if seq.who.is_empty() {
-                0
-            } else {
-                crate::events::IDENTITY
-            },
+        needs: steps.iter().fold(seq.needs, |k, s| k | s.needs),
         needs_fields: needs_fields.into_iter().collect(),
         open,
         sequence: Some(Box::new(seq)),
@@ -2112,17 +2102,23 @@ fn kept_needs(yaml: &Value, source: &Source, kind: Kind) -> (crate::events::Keep
                 .folded
                 .and_then(|p| name.strip_prefix(p))
                 .unwrap_or(name);
-            for (_, field, keep) in schema
-                .kept
-                .iter()
-                .filter(|(k, f, _)| *k == kind && *f == base)
-            {
+            let keep = keeps(schema, kind, base);
+            if keep != 0 {
                 needs |= keep;
-                fields.insert(field.to_string());
+                fields.insert(base.to_string());
             }
         }
     }
     (needs, fields.into_iter().collect())
+}
+
+/// What of `crate::events::KEEPS` the field `name` of an event of `kind` needs its collector to
+/// have kept (`Schema::kept`): what a rule needs for a field its conditions read or, for a
+/// sequence rule, a field it is keyed by.
+pub(crate) fn keeps(schema: &Schema, kind: Kind, name: &str) -> crate::events::Keeps {
+    (schema.kept.iter())
+        .find(|(k, f, _)| *k == kind && *f == name)
+        .map_or(0, |(_, _, keep)| *keep)
 }
 
 /// The alternatives of the upstream rule that a translation recorded as left out, each as a

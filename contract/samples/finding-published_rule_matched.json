@@ -131,6 +131,7 @@
       ],
       "licence": "DRL-1.1",
       "matches": 2,
+      "occurrences": [],
       "rule": {
         "author_text": "Igor Fits, Mikhail Larin, oscd.community",
         "file": "rules/macos/process_creation/proc_creation_macos_binary_padding.yml",
