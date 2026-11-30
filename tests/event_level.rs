@@ -477,31 +477,43 @@ fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
     (lib, log)
 }
 
-/// Makes collect.sh in `lib` call a stand-in in place of /bin/launchctl, so that no test runs
-/// launchctl. The stand-in adds a line to `lib/launchctl` with its arguments and whether the pipe
-/// was there when it was called, and returns what `RETURNS` in the environment gives, 0 without
-/// it; when it fails it prints two lines, as a tool may.
+/// Makes collect.sh in `lib` call stand-ins in place of /bin/launchctl and /usr/bin/mkfifo, so
+/// that no test runs launchctl and a test can make mkfifo fail. The stand-in for launchctl adds a
+/// line to `lib/launchctl` with its arguments, whether the pipe was there when it was called and
+/// whether a file was aside, and returns what `RETURNS` in the environment gives, 0 without it;
+/// when it fails it prints two lines, as a tool may. The stand-in for mkfifo fails when
+/// `MKFIFO_FAILS` is set, and otherwise runs mkfifo.
 fn stand_in(lib: &Path) {
     let path = lib.join("collect.sh");
-    let script = std::fs::read_to_string(&path).unwrap();
-    let call = "/bin/launchctl ";
-    assert_eq!(script.matches(call).count(), 1, "{script}");
-    let launchctl = format!(
+    let mut script = std::fs::read_to_string(&path).unwrap();
+    for (call, by) in [
+        ("/bin/launchctl ", "launchctl_ "),
+        ("/usr/bin/mkfifo ", "mkfifo_ "),
+    ] {
+        assert_eq!(script.matches(call).count(), 1, "{script}");
+        script = script.replace(call, by);
+        // A call the stand-in did not take would run the program itself.
+        assert!(!script.contains(call.trim_end()), "{script}");
+    }
+    let stand_ins = format!(
         r#"umask 077
 launchctl_() {{
-    {{ printf '%s ' "$*"; if [ -p "$fifo" ]; then echo 'with the pipe'; else echo 'without the pipe'; fi; }} >>'{}'
+    {{
+        printf '%s ' "$*"
+        if [ -p "$fifo" ]; then printf 'with the pipe'; else printf 'without the pipe'; fi
+        if [ -f "$aside" ]; then echo ' and the file aside'; else echo; fi
+    }} >>'{}'
     [ "${{RETURNS:-0}}" = 0 ] || printf 'an invented refusal\non two lines\n' >&2
     return "${{RETURNS:-0}}"
+}}
+mkfifo_() {{
+    [ -z "${{MKFIFO_FAILS:-}}" ] || {{ echo 'mkfifo: an invented failure' >&2; return 1; }}
+    /usr/bin/mkfifo "$@"
 }}
 "#,
         lib.join("launchctl").display()
     );
-    let script = script
-        .replacen("umask 077\n", &launchctl, 1)
-        .replace(call, "launchctl_ ");
-    // A call the stand-in did not take would run launchctl itself.
-    assert!(!script.contains("/bin/launchctl"), "{script}");
-    std::fs::write(&path, script).unwrap();
+    std::fs::write(&path, script.replacen("umask 077\n", &stand_ins, 1)).unwrap();
 }
 
 /// Makes the tidy job's launch daemon at `path` give tidy.sh `cap`: its arguments become the
@@ -565,6 +577,7 @@ fn collect(dir: &Dir, lines: &[String]) -> String {
     assert!(!lib.join("launchctl").exists());
     assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
     assert_eq!(std::fs::metadata(&fifo).unwrap().ino(), ino);
+    assert!(aside(&fifo).symlink_metadata().is_err());
     let names = files(&log);
     assert!(matches!(names.len(), 1 | 2), "{names:?}");
     let mut written = String::new();
@@ -588,15 +601,23 @@ struct Repaired {
     written: String,
 }
 
+/// Where collect.sh keeps an ordinary file it found at the pipe's path until eslogger has been
+/// started again.
+fn aside(fifo: &Path) -> PathBuf {
+    let mut name = fifo.as_os_str().to_owned();
+    name.push(".aside");
+    PathBuf::from(name)
+}
+
 /// Runs collect.sh as installed, as `collect` does, from a folder `run` under `dir`, given `name`
-/// in it as its pipe, with what `place` puts there, and the stand-in for launchctl returning
-/// `returns`. Once the stand-in was called, it writes `line` into the pipe, as eslogger started
-/// again would, unless `line` is empty.
+/// in it as its pipe, with what `place` puts there and `env` added to its environment for the
+/// stand-ins. Once the stand-in for launchctl was called, it writes `line` into the pipe, as
+/// eslogger started again would, unless `line` is empty.
 fn collect_where(
     dir: &Dir,
     name: &str,
     place: impl FnOnce(&Path),
-    returns: u8,
+    env: &[(&str, &str)],
     line: &str,
 ) -> Repaired {
     use std::os::unix::fs::OpenOptionsExt;
@@ -610,7 +631,7 @@ fn collect_where(
     let mut child = Command::new("/bin/sh")
         .env_clear()
         .env("PATH", "/nonexistent")
-        .env("RETURNS", returns.to_string())
+        .envs(env.iter().copied())
         .current_dir(&run)
         .arg(lib.join("collect.sh"))
         .arg(&lib)
@@ -661,161 +682,300 @@ fn collect_where(
 /// The one way collect.sh starts the sensor's job again, as the stand-in records it.
 const KICKSTART: &str = "kickstart -k system/ai.nuanu.immunity.core.eslogger";
 
+/// The line collect.sh prints when it repairs, for `found` at `name`.
+fn repairing(found: &str, name: &str) -> String {
+    format!(
+        "collect.sh: {found} is at {name}, where eslogger's pipe belongs; making the pipe again and starting eslogger again"
+    )
+}
+
+/// The line collect.sh prints when launchctl, as the stand-in fails it, returns 5.
+fn start_failed() -> String {
+    format!(
+        "collect.sh: launchctl {KICKSTART} returned 5: an invented refusal on two lines; the pipe is removed and a file aside put back, so that the next start tries again; if this goes on, install the event level again"
+    )
+}
+
+/// An ordinary file made at `path` with `text` in it and held open for writing, as eslogger holds
+/// the file launchd made for it.
+fn held(path: &Path, text: &str) -> std::fs::File {
+    let mut f = std::fs::OpenOptions::new()
+        .create_new(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    f.write_all(text.as_bytes()).unwrap();
+    f
+}
+
+/// Whether `path` is the file `f` holds, with `text` in it.
+fn is_the_file(path: &Path, f: &std::fs::File, text: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let at = path.symlink_metadata().unwrap();
+    at.is_file()
+        && at.ino() == f.metadata().unwrap().ino()
+        && std::fs::read_to_string(path).unwrap() == text
+}
+
 #[test]
 fn with_nothing_or_an_ordinary_file_at_its_pipe_the_collector_makes_the_pipe_starts_eslogger_again_once_and_collects()
  {
     // After an update of macOS the pipe was gone, launchd made an ordinary file at its path for
     // eslogger's output, and eslogger wrote whole messages into it, environments and all, with no
-    // cap. The collector puts this right at its start, as root: it says so in one line, removes
-    // the file, makes the pipe with mode 600 and only then has launchd start eslogger again, so
-    // that eslogger lets go of the file and opens the pipe. Then it collects as it always does.
-    // A path that begins with a hyphen is a path to rm and mkfifo, never their options.
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    // cap. The collector puts this right at its start, as root: it says so in one line, moves the
+    // file aside, makes the pipe with mode 600, has launchd start eslogger again, which lets go
+    // of the file, and only then removes the file. Then it collects as it always does. A path
+    // that begins with a hyphen is a path to mv, mkfifo and rm, never their options.
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
     let sent = full(1, &["ls"], token(402)).to_string();
     let kept = format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT));
+    let text = format!("{sent}\n{sent}\n");
     for name in ["events.fifo", "-events.fifo"] {
-        for (found, place) in [
-            ("nothing", None),
-            ("an ordinary file", Some(format!("{sent}\n{sent}\n"))),
-        ] {
+        for (found, file) in [("nothing", false), ("an ordinary file", true)] {
             let dir = Dir::new("pipe-repair");
-            let r = collect_where(
-                &dir,
-                name,
-                |fifo| {
-                    if let Some(text) = &place {
-                        std::fs::write(fifo, text).unwrap();
-                    }
-                },
-                0,
-                &sent,
-            );
+            let fifo = dir.0.join("run").join(name);
+            std::fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+            let f = file.then(|| held(&fifo, &text));
+            let r = collect_where(&dir, name, |_| {}, &[], &sent);
             assert_eq!(r.code, Some(0), "{name} {found}: {}", r.said);
-            assert_eq!(
-                r.said,
-                format!(
-                    "collect.sh: {found} is at {name}, where eslogger's pipe belongs; making the pipe again and starting eslogger again\n"
-                )
-            );
-            assert_eq!(r.started, format!("{KICKSTART} with the pipe\n"), "{found}");
-            let meta = std::fs::metadata(dir.0.join("run").join(name)).unwrap();
+            assert_eq!(r.said, repairing(found, name) + "\n");
+            let at_start = if file { " and the file aside" } else { "" };
+            assert_eq!(r.started, format!("{KICKSTART} with the pipe{at_start}\n"));
+            let meta = std::fs::metadata(&fifo).unwrap();
             assert!(meta.file_type().is_fifo(), "{name} {found}");
             assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{name} {found}");
+            assert!(aside(&fifo).symlink_metadata().is_err(), "{name} {found}");
+            if let Some(f) = f {
+                assert_eq!(f.metadata().unwrap().nlink(), 0, "{name}");
+            }
             assert_eq!(r.written, kept, "{name} {found}");
         }
     }
 }
 
 #[test]
-fn anything_else_at_its_pipe_or_a_pipe_it_cannot_make_is_refused_with_the_way_out_and_nothing_removed_or_started()
+fn anything_but_a_pipe_or_an_ordinary_file_at_its_pipe_or_aside_or_a_file_it_cannot_move_aside_is_refused_and_nothing_changed_or_started()
  {
-    // A folder or a link where the pipe belongs is no leftover of launchd's, and the collector
-    // runs as root: it changes nothing there, starts nothing and says to install again. So it
-    // does when it cannot remove the file or make the pipe.
+    // A folder, a link or a device where the pipe or the file aside belongs is no leftover of
+    // launchd's or of a repair, and the collector runs as root: it changes nothing there, starts
+    // nothing and says to install again. So it does when it cannot move the file aside.
     use std::os::unix::fs::PermissionsExt;
-    let refused = "collect.sh: events.fifo is not a FIFO; install the event level again\n";
+    let refused = |what: &str, why: &str| {
+        format!("collect.sh: {what} is not {why}; install the event level again\n")
+    };
     let dir = Dir::new("pipe-folder");
-    let r = collect_where(
-        &dir,
-        "events.fifo",
-        |fifo| {
-            std::fs::create_dir(fifo).unwrap();
-            std::fs::write(fifo.join("kept"), "x").unwrap();
-        },
-        0,
-        "",
-    );
+    let place = |fifo: &Path| {
+        std::fs::create_dir(fifo).unwrap();
+        std::fs::write(fifo.join("kept"), "x").unwrap();
+    };
+    let r = collect_where(&dir, "events.fifo", place, &[], "");
     let fifo = dir.0.join("run/events.fifo");
-    assert_eq!((r.code, r.said.as_str()), (Some(66), refused));
+    assert_eq!(
+        (r.code, r.said),
+        (Some(66), refused("events.fifo", "a FIFO"))
+    );
     assert_eq!(r.started, "");
     assert_eq!(std::fs::read_to_string(fifo.join("kept")).unwrap(), "x");
 
     let dir = Dir::new("pipe-link");
-    let r = collect_where(
-        &dir,
-        "events.fifo",
-        |fifo| {
-            let target = fifo.with_file_name("elsewhere");
-            std::fs::write(&target, "x").unwrap();
-            std::os::unix::fs::symlink(&target, fifo).unwrap();
-        },
-        0,
-        "",
-    );
+    let place = |fifo: &Path| {
+        let target = fifo.with_file_name("elsewhere");
+        std::fs::write(&target, "x").unwrap();
+        std::os::unix::fs::symlink(&target, fifo).unwrap();
+    };
+    let r = collect_where(&dir, "events.fifo", place, &[], "");
     let fifo = dir.0.join("run/events.fifo");
-    assert_eq!((r.code, r.said.as_str()), (Some(66), refused));
+    assert_eq!(
+        (r.code, r.said),
+        (Some(66), refused("events.fifo", "a FIFO"))
+    );
     assert_eq!(r.started, "");
     assert!(fifo.symlink_metadata().unwrap().file_type().is_symlink());
     assert_eq!(std::fs::read_to_string(&fifo).unwrap(), "x");
 
-    // An ordinary file in a folder it cannot change: it says what it found, what rm said, and
-    // last, which is the line the level is told failing by, that the pipe could not be made.
+    // Aside, a folder beside the pipe, and a link beside an ordinary file.
+    for (what, file) in [("a folder", false), ("a link", true)] {
+        let dir = Dir::new("pipe-aside-refused");
+        let place = |fifo: &Path| {
+            let to = aside(fifo);
+            if file {
+                std::fs::write(fifo, "x").unwrap();
+                let target = fifo.with_file_name("elsewhere");
+                std::fs::write(&target, "y").unwrap();
+                std::os::unix::fs::symlink(&target, &to).unwrap();
+            } else {
+                let made = Command::new("/usr/bin/mkfifo").arg(fifo).status().unwrap();
+                assert!(made.success());
+                std::fs::create_dir(&to).unwrap();
+            }
+        };
+        let r = collect_where(&dir, "events.fifo", place, &[], "");
+        let fifo = dir.0.join("run/events.fifo");
+        assert_eq!(
+            (r.code, r.said),
+            (Some(66), refused("events.fifo.aside", "an ordinary file")),
+            "{what}"
+        );
+        assert_eq!(r.started, "", "{what}");
+        let (at, to) = (
+            fifo.symlink_metadata().unwrap().file_type(),
+            aside(&fifo).symlink_metadata().unwrap().file_type(),
+        );
+        if file {
+            assert!(at.is_file() && to.is_symlink());
+            assert_eq!(std::fs::read_to_string(&fifo).unwrap(), "x");
+            assert_eq!(std::fs::read_to_string(aside(&fifo)).unwrap(), "y");
+        } else {
+            use std::os::unix::fs::FileTypeExt;
+            assert!(at.is_fifo() && to.is_dir());
+        }
+    }
+
+    // An ordinary file in a folder it cannot change: it says what it found, what mv said, and
+    // last, which is the line the level is told failing by, that the file could not be moved.
     let dir = Dir::new("pipe-unchangeable");
     let run = dir.0.join("run");
-    let r = collect_where(
-        &dir,
-        "events.fifo",
-        |fifo| {
-            std::fs::write(fifo, "x").unwrap();
-            std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o500)).unwrap();
-        },
-        0,
-        "",
-    );
+    let place = |fifo: &Path| {
+        std::fs::write(fifo, "x").unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o500)).unwrap();
+    };
+    let r = collect_where(&dir, "events.fifo", place, &[], "");
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(r.code, Some(66), "{}", r.said);
+    let said: Vec<&str> = r.said.lines().collect();
+    assert_eq!(said.len(), 3, "{}", r.said);
+    assert_eq!(said[0], repairing("an ordinary file", "events.fifo"));
+    assert!(said[1].starts_with("mv: "), "{}", r.said);
     assert_eq!(
-        r.said.lines().collect::<Vec<_>>(),
-        [
-            "collect.sh: an ordinary file is at events.fifo, where eslogger's pipe belongs; making the pipe again and starting eslogger again",
-            "rm: events.fifo: Permission denied",
-            "collect.sh: events.fifo could not be made a FIFO; install the event level again",
-        ]
+        said[2],
+        "collect.sh: events.fifo could not be moved aside to events.fifo.aside; install the event level again"
     );
     assert_eq!(r.started, "");
     assert_eq!(
         std::fs::read_to_string(run.join("events.fifo")).unwrap(),
         "x"
     );
+    assert!(aside(&run.join("events.fifo")).symlink_metadata().is_err());
 }
 
 #[test]
-fn when_launchctl_fails_the_collector_says_what_it_returned_removes_the_pipe_and_stops_and_the_next_start_repairs_again()
+fn when_starting_eslogger_again_fails_the_file_is_back_at_its_path_no_pipe_is_left_and_the_next_start_repairs()
  {
-    // A pipe left where launchctl could not start eslogger again would have no writer: the
-    // eslogger that wrote into the removed file could go on writing into it, and every later
-    // start would find the pipe and wait on it. So the collector says in one line what
-    // launchctl returned, with what it printed, and the way out, removes the pipe it made and
-    // stops; the next start finds nothing there and makes the whole repair again. The path
-    // begins with a hyphen, which rm takes as a path both times.
-    use std::os::unix::fs::FileTypeExt;
-    let dir = Dir::new("pipe-launchctl-fails");
-    let fifo = dir.0.join("run/-events.fifo");
-    let r = collect_where(&dir, "-events.fifo", |_| {}, 5, "");
-    assert_eq!(r.code, Some(66), "{}", r.said);
-    assert_eq!(
-        r.said,
-        format!(
-            "collect.sh: nothing is at -events.fifo, where eslogger's pipe belongs; making the pipe again and starting eslogger again\ncollect.sh: launchctl {KICKSTART} returned 5: an invented refusal on two lines; the pipe is removed again so that the next start tries again; if this goes on, install the event level again\n"
-        )
-    );
-    assert_eq!(r.started, format!("{KICKSTART} with the pipe\n"));
-    assert!(fifo.symlink_metadata().is_err());
-    assert_eq!(r.written, "");
-
+    // The ordinary file is never removed before eslogger has been started again and let go of
+    // it: until then it is only aside. When launchctl fails, the collector says in one line what
+    // it returned, with what it printed, and the way out; it moves the file back, the same file
+    // eslogger may still be writing, or where there was none it removes the pipe, and stops. A
+    // pipe left with no writer would let every later start wait on it. The next start finds
+    // what was there and makes the whole repair again.
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let sent = full(1, &["ls"], token(402)).to_string();
-    let r = collect_where(&dir, "-events.fifo", |_| {}, 0, &sent);
-    assert_eq!(r.code, Some(0), "{}", r.said);
-    assert_eq!(
-        r.said,
-        "collect.sh: nothing is at -events.fifo, where eslogger's pipe belongs; making the pipe again and starting eslogger again\n"
-    );
-    assert_eq!(r.started, format!("{KICKSTART} with the pipe\n"));
-    assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
-    assert_eq!(
-        r.written,
-        format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT))
-    );
+    let text = format!("{sent}\n");
+    for (found, file) in [("nothing", false), ("an ordinary file", true)] {
+        let dir = Dir::new("pipe-launchctl-fails");
+        let fifo = dir.0.join("run/-events.fifo");
+        std::fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+        let f = file.then(|| held(&fifo, &text));
+        let r = collect_where(&dir, "-events.fifo", |_| {}, &[("RETURNS", "5")], "");
+        assert_eq!(r.code, Some(66), "{found}: {}", r.said);
+        assert_eq!(
+            r.said,
+            format!("{}\n{}\n", repairing(found, "-events.fifo"), start_failed())
+        );
+        let at_start = if file { " and the file aside" } else { "" };
+        assert_eq!(r.started, format!("{KICKSTART} with the pipe{at_start}\n"));
+        assert!(aside(&fifo).symlink_metadata().is_err(), "{found}");
+        assert_eq!(r.written, "");
+        match &f {
+            Some(f) => assert!(is_the_file(&fifo, f, &text)),
+            None => assert!(fifo.symlink_metadata().is_err()),
+        }
+
+        let r = collect_where(&dir, "-events.fifo", |_| {}, &[], &sent);
+        assert_eq!(r.code, Some(0), "{found}: {}", r.said);
+        assert_eq!(r.said, repairing(found, "-events.fifo") + "\n");
+        assert_eq!(r.started, format!("{KICKSTART} with the pipe{at_start}\n"));
+        assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
+        assert!(aside(&fifo).symlink_metadata().is_err(), "{found}");
+        if let Some(f) = &f {
+            assert_eq!(f.metadata().unwrap().nlink(), 0);
+        }
+        assert_eq!(
+            r.written,
+            format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT))
+        );
+    }
+}
+
+#[test]
+fn when_the_pipe_cannot_be_made_what_was_at_its_path_is_back_and_nothing_is_started() {
+    // As on a full disk: mkfifo fails, after the file was moved aside or with nothing there. A
+    // file goes back to its path, nothing else is said or moved, eslogger is not started again,
+    // and the next start tries again.
+    for (found, file) in [("nothing", false), ("an ordinary file", true)] {
+        let dir = Dir::new("pipe-mkfifo-fails");
+        let fifo = dir.0.join("run/-events.fifo");
+        std::fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+        let f = file.then(|| held(&fifo, "x\n"));
+        let r = collect_where(&dir, "-events.fifo", |_| {}, &[("MKFIFO_FAILS", "1")], "");
+        assert_eq!(r.code, Some(66), "{found}: {}", r.said);
+        assert_eq!(
+            r.said,
+            format!(
+                "{}\nmkfifo: an invented failure\ncollect.sh: -events.fifo could not be made a FIFO; install the event level again\n",
+                repairing(found, "-events.fifo")
+            )
+        );
+        assert_eq!(r.started, "", "{found}");
+        match &f {
+            Some(f) => assert!(is_the_file(&fifo, f, "x\n")),
+            None => assert!(fifo.symlink_metadata().is_err()),
+        }
+        assert!(aside(&fifo).symlink_metadata().is_err(), "{found}");
+    }
+}
+
+#[test]
+fn a_file_aside_beside_the_pipe_is_a_repair_not_finished_eslogger_is_started_again_and_the_file_removed_only_then()
+ {
+    // The filter was stopped between the steps of a repair, after the pipe was made and before
+    // the file aside was removed. The next start says so, starts eslogger again once, removes the
+    // file aside and collects. When that start fails, the file goes back to the pipe's path in
+    // place of the pipe, as if the repair had not begun.
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let sent = full(1, &["ls"], token(402)).to_string();
+    let not_finished = "collect.sh: an ordinary file is aside at events.fifo.aside, from a repair that did not finish; starting eslogger again\n";
+    for fails in [false, true] {
+        let dir = Dir::new("pipe-aside");
+        let fifo = dir.0.join("run/events.fifo");
+        std::fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+        let made = Command::new("/usr/bin/mkfifo").arg(&fifo).status().unwrap();
+        assert!(made.success());
+        let ino = std::fs::metadata(&fifo).unwrap().ino();
+        let f = held(&aside(&fifo), "x\n");
+        let env: &[(&str, &str)] = if fails { &[("RETURNS", "5")] } else { &[] };
+        let line = if fails { "" } else { sent.as_str() };
+        let r = collect_where(&dir, "events.fifo", |_| {}, env, line);
+        assert_eq!(
+            r.started,
+            format!("{KICKSTART} with the pipe and the file aside\n")
+        );
+        assert!(aside(&fifo).symlink_metadata().is_err(), "{fails}");
+        if fails {
+            assert_eq!(r.code, Some(66), "{}", r.said);
+            assert_eq!(r.said, format!("{not_finished}{}\n", start_failed()));
+            assert!(is_the_file(&fifo, &f, "x\n"));
+            assert_eq!(r.written, "");
+        } else {
+            assert_eq!((r.code, r.said.as_str()), (Some(0), not_finished));
+            assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
+            assert_eq!(std::fs::metadata(&fifo).unwrap().ino(), ino);
+            assert_eq!(f.metadata().unwrap().nlink(), 0);
+            assert_eq!(
+                r.written,
+                format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT))
+            );
+        }
+    }
 }
 
 #[test]

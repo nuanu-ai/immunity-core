@@ -25,15 +25,21 @@
 # a folder only root can write. It collects, and acts on two things of its own and nothing
 # else: its pipe, at the path it is given, and the sensor's job, SENSOR. Where launchd finds no
 # pipe at the sensor's StandardOutPath it makes an ordinary file, and eslogger writes its whole
-# messages into it, environments included, with no cap. So when nothing or an ordinary file is
-# at that path, this script removes the file, makes the pipe and has launchd start eslogger
-# again; only then does eslogger let go of the file and its space is freed. The pipe comes
-# first: in the other order launchd can make the ordinary file again. When launchd cannot start
-# eslogger again, the pipe is removed and the script exits, so the next start, no sooner than
-# its ThrottleInterval, finds nothing there and tries the whole repair again: a pipe left with no
-# writer would let every later start read it and wait. A daemon makes its own
-# runtime pipe at start and trusts nothing an earlier run left, as systemd's RuntimeDirectory
-# does. A folder, a link or a device at that path is refused and left as it is.
+# messages into it, environments included, with no cap. So when an ordinary file is at that
+# path, this script moves it aside to the same path with ".aside" added, makes the pipe, has
+# launchd start eslogger again, and only once that start succeeded removes the file aside;
+# eslogger lets go of the file, and its space is freed, only when it is started again. The pipe
+# comes first: in the other order launchd can make the ordinary file again. With nothing at the
+# path it does the same without a file to move. A file aside with the pipe in place is a repair
+# an earlier run did not finish, and eslogger is started again for it. Any failure on the way
+# moves a file aside back to the path, or where there is none removes the pipe, and exits, so
+# the next start, no sooner than its ThrottleInterval, finds the file or nothing and tries
+# again; a failure before the pipe is made leaves the path as it was found. So the file is never
+# removed before eslogger has let go of it, a failure leaves it at its path, and no pipe is left
+# without a writer for later starts to wait on. A daemon makes its own runtime pipe at start and trusts nothing an earlier run
+# left, as systemd's RuntimeDirectory does. A folder, a link or a device at the path, or
+# anything but an ordinary file aside, is refused and left as it is. The usual start, a pipe and
+# nothing aside, changes nothing.
 # When eslogger stops, the pipe ends and so does this script; launchd starts it again, no
 # sooner than its ThrottleInterval.
 umask 077
@@ -49,6 +55,8 @@ fi
 lib=$1
 fifo=$2
 log=$3
+# Where an ordinary file found at the pipe's path waits until eslogger has been started again.
+aside=$fifo.aside
 if [ -L "$fifo" ]; then
     found=
 elif [ -p "$fifo" ]; then
@@ -60,25 +68,46 @@ elif [ -e "$fifo" ]; then
 else
     found=nothing
 fi
+if [ -L "$aside" ] || { [ -e "$aside" ] && [ ! -f "$aside" ]; }; then
+    echo "collect.sh: $aside is not an ordinary file; install the event level again" >&2
+    exit 66
+fi
 case $found in
-pipe) ;;
 '')
     echo "collect.sh: $fifo is not a FIFO; install the event level again" >&2
     exit 66
     ;;
+pipe)
+    [ ! -f "$aside" ] ||
+        echo "collect.sh: an ordinary file is aside at $aside, from a repair that did not finish; starting eslogger again" >&2
+    ;;
 *)
     echo "collect.sh: $found is at $fifo, where eslogger's pipe belongs; making the pipe again and starting eslogger again" >&2
-    /bin/rm -f -- "$fifo" && /usr/bin/mkfifo -m 600 -- "$fifo" || {
+    if [ -f "$fifo" ]; then
+        /bin/mv -f -- "$fifo" "$aside" || {
+            echo "collect.sh: $fifo could not be moved aside to $aside; install the event level again" >&2
+            exit 66
+        }
+    fi
+    /usr/bin/mkfifo -m 600 -- "$fifo" || {
+        [ ! -f "$aside" ] || /bin/mv -f -- "$aside" "$fifo"
         echo "collect.sh: $fifo could not be made a FIFO; install the event level again" >&2
-        exit 66
-    }
-    said=$(/bin/launchctl kickstart -k "system/$SENSOR" 2>&1) || {
-        echo "collect.sh: launchctl kickstart -k system/$SENSOR returned $?: $(printf '%s' "$said" | /usr/bin/tr '\n' ' '); the pipe is removed again so that the next start tries again; if this goes on, install the event level again" >&2
-        /bin/rm -f -- "$fifo"
         exit 66
     }
     ;;
 esac
+if [ "$found" != pipe ] || [ -f "$aside" ]; then
+    said=$(/bin/launchctl kickstart -k "system/$SENSOR" 2>&1) || {
+        echo "collect.sh: launchctl kickstart -k system/$SENSOR returned $?: $(printf '%s' "$said" | /usr/bin/tr '\n' ' '); the pipe is removed and a file aside put back, so that the next start tries again; if this goes on, install the event level again" >&2
+        if [ -f "$aside" ]; then
+            /bin/mv -f -- "$aside" "$fifo"
+        else
+            /bin/rm -f -- "$fifo"
+        fi
+        exit 66
+    }
+    /bin/rm -f -- "$aside"
+fi
 if [ ! -d "$log" ]; then
     echo "collect.sh: $log is not a folder; install the event level again" >&2
     exit 66
