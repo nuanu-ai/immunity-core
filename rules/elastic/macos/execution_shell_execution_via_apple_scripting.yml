@@ -1,0 +1,45 @@
+title: "Shell Execution via Apple Scripting, step 1"
+id: "74ea4c64-d7b8-57c4-a9af-a34ec7a32ba7"
+status: "test"
+description: "Step 1 of the sequence Shell Execution via Apple Scripting."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/execution_shell_execution_via_apple_scripting.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["osascript"]}
+  s2: {"process.args|contains|cased": ["\u0000-e\u0000"]}
+  condition: "(s1 and s2)"
+elastic: {"rule_id": "74ea4c64-d7b8-57c4-a9af-a34ec7a32ba7", "query_sha256": "90f30bc225bc35a2df016d7cdddfa926314479388bf9d01c6051e1250c5d3729", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["process_started"], "null_sensitive": [], "folded_fields": [], "step_keys": ["host.id", "process.entity_id"]}
+---
+title: "Shell Execution via Apple Scripting, step 2"
+id: "88598b5d-480d-5217-bd2b-27fcc886e8de"
+status: "test"
+description: "Step 2 of the sequence Shell Execution via Apple Scripting."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/execution_shell_execution_via_apple_scripting.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["sh", "bash", "zsh"]}
+  s2: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s3: {"process.command_line": ["*curl*", "*pbpaste*", "*http*", "*chmod*", "*nscurl*"]}
+  condition: "(s1 and s2 and s3)"
+elastic: {"rule_id": "88598b5d-480d-5217-bd2b-27fcc886e8de", "query_sha256": "9339abdf5b4d69db57b461e77fb171f7d29a4b4be2ba344973ba7cf8e04f9c51", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["process_started"], "null_sensitive": [], "folded_fields": [], "step_keys": ["host.id", "process.parent.entity_id"]}
+---
+title: "Shell Execution via Apple Scripting"
+id: "d461fac0-43e8-49e2-85ea-3a58fe120b4f"
+status: "test"
+description: "Identifies the execution of the shell process (sh) via scripting (JXA or AppleScript). Adversaries may use the\ndoShellScript functionality in JXA or do shell script in AppleScript to execute system commands."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/execution_shell_execution_via_apple_scripting.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2020-12-07"
+modified: "2026-09-18"
+tags: ["attack.t1059.002", "attack.t1059.004"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["74ea4c64-d7b8-57c4-a9af-a34ec7a32ba7", "88598b5d-480d-5217-bd2b-27fcc886e8de"]
+  group-by: ["host.id", "key_2"]
+  timespan: "10s"
+  aliases: {"key_2": {"74ea4c64-d7b8-57c4-a9af-a34ec7a32ba7": "process.entity_id", "88598b5d-480d-5217-bd2b-27fcc886e8de": "process.parent.entity_id"}}
+level: "medium"
+elastic: {"rule_id": "d461fac0-43e8-49e2-85ea-3a58fe120b4f", "severity": "medium", "risk_score": 47, "query_sha256": "57f1294b8c04c79ca18461ce4610fdf8c2d56eed8577ac3345912cad75711b06", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 10000, "in_part_missing_fields": []}

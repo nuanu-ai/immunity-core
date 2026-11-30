@@ -14084,8 +14084,10 @@ fn each_link_on_the_summary_shows_what_its_label_says_first_thing_on_arrival() {
 #[test]
 fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_while_nothing_feeds_them()
  {
-    /// The rules checked in full that read a program start's parent.
-    const PARENT_RULES: usize = 60;
+    /// The rules for program starts checked in full that wait for a line that says who each
+    /// process is: 60 that read a program start's parent and 14 sequences keyed by who a
+    /// process is.
+    const PARENT_RULES: usize = 60 + 14;
     // The pages list the published rules. While the event level does not run nothing
     // feeds them program starts: no page says a rule is watching, a rule that is not checked
     // is never listed among the checked, and the counts are the status's. Once it runs, the
@@ -14182,8 +14184,9 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
         ),
         "{r}"
     );
-    // Beside the rules for files, the rules that read a program start's parent do not watch:
-    // this earlier collector's line does not keep who each process is, by which it is found.
+    // Beside the rules for files, the rules that read a program start's parent, or key a
+    // sequence by who a process is, do not watch: this earlier collector's line does not keep
+    // who each process is.
     let not_watching = r["not_watching"].as_array().unwrap();
     let not_kept = (not_watching.iter())
         .filter(|w| {
@@ -14201,11 +14204,11 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
         .find(|(p, _)| p.ends_with("view/rules.html"))
         .unwrap()
         .1;
-    let told = "The event level is on, so 112 of them are watching every program start on this Mac, and 28 more are checked in part. The 11 rules for files created or renamed are not watching: the collector installed here records program starts only, and installing the event level again adds file events. In the last day they matched 1 time.";
+    let told = "The event level is on, so 114 of them are watching every program start on this Mac, and 31 more are checked in part. The 15 rules for files created or renamed are not watching: the collector installed here records program starts only, and installing the event level again adds file events. In the last day they matched 1 time.";
     let text = &page[page.find("<main>").unwrap()..];
     assert!(text.contains(told), "{text}");
-    // Watching is said twice above, and each rule for file events, and each that reads a parent,
-    // says it does not.
+    // Watching is said twice above, and each rule for file events, and each that waits for who a
+    // process is, says it does not.
     let unwatched = "<p class=\"missing\">Not watching on this Mac: the collector installed here records program starts only.";
     assert_eq!(text.matches(unwatched).count(), n(&r["file_rules"]));
     assert_eq!(
@@ -14216,7 +14219,7 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
     let summary = section(&pages[0].1, "as-it-happens");
     assert!(
         summary
-            .contains("<span class=\"st\">Rules watching now</span><span class=\"sv\" data-live=\"watching\">112</span>"),
+            .contains("<span class=\"st\">Rules watching now</span><span class=\"sv\" data-live=\"watching\">114</span>"),
         "{summary}"
     );
     assert!(!summary.contains("data-live=\"files\""), "{summary}");
@@ -14320,12 +14323,12 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
         .find(|(p, _)| p.ends_with("view/rules.html"))
         .unwrap()
         .1;
-    let told = "The event level is on, so 183 of them are watching this Mac: 172 every program start and 11 every file created or renamed; 28 more are checked in part.";
+    let told = "The event level is on, so 203 of them are watching this Mac: 188 every program start and 15 every file created or renamed; 31 more are checked in part.";
     assert!(page.contains(told), "{page}");
     assert!(!page.contains(unwatched), "{page}");
     let summary = section(&pages[0].1, "as-it-happens");
     assert!(
-        summary.contains("data-live=\"watching\">183</span>")
+        summary.contains("data-live=\"watching\">203</span>")
             && summary.contains(
                 "<span class=\"ss\" data-live=\"files\">1 file event checked in the last day</span>"
             ),

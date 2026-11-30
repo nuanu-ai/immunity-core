@@ -1,0 +1,40 @@
+title: "Potential Execution via VS Code Tasks, step 1"
+id: "968a8e55-57f5-502b-9b5a-554492d46266"
+status: "test"
+description: "Step 1 of the sequence Potential Execution via VS Code Tasks."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/initial_access_potential_execution_via_vs_code_tasks.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "file_event"}
+detection:
+  s1: {"event.action|cased": ["creation", "modification"]}
+  s2: {"file.name|cased": ["tasks.json"]}
+  s3: {"process.name|cased": ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "Google Chrome", "Google Chrome Helper", "Chromium", "Chromium Helper", "firefox", "Firefox", "Safari", "SafariTP", "Brave Browser", "Opera", "Vivaldi", "Arc", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "firefox", "firefox-esr", "brave-browser", "opera", "vivaldi-bin", "7z.exe", "7zFM.exe", "7zG.exe", "winrar.exe", "tar", "unzip.exe", "winscp.exe", "unzip", "tar", "bsdtar", "curl", "wget", "git", "git.exe", "gh", "gh.exe", "npm", "npm.exe", "node", "node.exe", "pip", "pip3", "python", "python3", "python.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe", "bash", "zsh", "sh", "fish", "dash"]}
+  s4: {"file.path": ["/*/.vscode/tasks.json"]}
+  condition: "(s1 and s2 and s3 and s4)"
+elastic: {"rule_id": "968a8e55-57f5-502b-9b5a-554492d46266", "query_sha256": "2f5d0ce505e3d3d159f9c3c4b00a4d582cf0a9641d5d8639314a5dd7b0ef1ed0", "kinds": ["create"], "in_part_missing_fields": ["needs_events modification", "backslash_in_wildcard file.path: ?:\\*\\.vscode\\tasks.json"], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": []}
+---
+title: "Potential Execution via VS Code Tasks, step 2"
+id: "6201f25d-b9c7-5640-943b-9f880c789b23"
+status: "test"
+description: "Step 2 of the sequence Potential Execution via VS Code Tasks."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/initial_access_potential_execution_via_vs_code_tasks.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["code", "cursor", "Code.exe", "Cursor.exe", "codium", "VSCodium.exe", "windsurf", "Windsurf.exe"]}
+  s2: {"process.args|contains|cased": ["\u0000.\u0000"]}
+  condition: "(s1 and s2)"
+elastic: {"rule_id": "6201f25d-b9c7-5640-943b-9f880c789b23", "query_sha256": "9fe0927ec35bb6c21343c5c0f4dfe9b0f5f5aa0be660e1ef6c961c78cdc6d935", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["start"], "null_sensitive": [], "folded_fields": [], "step_keys": []}
+---
+title: "Potential Execution via VS Code Tasks"
+id: "ad058e28-8504-4bfe-9b91-22d24d903ede"
+status: "test"
+description: "Identifies creation or modification of a .vscode/tasks.json file followed by opening the current project in a short\ntime. Threat actors distribute malicious repositories that embed autorun task configurations to phish for credentials or\nexecute payloads when a developer opens the project in Visual Studio Code."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/initial_access_potential_execution_via_vs_code_tasks.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1195.001", "attack.t1566.002"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["968a8e55-57f5-502b-9b5a-554492d46266", "6201f25d-b9c7-5640-943b-9f880c789b23"]
+  timespan: "30s"
+elastic: {"rule_id": "ad058e28-8504-4bfe-9b91-22d24d903ede", "severity": null, "risk_score": null, "query_sha256": "6dbdac1e4c5b32752b2f1d41e446eb019d31ef3313189774f4a8cd44aa7f2fac", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 30000, "in_part_missing_fields": ["step 1 needs_events modification", "step 1 backslash_in_wildcard file.path: ?:\\*\\.vscode\\tasks.json"], "version": "1.0.3", "actions_ignored": ["kill_process process.entity_id", "kill_process process.entity_id", "kill_process process.parent.entity_id", "kill_process process.parent.entity_id"]}

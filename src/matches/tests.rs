@@ -73,7 +73,10 @@ fn paging_tells_what_arrives_as_the_core_s_latest_reading_stored_it() {
     // with the clock ahead. What `collector` and `unevaluated` say arrives is the core's
     // latest reading, on every page.
     let rules = crate::sigma::testing::process_kept();
-    for (tag, files, said) in [
+    // The pages: one for each match and each start a rule could not judge. The earlier
+    // collector's three starts carry no parent token, so a shipped sequence keyed by the parent
+    // judges none of them (`by_lines`).
+    for (tag, files, said, pages_of) in [
         (
             "downgrade",
             [
@@ -85,6 +88,7 @@ fn paging_tells_what_arrives_as_the_core_s_latest_reading_stored_it() {
                 vec![],
                 1,
             ),
+            9,
         ),
         (
             "clock",
@@ -93,6 +97,7 @@ fn paging_tells_what_arrives_as_the_core_s_latest_reading_stored_it() {
                 ("exec-20261004T000013-20261004T010000.jsonl", "null", 100),
             ],
             (vec![], vec!["identity"], 0),
+            6,
         ),
     ] {
         let (dir, root) = installed_root(&format!("page-{tag}"));
@@ -129,13 +134,13 @@ fn paging_tells_what_arrives_as_the_core_s_latest_reading_stored_it() {
                 "{tag} page {pages}: {:?}",
                 c.arriving
             );
-            assert_eq!(answer.unevaluated.len(), said.2, "{tag} page {pages}");
+            assert_eq!(by_lines(&answer).len(), said.2, "{tag} page {pages}");
             if !answer.more {
                 break;
             }
             after = answer.continue_after;
         }
-        assert_eq!(pages, 6, "{tag}");
+        assert_eq!(pages, pages_of, "{tag}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -217,10 +222,24 @@ fn quiet(a: &v1::Matches) -> bool {
 /// The rule of `process_kept`, which reads the script, as `unevaluated` names it: why, and
 /// in which words.
 fn named(a: &v1::Matches) -> Vec<(i32, Option<&str>)> {
-    a.unevaluated
+    by_lines(a)
         .iter()
         .map(|u| (u.reason, u.detail_text.as_deref()))
         .collect()
+}
+
+/// What `unevaluated` names by what the lines carry, without the rules named for starts they
+/// could not judge: a shipped sequence keyed by the parent judges no start an earlier collector
+/// wrote, which carries no parent token, and is named apart (`ParentNotKnown`).
+fn by_lines(a: &v1::Matches) -> Vec<&v1::Unevaluated> {
+    let apart = v1::UnevaluatedReason::ParentNotKnown as i32;
+    a.unevaluated.iter().filter(|u| u.reason != apart).collect()
+}
+
+/// The line, as written five minutes on: past the shadow the start of the log opens, as long as
+/// the longest span of a sequence rule and a second, in which no answer is quiet.
+fn past_the_shadow(line: String) -> String {
+    line.replace("2026-10-04T00:00:02.000002Z", "2026-10-04T00:05:02.000002Z")
 }
 
 #[test]
@@ -241,7 +260,13 @@ fn a_quiet_answer_rests_on_the_lines_counted_after_the_place_and_not_on_an_older
     let store = dir.join("store.db");
     core_reads(&store, &root);
     let first = ask(&rules, &store, &root, None);
-    assert!(quiet(&first), "{first:?}");
+    // Nothing named and nothing matched; it is not quiet only for the shadow at the start of
+    // the log (`past_the_shadow`).
+    assert!(
+        first.matches.is_empty() && first.unevaluated.is_empty(),
+        "{first:?}"
+    );
+    assert!(first.evaluated.as_ref().unwrap().sequence_shadowed > 0);
     assert!(ask(&signer(), &store, &root, None).unevaluated.is_empty());
     let earlier = git(3, "old") + &git(4, "old") + &created("old");
     log_file(
@@ -278,7 +303,7 @@ fn a_quiet_answer_rests_on_the_lines_counted_after_the_place_and_not_on_an_older
     let place = ask(&rules, &store, &root, Some(&place))
         .continue_after
         .unwrap();
-    let text = text + &git(7, "kept") + &git(8, "kept");
+    let text = text + &past_the_shadow(git(7, "kept")) + &past_the_shadow(git(8, "kept"));
     log_file(&root, later, &text, 40);
     core_reads_at(&store, &root, NOW + 30);
     let after = ask(&rules, &store, &root, Some(&place));
@@ -322,7 +347,7 @@ fn a_group_filled_on_some_lines_by_nature_is_judged_by_the_core_s_latest_reading
     core_reads(&store, &root);
     let place = ask(&rules, &store, &root, None).continue_after.unwrap();
     let null = |seq: u64| {
-        git(seq, "kept")
+        past_the_shadow(git(seq, "kept"))
             .replace(
                 r#""script":{"path":"/Users/example/run.sh"}"#,
                 r#""script":null"#,
@@ -463,8 +488,9 @@ fn the_queue_hands_over_a_rule_that_reads_what_its_lines_do_not_give_as_judging_
     let args = args(&dir.join("store.db"), &root, None, LIMIT);
     let rules = crate::sigma::testing::process_kept();
     let unevaluated_why = |answer: &v1::Matches| {
-        assert_eq!(answer.unevaluated.len(), 1, "{:?}", answer.unevaluated);
-        let u = &answer.unevaluated[0];
+        let u = by_lines(answer);
+        assert_eq!(u.len(), 1, "{:?}", answer.unevaluated);
+        let u = u[0];
         assert_eq!(
             (u.reason, u.fields_text.clone()),
             (
@@ -843,7 +869,7 @@ fn with_a_watcher_current_and_nothing_lost_an_answer_with_no_match_is_quiet() {
     log_file(&root, NAME, &text, 200);
     core_reads_at(&dir.join("store.db"), &root, NOW + 10);
     let place = asked(&dir, &root, place.as_deref(), LIMIT, NOW + 10).continue_after;
-    log_file(&root, NAME, &(text + &git(5, "kept")), 100);
+    log_file(&root, NAME, &(text + &past_the_shadow(git(5, "kept"))), 100);
     core_reads_at(&dir.join("store.db"), &root, NOW + 20);
     // Over rules that all judge here, so that `unevaluated` is empty.
     let args = args(&dir.join("store.db"), &root, place.as_deref(), LIMIT);

@@ -300,6 +300,16 @@ fn start(seq: u64, time: &str, parent: &str, image: &str, args: &[&str]) -> Stri
     ) + "\n"
 }
 
+/// The lines with their parent token naming launchd. A start without a parent token leaves a
+/// shipped sequence keyed by the parent not judged, a row of the record of its own beside each
+/// match, which a test that counts matches or pages does not count.
+fn to_launchd(lines: &str) -> String {
+    lines.replace(
+        r#""ppid":401,"#,
+        r#""parent_audit_token":{"pid":1,"pidversion":1},"ppid":401,"#,
+    )
+}
+
 /// A program start that Binary Padding matches.
 fn dd(seq: u64) -> String {
     start(seq, T0, "/bin/sh", "/bin/dd", &DD)
@@ -1358,7 +1368,7 @@ fn a_line_read_with_no_finding_says_so_and_a_store_without_the_record_fails_and_
     let dir = Dir::new("unrecorded");
     dir.install();
     dir.run();
-    dir.append(H00, &(dd(1) + &git(2)));
+    dir.append(H00, &to_launchd(&(dd(1) + &git(2))));
     dir.run();
     let [first] = <[String; 1]>::try_from(dir.findings_of(PADDING)).unwrap();
     assert_eq!(raised_of(&dir.matches(&[])), [to(&first, "open")]);
@@ -1368,7 +1378,7 @@ fn a_line_read_with_no_finding_says_so_and_a_store_without_the_record_fails_and_
         .unwrap();
     assert_eq!(raised_of(&dir.matches(&[])), [r("no_finding")]);
     // A file the reading no longer finds takes its record with it.
-    dir.append(H00, &dd(3));
+    dir.append(H00, &to_launchd(&dd(3)));
     dir.run();
     let count = || -> i64 {
         store
@@ -1376,7 +1386,7 @@ fn a_line_read_with_no_finding_says_so_and_a_store_without_the_record_fails_and_
             .unwrap()
     };
     assert_eq!(count(), 2);
-    dir.append(H01, &git(4));
+    dir.append(H01, &to_launchd(&git(4)));
     dir.tidy_away(H00);
     dir.run();
     assert_eq!(count(), 0);
@@ -1866,7 +1876,8 @@ fn no_collector_and_no_log_is_an_answer_that_says_so_and_names_the_rules_that_ju
         .iter()
         .filter(|u| u["reason"] == "not_collected")
         .collect();
-    assert_eq!(not_collected.len(), 15, "{m:#}");
+    // 15 rules over file events and 7 sequences with a step over them.
+    assert_eq!(not_collected.len(), 22, "{m:#}");
     assert!(
         not_collected
             .iter()
@@ -2252,8 +2263,9 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
         .iter()
         .filter(|u| u["reason"] == "not_collected")
         .collect();
-    // The rules for file events, and the rules that read a program start's parent, which only a
-    // collector that keeps who each process is lets the core find.
+    // The rules for file events and the sequences with a step over them, and the rules that read
+    // a program start's parent or key a sequence by who a process is, which only a collector
+    // that keeps who each process is lets the core find.
     let by_detail = |detail: &str| {
         not_collected
             .iter()
@@ -2270,12 +2282,14 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
                 "the lines the collector installed here writes do not carry it: it is an earlier collector, and installing the event level again adds it"
             ),
         ),
-        (15 + 78, 15, 78),
+        (22 + 92, 22, 92),
         "{not_collected:#?}"
     );
     // Installed as today, the rules for file events judge, and only the rules in part, the
     // upstream rules a translated set did not take and, while the lines read are an earlier
-    // collector's, the rules that read a parent are named, each with its reason.
+    // collector's, the rules that read a parent or key a sequence by who a process is are named,
+    // each with its reason, and the sequence keyed by the parent that could not judge the
+    // earlier collector's starts, which carry no parent token.
     dir.install();
     let m = dir.matches(&[]);
     assert_eq!(m["collector"]["file_events_collected"], true);
@@ -2288,14 +2302,15 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
         [
             ("backslash_in_wildcard", 4),
             ("function", 1),
-            ("in_part", 10),
+            ("in_part", 11),
             ("needs_events", 23 + 42),
             ("needs_fields", 11 + 57),
             ("never_true", 4),
-            ("not_collected", 78),
+            ("not_collected", 97),
             ("not_eql", 40),
+            ("parent_not_known", 1),
             ("regex", 1 + 1),
-            ("sequence", 30 + 109),
+            ("sequence", 23 + 93),
             ("spans_kinds", 1 + 1),
             ("unsupported", 2),
         ]
@@ -2722,8 +2737,8 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
             .collect::<Vec<_>>(),
         [
             (json!("sigma"), json!(75), json!(0)),
-            (json!("elastic"), json!(75), json!(110)),
-            (json!("elastic-behaviour"), json!(61), json!(217)),
+            (json!("elastic"), json!(82), json!(103)),
+            (json!("elastic-behaviour"), json!(77), json!(201)),
         ]
     );
     let not_evaluated: Vec<Value> = rules["not_evaluated"]
@@ -2732,7 +2747,7 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
         .iter()
         .map(flat)
         .collect();
-    assert_eq!(not_evaluated.len(), 110 + 217);
+    assert_eq!(not_evaluated.len(), 103 + 201);
     assert!(
         not_evaluated
             .iter()
@@ -2754,7 +2769,7 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
             ("needs_fields", 57),
             ("never_true", 4),
             ("regex", 1),
-            ("sequence", 109),
+            ("sequence", 93),
             ("spans_kinds", 1),
             ("unsupported", 2),
         ]
@@ -2794,7 +2809,8 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
         ),
         (
             &json!("sequence"),
-            &json!("Sequence"),
+            // What blocks it, step by step, in the translation's words.
+            &json!("step 1 needs_events file: open; step 2 needs_events file: modification"),
             &json!("elastic:a0fbd7a9-1923-4e05-92df-b484168f17bc")
         )
     );
@@ -2839,7 +2855,9 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
     )
     .unwrap();
     assert!(
-        plain.contains("  not evaluated  correlates a sequence of events (Sequence)"),
+        plain.contains(
+            "  not evaluated  correlates a sequence of events (step 1 needs_events file: open; step 2 needs_events file: modification)"
+        ),
         "{plain}"
     );
     // The reasons the behaviour rules' translation added, each in its own words.
@@ -2910,7 +2928,7 @@ fn a_rule_a_translated_set_did_not_take_is_named_with_its_reason_and_what_the_tr
             "level": "high",
             "reason": "sequence",
             "fields_text": [],
-            "detail_text": "Sequence",
+            "detail_text": "step 1 needs_events file: open; step 2 needs_events file: modification",
             "source": "elastic",
             "set": "Elastic's detection rules",
             "starts": null,
@@ -3192,7 +3210,7 @@ fn arguments_are_given_whole_each_in_its_own_string_and_only_in_text_fields() {
     let spaced = format!("{marker} with spaces");
     dir.append(
         H00,
-        &start(
+        &to_launchd(&start(
             1,
             T0,
             "/bin/sh",
@@ -3205,7 +3223,7 @@ fn arguments_are_given_whole_each_in_its_own_string_and_only_in_text_fields() {
                 "esc\u{1b}[31m",
                 "count=1",
             ],
-        ),
+        )),
     );
     let m = dir.matches(&[]);
     assert_eq!(rules_of(&m), [PADDING]);
@@ -3278,7 +3296,7 @@ fn the_limit_holds_and_more_says_when_it_cut() {
     for seq in 1..=5 {
         text.push_str(&dd(seq));
     }
-    dir.append(H00, &text);
+    dir.append(H00, &to_launchd(&text));
     let m = dir.matches(&["--limit", "2"]);
     assert_eq!(
         (m["matches"].as_array().unwrap().len(), &m["more"]),
@@ -3296,7 +3314,7 @@ fn the_limit_holds_and_more_says_when_it_cut() {
     // of an hour leaves the next hour's; a line still being written is not more.
     assert_eq!(dir.matches(&["--limit", "5"])["more"], false);
     std::thread::sleep(Duration::from_millis(20));
-    dir.append(H01, &dd(6));
+    dir.append(H01, &to_launchd(&dd(6)));
     assert_eq!(dir.matches(&["--limit", "5"])["more"], true);
     dir.append(H01, r#"{"schema_version":1,"seq_num":7"#);
     let m = dir.matches(&["--limit", "6"]);
@@ -3342,7 +3360,7 @@ fn a_busy_hour_is_given_in_answers_of_about_a_megabyte_and_long_command_lines_do
         };
         text.push_str(&line);
     }
-    dir.append(H00, &text);
+    dir.append(H00, &to_launchd(&text));
     let json = serde_json::to_vec(&dir.matches(&[])).unwrap();
     let binary = dir.matches_binary(&[]);
     let m: Value = serde_json::from_slice(&json).unwrap();
@@ -3373,7 +3391,7 @@ fn a_busy_hour_is_given_in_answers_of_about_a_megabyte_and_long_command_lines_do
             &["dd", "if=/dev/zero", &huge, "count=1"],
         ));
     }
-    long.append(H00, &text);
+    long.append(H00, &to_launchd(&text));
     let json = serde_json::to_vec(&long.matches(&[])).unwrap();
     let m: Value = serde_json::from_slice(&json).unwrap();
     println!(

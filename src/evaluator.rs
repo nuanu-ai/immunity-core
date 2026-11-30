@@ -567,8 +567,10 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    /// A program start the rule of high level that a search for passwords matches.
-    const HIGH: &str = r#"{"schema_version":1,"version":7,"seq_num":1,"global_seq_num":1,"time":"2026-10-04T00:00:02.000002Z","process":{"executable":{"path":"/bin/zsh"}},"event":{"exec":{"args":["grep","-r","password","."],"cwd":{"path":"/Users/example"},"target":{"executable":{"path":"/usr/bin/grep"},"audit_token":{"pid":402,"euid":501},"ppid":401,"signing_id":"com.apple.grep","team_id":null,"is_platform_binary":true}}}}"#;
+    /// A program start the rule of high level that a search for passwords matches. Its parent is
+    /// launchd, by its token: a start without a parent token leaves a sequence keyed by the parent
+    /// not judged, which would be a row of its own.
+    const HIGH: &str = r#"{"schema_version":1,"version":7,"seq_num":1,"global_seq_num":1,"time":"2026-10-04T00:00:02.000002Z","process":{"executable":{"path":"/bin/zsh"}},"event":{"exec":{"args":["grep","-r","password","."],"cwd":{"path":"/Users/example"},"target":{"executable":{"path":"/usr/bin/grep"},"audit_token":{"pid":402,"euid":501},"parent_audit_token":{"pid":1,"pidversion":1},"ppid":1,"signing_id":"com.apple.grep","team_id":null,"is_platform_binary":true}}}}"#;
     const NAME: &str = "exec-20261004T000013-20261004T000000.jsonl";
 
     /// A store that knows its Mac, and a system root with the collector installed and an empty

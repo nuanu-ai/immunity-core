@@ -1,0 +1,39 @@
+title: "Execution of a File Dropped by OpenSSL, step 1"
+id: "faf52465-3c8b-5982-aa77-cdcfbf504a3c"
+status: "test"
+description: "Step 1 of the sequence Execution of a File Dropped by OpenSSL."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_execution_of_a_file_dropped_by_openssl.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "file_event"}
+detection:
+  s1: {"event.action|cased": ["deletion"]}
+  s2: {"process.name|cased": ["openssl"]}
+  condition: "(not s1 and s2)"
+elastic: {"rule_id": "faf52465-3c8b-5982-aa77-cdcfbf504a3c", "query_sha256": "19ae1b9eac5ab22a74890627e43cab60f82ec576f177a7ad3a85fbf7a5492dfa", "kinds": ["create", "rename"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["file.path"]}
+---
+title: "Execution of a File Dropped by OpenSSL, step 2"
+id: "cf46823f-4abf-5b95-ae39-693176442fbb"
+status: "test"
+description: "Step 2 of the sequence Execution of a File Dropped by OpenSSL."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_execution_of_a_file_dropped_by_openssl.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s0: {"process.executable|exists": true}
+  condition: "s0"
+elastic: {"rule_id": "cf46823f-4abf-5b95-ae39-693176442fbb", "query_sha256": "4dd2b3ede179c2a8b53067ca318e59bc00bc22ab7dddfd6dc9b7fd089c78d817", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.executable"]}
+---
+title: "Execution of a File Dropped by OpenSSL"
+id: "d2017990-b448-4617-8d4a-55aa45abe354"
+status: "test"
+description: "Identifies when the OpenSSL utility creates a file followed by its execution. Malware authors may attempt to evade\ndetection and trick users into executing malicious code by encoding and encrypting their payload and placing it in a\ndisk image file. This behavior is consistent with adware or malware families such as Bundlore and Shlayer."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_execution_of_a_file_dropped_by_openssl.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1027", "attack.t1140", "attack.t1204.002"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["faf52465-3c8b-5982-aa77-cdcfbf504a3c", "cf46823f-4abf-5b95-ae39-693176442fbb"]
+  group-by: ["key_1"]
+  timespan: "60s"
+  aliases: {"key_1": {"faf52465-3c8b-5982-aa77-cdcfbf504a3c": "file.path", "cf46823f-4abf-5b95-ae39-693176442fbb": "process.executable"}}
+elastic: {"rule_id": "d2017990-b448-4617-8d4a-55aa45abe354", "severity": null, "risk_score": null, "query_sha256": "8cb3247213f262ea26d46b1043c8456b91bc40c8e3e3b692074b50c70c8b0e71", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 60000, "in_part_missing_fields": [], "version": "1.0.25", "actions_ignored": ["kill_process process.entity_id"]}

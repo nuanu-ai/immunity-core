@@ -1,0 +1,42 @@
+title: "Curl Download and OsaScript Payload Execution via Node, step 1"
+id: "95567703-02b5-5074-b002-b03053d3ba06"
+status: "test"
+description: "Step 1 of the sequence Curl Download and OsaScript Payload Execution via Node."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/command_and_control_curl_download_and_osascript_payload_execution_via_node.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.parent.name|cased": ["node"]}
+  s2: {"process.name": ["sh", "bash", "zsh", "tclsh*"]}
+  s3: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s4: {"process.args|contains": ["\u0000curl", "\u0000nscurl"]}
+  s5: {"process.name|cased": ["curl", "nscurl"]}
+  condition: "(s1 and ((s2 and s3 and s4) or s5))"
+elastic: {"rule_id": "95567703-02b5-5074-b002-b03053d3ba06", "query_sha256": "2a33fb069e7b031ee0c47ac9fe7f5ba294f35a1b9dacb5094b5e77be1dedaf07", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Curl Download and OsaScript Payload Execution via Node, step 2"
+id: "ef5673e5-bcf4-5019-a67b-37d371871be9"
+status: "test"
+description: "Step 2 of the sequence Curl Download and OsaScript Payload Execution via Node."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/command_and_control_curl_download_and_osascript_payload_execution_via_node.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["osascript"]}
+  condition: "s1"
+elastic: {"rule_id": "ef5673e5-bcf4-5019-a67b-37d371871be9", "query_sha256": "be4c9f60712ccda261a34d5a0bb0ea0e6781ae2cd1e5c7173567696bbed8732b", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Curl Download and OsaScript Payload Execution via Node"
+id: "1ef77794-f718-4bc0-a846-971c45aa00e7"
+status: "test"
+description: "Detects when curl or nscurl is executed as an argument of a shell interpreter via a node parent process. This is a\ncommon technique used by malware to download additional payloads and evade traditional defenses."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/command_and_control_curl_download_and_osascript_payload_execution_via_node.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1105"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["95567703-02b5-5074-b002-b03053d3ba06", "ef5673e5-bcf4-5019-a67b-37d371871be9"]
+  group-by: ["key_1"]
+  timespan: "30s"
+  aliases: {"key_1": {"95567703-02b5-5074-b002-b03053d3ba06": "process.entity_id", "ef5673e5-bcf4-5019-a67b-37d371871be9": "process.parent.entity_id"}}
+elastic: {"rule_id": "1ef77794-f718-4bc0-a846-971c45aa00e7", "severity": null, "risk_score": null, "query_sha256": "060ec560cca711cc1f0254e5cafe0bd2d0f808621f926d1869a5cbbed4999134", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 30000, "in_part_missing_fields": [], "version": "1.0.11", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

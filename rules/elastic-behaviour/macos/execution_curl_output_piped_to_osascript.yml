@@ -1,0 +1,42 @@
+title: "Curl Output Piped to Osascript, step 1"
+id: "12406266-7012-5d42-9bf6-bf344748671c"
+status: "test"
+description: "Step 1 of the sequence Curl Output Piped to Osascript."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_curl_output_piped_to_osascript.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["curl", "nscurl"]}
+  s2: {"process.parent.name|cased": ["bash", "sh", "zsh"]}
+  condition: "(s1 and s2)"
+elastic: {"rule_id": "12406266-7012-5d42-9bf6-bf344748671c", "query_sha256": "853570ffa7a1b2012281871b585dad8961a5ab374813ca8ae10a36b3462cf7d4", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Curl Output Piped to Osascript, step 2"
+id: "359742ff-991c-5341-b4a3-4e2c6471cd17"
+status: "test"
+description: "Step 2 of the sequence Curl Output Piped to Osascript."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_curl_output_piped_to_osascript.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.args|contains|cased": ["\u0000osascript\u0000"]}
+  s2: {"process.args|contains|cased": ["\u0000-l\u0000"]}
+  s3: {"process.args|contains|cased": ["\u0000JavaScript\u0000"]}
+  s4: {"process.args_count": 3}
+  s5: {"process.args_count": 1}
+  condition: "((s1 and s2 and s3 and s4) or (s1 and s5))"
+elastic: {"rule_id": "359742ff-991c-5341-b4a3-4e2c6471cd17", "query_sha256": "dc3617869aa19b4002c73c74f6084862183247b77aa0f0a2ab9d6938b4588d21", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Curl Output Piped to Osascript"
+id: "d8a84851-53ac-42ba-8c41-dd16fda7e9da"
+status: "test"
+description: "Detects when curl or nscurl is executed followed by osascript execution within 15 seconds from the same parent process.\nThis pattern indicates potential malicious workflows where curl output is being piped to osascript for AppleScript\nexecution, commonly used for payload downloads and immediate execution or C2 communication."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_curl_output_piped_to_osascript.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.002", "attack.t1105"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["12406266-7012-5d42-9bf6-bf344748671c", "359742ff-991c-5341-b4a3-4e2c6471cd17"]
+  group-by: ["process.parent.entity_id"]
+  timespan: "20s"
+elastic: {"rule_id": "d8a84851-53ac-42ba-8c41-dd16fda7e9da", "severity": null, "risk_score": null, "query_sha256": "ce4af12d9b8e05b88fb2c0ed4395dae1f70412d8b63eb4c290eedf4040af57d2", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 20000, "in_part_missing_fields": [], "version": "1.0.4", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}
