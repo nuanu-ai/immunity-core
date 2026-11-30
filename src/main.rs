@@ -4840,7 +4840,12 @@ fn read_integrity(run: &mut Run, args: &Args) -> Result<Vec<findings::Observed>,
     let kinds = integrity::read(run.tx, &roots, &machine)?;
     let (raw, lines) = integrity::raw(&kinds);
     let raw_file = run.keep_raw(integrity::READER, integrity::RAW, raw.as_bytes())?;
-    keep_lists(run, kinds.iter().flat_map(|k| &k.things));
+    let things = kinds
+        .iter()
+        .flat_map(|k| k.things.iter().map(|t| (k.kind, t)));
+    let mut changed = keep_lists(run, things);
+    integrity::ask(run.tx, &roots, &kinds, &mut changed, run.at);
+    keep_changes(run, &changed);
     for (k, lines) in kinds.iter().zip(&lines) {
         let reading = Reading {
             reader: integrity::READER,
@@ -4872,13 +4877,17 @@ fn read_integrity(run: &mut Run, args: &Args) -> Result<Vec<findings::Observed>,
     Ok(integrity::observed(run.tx, &run_id)?)
 }
 
-/// Keeps each thing's list of files as a raw copy of its own, written again only when it moved,
-/// and when it moved from a list kept before, what changed between the two: a finding of the
-/// change reads it (`integrity::files_changed`). Only the latest of each is kept. These copies
-/// are optional: a thing whose list or changes cannot be kept is skipped, and nothing here fails
-/// or holds up the reading.
-fn keep_lists<'a>(run: &Run, things: impl Iterator<Item = &'a integrity::Thing>) {
-    for t in things {
+/// Keeps each thing's list of files, of its kind, as a raw copy of its own, written again only
+/// when it moved, and returns what changed for each that moved from a list kept before, with
+/// when the reading before began (`integrity::since`), asked before its list is replaced. Only
+/// the latest list is kept. These copies are optional: a thing whose list cannot be kept is
+/// skipped, and nothing here fails or holds up the reading.
+fn keep_lists<'a>(
+    run: &Run,
+    things: impl Iterator<Item = (&'static str, &'a integrity::Thing)>,
+) -> Vec<integrity::Ask<'a>> {
+    let mut changed = Vec::new();
+    for (kind, t) in things {
         let Some(list) = &t.list else { continue };
         let input = integrity::list_input(&t.subject);
         let Ok(kept) = store::last_raw(run.tx, integrity::READER, &input) else {
@@ -4892,15 +4901,33 @@ fn keep_lists<'a>(run: &Run, things: impl Iterator<Item = &'a integrity::Thing>)
         if before.as_ref() == Some(list) {
             continue;
         }
+        let since = integrity::since(run.tx, kind, &input, run.run_id)
+            .ok()
+            .flatten();
         replace_raw(run, &input, kept, list);
         if let Some(changes) = before.and_then(|b| integrity::compare(&b, list)) {
-            let input = integrity::changes_input(&t.subject);
-            if let (Ok(kept), Ok(bytes)) = (
-                store::last_raw(run.tx, integrity::READER, &input),
-                serde_json::to_vec(&changes),
-            ) {
-                replace_raw(run, &input, kept, &bytes);
-            }
+            changed.push(integrity::Ask {
+                kind,
+                thing: t,
+                since,
+                changes,
+            });
+        }
+    }
+    changed
+}
+
+/// Keeps what changed in each thing as a raw copy of its own, with who the log says wrote the
+/// files when it could say (`integrity::ask`): a finding of the change reads it
+/// (`integrity::files_changed`). Only the latest is kept, and one that cannot be kept is skipped.
+fn keep_changes(run: &Run, changed: &[integrity::Ask]) {
+    for c in changed {
+        let input = integrity::changes_input(&c.thing.subject);
+        if let (Ok(kept), Ok(bytes)) = (
+            store::last_raw(run.tx, integrity::READER, &input),
+            serde_json::to_vec(&c.changes),
+        ) {
+            replace_raw(run, &input, kept, &bytes);
         }
     }
 }
@@ -6540,6 +6567,7 @@ mod tests {
         let thing = |subject: &str| integrity::Thing {
             subject: subject.to_string(),
             shown: String::new(),
+            folder: PathBuf::new(),
             facts: Vec::new(),
             how: String::new(),
             list: Some(b"/bin/tool\x001.5\n".to_vec()),
@@ -6549,7 +6577,8 @@ mod tests {
         let input = |t: &integrity::Thing| integrity::list_input(&t.subject);
         std::fs::create_dir_all(dir.join("raw/run-1").join(input(&blocked))).unwrap();
 
-        keep_lists(&run, [&blocked, &next].into_iter());
+        let kind = integrity::KEGS;
+        keep_lists(&run, [(kind, &blocked), (kind, &next)].into_iter());
 
         let kept = |t| store::last_raw(&tx, integrity::READER, &input(t)).unwrap();
         assert_eq!(kept(&blocked), None);

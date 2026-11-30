@@ -2463,6 +2463,84 @@ pub struct ChangedInPlace {
     /// never means that no file changed. Since 1.25.0.
     #[prost(message, optional, tag = "2")]
     pub files: ::core::option::Option<FilesChanged>,
+    /// Who the event log says created or renamed the files added and changed at the latest
+    /// occurrence, as evidence: it never changes whether the finding is raised, its levels, its
+    /// state or its place in a list. Absent when the core cannot say: whenever `files` is absent,
+    /// when the collector installed here does not record file events, when the log could not be
+    /// listed or read, when the record of the change grew past what one pass holds, and for a change
+    /// recorded by a core before 1.46.0. Absent never means that nobody wrote them. Since 1.46.0.
+    #[prost(message, optional, tag = "3")]
+    pub written: ::core::option::Option<FilesWritten>,
+}
+/// What the event log says of who wrote the files added and changed at one change: one pass over
+/// the log, at the reading that found the change, of the files created and renamed at or under
+/// the thing's folder since the reading before. A file is matched by its path, byte for byte, as
+/// the log gives it resolved, against the thing's folder as the reader walked it and through the
+/// home folder made real; no other spelling is followed. A file changed in place, or one whose
+/// record left the log, has no record. Each file added or changed counts once in `created` of one
+/// writer, in `from_outside` or in `no_record`, so that with no writer left out those add up to
+/// `FilesChanged.added` and `FilesChanged.changed`. Since 1.46.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct FilesWritten {
+    /// Each program that created or renamed some of the files, by program and signer, most files
+    /// first: of `created` and `moved_into_place` together, then by program. A writer that did not
+    /// fit the record of the change is left out and counted in `writers_left_out`.
+    #[prost(message, repeated, tag = "1")]
+    pub writers: ::prost::alloc::vec::Vec<Writer>,
+    #[prost(uint64, tag = "2")]
+    pub writers_left_out: u64,
+    /// Files that came with a folder renamed into the thing's folder from outside it, or with the
+    /// thing's folder itself renamed into place: who created them is not on record.
+    #[prost(uint64, tag = "3")]
+    pub from_outside: u64,
+    /// Files that no record names: none created or renamed them, or a folder above them, inside the
+    /// thing's folder in the time asked. A file changed in place has none.
+    #[prost(uint64, tag = "4")]
+    pub no_record: u64,
+    /// When the reading before began, as the journal records the start of its check: the start of
+    /// the time asked. Records before it name nobody.
+    #[prost(int64, tag = "5")]
+    pub since_at: i64,
+    /// When the earliest file event the pass read happened. Later than `since_at` when the log does
+    /// not reach back that far, as when its older files were deleted, and then a file with no record
+    /// may have one that left. Absent when the pass read no file event.
+    #[prost(int64, optional, tag = "6")]
+    pub log_from_at: ::core::option::Option<i64>,
+    /// File events the store counts as lost, missing from eslogger's numbering or not made out, in
+    /// the lines its readers had read from `since_at` on when the evidence was made. Absent when it
+    /// cannot say: when `since_at` is older than the counts are kept, and when the numbering started
+    /// again or a log file was deleted before it was read in that time.
+    #[prost(uint64, optional, tag = "7")]
+    pub lost: ::core::option::Option<u64>,
+}
+/// One program that created or renamed files of a change, as the event log names it.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Writer {
+    /// The program and its signer, as the log gives them for the process that acted:
+    /// `executable_text`, `signing_id_text`, `team_id_text`, `platform_binary` and
+    /// `codesigning_flags`. Nothing of one process: no pid, user or time. Each is absent where the
+    /// log does not give it.
+    #[prost(message, optional, tag = "1")]
+    pub program: ::core::option::Option<Process>,
+    /// How many of the files it created or renamed, at their path as it is now or at the path they
+    /// had before a folder above them was renamed inside the thing's folder.
+    #[prost(uint64, tag = "2")]
+    pub created: u64,
+    /// How many of the files came with a folder above them that it renamed into place. Such a file
+    /// counts in `created` of whoever created it under its earlier name, in `from_outside` when the
+    /// folder came from outside the thing's folder, or in `no_record`.
+    #[prost(uint64, tag = "3")]
+    pub moved_into_place: u64,
+    /// For a folder of code an application keeps outside its bundle, whether the program's team is
+    /// the team that signed that application (`signed_by`). Absent for any other thing, when the
+    /// application's signature names no team, and when applications of different teams, or one
+    /// without a team, match the folder's name.
+    #[prost(bool, optional, tag = "4")]
+    pub application_team: ::core::option::Option<bool>,
 }
 /// The files of an installed thing that changed between two readings, by their paths from the
 /// thing's folder. A file counts as changed when its change time moved; its content is never read.

@@ -3465,6 +3465,54 @@ impl LogFile {
             None => std::io::Error::new(e.kind(), e.to_string()),
         })
     }
+
+    /// When it was last written to, in seconds.
+    pub(crate) fn written_at(&self) -> i64 {
+        self.mtime.0
+    }
+
+    /// Every whole line of the file from its start, with its newline, as a reading takes them
+    /// (`next_line`), until `each` says to stop: a line longer than `LINE` is passed over, and a
+    /// line still being written is left.
+    pub(crate) fn each_line(&self, mut each: impl FnMut(&[u8]) -> bool) -> std::io::Result<()> {
+        let mut lines = BufReader::new(At {
+            file: self.handle()?,
+            pos: 0,
+        });
+        let mut buf = Vec::new();
+        loop {
+            match next_line(&mut lines, &mut buf)? {
+                Next::End => return Ok(()),
+                Next::Long(_) => {}
+                Next::Line(n) if !each(&buf[..n]) => return Ok(()),
+                Next::Line(_) => {}
+            }
+        }
+    }
+}
+
+/// The collector's log files under the system root `root`, listed as a reading lists them
+/// (`list`), for what reads file events outside a reading of the level (`integrity::written`):
+/// `None` when the level is not installed, when its collector is not established to record file
+/// events (`collects`), and when the launch daemon or the log cannot be looked at.
+pub(crate) fn file_log(root: &Path) -> Option<Vec<LogFile>> {
+    let daemon = std::fs::metadata(root.join(PLIST)).ok()?;
+    collects(root, &daemon).ok()?;
+    list(&root.join(LOG)).ok().map(|(files, _)| files)
+}
+
+/// The file events the store counts as lost among the lines its readers read from `since` on,
+/// by the rows of `event_count` stamped then or later (`Since::At`): those missing from the
+/// numbering and those not made out. `None` when it cannot say: when `since` is as old as the
+/// counts are kept (`KEEP`), and when in that time the numbering of file events started again or
+/// a log file was deleted before it was read, each a loss of unknown size.
+pub fn files_lost_since(conn: &Connection, since: i64, now: i64) -> rusqlite::Result<Option<u64>> {
+    if since <= now - KEEP {
+        return Ok(None);
+    }
+    let (t, f) = tally_since(conn, Since::At(since))?;
+    let known = f.unknown_gaps == 0 && t.removed_unread == 0;
+    Ok(known.then(|| u64::try_from(f.lost + f.unreadable).unwrap_or(0)))
 }
 
 /// A reader of a log file by position, over the one handle a look opened (`LogFile::file`): each

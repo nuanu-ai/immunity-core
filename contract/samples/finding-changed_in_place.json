@@ -1,7 +1,7 @@
 {
   "advice": "If you did not edit it yourself, reinstall that package and look for what else changed.",
   "answer": null,
-  "answered_at": 1795677918,
+  "answered_at": 1796014564,
   "answered_together": [],
   "answered_with": null,
   "answers_note": "Answer a finding only after the owner has agreed in this conversation, having been told what it is and what the options are. Pass --via agent and the reason the owner agreed to. The app shows every answer given this way.",
@@ -10,8 +10,14 @@
     "changed_in_place": {
       "became_text": null,
       "files": {
-        "added": 0,
-        "added_paths": [],
+        "added": 1,
+        "added_paths": [
+          {
+            "files": 1,
+            "folder": false,
+            "path_text": "lib/added.js"
+          }
+        ],
         "changed": 1,
         "changed_paths": [
           {
@@ -22,6 +28,36 @@
         ],
         "removed": 0,
         "removed_paths": []
+      },
+      "written": {
+        "from_outside": 0,
+        "log_from_at": 1796014564,
+        "lost": 0,
+        "no_record": 1,
+        "since_at": 1796014564,
+        "writers": [
+          {
+            "application_team": null,
+            "created": 1,
+            "moved_into_place": 0,
+            "program": {
+              "codesigning_flags": 570522385,
+              "executable_text": "/opt/homebrew/bin/node",
+              "group_id": null,
+              "pid": null,
+              "pid_version": null,
+              "platform_binary": false,
+              "real_group_id": null,
+              "real_user_id": null,
+              "signing_id_text": "com.example.node",
+              "started_at": null,
+              "started_nanos": null,
+              "team_id_text": "ABCDE12345",
+              "user_id": null
+            }
+          }
+        ],
+        "writers_left_out": 0
       }
     }
   },
@@ -34,31 +70,31 @@
     "state": "open",
     "urgent": true
   },
-  "first_seen_at": 1795677917,
+  "first_seen_at": 1796014564,
   "folder_text": null,
   "format": 1,
   "group": null,
   "journal_seq": 47,
   "kind": "installed package changed in place",
   "kind_title": "Package changed in place",
-  "last_seen_at": 1795677917,
+  "last_seen_at": 1796014564,
   "meaning": "Package managers put in a new version rather than change an installed one, so this is rare; it happens when something adds code to a tool you run.",
   "rests_on": [
     {
       "entry": "changed",
       "kind": "Homebrew kegs",
-      "new_value_text": "stat:9b06fe6d0bdecb06a8732fdf3ee9061b5dd95dc7f3cd7ee149af074985eaa76d",
-      "old_value_text": "stat:8b6f7bff950eca8f5383a2951c7718cbf90a9d2ecedaf42b563fa53caed8621c",
+      "new_value_text": "stat:3ef72a0ae89669e74a8b36823c5e3f400fc86a232e85df1cb31b96723c1a579e",
+      "old_value_text": "stat:c73d8fe021263bb6f8c7cd66c03a68b2ed45421282fad1ddaec20a5beba82a05",
       "predicate": "has_digest",
       "reader": "integrity",
-      "recorded_at": 1795677917,
-      "run_id": "1795677917-935903000",
+      "recorded_at": 1796014564,
+      "run_id": "1796014564-299094000",
       "seq": 34,
       "subject_text": "file:machine:mac//opt/homebrew/Cellar/tool/1.0"
     }
   ],
   "short_title": "Program files changed in place",
-  "store_id": "0376983a01c0170402e064cc20277ef6",
+  "store_id": "5c002fc26014f76902b7cd9af4ca59b2",
   "technique_text": "T1554",
   "thing": null,
   "title": "Files of an installed command-line tool or package were changed in place, while its version stayed the same.",
@@ -84,7 +120,7 @@
             "length": 18
           }
         ],
-        "recorded_at": 1795677918,
+        "recorded_at": 1796014564,
         "verdict": {
           "case_text": "case-samples",
           "confidence": "high",
@@ -95,7 +131,7 @@
           "kind": "suspicious",
           "reason_text": "invented: the package was published by an account taken over; it ran tool --password=\\cut{immunity:flag-value 18}",
           "severity": "critical",
-          "store_id": "0376983a01c0170402e064cc20277ef6",
+          "store_id": "5c002fc26014f76902b7cd9af4ca59b2",
           "verdict_id": null
         }
       }

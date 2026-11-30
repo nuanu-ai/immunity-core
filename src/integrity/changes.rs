@@ -1,9 +1,10 @@
 //! Which files of a thing changed between two of its lists, and how a finding tells them: the
 //! raw copies a reading keeps of a thing's list and of what changed in it (`list_input`,
 //! `changes_input`, `kept_file`), the comparison of two lists (`compare`), and what a finding
-//! reads of it (`files_changed`).
+//! reads of it (`files_changed`), with who the event log says wrote the files (`written`).
 
 use super::{MAX_FILES, READER, stat};
+use crate::contract::v1;
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -35,14 +36,16 @@ pub fn kept_file(folder: &Path, path: &str, input: &str) -> Option<PathBuf> {
 /// as macOS allows and its change time. A larger file is no list.
 pub const LIST_CAP: u64 = MAX_FILES as u64 * 1_100;
 /// The most of what changed that is read, and the longest name passed on, in bytes.
-const CHANGES_CAP: u64 = 64 << 10;
+pub(super) const CHANGES_CAP: u64 = 64 << 10;
 const NAME_CAP: usize = 1_024;
 /// The most the entries of one kind take in the record as written, so that the record fits
 /// `CHANGES_CAP`: a third of it, less 1 KiB for the digests, the counts and the keys.
 const PART: usize = (CHANGES_CAP as usize - 1_024) / 3;
 
 /// The files of one thing added, removed and changed between two of its lists, with the digests
-/// of both, so that it is told only of the change the journal holds between those two digests.
+/// of both, so that it is told only of the change the journal holds between those two digests,
+/// and what the event log says of who wrote them, kept in the same record so that it is told of
+/// that change alone (`written`). A record written before the log was asked has none.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Changes {
     from: String,
@@ -50,6 +53,44 @@ pub struct Changes {
     added: Told,
     removed: Told,
     changed: Told,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written: Option<super::written::Written>,
+    /// The paths of the files added and changed, as the list gives them: what the log is asked
+    /// about. Not kept.
+    #[serde(skip)]
+    touched: Vec<Vec<u8>>,
+}
+
+impl Changes {
+    /// The paths of the files added and changed, from the thing's folder, each beginning with
+    /// `/` as a list gives them.
+    pub fn touched(&self) -> &[Vec<u8>] {
+        &self.touched
+    }
+
+    /// Keeps what the log says of who wrote the files, with as many of its writers, most files
+    /// first, as let the record as written fit `CHANGES_CAP`; the others are counted as left
+    /// out. The entries of the three kinds take at most `PART` each, which leaves room for the
+    /// rest of `written`.
+    pub fn keep_written(&mut self, mut written: super::written::Written) {
+        let writers = std::mem::take(&mut written.writers);
+        let all = writers.len() as u64;
+        self.written = Some(written);
+        for (i, w) in (0..).zip(writers) {
+            let Some(written) = &mut self.written else {
+                return;
+            };
+            written.writers.push(w);
+            if serde_json::to_vec(&*self).is_ok_and(|b| b.len() as u64 <= CHANGES_CAP) {
+                continue;
+            }
+            if let Some(written) = &mut self.written {
+                written.writers.pop();
+                written.left_out = all - i;
+            }
+            return;
+        }
+    }
 }
 
 /// The files of one kind of change, counted exactly, and told by structure: in path order, a
@@ -121,6 +162,11 @@ pub fn compare(before: &[u8], now: &[u8]) -> Option<Changes> {
             .filter(|(p, _)| !is.contains_key(p))
             .map(|(p, _)| (*p, 1)),
     );
+    let touched = files
+        .iter()
+        .filter(|(_, kind)| *kind == 0 || *kind == 2)
+        .map(|(path, _)| path.to_vec())
+        .collect();
     let mut held: BTreeMap<&[u8], [u64; 4]> = BTreeMap::new();
     for (path, kind) in &files {
         for folder in folders_of(path) {
@@ -168,18 +214,21 @@ pub fn compare(before: &[u8], now: &[u8]) -> Option<Changes> {
         added,
         removed,
         changed,
+        written: None,
+        touched,
     };
     (counts.iter().sum::<u64>() > 0).then_some(c)
 }
 
-/// What files changed at the latest change of a finding's thing, from the raw copy the reading
-/// kept (`changes_input`): only when the latest journal entry the finding rests on is a change
-/// from the copy's old digest to its new one, so that the copy is of that very change. `None`
-/// otherwise, and the finding says nothing of files.
+/// What files changed at the latest change of a finding's thing, and who the log says wrote them
+/// when the reading asked it, from the raw copy the reading kept (`changes_input`): only when the
+/// latest journal entry the finding rests on is a change from the copy's old digest to its new
+/// one, so that the copy is of that very change. `None` otherwise, and the finding says nothing
+/// of files.
 pub fn files_changed(
     conn: &Connection,
     finding: &str,
-) -> rusqlite::Result<Option<crate::contract::v1::FilesChanged>> {
+) -> rusqlite::Result<Option<(v1::FilesChanged, Option<v1::FilesWritten>)>> {
     let change: Option<(String, Option<String>, Option<String>)> = conn
         .query_row(
             "SELECT j.subject, j.old_value, j.new_value FROM finding_basis b
@@ -204,13 +253,20 @@ pub fn files_changed(
         .and_then(|file| crate::open::read(&file, crate::open::Reach::Own, CHANGES_CAP).ok())
         .and_then(|bytes| serde_json::from_slice::<Changes>(&bytes).ok())
         .filter(|c| c.from == from && c.to == to);
-    Ok(kept.as_ref().and_then(message))
+    Ok(kept.as_ref().and_then(|c| {
+        let files = message(c)?;
+        let written = c
+            .written
+            .as_ref()
+            .and_then(|w| w.message(c.added.count, c.changed.count));
+        Some((files, written))
+    }))
 }
 
 /// What a finding says of the files of one change; `None` when the record tells no file, or when
 /// its entries cover more files than their kind counts, so that what they leave out is always the
 /// count less theirs.
-fn message(c: &Changes) -> Option<crate::contract::v1::FilesChanged> {
+fn message(c: &Changes) -> Option<v1::FilesChanged> {
     let covered = |t: &Told| {
         t.entries
             .iter()
@@ -224,14 +280,14 @@ fn message(c: &Changes) -> Option<crate::contract::v1::FilesChanged> {
     let paths = |t: &Told| {
         t.entries
             .iter()
-            .map(|e| crate::contract::v1::ChangedPath {
+            .map(|e| v1::ChangedPath {
                 path_text: crate::known::whole(cut(&e.path)),
                 folder: e.folder,
                 files: e.files,
             })
             .collect()
     };
-    Some(crate::contract::v1::FilesChanged {
+    Some(v1::FilesChanged {
         added: c.added.count,
         removed: c.removed.count,
         changed: c.changed.count,
@@ -242,7 +298,7 @@ fn message(c: &Changes) -> Option<crate::contract::v1::FilesChanged> {
 }
 
 /// A name cut to `NAME_CAP` bytes, at the end of a character.
-fn cut(name: &str) -> &str {
+pub(super) fn cut(name: &str) -> &str {
     let mut end = name.len().min(NAME_CAP);
     while !name.is_char_boundary(end) {
         end -= 1;
