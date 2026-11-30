@@ -23,7 +23,8 @@
 # root, and only from files this script copies into a folder only root can write; nothing of
 # ours is executed from a place the owner's account can change once it is installed. This
 # script itself runs as root what the checkout it is in holds, so it is run from a checkout the
-# owner trusts. It only collects: it acts on no process, file or connection. The log is
+# owner trusts. It collects, and acts on no process, file or connection but its own pipe and
+# its sensor's job, which collect.sh makes and starts again when the pipe is gone. The log is
 # readable by root and by one account, the one --reader names or else the one that ran this
 # through sudo, and by no other account: an access-control entry for that one account, narrower
 # than a group.

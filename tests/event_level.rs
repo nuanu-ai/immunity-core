@@ -473,7 +473,33 @@ fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
     )
     .unwrap();
     with_cap(&tidy, cap);
+    stand_in(&lib);
     (lib, log)
+}
+
+/// Makes collect.sh in `lib` call a stand-in in place of /bin/launchctl, so that no test runs
+/// launchctl. The stand-in adds a line to `lib/launchctl` with its arguments and whether the pipe
+/// was there when it was called, and returns what `RETURNS` in the environment gives, 0 without
+/// it; when it fails it prints two lines, as a tool may.
+fn stand_in(lib: &Path) {
+    let path = lib.join("collect.sh");
+    let script = std::fs::read_to_string(&path).unwrap();
+    let call = "$(/bin/launchctl ";
+    assert_eq!(script.matches(call).count(), 1, "{script}");
+    let launchctl = format!(
+        r#"umask 077
+launchctl_() {{
+    {{ printf '%s ' "$*"; if [ -p "$fifo" ]; then echo 'with the pipe'; else echo 'without the pipe'; fi; }} >>'{}'
+    [ "${{RETURNS:-0}}" = 0 ] || printf 'an invented refusal\non two lines\n' >&2
+    return "${{RETURNS:-0}}"
+}}
+"#,
+        lib.join("launchctl").display()
+    );
+    let script = script
+        .replacen("umask 077\n", &launchctl, 1)
+        .replace(call, "$(launchctl_ ");
+    std::fs::write(&path, script).unwrap();
 }
 
 /// Makes the tidy job's launch daemon at `path` give tidy.sh `cap`: its arguments become the
@@ -505,10 +531,12 @@ fn with_args(path: &Path, args: &[String]) {
 /// order. It waits for what rotatelogs started at each new file too, since that prints where
 /// collect.sh prints.
 fn collect(dir: &Dir, lines: &[String]) -> String {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let (lib, log) = collector_at(&dir.0.join("collector"), CAP);
     let fifo = dir.0.join("events.fifo");
     let made = Command::new("/usr/bin/mkfifo").arg(&fifo).status().unwrap();
     assert!(made.success());
+    let ino = std::fs::metadata(&fifo).unwrap().ino();
     let child = Command::new("/bin/sh")
         .env_clear()
         .env("PATH", "/nonexistent")
@@ -531,6 +559,10 @@ fn collect(dir: &Dir, lines: &[String]) -> String {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    // With its pipe there, it removes nothing and starts nothing again.
+    assert!(!lib.join("launchctl").exists());
+    assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
+    assert_eq!(std::fs::metadata(&fifo).unwrap().ino(), ino);
     let names = files(&log);
     assert!(matches!(names.len(), 1 | 2), "{names:?}");
     let mut written = String::new();
@@ -543,6 +575,247 @@ fn collect(dir: &Dir, lines: &[String]) -> String {
         written.push_str(&std::fs::read_to_string(log.join(name)).unwrap());
     }
     written
+}
+
+/// What a run of collect.sh did where its pipe was not as the install leaves it: its exit code,
+/// what it printed, the stand-in's calls of launchctl, and what reached the log.
+struct Repaired {
+    code: Option<i32>,
+    said: String,
+    started: String,
+    written: String,
+}
+
+/// Runs collect.sh as installed, as `collect` does, with what `place` puts at the path it is
+/// given as its pipe, in a folder `run` under `dir`, and the stand-in for launchctl returning
+/// `returns`. Once the stand-in was called, it writes `line` into the pipe, as eslogger started
+/// again would.
+fn collect_where(dir: &Dir, place: impl FnOnce(&Path), returns: u8, line: &str) -> Repaired {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (lib, log) = collector_at(&dir.0.join("collector"), CAP);
+    let fifo = dir.0.join("run/events.fifo");
+    std::fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+    place(&fifo);
+    let calls = lib.join("launchctl");
+    let mut child = Command::new("/bin/sh")
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .env("RETURNS", returns.to_string())
+        .arg(lib.join("collect.sh"))
+        .arg(&lib)
+        .arg(&fifo)
+        .arg(&log)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if calls.exists() {
+            let mut w = std::fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+            w.write_all(format!("{line}\n").as_bytes()).unwrap();
+            break;
+        }
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if std::time::Instant::now() > end {
+            // A reader still waiting for a writer is let go, so nothing is left behind.
+            drop(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&fifo),
+            );
+            let out = child.wait_with_output().unwrap();
+            panic!(
+                "collect.sh neither started eslogger again nor stopped: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let out = child.wait_with_output().unwrap();
+    let mut written = String::new();
+    for name in files(&log) {
+        written.push_str(&std::fs::read_to_string(log.join(name)).unwrap());
+    }
+    Repaired {
+        code: out.status.code(),
+        said: String::from_utf8(out.stderr).unwrap(),
+        started: std::fs::read_to_string(calls).unwrap_or_default(),
+        written,
+    }
+}
+
+/// The one way collect.sh starts the sensor's job again, as the stand-in records it.
+const KICKSTART: &str = "kickstart -k system/ai.nuanu.immunity.core.eslogger";
+
+#[test]
+fn with_nothing_or_an_ordinary_file_at_its_pipe_the_collector_makes_the_pipe_starts_eslogger_again_once_and_collects()
+ {
+    // After an update of macOS the pipe was gone, launchd made an ordinary file at its path for
+    // eslogger's output, and eslogger wrote whole messages into it, environments and all, with no
+    // cap. The collector puts this right at its start, as root: it says so in one line, removes
+    // the file, makes the pipe with mode 600 and only then has launchd start eslogger again, so
+    // that eslogger lets go of the file and opens the pipe. Then it collects as it always does.
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let sent = full(1, &["ls"], token(402)).to_string();
+    let kept = format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT));
+    for (found, place) in [
+        ("nothing", None),
+        ("an ordinary file", Some(format!("{sent}\n{sent}\n"))),
+    ] {
+        let dir = Dir::new("pipe-repair");
+        let r = collect_where(
+            &dir,
+            |fifo| {
+                if let Some(text) = &place {
+                    std::fs::write(fifo, text).unwrap();
+                }
+            },
+            0,
+            &sent,
+        );
+        let fifo = dir.0.join("run/events.fifo");
+        assert_eq!(r.code, Some(0), "{found}: {}", r.said);
+        assert_eq!(
+            r.said,
+            format!(
+                "collect.sh: {found} is at {}, where eslogger's pipe belongs; making the pipe again and starting eslogger again\n",
+                fifo.display()
+            )
+        );
+        assert_eq!(r.started, format!("{KICKSTART} with the pipe\n"), "{found}");
+        let meta = std::fs::metadata(&fifo).unwrap();
+        assert!(meta.file_type().is_fifo(), "{found}");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{found}");
+        assert_eq!(r.written, kept, "{found}");
+    }
+}
+
+#[test]
+fn anything_else_at_its_pipe_or_a_pipe_it_cannot_make_is_refused_with_the_way_out_and_nothing_removed_or_started()
+ {
+    // A folder or a link where the pipe belongs is no leftover of launchd's, and the collector
+    // runs as root: it changes nothing there, starts nothing and says to install again. So it
+    // does when it cannot remove the file or make the pipe.
+    use std::os::unix::fs::PermissionsExt;
+    let refused = |fifo: &Path| {
+        format!(
+            "collect.sh: {} is not a FIFO; install the event level again\n",
+            fifo.display()
+        )
+    };
+    let dir = Dir::new("pipe-folder");
+    let r = collect_where(
+        &dir,
+        |fifo| {
+            std::fs::create_dir(fifo).unwrap();
+            std::fs::write(fifo.join("kept"), "x").unwrap();
+        },
+        0,
+        "",
+    );
+    let fifo = dir.0.join("run/events.fifo");
+    assert_eq!((r.code, r.said), (Some(66), refused(&fifo)));
+    assert_eq!(r.started, "");
+    assert_eq!(std::fs::read_to_string(fifo.join("kept")).unwrap(), "x");
+
+    let dir = Dir::new("pipe-link");
+    let r = collect_where(
+        &dir,
+        |fifo| {
+            let target = fifo.with_file_name("elsewhere");
+            std::fs::write(&target, "x").unwrap();
+            std::os::unix::fs::symlink(&target, fifo).unwrap();
+        },
+        0,
+        "",
+    );
+    let fifo = dir.0.join("run/events.fifo");
+    assert_eq!((r.code, r.said), (Some(66), refused(&fifo)));
+    assert_eq!(r.started, "");
+    assert!(fifo.symlink_metadata().unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read_to_string(&fifo).unwrap(), "x");
+
+    // An ordinary file in a folder it cannot change: it says what it found, what rm said, and
+    // last, which is the line the level is told failing by, that the pipe could not be made.
+    let dir = Dir::new("pipe-unchangeable");
+    let run = dir.0.join("run");
+    let r = collect_where(
+        &dir,
+        |fifo| {
+            std::fs::write(fifo, "x").unwrap();
+            std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o500)).unwrap();
+        },
+        0,
+        "",
+    );
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fifo = run.join("events.fifo");
+    assert_eq!(r.code, Some(66), "{}", r.said);
+    let f = fifo.display();
+    assert_eq!(
+        r.said.lines().collect::<Vec<_>>(),
+        [
+            format!(
+                "collect.sh: an ordinary file is at {f}, where eslogger's pipe belongs; making the pipe again and starting eslogger again"
+            ),
+            format!("rm: {f}: Permission denied"),
+            format!("collect.sh: {f} could not be made a FIFO; install the event level again"),
+        ]
+    );
+    assert_eq!(r.started, "");
+    assert_eq!(std::fs::read_to_string(&fifo).unwrap(), "x");
+}
+
+#[test]
+fn when_launchctl_fails_the_collector_says_what_it_returned_and_the_way_out_keeps_the_pipe_and_collects()
+ {
+    // The pipe is right by then. The collector says in one line what launchctl returned, with
+    // what it printed, and how to get out, and reads the pipe: it neither loops nor removes the
+    // pipe again.
+    use std::os::unix::fs::FileTypeExt;
+    let dir = Dir::new("pipe-launchctl-fails");
+    let sent = full(1, &["ls"], token(402)).to_string();
+    let r = collect_where(&dir, |_| {}, 5, &sent);
+    let fifo = dir.0.join("run/events.fifo");
+    assert_eq!(r.code, Some(0), "{}", r.said);
+    assert_eq!(
+        r.said,
+        format!(
+            "collect.sh: nothing is at {}, where eslogger's pipe belongs; making the pipe again and starting eslogger again\ncollect.sh: /bin/launchctl {KICKSTART} returned 5: an invented refusal on two lines; if eslogger does not write into the pipe, install the event level again\n",
+            fifo.display()
+        )
+    );
+    assert_eq!(r.started, format!("{KICKSTART} with the pipe\n"));
+    assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
+    assert_eq!(
+        r.written,
+        format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT))
+    );
+}
+
+#[test]
+fn the_sensor_s_label_in_collect_sh_is_the_installer_s_and_its_launch_daemon_s() {
+    // The collector starts the sensor's job again by its label. A label that named no job would
+    // leave eslogger writing into the file it had open.
+    let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
+    let sensor = collect
+        .lines()
+        .find_map(|l| l.strip_prefix("SENSOR="))
+        .unwrap();
+    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
+    let labels = install
+        .lines()
+        .find_map(|l| l.strip_prefix("LABELS="))
+        .unwrap();
+    assert!(
+        labels.trim_matches('\'').split(' ').any(|l| l == sensor),
+        "{labels}"
+    );
+    assert_eq!(plist(sensor)["Label"], sensor);
+    assert_eq!(plist(sensor)["ProgramArguments"][0], "/usr/bin/eslogger");
 }
 
 #[test]
@@ -1543,6 +1816,13 @@ fn no_program_the_periodic_scripts_start_is_matched_by_a_shipped_rule() {
                     .iter()
                     .any(|p| image.starts_with(p))
                 {
+                    continue;
+                }
+                // Left out: launchctl, which collect.sh runs only after it made its pipe again,
+                // to start eslogger again. No eslogger writes into the pipe while it runs, so its
+                // start never reaches the log; SigmaHQ's "Launch Agent/Daemon Execution Via
+                // Launchctl", medium, would count `kickstart`.
+                if script == "collect.sh" && image == "/bin/launchctl" {
                     continue;
                 }
                 let fixed = words[i + 1..].iter().copied().take_while(|w| {

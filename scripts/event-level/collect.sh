@@ -22,10 +22,20 @@
 # position in that file could not tell. Old files are deleted by tidy.sh.
 #
 # Only programs macOS ships run here, by absolute path, from files the installer copied into
-# a folder only root can write. It only collects: it acts on no process, file or connection.
+# a folder only root can write. It collects, and acts on two things of its own and nothing
+# else: its pipe, at the path it is given, and the sensor's job, SENSOR. Where launchd finds no
+# pipe at the sensor's StandardOutPath it makes an ordinary file, and eslogger writes its whole
+# messages into it, environments included, with no cap. So when nothing or an ordinary file is
+# at that path, this script removes the file, makes the pipe and has launchd start eslogger
+# again; only then does eslogger let go of the file and its space is freed. The pipe comes
+# first: in the other order launchd can make the ordinary file again. A daemon makes its own
+# runtime pipe at start and trusts nothing an earlier run left, as systemd's RuntimeDirectory
+# does. A folder, a link or a device at that path is refused and left as it is.
 # When eslogger stops, the pipe ends and so does this script; launchd starts it again, no
 # sooner than its ThrottleInterval.
 umask 077
+# The label of the sensor's job, the eslogger job in the installer's LABELS.
+SENSOR=ai.nuanu.immunity.core.eslogger
 # The most a log file holds before rotatelogs starts the next one, in MiB: 128 MiB, about ten
 # minutes of a building Mac's writing. The log can pass its cap by about this much.
 SEGMENT_MIB=128
@@ -36,10 +46,33 @@ fi
 lib=$1
 fifo=$2
 log=$3
-if [ ! -p "$fifo" ]; then
+if [ -L "$fifo" ]; then
+    found=
+elif [ -p "$fifo" ]; then
+    found=pipe
+elif [ -f "$fifo" ]; then
+    found="an ordinary file"
+elif [ -e "$fifo" ]; then
+    found=
+else
+    found=nothing
+fi
+case $found in
+pipe) ;;
+'')
     echo "collect.sh: $fifo is not a FIFO; install the event level again" >&2
     exit 66
-fi
+    ;;
+*)
+    echo "collect.sh: $found is at $fifo, where eslogger's pipe belongs; making the pipe again and starting eslogger again" >&2
+    /bin/rm -f "$fifo" && /usr/bin/mkfifo -m 600 "$fifo" || {
+        echo "collect.sh: $fifo could not be made a FIFO; install the event level again" >&2
+        exit 66
+    }
+    said=$(/bin/launchctl kickstart -k "system/$SENSOR" 2>&1) ||
+        echo "collect.sh: /bin/launchctl kickstart -k system/$SENSOR returned $?: $(printf '%s' "$said" | /usr/bin/tr '\n' ' '); if eslogger does not write into the pipe, install the event level again" >&2
+    ;;
+esac
 if [ ! -d "$log" ]; then
     echo "collect.sh: $log is not a folder; install the event level again" >&2
     exit 66
