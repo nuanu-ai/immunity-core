@@ -28,7 +28,10 @@
 # messages into it, environments included, with no cap. So when nothing or an ordinary file is
 # at that path, this script removes the file, makes the pipe and has launchd start eslogger
 # again; only then does eslogger let go of the file and its space is freed. The pipe comes
-# first: in the other order launchd can make the ordinary file again. A daemon makes its own
+# first: in the other order launchd can make the ordinary file again. When launchd cannot start
+# eslogger again, the pipe is removed and the script exits, so the next start, no sooner than
+# its ThrottleInterval, finds nothing there and tries the whole repair again: a pipe left with no
+# writer would let every later start read it and wait. A daemon makes its own
 # runtime pipe at start and trusts nothing an earlier run left, as systemd's RuntimeDirectory
 # does. A folder, a link or a device at that path is refused and left as it is.
 # When eslogger stops, the pipe ends and so does this script; launchd starts it again, no
@@ -65,12 +68,15 @@ pipe) ;;
     ;;
 *)
     echo "collect.sh: $found is at $fifo, where eslogger's pipe belongs; making the pipe again and starting eslogger again" >&2
-    /bin/rm -f "$fifo" && /usr/bin/mkfifo -m 600 "$fifo" || {
+    /bin/rm -f -- "$fifo" && /usr/bin/mkfifo -m 600 -- "$fifo" || {
         echo "collect.sh: $fifo could not be made a FIFO; install the event level again" >&2
         exit 66
     }
-    said=$(/bin/launchctl kickstart -k "system/$SENSOR" 2>&1) ||
-        echo "collect.sh: /bin/launchctl kickstart -k system/$SENSOR returned $?: $(printf '%s' "$said" | /usr/bin/tr '\n' ' '); if eslogger does not write into the pipe, install the event level again" >&2
+    said=$(/bin/launchctl kickstart -k "system/$SENSOR" 2>&1) || {
+        echo "collect.sh: launchctl kickstart -k system/$SENSOR returned $?: $(printf '%s' "$said" | /usr/bin/tr '\n' ' '); the pipe is removed again so that the next start tries again; if this goes on, install the event level again" >&2
+        /bin/rm -f -- "$fifo"
+        exit 66
+    }
     ;;
 esac
 if [ ! -d "$log" ]; then

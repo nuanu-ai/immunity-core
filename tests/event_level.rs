@@ -484,7 +484,7 @@ fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
 fn stand_in(lib: &Path) {
     let path = lib.join("collect.sh");
     let script = std::fs::read_to_string(&path).unwrap();
-    let call = "$(/bin/launchctl ";
+    let call = "/bin/launchctl ";
     assert_eq!(script.matches(call).count(), 1, "{script}");
     let launchctl = format!(
         r#"umask 077
@@ -498,7 +498,9 @@ launchctl_() {{
     );
     let script = script
         .replacen("umask 077\n", &launchctl, 1)
-        .replace(call, "$(launchctl_ ");
+        .replace(call, "launchctl_ ");
+    // A call the stand-in did not take would run launchctl itself.
+    assert!(!script.contains("/bin/launchctl"), "{script}");
     std::fs::write(&path, script).unwrap();
 }
 
@@ -586,31 +588,40 @@ struct Repaired {
     written: String,
 }
 
-/// Runs collect.sh as installed, as `collect` does, with what `place` puts at the path it is
-/// given as its pipe, in a folder `run` under `dir`, and the stand-in for launchctl returning
+/// Runs collect.sh as installed, as `collect` does, from a folder `run` under `dir`, given `name`
+/// in it as its pipe, with what `place` puts there, and the stand-in for launchctl returning
 /// `returns`. Once the stand-in was called, it writes `line` into the pipe, as eslogger started
-/// again would.
-fn collect_where(dir: &Dir, place: impl FnOnce(&Path), returns: u8, line: &str) -> Repaired {
+/// again would, unless `line` is empty.
+fn collect_where(
+    dir: &Dir,
+    name: &str,
+    place: impl FnOnce(&Path),
+    returns: u8,
+    line: &str,
+) -> Repaired {
     use std::os::unix::fs::OpenOptionsExt;
     let (lib, log) = collector_at(&dir.0.join("collector"), CAP);
-    let fifo = dir.0.join("run/events.fifo");
-    std::fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+    let run = dir.0.join("run");
+    let fifo = run.join(name);
+    std::fs::create_dir_all(&run).unwrap();
     place(&fifo);
     let calls = lib.join("launchctl");
+    let _ = std::fs::remove_file(&calls);
     let mut child = Command::new("/bin/sh")
         .env_clear()
         .env("PATH", "/nonexistent")
         .env("RETURNS", returns.to_string())
+        .current_dir(&run)
         .arg(lib.join("collect.sh"))
         .arg(&lib)
-        .arg(&fifo)
+        .arg(name)
         .arg(&log)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let end = std::time::Instant::now() + Duration::from_secs(20);
     loop {
-        if calls.exists() {
+        if !line.is_empty() && calls.exists() {
             let mut w = std::fs::OpenOptions::new().write(true).open(&fifo).unwrap();
             w.write_all(format!("{line}\n").as_bytes()).unwrap();
             break;
@@ -658,38 +669,40 @@ fn with_nothing_or_an_ordinary_file_at_its_pipe_the_collector_makes_the_pipe_sta
     // cap. The collector puts this right at its start, as root: it says so in one line, removes
     // the file, makes the pipe with mode 600 and only then has launchd start eslogger again, so
     // that eslogger lets go of the file and opens the pipe. Then it collects as it always does.
+    // A path that begins with a hyphen is a path to rm and mkfifo, never their options.
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     let sent = full(1, &["ls"], token(402)).to_string();
     let kept = format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT));
-    for (found, place) in [
-        ("nothing", None),
-        ("an ordinary file", Some(format!("{sent}\n{sent}\n"))),
-    ] {
-        let dir = Dir::new("pipe-repair");
-        let r = collect_where(
-            &dir,
-            |fifo| {
-                if let Some(text) = &place {
-                    std::fs::write(fifo, text).unwrap();
-                }
-            },
-            0,
-            &sent,
-        );
-        let fifo = dir.0.join("run/events.fifo");
-        assert_eq!(r.code, Some(0), "{found}: {}", r.said);
-        assert_eq!(
-            r.said,
-            format!(
-                "collect.sh: {found} is at {}, where eslogger's pipe belongs; making the pipe again and starting eslogger again\n",
-                fifo.display()
-            )
-        );
-        assert_eq!(r.started, format!("{KICKSTART} with the pipe\n"), "{found}");
-        let meta = std::fs::metadata(&fifo).unwrap();
-        assert!(meta.file_type().is_fifo(), "{found}");
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{found}");
-        assert_eq!(r.written, kept, "{found}");
+    for name in ["events.fifo", "-events.fifo"] {
+        for (found, place) in [
+            ("nothing", None),
+            ("an ordinary file", Some(format!("{sent}\n{sent}\n"))),
+        ] {
+            let dir = Dir::new("pipe-repair");
+            let r = collect_where(
+                &dir,
+                name,
+                |fifo| {
+                    if let Some(text) = &place {
+                        std::fs::write(fifo, text).unwrap();
+                    }
+                },
+                0,
+                &sent,
+            );
+            assert_eq!(r.code, Some(0), "{name} {found}: {}", r.said);
+            assert_eq!(
+                r.said,
+                format!(
+                    "collect.sh: {found} is at {name}, where eslogger's pipe belongs; making the pipe again and starting eslogger again\n"
+                )
+            );
+            assert_eq!(r.started, format!("{KICKSTART} with the pipe\n"), "{found}");
+            let meta = std::fs::metadata(dir.0.join("run").join(name)).unwrap();
+            assert!(meta.file_type().is_fifo(), "{name} {found}");
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{name} {found}");
+            assert_eq!(r.written, kept, "{name} {found}");
+        }
     }
 }
 
@@ -700,15 +713,11 @@ fn anything_else_at_its_pipe_or_a_pipe_it_cannot_make_is_refused_with_the_way_ou
     // runs as root: it changes nothing there, starts nothing and says to install again. So it
     // does when it cannot remove the file or make the pipe.
     use std::os::unix::fs::PermissionsExt;
-    let refused = |fifo: &Path| {
-        format!(
-            "collect.sh: {} is not a FIFO; install the event level again\n",
-            fifo.display()
-        )
-    };
+    let refused = "collect.sh: events.fifo is not a FIFO; install the event level again\n";
     let dir = Dir::new("pipe-folder");
     let r = collect_where(
         &dir,
+        "events.fifo",
         |fifo| {
             std::fs::create_dir(fifo).unwrap();
             std::fs::write(fifo.join("kept"), "x").unwrap();
@@ -717,13 +726,14 @@ fn anything_else_at_its_pipe_or_a_pipe_it_cannot_make_is_refused_with_the_way_ou
         "",
     );
     let fifo = dir.0.join("run/events.fifo");
-    assert_eq!((r.code, r.said), (Some(66), refused(&fifo)));
+    assert_eq!((r.code, r.said.as_str()), (Some(66), refused));
     assert_eq!(r.started, "");
     assert_eq!(std::fs::read_to_string(fifo.join("kept")).unwrap(), "x");
 
     let dir = Dir::new("pipe-link");
     let r = collect_where(
         &dir,
+        "events.fifo",
         |fifo| {
             let target = fifo.with_file_name("elsewhere");
             std::fs::write(&target, "x").unwrap();
@@ -733,7 +743,7 @@ fn anything_else_at_its_pipe_or_a_pipe_it_cannot_make_is_refused_with_the_way_ou
         "",
     );
     let fifo = dir.0.join("run/events.fifo");
-    assert_eq!((r.code, r.said), (Some(66), refused(&fifo)));
+    assert_eq!((r.code, r.said.as_str()), (Some(66), refused));
     assert_eq!(r.started, "");
     assert!(fifo.symlink_metadata().unwrap().file_type().is_symlink());
     assert_eq!(std::fs::read_to_string(&fifo).unwrap(), "x");
@@ -744,6 +754,7 @@ fn anything_else_at_its_pipe_or_a_pipe_it_cannot_make_is_refused_with_the_way_ou
     let run = dir.0.join("run");
     let r = collect_where(
         &dir,
+        "events.fifo",
         |fifo| {
             std::fs::write(fifo, "x").unwrap();
             std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o500)).unwrap();
@@ -752,41 +763,52 @@ fn anything_else_at_its_pipe_or_a_pipe_it_cannot_make_is_refused_with_the_way_ou
         "",
     );
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let fifo = run.join("events.fifo");
     assert_eq!(r.code, Some(66), "{}", r.said);
-    let f = fifo.display();
     assert_eq!(
         r.said.lines().collect::<Vec<_>>(),
         [
-            format!(
-                "collect.sh: an ordinary file is at {f}, where eslogger's pipe belongs; making the pipe again and starting eslogger again"
-            ),
-            format!("rm: {f}: Permission denied"),
-            format!("collect.sh: {f} could not be made a FIFO; install the event level again"),
+            "collect.sh: an ordinary file is at events.fifo, where eslogger's pipe belongs; making the pipe again and starting eslogger again",
+            "rm: events.fifo: Permission denied",
+            "collect.sh: events.fifo could not be made a FIFO; install the event level again",
         ]
     );
     assert_eq!(r.started, "");
-    assert_eq!(std::fs::read_to_string(&fifo).unwrap(), "x");
+    assert_eq!(
+        std::fs::read_to_string(run.join("events.fifo")).unwrap(),
+        "x"
+    );
 }
 
 #[test]
-fn when_launchctl_fails_the_collector_says_what_it_returned_and_the_way_out_keeps_the_pipe_and_collects()
+fn when_launchctl_fails_the_collector_says_what_it_returned_removes_the_pipe_and_stops_and_the_next_start_repairs_again()
  {
-    // The pipe is right by then. The collector says in one line what launchctl returned, with
-    // what it printed, and how to get out, and reads the pipe: it neither loops nor removes the
-    // pipe again.
+    // A pipe left where launchctl could not start eslogger again would have no writer: the
+    // eslogger that wrote into the removed file could go on writing into it, and every later
+    // start would find the pipe and wait on it. So the collector says in one line what
+    // launchctl returned, with what it printed, and the way out, removes the pipe it made and
+    // stops; the next start finds nothing there and makes the whole repair again. The path
+    // begins with a hyphen, which rm takes as a path both times.
     use std::os::unix::fs::FileTypeExt;
     let dir = Dir::new("pipe-launchctl-fails");
-    let sent = full(1, &["ls"], token(402)).to_string();
-    let r = collect_where(&dir, |_| {}, 5, &sent);
-    let fifo = dir.0.join("run/events.fifo");
-    assert_eq!(r.code, Some(0), "{}", r.said);
+    let fifo = dir.0.join("run/-events.fifo");
+    let r = collect_where(&dir, "-events.fifo", |_| {}, 5, "");
+    assert_eq!(r.code, Some(66), "{}", r.said);
     assert_eq!(
         r.said,
         format!(
-            "collect.sh: nothing is at {}, where eslogger's pipe belongs; making the pipe again and starting eslogger again\ncollect.sh: /bin/launchctl {KICKSTART} returned 5: an invented refusal on two lines; if eslogger does not write into the pipe, install the event level again\n",
-            fifo.display()
+            "collect.sh: nothing is at -events.fifo, where eslogger's pipe belongs; making the pipe again and starting eslogger again\ncollect.sh: launchctl {KICKSTART} returned 5: an invented refusal on two lines; the pipe is removed again so that the next start tries again; if this goes on, install the event level again\n"
         )
+    );
+    assert_eq!(r.started, format!("{KICKSTART} with the pipe\n"));
+    assert!(fifo.symlink_metadata().is_err());
+    assert_eq!(r.written, "");
+
+    let sent = full(1, &["ls"], token(402)).to_string();
+    let r = collect_where(&dir, "-events.fifo", |_| {}, 0, &sent);
+    assert_eq!(r.code, Some(0), "{}", r.said);
+    assert_eq!(
+        r.said,
+        "collect.sh: nothing is at -events.fifo, where eslogger's pipe belongs; making the pipe again and starting eslogger again\n"
     );
     assert_eq!(r.started, format!("{KICKSTART} with the pipe\n"));
     assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
