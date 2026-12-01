@@ -1750,10 +1750,14 @@ fn each_new_file_brings_the_log_under_its_cap_through_rotated_sh_with_the_cap_of
             .unwrap()
             .success()
     );
+    // The stand-in's job keeps eslogger's end of the pipe until `hold` is made, as
+    // `collect_where` holds it, so the collector is still reading when the test opens its own.
+    let hold = dir.0.join("hold");
     let child = alone(
         Command::new("/bin/sh")
             .env_clear()
             .env("PATH", "/nonexistent")
+            .env("HOLD", &hold)
             .arg(lib.join("collect.sh"))
             .arg(&lib)
             .arg(&fifo)
@@ -1788,6 +1792,7 @@ fn each_new_file_brings_the_log_under_its_cap_through_rotated_sh_with_the_cap_of
         assert_eq!(unsafe { libc::fcntl(w.as_raw_fd(), libc::F_SETFL, 0) }, 0);
         w
     };
+    std::fs::write(&hold, "").unwrap();
     let total = |log: &Path| -> u64 {
         files(log)
             .iter()
