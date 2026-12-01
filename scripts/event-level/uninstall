@@ -14,8 +14,10 @@ export PATH
 LIB='/Library/Application Support/ai.nuanu.immunity.core/event-level'
 TOP='/Library/Application Support/ai.nuanu.immunity.core'
 DAEMONS=/Library/LaunchDaemons
-# The reverse of the order install starts them in.
-LABELS='ai.nuanu.immunity.core.event-tidy ai.nuanu.immunity.core.eslogger ai.nuanu.immunity.core.event-filter'
+# The reverse of the order install loads them in: the filter, which starts eslogger, is stopped
+# before eslogger's job. launchctl print shows a job that is loaded and not running, so
+# eslogger's job, which only the filter starts, is found and stopped too.
+LABELS='ai.nuanu.immunity.core.event-tidy ai.nuanu.immunity.core.event-filter ai.nuanu.immunity.core.eslogger'
 
 here=$(
     # CDPATH would turn a relative folder of this script into another one.
