@@ -2479,7 +2479,8 @@ pub struct ChangedInPlace {
 /// home folder made real; no other spelling is followed. A file changed in place, or one whose
 /// record left the log, has no record. Each file added or changed counts once in `created` of one
 /// writer, in `from_outside` or in `no_record`, so that with no writer left out those add up to
-/// `FilesChanged.added` and `FilesChanged.changed`. Since 1.46.0.
+/// `FilesChanged.added` and `FilesChanged.changed`. It does not tell whether file events were
+/// lost in that time; `immunity status` and `immunity matches` tell what was lost. Since 1.46.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -2492,11 +2493,12 @@ pub struct FilesWritten {
     #[prost(uint64, tag = "2")]
     pub writers_left_out: u64,
     /// Files that came with a folder renamed into the thing's folder from outside it, or with the
-    /// thing's folder itself renamed into place: who created them is not on record.
+    /// thing's folder or a folder above it renamed into place: who created them is not on record.
     #[prost(uint64, tag = "3")]
     pub from_outside: u64,
     /// Files that no record names: none created or renamed them, or a folder above them, inside the
-    /// thing's folder in the time asked. A file changed in place has none.
+    /// thing's folder in the time asked. A file changed in place has none, and so has a file whose
+    /// path was renamed back more than 16 times, the deepest a compared file can be.
     #[prost(uint64, tag = "4")]
     pub no_record: u64,
     /// When the reading before began, as the journal records the start of its check: the start of
@@ -2508,12 +2510,6 @@ pub struct FilesWritten {
     /// may have one that left. Absent when the pass read no file event.
     #[prost(int64, optional, tag = "6")]
     pub log_from_at: ::core::option::Option<i64>,
-    /// File events the store counts as lost, missing from eslogger's numbering or not made out, in
-    /// the lines its readers had read from `since_at` on when the evidence was made. Absent when it
-    /// cannot say: when `since_at` is older than the counts are kept, and when the numbering started
-    /// again or a log file was deleted before it was read in that time.
-    #[prost(uint64, optional, tag = "7")]
-    pub lost: ::core::option::Option<u64>,
 }
 /// One program that created or renamed files of a change, as the event log names it.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -2537,8 +2533,8 @@ pub struct Writer {
     pub moved_into_place: u64,
     /// For a folder of code an application keeps outside its bundle, whether the program's team is
     /// the team that signed that application (`signed_by`). Absent for any other thing, when the
-    /// application's signature names no team, and when applications of different teams, or one
-    /// without a team, match the folder's name.
+    /// application's signature names no team, when applications of different teams, or one
+    /// without a team, match the folder's name, and when the log did not keep the program's signer.
     #[prost(bool, optional, tag = "4")]
     pub application_team: ::core::option::Option<bool>,
 }

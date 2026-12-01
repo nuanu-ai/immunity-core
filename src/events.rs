@@ -3501,20 +3501,6 @@ pub(crate) fn file_log(root: &Path) -> Option<Vec<LogFile>> {
     list(&root.join(LOG)).ok().map(|(files, _)| files)
 }
 
-/// The file events the store counts as lost among the lines its readers read from `since` on,
-/// by the rows of `event_count` stamped then or later (`Since::At`): those missing from the
-/// numbering and those not made out. `None` when it cannot say: when `since` is as old as the
-/// counts are kept (`KEEP`), and when in that time the numbering of file events started again or
-/// a log file was deleted before it was read, each a loss of unknown size.
-pub fn files_lost_since(conn: &Connection, since: i64, now: i64) -> rusqlite::Result<Option<u64>> {
-    if since <= now - KEEP {
-        return Ok(None);
-    }
-    let (t, f) = tally_since(conn, Since::At(since))?;
-    let known = f.unknown_gaps == 0 && t.removed_unread == 0;
-    Ok(known.then(|| u64::try_from(f.lost + f.unreadable).unwrap_or(0)))
-}
-
 /// A reader of a log file by position, over the one handle a look opened (`LogFile::file`): each
 /// read reads where this reader stands, whatever another use of the handle read before, so a
 /// reading and the walk that builds the memory of processes in its midst share the handle.

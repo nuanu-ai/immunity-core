@@ -417,38 +417,3 @@ fn each_file_names_who_made_it_where_it_is_or_moved_it_in_and_only_for_the_chang
     assert!(evidence["written"].is_null(), "{evidence}");
     assert!(!text.contains("/opt/homebrew/bin/brew"), "{text}");
 }
-
-#[test]
-fn the_file_events_lost_since_the_reading_before_are_counted_and_not_known_once_the_numbering_starts_again()
- {
-    let e = Estate::new("who-lost", Level::Files);
-    e.run();
-    // Three file events missing from the numbering, read by a check that finds no change.
-    let at = e.started() + 1;
-    e.log(&[
-        line(1, "create", "/usr/bin/tool", &e.at("tmp/one"), None, at),
-        line(5, "create", "/usr/bin/tool", &e.at("tmp/two"), None, at),
-    ]);
-    e.run();
-    let before = e.started();
-    put(&e.keg().join("lib/a.js"), "x\n");
-    e.run();
-    let written = e.changed().0["written"].clone();
-    assert_eq!(written["since_at"], before, "{written}");
-    assert_eq!(written["lost"], 3, "{written}");
-    // The numbering started again: a loss of unknown size.
-    e.log(&[line(
-        2,
-        "create",
-        "/usr/bin/tool",
-        &e.at("tmp/three"),
-        None,
-        at,
-    )]);
-    e.run();
-    put(&e.keg().join("lib/b.js"), "x\n");
-    e.run();
-    let written = e.changed().0["written"].clone();
-    assert!(written["lost"].is_null(), "{written}");
-    assert_eq!(written["no_record"], 1, "{written}");
-}

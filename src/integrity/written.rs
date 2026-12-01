@@ -19,14 +19,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-/// What the pass holds of the records it collects, in bytes of their paths and of the programs
-/// they name, with `RECORD` more for each. 64 MiB holds 32,768 records of a path and a source of
-/// `PATH_MAX` (1,024 bytes) each, and about a million of the usual: more than one install writes
-/// into the things that change between two checks. A log past it was flooded with names inside
-/// those folders, and holding all of it would let that flood make a check hold the log in
-/// memory: past it the evidence is absent.
+/// What the pass may count of what it holds: the text of each record's path and source and of
+/// each program, with `RECORD` more for each. 64 MiB counts about 31,000 records of a path and a
+/// source of `PATH_MAX` (1,024 bytes) each, or about 600,000 of a path of 40 bytes: more than one
+/// install writes into the things that change between two checks. A log past it was flooded with
+/// names inside those folders, and holding all of it would let that flood make a check hold the
+/// log in memory: past it the evidence is absent. What sits behind the count in memory is more:
+/// the entry of each path in its map, a list of records per path with room for more than it
+/// holds (four at first), and each program kept twice, by its id and in the map that gives it
+/// one. That is at most about five times the count, so a pass holds at most about 330 MiB.
 const HELD: usize = 64 << 20;
-/// What a record or a program takes besides its text: about the size of its entry in memory.
+/// What the pass counts for a record or a program besides its text.
 const RECORD: usize = 64;
 
 /// One thing whose list changed, as the pass is asked of it: its kind, the thing, what changed,
@@ -49,6 +52,9 @@ pub struct Program {
     team_id: Option<String>,
     platform_binary: Option<bool>,
     codesigning_flags: Option<i64>,
+    /// Whether the line kept the signer (`events::SIGNATURE`): a collector that keeps none gives
+    /// no team, which says nothing of the program's.
+    signature: bool,
 }
 
 impl Program {
@@ -60,6 +66,7 @@ impl Program {
             team_id: text(&e.team_id),
             platform_binary: e.platform_binary,
             codesigning_flags: e.codesigning_flags,
+            signature: e.kept & events::SIGNATURE != 0,
         }
     }
 
@@ -92,7 +99,6 @@ pub struct Written {
     no_record: u64,
     since: i64,
     log_from: Option<i64>,
-    lost: Option<u64>,
 }
 
 impl Written {
@@ -131,7 +137,6 @@ impl Written {
             no_record: self.no_record,
             since_at: self.since,
             log_from_at: self.log_from,
-            lost: self.lost,
         })
     }
 }
@@ -164,7 +169,7 @@ pub fn since(
 /// thing it cannot say of keeps none: when no collector records file events here, when the log
 /// cannot be listed or read, when the time asked is not known, and past `HELD`. Nothing here
 /// fails or holds up the reading.
-pub fn ask(conn: &Connection, roots: &Roots, kinds: &[Kind], asked: &mut [Ask], now: i64) {
+pub fn ask(roots: &Roots, kinds: &[Kind], asked: &mut [Ask]) {
     if asked.is_empty() {
         return;
     }
@@ -189,9 +194,6 @@ pub fn ask(conn: &Connection, roots: &Roots, kinds: &[Kind], asked: &mut [Ask], 
         let Some(look) = look else { continue };
         let mut w = resolve(look, records, &held.programs, a.changes.touched());
         w.log_from = held.log_from;
-        w.lost = events::files_lost_since(conn, look.since, now)
-            .ok()
-            .flatten();
         a.changes.keep_written(w);
     }
 }
@@ -209,11 +211,20 @@ impl Look {
     /// do, or empty for the folder itself; `None` for a path outside it. Bytes are compared as
     /// they are: a sibling whose name begins the same is outside.
     fn inside<'p>(&self, path: &'p [u8]) -> Option<&'p [u8]> {
-        self.folders.iter().find_map(|f| {
-            let rest = path.strip_prefix(f.as_slice())?;
-            (rest.is_empty() || rest[0] == b'/').then_some(rest)
-        })
+        self.folders.iter().find_map(|f| below(path, f))
     }
+
+    /// Whether a path the log gives is a folder above the thing's folder.
+    fn above(&self, path: &[u8]) -> bool {
+        (self.folders.iter()).any(|f| below(f, path).is_some_and(|rest| !rest.is_empty()))
+    }
+}
+
+/// The rest of `path` under `folder`, beginning with `/`, or empty for the folder itself; `None`
+/// when it is not under it.
+fn below<'p>(path: &'p [u8], folder: &[u8]) -> Option<&'p [u8]> {
+    let rest = path.strip_prefix(folder)?;
+    (rest.is_empty() || rest[0] == b'/').then_some(rest)
 }
 
 /// A thing's folder as the reader walked it and, under the home folder, through the home folder
@@ -262,8 +273,8 @@ struct Record {
 }
 
 /// What the pass collected: for each thing, every record at each path at or under its folder in
-/// the time asked, in the order read; the programs those name; and when the earliest file event
-/// read happened.
+/// the time asked, in the order read, a folder above it renamed into place at its folder; the
+/// programs those name; and when the earliest file event read happened.
 struct Held {
     records: Vec<HashMap<Vec<u8>, Vec<Record>>>,
     programs: Vec<Program>,
@@ -302,11 +313,20 @@ fn pass(looks: &[Option<Look>], files: &[LogFile], most: usize) -> Option<Held> 
                 let Some(look) = look.as_ref().filter(|l| at >= l.since) else {
                     continue;
                 };
-                let Some(rel) = look.inside(e.path.as_bytes()) else {
-                    continue;
+                let path = e.path.as_bytes();
+                let (rel, rename) = match look.inside(path) {
+                    Some(rel) => {
+                        let from = e.source.as_deref();
+                        (
+                            rel,
+                            from.map(|s| look.inside(s.as_bytes()).map(<[u8]>::to_vec)),
+                        )
+                    }
+                    // A folder above the thing's folder renamed into place brings the thing's
+                    // folder with it, from outside.
+                    None if e.source.is_some() && look.above(path) => (&b""[..], Some(None)),
+                    None => continue,
                 };
-                let rename =
-                    (e.source.as_deref()).map(|s| look.inside(s.as_bytes()).map(<[u8]>::to_vec));
                 let program = Program::of(&e);
                 let program = match ids.get(&program) {
                     Some(id) => *id,
@@ -348,7 +368,8 @@ enum From {
     Created(u32),
     /// A folder above it, or the thing's folder, was renamed in from outside.
     Outside,
-    /// No record names who made it: none at all, or a folder above made after anything else.
+    /// No record names who made it: none at all, a folder above made after anything else, or
+    /// more renames to follow back than `MAX_DEPTH`.
     NoRecord,
 }
 
@@ -361,8 +382,14 @@ fn and_above(path: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// Who wrote each file of `touched`, by the records of one thing. A rename of a folder inside
 /// the thing's folder is followed back to the file's earlier path, where only records made
 /// before that rename count, and each program that renamed a folder above it on the way counts
-/// it as moved into place. The bound starts at the end of the log and only falls, so following
-/// ends.
+/// it as moved into place. The bound starts at the end of the log and only falls.
+///
+/// At most `MAX_DEPTH` renames are followed back for one file, the most folders a compared file
+/// can be under (`integrity::MAX_DEPTH`): an install that renames each folder above a file into
+/// place once follows no more than that. A file past it was moved back and forth, and following
+/// every move for every file of a large folder would hold the check for hours; it counts as no
+/// record, and nobody is named for it. So does a file whose path, followed back, grows to
+/// `PATH_MAX` (1,024 bytes with its end) or more, since no path the log gives is that long.
 fn resolve(
     look: &Look,
     records: &HashMap<Vec<u8>, Vec<Record>>,
@@ -377,10 +404,12 @@ fn resolve(
     };
     for file in touched {
         let (mut path, mut before, mut movers) = (file.clone(), u64::MAX, BTreeSet::new());
+        let mut followed = 0;
         let from = loop {
             let latest = and_above(&path)
                 .filter_map(|p| {
-                    let r = records.get(p)?.iter().rev().find(|r| r.order < before)?;
+                    let at = records.get(p)?;
+                    let r = at[..at.partition_point(|r| r.order < before)].last()?;
                     Some((p.len(), r))
                 })
                 .max_by_key(|(_, r)| r.order);
@@ -397,8 +426,13 @@ fn resolve(
             let Some(source) = source else {
                 break From::Outside;
             };
-            before = r.order;
+            followed += 1;
             path = [source.as_slice(), &path[at..]].concat();
+            if followed > super::MAX_DEPTH || path.len() >= libc::PATH_MAX as usize {
+                movers.clear();
+                break From::NoRecord;
+            }
+            before = r.order;
         };
         for m in movers {
             *moved.entry(m).or_default() += 1;
@@ -414,8 +448,8 @@ fn resolve(
         .into_iter()
         .map(|id| {
             let program = programs[id as usize].clone();
-            let application_team =
-                (look.team.as_ref()).map(|team| program.team_id.as_deref() == Some(team.as_str()));
+            let application_team = (look.team.as_ref().filter(|_| program.signature))
+                .map(|team| program.team_id.as_deref() == Some(team.as_str()));
             Writer {
                 program,
                 created: created.get(&id).copied().unwrap_or(0),

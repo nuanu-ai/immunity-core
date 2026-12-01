@@ -895,8 +895,8 @@ fn files_lines(s: &Screen, p: &v1::FilesChanged) -> Vec<String> {
 }
 
 /// Who the event log says created or renamed the files added and changed, under the files: what
-/// it rests on on one line, the time asked, how far back the log reached and what it lost, with
-/// how many writers are not listed; then one line a writer, its counts in the core's words and
+/// it rests on on one line, the time asked and how far back the log reached, with how many
+/// writers are not listed; then one line a writer, its counts in the core's words and
 /// its program and signer quoted as data; then the files no writer is named for. Absent, one line
 /// says it is not known, never that nobody wrote them.
 fn written_lines(s: &Screen, w: Option<&v1::FilesWritten>, now: i64) -> Vec<String> {
@@ -918,11 +918,6 @@ fn written_lines(s: &Screen, w: Option<&v1::FilesWritten>, now: i64) -> Vec<Stri
             said.push(format!("it reaches back only to {}", s.time(from, now)));
         }
         Some(_) => {}
-    }
-    match w.lost {
-        None => said.push("what it lost is not known".to_string()),
-        Some(0) => {}
-        Some(lost) => said.push(format!("{} file events lost", n(lost))),
     }
     if w.writers_left_out > 0 {
         said.push(format!(
@@ -2079,13 +2074,12 @@ mod tests {
             no_record: 2,
             since_at: NOW - 7_200,
             log_from_at: Some(NOW - 3_600),
-            lost: None,
         };
         assert_eq!(
             written_lines(&s, Some(&written), NOW).join("\n"),
             [
                 format!(
-                    "    Written      by the event log since {}; it reaches back only to {}; what it lost is not known; 1 writer not listed",
+                    "    Written      by the event log since {}; it reaches back only to {}; 1 writer not listed",
                     view::utc(NOW - 7_200),
                     view::utc(NOW - 3_600)
                 ),
@@ -2099,7 +2093,6 @@ mod tests {
             no_record: 3,
             since_at: NOW - 60,
             log_from_at: Some(NOW - 600),
-            lost: Some(0),
             ..Default::default()
         };
         assert_eq!(
@@ -2109,11 +2102,6 @@ mod tests {
                 view::utc(NOW - 60)
             )
         );
-        let lost = v1::FilesWritten {
-            lost: Some(4),
-            ..calm.clone()
-        };
-        assert!(written_lines(&s, Some(&lost), NOW)[0].ends_with("; 4 file events lost"));
         let empty = v1::FilesWritten {
             log_from_at: None,
             ..calm
@@ -2125,7 +2113,6 @@ mod tests {
             no_record: 0,
             since_at: NOW - 60,
             log_from_at: Some(NOW - 60),
-            lost: Some(0),
             ..Default::default()
         };
         assert_eq!(

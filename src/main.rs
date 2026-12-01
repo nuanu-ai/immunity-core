@@ -4844,7 +4844,7 @@ fn read_integrity(run: &mut Run, args: &Args) -> Result<Vec<findings::Observed>,
         .iter()
         .flat_map(|k| k.things.iter().map(|t| (k.kind, t)));
     let mut changed = keep_lists(run, things);
-    integrity::ask(run.tx, &roots, &kinds, &mut changed, run.at);
+    integrity::ask(&roots, &kinds, &mut changed);
     keep_changes(run, &changed);
     for (k, lines) in kinds.iter().zip(&lines) {
         let reading = Reading {

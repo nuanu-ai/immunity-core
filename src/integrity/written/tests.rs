@@ -11,6 +11,7 @@ fn program(executable: &str, team: Option<&str>) -> Program {
         team_id: team.map(str::to_string),
         platform_binary: None,
         codesigning_flags: None,
+        signature: true,
     }
 }
 
@@ -131,11 +132,14 @@ fn a_record_at_the_old_name_made_after_the_rename_is_not_taken_for_the_file_that
         ("/d", record(7, 1, Some(Some("/c")))),
         ("/c", record(8, 1, Some(Some("/d")))),
         ("/d/z.py", record(9, 2, None)),
+        // A rename is not taken again for the path it leads back to, even in a log no kernel
+        // writes, where a folder came from below itself.
+        ("/e", record(10, 1, Some(Some("/e/f")))),
     ]);
-    let touched = paths(&["/live/a/x.py", "/live/b/y.py", "/c/z.py"]);
+    let touched = paths(&["/live/a/x.py", "/live/b/y.py", "/c/z.py", "/e/w.py"]);
     let w = resolve(&look("/k", 0, None), &records, &programs, &touched);
-    assert_eq!(writers(&w), [("/bin/mv", 0, 3), ("/usr/bin/first", 1, 0)]);
-    assert_eq!((w.from_outside, w.no_record), (0, 2));
+    assert_eq!(writers(&w), [("/bin/mv", 0, 4), ("/usr/bin/first", 1, 0)]);
+    assert_eq!((w.from_outside, w.no_record), (0, 3));
 }
 
 #[test]
@@ -152,6 +156,179 @@ fn writers_are_listed_most_files_first_created_and_moved_together() {
     let touched = paths(&["/m/1", "/m/2", "/a1", "/a2", "/a3"]);
     let w = resolve(&look("/k", 0, None), &records, &programs, &touched);
     assert_eq!(writers(&w), [("/usr/bin/b", 2, 2), ("/usr/bin/a", 3, 0)]);
+}
+
+#[test]
+fn a_file_moved_through_more_renames_than_a_compared_file_has_folders_above_it_names_nobody() {
+    // `/s0/x.py` made, then `/s0` renamed to `/s1`, `/s1` to `/s2` and so on, `n` times.
+    let chain = |n: usize| {
+        let mut list = vec![(String::from("/s0/x.py"), record(1, 0, None))];
+        for i in 1..=n {
+            let from = format!("/s{}", i - 1);
+            list.push((format!("/s{i}"), record(i as u64 + 1, 1, Some(Some(&from)))));
+        }
+        let list: Vec<(&str, Record)> = list
+            .iter()
+            .map(|(p, r)| {
+                (
+                    p.as_str(),
+                    Record {
+                        rename: r.rename.clone(),
+                        ..*r
+                    },
+                )
+            })
+            .collect();
+        let w = resolve(
+            &look("/k", 0, None),
+            &records(&list),
+            &[program("/usr/bin/tool", None), program("/bin/mv", None)],
+            &paths(&[&format!("/s{n}/x.py")]),
+        );
+        let named: Vec<(String, u64, u64)> = (writers(&w).into_iter())
+            .map(|(p, c, m)| (p.to_string(), c, m))
+            .collect();
+        (named, w.no_record)
+    };
+    let most = crate::integrity::MAX_DEPTH;
+    let named = |list: &[(&str, u64, u64)]| {
+        (list.iter())
+            .map(|(p, c, m)| (p.to_string(), *c, *m))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        chain(most),
+        (named(&[("/bin/mv", 0, 1), ("/usr/bin/tool", 1, 0)]), 0)
+    );
+    assert_eq!(chain(most + 1), (vec![], 1));
+    // A folder renamed back and forth a hundred thousand times with two thousand files in it:
+    // each file is followed no further than that, and the resolution ends.
+    let mut list = Vec::new();
+    for i in 0..100_000u64 {
+        let (to, from) = if i % 2 == 0 {
+            ("/a", "/b")
+        } else {
+            ("/b", "/a")
+        };
+        list.push((to, record(i + 1, 0, Some(Some(from)))));
+    }
+    let files: Vec<String> = (0..2_000).map(|i| format!("/a/f{i}.py")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let w = resolve(
+        &look("/k", 0, None),
+        &records(&list),
+        &[program("/bin/mv", None)],
+        &paths(&files),
+    );
+    assert_eq!((writers(&w), w.no_record), (vec![], 2_000));
+}
+
+#[test]
+fn a_file_whose_path_followed_back_grows_past_the_longest_the_log_gives_names_nobody() {
+    // `/d/x.py`, with `/d` renamed from `/<a>/d`, `/<a>` from `/<b>/<a>` and `/<b>` from
+    // `/<c>/<b>`: three hops, each source of two names of `n` bytes, and a record at the path
+    // they lead back to.
+    let chain = |n: usize| {
+        let [a, b, c] = ['a', 'b', 'c'].map(|l| format!("/{}", l.to_string().repeat(n)));
+        let last = format!("{c}{b}{a}/d/x.py");
+        let (ad, ba, cb) = (format!("{a}/d"), format!("{b}{a}"), format!("{c}{b}"));
+        let list = [
+            (last.as_str(), record(1, 0, None)),
+            (b.as_str(), record(2, 1, Some(Some(&cb)))),
+            (a.as_str(), record(3, 1, Some(Some(&ba)))),
+            ("/d", record(4, 1, Some(Some(&ad)))),
+        ];
+        let w = resolve(
+            &look("/k", 0, None),
+            &records(&list),
+            &[program("/usr/bin/tool", None), program("/bin/mv", None)],
+            &paths(&["/d/x.py"]),
+        );
+        (writers(&w).len(), w.no_record)
+    };
+    // Sources of 802 bytes, each a path the log can give, lead back to one of 1,210.
+    assert_eq!(chain(400), (0, 1));
+    assert_eq!(chain(10), (2, 0));
+}
+
+#[test]
+fn a_folder_above_the_things_folder_swapped_after_its_files_were_made_brings_them_from_outside() {
+    let dir = crate::common::Scratch::new("written-swap");
+    let since = now() - 3_600;
+    let lines = [
+        line(
+            "create",
+            "/usr/bin/tool",
+            "/x/cellar/keg/lib/a.js",
+            None,
+            since,
+        ),
+        line(
+            "rename",
+            "/bin/mv",
+            "/x/cellar",
+            Some("/x/cellar.new"),
+            since + 2,
+        ),
+        line(
+            "create",
+            "/usr/bin/tool",
+            "/x/cellar/keg/lib/b.js",
+            None,
+            since + 3,
+        ),
+        // Folders named like the one above and like the thing's, neither above the thing's
+        // folder, renamed after every file was made: they bring nothing.
+        line("rename", "/bin/mv", "/x/cell", Some("/x/other"), since + 4),
+        line(
+            "rename",
+            "/bin/mv",
+            "/x/cellar/keg2",
+            Some("/x/other2"),
+            since + 5,
+        ),
+    ];
+    std::fs::write(dir.join(LOG), lines.concat()).unwrap();
+    let (files, _) = crate::events::list(&dir).unwrap();
+    let looks = [Some(look("/x/cellar/keg", since, None))];
+    let held = pass(&looks, &files, super::HELD).unwrap();
+    let w = resolve(
+        looks[0].as_ref().unwrap(),
+        &held.records[0],
+        &held.programs,
+        &paths(&["/lib/a.js", "/lib/b.js"]),
+    );
+    assert_eq!(writers(&w), [("/bin/mv", 0, 1), ("/usr/bin/tool", 1, 0)]);
+    assert_eq!((w.from_outside, w.no_record), (1, 0));
+}
+
+#[test]
+fn whether_a_writer_is_of_the_applications_team_is_said_only_of_a_line_that_kept_the_signer() {
+    let dir = crate::common::Scratch::new("written-signer");
+    let since = now() - 3_600;
+    let bare = line("create", "/usr/bin/bare", "/x/app/a.js", None, since)
+        .replace(r#","signing_id":"com.example.tool","team_id":null"#, "");
+    let lines = [
+        bare,
+        line("create", "/usr/bin/kept", "/x/app/b.js", None, since),
+    ];
+    std::fs::write(dir.join(LOG), lines.concat()).unwrap();
+    let (files, _) = crate::events::list(&dir).unwrap();
+    let looks = [Some(look("/x/app", since, Some("ABCDE12345")))];
+    let held = pass(&looks, &files, super::HELD).unwrap();
+    let w = resolve(
+        looks[0].as_ref().unwrap(),
+        &held.records[0],
+        &held.programs,
+        &paths(&["/a.js", "/b.js"]),
+    );
+    let said: Vec<_> = (w.writers.iter())
+        .map(|w| (w.program.executable.as_str(), w.application_team))
+        .collect();
+    assert_eq!(
+        said,
+        [("/usr/bin/bare", None), ("/usr/bin/kept", Some(false))]
+    );
 }
 
 /// A line of the log as the root side's filter writes a file event, at `at`.
@@ -554,46 +731,5 @@ fn the_record_with_the_evidence_fits_its_cap_and_the_writers_left_out_are_counte
             &v["written"]["left_out"]
         ),
         (3, &0.into())
-    );
-}
-
-#[test]
-fn the_file_events_lost_are_those_counted_since_the_time_asked_and_not_known_past_what_is_kept() {
-    let dir = crate::common::Scratch::new("written-lost");
-    let conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
-    let now = now();
-    let row = |at: i64, lost: i64, unknown: i64, unreadable: i64, removed: i64| {
-        conn.execute(
-            "INSERT INTO event_count (journal_seq, at, starts, lost, unknown_gaps, unreadable,
-               other, removed_cap, removed_unread, files, files_lost, files_unknown_gaps,
-               files_unreadable, seq_shadowed)
-             VALUES (0, ?1, 0, 0, 0, 0, 0, 0, ?5, 1, ?2, ?3, ?4, 0)",
-            [at, lost, unknown, unreadable, removed],
-        )
-        .unwrap();
-    };
-    row(now - 1_000, 5, 0, 0, 0);
-    row(now - 100, 2, 0, 1, 0);
-    let lost = |since| crate::events::files_lost_since(&conn, since, now).unwrap();
-    assert_eq!(lost(now - 500), Some(3));
-    // Counts are kept two days.
-    let kept = 2 * 24 * 3_600;
-    assert_eq!(lost(now - kept + 1), Some(8));
-    assert_eq!(lost(now - kept), None);
-    // A numbering that started again, or a log file deleted before it was read: unknown.
-    row(now - 50, 0, 1, 0, 0);
-    assert_eq!(lost(now - 500), None);
-    let dir = crate::common::Scratch::new("written-lost-removed");
-    let conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
-    conn.execute(
-        "INSERT INTO event_count (journal_seq, at, starts, lost, unknown_gaps, unreadable,
-           other, removed_cap, removed_unread, files, files_lost, files_unknown_gaps,
-           files_unreadable, seq_shadowed) VALUES (0, ?1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0)",
-        [now - 10],
-    )
-    .unwrap();
-    assert_eq!(
-        crate::events::files_lost_since(&conn, now - 500, now).unwrap(),
-        None
     );
 }
