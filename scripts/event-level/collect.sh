@@ -23,28 +23,43 @@
 #
 # Only programs macOS ships run here, by absolute path, from files the installer copied into
 # a folder only root can write. It collects, and acts on two things of its own and nothing
-# else: its pipe, at the path it is given, and the sensor's job, SENSOR. Where launchd finds no
-# pipe at the sensor's StandardOutPath it makes an ordinary file, and eslogger writes its whole
-# messages into it, environments included, with no cap. So when an ordinary file is at that
-# path, this script moves it aside to the same path with ".aside" added, makes the pipe, has
-# launchd start eslogger again, and only once that start succeeded removes the file aside;
-# eslogger lets go of the file, and its space is freed, only when it is started again. The pipe
-# comes first: in the other order launchd can make the ordinary file again. With nothing at the
-# path it does the same without a file to move. A file aside with the pipe in place is a repair
-# an earlier run did not finish, and eslogger is started again for it. Any failure on the way
-# moves a file aside back to the path, or where there is none removes the pipe, and exits, so
-# the next start, no sooner than its ThrottleInterval, finds the file or nothing and tries
-# again; a failure before the pipe is made leaves the path as it was found. So the file is never
-# removed before eslogger has let go of it, a failure leaves it at its path, and no pipe is left
-# without a writer for later starts to wait on. A daemon makes its own runtime pipe at start and trusts nothing an earlier run
-# left, as systemd's RuntimeDirectory does. A folder, a link or a device at the path, or
-# anything but an ordinary file aside, is refused and left as it is. The usual start, a pipe and
-# nothing aside, changes nothing.
-# When eslogger stops, the pipe ends and so does this script; launchd starts it again, no
-# sooner than its ThrottleInterval.
+# else: its pipe, at the path it is given, and the sensor's job, SENSOR, which it starts.
+#
+# launchd does not start eslogger by itself: its job has neither RunAtLoad nor KeepAlive. This
+# script starts it, once its pipe is there and the script holds it open. launchd opens the
+# job's StandardOutPath when it starts eslogger. Where nothing is there it makes an ordinary
+# file, and eslogger would write its whole messages into it, environments included, with no
+# cap; a pipe there it leaves a pipe. It does not wait for a reader on that pipe: a job started
+# with none is gone at once, and launchctl kickstart says 0 all the same, so only the job's
+# state tells whether it started.
+#
+# So at its start the script makes the pipe where nothing is there, and refuses anything else
+# that is not a pipe (an ordinary file, a link, a folder, a device), changing nothing. Then the
+# shell opens the pipe for reading and writing. An open for reading alone waits for a writer,
+# and launchd starts no job without a reader, so neither would ever come; an open of a FIFO for
+# both never waits. From then a reader is on the pipe: launchd can start eslogger, and an
+# eslogger left from an earlier run writes on with no broken pipe. While the job does not run,
+# the script asks launchd to start it, without -k, and looks again at once, waiting a second
+# only before another try. An eslogger that runs already is left alone; no start is asked for.
+# When the job has not started after TRIES, the script says so and exits; launchd starts it
+# again no sooner than its ThrottleInterval. Once the job runs, the script opens a reading end
+# of its own, which returns at once while its first end is open, and closes that first end, so
+# that the end of eslogger is the end of the pipe. jq into rotatelogs then reads that end, in
+# the foreground. The script never writes into the pipe. No state can make it wait for good: an
+# eslogger that ended between the look and the read leaves no writer, jq reads the end at once,
+# and the script ends. When eslogger stops, the pipe ends and so does this script, with the exit
+# status of rotatelogs; launchd starts it again, no sooner than its ThrottleInterval, and it
+# starts eslogger again. Apple's launchd.plist(5) prefers starting a job on demand to watching
+# the file system; this is that demand.
 umask 077
 # The label of the sensor's job, the eslogger job in the installer's LABELS.
 SENSOR=ai.nuanu.immunity.core.eslogger
+# How many times it asks launchd to start eslogger, a second apart, before it gives up. A job
+# launchd has just started may not show as running yet, and a start can fail; a later try finds
+# the first one running, since a start asked of a running job changes nothing, or starts it. A
+# start that has not taken after a few seconds will not by waiting, and the filter's next start
+# tries again.
+TRIES=3
 # The most a log file holds before rotatelogs starts the next one, in MiB: 128 MiB, about ten
 # minutes of a building Mac's writing. The log can pass its cap by about this much.
 SEGMENT_MIB=128
@@ -55,63 +70,47 @@ fi
 lib=$1
 fifo=$2
 log=$3
-# Where an ordinary file found at the pipe's path waits until eslogger has been started again.
-aside=$fifo.aside
-if [ -L "$fifo" ]; then
-    found=
-elif [ -p "$fifo" ]; then
-    found=pipe
-elif [ -f "$fifo" ]; then
-    found="an ordinary file"
-elif [ -e "$fifo" ]; then
-    found=
-else
-    found=nothing
-fi
-if [ -L "$aside" ] || { [ -e "$aside" ] && [ ! -f "$aside" ]; }; then
-    echo "collect.sh: $aside is not an ordinary file; install the event level again" >&2
-    exit 66
-fi
-case $found in
-'')
+if [ -L "$fifo" ] || { [ -e "$fifo" ] && [ ! -p "$fifo" ]; }; then
     echo "collect.sh: $fifo is not a FIFO; install the event level again" >&2
     exit 66
-    ;;
-pipe)
-    [ ! -f "$aside" ] ||
-        echo "collect.sh: an ordinary file is aside at $aside, from a repair that did not finish; starting eslogger again" >&2
-    ;;
-*)
-    echo "collect.sh: $found is at $fifo, where eslogger's pipe belongs; making the pipe again and starting eslogger again" >&2
-    if [ -f "$fifo" ]; then
-        /bin/mv -f -- "$fifo" "$aside" || {
-            echo "collect.sh: $fifo could not be moved aside to $aside; install the event level again" >&2
-            exit 66
-        }
-    fi
+elif [ ! -e "$fifo" ]; then
+    echo "collect.sh: nothing is at $fifo, where eslogger's pipe belongs; making the pipe" >&2
     /usr/bin/mkfifo -m 600 -- "$fifo" || {
-        [ ! -f "$aside" ] || /bin/mv -f -- "$aside" "$fifo"
         echo "collect.sh: $fifo could not be made a FIFO; install the event level again" >&2
         exit 66
     }
-    ;;
-esac
-if [ "$found" != pipe ] || [ -f "$aside" ]; then
-    said=$(/bin/launchctl kickstart -k "system/$SENSOR" 2>&1) || {
-        echo "collect.sh: launchctl kickstart -k system/$SENSOR returned $?: $(printf '%s' "$said" | /usr/bin/tr '\n' ' '); the pipe is removed and a file aside put back, so that the next start tries again; if this goes on, install the event level again" >&2
-        if [ -f "$aside" ]; then
-            /bin/mv -f -- "$aside" "$fifo"
-        else
-            /bin/rm -f -- "$fifo"
-        fi
-        exit 66
-    }
-    /bin/rm -f -- "$aside"
 fi
 if [ ! -d "$log" ]; then
     echo "collect.sh: $log is not a folder; install the event level again" >&2
     exit 66
 fi
 run=$(/bin/date -u +%Y%m%dT%H%M%S) || exit 70
-/usr/bin/jq --raw-input --compact-output --unbuffered -f "$lib/filter.jq" <"$fifo" |
+exec 3<>"$fifo" || {
+    echo "collect.sh: $fifo could not be opened; install the event level again" >&2
+    exit 66
+}
+# Whether the sensor's job runs, by the line `state = running` in what `launchctl print` says
+# of it, as install and uninstall ask launchctl print about a job. That is launchd's own text:
+# when it cannot be read, or reads otherwise, the job counts as not running, and after TRIES the
+# filter fails with 66 and says so, never quietly.
+running() {
+    /bin/launchctl print "system/$SENSOR" 2>/dev/null | /usr/bin/grep -q '^[[:space:]]*state = running$'
+}
+tried=0
+while ! running; do
+    if [ "$tried" -ge "$TRIES" ]; then
+        echo "collect.sh: eslogger's job system/$SENSOR did not start after $TRIES tries; launchctl kickstart last returned $code: $(printf '%s' "$said" | /usr/bin/tr '\n' ' '); the next start of the filter tries again; if this goes on, install the event level again" >&2
+        exit 66
+    fi
+    # The pipe holds little and eslogger waits while it is full, so the first look after a
+    # start comes at once.
+    [ "$tried" -eq 0 ] || /bin/sleep 1
+    said=$(/bin/launchctl kickstart "system/$SENSOR" 2>&1)
+    code=$?
+    tried=$((tried + 1))
+done
+# A reading end alone, opened while the first end still makes the open return at once; then
+# the first end is closed, so that eslogger's end is the pipe's.
+exec 4<"$fifo" 3>&-
+/usr/bin/jq --raw-input --compact-output --unbuffered -f "$lib/filter.jq" <&4 |
     /usr/sbin/rotatelogs -p "$lib/rotated.sh" "$log/exec-$run-%Y%m%dT%H%M%S.jsonl" 3600 "${SEGMENT_MIB}M"

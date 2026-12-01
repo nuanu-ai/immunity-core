@@ -9,9 +9,10 @@
 # installs, logs included:
 #   sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall"
 #
-# Apple's eslogger, run by launchd as root, records every program start on this Mac, and
-# every file created or renamed. Apple's jq keeps of each only what the reader uses, so a
-# program's environment and file descriptors, and a file's contents, are never written, and
+# Apple's eslogger, run by launchd as root when the filter asks for it, records every program
+# start on this Mac, and every file created or renamed. Apple's jq keeps of each only what the
+# reader uses, so a program's environment and file descriptors, and a file's contents, are
+# never written, and
 # Apple's rotatelogs appends that to the log, a new file at each hour and at 128 MiB. After the
 # daemons are in place it records what the collector records, `collects`: the eslogger
 # arguments of the launch daemon it installed, as Apple's plutil reads them, so the reader can
@@ -24,7 +25,7 @@
 # ours is executed from a place the owner's account can change once it is installed. This
 # script itself runs as root what the checkout it is in holds, so it is run from a checkout the
 # owner trusts. It collects, and acts on no process, file or connection but its own pipe and
-# its sensor's job, which collect.sh makes and starts again when the pipe is gone. The log is
+# its sensor's job: collect.sh makes the pipe when it is gone and starts eslogger. The log is
 # readable by root and by one account, the one --reader names or else the one that ran this
 # through sudo, and by no other account: an access-control entry for that one account, narrower
 # than a group.
@@ -47,8 +48,10 @@ RUN="$LIB/run"
 LOG="$LIB/log"
 FIFO="$RUN/events.fifo"
 DAEMONS=/Library/LaunchDaemons
-# In the order they are started: the filter is reading before eslogger writes.
-LABELS='ai.nuanu.immunity.core.event-filter ai.nuanu.immunity.core.eslogger ai.nuanu.immunity.core.event-tidy'
+# In the order they are loaded. eslogger's job has no RunAtLoad and is only loaded; the filter,
+# loaded next, makes its reader wait on the pipe and then starts eslogger, so eslogger's job
+# must be loaded before it.
+LABELS='ai.nuanu.immunity.core.eslogger ai.nuanu.immunity.core.event-filter ai.nuanu.immunity.core.event-tidy'
 # Run by /bin/sh, so read, not executed.
 SCRIPTS='collect.sh filter.jq tidy.sh'
 # Executed, so executable: rotated.sh by rotatelogs at each new file, and the two others by
@@ -342,11 +345,11 @@ This installs the event level, and changes nothing else on this Mac:
       filter's run began and when the file was started (UTC); eslogger.err and scripts.err,
       what eslogger and these scripts print; removed, what was deleted and why
   $DAEMONS/ai.nuanu.immunity.core.eslogger.plist
-      runs /usr/bin/eslogger exec create rename as root
+      runs /usr/bin/eslogger exec create rename as root, when the filter starts it
   $DAEMONS/ai.nuanu.immunity.core.event-filter.plist
-      runs collect.sh as root through immunity-event-filter, the name macOS lists it by: jq
-      keeps what the reader uses, rotatelogs writes the log and runs rotated.sh, and so
-      tidy.sh, at each new file
+      runs collect.sh as root through immunity-event-filter, the name macOS lists it by: it
+      starts eslogger once its reader waits on the pipe; jq keeps what the reader uses,
+      rotatelogs writes the log and runs rotated.sh, and so tidy.sh, at each new file
   $DAEMONS/ai.nuanu.immunity.core.event-tidy.plist
       runs tidy.sh as root every ten minutes through immunity-log-cleanup, the name macOS
       lists it by; it holds the log's cap, $capw ($cap bytes),

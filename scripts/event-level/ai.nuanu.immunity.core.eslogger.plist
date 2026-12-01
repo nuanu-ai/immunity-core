@@ -6,9 +6,15 @@
      kernel dropped of each kind. The installer records these arguments beside the scripts
      (collects), so the reader knows file events are collected and not merely absent.
      It is the program launchd starts, so the Full Disk Access granted to /usr/bin/eslogger
-     is the one macOS asks for. What it writes goes into the FIFO the filter reads, and
-     nowhere else; what it prints as errors goes to a small file the reader can read.
-     launchd starts it again when it stops, no sooner than ThrottleInterval seconds. -->
+     is the one macOS asks for. What it writes goes into the FIFO the filter reads; what it
+     prints as errors goes to a small file the reader can read.
+     launchd does not start it by itself: no RunAtLoad and no KeepAlive. The filter's
+     collect.sh starts it with `launchctl kickstart`, when it does not run, once the FIFO is
+     there and a reader waits on it: launchd starts it only with a reader on the FIFO, and
+     collect.sh tries again until its state says it runs. launchd makes an ordinary file at
+     StandardOutPath where nothing is there, and eslogger started by itself after the FIFO was
+     gone wrote its whole messages into such a file, with no cap. When eslogger stops, the
+     filter's reader ends, launchd starts the filter again, and the filter starts eslogger. -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
@@ -24,10 +30,6 @@
 	<string>/Library/Application Support/ai.nuanu.immunity.core/event-level/run/events.fifo</string>
 	<key>StandardErrorPath</key>
 	<string>/Library/Application Support/ai.nuanu.immunity.core/event-level/log/eslogger.err</string>
-	<key>RunAtLoad</key>
-	<true/>
-	<key>KeepAlive</key>
-	<true/>
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
 	<key>Umask</key>
