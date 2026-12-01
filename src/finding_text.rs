@@ -894,6 +894,76 @@ fn files_lines(s: &Screen, p: &v1::FilesChanged) -> Vec<String> {
     out
 }
 
+/// Who the event log says created or renamed the files added and changed, under the files: what
+/// it rests on on one line, the time asked and how far back the log reached, with how many
+/// writers are not listed; then one line a writer, its counts in the core's words and
+/// its program and signer quoted as data; then the files no writer is named for. Absent, one line
+/// says it is not known, never that nobody wrote them.
+fn written_lines(s: &Screen, w: Option<&v1::FilesWritten>, now: i64) -> Vec<String> {
+    let e = |label: &str, parts: &[(&str, Style)]| field(s, 4, EVIDENCE_LABEL, label, parts);
+    let Some(w) = w else {
+        return e(
+            "Written",
+            &[("who created or renamed them is not known", PLAIN)],
+        );
+    };
+    let n = crate::overview::grouped;
+    let mut said = vec![format!(
+        "by the event log since {}",
+        s.time(w.since_at, now)
+    )];
+    match w.log_from_at {
+        None => said.push("it held no file event".to_string()),
+        Some(from) if from > w.since_at => {
+            said.push(format!("it reaches back only to {}", s.time(from, now)));
+        }
+        Some(_) => {}
+    }
+    if w.writers_left_out > 0 {
+        said.push(format!(
+            "{} not listed",
+            count(w.writers_left_out, "writer", "writers")
+        ));
+    }
+    let mut out = e("Written", &[(&said.join("; "), PLAIN)]);
+    for (i, writer) in w.writers.iter().enumerate() {
+        let mut counts = vec![format!("{} created or renamed", n(writer.created))];
+        if writer.moved_into_place > 0 {
+            counts.push(format!(
+                "{} came with a folder it renamed into place",
+                n(writer.moved_into_place)
+            ));
+        }
+        let program = writer.program.clone().unwrap_or_default();
+        let mut who = Name::given(&program.executable_text).quoted();
+        if let Some(signed) = signer(&program) {
+            who.push_str(&format!(" ({signed})"));
+        }
+        let team = match writer.application_team {
+            Some(true) => ", the application's team",
+            Some(false) => ", not the application's team",
+            None => "",
+        };
+        let counts = format!("{}: ", counts.join(", "));
+        let label = if i == 0 { "By" } else { "" };
+        out.extend(e(label, &[(&counts, PLAIN), (&who, PLAIN), (team, PLAIN)]));
+    }
+    let mut nobody = Vec::new();
+    if w.from_outside > 0 {
+        nobody.push(format!(
+            "{} came with a folder renamed in from outside",
+            n(w.from_outside)
+        ));
+    }
+    if w.no_record > 0 {
+        nobody.push(format!("{} no record names", n(w.no_record)));
+    }
+    if !nobody.is_empty() {
+        out.extend(e("No writer", &[(&nobody.join(", "), PLAIN)]));
+    }
+    out
+}
+
 /// The files of an installed thing that changed, as the text and the page say them: the line of
 /// counts, with how many of each kind the entries leave out, and every entry the message holds,
 /// in its order, the first of each kind with the kind's label.
@@ -941,7 +1011,11 @@ fn evidence_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
         Body::PlaceChanged(p) => place_lines(s, f, p),
         Body::ChangedInPlace(p) => match (&p.became_text, &p.files) {
             (Some(became), _) => e("Became", &[(&Said::given(became).bare(), PLAIN)]),
-            (None, Some(files)) => files_lines(s, files),
+            (None, Some(files)) => {
+                let mut out = files_lines(s, files);
+                out.extend(written_lines(s, p.written.as_ref(), f.answered_at));
+                out
+            }
             (None, None) => e(
                 "Files",
                 &[(
@@ -1551,6 +1625,7 @@ mod tests {
                 Body::ChangedInPlace(v1::ChangedInPlace {
                     became_text: Some(format!("does not verify: {odd}")),
                     files: None,
+                    written: None,
                 }),
             ),
             (
@@ -1685,6 +1760,17 @@ mod tests {
                         changed_paths: (0..20)
                             .map(|i| path(&format!("lib/{i}{odd}.js"), 1))
                             .collect(),
+                    }),
+                    written: Some(v1::FilesWritten {
+                        writers: vec![v1::Writer {
+                            program: Some(process(odd)),
+                            created: 270,
+                            moved_into_place: 3,
+                            application_team: Some(false),
+                        }],
+                        no_record: 3,
+                        since_at: 1_795_400_000,
+                        ..Default::default()
                     }),
                 }),
             ),
@@ -1955,6 +2041,91 @@ mod tests {
                 assert!(text.contains("f1e26d7c725"), "{width}\n{text}");
             }
         }
+    }
+
+    #[test]
+    fn who_wrote_the_files_is_one_line_a_writer_and_without_a_record_of_it_is_not_known() {
+        let s = Screen::pipe();
+        let written = v1::FilesWritten {
+            writers: vec![
+                v1::Writer {
+                    program: Some(v1::Process {
+                        executable_text: "/opt/homebrew/bin/node".to_string(),
+                        signing_id_text: Some("node".to_string()),
+                        ..Default::default()
+                    }),
+                    created: 1_200,
+                    moved_into_place: 0,
+                    application_team: None,
+                },
+                v1::Writer {
+                    program: Some(v1::Process {
+                        executable_text: "/bin/mv".to_string(),
+                        platform_binary: Some(true),
+                        ..Default::default()
+                    }),
+                    created: 0,
+                    moved_into_place: 7,
+                    application_team: Some(false),
+                },
+            ],
+            writers_left_out: 1,
+            from_outside: 7,
+            no_record: 2,
+            since_at: NOW - 7_200,
+            log_from_at: Some(NOW - 3_600),
+        };
+        assert_eq!(
+            written_lines(&s, Some(&written), NOW).join("\n"),
+            [
+                format!(
+                    "    Written      by the event log since {}; it reaches back only to {}; 1 writer not listed",
+                    view::utc(NOW - 7_200),
+                    view::utc(NOW - 3_600)
+                ),
+                "    By           1,200 created or renamed: \"/opt/homebrew/bin/node\" (\"node\")".to_string(),
+                "                 0 created or renamed, 7 came with a folder it renamed into place: \"/bin/mv\" (part of macOS), not the application's team".to_string(),
+                "    No writer    7 came with a folder renamed in from outside, 2 no record names".to_string(),
+            ]
+            .join("\n")
+        );
+        let calm = v1::FilesWritten {
+            no_record: 3,
+            since_at: NOW - 60,
+            log_from_at: Some(NOW - 600),
+            ..Default::default()
+        };
+        assert_eq!(
+            written_lines(&s, Some(&calm), NOW).join("\n"),
+            format!(
+                "    Written      by the event log since {}\n    No writer    3 no record names",
+                view::utc(NOW - 60)
+            )
+        );
+        let empty = v1::FilesWritten {
+            log_from_at: None,
+            ..calm
+        };
+        assert!(written_lines(&s, Some(&empty), NOW)[0].ends_with("; it held no file event"));
+        // A log that reaches back to the time asked, and files that all came from outside.
+        let outside = v1::FilesWritten {
+            from_outside: 2,
+            no_record: 0,
+            since_at: NOW - 60,
+            log_from_at: Some(NOW - 60),
+            ..Default::default()
+        };
+        assert_eq!(
+            written_lines(&s, Some(&outside), NOW).join("\n"),
+            format!(
+                "    Written      by the event log since {}\n    No writer    2 came with a folder renamed in from outside",
+                view::utc(NOW - 60)
+            )
+        );
+        assert_eq!(
+            written_lines(&s, None, NOW),
+            ["    Written      who created or renamed them is not known"]
+        );
     }
 
     #[test]

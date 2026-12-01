@@ -322,10 +322,14 @@ pub fn evidence(
     let became = || f.became.as_deref().map(whole);
     Ok(Some(
         match f.rule.split_once('.').map(|(family, _)| family) {
-            Some("integrity") => Body::ChangedInPlace(v1::ChangedInPlace {
-                became_text: became(),
-                files: crate::integrity::files_changed(conn, &f.id)?,
-            }),
+            Some("integrity") => {
+                let (files, written) = crate::integrity::files_changed(conn, &f.id)?.unzip();
+                Body::ChangedInPlace(v1::ChangedInPlace {
+                    became_text: became(),
+                    files,
+                    written: written.flatten(),
+                })
+            }
             Some("indicator") => {
                 let note = f.sampled.as_ref();
                 Body::IndicatorMatched(v1::IndicatorMatched {

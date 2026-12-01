@@ -3465,6 +3465,40 @@ impl LogFile {
             None => std::io::Error::new(e.kind(), e.to_string()),
         })
     }
+
+    /// When it was last written to, in seconds.
+    pub(crate) fn written_at(&self) -> i64 {
+        self.mtime.0
+    }
+
+    /// Every whole line of the file from its start, with its newline, as a reading takes them
+    /// (`next_line`), until `each` says to stop: a line longer than `LINE` is passed over, and a
+    /// line still being written is left.
+    pub(crate) fn each_line(&self, mut each: impl FnMut(&[u8]) -> bool) -> std::io::Result<()> {
+        let mut lines = BufReader::new(At {
+            file: self.handle()?,
+            pos: 0,
+        });
+        let mut buf = Vec::new();
+        loop {
+            match next_line(&mut lines, &mut buf)? {
+                Next::End => return Ok(()),
+                Next::Long(_) => {}
+                Next::Line(n) if !each(&buf[..n]) => return Ok(()),
+                Next::Line(_) => {}
+            }
+        }
+    }
+}
+
+/// The collector's log files under the system root `root`, listed as a reading lists them
+/// (`list`), for what reads file events outside a reading of the level (`integrity::written`):
+/// `None` when the level is not installed, when its collector is not established to record file
+/// events (`collects`), and when the launch daemon or the log cannot be looked at.
+pub(crate) fn file_log(root: &Path) -> Option<Vec<LogFile>> {
+    let daemon = std::fs::metadata(root.join(PLIST)).ok()?;
+    collects(root, &daemon).ok()?;
+    list(&root.join(LOG)).ok().map(|(files, _)| files)
 }
 
 /// A reader of a log file by position, over the one handle a look opened (`LogFile::file`): each

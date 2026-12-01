@@ -145,8 +145,9 @@ fi
 
 # No file is longer than one read of a file returns to an agent in the tools this project is
 # built with, so an agent working on a file sees all of it. Counted is every file git holds as
-# text, except Cargo.lock, the code generated from the schema and what lies under a folder
-# holding a NOTICE, which is copied from another project. The files longer than that today are
+# text, except Cargo.lock, the code generated from the schema, the samples of the contract's
+# messages, which a test writes from the core's own answers and no one edits, and what lies
+# under a folder holding a NOTICE, which is copied from another project. The files longer than that today are
 # listed; the list only shrinks, and a file on it is split when it is next reworked.
 ceiling=2000
 longer_today='
@@ -180,7 +181,7 @@ if held=$(git -c core.quotePath=false ls-files --eol); then
       if (keep) print file[i] } }')
   over=
   while IFS= read -r f; do
-    case $f in Cargo.lock | contract/src/immunity.v1.rs) continue ;; esac
+    case $f in Cargo.lock | contract/src/immunity.v1.rs | contract/samples/*.json) continue ;; esac
     lines=$(/usr/bin/wc -l <"$f") || { fail "could not read $f to count its lines"; continue; }
     [ $((lines)) -le "$ceiling" ] && continue
     over="$over$f

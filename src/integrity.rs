@@ -48,7 +48,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod changes;
-pub use changes::{LIST_CAP, changes_input, compare, files_changed, kept_file, list_input};
+mod written;
+pub use changes::{
+    Changes, LIST_CAP, changes_input, compare, files_changed, kept_file, list_input,
+};
+pub use written::{Ask, ask, since};
 
 pub const READER: &str = "integrity";
 pub const BASIS: &str = "observed";
@@ -105,13 +109,15 @@ pub struct Roots<'a> {
     pub store: &'a Path,
 }
 
-/// One thing read: its entity, its path as ids name it, its facts, and how its verdict was
-/// reached, for the raw copy. A thing whose only evidence is its digest keeps the list the digest
-/// is made over, so that a change can say which files moved (`compare`); a bundle has none, its
-/// evidence being its seal and signer.
+/// One thing read: its entity, its path as ids name it, its folder as the reader walked it, its
+/// facts, and how its verdict was reached, for the raw copy. A thing whose only evidence is its
+/// digest keeps the list the digest is made over, so that a change can say which files moved
+/// (`compare`) and the event log who wrote them (`ask`); a bundle has none, its evidence being
+/// its seal and signer.
 pub struct Thing {
     pub subject: String,
     pub shown: String,
+    pub folder: PathBuf,
     pub facts: Vec<(&'static str, String)>,
     pub how: String,
     pub list: Option<Vec<u8>>,
@@ -425,6 +431,7 @@ fn app_support(
                 kind.things.push(Thing {
                     subject: format!("file:{machine}/{shown}"),
                     shown,
+                    folder: path,
                     facts,
                     how: format!("{count} code files"),
                     list: Some(records),
@@ -927,6 +934,7 @@ fn bundles(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<
         kind.things.push(Thing {
             subject: p.subject,
             shown: p.found.shown,
+            folder: p.found.path,
             facts,
             how,
             list: None,
@@ -992,6 +1000,7 @@ fn kegs(roots: &Roots, machine: &str) -> Kind {
                     Err(e) => kind.refused(shown, &e),
                     Ok(list) => kind.things.push(Thing {
                         subject: format!("file:{machine}/{shown}"),
+                        folder: keg,
                         facts: vec![
                             ("located_on", machine.to_string()),
                             ("has_digest", stat(&list)),
@@ -1089,6 +1098,7 @@ fn npm(roots: &Roots, machine: &str) -> Kind {
             kind.things.push(Thing {
                 subject: format!("component:{machine}/npm/{name}"),
                 shown: here,
+                folder: path,
                 facts,
                 how: String::new(),
                 list: Some(list),
