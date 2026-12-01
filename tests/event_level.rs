@@ -487,18 +487,19 @@ fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
 /// `lib/launchctl` and returns 0, and changes nothing while the job runs. Otherwise it starts the
 /// job only when a reader is on the pipe, which it finds by opening the pipe for writing without
 /// waiting; with none the start is lost without a word, as launchd's is. A started job is marked
-/// running before kickstart returns. When `EMIT` names a file, a process of its own, holding
-/// none of the script's descriptors, writes that file into the pipe and, when `HOLD` names a
-/// file, keeps the pipe open until that file is there. Without `EMIT` the job is only marked
-/// running and the test writes into the pipe itself. `LOSE` is how many kickstarts are lost
-/// first, as a start that failed; with `NEVER` none starts anything, and each prints two lines
-/// and returns what `RETURNS` gives. With `LIVE` the job runs already at the first `print`, with
-/// its writer started then; with `GONE` it reads as running and nothing writes the pipe, as an
-/// eslogger that ended after the look. `print` of any other job, or any job with
+/// running before kickstart returns, or, with `LATE`, at the next wait, as a job that comes up
+/// while the script waits. The job is one process, holding none of the script's descriptors,
+/// that opens the pipe once and keeps it: when `EMIT` names a file it writes that file, and when
+/// `HOLD` names a file it keeps the pipe open until that file is there. Without `EMIT` the test
+/// writes into the pipe itself. `LOSE` is how many kickstarts are lost first, as a start that
+/// failed; with `NEVER` none starts anything, and each prints two lines and returns what
+/// `RETURNS` gives. With `LIVE` the job runs already at the first `print`; with `GONE` it reads
+/// as running and nothing writes the pipe, as an eslogger that ended after the look. `print` of any other job, or any job with
 /// `UNREADABLE`, says on stderr that it cannot and fails, as launchctl does for a job it does
 /// not have.
 /// The stand-in for mkfifo fails when `MKFIFO_FAILS` is set, and otherwise runs mkfifo. The
-/// stand-in for sleep adds `sleep` and its arguments as a line to `lib/launchctl`, and sleeps.
+/// stand-in for sleep adds `sleep` and its arguments as a line to `lib/launchctl`, brings up a job
+/// started with `LATE`, and sleeps.
 fn stand_in(lib: &Path) {
     let path = lib.join("collect.sh");
     let mut script = std::fs::read_to_string(&path).unwrap();
@@ -522,8 +523,7 @@ launchctl_() {{
             return 113
         fi
         if [ -n "${{LIVE:-}}" ] && [ ! -e '{state}' ]; then
-            : >'{state}'
-            writer_
+            writer_ '{state}'
         fi
         if [ -n "${{GONE:-}}" ] || [ -e '{state}' ]; then
             printf '%s\n' "system/$SENSOR = {{" '	state = running' '}}'
@@ -539,23 +539,30 @@ launchctl_() {{
         fi
         [ "$(/usr/bin/grep -c kickstart '{calls}')" -gt "${{LOSE:-0}}" ] || return 0
         [ ! -e '{state}' ] || return 0
-        /usr/bin/perl -MFcntl -e 'sysopen(my $f, $ARGV[0], O_WRONLY|O_NONBLOCK) or exit 1' -- "$fifo" || return 0
-        : >'{state}'
-        [ -z "${{EMIT:-}}" ] || writer_
+        if [ -n "${{LATE:-}}" ]; then writer_ '{late}'; else writer_ '{state}'; fi || return 0
         ;;
     esac
 }}
 writer_() {{
-    {{
-        exec 9>"$fifo"
-        [ -z "${{EMIT:-}}" ] || /bin/cat "$EMIT" >&9
-        if [ -n "${{HOLD:-}}" ]; then
-            while [ ! -e "$HOLD" ]; do /bin/sleep 0.01; done
-        fi
-    }} >/dev/null 2>&1 3>&- 4<&- &
+    /usr/bin/perl -MFcntl -e '
+        sysopen(my $f, $ARGV[0], O_WRONLY|O_NONBLOCK) or exit 1;
+        fcntl($f, F_SETFL, 0) or exit 2;
+        open(my $m, ">", $ARGV[1]) or exit 2;
+        close $m;
+        my $pid = fork;
+        exit 2 unless defined $pid;
+        exit 0 if $pid;
+        if (length($ENV{{EMIT}} // "")) {{
+            open(my $e, "<", $ENV{{EMIT}}) or exit 2;
+            local $/;
+            syswrite($f, <$e>);
+        }}
+        select(undef, undef, undef, 0.01) until !length($ENV{{HOLD}} // "") || -e $ENV{{HOLD}};
+    ' -- "$fifo" "$1" </dev/null >/dev/null 2>&1 3>&- 4<&-
 }}
 sleep_() {{
     echo "sleep $*" >>'{calls}'
+    [ ! -e '{late}' ] || /bin/mv '{late}' '{state}'
     /bin/sleep "$@"
 }}
 mkfifo_() {{
@@ -565,6 +572,7 @@ mkfifo_() {{
 "#,
         calls = lib.join("launchctl").display(),
         state = lib.join("running").display(),
+        late = lib.join("running-late").display(),
     );
     std::fs::write(&path, script.replacen("umask 077\n", &stand_ins, 1)).unwrap();
 }
@@ -688,7 +696,7 @@ fn alone(command: &mut Command) -> &mut Command {
 /// Waits for collect.sh, started by `alone`, and returns what it printed and its exit code. The
 /// group is killed and the test fails if the script has not ended within the bound, so a script
 /// that waits for good fails in seconds, and the test fails if jq, rotatelogs or a shell of its
-/// own is still there the moment the script ends.
+/// own is still there at the bound after the script ended.
 fn ended(mut child: std::process::Child) -> std::process::Output {
     let group = child.id() as libc::pid_t;
     let end = std::time::Instant::now() + Duration::from_secs(20);
@@ -704,25 +712,41 @@ fn ended(mut child: std::process::Child) -> std::process::Output {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    // What rotatelogs starts at a new file, rotated.sh and what it runs, is not waited for by
-    // rotatelogs, on main as here, and may outlive the script by a moment.
-    let ps = Command::new("/bin/ps")
-        .args(["-o", "command=", "-g", &group.to_string()])
-        .output()
-        .unwrap();
-    let left: Vec<String> = String::from_utf8_lossy(&ps.stdout)
-        .lines()
-        .filter(|l| {
-            l.contains("collect.sh")
-                || l.starts_with("/usr/bin/jq")
-                || l.starts_with("/usr/sbin/rotatelogs")
-        })
-        .map(str::to_string)
-        .collect();
-    let out = child.wait_with_output().unwrap();
+    // The shell has waited for jq and rotatelogs. What rotatelogs starts at a new file it does
+    // not wait for, on main as here: a fork of rotatelogs that carries its command line until it
+    // runs rotated.sh, and rotated.sh with what it runs. They may outlive the script by a moment,
+    // longer on a slower Mac, so the group is looked at until it is clear or the bound passes.
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let left = loop {
+        let ps = Command::new("/bin/ps")
+            .args(["-o", "command=", "-g", &group.to_string()])
+            .output()
+            .unwrap();
+        let left: Vec<String> = String::from_utf8_lossy(&ps.stdout)
+            .lines()
+            .filter(|l| {
+                l.contains("collect.sh")
+                    || l.starts_with("/usr/bin/jq")
+                    || l.starts_with("/usr/sbin/rotatelogs")
+            })
+            .map(str::to_string)
+            .collect();
+        if left.is_empty() || std::time::Instant::now() > end {
+            break left;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    // What printed on its stderr may still hold it; the wait for it is bounded too.
+    let (sent, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sent.send(child.wait_with_output().unwrap()));
+    let Ok(out) = got.recv_timeout(Duration::from_secs(20)) else {
+        // SAFETY: killpg takes a process group id and a signal; the group is the script's own.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+        panic!("something collect.sh started held its stderr open: {left:?}");
+    };
     assert!(
         left.is_empty(),
-        "{left:?} was there when collect.sh ended: {}",
+        "{left:?} was still there long after collect.sh ended: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     out
@@ -796,7 +820,7 @@ const KICKSTART: &str = "kickstart system/ai.nuanu.immunity.core.eslogger";
 
 #[test]
 fn with_nothing_at_its_pipe_the_collector_makes_it_with_mode_600_says_so_and_then_starts_eslogger()
- {
+{
     // The pipe was once gone after an update of macOS. Where nothing is at its path, the
     // collector makes the pipe and says so in one line, and then starts as it always does. A
     // path that begins with a hyphen is a path to mkfifo, never its options.
@@ -887,6 +911,38 @@ fn when_the_first_start_of_eslogger_is_lost_the_collector_asks_again_and_collect
 }
 
 #[test]
+fn a_start_is_asked_for_only_right_after_a_look_so_an_eslogger_that_came_up_during_the_wait_is_not_started_again()
+ {
+    // A start sent after the wait without a look would reach an eslogger that came up in that
+    // second, which would record the collector's own launchctl kickstart. The collector looks
+    // after the wait, finds it running, and reads it.
+    let dir = Dir::new("pipe-start-late");
+    let sent = full(1, &["ls"], token(402)).to_string();
+    let r = collect_where(&dir, "events.fifo", a_pipe, &[("LATE", "1")], &sent, true);
+    assert_eq!((r.code, r.said.as_str()), (Some(0), ""));
+    assert_eq!(r.started, format!("{KICKSTART}\nsleep 1\n"));
+    assert_eq!(
+        r.written,
+        format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT))
+    );
+}
+
+#[test]
+fn the_pipe_the_filter_is_given_is_the_one_launchd_opens_as_eslogger_s_output() {
+    // collect.sh checks and holds the path its job gives it, and launchd opens eslogger's
+    // StandardOutPath: the two must be one pipe, or eslogger writes where no filter reads.
+    let filter = plist("ai.nuanu.immunity.core.event-filter");
+    let sensor = plist("ai.nuanu.immunity.core.eslogger");
+    let args = filter["ProgramArguments"].as_array().unwrap();
+    assert!(
+        args[1].as_str().unwrap().ends_with("/collect.sh"),
+        "{args:?}"
+    );
+    assert_eq!(args.len(), 5, "{args:?}");
+    assert_eq!(args[3], sensor["StandardOutPath"]);
+}
+
+#[test]
 fn an_eslogger_that_runs_already_is_left_alone_its_output_collected_and_the_filter_ends_with_it() {
     // Asking launchd to start a job that runs, with -k, would end it under the reader; without
     // it, a start is not needed. The collector asks for none, reads what it writes, and ends
@@ -929,10 +985,7 @@ fn when_eslogger_never_starts_the_collector_gives_up_after_its_tries_a_second_ap
             r.said,
             "collect.sh: eslogger's job system/ai.nuanu.immunity.core.eslogger did not start after 3 tries; launchctl kickstart last returned 5: an invented note on two lines; the next start of the filter tries again; if this goes on, install the event level again\n"
         );
-        assert_eq!(
-            r.started,
-            format!("{KICKSTART}\nsleep 1\n{KICKSTART}\nsleep 1\n{KICKSTART}\n")
-        );
+        assert_eq!(r.started, format!("{KICKSTART}\nsleep 1\n").repeat(3));
         assert_eq!(r.written, "");
         let after = fifo.symlink_metadata().unwrap();
         assert!(after.file_type().is_fifo());
@@ -950,7 +1003,12 @@ fn when_the_job_reads_as_running_and_nothing_writes_the_pipe_the_filter_ends_by_
     let dir = Dir::new("pipe-gone");
     let r = collect_where(&dir, "events.fifo", a_pipe, &[("GONE", "1")], "", false);
     assert_eq!(
-        (r.code, r.said.as_str(), r.started.as_str(), r.written.as_str()),
+        (
+            r.code,
+            r.said.as_str(),
+            r.started.as_str(),
+            r.written.as_str()
+        ),
         (Some(0), "", "", "")
     );
 }
@@ -1717,7 +1775,10 @@ fn each_new_file_brings_the_log_under_its_cap_through_rotated_sh_with_the_cap_of
             {
                 Ok(w) => break w,
                 Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {
-                    assert!(std::time::Instant::now() < end, "the pipe was never held open");
+                    assert!(
+                        std::time::Instant::now() < end,
+                        "the pipe was never held open"
+                    );
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(e) => panic!("{e}"),
@@ -2080,10 +2141,10 @@ fn no_program_the_periodic_scripts_start_is_matched_by_a_shipped_rule() {
                 {
                     continue;
                 }
-                // Left out: launchctl kickstart, which collect.sh runs only while eslogger's job
-                // does not run. No eslogger writes into the pipe then, so its start never reaches
-                // the log; SigmaHQ's "Launch Agent/Daemon Execution Via Launchctl", medium, would
-                // count `kickstart`. launchctl print, which can run with eslogger writing, is
+                // Left out: launchctl kickstart, which collect.sh sends only right after a look
+                // that found eslogger's job not running, so no eslogger is there to record it;
+                // SigmaHQ's "Launch Agent/Daemon Execution Via Launchctl", medium, would count
+                // `kickstart`. launchctl print, which can run with eslogger writing, is
                 // held to the rules as the rest.
                 if script == "collect.sh"
                     && image == "/bin/launchctl"
