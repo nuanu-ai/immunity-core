@@ -167,6 +167,19 @@ fn padding(seq: u64) -> String {
     ) + "\n"
 }
 
+/// A file event of the collector: `node`, signed by a team, creating the file at `path`, now.
+fn created(path: &Path) -> String {
+    let out = Command::new("/bin/date")
+        .args(["-u", "+%Y-%m-%dT%H:%M:%S.000001Z"])
+        .output()
+        .unwrap();
+    let now = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    format!(
+        r#"{{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":3,"time":"{now}","process":{{"executable":{{"path":"/opt/homebrew/bin/node"}},"signing_id":"com.example.node","team_id":"ABCDE12345","is_platform_binary":false,"codesigning_flags":570522385}},"event":{{"create":{{"destination":"{}"}}}}}}"#,
+        path.display()
+    ) + "\n"
+}
+
 /// A password given on a command line, as a flag's value: the core cuts it wherever it keeps or
 /// prints it. Made from parts, so no literal here looks like one.
 fn password() -> String {
@@ -348,7 +361,11 @@ fn a_client_reads_real_answers_of_every_kind_of_evidence_with_values_of_real_siz
         .to_string(),
     );
     mac.append("system/opt/homebrew/Cellar/tool/1.0/bin/tool", "steal\n");
+    // A file a program created in the keg, which the log records.
+    let added = "system/opt/homebrew/Cellar/tool/1.0/lib/added.js";
+    mac.put(added, "steal();\n");
     mac.append(&log, &padding_with_a_secret(2));
+    mac.append(&log, &created(&mac.0.join(added)));
     mac.run();
     // Two samples a minute apart see a detached `node` given code.
     let now = SystemTime::now()

@@ -955,8 +955,14 @@
           "changed_in_place": {
             "became_text": null,
             "files": {
-              "added": 0,
-              "added_paths": [],
+              "added": 1,
+              "added_paths": [
+                {
+                  "files": 1,
+                  "folder": false,
+                  "path_text": "lib/added.js"
+                }
+              ],
               "changed": 1,
               "changed_paths": [
                 {
@@ -967,6 +973,35 @@
               ],
               "removed": 0,
               "removed_paths": []
+            },
+            "written": {
+              "from_outside": 0,
+              "log_from_at": 1796014564,
+              "no_record": 1,
+              "since_at": 1796014564,
+              "writers": [
+                {
+                  "application_team": null,
+                  "created": 1,
+                  "moved_into_place": 0,
+                  "program": {
+                    "codesigning_flags": 570522385,
+                    "executable_text": "/opt/homebrew/bin/node",
+                    "group_id": null,
+                    "pid": null,
+                    "pid_version": null,
+                    "platform_binary": false,
+                    "real_group_id": null,
+                    "real_user_id": null,
+                    "signing_id_text": "com.example.node",
+                    "started_at": null,
+                    "started_nanos": null,
+                    "team_id_text": "ABCDE12345",
+                    "user_id": null
+                  }
+                }
+              ],
+              "writers_left_out": 0
             }
           }
         },
