@@ -2026,6 +2026,7 @@ pub mod steps {
 mod tests {
     use super::*;
 
+    mod published;
     mod unread;
     mod wal;
 
