@@ -3,11 +3,13 @@
 // A running watcher writes view/live.js after every reading of program starts: one object of
 // numbers, rule ids and fixed words, never text from an event or a rule. This loads it again
 // every ten seconds, as a script because a browser refuses to fetch a local file, and redraws
-// the section's numbers in place: the day's count and its bars, the week's matches, what was
-// lost (its line shown only while something was), the file events checked, and each rule's
-// count, found by its id; every rule's title stays as the page wrote it. Without the file, or with
-// scripting off, the section is the page as it was made, and says when. It also shows what a
-// technique's square is about, in a pop-up (`tips`).
+// the numbers in place: the chart at the top of the page, its line through each hour's and each
+// minute's count and the counts of its two ranges, the week's matches, what was lost (the
+// section's line of it shown only while something was), the file events checked, and each
+// rule's count, found by its id; every rule's title stays as the page wrote it. Without the
+// file, or with scripting off, the page is as it was made, and says when. It also reads the
+// count under the pointer out of the chart (`scrub`) and shows what a technique's square is
+// about, in a pop-up (`tips`).
 //
 // It also shows the button beside each finding's command for an agent and copies that command,
 // read from the text beside the button when it is clicked: by the clipboard when the browser
@@ -64,16 +66,20 @@
   var EVERY = 10000; // milliseconds between loads
   var STALE = 60; // seconds without a new file before the page says it is not updating
   var AHEAD = 300; // seconds a time may be ahead of the clock and still be now (store::age)
-  var H = 32; // the height of the bars, as the page drew them
+  // The chart's height, and the room above its highest count and below none, in pixels, as
+  // `src/happens.rs` draws it.
+  var CHART_H = 78;
+  var ROOM_TOP = 8;
+  var ROOM_BOTTOM = 4;
   var sec = document.getElementById("as-it-happens");
   if (!sec) return;
   var latest = null;
 
-  function one(name) {
-    return sec.querySelector('[data-live="' + name + '"]');
-  }
   function all(sel) {
-    return sec.querySelectorAll(sel);
+    return document.querySelectorAll(sel);
+  }
+  function one(name) {
+    return all('[data-live="' + name + '"]')[0] || null;
   }
   function num(n) {
     return Number(n).toLocaleString("en-US");
@@ -81,10 +87,101 @@
   function hhmm(t) {
     return new Date(t * 1000).toISOString().slice(11, 16);
   }
+  // Sets the text of every element the name is on, and gives the first.
   function set(name, text) {
-    var el = one(name);
-    if (el) el.textContent = text;
-    return el;
+    var els = all('[data-live="' + name + '"]');
+    for (var i = 0; i < els.length; i++) els[i].textContent = text;
+    return els[0] || null;
+  }
+
+  // Where each count is drawn, as `points` in `src/happens.rs`: across in percent, the first at
+  // the left edge and the last at the right; down in pixels, the highest at the top of its room.
+  function points(counts) {
+    var n = counts.length;
+    var top = Math.max(1, Math.max.apply(null, counts));
+    var room = CHART_H - ROOM_TOP - ROOM_BOTTOM;
+    return counts.map(function (c, i) {
+      return [n === 1 ? 100 : (i * 100) / Math.max(1, n - 1), ROOM_TOP + (1 - c / top) * room];
+    });
+  }
+  function joined(at) {
+    return at
+      .map(function (p) {
+        return p[0].toFixed(2) + "," + p[1].toFixed(1);
+      })
+      .join(" ");
+  }
+  function counts(svg) {
+    return (svg.getAttribute("data-counts") || "").split(" ").filter(Boolean).map(Number);
+  }
+
+  // The chart's lines, drawn again from the series the file holds, each with its counts, end and
+  // step as data, and the latest count marked. A range drawn with no counts stays as it was.
+  function plots(live) {
+    var svgs = all("svg[data-series]");
+    for (var i = 0; i < svgs.length; i++) {
+      var svg = svgs[i];
+      var s = live[svg.getAttribute("data-series")];
+      if (!s || !s.counts || !s.counts.length) continue;
+      var at = points(s.counts);
+      var line = joined(at);
+      var base = CHART_H - ROOM_BOTTOM;
+      svg.setAttribute("data-counts", s.counts.join(" "));
+      svg.setAttribute("data-ends", s.ends_at_seconds);
+      svg.setAttribute("data-step", s.step);
+      svg.querySelector(".line").setAttribute("points", line);
+      svg.querySelector(".area").setAttribute("points", "0," + base + " " + line + " 100," + base);
+      var label = svg.getAttribute("aria-label") || "";
+      var most = Math.max.apply(null, s.counts);
+      svg.setAttribute("aria-label", label.replace(/[0-9,]+$/, num(most)));
+      var dot = svg.parentNode.querySelector(".pt:not(.at)");
+      var last = at[at.length - 1];
+      if (dot) {
+        dot.style.left = last[0].toFixed(2) + "%";
+        dot.style.top = last[1].toFixed(1) + "px";
+      }
+    }
+  }
+
+  // The count under the pointer: a hairline and a dot at the nearest count, and in the chart's
+  // head, in place of the range's count, that count and the step it was counted in, in UTC. The
+  // head keeps its height, so nothing moves.
+  function scrub() {
+    var shown = all(".plot");
+    for (var i = 0; i < shown.length; i++) (function (plot) {
+      var svg = plot.querySelector("svg[data-series]");
+      var chart = plot.closest(".chart");
+      var read = chart && chart.querySelector(".cx");
+      if (!svg || !read) return;
+      var line = plot.querySelector(".scrub");
+      var dot = plot.querySelector(".pt.at");
+      function move(e) {
+        var c = counts(svg);
+        var n = c.length;
+        if (!n) return;
+        var r = plot.getBoundingClientRect();
+        var f = r.width ? (e.clientX - r.left) / r.width : 1;
+        var k = Math.max(0, Math.min(n - 1, Math.round(f * (n - 1))));
+        var at = points(c)[k];
+        line.style.left = dot.style.left = at[0].toFixed(2) + "%";
+        dot.style.top = at[1].toFixed(1) + "px";
+        line.hidden = dot.hidden = false;
+        var step = Number(svg.getAttribute("data-step"));
+        var end = Number(svg.getAttribute("data-ends")) - (n - 1 - k) * step;
+        read.firstChild.textContent = num(c[k]);
+        read.lastChild.textContent =
+          (c[k] === 1 ? " program start · " : " program starts · ") +
+          hhmm(end - step) + "–" + hhmm(end) + " UTC";
+        chart.setAttribute("data-scrub", "yes");
+      }
+      function leave() {
+        line.hidden = dot.hidden = true;
+        chart.setAttribute("data-scrub", "no");
+      }
+      plot.addEventListener("pointermove", move);
+      plot.addEventListener("pointerdown", move);
+      plot.addEventListener("pointerleave", leave);
+    })(shown[i]);
   }
 
   // What the header says: how fresh the numbers are, or that nothing updates them.
@@ -95,31 +192,6 @@
     var s = Math.max(0, Math.round(age));
     var behind = live.behind ? ", " + live.behind : "";
     return "updated " + s + (s === 1 ? " second ago" : " seconds ago") + behind;
-  }
-
-  function bars(svg, h) {
-    if (!svg || !h) return;
-    var rects = svg.querySelectorAll("rect");
-    var n = rects.length;
-    if (n !== h.counts.length) return;
-    var top = Math.max(1, Math.max.apply(null, h.counts));
-    for (var i = 0; i < n; i++) {
-      var c = h.counts[i];
-      var bh = c > 0 ? Math.max(1.5, (c / top) * H) : 1.5;
-      rects[i].setAttribute("y", (H - bh).toFixed(1));
-      rects[i].setAttribute("height", bh.toFixed(1));
-      rects[i].style.fill = c > 0 ? "var(--bar)" : "var(--sep)";
-      var end = h.ends_at_seconds - (n - 1 - i) * h.step;
-      var t = rects[i].querySelector("title");
-      if (t)
-        t.textContent =
-          hhmm(end - h.step) + "–" + hhmm(end) + " UTC: " + num(c) +
-          (c === 1 ? " program start" : " program starts");
-    }
-    svg.setAttribute(
-      "aria-label",
-      "Program starts by hour over the last 24 hours; the most in one hour: " + num(top)
-    );
   }
 
   function rules(week, behind) {
@@ -165,10 +237,14 @@
     sec.setAttribute("data-moved", moved ? "yes" : "no");
     if (moved || live.state !== "running") return;
     set("last_day", num(live.last_day));
-    bars(one("hours"), live.by_hour);
+    set("last_hour", num(live.last_hour));
+    plots(live);
+    var charts = all(".chart[data-lost]");
+    for (var c = 0; c < charts.length; c++)
+      charts[c].setAttribute("data-lost", live.lost === "0" ? "no" : "yes");
     var lost = one("lost");
     if (lost && lost.textContent !== live.lost) {
-      lost.textContent = live.lost;
+      set("lost", live.lost);
       var notes = all('[data-live="lost-note"]');
       var shorts = live.caveats.map(function (c) {
         return c.short;
@@ -290,6 +366,7 @@
   }
 
   tips();
+  scrub();
   load();
   setInterval(load, EVERY);
   setInterval(tell, 1000);

@@ -460,21 +460,24 @@ const HEAD: &str = r#"<!doctype html>
 <style>
 /* One stylesheet for every page, with the colours and measures of the design sheet. Its values
    are the custom properties below; a change of design is a change of these values.
-   Five colour roles, each a macOS system colour, the same as the panel's:
+   The neutrals are tinted, warm in light and cool in dark, with hairlines of 1px. Five colour
+   roles:
    --now (red): needs the person now; the response layer said suspicious.
    --look (orange): to look at, not urgent; watched or read in part; could not be read; you can fix.
    --calm (green): watched, read in full, nothing to look at; the response layer said harmless.
    --link (blue): what opens something: links, counts that are links, the selected control.
    --quiet (grey): none here, not applicable, off, never checked.
-   Colour is a mark (a dot, a glyph, one word, a thin tint behind the state band), never a filled
-   row and never body text, and it always stands beside the word that says the same. A dot or a
-   glyph takes the hue itself; a word takes its -ink variant, dark enough to read on the page. */
+   Colour is a mark (a dot, a glyph, one word), never a filled row and never body text, and it
+   always stands beside the word that says the same. A dot or a glyph takes the hue itself; a word
+   takes its -ink variant, dark enough to read on the page. The chart of program starts is in
+   --bar. */
 :root {
   color-scheme: light dark;
-  --now: #FF3B30; --look: #FF9500; --calm: #28CD41; --link: #0066CC; --quiet: #8E8E93;
-  --now-ink: #D70015; --look-ink: #C93400; --calm-ink: #248A3D;
-  --bg: #FFFFFF; --fill: #F5F5F7; --t1: #1D1D1F; --t2: #6E6E73; --t3: #AEAEB2; --sep: #E5E5EA;
-  --grid: #D2D2D7; --bar: var(--link); --on: #FFFFFF;
+  --now: #D92D20; --look: #CC7000; --calm: #1A8738; --link: #0969DA; --quiet: #8A8A94;
+  --now-ink: #BC2015; --look-ink: #A15500; --calm-ink: #156F2E;
+  --bg: #FAF9F6; --fill: #EFEDE7; --t1: #161618; --t2: #575760; --t3: #6E6E78;
+  --sep: rgba(20, 20, 24, .10); --sep-soft: rgba(20, 20, 24, .055); --sep-strong: rgba(20, 20, 24, .22);
+  --grid: var(--sep-strong); --bar: #1F6FEB; --on: #FFFFFF;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   /* Type: size / line height. */
@@ -485,10 +488,11 @@ const HEAD: &str = r#"<!doctype html>
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --now: #FF453A; --look: #FF9F0A; --calm: #32D74B; --link: #2997FF; --quiet: #98989D;
-    --now-ink: #FF6961; --look-ink: #FFB340; --calm-ink: #30DB5B;
-    --bg: #1C1C1E; --fill: #2C2C2E; --t1: #F5F5F7; --t2: #98989D; --t3: #636366; --sep: #38383A;
-    --grid: #48484A;
+    --now: #FF5147; --look: #F5A524; --calm: #32D74B; --link: #58A6FF; --quiet: #767682;
+    --now-ink: #FF6E66; --look-ink: #FBBF4A; --calm-ink: #46DE5D;
+    --bg: #0C0C0E; --fill: #16161A; --t1: #F2F2F5; --t2: #9B9BA6; --t3: #767682;
+    --sep: rgba(255, 255, 255, .09); --sep-soft: rgba(255, 255, 255, .05); --sep-strong: rgba(255, 255, 255, .20);
+    --bar: #8AB4F8;
   }
 }
 * { box-sizing: border-box; }
@@ -583,21 +587,61 @@ footer.licence { margin-top: 32px; }
 .wsh .n { font: var(--caption); color: var(--t2); }
 .wsh .tabs { margin-left: auto; }
 
-/* The state band. */
-#this-mac { margin-top: 0; display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 16px; align-items: center;
-  padding: 20px 24px; background: var(--fill); border-radius: var(--radius); }
-#this-mac .glyph { width: 40px; height: 40px; }
-/* A thin tint of the state's colour behind the band, taken from its glyph; grey stays grey. */
-#this-mac:has(> .glyph.now) { background: color-mix(in srgb, var(--now) 9%, var(--fill)); }
-#this-mac:has(> .glyph.look) { background: color-mix(in srgb, var(--look) 11%, var(--fill)); }
-#this-mac:has(> .glyph.calm) { background: color-mix(in srgb, var(--calm) 10%, var(--fill)); }
-#this-mac h1 { margin: 0; }
-#this-mac .sub { font: var(--caption); color: var(--t2); margin: 4px 0 0; overflow-wrap: anywhere; }
-/* What could not be read, counted on a line of its own in the band's main colour, leading to
-   where each is told. */
-#this-mac .fault { color: var(--t1); margin-top: 8px; }
+/* The summary is one column. */
+.summary main { max-width: 860px; padding: 24px 32px 96px; }
+
+/* The masthead: a line with the program's name, then the state on the left and the chart of
+   program starts on the right, then the faults the width of the column. */
+#this-mac { margin-top: 0; }
+.colophon { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font: var(--caption); color: var(--t2);
+  padding-bottom: 24px; }
+.colophon .brand { font-weight: 600; letter-spacing: -0.01em; color: var(--t1); }
+.mast { display: grid; grid-template-columns: minmax(0, 1.15fr) 324px; column-gap: 44px; row-gap: 24px; align-items: end; }
+.mast > * { min-width: 0; }
+.kicker { display: flex; align-items: center; gap: 8px; font: 500 12px/16px var(--font); color: var(--t2); margin: 0 0 10px; }
+.kicker .glyph { width: 16px; height: 16px; flex: none; }
+.kicker.now { color: var(--now-ink); }
+.kicker.look { color: var(--look-ink); }
+.kicker.calm { color: var(--calm-ink); }
+#this-mac h1 { font: 600 36px/1.08 var(--font); letter-spacing: -0.032em; margin: 0; overflow-wrap: anywhere; }
+#this-mac .sub { font: var(--body); color: var(--t2); margin: 10px 0 0; overflow-wrap: anywhere; }
+/* Each fault of Immunity Core's own work, and what could not be read counted on a line of its
+   own, in the main colour, leading to where each is told. */
+#this-mac .faults { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--sep); }
+#this-mac .fault { color: var(--t1); margin: 4px 0 0; }
 .meta.fault { color: var(--t1); margin: 0 0 16px; }
 #this-mac .cmd { white-space: nowrap; }
+
+/* The chart of program starts, src/happens.rs: its head and foot keep their height, so reading a
+   count out under the pointer moves nothing. Which range shows is two radio buttons. */
+.chart .ch { height: 24px; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; white-space: nowrap; }
+.chart .ct, .chart .cx { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: var(--caption); color: var(--t2); }
+.chart .ct .n, .chart .cx .n { font: 600 15px/20px var(--font); color: var(--t1); font-variant-numeric: tabular-nums; }
+.chart .cx, .chart[data-scrub="yes"] .ct, .chart:has(#range-24h:checked) .r60, .chart:has(#range-60m:checked) .r24 { display: none; }
+.chart[data-scrub="yes"] .cx { display: inline; }
+.chart .cr { display: flex; gap: 12px; flex: none; }
+.chart .cr label { font: var(--caption); color: var(--t2); cursor: pointer; padding-bottom: 3px; border-bottom: 1px solid transparent; }
+.chart:has(#range-24h:checked) label[for="range-24h"], .chart:has(#range-60m:checked) label[for="range-60m"] { color: var(--t1); border-bottom-color: var(--t1); }
+.chart:has(#range-24h:focus-visible) label[for="range-24h"], .chart:has(#range-60m:focus-visible) label[for="range-60m"] { outline: 2px solid var(--link); outline-offset: 2px; }
+.plot { position: relative; height: 78px; cursor: crosshair; touch-action: pan-y; }
+.plot svg { display: block; width: 100%; height: 78px; overflow: visible; }
+.plot .top { stroke: var(--sep); stroke-dasharray: 2 4; }
+.plot .base { stroke: var(--sep); }
+.plot .area { fill: color-mix(in srgb, var(--bar) 14%, transparent); }
+.plot .line { fill: none; stroke: var(--bar); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; }
+/* While something was lost in the last day the line is dashed, and the foot says how much. */
+.chart[data-lost="yes"] .line { stroke-dasharray: 4 3; }
+.plot .pt { position: absolute; width: 6px; height: 6px; border-radius: 50%; transform: translate(-50%, -50%); background: var(--bar);
+  box-shadow: 0 0 0 1.75px var(--bg); pointer-events: none; }
+.plot .pt.at { width: 7px; height: 7px; background: var(--t1); }
+.plot .scrub { position: absolute; top: 4px; bottom: 2px; width: 1px; background: var(--sep-strong); pointer-events: none; }
+.plot [hidden] { display: none; }
+.plot .none { margin: 0; padding-top: 28px; font: var(--caption); color: var(--t2); }
+.chart .cb { height: 18px; margin: 6px 0 0; font: 12px/18px var(--font); color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chart[data-lost="yes"] .cb { color: var(--look-ink); }
+.chart.off p { margin: 0; font: var(--caption); color: var(--t2); }
+/* A page made while the level ran, which no longer runs: its numbers are as the page was made. */
+body:has(#as-it-happens[data-moved="yes"]) .chart { opacity: .5; }
 
 /* Findings: the tabs, a group for each, one row per thing that opens in place. */
 .tabs { display: inline-flex; padding: 2px; background: var(--fill); border-radius: var(--radius-row); }
@@ -731,12 +775,11 @@ ul.limits .advice { display: block; }
 #as-it-happens .first.note { font: var(--caption); padding-top: 4px; }
 #as-it-happens[data-moved="yes"] .stats, #as-it-happens[data-moved="yes"] .matched { opacity: .5; }
 #as-it-happens [hidden] { display: none; }
-.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 24px; row-gap: 16px; padding: 16px 12px 8px; }
+.stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; row-gap: 16px; padding: 16px 12px 8px; }
 .stat { display: flex; flex-direction: column; min-width: 0; }
 .stat .st, .stat .ss { font: var(--caption); color: var(--t2); }
 .stat .ss { margin-top: 4px; max-width: 260px; }
 .stat .sv { font: var(--number); font-variant-numeric: tabular-nums; }
-.stat svg.hours { display: block; width: 240px; max-width: 100%; height: 32px; margin-top: 8px; }
 .rr { display: grid; grid-template-columns: minmax(0, 1fr) 136px 88px 136px; column-gap: 16px; align-items: center; min-height: 36px;
   padding: 0 12px; border-bottom: 1px solid var(--sep); }
 .rr.rh { min-height: 32px; font: var(--caption); color: var(--t2); }
@@ -790,9 +833,11 @@ ul.limits .advice { display: block; }
 footer.links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: var(--section); padding: 16px 12px 0; border-top: 1px solid var(--sep); }
 .wfoot { font: var(--caption); color: var(--t2); padding: 8px 12px 0; margin: 0; }
 
+@media (max-width: 820px) {
+  .mast { grid-template-columns: minmax(0, 1fr) 292px; column-gap: 28px; }
+}
 @media (max-width: 760px) {
-  main { padding: 16px 16px 40px; }
-  #this-mac { padding: 16px; }
+  main, .summary main { padding: 16px 16px 40px; }
   /* A row in two lines: the thing and when it was seen, then what happened and in how many places. */
   .fr > summary { grid-template-columns: minmax(0, 1fr) auto 16px; column-gap: 12px; row-gap: 2px; padding: 8px 12px; }
   .fr > summary .fw { grid-column: 1; grid-row: 1; }
@@ -828,6 +873,10 @@ footer.links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: var(--
   .rr { grid-template-columns: minmax(0, 1fr) auto; }
   .rr .rl, .rr.rh { display: none; }
   .tactic { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .mast { grid-template-columns: minmax(0, 1fr); }
+  #this-mac h1 { font-size: 30px; }
 }
 </style>
 </head>

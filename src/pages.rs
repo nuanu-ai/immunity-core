@@ -19,6 +19,7 @@
 pub(crate) mod beyond;
 pub(crate) mod coverage;
 pub(crate) mod findings_table;
+mod masthead;
 mod not_read;
 pub(crate) mod rules;
 pub(crate) mod this_mac;
@@ -26,9 +27,12 @@ pub(crate) mod vulnerabilities;
 
 use crate::contract::v1;
 use crate::covered::{self, Count, Latest};
-use crate::overview::Of;
 use crate::secrets::{Name, Said};
 use crate::view::{self, DETAILS, FOOT, Out, counted, esc};
+// The band is read by the tests of the status's text, which say the same faults.
+#[cfg(test)]
+pub(crate) use masthead::{Band, band};
+use masthead::{TERMINAL, fault_html, state};
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt::Write;
@@ -118,196 +122,6 @@ pub fn summary(
     links(&mut out, r, now)?;
     out.push_str(FOOT);
     Ok(out)
-}
-
-/// The state's glyph, one shape for each state, as the panel draws it, so colour is never the
-/// only sign: a disc with an exclamation mark in `--now` when something needs the person now; a
-/// disc with an eye in `--look` when there are things to look at and none is urgent; a disc with
-/// a tick in `--calm` for nothing to look at; a ring with a tick in `--look` for nothing to look
-/// at while a fault stands (`in_part`); a ring with a clock in `--quiet` for an answer that is old; a
-/// dashed ring with a question mark in `--quiet` when it is not known. The glyph's class names its
-/// state, and the band takes a thin tint of the same colour from it. The colours are the
-/// stylesheet's, defined once.
-const GLYPH_NOW: &str = "<svg class=\"glyph now\" viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"20\" style=\"fill:var(--now)\"/><path d=\"M20 10.5v11\" style=\"stroke:var(--on);stroke-width:3.2;stroke-linecap:round\"/><circle cx=\"20\" cy=\"28.5\" r=\"2\" style=\"fill:var(--on)\"/></svg>";
-const GLYPH_LOOK: &str = "<svg class=\"glyph look\" viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"20\" style=\"fill:var(--look)\"/><path d=\"M9.5 20c2.8-4.6 6.3-6.9 10.5-6.9s7.7 2.3 10.5 6.9c-2.8 4.6-6.3 6.9-10.5 6.9S12.3 24.6 9.5 20z\" style=\"fill:none;stroke:var(--on);stroke-width:2.4;stroke-linejoin:round\"/><circle cx=\"20\" cy=\"20\" r=\"3.2\" style=\"fill:var(--on)\"/></svg>";
-const GLYPH_CALM: &str = "<svg class=\"glyph calm\" viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"20\" style=\"fill:var(--calm)\"/><path d=\"M12.5 20.5l5 5 10-11\" style=\"fill:none;stroke:var(--on);stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round\"/></svg>";
-const GLYPH_PART: &str = "<svg class=\"glyph look\" viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"19.25\" style=\"fill:none;stroke:var(--look);stroke-width:1.5\"/><path d=\"M12.5 20.5l5 5 10-11\" style=\"fill:none;stroke:var(--look);stroke-width:3;stroke-linecap:round;stroke-linejoin:round\"/></svg>";
-const GLYPH_STALE: &str = "<svg class=\"glyph\" viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"19.25\" style=\"fill:none;stroke:var(--quiet);stroke-width:1.5\"/><circle cx=\"20\" cy=\"20\" r=\"10\" style=\"fill:none;stroke:var(--quiet);stroke-width:2.4\"/><path d=\"M20 14v6.5l4 2.5\" style=\"fill:none;stroke:var(--quiet);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round\"/></svg>";
-const GLYPH_UNKNOWN: &str = "<svg class=\"glyph\" viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"19.25\" style=\"fill:none;stroke:var(--quiet);stroke-width:1.5;stroke-dasharray:4 3\"/><path d=\"M15.8 16a4.3 4.3 0 1 1 6.1 3.9c-1.3.6-1.9 1.5-1.9 2.9v.7\" style=\"fill:none;stroke:var(--quiet);stroke-width:2.6;stroke-linecap:round\"/><circle cx=\"20\" cy=\"28.2\" r=\"1.7\" style=\"fill:var(--quiet)\"/></svg>";
-
-/// "1 needs you now · 2 to look at": the findings Immunity Core marked urgent, and the rest of its
-/// total, in the panel's words (`Panel.headline`).
-fn needs_you(urgent: u64, total: u64) -> String {
-    let rest = total.saturating_sub(urgent);
-    let mut parts = Vec::new();
-    if urgent > 0 {
-        parts.push(if urgent == 1 {
-            "1 needs you now".to_string()
-        } else {
-            format!("{} need you now", grouped(urgent as i64))
-        });
-    }
-    if rest > 0 {
-        parts.push(format!("{} to look at", grouped(rest as i64)));
-    }
-    parts.join(" · ")
-}
-
-/// The state band: the glyph and the headline in the panel's words, then one short line: this
-/// Mac's name as data, why the headline cannot say more when it cannot, the state the terminal
-/// says under its headline, the last full check and when the page was made; under it each fault
-/// of Immunity Core's own work, and, while something could not be read, one line that counts it
-/// and leads to where each is told (`band`). All of it is the status's: the findings counted as
-/// it counts them, each of a pair one. A state the page cannot work out is said as not known,
-/// never as calm.
-fn state(out: &mut String, r: &v1::Status, now: i64) -> Out {
-    let m = r.this_mac.clone().unwrap_or_default();
-    let not_computed: Vec<&v1::NotComputed> = r
-        .not_computed
-        .iter()
-        .filter(|n| n.section == "needs_a_look")
-        .collect();
-    let (total, urgent) = r
-        .needs_a_look
-        .as_ref()
-        .map_or((0, 0), |n| (n.total, n.urgent_total));
-    // Why the headline cannot say more, in the program's own words, set beside the name.
-    let mut why: Vec<String> = not_computed.iter().map(|n| esc(&n.reason)).collect();
-    // The glyph and the words by the status's own headline: calm only when it is calm.
-    use v1::Headline as H;
-    let (glyph, headline) = match H::try_from(r.headline) {
-        // Red only for urgent ones; orange for things to look at, none urgent.
-        Ok(H::NeedsALook) if urgent > 0 => (GLYPH_NOW, esc(&needs_you(urgent, total))),
-        Ok(H::NeedsALook) => (GLYPH_LOOK, esc(&needs_you(urgent, total))),
-        Ok(H::NotChecked) if m.state == v1::ThisMacState::NotChecked as i32 => {
-            (GLYPH_UNKNOWN, "Nothing has been checked yet.".to_string())
-        }
-        // Why it is not fresh is the state under it, as the terminal says it.
-        Ok(H::NotChecked | H::Stale) => (
-            GLYPH_STALE,
-            match m.checked_at {
-                Some(t) => format!("Not checked since {}", view::when(t, now)),
-                None => "No full check has finished".to_string(),
-            },
-        ),
-        Ok(H::Calm) => (GLYPH_CALM, "Nothing needs you".to_string()),
-        Ok(H::InPart) => (GLYPH_PART, "Nothing needs you".to_string()),
-        _ => {
-            if why.is_empty() {
-                why.push(match r.needs_a_look {
-                    None => "what needs a look is not known yet".to_string(),
-                    Some(_) => "whether this Mac is watched is not known".to_string(),
-                });
-            }
-            (GLYPH_UNKNOWN, "I can't tell".to_string())
-        }
-    };
-    // Its name now, which can differ from the one in its id.
-    let mut parts: Vec<String> = m.name_text.iter().map(|n| Name::given(n).html()).collect();
-    parts.extend(why);
-    let Band {
-        state,
-        faults,
-        unread,
-    } = band(r);
-    parts.extend(state);
-    parts.push(match m.checked_at {
-        Some(t) => format!("last check {}", view::when(t, now)),
-        None => "no full check yet".to_string(),
-    });
-    parts.push(format!("page made {}", view::when(now, now)));
-    if r.running {
-        parts.push("a check was running".to_string());
-    }
-    let lines: String = (faults.into_iter().chain(unread))
-        .map(|line| format!("{line}\n"))
-        .collect();
-    writeln!(
-        out,
-        "<section id=\"this-mac\">\n{glyph}\n<div>\n<h1>{headline}</h1>\n<p class=\"sub\">{}</p>\n{lines}</div>\n</section>",
-        parts.join(" · ")
-    )?;
-    Ok(())
-}
-
-/// The terminal's times for the band's words: a page says them as `immunity status` does.
-const TERMINAL: crate::screen::Screen = crate::screen::Screen {
-    terminal: true,
-    colour: false,
-    width: None,
-};
-
-/// What the band says under its headline: the state, for the line under it; each fault of
-/// Immunity Core's own work, a line of its own; and the line that counts what could not be read,
-/// while something could not.
-pub(crate) struct Band {
-    pub(crate) state: Option<String>,
-    pub(crate) faults: Vec<String>,
-    pub(crate) unread: Option<String>,
-}
-
-/// What the band says under its headline, as the default status decides it for the message
-/// (`overview::told`), and nothing of its own. The state is on the line under the headline. Each
-/// fault the text lists is placed by what it is about (`overview::Of`), one rule for every one:
-/// - a fault of Immunity Core's own work (a check that did not finish, a watcher that is off or
-///   a failure of it that stands, an answer that is not fresh) stays in the band as it was, a
-///   line of its own, `!` and the text's words, what its source said and its command;
-/// - a reading that failed (a cause the status calls a fault, the event level and what it lost,
-///   a download) is counted on one line, `!` and a link to "Could not be read", which tells each
-///   whole (`not_read::line`): as many as the things it is about, a cause of a hundred servers a
-///   hundred, with how many of them the person can fix.
-///
-/// So the band says less than the text of nothing and reads no calmer than a line for each: every
-/// state and fault of its own work in its words, every reading that failed in the count, each
-/// under the mark and in the ink a fault had.
-pub(crate) fn band(r: &v1::Status) -> Band {
-    let told = crate::overview::told(r, &TERMINAL);
-    let state = (told.state.as_ref()).map(|(w, c)| fault_html(w, None, "", *c));
-    // Only a cause carries advice (`overview::cause_fault`), and a cause is never a state.
-    let faults = (told.faults.iter())
-        .filter(|f| f.about() == Of::State)
-        .map(|f| {
-            let (words, said, tail, c, _) = f.parts();
-            let said = said.map(|s| (s, f.said_is_ours()));
-            format!(
-                "<p class=\"sub fault\">! {}</p>",
-                fault_html(words, said, tail, c)
-            )
-        })
-        .collect();
-    let unread = not_read::line(r, &format!("#{NOT_READ}"))
-        .map(|line| format!("<p class=\"sub fault\">{line}</p>"));
-    Band {
-        state,
-        faults,
-        unread,
-    }
-}
-
-/// A line of the default status on a page, as safe HTML: the core's words, what the source said
-/// as data (or the core's own words in its place, `ours`), the words after it, and its command
-/// after a middle dot.
-fn fault_html(
-    words: &str,
-    said: Option<(&str, bool)>,
-    tail: &str,
-    command: Option<&str>,
-) -> String {
-    // What a source said, through the printer; the core's own words in its place as words.
-    let said = said.map_or(String::new(), |(s, ours)| {
-        let s = match ours {
-            true => esc(s),
-            false => crate::secrets::quoted_html(s),
-        };
-        format!(": <span class=\"said\">{s}</span>")
-    });
-    let command = command.map_or(String::new(), |c| {
-        format!(
-            " · <span class=\"cmd\"><span class=\"mono\">{}</span>{COPY}</span>",
-            esc(c)
-        )
-    });
-    format!("{}{said}{}{command}", esc(words), esc(tail))
 }
 
 /// The button beside the command an agent reads a finding with, fixed: the one script shows it
@@ -890,12 +704,42 @@ pub fn technical() -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::masthead::*;
     use super::*;
     use crate::covered::YOU;
+    use crate::overview::Of;
 
-    /// The band's glyph is the status's headline: the calm disc only for `calm`, the ring for
-    /// `in_part`, the clock for `stale`, and the question mark for a headline not known. How this
-    /// Mac is watched is said by the message's watcher, and one not live is never said to be.
+    /// A masthead that cannot tell says why in the status's own reason for what needs a look, and
+    /// a reason the status gives for another of its sections is not taken for it.
+    #[test]
+    fn a_masthead_that_cannot_tell_gives_the_status_s_reason_for_what_needs_a_look_alone() {
+        let r = v1::Status {
+            not_computed: vec![
+                v1::NotComputed {
+                    section: "rules".to_string(),
+                    reason: "the rules were not read".to_string(),
+                },
+                v1::NotComputed {
+                    section: "needs_a_look".to_string(),
+                    reason: "the findings were not read".to_string(),
+                },
+            ],
+            ..Default::default()
+        };
+        let mut out = String::new();
+        state(&mut out, &r, 1_000_000).unwrap();
+        assert!(
+            out.contains("<h1>I can't tell</h1>")
+                && out.contains("the findings were not read")
+                && !out.contains("the rules were not read"),
+            "{out}"
+        );
+    }
+
+    /// The masthead's glyph and the name above its words are the status's headline: the calm disc
+    /// and "Calm" in green only for `calm`, the ring and "In part" for `in_part`, the clock for
+    /// `stale`, and the question mark and "Not known" for a headline not known. How this Mac is
+    /// watched is said by the message's watcher, and one not live is never said to be.
     #[test]
     fn a_page_draws_the_calm_disc_only_for_a_calm_headline() {
         let now = 1_000_001;
@@ -930,16 +774,73 @@ mod tests {
             r.headline = headline as i32;
             draw(&r)
         };
-        for (headline, glyph) in [
-            (v1::Headline::InPart, GLYPH_PART),
-            (v1::Headline::Stale, GLYPH_STALE),
-            (v1::Headline::Unknown, GLYPH_UNKNOWN),
-            (v1::Headline::Unspecified, GLYPH_UNKNOWN),
+        let kicker = |tone: &str, glyph: &str, named: &str| {
+            format!("<p class=\"kicker{tone}\">{glyph}<span>{named}</span></p>")
+        };
+        assert!(
+            drawn.contains(&kicker(" calm", GLYPH_CALM, "Calm")),
+            "{drawn}"
+        );
+        for (headline, glyph, tone, named) in [
+            (v1::Headline::InPart, GLYPH_PART, " look", "In part"),
+            (v1::Headline::Stale, GLYPH_STALE, "", "Not fresh"),
+            (v1::Headline::NotChecked, GLYPH_STALE, "", "Not checked"),
+            (
+                v1::Headline::NeedsALook,
+                GLYPH_LOOK,
+                " look",
+                "Needs a look",
+            ),
+            (v1::Headline::Unknown, GLYPH_UNKNOWN, "", "Not known"),
+            (v1::Headline::Unspecified, GLYPH_UNKNOWN, "", "Not known"),
         ] {
             let drawn = band(headline);
             assert!(
-                drawn.contains(glyph) && !drawn.contains(GLYPH_CALM),
+                drawn.contains(&kicker(tone, glyph, named))
+                    && !drawn.contains(GLYPH_CALM)
+                    && !drawn.contains("kicker calm"),
                 "{headline:?}: {drawn}"
+            );
+        }
+        // A value this build does not know is not known, never calm.
+        let mut r = calm.clone();
+        r.headline = 99;
+        assert!(draw(&r).contains(&kicker("", GLYPH_UNKNOWN, "Not known")));
+        // Red only while a finding needs the person now.
+        r.headline = v1::Headline::NeedsALook as i32;
+        r.needs_a_look = Some(v1::NeedsALook {
+            total: 3,
+            urgent_total: 1,
+            ..Default::default()
+        });
+        let urgent = draw(&r);
+        assert!(
+            urgent.contains(&kicker(" now", GLYPH_NOW, "Needs a look"))
+                && urgent.contains("<h1>1 needs you now · 2 to look at</h1>"),
+            "{urgent}"
+        );
+        // In part never stands bare: whatever reason `headline_because` gives, a reason this
+        // build does not know among them, a line under the masthead says what kept it from calm.
+        use v1::HeadlineBecause as B;
+        for because in [
+            B::Watcher,
+            B::ThisMac,
+            B::Coverage,
+            B::NotCovered,
+            B::EventLevel,
+            B::LastRun,
+        ]
+        .map(|b| b as i32)
+        .into_iter()
+        .chain([99])
+        {
+            let mut r = calm.clone();
+            (r.headline, r.headline_because) = (v1::Headline::InPart as i32, vec![because]);
+            let drawn = draw(&r);
+            let faults = &drawn[drawn.find("<div class=\"faults\">").expect(&drawn)..];
+            assert!(
+                faults.contains("<p class=\"sub fault\">! ") && drawn.contains("In part"),
+                "{because}: {drawn}"
             );
         }
         // Not checked: a Mac never checked says so, and one checked before says since when, by
@@ -1877,5 +1778,93 @@ mod tests {
         assert_eq!(index, from_details);
         let at = |id: &str| this_mac.find(&format!("<section id=\"{id}\"")).unwrap();
         assert!(at("read-here") < at("no-answer"), "{this_mac}");
+    }
+
+    /// The status of real size, its faults standing, made at `now`, with a day of program starts
+    /// counted while the rules watch.
+    fn real_size(now: i64) -> v1::Status {
+        let sample = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/contract/samples/status-real-size.json"
+        ));
+        let mut r: v1::Status = serde_json::from_str(sample).unwrap();
+        r.answered_at = now;
+        let l = r.event_level.as_mut().unwrap();
+        l.program_starts_by_hour = Some(v1::Series {
+            ends_at: now,
+            step_seconds: 3600,
+            counts: (0..24).map(|i| 40_000 + i * 1_000).collect(),
+        });
+        r
+    }
+
+    /// Without the script the summary is whole: the state, the chart of the day, which the
+    /// stylesheet shows while its radio button is checked as the page writes it, and every
+    /// section a link outside the page may ask for. The script is the page's one tag.
+    #[test]
+    fn without_the_script_the_page_shows_the_state_the_chart_of_the_day_and_every_section() {
+        let now = 1_800_000_000;
+        let r = real_size(now);
+        let pages = view::pages(&r, &view::Answers::none(), now).unwrap();
+        let summary = &pages.iter().find(|(n, _)| n == view::SUMMARY).unwrap().1;
+        assert_eq!(summary.matches("<script").count(), 1, "{summary}");
+        let page = summary.replace(crate::happens::SCRIPT_TAG, "");
+        let masthead = section_of(&page, "this-mac");
+        let (_, named) = kicker(v1::Headline::try_from(r.headline).ok(), 0);
+        assert!(
+            masthead.contains(&format!(
+                "<span>{named}</span></p>\n<h1>{}</h1>",
+                needs_you(0, 2)
+            )),
+            "{masthead}"
+        );
+        assert!(
+            masthead.contains("id=\"range-24h\" class=\"hidden\" checked>")
+                && !masthead.contains("id=\"range-60m\" class=\"hidden\" checked")
+                && masthead.contains("<div class=\"plot r24\"><svg data-series=\"by_hour\"")
+                && masthead.contains("<polyline class=\"line\""),
+            "{masthead}"
+        );
+        assert!(view::head("").contains(
+            ".chart:has(#range-24h:checked) .r60, .chart:has(#range-60m:checked) .r24 { display: none; }"
+        ));
+        for (anchor, _) in view::SECTIONS {
+            assert!(page.contains(&format!("id=\"{anchor}\"")), "{anchor}");
+        }
+    }
+
+    /// A fault stands on the page wherever the layout puts it: each line the band says, a fault
+    /// of Immunity Core's own work or the count of what could not be read, is in the masthead,
+    /// above the findings and in no collapsed part, and each fault is told under "Could not be
+    /// read", which is never collapsed.
+    #[test]
+    fn a_fault_stands_in_the_masthead_and_under_could_not_be_read_never_folded_away() {
+        let now = 1_800_000_000;
+        let mut r = real_size(now);
+        r.watching = Some(v1::Watcher {
+            failed: vec![v1::WatcherFailure {
+                what: crate::watch::FULL_CHECK.to_string(),
+                at: now - 5,
+                detail_text: "an invented refusal".to_string(),
+            }],
+            ..Default::default()
+        });
+        let pages = view::pages(&r, &view::Answers::none(), now).unwrap();
+        let page = &pages.iter().find(|(n, _)| n == view::SUMMARY).unwrap().1;
+        let Band { faults, unread, .. } = band(&r);
+        let unread = unread.expect("the real size has faults that are readings");
+        assert!(!faults.is_empty());
+        let findings = page.find("<section id=\"findings\"").unwrap();
+        let masthead = section_of(page, "this-mac");
+        for line in faults.iter().chain([&unread]) {
+            let at = page.find(line.as_str()).unwrap_or_else(|| panic!("{line}"));
+            assert!(at < findings && masthead.contains(line.as_str()), "{line}");
+            assert!(!page[..at].contains("<details"), "{line}");
+        }
+        let not_read = section_of(page, NOT_READ);
+        assert!(!not_read.contains("<details"), "{not_read}");
+        for u in r.not_covered.iter().filter(|u| u.fault) {
+            assert!(not_read.contains(&format!("id=\"{}\"", u.id)), "{}", u.id);
+        }
     }
 }
