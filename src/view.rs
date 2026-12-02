@@ -779,35 +779,50 @@ dl.facts dd .w { font: 12px/20px var(--font); }
 .matched .sh { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 16px 12px 4px; }
 .matched .sh h4 { font: 600 12px/16px var(--font); color: var(--t2); margin: 0; }
 .matched .sh .n { font: var(--caption); color: var(--t2); }
-.wsh3 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 24px 12px 12px; }
-.wsh3 h3 { font: 600 12px/16px var(--font); color: var(--t2); margin: 0; }
-.legend { display: flex; flex-wrap: wrap; gap: 6px 20px; list-style: none; padding: 0; margin: 0; font: var(--caption); color: var(--t2); }
-.legend li { display: flex; align-items: center; gap: 6px; }
-.tactics { display: flex; flex-direction: column; gap: 4px; padding: 0 12px; }
-.tactic { display: grid; grid-template-columns: 168px minmax(0, 1fr); column-gap: 16px; align-items: center; min-height: 20px; }
-.tactic .tn2 { font: var(--caption); color: var(--t2); }
-.sq { display: flex; flex-wrap: wrap; gap: 4px; }
-/* A technique: watched and quiet a thin green tint; matched an orange tint in three steps by its
-   matches (the legend shows the middle one); a finding raised on it orange with a darker edge, red
-   when the finding needs the person now. */
-.m { display: block; flex: none; width: 12px; height: 12px; border-radius: 2px; background: var(--grid); }
-.m.calm { background: color-mix(in srgb, var(--calm) 22%, var(--bg)); }
-.m.hit { background: color-mix(in srgb, var(--look) 50%, var(--bg)); }
-.m.hit.s1 { background: color-mix(in srgb, var(--look) 28%, var(--bg)); }
-.m.hit.s3 { background: color-mix(in srgb, var(--look) 75%, var(--bg)); }
-.m.look { background: var(--look); box-shadow: inset 0 0 0 1.5px var(--look-ink); }
-.m.look[data-now] { background: var(--now); box-shadow: none; }
-.covers > .meta { margin: 12px 12px 0; }
-/* The pop-up over a technique's square (src/happens.js): its id and name, MITRE's first sentence
-   of what it is, and its state. */
-.m:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
-.tip { position: absolute; z-index: 1; max-width: min(320px, calc(100vw - 32px)); padding: 8px 12px; background: var(--bg);
-  border: 1px solid var(--sep); border-radius: var(--radius-row); box-shadow: 0 1px 2px rgba(0, 0, 0, .10);
-  font: var(--caption); color: var(--t1); pointer-events: none; }
-.tip span { display: block; overflow-wrap: anywhere; }
-.tip .tt { font-weight: 600; }
-.tip .td { margin-top: 4px; }
-.tip .ts { margin-top: 4px; color: var(--t2); }
+
+/* Attack techniques watched: src/pages/techniques.rs. The tactics in two columns, one below
+   780px: a tactic's name, how many of its techniques are watched, and a square for each of them.
+   A square: needs you now red with a dot, to look at orange, matched this week the chart's blue,
+   watched a neutral grey and never green, not watched an empty outline. The readout under the
+   grid keeps its height, so nothing on the page moves. */
+#techniques .tqo { padding: 16px 12px 0; margin: 0; color: var(--t2); }
+#techniques .tqo strong { color: var(--t1); font-weight: 600; }
+.tql { display: flex; flex-wrap: wrap; gap: 6px 20px; list-style: none; padding: 16px 12px 14px; margin: 0; font: var(--caption); color: var(--t2); }
+.tql li { display: flex; align-items: center; gap: 6px; }
+.tqg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 36px; padding: 0 12px; }
+.tqc { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.tqt { display: grid; grid-template-columns: 134px 20px minmax(0, 1fr); column-gap: 8px; align-items: start; min-height: 16px; }
+.tqn { font: 500 12px/16px var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tqk { font: var(--caption); color: var(--t2); text-align: right; font-variant-numeric: tabular-nums; }
+.tqs { display: flex; flex-wrap: wrap; gap: 3px; padding-top: 2px; min-width: 0; }
+.tq { display: block; flex: none; position: relative; width: 12px; height: 12px; border-radius: 3px; }
+.tq.not { box-shadow: inset 0 0 0 1px var(--grid); }
+.tq.watched { background: color-mix(in srgb, var(--t2) 50%, var(--bg)); }
+.tq.hit { background: color-mix(in srgb, var(--bar) 60%, var(--bg)); }
+.tq.look { background: var(--look); }
+.tq.now { background: var(--now); }
+.tq.now::after { content: ""; position: absolute; left: 4px; top: 4px; width: 4px; height: 4px; border-radius: 50%; background: var(--on); }
+.tq.lit { outline: 2px solid var(--t1); outline-offset: 1px; }
+.tq:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+.tqr { position: relative; height: 82px; margin: 18px 12px 0; padding-top: 10px; border-top: 1px solid var(--sep); overflow: hidden; }
+.tqr p { margin: 0; font: var(--caption); color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tqr p:first-child { font: 13px/18px var(--font); color: var(--t1); }
+.tqr[data-shown="yes"] p:first-child { font-weight: 600; }
+.tqr .tqd { margin-top: 2px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.tqr[data-kept="yes"] { border-top-color: var(--t1); }
+.tqr[data-kept="yes"] p:first-child { padding-right: 240px; }
+.tqp { position: absolute; right: 0; top: 10px; font: var(--caption); color: var(--t2); }
+.tqp[hidden] { display: none; }
+#techniques > .meta { margin: 8px 12px 0; }
+@media (max-width: 780px) {
+  .tqg { grid-template-columns: minmax(0, 1fr); row-gap: 10px; }
+  .tqt { grid-template-columns: 144px 24px minmax(0, 1fr); column-gap: 10px; }
+  /* Narrow, each line may take two, in a readout that keeps its taller height. */
+  .tqr { height: 118px; }
+  .tqr p { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .tqr[data-kept="yes"] p:first-child { padding-right: 0; }
+  .tqp { display: none; }
+}
 
 /* What is read, Could not be read and the end of the page (src/pages/read.rs, not_read.rs,
    src/not_read_here.rs): one grid of a label, the text, and a state or a command. */
@@ -918,7 +933,6 @@ footer.links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: var(--
   .stats { grid-template-columns: minmax(0, 1fr); }
   .rr { grid-template-columns: minmax(0, 1fr) auto; }
   .rr .rl, .rr.rh { display: none; }
-  .tactic { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
   .mast { grid-template-columns: minmax(0, 1fr); }

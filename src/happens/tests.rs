@@ -4,28 +4,11 @@
 use super::*;
 use crate::events::{Series, Tally};
 
-const PADDING: &str = "95361ce5-c891-4b0a-87ca-e24607884a96";
-const SW_VERS: &str = "5de06a6f-673a-4fc0-8d48-bcfe3837b033";
-
-fn counts(grid: &[(&Tactic, Vec<(&str, Square)>)], s: Square) -> usize {
-    grid.iter()
-        .flat_map(|(_, squares)| squares.iter())
-        .filter(|(_, x)| *x == s)
-        .count()
-}
-
-/// The answer of `immunity rules` and what the status says the rules do now, for these rules
-/// and this level, with the level's matches of the week.
-fn answers(rules: &Rules, l: Option<&Level>) -> (v1::Rules, v1::RulesNow) {
-    let none = BTreeMap::new();
-    let week = l.map_or(&none, |l| &l.matches_last_week);
-    let m = rules.message(Some((&none, week)));
-    (m, crate::status::rules_now_of(rules, l))
-}
+pub(crate) const PADDING: &str = "95361ce5-c891-4b0a-87ca-e24607884a96";
 
 /// A level that runs, its collector recording file events and every field it may keep
 /// arriving: every rule checked in full watches.
-fn all_arriving() -> Level {
+pub(crate) fn all_arriving() -> Level {
     let on = crate::events::Arrival::Kept(Some(1));
     Level {
         arrivals: crate::events::Arrivals::from([on; 5]),
@@ -37,242 +20,16 @@ fn all_arriving() -> Level {
     }
 }
 
-/// The grid as the summary draws it for these rules, this level and the rules of open
-/// findings, by name.
-fn grid_of<'a>(
-    rules: &Rules,
-    l: Option<&Level>,
-    raised: &BTreeSet<&str>,
-) -> Vec<(&'a Tactic, Vec<(&'a str, Square)>)> {
-    let (m, r) = answers(rules, l);
-    grid(attack(), &drawn(&m, &r), raised)
-}
-
 #[test]
-fn the_squares_drawn_are_exactly_the_techniques_a_rule_checked_in_full_covers_as_the_rules_and_mitre_say()
- {
-    // A square is a claim that a rule watches the technique. It is counted here again from
-    // the raw sources: the `attack.t…` tags in the text of each rule evaluated in full, and
-    // MITRE's file as it is, so a technique drawn for a rule that is not checked, one
-    // missing from its tactic, or a tactic drawn empty, shows.
-    let data: Value = serde_json::from_str(ATTACK).unwrap();
-    let rules = Rules::shipped();
-    let mut tagged: BTreeSet<String> = BTreeSet::new();
-    for l in rules
-        .rules
-        .iter()
-        .filter(|l| l.placement == sigma::Placement::Evaluated)
-    {
-        let text = l.source.files.iter().find(|(f, _)| *f == l.file).unwrap().1;
-        for word in text.split_whitespace() {
-            // A tag in a YAML list or in a JSON one, as the translated rules write theirs.
-            let word = word.trim_matches(['[', ']', '"', ',']);
-            if let Some(t) = word.strip_prefix("attack.t") {
-                tagged.insert(format!("T{}", t.split('.').next().unwrap()));
-            }
-        }
-    }
-    let a = attack();
-    let grid = grid_of(rules, Some(&all_arriving()), &BTreeSet::new());
-    let mut drawn = grid.iter();
-    for raw in data["tactics"].as_array().unwrap() {
-        let covered: BTreeSet<&str> = raw["techniques"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t.as_str().unwrap())
-            .filter(|t| tagged.contains(*t))
-            .collect();
-        // A tactic with no technique a rule covers is not drawn at all; the rest keep the
-        // matrix's order.
-        if covered.is_empty() {
-            assert!(
-                grid.iter()
-                    .all(|(t, _)| t.name != raw["name"].as_str().unwrap()),
-                "{}",
-                raw["name"]
-            );
-            continue;
-        }
-        let (tactic, squares) = drawn.next().unwrap();
-        assert_eq!(tactic.name, raw["name"].as_str().unwrap());
-        let shown: BTreeSet<&str> = squares.iter().map(|(t, _)| *t).collect();
-        assert_eq!(shown, covered, "{}", tactic.name);
-        assert!(squares.iter().all(|(_, s)| *s == Square::Quiet));
-    }
-    assert!(drawn.next().is_none());
-    // MITRE's file as made: the matrix's order, and a name for every technique drawn.
-    assert_eq!(a.release, "v20.1");
-    assert_eq!(a.names.len(), 154);
-    assert_eq!(a.tactics.first().unwrap().name, "Initial Access");
-    assert_eq!(a.tactics.last().unwrap().name, "Impact");
-    assert!(
-        a.tactics
-            .iter()
-            .flat_map(|t| &t.techniques)
-            .all(|t| a.names.contains_key(t))
-    );
-}
-
-#[test]
-fn a_square_is_drawn_as_watched_only_while_the_status_says_the_rules_watch_and_names_none_of_its_rules()
- {
-    // No false calm: while program starts are not seen, a technique with a rule is drawn
-    // as what would be watched, never as watched and quiet. While they are, a rule the status
-    // names among those that do not watch, for any reason or one the reader does not know,
-    // watches nothing.
-    let none = BTreeSet::new();
-    let off = grid_of(Rules::shipped(), None, &none);
-    let on = grid_of(Rules::shipped(), Some(&all_arriving()), &none);
-    assert_eq!(counts(&off, Square::Quiet), 0);
-    assert_eq!(counts(&on, Square::Would), 0);
-    assert!(counts(&on, Square::Quiet) > 0);
-    assert_eq!(counts(&off, Square::Would), counts(&on, Square::Quiet));
-    let (m, mut r) = answers(Rules::shipped(), Some(&all_arriving()));
-    assert!(r.not_watching.is_empty());
-    r.not_watching = (m.evaluated.iter().filter_map(|s| s.rule.clone()))
-        .map(|rule| v1::NotWatching {
-            rule: Some(rule),
-            reason: 99,
-            not_arriving: Vec::new(),
-        })
-        .collect();
-    let named = grid(attack(), &drawn(&m, &r), &none);
-    assert_eq!(counts(&named, Square::Quiet), 0);
-    assert_eq!(counts(&named, Square::Would), counts(&on, Square::Quiet));
-}
-
-#[test]
-fn a_finding_outranks_a_match_and_a_match_outranks_calm_on_every_tactic_of_its_technique() {
-    // The red square is the technique of the open finding's rule, wherever ATT&CK lists
-    // it; a rule that only matched is drawn as such, never as calm.
-    let a = attack();
-    let mut l = all_arriving();
-    l.matches_last_week = BTreeMap::from([(SW_VERS.to_string(), 3), (PADDING.to_string(), 1)]);
-    let padding = Rules::shipped().by_id(PADDING).unwrap();
-    let raised = BTreeSet::from([padding.meta.as_ref().unwrap().name.as_str()]);
-    let g = grid_of(Rules::shipped(), Some(&l), &raised);
-    let state = |tech: &str| -> Vec<Square> {
-        g.iter()
-            .flat_map(|(_, s)| s.iter())
-            .filter(|(t, _)| *t == tech)
-            .map(|(_, s)| *s)
-            .collect()
-    };
-    let in_tactics = |tech: &str| {
-        a.tactics
-            .iter()
-            .filter(|t| t.techniques.iter().any(|x| x == tech))
-            .count()
-    };
-    assert_eq!(state("T1027"), vec![Square::Finding; in_tactics("T1027")]);
-    assert_eq!(state("T1082"), vec![Square::Matched; in_tactics("T1082")]);
-    assert_eq!(counts(&g, Square::Finding), in_tactics("T1027"));
-    // The most telling first within a tactic.
-    for (_, squares) in &g {
-        assert!(squares.windows(2).all(|w| w[0].1 <= w[1].1));
-    }
-}
-
-/// A rule for macOS program starts tagged with a technique; `also` is a second alternative
-/// of its selection.
-const IN_PART: &str = "title: Checked in part
-id: 11111111-1111-4111-8111-111111111111
-status: test
-level: medium
-tags:
-    - attack.t1021.004
-logsource:
-    category: process_creation
-    product: macos
-detection:
-    selection:
-        - Image|endswith: '/ssh'
-        - User: 'root'
-    condition: selection
-";
-const IN_FULL: &str = "title: Checked in full
-id: 22222222-2222-4222-8222-222222222222
-status: test
-level: medium
-tags:
-    - attack.t1021.004
-logsource:
-    category: process_creation
-    product: macos
-detection:
-    selection:
-        Image|endswith: '/ssh'
-    condition: selection
-";
-
-#[test]
-fn a_technique_only_a_rule_checked_in_part_names_is_not_drawn() {
-    // A rule evaluated in part never matches some of what it looks for here; drawing its
-    // technique as watched would claim coverage the program does not have.
-    let state = |files: &[(&'static str, &'static str)], week: BTreeMap<String, i64>| {
-        let rules = Rules::load(files);
-        let mut l = all_arriving();
-        l.matches_last_week = week;
-        grid_of(&rules, Some(&l), &BTreeSet::new())
-            .into_iter()
-            .flat_map(|(_, s)| s)
-            .filter(|(t, _)| *t == "T1021")
-            .map(|(_, s)| s)
-            .collect::<Vec<Square>>()
-    };
-    let part = state(&[("in-part.yml", IN_PART)], BTreeMap::new());
-    assert!(part.is_empty(), "{part:?}");
-    // What it matched on this Mac is drawn, as a match.
-    let matched = BTreeMap::from([("11111111-1111-4111-8111-111111111111".to_string(), 1)]);
-    let hit = state(&[("in-part.yml", IN_PART)], matched);
-    assert!(
-        !hit.is_empty() && hit.iter().all(|s| *s == Square::Matched),
-        "{hit:?}"
-    );
-    let full = state(
-        &[("in-part.yml", IN_PART), ("in-full.yml", IN_FULL)],
-        BTreeMap::new(),
-    );
-    assert!(
-        !full.is_empty() && full.iter().all(|s| *s == Square::Quiet),
-        "{full:?}"
-    );
-}
-
-#[test]
-fn a_match_is_tinted_in_three_steps_by_the_matches_of_the_rules_that_name_its_technique() {
-    // The tint says how much matched, and the square's title says the number; each rule's
-    // matches count once for a technique, whichever of its sub-techniques it names.
-    assert_eq!(
-        [step(1), step(2), step(9), step(10), step(5000)],
-        ["s1", "s2", "s2", "s3", "s3"]
-    );
-    let rules = Rules::load(&[("in-part.yml", IN_PART), ("in-full.yml", IN_FULL)]);
-    let mut l = all_arriving();
-    l.matches_last_week = BTreeMap::from([
-        ("11111111-1111-4111-8111-111111111111".to_string(), 3),
-        ("22222222-2222-4222-8222-222222222222".to_string(), 8),
-    ]);
-    let (m, r) = answers(&rules, Some(&l));
-    let rows = drawn(&m, &r);
-    assert_eq!(matches_by_technique(&rows), BTreeMap::from([("T1021", 11)]));
-    let (m, r) = answers(&rules, Some(&all_arriving()));
-    assert!(matches_by_technique(&drawn(&m, &r)).is_empty());
-}
-
-#[test]
-fn a_rule_leads_only_to_a_finding_the_table_draws_and_its_square_is_raised_only_by_an_open_one() {
+fn a_rule_leads_only_to_a_finding_the_table_draws() {
     // "Finding" links to a row of the findings table, which draws a finding open or with
-    // its answer in force, so nothing leads to one whose answer has lapsed. A square in a
-    // finding's colour says a finding of its rule is open.
+    // its answer in force, so nothing leads to one whose answer has lapsed.
     let r = v1::Rule {
         techniques_text: vec!["T1027.001".to_string()],
         ..rule("Invented", v1::Level::Medium)
     };
     let d = [Drawn {
         rule: &r,
-        full: true,
         watching: true,
         week: 2,
     }];
@@ -295,24 +52,20 @@ fn a_rule_leads_only_to_a_finding_the_table_draws_and_its_square_is_raised_only_
         ..Default::default()
     };
     let drawn = |f: Vec<v1::ListedFinding>| {
-        let (mut row, mut grid) = (String::new(), String::new());
-        matched(&mut row, &d, &found(f.clone())).unwrap();
-        cover(&mut grid, &d, &found(f)).unwrap();
-        (row, grid)
+        let mut row = String::new();
+        matched(&mut row, &d, &found(f)).unwrap();
+        row
     };
     let lapsed = || listed("lapsed", v1::FindingState::Expected, Some(false));
-    let (row, grid) = drawn(vec![lapsed(), listed("open", v1::FindingState::Open, None)]);
+    let row = drawn(vec![lapsed(), listed("open", v1::FindingState::Open, None)]);
     assert!(row.contains("<a href=\"#open\">Finding</a>"), "{row}");
-    assert!(grid.contains("class=\"m look\" title="), "{grid}");
-    let (row, grid) = drawn(vec![lapsed()]);
+    let row = drawn(vec![lapsed()]);
     assert!(row.contains("<span class=\"rs\">Counted</span>"), "{row}");
-    assert!(!grid.contains("class=\"m look\" title="), "{grid}");
-    let (row, grid) = drawn(vec![
+    let row = drawn(vec![
         lapsed(),
         listed("seen", v1::FindingState::Seen, Some(true)),
     ]);
     assert!(row.contains("<a href=\"#answered-seen\">"), "{row}");
-    assert!(!grid.contains("class=\"m look\" title="), "{grid}");
 }
 
 /// A rule as `immunity rules` gives one, of SigmaHQ's set or of a set that states no level.
@@ -429,7 +182,7 @@ fn a_rule_that_states_no_level_is_drawn_as_counted_and_says_so() {
     );
 }
 
-fn level(last_day: Tally) -> Level {
+pub(crate) fn level(last_day: Tally) -> Level {
     Level {
         state: events::RUNNING.to_string(),
         read_at: 0,
@@ -791,7 +544,7 @@ print(JSON.stringify(out));
 }
 
 /// Runs a script in JavaScriptCore's shell and returns the JSON it prints.
-fn run_js(stand_in: &str) -> Value {
+pub(crate) fn run_js(stand_in: &str) -> Value {
     static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
         "immunity-happens-{}-{}.js",
@@ -913,155 +666,6 @@ fn the_file_for_an_open_page_holds_numbers_ids_of_shipped_rules_and_fixed_words_
         serde_json::json!({ "written_at_seconds": 5, "state": "none", "behind": null })
     );
     assert_eq!(live(Some(&l), 0, Some(CATCHING_UP))["behind"], CATCHING_UP);
-}
-
-#[test]
-fn every_technique_has_one_sentence_of_mitres_description_with_no_markup_left() {
-    // The pop-up says what a technique is in MITRE's words: one sentence for each technique
-    // the file lists, and none of the markup of MITRE's text, a citation, a link or a tag,
-    // which would read as noise. The ids, names and tactics are pinned by the test of the
-    // squares drawn.
-    let a = attack();
-    assert!(a.about.keys().eq(a.names.keys()));
-    for (id, s) in &a.about {
-        let ends = s
-            .char_indices()
-            .filter(|(i, c)| {
-                ".!?".contains(*c) && s[i + 1..].chars().next().is_none_or(char::is_whitespace)
-            })
-            .map(|(i, _)| i)
-            .collect::<Vec<_>>();
-        assert_eq!(ends, [s.len() - 1], "{id}: {s}");
-        assert!(s.starts_with(char::is_uppercase), "{id}: {s}");
-        assert_eq!(
-            s.split_whitespace().collect::<Vec<_>>().join(" "),
-            *s,
-            "{id}"
-        );
-        for markup in ["(Citation", "](", "<", ">", "`", "http"] {
-            assert!(!s.contains(markup), "{id}: {s}");
-        }
-    }
-}
-
-#[test]
-fn a_square_carries_its_technique_and_state_as_escaped_data_and_a_description_stays_text() {
-    // The pop-up reads a square's data and sets it as text. What the page carries is
-    // escaped, so a description with characters that matter in HTML is never markup; the
-    // title and the accessible name say the id, the name and the state without the script.
-    let mut out = String::new();
-    let about = "Adversaries may <script>alert(\"x\")</script> & 'run'.";
-    square(
-        &mut out,
-        "hit s2",
-        ("T1059", "Command & Scripting", about),
-        "a rule for it matched this week, 3 matches",
-        false,
-    )
-    .unwrap();
-    let said = "T1059 Command &amp; Scripting: a rule for it matched this week, 3 matches";
-    assert_eq!(
-        out,
-        format!(
-            "<span class=\"m hit s2\" title=\"{said}\" role=\"img\" aria-label=\"{said}\" data-t=\"T1059\" data-n=\"Command &amp; Scripting\" data-d=\"Adversaries may &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;run&#39;.\" data-s=\"a rule for it matched this week, 3 matches\"></span>"
-        )
-    );
-    out.clear();
-    square(&mut out, "look", ("T1", "N", "D."), "s", true).unwrap();
-    assert!(out.ends_with("data-s=\"s\" data-now></span>"), "{out}");
-    // MITRE's words are in the printer's form: a hidden character or a backslash is seen.
-    out.clear();
-    square(&mut out, "look", ("T1", "N\u{202e}", "D\\."), "s", false).unwrap();
-    assert!(
-        out.contains("data-n=\"N\\u{202e}\" data-d=\"D\\u{5c}.\""),
-        "{out}"
-    );
-}
-
-#[test]
-fn the_pop_up_sets_a_squares_data_as_text_never_over_the_square_and_inside_the_page() {
-    // At phone width, a square at the right edge and one at the bottom of the window: the
-    // pop-up shows its three lines as text, lies below the square or above it and never
-    // over it, and stays inside the page's width. The square's title is taken off so no
-    // second tooltip shows; a mouse leaving hides the pop-up, a touch leaves it up.
-    let stand_in = format!(
-        r#"var window = globalThis;
-window.innerHeight = 800; window.scrollX = 0; window.scrollY = 100;
-function el() {{
-  var e = {{ a: {{}}, on: {{}}, style: {{}}, kids: [], hidden: false, textContent: "",
-    offsetWidth: 320, offsetHeight: 80,
-    appendChild: function (c) {{ this.kids.push(c); }},
-    getAttribute: function (n) {{ return n in this.a ? this.a[n] : null; }},
-    setAttribute: function (n, v) {{ this.a[n] = String(v); }},
-    removeAttribute: function (n) {{ delete this.a[n]; }}, remove: function () {{}},
-    matches: function (sel) {{ return sel === ".m[data-t]" && "data-t" in this.a; }},
-    querySelector: function () {{ return null; }},
-    querySelectorAll: function () {{ return []; }},
-    addEventListener: function (t, f) {{ this.on[t] = f; }} }};
-  Object.defineProperty(e, "innerHTML", {{ set: function () {{ throw "innerHTML"; }} }});
-  return e;
-}}
-function sq(left, top) {{
-  var s = el();
-  s.a = {{ title: "T1 N: s", "data-t": "T1059", "data-n": "Command and Scripting Interpreter",
-    "data-d": "Adversaries may <b>run</b> & stop.", "data-s": "watched, quiet" }};
-  s.getBoundingClientRect = function () {{
-    return {{ left: left, top: top, right: left + 12, bottom: top + 12 }};
-  }};
-  return s;
-}}
-var squares = [sq(360, 200), sq(8, 760)];
-var grid = el();
-grid.querySelectorAll = function () {{ return squares; }};
-var sec = el();
-sec.querySelector = function (s) {{ return s === ".tactics" ? grid : null; }};
-var document = el();
-document.getElementById = function () {{ return sec; }};
-document.createElement = function () {{ return el(); }};
-document.body = el();
-document.head = {{ appendChild: function (s) {{ s.onerror(); }} }};
-document.documentElement = {{ clientWidth: 375 }};
-function setInterval() {{}}
-{SCRIPT}
-var tip = document.body.kids[0];
-var out = [];
-squares.forEach(function (s) {{
-  grid.on.pointerover({{ target: s, pointerType: "mouse" }});
-  out.push({{ square: s.getBoundingClientRect(), left: parseFloat(tip.style.left) - window.scrollX,
-    top: parseFloat(tip.style.top) - window.scrollY, hidden: tip.hidden, title: s.getAttribute("title"),
-    lines: tip.kids.map(function (k) {{ return k.textContent; }}) }});
-}});
-grid.on.pointerout({{ target: squares[1], pointerType: "touch" }});
-var touch = tip.hidden;
-grid.on.pointerout({{ target: squares[1], pointerType: "mouse" }});
-print(JSON.stringify({{ shown: out, touch_hidden: touch, mouse_hidden: tip.hidden }}));
-"#
-    );
-    let v = run_js(&stand_in);
-    let (w, h) = (320.0, 80.0);
-    for s in v["shown"].as_array().unwrap() {
-        let f = |k: &str| s[k].as_f64().unwrap();
-        let sq = |k: &str| s["square"][k].as_f64().unwrap();
-        assert_eq!(s["hidden"], false, "{s}");
-        assert_eq!(s["title"], Value::Null, "{s}");
-        assert_eq!(
-            s["lines"],
-            serde_json::json!([
-                "T1059 Command and Scripting Interpreter",
-                "Adversaries may <b>run</b> & stop.",
-                "watched, quiet"
-            ])
-        );
-        assert!(f("left") >= 0.0 && f("left") + w <= 375.0, "{s}");
-        let apart = f("top") >= sq("bottom") || f("top") + h <= sq("top");
-        assert!(apart, "{s}");
-    }
-    // The square near the window's bottom has its pop-up above it.
-    assert!(v["shown"][1]["top"].as_f64().unwrap() < 760.0, "{v}");
-    assert_eq!(
-        (&v["touch_hidden"], &v["mouse_hidden"]),
-        (&false.into(), &true.into())
-    );
 }
 
 /// Runs the script over a stand-in for a page with the chart of `counts` by hour, drawn by
