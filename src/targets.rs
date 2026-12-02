@@ -504,8 +504,8 @@ fn read_target(
         let link = (shown != path).then_some(shown);
         let read = std::fs::metadata(&real)
             .map_err(|e| Content::Unread(Cause::Failed, e.to_string(), e.raw_os_error()))
-            .and_then(|meta| Ok((watched::bytes(&real, &meta, CAP)?, meta)));
-        let (bytes, meta) = match read {
+            .and_then(|meta| Ok((watched::digest(&real, &meta, CAP)?, meta)));
+        let (content, meta) = match read {
             Ok(read) => read,
             Err(content @ Content::Special(_)) => return not(content, Some(NOT_FILE)),
             Err(content @ Content::Unread(Cause::NoReader, ..)) => {
@@ -520,8 +520,6 @@ fn read_target(
             Err(content) => return not(content, Some(FAILED)),
         };
         read_here = true;
-        let content = format!("sha256:{}", crate::sha256::hex(&bytes));
-        drop(bytes);
         // Carried only for the same content reached the same way; else asked of the code.
         let same = before.content.as_ref() == Some(&content) && before.link == link;
         let (signed_by, seal) = if same && before.seal.is_some() {
@@ -1217,6 +1215,32 @@ mod tests {
         let (content, _) = read_at(&dir, &mut at, &Signature::default());
         let whole = format!("sha256:{}", crate::sha256::hex(&bytes));
         assert_eq!(content, Content::Hash(whole));
+    }
+
+    #[test]
+    fn a_programs_digest_is_the_string_stores_hold_and_one_past_its_cap_is_not_read() {
+        // Stores on people's Macs hold `sha256:` and the hex of the whole file: another string
+        // for the same bytes would say every program changed.
+        let (_removed, dir) = scratch("digest");
+        let program = dir.join("runner");
+        std::fs::write(&program, "abc").unwrap();
+        let mut at = || (Real::At(program.clone()), Stopped::default());
+        let roots = Roots {
+            home: &dir,
+            system: &dir,
+        };
+        let (content, ..) = refused_at(&mut at, &roots, "/runner");
+        let vector = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(content, Content::Hash(vector.to_string()));
+        // Over the cap: not read, said as over it, never a digest.
+        std::fs::File::create(&program)
+            .unwrap()
+            .set_len(CAP + 1)
+            .unwrap();
+        let (content, _, bucket) = refused_at(&mut at, &roots, "/runner");
+        let why = "over the size cap of 256 MiB".to_string();
+        assert_eq!(content, Content::Unread(Cause::NoReader, why, None));
+        assert_eq!(bucket, Some(watched::OVER_CAP));
     }
 
     #[test]

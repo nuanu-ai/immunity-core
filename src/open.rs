@@ -125,6 +125,22 @@ pub fn read(path: &Path, reach: Reach, cap: u64) -> Result<Vec<u8>, Refused> {
     bounded(open(path, reach, cap)?.0, cap)
 }
 
+/// The SHA-256 of the regular file at `path` as 64 lowercase hex digits, refused as `read`
+/// refuses it. The bytes are hashed as they are read and not held.
+pub fn hash(path: &Path, reach: Reach, cap: u64) -> Result<String, Refused> {
+    digested(open(path, reach, cap)?.0, cap)
+}
+
+/// The hash of what `from` holds, read one byte past `cap` as `bounded` reads it.
+fn digested(from: impl Read, cap: u64) -> Result<String, Refused> {
+    let mut hasher = crate::sha256::Hasher::new();
+    match std::io::copy(&mut from.take(cap.saturating_add(1)), &mut hasher) {
+        Err(e) => Err(Refused::Failed(e)),
+        Ok(n) if n > cap => Err(Refused::Over(cap)),
+        Ok(_) => Ok(hasher.hex()),
+    }
+}
+
 /// What `from` holds, read one byte past `cap` for a file that grew since it was looked at.
 fn bounded(from: impl Read, cap: u64) -> Result<Vec<u8>, Refused> {
     let mut bytes = Vec::new();
@@ -208,6 +224,52 @@ pub mod tests {
         }
         // A file that grew past the cap after it was looked at is not read short.
         assert!(matches!(bounded(&b"four"[..], 3), Err(Refused::Over(3))));
+    }
+
+    #[test]
+    fn a_file_hashed_as_it_is_read_has_the_digest_of_its_whole_bytes_and_every_refusal_of_a_read() {
+        // Stores hold digests made of the whole bytes: the same content keeps its string.
+        let dir = crate::common::Scratch::new("open-hash");
+        let [pipe, zero, folder, four, missing] = refusals(&dir);
+        let abc = dir.join("abc");
+        std::fs::write(&abc, "abc").unwrap();
+        let vector = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        for reach in [Reach::Place, Reach::Own, Reach::Given] {
+            let both = |p: &PathBuf, cap| {
+                let p = p.clone();
+                within(move || (read(&p, reach, cap), hash(&p, reach, cap))).expect("waited")
+            };
+            assert_eq!(hash(&abc, reach, 3).unwrap(), vector);
+            assert_eq!(hash(&four, reach, 4).unwrap(), crate::sha256::hex(b"four"));
+            for (p, cap) in [
+                (&pipe, 64),
+                (&zero, 64),
+                (&folder, 64),
+                (&four, 3),
+                (&missing, 64),
+            ] {
+                let (read, hashed) = both(p, cap);
+                let said = |r: Result<(), Refused>| r.map_err(|e| e.to_string());
+                let (read, hashed) = (read.map(|_| ()), hashed.map(|_| ()));
+                assert_eq!(said(hashed), said(read), "{p:?} {reach:?}");
+            }
+        }
+        // Grown past the cap after it was looked at, or failing as it is read: never a digest.
+        assert!(matches!(digested(&b"four"[..], 3), Err(Refused::Over(3))));
+        assert_eq!(
+            digested(&b"four"[..], 4).unwrap(),
+            crate::sha256::hex(b"four")
+        );
+        struct Failing;
+        impl Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::from_raw_os_error(libc::EIO))
+            }
+        }
+        let Err(Refused::Failed(e)) = digested(Failing, 64) else {
+            panic!("a failed read became a digest");
+        };
+        assert_eq!(e.raw_os_error(), Some(libc::EIO));
     }
 
     #[test]

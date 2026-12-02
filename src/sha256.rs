@@ -65,6 +65,18 @@ impl Hasher {
     }
 }
 
+/// Bytes written are hashed, so that `std::io::copy` hashes a file by pieces of its own size.
+impl std::io::Write for Hasher {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.update(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// The hash of `data` as 64 lowercase hex digits.
 pub fn hex(data: &[u8]) -> String {
     // The system call takes a 32-bit length. Every input here is read under a size cap far

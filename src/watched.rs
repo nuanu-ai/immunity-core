@@ -700,8 +700,21 @@ pub fn content_coverage(content: &Content, linked: bool) -> (&'static str, Optio
 /// found it before and as it is after the failure (`closed::By::file`), for `closed::cause`;
 /// a file that changed since it was looked at failed.
 pub fn bytes(path: &Path, meta: &Metadata, cap: u64) -> Result<Vec<u8>, Content> {
+    crate::open::read(path, Reach::Place, cap).map_err(|refused| unread(refused, path, meta))
+}
+
+/// The content of the file at `path`, `sha256:` and the hash of its bytes, refused as `bytes`
+/// refuses it. Hashed as it is read, so a large file is never held.
+pub fn digest(path: &Path, meta: &Metadata, cap: u64) -> Result<String, Content> {
+    crate::open::hash(path, Reach::Place, cap)
+        .map(|hex| format!("sha256:{hex}"))
+        .map_err(|refused| unread(refused, path, meta))
+}
+
+/// What a file `open` refused is, as a reading says it.
+fn unread(refused: Refused, path: &Path, meta: &Metadata) -> Content {
     let failed = |e: &std::io::Error, by| Content::Failed(Failure::of(e, by, path, reason(e)));
-    crate::open::read(path, Reach::Place, cap).map_err(|refused| match refused {
+    match refused {
         Refused::Kind("symbolic link") | Refused::Changed => {
             Content::Unread(Cause::Failed, crate::open::CHANGED.to_string(), None)
         }
@@ -713,7 +726,7 @@ pub fn bytes(path: &Path, meta: &Metadata, cap: u64) -> Result<Vec<u8>, Content>
             None,
         ),
         Refused::Look(e) | Refused::Failed(e) => failed(&e, By::file(path, meta)),
-    })
+    }
 }
 
 /// A field of the raw copy: one line per entry, fields apart by tabs.
