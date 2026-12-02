@@ -488,7 +488,8 @@ fn to_12_under_the_lock(tx: &Transaction) -> rusqlite::Result<()> {
 
 #[test]
 fn the_run_lock_is_held_for_the_whole_migration() {
-    // A writer of the release before, which writes only under the run lock, cannot enter.
+    // A check or a short write of the release before takes the run lock first, so it cannot
+    // enter.
     static STEPS: &[(u32, Step)] = &[(11, to_12_under_the_lock)];
     let (_dir, path) = store_11();
     drop(opened(&path, &plan_12(STEPS)).unwrap());
