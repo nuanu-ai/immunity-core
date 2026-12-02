@@ -106,7 +106,7 @@ Not built yet:
 
 - Grouping related findings into cases, and adding up weak rule matches
 - Vulnerability matching for installed software, Homebrew and server packages
-- A signed build for other Macs, and `immunity` on your `PATH`
+- A download of the core by itself, without the app
 - Stopping or suspending anything
 
 ## Read on
