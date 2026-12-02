@@ -22,7 +22,8 @@ const GROUPS: [(&str, &str); 4] = [
 ];
 
 /// The section, when the status holds a limit: its title with how many, then one line for each
-/// limit in the order of the status, grouped by where it holds.
+/// limit in the order of the status, grouped by where it holds, each group a row of the summary's
+/// grid with its name on the left.
 pub fn section(out: &mut String, limits: &[&Uncovered]) -> Out {
     if limits.is_empty() {
         return Ok(());
@@ -40,13 +41,13 @@ pub fn section(out: &mut String, limits: &[&Uncovered]) -> Out {
         }
         writeln!(
             out,
-            "<p class=\"wg\">{}</p>\n<ul class=\"limits\">",
+            "<div class=\"sw\"><p class=\"swl\">{}</p>\n<ul class=\"swm limits\">",
             esc(title)
         )?;
         for u in list {
             line(out, u)?;
         }
-        out.push_str("</ul>\n");
+        out.push_str("</ul></div>\n");
     }
     out.push_str("</details>\n</section>\n");
     Ok(())
@@ -65,4 +66,31 @@ fn line(out: &mut String, u: &Uncovered) -> Out {
     }
     out.push_str("</li>\n");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A limit is told under the group of its scope, one of a scope not named on this Mac, and
+    /// says what to do only where the person can do something.
+    #[test]
+    fn a_limit_is_told_under_its_scope_with_advice_only_where_the_person_can_act() {
+        let limit = |id: &str, scope: &str, who: &str| Uncovered {
+            id: id.to_string(),
+            scope: scope.to_string(),
+            who: who.to_string(),
+            advice: format!("advice of {id}"),
+            ..Default::default()
+        };
+        let (a, b) = (limit("a", "projects", YOU), limit("b", "elsewhere", "core"));
+        let mut out = String::new();
+        section(&mut out, &[&a, &b]).unwrap();
+        let mac = out.find("On this Mac").unwrap();
+        let projects = (out.find("In your projects")).unwrap_or_else(|| panic!("{out}"));
+        let (at_a, at_b) = (out.find("id=\"a\"").unwrap(), out.find("id=\"b\"").unwrap());
+        assert!(mac < at_b && at_b < projects && projects < at_a, "{out}");
+        assert!(out.contains("advice of a"), "{out}");
+        assert!(!out.contains("advice of b"), "{out}");
+    }
 }

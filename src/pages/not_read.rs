@@ -5,7 +5,7 @@
 //! for the text. Every name and reason from the Mac is printed through `secrets::Name` and
 //! `secrets::Said`.
 
-use super::{NOT_READ, NOT_READ_TITLE, TERMINAL, apart, fault_html, grouped};
+use super::{COPY, NOT_READ, NOT_READ_TITLE, TERMINAL, apart, fault_html, grouped};
 use crate::contract::v1;
 use crate::covered::YOU;
 use crate::overview::Of;
@@ -76,11 +76,14 @@ pub(super) fn line(r: &v1::Status, href: &str) -> Option<String> {
     })
 }
 
-/// Every thing that could not be read, each once, where the band's count leads (`NotRead`): a
-/// cause by its own message (`uncovered`), and any other reading that failed as the text says
-/// it, its words, what its source said and its command. Drawn only while something could not be
-/// read, so it never says that everything was; else only its anchor stands, with no words, where
-/// the link `store.view_sections` names for it lands.
+/// Every thing that could not be read, each once, where the band's count leads (`NotRead`), open,
+/// a row of the summary's grid for each: who can act on it on the left, what could not be read,
+/// why and what it means in the middle, and on the right the command that ends it where the text
+/// gives one, selectable, with the button the script shows beside it. A cause by its own message
+/// (`uncovered`), and any other reading that failed as the text says it, its words, what its
+/// source said and its command. Drawn only while something could not be read, so it never says
+/// that everything was; else only its anchor stands, with no words, where the link
+/// `store.view_sections` names for it lands.
 pub(super) fn section(out: &mut String, r: &v1::Status) -> Out {
     let n = NotRead::of(r);
     if n.len() == 0 {
@@ -99,10 +102,16 @@ pub(super) fn section(out: &mut String, r: &v1::Status) -> Out {
     for f in &n.readings {
         let (words, said, tail, c, _) = f.parts();
         let said = said.map(|s| (s, f.said_is_ours()));
+        let command = c.map_or(String::new(), |c| {
+            format!(
+                "<span class=\"cmd\"><span class=\"mono\">{}</span>{COPY}</span>",
+                esc(c)
+            )
+        });
         writeln!(
             out,
-            "<article class=\"item\">\n<p class=\"who\"></p>\n<div>\n<h3>{}</h3>\n</div>\n</article>",
-            fault_html(words, said, tail, c)
+            "<article class=\"sw\">\n<p class=\"swl who\"></p>\n<div class=\"swm\">\n<h3>{}</h3>\n</div>\n<p class=\"swr\">{command}</p>\n</article>",
+            fault_html(words, said, tail, None)
         )?;
     }
     out.push_str("</section>\n");
@@ -119,7 +128,7 @@ fn uncovered(out: &mut String, u: &v1::Uncovered) -> Out {
     };
     writeln!(
         out,
-        "<article class=\"item\" id=\"{}\">\n<p class=\"who{who}\">{label}</p>\n<div>\n<h3>{}</h3>",
+        "<article class=\"sw\" id=\"{}\">\n<p class=\"swl who{who}\">{label}</p>\n<div class=\"swm\">\n<h3>{}</h3>",
         esc(&u.id),
         esc(&u.title)
     )?;
@@ -235,6 +244,11 @@ mod tests {
                 "{page}"
             );
             assert!(at("this-mac") < at(NOT_READ), "{page}");
+            // Right under what is read.
+            let read = at("watched-here");
+            let end = "</section>\n";
+            let under = read + page[read..].find(end).unwrap() + end.len();
+            assert_eq!(under, at(NOT_READ), "{page}");
             let section = section_of(&page, NOT_READ);
             // The section counts what it tells as the band does, the person's own first.
             assert!(
@@ -259,6 +273,14 @@ mod tests {
                 .flatten()
                 {
                     assert_eq!(section.matches(&piece).count(), 1, "{piece}: {section}");
+                }
+                // The command on the right of its row, selectable, with the script's button.
+                if let Some(c) = command {
+                    let cell = format!(
+                        "<p class=\"swr\"><span class=\"cmd\"><span class=\"mono\">{}</span>{COPY}</span></p>",
+                        esc(c)
+                    );
+                    assert!(section.contains(&cell), "{cell}: {section}");
                 }
             }
             let cause = &section[section.find("id=\"not-permitted\"").unwrap()..];

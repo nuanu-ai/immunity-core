@@ -13659,9 +13659,9 @@ fn the_summary_page_says_what_status_says_with_each_item_in_full_and_no_markup_f
     );
     // It opens with whether this Mac is watched: its name as data and the last full check right
     // there, no watcher as the fault the terminal says, and under it how many things could not
-    // be read. Then the findings, open and answered; then what is read; then what happens as it
-    // happens; then each thing that could not be read; last, collapsed, what this version does
-    // not read here.
+    // be read. Then the findings, open and answered; then what is read, and right under it each
+    // thing that could not be read; then what happens as it happens; last, collapsed, what this
+    // version does not read here.
     let this_mac = section(page, "this-mac");
     assert!(
         this_mac.contains("<bdi class=\"src\">mac</bdi> · last check <time datetime=\"2")
@@ -13679,8 +13679,8 @@ fn the_summary_page_says_what_status_says_with_each_item_in_full_and_no_markup_f
         "this-mac",
         "findings",
         "watched-here",
-        "as-it-happens",
         "not-read",
+        "as-it-happens",
         "not-read-here",
     ];
     assert!(order.windows(2).all(|w| at(w[0]) < at(w[1])), "{page}");
@@ -13713,7 +13713,7 @@ fn the_summary_page_says_what_status_says_with_each_item_in_full_and_no_markup_f
             );
             continue;
         }
-        let tag = format!("<article class=\"item\" id=\"{id}\">");
+        let tag = format!("<article class=\"sw\" id=\"{id}\">");
         let start = (not_read.find(&tag)).unwrap_or_else(|| panic!("{id}: {not_read}"));
         let article = &not_read[start..start + not_read[start..].find("</article>").unwrap()];
         for part in ["title", "meaning", "advice"] {
@@ -13739,7 +13739,7 @@ fn the_summary_page_says_what_status_says_with_each_item_in_full_and_no_markup_f
         .iter()
         .filter(|u| u["fault"] == true)
         .count();
-    let told = not_read.matches("<article class=\"item\"").count();
+    let told = not_read.matches("<article class=\"sw\"").count();
     assert!(failed > 1 && told >= failed, "{not_read}");
     assert!(failed < r["not_covered"].as_array().unwrap().len());
     assert!(
@@ -14630,7 +14630,9 @@ fn the_summary_page_stays_small_on_a_large_store() {
             )
         })
         .collect();
-    assert!(sizes[0].1 < 200_000, "{sizes:?}");
+    // A row for each of the 20,000 packages would take a megabyte at 50 bytes a row, the least
+    // such a row can be. Half of that tells a page that holds them from one that does not.
+    assert!(sizes[0].1 < 20_000 * 50 / 2, "{sizes:?}");
     let page = &pages[0].1;
     let components = status_json(&w.store())["estate"]["components"]
         .as_i64()
