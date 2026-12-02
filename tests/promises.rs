@@ -14034,8 +14034,9 @@ fn each_link_on_the_summary_shows_what_its_label_says_first_thing_on_arrival() {
         "{sources}"
     );
     // A founder with no servers and no private network is told about his projects alone: no
-    // row of what is watched and no link speaks of servers or devices.
-    let areas = &page[page.find("<main>").unwrap()..];
+    // row of what is watched and no link speaks of servers or devices. MITRE's words for the
+    // attack techniques, which name devices, speak of no place of his.
+    let areas = page[page.find("<main>").unwrap()..].replace(section(page, "techniques"), "");
     assert!(
         !areas.contains("Servers") && !areas.contains("devices"),
         "{areas}"
@@ -14271,11 +14272,12 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
             && !first.contains("restart"),
         "{first}"
     );
-    // The grid draws only what watches now: the rules for file events, which do not, draw no
-    // square, and the rest are drawn as watched.
+    // The techniques of the rules watching now are drawn as watched, and no line says the rules
+    // do not watch.
+    let techniques = section(&pages[0].1, "techniques");
     assert!(
-        first.contains("class=\"m calm\"") && !first.contains("class=\"m would\""),
-        "{first}"
+        techniques.contains("<span class=\"tq watched\"") && !techniques.contains("class=\"tqo\""),
+        "{techniques}"
     );
     let again = dd.replace("\"dd\",\"if=/dev/zero\"", "\"dd\",\"if=a\"");
     put(
@@ -14459,13 +14461,22 @@ fn as_it_happens_draws_the_day_the_status_counts_and_a_published_rule_finding_wh
             && rows[1].contains("<span class=\"rc\">2</span><span class=\"rs\">Counted</span>"),
         "{s}"
     );
+    // The technique of the rule that raised the finding is drawn in the finding's tier, in the
+    // section of the techniques watched, and the rest the rules watch now are drawn watched.
+    let t = section(page, "techniques");
+    let tier = if finding["urgent"].as_bool().unwrap_or_default() {
+        "now\" role=\"img\" title=\"T1027 Obfuscated Files or Information: needs you now"
+    } else {
+        "look\" role=\"img\" title=\"T1027 Obfuscated Files or Information: to look at"
+    };
     assert!(
-        s.contains("class=\"m look\" title=\"T1027 Obfuscated Files or Information: a rule for it raised a finding\"")
-            && s.contains("data-t=\"T1027\" data-n=\"Obfuscated Files or Information\" data-d=\"Adversaries may attempt to make an executable or file difficult to discover or analyze by encrypting, encoding, or otherwise obfuscating its contents on the system or in transit.\" data-s=\"a rule for it raised a finding\"></span>")
-            && s.contains("class=\"m calm\"")
-            && !s.contains("class=\"m would\"")
+        t.contains(&format!("<span class=\"tq {tier}: an open finding names it · "))
+            && t.contains("data-t=\"T1027\" data-n=\"Obfuscated Files or Information\" data-d=\"Adversaries may attempt to make an executable or file difficult to discover or analyze by encrypting, encoding, or otherwise obfuscating its contents on the system or in transit.\"></span>")
+            && t.contains("<span class=\"tq watched\"")
+            && !t.contains("<p class=\"tqo\">")
+            && !s.contains("<span class=\"tq ")
             && !s.contains("<p class=\"first\"><strong>"),
-        "{s}"
+        "{t}"
     );
 }
 

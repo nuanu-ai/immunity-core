@@ -24,6 +24,7 @@ mod masthead;
 mod not_read;
 mod read;
 pub(crate) mod rules;
+mod techniques;
 pub(crate) mod this_mac;
 pub(crate) mod vulnerabilities;
 
@@ -102,12 +103,12 @@ fn grouped(n: i64) -> String {
 }
 
 /// The summary page, a report read from the top: the state in the panel's words, with one line
-/// on what it rests on; the findings as a table, open, answered and all, each row opening in
-/// place to its evidence as `immunity finding` gives it; what is read, group by group, with the
-/// table of every kind under them (`read.rs`); right under it each thing that could not be read,
-/// in full (`not_read`); "As it happens", every program start checked against published rules
-/// (`happens.rs`); once, collapsed, what this version does not read here (`not_read_here.rs`); and
-/// a line of links to the other pages.
+/// on what it rests on; the attack techniques watched (`techniques.rs`); the findings as a table,
+/// open, answered and all, each row opening in place to its evidence as `immunity finding` gives
+/// it; what is read, group by group, with the table of every kind under them (`read.rs`); right
+/// under it each thing that could not be read, in full (`not_read`); "As it happens", every
+/// program start checked against published rules (`happens.rs`); once, collapsed, what this
+/// version does not read here (`not_read_here.rs`); and a line of links to the other pages.
 /// Drawn from what the commands answer alone, the status first, so the two agree.
 pub fn summary(
     r: &v1::Status,
@@ -118,6 +119,7 @@ pub fn summary(
     // Whether a thing not covered is a fault or a limit is the status's word.
     let limits: Vec<&v1::Uncovered> = r.not_covered.iter().filter(|u| !u.fault).collect();
     state(&mut out, r, now)?;
+    techniques::section(&mut out, r, answers)?;
     findings_table::table(&mut out, answers, now)?;
     read::watched_table(&mut out, r, now)?;
     not_read::section(&mut out, r)?;
