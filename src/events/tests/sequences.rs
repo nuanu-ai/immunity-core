@@ -566,6 +566,10 @@ fn a_completion_and_its_steps_are_written_together_and_a_step_whose_file_left_is
             .position
             .starts_with("20261004T000013-20261004T000000-")
     );
+    // A step's `event_id` names its own line, as the match's names the last.
+    let id = |name: &str, line: L| format!("{name}:0:{}", line_hash(line.line().as_bytes()));
+    assert_eq!(m.steps[0].event_id, id(&f0, start(1, 1_000, &["a"], "k")));
+    assert_eq!(m.event_id, id(&f1, start(2, 2_000, &["b"], "k")));
     std::fs::remove_file(root.join(LOG).join(&f0)).unwrap();
     whole(&mut conn, &root, rules);
     let given = ask(rules, &store_db, &root, None);
@@ -662,6 +666,12 @@ fn a_step_not_judged_is_told_as_not_judged_and_never_a_silent_no_hit() {
     let answer = ask(rules, &dir.join("store.db"), &root, None);
     assert!(answer.matches.is_empty());
     assert_eq!(answer.not_judged.len(), 1);
+    // A start not judged carries the `event_id` of its own line, as a match does.
+    let line = start(2, 2_000, &["b"], "k").line();
+    assert_eq!(
+        answer.not_judged[0].event_id,
+        format!("{}:{offset}:{}", file(0, 0), line_hash(line.as_bytes()))
+    );
     assert_eq!(answer.evaluated.unwrap().not_judged, 1);
     let why = v1::UnevaluatedReason::ParentNotKnown as i32;
     let told = answer.unevaluated.iter().find(|u| u.reason == why).unwrap();

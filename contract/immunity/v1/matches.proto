@@ -135,6 +135,9 @@ message NotJudged {
   repeated FindingRef findings = 6;
   // The response layer's verdicts about it. Absent when there are none.
   Verdicts verdicts = 7;
+  // The name of the start's line that holds across stores, as a match's `event_id` is. Since
+  // 1.47.0.
+  string event_id = 8;
 }
 
 // Why a rule could not judge a start. Values are added within version 1; one the reader does not
@@ -278,6 +281,13 @@ message RuleMatch {
   // For a sequence rule's match, the earlier events of the sequence, oldest first: one fewer than
   // `rule.steps`. Empty for a rule over one event. Since 1.44.0.
   repeated Step steps = 7;
+  // The name of the event's line that depends on nothing of the store: the log file's name, the
+  // line's offset in it and the start of the line's SHA-256. The same line read by two stores has
+  // the same `event_id`, and other bytes at the same place have another, so a reader that judged
+  // a match can know it again after the store was started over, where `position` names a
+  // generation of this store. Opaque: a reader compares it whole and never parses it. A verdict
+  // still names the match by `position`. Since 1.47.0.
+  string event_id = 8;
 }
 
 // An earlier event of a sequence a match completed. Since 1.44.0.
@@ -289,6 +299,8 @@ message Step {
   // line there now.
   Event event = 2;
   bool gone = 3;
+  // The name of its line that holds across stores, as a match's `event_id` is. Since 1.47.0.
+  string event_id = 4;
 }
 
 // What became of a match among the core's findings. Values are added within version 1.

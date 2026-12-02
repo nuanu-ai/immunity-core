@@ -1136,6 +1136,68 @@ fn a_listed_match_whose_line_cannot_be_read_again_is_given_without_its_event_and
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The `position` and the `event_id` of each match of `a`.
+fn names(a: &v1::Matches) -> Vec<(&str, &str)> {
+    (a.matches.iter())
+        .map(|m| (m.position.as_str(), m.event_id.as_str()))
+        .collect()
+}
+
+#[test]
+fn a_line_read_by_two_stores_has_one_event_id() {
+    // A store started over gives its log files other generations, so a match's `position`
+    // differs; its `event_id` holds nothing of the store, so a reader that judged the match
+    // knows it again. The second store read an earlier file first.
+    let text = dd(1, "kept") + &sw_vers(2);
+    let (first, root) = installed_root("event-id-first");
+    log_file(&root, NAME, &text, 300);
+    core_reads(&first.join("store.db"), &root);
+    let (second, other) = installed_root("event-id-second");
+    let earlier = "exec-20261003T230013-20261003T230000.jsonl";
+    log_file(&other, earlier, &git(1, "kept"), 400);
+    core_reads(&second.join("store.db"), &other);
+    log_file(&other, NAME, &text, 300);
+    core_reads(&second.join("store.db"), &other);
+    let a = ask(Rules::shipped(), &first.join("store.db"), &root, None);
+    let b = ask(Rules::shipped(), &second.join("store.db"), &other, None);
+    let (a, b) = (names(&a), names(&b));
+    assert_eq!(a.len(), 2, "{a:?}");
+    assert_eq!(
+        a.iter().map(|n| n.1).collect::<Vec<_>>(),
+        b.iter().map(|n| n.1).collect::<Vec<_>>()
+    );
+    assert!(a.iter().zip(&b).all(|(a, b)| a.0 != b.0), "{a:?} {b:?}");
+    let hash = events::line_hash(dd(1, "kept").trim_end().as_bytes());
+    assert_eq!(a[0].1, format!("{NAME}:0:{hash}"));
+}
+
+#[test]
+fn a_line_written_again_at_its_place_has_another_event_id() {
+    // Other bytes at the same file name and offset are another event: two stores that read
+    // them give the same `position` and another `event_id`.
+    let read = |tag: &str, seq: u64| {
+        let (dir, root) = installed_root(tag);
+        log_file(&root, NAME, &dd(seq, "kept"), 300);
+        core_reads(&dir.join("store.db"), &root);
+        let a = ask(Rules::shipped(), &dir.join("store.db"), &root, None);
+        let (position, id) = names(&a)[0];
+        (dir, position.to_string(), id.to_string())
+    };
+    let (_one, position, id) = read("written-once", 1);
+    let (_two, again, other) = read("written-again", 2);
+    assert_eq!(position, again);
+    assert_ne!(id, other);
+}
+
+#[test]
+fn two_matches_of_different_lines_in_one_file_have_different_event_ids() {
+    let (dir, root, _w) = scene("event-id-lines");
+    let a = asked(&dir, &root, None, LIMIT, NOW);
+    let names = names(&a);
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert_ne!(names[0].1, names[1].1);
+}
+
 #[test]
 fn counts_come_from_totals_that_only_grow_so_answers_read_on_add_up_whatever_the_rows_and_the_clock()
  {

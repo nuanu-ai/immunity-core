@@ -368,14 +368,17 @@ fn answered(
             };
             steps.push(v1::Step {
                 position: at.to_string(),
+                event_id: at.event_id(&line),
                 gone: event.is_none(),
                 event,
             });
         }
+        let event_id = row.at.event_id(&row.line);
         match row.not_judged {
             None => answer.matches.push(v1::RuleMatch {
                 verdicts,
                 position,
+                event_id,
                 rule: Some(rule),
                 event: given,
                 raised: raised as i32,
@@ -385,6 +388,7 @@ fn answered(
             // A start the rule could not judge raised nothing: its findings are its verdicts'.
             Some(_) => answer.not_judged.push(v1::NotJudged {
                 position,
+                event_id,
                 rule: Some(rule),
                 event: given,
                 reason: v1::NotJudgedReason::ParentNotKnown as i32,

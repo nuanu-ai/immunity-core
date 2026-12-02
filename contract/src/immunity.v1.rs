@@ -1383,6 +1383,10 @@ pub struct NotJudged {
     /// The response layer's verdicts about it. Absent when there are none.
     #[prost(message, optional, tag = "7")]
     pub verdicts: ::core::option::Option<Verdicts>,
+    /// The name of the start's line that holds across stores, as a match's `event_id` is. Since
+    /// 1.47.0.
+    #[prost(string, tag = "8")]
+    pub event_id: ::prost::alloc::string::String,
 }
 /// How far the evaluator has read the log, whether it is reading it now, and what the lines it
 /// counted after the caller's place held. Since 1.41.0.
@@ -1533,6 +1537,14 @@ pub struct RuleMatch {
     /// `rule.steps`. Empty for a rule over one event. Since 1.44.0.
     #[prost(message, repeated, tag = "7")]
     pub steps: ::prost::alloc::vec::Vec<Step>,
+    /// The name of the event's line that depends on nothing of the store: the log file's name, the
+    /// line's offset in it and the start of the line's SHA-256. The same line read by two stores has
+    /// the same `event_id`, and other bytes at the same place have another, so a reader that judged
+    /// a match can know it again after the store was started over, where `position` names a
+    /// generation of this store. Opaque: a reader compares it whole and never parses it. A verdict
+    /// still names the match by `position`. Since 1.47.0.
+    #[prost(string, tag = "8")]
+    pub event_id: ::prost::alloc::string::String,
 }
 /// An earlier event of a sequence a match completed. Since 1.44.0.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1549,6 +1561,9 @@ pub struct Step {
     pub event: ::core::option::Option<Event>,
     #[prost(bool, tag = "3")]
     pub gone: bool,
+    /// The name of its line that holds across stores, as a match's `event_id` is. Since 1.47.0.
+    #[prost(string, tag = "4")]
+    pub event_id: ::prost::alloc::string::String,
 }
 /// The collector and what it records.
 #[derive(serde::Serialize, serde::Deserialize)]

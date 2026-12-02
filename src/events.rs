@@ -4560,6 +4560,15 @@ impl LineAt {
         (at.to_string() == text).then_some(at)
     }
 
+    /// The name of the event on the line at this place whose hash, as the record keeps it, is
+    /// `line` (`line_hash`): `<file name>:<offset>:<hash>`, such as
+    /// `exec-20261004T000013-20261004T000000.jsonl:4096:0123456789abcdef0123456789abcdef`. It
+    /// holds nothing of the store's own numbering, so the same line read by two stores has the
+    /// same name, and other bytes at the same place have another.
+    pub fn event_id(&self, line: &str) -> String {
+        format!("{}:{}:{line}", self.file, self.offset)
+    }
+
     /// When its file was started, by its name, in UTC seconds: the later of the run and the start
     /// for a name of a later collector, the start of the hour for an earlier one's. `None` for a
     /// name that is no real time since 1970, such as 31 February or the year 1. A position that
