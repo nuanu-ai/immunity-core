@@ -40,6 +40,8 @@ A match of a rule marked below high, or of a rule whose set states no level, sta
 
 ## First run
 
+The core has no download of its own. The Immunity app carries a build of it, and the app's signed and notarized package is published at [nuanu-ai/immunity-releases](https://github.com/nuanu-ai/immunity-releases/releases/latest). The app is outside this repository. The rest of this section builds the core from source.
+
 To build the core, you need an Apple Silicon Mac with macOS 15 or later, Apple's Command Line Tools (`xcode-select --install`) and Rust 1.89 or later. An Apple developer account is unnecessary.
 
 If you have a source build with a format 8 store or the 0.2.0 app package, read the [migration note](docs/reference.md#updating-and-removing) before starting the service or collector.
@@ -98,7 +100,7 @@ Detection rules come from SigmaHQ and from Elastic's detection and behaviour rul
 
 ## Status
 
-Immunity Core is early, and so far it has been built and verified on one Mac. It is built and tested only on Apple Silicon with macOS, and there is no download yet. The collector rests on `eslogger`, which Apple does not promise as an interface; when a macOS update breaks it, [the status says so](docs/event-level.md#eslogger-is-not-a-promised-interface).
+Immunity Core is early, and so far it has been built and verified on one Mac. It is built and tested only on Apple Silicon with macOS. It has no download of its own: a build of it comes with [the Immunity app's package](https://github.com/nuanu-ai/immunity-releases/releases/latest). The collector rests on `eslogger`, which Apple does not promise as an interface; when a macOS update breaks it, [the status says so](docs/event-level.md#eslogger-is-not-a-promised-interface).
 
 Not built yet:
 

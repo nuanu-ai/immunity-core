@@ -56,6 +56,7 @@ Immunity Core has no numbered release yet. Entries go by the day a change reache
 
 ### Changed
 
+- The README says where a ready build is: the core has no download of its own, and the Immunity app's signed package, published at `nuanu-ai/immunity-releases`, carries a build of it. It said there was no download yet.
 - The page of rules says once, above the rules, how many program starts and, where they are collected, file events the rules read in the last day while they watch, from the status's `event_level`, so "No match in the last day" from a collector that has run for minutes is read beside a day of few events.
 - The summary page says "none of these is known to be used in attacks" beside the count of known vulnerabilities, in place of "none is known to be used in attacks". This Mac's page says of packages that each check compares those it can read, in place of "compared at every check".
 - The line of a check says that a feed's records read before a failed download "are kept", in place of "stay in force".
