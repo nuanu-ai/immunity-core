@@ -4053,7 +4053,7 @@ fn a_sample_that_opens_a_finding_says_so_in_one_line_and_a_quiet_sample_says_not
     let body = &summary[summary.find("</style>").unwrap()..];
     assert!(
         body.contains("fill:var(--now)")
-            && body.contains("<p class=\"fg open now\">Needs you now</p>"),
+            && body.contains("<p class=\"fg open now\"><span>Needs you now</span>"),
         "{body}"
     );
     assert!(said["at"].as_str().unwrap().ends_with('Z'), "{said}");

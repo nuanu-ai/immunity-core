@@ -6704,11 +6704,11 @@ fn each_check_with_first_readings_raises_its_own_item_whatever_was_answered_abou
             "{f:#}"
         );
     }
-    // The page's row starts with the same thing and names the kind by the same title.
+    // The page's row names the kind by the same title, then the same thing.
     let page = e.page("view.html");
     assert!(
         page.contains(
-            "<span class=\"fw\">1 project</span><span class=\"fk\">Read for the first time · read for the first time</span>"
+            "<span class=\"fk\">Read for the first time · read for the first time <span class=\"fw\">1 project</span></span>"
         ),
         "{page}"
     );

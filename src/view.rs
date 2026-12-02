@@ -653,20 +653,38 @@ body:has(#as-it-happens[data-moved="yes"]) .chart { opacity: .5; }
   background: var(--bg); box-shadow: 0 0 0 .5px rgba(0, 0, 0, .12), 0 1px 2px rgba(0, 0, 0, .10); font-weight: 600; }
 .findings:not(:has(#answered:target, #all:target, .fr.answered:not(.open):target, .fr.answered:not(.open) :target)) :is(.fr, .empty, .more, .fg):not(.open) { display: none; }
 .findings:has(#answered:target) :is(.fr, .empty, .more, .fg):not(.answered) { display: none; }
-.fg { font: 600 12px/16px var(--font); color: var(--t2); padding: 16px 12px 8px; margin: 0; }
+/* A tier's head: its name in its colour, and how many findings it holds in how many rows. */
+.fg { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px;
+  font: 600 12px/16px var(--font); color: var(--t2); padding: 24px 12px 8px; margin: 0; border-bottom: 1px solid var(--sep); }
+.fg .gn { font-weight: 400; color: var(--t2); font-variant-numeric: tabular-nums; }
 .fg.open { color: var(--look-ink); }
 .fg.now { color: var(--now-ink); }
-/* A row: the thing, what happened, in how many places, when it was last seen. Seen holds a time,
-   or a date and a time: one line, as wide as "2026-11-13 14:37" in its digits. */
-.fr > summary { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 96px 16ch 16px; column-gap: 16px;
+/* A row: what happened and the thing, then in how many places and when it was last seen. Seen
+   holds a time, or a date and a time: one line, as wide as "2026-11-13 14:37" in its digits. */
+.fr > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto 16ch 16px; column-gap: 16px;
   align-items: baseline; padding: 10px 12px; border-bottom: 1px solid var(--sep); }
-/* Each row's dot in its group's colour, in the first cell's padding beside the first line: red
-   needs you now, orange to look at, grey answered. */
+/* Each row's mark in its tier's colour, in the row's padding beside the first line: a solid red
+   dot needs you now, an orange ring to look at, a small grey dot answered. */
 .fr > summary { position: relative; }
 .fr > summary::before { content: ""; position: absolute; left: 2px; top: 17px; width: 6px; height: 6px;
   border-radius: 50%; background: var(--quiet); }
-.fr.open > summary::before { background: var(--look); }
-.fr.urgent > summary::before { background: var(--now); }
+.fr.open > summary::before { width: 8px; height: 8px; background: none; box-shadow: inset 0 0 0 1.75px var(--look); }
+.fr.urgent > summary::before { background: var(--now); box-shadow: none; }
+.findings .fr > summary { padding: 10px 12px 10px 28px; }
+.findings .fr > summary::before { left: 11px; top: 17px; }
+.findings .fr.open > summary::before { left: 10px; top: 16px; }
+/* What happened, heaviest in the first tier, then the thing in the secondary ink, a path or a name
+   from the Mac in the monospace face; under them the response layer's word and the answer. */
+.findings .fr .fk { overflow-wrap: break-word; font: 400 14px/20px var(--font); color: var(--t1); }
+.findings .fr.open .fk { font-weight: 500; }
+.findings .fr.urgent .fk { font-weight: 600; }
+.findings .fr .fw { font: 12px/20px var(--font); color: var(--t2); }
+.findings .fr .fw bdi.src { font-family: var(--mono); }
+/* A part of a path (`Name::html_path`), whole where it fits. */
+bdi.src .sg { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+.fr .fl { display: block; font: var(--caption); color: var(--t2); margin-top: 2px; }
+.fr .fl > * + *::before { content: " · "; color: var(--t2); }
+.findings .fr .fc, .fr .fs { font: 12px/20px var(--font); }
 .fr.suspicious .fv { color: var(--now-ink); }
 .fr.harmless .fv { color: var(--calm-ink); }
 .fr { margin: 0; }
@@ -679,12 +697,10 @@ body:has(#as-it-happens[data-moved="yes"]) .chart { opacity: .5; }
 .fr .fk { min-width: 0; }
 .fr .fc, .fr .fs { color: var(--t2); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* The response layer's word under what happened, whose word it is said first. */
-.fr .fv { display: block; font: var(--caption); }
 .fr .fv .src { color: var(--t2); }
 .fr .fch { color: var(--t3); justify-self: end; }
 .fr .fch::before { content: "\203A"; }
 .fr[open] .fch::before { content: "\2039"; display: inline-block; transform: rotate(-90deg); }
-.fr .ans { display: block; font: var(--caption); color: var(--t2); }
 .fx { background: var(--fill); border-radius: 0 0 var(--radius-row) var(--radius-row); padding: 8px 12px 20px 48px; margin-bottom: 4px;
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 32px; row-gap: 16px; }
 .fx > * { min-width: 0; }
@@ -838,8 +854,11 @@ footer.links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: var(--
 }
 @media (max-width: 760px) {
   main, .summary main { padding: 16px 16px 40px; }
-  /* A row in two lines: the thing and when it was seen, then what happened and in how many places. */
+  /* A row of findings stacks: what happened, the thing and the line under them on the left, when
+     it was seen on the right of the first line and in how many places under it. */
   .fr > summary { grid-template-columns: minmax(0, 1fr) auto 16px; column-gap: 12px; row-gap: 2px; padding: 8px 12px; }
+  .findings .fr > summary { grid-template-rows: auto 1fr; }
+  .findings .fr > summary .fk { grid-row: 1 / 3; }
   .fr > summary .fw { grid-column: 1; grid-row: 1; }
   .fr > summary .fs { grid-column: 2; grid-row: 1; font: var(--caption); }
   .fr > summary .fch { grid-column: 3; grid-row: 1; }
