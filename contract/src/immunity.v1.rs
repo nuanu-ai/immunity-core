@@ -1539,9 +1539,12 @@ pub struct RuleMatch {
     pub steps: ::prost::alloc::vec::Vec<Step>,
     /// The name of the event's line that depends on nothing of the store: the log file's name, the
     /// line's offset in it and the start of the line's SHA-256. The same line read by two stores has
-    /// the same `event_id`, and other bytes at the same place have another, so a reader that judged
-    /// a match can know it again after the store was started over, where `position` names a
-    /// generation of this store. Opaque: a reader compares it whole and never parses it. A verdict
+    /// the same `event_id`, and other bytes at the same place have another, where `position` names
+    /// a generation of this store. It names the line and not the match. A reader that judged a
+    /// match knows it again after the store was started over by the rule's `name`, this `event_id`
+    /// and, for a sequence rule's match, the `event_id` of each of its `steps` in order: another
+    /// store may complete the same last line with other earlier events. A `NotJudged` at the same
+    /// line is not that match. Opaque: a reader compares it whole and never parses it. A verdict
     /// still names the match by `position`. Since 1.47.0.
     #[prost(string, tag = "8")]
     pub event_id: ::prost::alloc::string::String,

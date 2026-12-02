@@ -1408,6 +1408,8 @@ impl Matched {
 /// hash tells the line judged from another line found later at the same place, as after a file
 /// was written again in place; 128 bits put a second line with the same prefix beyond any search
 /// and beyond chance, at half the bytes of the whole hash. Nothing else of the line is kept.
+/// The length and the bytes hashed are part of `event_id`, so of the contract: a change of either
+/// gives every event another name.
 const LINE_HASH: usize = 32;
 
 /// The hash a row of the record keeps of a line, its newline left out.
