@@ -2208,7 +2208,7 @@ pub fn findings(f: &v1::Findings, all: bool, screen: &Screen) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::screen::visible;
 
@@ -2580,7 +2580,7 @@ mod tests {
 
     /// A list of real size: tens of findings of every level, long paths, a package, a published
     /// rule, and `odd` in every text from a source.
-    fn findings_of(odd: &str) -> v1::Findings {
+    pub(crate) fn findings_of(odd: &str) -> v1::Findings {
         let mut list: Vec<v1::ListedFinding> = Vec::new();
         for i in 0..7 {
             list.push(v1::ListedFinding {

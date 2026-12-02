@@ -279,6 +279,38 @@ impl Name {
         html(&self.shown())
     }
 
+    /// On a page where a path or an identifier is set in a narrow column: `html`, cut into parts
+    /// after each `/`, `#`, `@` and `:`, which a line may break between. A browser breaks after a
+    /// `/` before a letter by itself (UAX #14, a symbol that allows a break after), so a point to
+    /// break, `<wbr>`, is put only between other parts. A part that holds anything but ASCII
+    /// letters, digits, `.`, `_` and `~`, such as a hyphen or a space a browser would break a
+    /// line at, is in an element of its own, `<span class="sg">`, which the stylesheet keeps whole
+    /// on a line where it fits. A line so breaks inside a part only where the part alone is wider
+    /// than the line. The parts are cut before they are escaped, so none is cut inside an entity,
+    /// and the text keeps every character.
+    pub fn html_path(&self) -> String {
+        let shown = self.shown();
+        let whole = |c: char| c.is_ascii_alphanumeric() || "._~/#@:".contains(c);
+        let mut out = String::from("<bdi class=\"src\">");
+        let mut after: Option<char> = None;
+        for p in shown.split_inclusive(['/', '#', '@', ':']) {
+            let letter = p.starts_with(|c: char| c.is_ascii_alphabetic());
+            if after.is_some_and(|s| s != '/' || !letter) {
+                out.push_str("<wbr>");
+            }
+            match p.chars().all(whole) {
+                true => out.push_str(&crate::view::esc(p)),
+                false => out.push_str(&format!(
+                    "<span class=\"sg\">{}</span>",
+                    crate::view::esc(p)
+                )),
+            }
+            after = p.chars().last();
+        }
+        out.push_str("</bdi>");
+        out
+    }
+
     /// Inside an attribute's double quotes on a page: the entities of its shown form.
     pub fn attr(&self) -> String {
         crate::view::esc(&self.shown())

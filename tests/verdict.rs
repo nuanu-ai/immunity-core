@@ -5569,12 +5569,12 @@ fn the_page_draws_a_group_as_one_row_of_its_folder_and_counts_each_finding() {
         "{page}"
     );
     assert!(
-        page.contains("<span class=\"fw\"><bdi class=\"src\">~/dev/shop/.git/hooks</bdi></span><span class=\"fk\">Git hook · added</span><span class=\"fc\">2 files</span>"),
+        page.contains("<span class=\"fk\">Git hook · added <span class=\"fw\"><bdi class=\"src\">~/dev/shop/<wbr>.git/hooks</bdi></span></span><span class=\"fc\">2 files</span>"),
         "{page}"
     );
     // The folder is data, escaped as every name is.
     assert!(
-        page.contains("<span class=\"fw\"><bdi class=\"src\">~/dev/&lt;i&gt;odd&lt;/i&gt;/.git/hooks</bdi></span><span class=\"fk\">Git hook · changed</span><span class=\"fc\">2 files</span>"),
+        page.contains("<span class=\"fk\">Git hook · changed <span class=\"fw\"><bdi class=\"src\">~/dev/<wbr><span class=\"sg\">&lt;i&gt;odd&lt;/</span><span class=\"sg\">i&gt;/</span><wbr>.git/hooks</bdi></span></span><span class=\"fc\">2 files</span>"),
         "{page}"
     );
     assert!(!page.contains("<i>odd"), "{page}");
