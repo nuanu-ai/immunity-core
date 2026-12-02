@@ -1,0 +1,550 @@
+//! Promises of the migration of a store in place (`migrate`). The steps here exist only in these
+//! tests: they bring a store of format 11 to an invented format 12, which is format 11 with a
+//! column added to a table that ends without a table constraint (`event_cap`), one added to a
+//! table that ends with one (`threat`), and `event_file`, an AUTOINCREMENT table another table
+//! refers to, made again with a column `ADD COLUMN` cannot add.
+
+use super::*;
+use migrate::{PUBLISHED, Plan, STEPS, Step, hash, remake};
+use std::collections::BTreeMap;
+
+/// The changes format 12 makes to format 11's source, each a text found once in it.
+const CHANGES_12: [(&str, &str); 3] = [
+    (
+        "    why   TEXT      -- the program's words, NULL when it was read\n);",
+        "    why   TEXT,     -- the program's words, NULL when it was read\n    noted TEXT\n);",
+    ),
+    (
+        "the list, UTC seconds\n    gone_run      TEXT,\n    PRIMARY KEY",
+        "the list, UTC seconds\n    gone_run      TEXT,\n    noted         TEXT,\n    PRIMARY KEY",
+    ),
+    (
+        "    gone   INTEGER NOT NULL   -- it left the folder and was charged then; a note for it is \
+         not counted\n);",
+        "    gone   INTEGER NOT NULL,  -- it left the folder and was charged then; a note for it is \
+         not counted\n    seen   INTEGER NOT NULL\n);",
+    ),
+];
+
+/// The source of the invented format 12.
+fn schema_12() -> String {
+    CHANGES_12.iter().fold(schema(), |made, (old, new)| {
+        assert_eq!(made.matches(old).count(), 1, "{old}");
+        made.replacen(old, new, 1)
+    })
+}
+
+/// The shape a store of format 12 has, made from its source as `expected` is.
+fn shape_12() -> &'static Shape {
+    static SHAPE: std::sync::OnceLock<Shape> = std::sync::OnceLock::new();
+    SHAPE.get_or_init(|| {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&schema_12()).unwrap();
+        shape(&conn).unwrap()
+    })
+}
+
+/// The statement that makes `table` in `source`, up to its closing `)`.
+fn create_of(source: &str, table: &str) -> String {
+    let start = source.find(&format!("CREATE TABLE {table} (")).unwrap();
+    let end = start + source[start..].find("\n);").unwrap();
+    source[start..=end + 1].to_string()
+}
+
+/// The step from the invented format 11 to 12.
+fn to_12(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE event_cap ADD COLUMN noted TEXT;
+         ALTER TABLE threat ADD COLUMN noted TEXT;",
+    )?;
+    let kept = "id, name, inode, head_len, head, offset, ended, gone";
+    remake(
+        tx,
+        "event_file",
+        &create_of(&schema_12(), "event_file"),
+        &format!("{kept}, seen"),
+        &format!("{kept}, 0"),
+        "",
+    )
+}
+
+pub(super) const TO_12: &[(u32, Step)] = &[(11, to_12)];
+
+/// A build of format 12 with `steps`.
+pub(super) fn plan_12(steps: &'static [(u32, Step)]) -> Plan<'static> {
+    Plan {
+        version: 12,
+        shape: shape_12(),
+        published: PUBLISHED,
+        steps,
+    }
+}
+
+/// A store of format 11 as release 0.4.0 made it: its fixture (`published::FORMAT_11`), with
+/// rows of every class a migration carries, among them two statements about a machine, nine
+/// findings, two verdicts, the journal, a threat, the event level's record and its cap, and
+/// counters of `event_file` (6), `event_count` (3) and `rule_line` (27) above their largest row.
+fn store_11() -> (crate::common::Scratch, std::path::PathBuf) {
+    // Tests side by side can ask for a folder in the same tick of the clock.
+    static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = crate::common::Scratch::new(&format!("migrate-{made}"));
+    let path = dir.join("store.db");
+    super::published::loaded(super::published::FORMAT_11, &path);
+    // With its `-wal` and `-shm` beside it, as the release's writers keep them.
+    let conn = writer(&path).unwrap();
+    conn.query_row("PRAGMA journal_mode", [], |_| Ok(()))
+        .unwrap();
+    drop(conn);
+    (dir, path)
+}
+
+/// Each table's columns.
+fn columns(conn: &Connection) -> BTreeMap<String, Vec<String>> {
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    tables
+        .into_iter()
+        .map(|table| {
+            let names = conn
+                .prepare("SELECT name FROM pragma_table_info(?1)")
+                .unwrap()
+                .query_map([&table], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            (table, names)
+        })
+        .collect()
+}
+
+/// Every row of each table of `of`, in the columns `of` names, sorted.
+fn rows(conn: &Connection, of: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, Vec<String>> {
+    of.iter()
+        .map(|(table, names)| {
+            let sql = format!("SELECT {} FROM {table}", names.join(", "));
+            let mut got: Vec<String> = conn
+                .prepare(&sql)
+                .unwrap()
+                .query_map([], |r| {
+                    let row: Vec<rusqlite::types::Value> = (0..names.len())
+                        .map(|i| r.get(i))
+                        .collect::<Result<_, _>>()?;
+                    Ok(format!("{row:?}"))
+                })
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            got.sort();
+            (table.clone(), got)
+        })
+        .collect()
+}
+
+fn format_of(path: &Path) -> String {
+    Connection::open(path)
+        .unwrap()
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'format_version'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// The `migrated` entries of the journal, by their text.
+fn migrations(path: &Path) -> Vec<String> {
+    Connection::open(path)
+        .unwrap()
+        .prepare("SELECT text FROM journal WHERE entry = 'migrated' ORDER BY seq")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// What a store holds as a failed migration must leave it: its schema's text and every row.
+fn content(path: &Path) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
+    let conn = Connection::open(path).unwrap();
+    let mut schema: Vec<String> = conn
+        .prepare("SELECT type || ' ' || name || ' ' || IFNULL(sql, '') FROM sqlite_master")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    schema.sort();
+    let rows = rows(&conn, &columns(&conn));
+    (schema, rows)
+}
+
+#[test]
+fn a_published_format_s_shape_never_changes_under_its_number() {
+    // While this build's format is one a release carried, its schema is that release's: a change
+    // of shape raises the format and adds its step.
+    let ours: u32 = FORMAT_VERSION.parse().unwrap();
+    let published: BTreeMap<u32, &str> = PUBLISHED.iter().copied().collect();
+    if let Some(hashed) = published.get(&ours) {
+        assert_eq!(hash(expected()), *hashed);
+    }
+    // And every format from the oldest published one to the one before this build's has its step.
+    let oldest = *published.keys().next().unwrap();
+    for from in oldest..ours {
+        assert!(STEPS.iter().any(|(f, _)| *f == from), "no step from {from}");
+    }
+}
+
+#[test]
+fn a_new_store_holds_no_row_its_opening_does_not_seed() {
+    // A migration applies the seeds an opening applies; a row the schema itself inserted would
+    // reach a new store and never a migrated one.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(&schema()).unwrap();
+    for table in columns(&conn).keys() {
+        let n: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "{table}");
+    }
+}
+
+/// The tables of vocabulary, which every open seeds and a migration seeds as it does: a row is
+/// added to them, never taken away.
+const VOCABULARY_TABLES: [&str; 6] = [
+    "entity_type",
+    "predicate",
+    "basis_kind",
+    "coverage_kind",
+    "unread_how",
+    "journal_entry",
+];
+
+#[test]
+fn a_store_of_each_published_format_migrates_to_the_schema_of_a_fresh_store() {
+    let (_dir, path) = store_11();
+    drop(opened(&path, &plan_12(TO_12)).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(differs(shape_12(), &shape(&conn).unwrap()), None);
+    assert_eq!(format_of(&path), "12");
+    // As the bundled SQLite keeps it, the column `ADD COLUMN` added stands after the comment of
+    // the last column before it, which the comparison takes out.
+    let cap: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'event_cap'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(cap.ends_with("read\n, noted TEXT)"), "{cap}");
+    // The vocabulary is the one a store this build opens holds.
+    let fresh = crate::common::Scratch::new("migrate-fresh");
+    let other = fresh.join("store.db");
+    drop(open_or_make(&other).unwrap());
+    let other = Connection::open(&other).unwrap();
+    let mut vocabulary = columns(&other);
+    vocabulary.retain(|t, _| VOCABULARY_TABLES.contains(&t.as_str()));
+    assert_eq!(rows(&conn, &vocabulary), rows(&other, &vocabulary));
+}
+
+#[test]
+fn a_migration_keeps_every_answer_statement_verdict_finding_and_journal_entry() {
+    let (_dir, path) = store_11();
+    let (of, before, id) = {
+        let conn = Connection::open(&path).unwrap();
+        let mut of = columns(&conn);
+        of.remove("meta");
+        let before = rows(&conn, &of);
+        (of, before, super::id(&conn).unwrap())
+    };
+    assert!(before["owner_statement"].len() == 2 && before["verdict"].len() == 2);
+    assert!(before["finding"].len() == 9 && before["event_file"].len() == 3);
+    drop(opened(&path, &plan_12(TO_12)).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    // Every row of every table is carried, in every column format 11 had. The journal and the
+    // vocabulary gain rows: the entry `migrated`, and the words this build seeds.
+    let mut after = rows(&conn, &of);
+    for (table, rows) in &before {
+        if table == "journal" || VOCABULARY_TABLES.contains(&table.as_str()) {
+            let kept: Vec<String> = after[table]
+                .iter()
+                .filter(|r| rows.contains(r))
+                .cloned()
+                .collect();
+            assert_eq!(&kept, rows, "{table}");
+            after.insert(table.clone(), kept);
+        }
+    }
+    assert_eq!(after, before);
+    assert_eq!(migrations(&path), ["from format 11 to format 12"]);
+    assert_eq!(super::id(&conn).unwrap(), id);
+    // A new column is not known.
+    for table in ["event_cap", "threat"] {
+        let noted: Option<String> = conn
+            .query_row(&format!("SELECT noted FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(noted, None, "{table}");
+    }
+}
+
+#[test]
+fn a_remade_table_never_gives_a_number_again() {
+    // `event_file` gave 6 and holds 3 rows below it: a file read after the migration is 7, never
+    // a number given before, and a table all of whose rows went keeps its counter too.
+    for emptied in [false, true] {
+        let (_dir, path) = store_11();
+        if emptied {
+            Connection::open(&path)
+                .unwrap()
+                .execute_batch(
+                    "DELETE FROM rule_step; DELETE FROM rule_line; DELETE FROM event_file;",
+                )
+                .unwrap();
+        }
+        drop(opened(&path, &plan_12(TO_12)).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO event_file (name, inode, head_len, head, offset, ended, gone, seen)
+             VALUES ('d.log', 14, 64, 'dd', 0, 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(conn.last_insert_rowid(), 7, "emptied: {emptied}");
+    }
+}
+
+#[test]
+fn a_table_made_again_by_the_helper_has_its_source_s_exact_text_and_keeps_its_rows() {
+    // Every table of format 11 made again from its own text, with its indexes and triggers, by
+    // the helper: the store is then exactly format 11's, every row and every reference kept,
+    // a view on it included.
+    let (_dir, path) = store_11();
+    let (made, before): (Vec<(String, String, String)>, _) = {
+        let conn = Connection::open(&path).unwrap();
+        let made = conn
+            .prepare(
+                "SELECT t.name, t.sql, IFNULL((SELECT group_concat(o.sql, ';') FROM sqlite_master o
+                  WHERE o.tbl_name = t.name AND o.type IN ('index', 'trigger')
+                    AND o.sql IS NOT NULL), '')
+                 FROM sqlite_master t WHERE t.type = 'table' AND t.name NOT LIKE 'sqlite_%'",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        (made, content(&path))
+    };
+    assert!(made.len() > 40);
+    let mut conn = writer(&path).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;")
+        .unwrap();
+    let tx = conn.transaction().unwrap();
+    let all = columns(&tx);
+    for (table, create, after) in &made {
+        let names = all[table].join(", ");
+        remake(&tx, table, create, &names, &names, after).unwrap();
+    }
+    let broken: Option<String> = tx
+        .query_row("PRAGMA foreign_key_check", [], |r| r.get(0))
+        .optional()
+        .unwrap();
+    assert_eq!(broken, None);
+    tx.commit().unwrap();
+    drop(conn);
+    assert_eq!(content(&path), before);
+    drop(open(&path).unwrap());
+}
+
+#[test]
+fn a_store_whose_schema_is_not_its_published_formats_is_refused_as_damaged_and_left_as_it_is() {
+    // A step turns only the shape it was written for into the next; a store of format 11 with
+    // any other is refused before any step, as it is, never made right by a step.
+    let plan = plan_12(TO_12);
+    for damage in [
+        "CREATE TABLE extra (a TEXT)",
+        "ALTER TABLE event_cap ADD COLUMN noted TEXT",
+        "DELETE FROM meta WHERE key = 'store_id'",
+    ] {
+        let (_dir, path) = changed(damage);
+        let said = refused_by(&path, &plan, Code::Damaged, &["is damaged", START_OVER]);
+        // In the check's own words, as every other damaged store is refused.
+        let damaged = format!("the store at {} is damaged: ", path.display());
+        assert!(said.starts_with(&damaged), "{said}");
+        assert_eq!(format_of(&path), "11");
+    }
+}
+
+/// A step that does what `to_12` does and then fails.
+fn to_13_failing(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch("INSERT INTO event_cap (id, bytes) VALUES (2, 1); SELECT * FROM nowhere")
+}
+
+/// `to_12`, leaving a column too many.
+fn to_12_beyond(tx: &Transaction) -> rusqlite::Result<()> {
+    to_12(tx)?;
+    tx.execute_batch("ALTER TABLE threat ADD COLUMN beyond TEXT")
+}
+
+/// `to_12`, leaving a row of the record that names a log file that is not there.
+fn to_12_broken(tx: &Transaction) -> rusqlite::Result<()> {
+    to_12(tx)?;
+    tx.execute_batch(
+        "INSERT INTO rule_line (file, offset, line, rule) VALUES (999, 0, 'abc', 'invented-rule')",
+    )
+}
+
+#[test]
+fn a_failing_step_leaves_the_stores_content_and_schema_as_they_were() {
+    // The steps from 11 to 13 run in one transaction: the second fails, and the first, which
+    // succeeded, is rolled back with it.
+    static STEPS_13: &[(u32, Step)] = &[(11, to_12), (12, to_13_failing)];
+    let plan = Plan {
+        version: 13,
+        ..plan_12(STEPS_13)
+    };
+    let (_dir, path) = store_11();
+    let before = content(&path);
+    let failed = opened(&path, &plan).err().map(Outcome::from).unwrap();
+    assert_eq!(failed.code, Code::Failed, "{failed}");
+    let said = failed.to_string();
+    assert!(
+        said.contains("from format 11 to format 13 failed") && said.contains("left as it was"),
+        "{said}"
+    );
+    assert_eq!(content(&path), before);
+}
+
+#[test]
+fn a_migration_that_does_not_end_in_this_formats_schema_is_not_committed() {
+    // Neither a schema that is not the format's nor a row that names one that is not there.
+    static BEYOND: &[(u32, Step)] = &[(11, to_12_beyond)];
+    static BROKEN: &[(u32, Step)] = &[(11, to_12_broken)];
+    for (steps, why) in [
+        (BEYOND, "it holds a column threat.beyond"),
+        (
+            BROKEN,
+            "a row of rule_line names a row of event_file that is not there",
+        ),
+    ] {
+        let (_dir, path) = store_11();
+        let before = content(&path);
+        let failed = opened(&path, &plan_12(steps))
+            .err()
+            .map(Outcome::from)
+            .unwrap();
+        assert_eq!(failed.code, Code::Failed, "{failed}");
+        let said = failed.to_string();
+        assert!(said.contains("did not end in format 12's schema"), "{said}");
+        assert!(said.contains(why) || why.starts_with("it holds"), "{said}");
+        assert_eq!(content(&path), before);
+    }
+}
+
+#[test]
+fn two_commands_meeting_an_old_store_at_once_migrate_it_once() {
+    // The format is read again under the run lock: the second finds the store migrated.
+    let plan = plan_12(TO_12);
+    let (_dir, path) = store_11();
+    migrate::run(&path, 11, &plan).unwrap();
+    migrate::run(&path, 11, &plan).unwrap();
+    assert_eq!(migrations(&path).len(), 1);
+    let (_dir, path) = store_11();
+    let both = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        let opens: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    both.wait();
+                    opened(&path, &plan).map(drop).map_err(Outcome::from)
+                })
+            })
+            .collect();
+        for open in opens {
+            open.join().unwrap().unwrap();
+        }
+    });
+    assert_eq!(migrations(&path).len(), 1);
+}
+
+/// `to_12`, failing unless the run lock on the store's folder is held while it runs.
+fn to_12_under_the_lock(tx: &Transaction) -> rusqlite::Result<()> {
+    let file: String = tx.query_row(
+        "SELECT file FROM pragma_database_list WHERE name = 'main'",
+        [],
+        |r| r.get(0),
+    )?;
+    let folder = std::fs::File::open(Path::new(&file).parent().unwrap()).unwrap();
+    match folder.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => to_12(tx),
+        _ => Err(rusqlite::Error::InvalidQuery),
+    }
+}
+
+#[test]
+fn the_run_lock_is_held_for_the_whole_migration() {
+    // A writer of the release before, which writes only under the run lock, cannot enter.
+    static STEPS: &[(u32, Step)] = &[(11, to_12_under_the_lock)];
+    let (_dir, path) = store_11();
+    drop(opened(&path, &plan_12(STEPS)).unwrap());
+    assert_eq!(format_of(&path), "12");
+}
+
+#[test]
+fn a_read_command_on_a_published_older_store_answers_and_in_a_read_only_folder_says_not_writable() {
+    let plan = plan_12(TO_12);
+    let (_dir, path) = store_11();
+    let read: i64 = {
+        let conn = read_only(&path, &plan, true).unwrap();
+        conn.query_row("SELECT COUNT(*) FROM finding", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!((read, format_of(&path).as_str()), (9, "12"));
+    // In a folder this process cannot write, nothing is changed and the answer says why.
+    let (_dir, path) = store_11();
+    super::wal::shut(&path);
+    let before = as_left(&path);
+    for begin in [false, true] {
+        let refused = read_only(&path, &plan, begin).err().unwrap();
+        assert_eq!(refused.code, Code::NotWritable, "{refused}");
+        let said = refused.to_string();
+        assert!(
+            said.contains("is of format 11, which this version migrates to format 12"),
+            "{said}"
+        );
+        assert!(said.contains("Nothing was changed"), "{said}");
+        assert!(as_left(&path) == before);
+    }
+}
+
+#[test]
+fn no_store_of_a_published_format_is_ever_answered_older_format_or_unknown_format() {
+    // The response layer moves a store answered `older_format` or `unknown_format` aside; a store
+    // of a format a release carried is migrated or read, never that.
+    for plan in [migrate::this(), plan_12(TO_12)] {
+        for (format, _) in plan.published {
+            for (way, opens) in WAYS {
+                let (_dir, path) = store_11();
+                Connection::open(&path)
+                    .unwrap()
+                    .execute(
+                        "UPDATE meta SET value = ?1 WHERE key = 'format_version'",
+                        [format.to_string()],
+                    )
+                    .unwrap();
+                if let Err(e) = opens(&path, &plan) {
+                    assert!(
+                        !matches!(e.code, Code::OlderFormat | Code::UnknownFormat),
+                        "{way}: {e}"
+                    );
+                }
+                assert_eq!(format_of(&path), plan.version.to_string(), "{way}");
+            }
+        }
+    }
+}

@@ -513,6 +513,10 @@ CREATE TABLE event_cap (
     bytes INTEGER,  -- NULL when it could not be read
     why   TEXT      -- the program's words, NULL when it was read
 );
+";
+
+/// The coverage kinds of the event level, vocabulary applied on every open that may write.
+pub const KINDS: &str = "
 INSERT OR IGNORE INTO coverage_kind (name) VALUES
     ('program starts on this Mac, from Apple''s eslogger'),
     ('file events on this Mac, from Apple''s eslogger');

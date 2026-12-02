@@ -166,7 +166,7 @@ A new worktree of a project the store already holds is compared with that projec
 
 "The same repository" is git's own relation, checked in both directions. The worktree's `.git` file points into `<git folder>/worktrees/<name>`, that folder's `gitdir` points back at the worktree, and its `commondir` names the git folder of a checkout the store holds (or the git folder another such worktree points to). The pointer in the worktree is text anyone who can write there can forge, so it counts only when the repository's folder points back. A separate clone, a copied folder, a folder whose `.git` is a link to the project's git folder, and a checkout with the same name or remote are different repositories, and their places are judged on their own. A submodule's `.git` file points to a folder without `commondir`, so a submodule is never taken for a worktree.
 
-Readers keep their raw input next to the store, copied only when it changed, so that the store can be rebuilt from it. A source that holds secrets keeps only what the reader extracted: the SSH readers keep names and never keys. Homebrew's answer and the vulnerability feeds are kept in reduced form for size. A command that rebuilds the store from raw input is planned. The store carries a format version ([reference.md](reference.md#files-immunity-core-keeps) gives the current one), and a build refuses a store of a format it does not know.
+Readers keep their raw input next to the store, copied only when it changed, so that the store can be rebuilt from it. A source that holds secrets keeps only what the reader extracted: the SSH readers keep names and never keys. Homebrew's answer and the vulnerability feeds are kept in reduced form for size. A command that rebuilds the store from raw input is planned. The store carries a format version ([reference.md](reference.md#files-immunity-core-keeps) gives the current one), and a build migrates a store of a format a release carried to its own, in one transaction that commits only when the result is exactly its schema, and refuses any other.
 
 ## The journal
 
@@ -298,6 +298,7 @@ Where the industry has a proven name, format or rule set, Immunity Core takes it
 | Published rules | SigmaHQ's rules for macOS, unchanged; the Sigma format and its field names |
 | A second and a third published rule set | Elastic's detection rules for macOS (`elastic/detection-rules`) and its behaviour rules for macOS (`elastic/protections-artifacts`), translated into Sigma by a program, so one evaluator runs every set; Elastic's field names, the Elastic Common Schema's |
 | Techniques | MITRE ATT&CK for Enterprise, release 20.1 |
+| Migrating the store | versioned steps in one transaction, rolled back on any failure, foreign keys checked and the schema compared before the commit, a released step never changed (Android's `SQLiteOpenHelper`, Room, GRDB); the version in a `meta` table (Chromium). Immunity Core's own: the store's shape checked against its release's before any step, and what a step may carry |
 | Severity and confidence | OCSF's finding fields and level names |
 | Vulnerability answers | OpenVEX's statuses: affected, not affected with a justification, under investigation |
 | Vulnerability data | OSV's schema, its ecosystem names and its `IsVulnerable` algorithm; CISA KEV |

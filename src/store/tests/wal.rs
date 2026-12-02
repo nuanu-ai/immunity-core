@@ -14,7 +14,7 @@ fn len(file: &Path) -> u64 {
 /// Takes write permission from the store's folder and from the store and its two files, as for
 /// a reader that runs as another user or in a sandbox. The test's folder is opened again when
 /// it is removed.
-fn shut(path: &Path) {
+pub(super) fn shut(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let mode = |m| std::fs::Permissions::from_mode(m);
     for file in [path.to_path_buf()].into_iter().chain(beside(path)) {

@@ -2,7 +2,7 @@
 
 Without the optional collector, Immunity Core sees files, installed software and samples of running programs. The watcher samples every 30 seconds by default. The collector records when a program starts, its command line at start and which process creates or renames a file. Published SigmaHQ and Elastic rules for macOS use these details.
 
-The collector requires macOS 15 or later for `/usr/bin/jq`. Installation and removal run as root and use `ai.nuanu.immunity.core`. If you installed a collector from a source build with a format 8 store or the 0.2.0 app package, see the [migration note](reference.md#updating-and-removing).
+The collector requires macOS 15 or later for `/usr/bin/jq`. Installation and removal run as root and use `ai.nuanu.immunity.core`. If you installed a collector from a source build with a format 8 store or the 0.2.0 app package, see [updating and removing](reference.md#updating-and-removing).
 
 ```sh
 sudo /bin/sh scripts/event-level/install      # or with --log-gib <n>, the log's cap in GiB
