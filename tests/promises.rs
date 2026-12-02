@@ -14254,16 +14254,18 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
     );
     assert!(!evaluated.contains("Checked without "), "{evaluated}");
 
-    // The summary's section on program starts: the count at a glance, what the collector does
-    // not keep in a line beside it, and a restart of the collector said as a loss, only when
-    // there is one.
+    // The summary's chart and section on program starts: the count at a glance at the top,
+    // what the collector does not keep in a line in the section, and a restart of the collector
+    // said as a loss, only when there is one.
     let first = section(&pages[0].1, "as-it-happens").to_string();
+    let top = section(&pages[0].1, "this-mac").to_string();
     // Installed before file events, the collector keeps none of what a later one keeps, and
     // the section says that it needs to be installed again.
     let earlier =
         "<p class=\"first note\">The collector installed here is an earlier one and does not keep ";
     assert!(
-        first.contains("data-live=\"last_day\">1</span>")
+        top.contains("data-live=\"last_day\">1</span>")
+            && top.contains("<span data-live=\"lost\">0</span> lost in the last day")
             && first.contains(earlier)
             && first.contains("<p class=\"first\" data-live=\"lostline\" hidden>")
             && !first.contains("restart"),
@@ -14283,9 +14285,12 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
         &format!("{dd}\n{again}\n"),
     );
     w.run();
-    let second = section(&view_pages(&w.store())[0].1, "as-it-happens").to_string();
+    let pages = view_pages(&w.store());
+    let second = section(&pages[0].1, "as-it-happens").to_string();
+    let top = section(&pages[0].1, "this-mac").to_string();
     assert!(
-        second.contains("data-live=\"last_day\">2</span>")
+        top.contains("data-live=\"last_day\">2</span>")
+            && top.contains("data-lost=\"yes\"")
             && second.contains("<p class=\"first\" data-live=\"lostline\">Program starts lost in the last day: <span data-live=\"lost\">some</span>. <span data-live=\"lost-note\">The collector restarted once; ")
             && second.contains("The collector installed here is an earlier one"),
         "{second}"
@@ -14338,7 +14343,7 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
 
 #[test]
 fn as_it_happens_draws_the_day_the_status_counts_and_a_published_rule_finding_where_it_is() {
-    // The page draws program starts and the rules: the bars beside the day's
+    // The page draws program starts and the rules: the chart of the day's
     // count, the rules that matched with the finding one raised, and the techniques they
     // cover. The status carries the series the panel draws, adding up to the count, and the
     // words for the second line; the page draws nothing as watching while the level is not
@@ -14434,7 +14439,7 @@ fn as_it_happens_draws_the_day_the_status_counts_and_a_published_rule_finding_wh
     let page = &view_pages(&w.store())[0].1;
     let s = section(page, "as-it-happens");
     assert!(
-        s.contains("<span class=\"st\">Program starts in the last day</span><span class=\"sv\" data-live=\"last_day\">4</span><svg")
+        section(page, "this-mac").contains("<span class=\"n\" data-live=\"last_day\">4</span> program starts")
             && s.contains("<p class=\"first\" data-live=\"lostline\" hidden>Program starts lost in the last day: <span data-live=\"lost\">0</span>.")
             && s.contains("<span class=\"st\">Matches this week</span><span class=\"sv\" data-live=\"week\">3</span>"),
         "{s}"
