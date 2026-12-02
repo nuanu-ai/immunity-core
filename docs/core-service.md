@@ -4,7 +4,7 @@ The core runs as a launch agent in your macOS login session. The menu-bar app ca
 
 ## Turn on
 
-If you have a source build with a format 8 store or the 0.2.0 app package, see the [migration note](reference.md#updating-and-removing).
+If you have a source build with a format 8 store or the 0.2.0 app package, see [updating and removing](reference.md#updating-and-removing).
 
 ```sh
 core=$(./build)

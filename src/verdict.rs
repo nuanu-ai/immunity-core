@@ -758,8 +758,8 @@ pub(crate) fn taken(
     }
     let now = crate::now_secs();
     // Everything that can refuse is checked first against the store opened for reading only, so
-    // a refused verdict writes nothing: it makes no store of a file, migrates none and gives none
-    // an id.
+    // a refused verdict records nothing: it makes no store of a file and gives none an id. A store
+    // of a published older format is migrated by that opening, as by any command's.
     let line = {
         let read = store::open_read_only(&args.store)?;
         this_store(&read, &sent)?;

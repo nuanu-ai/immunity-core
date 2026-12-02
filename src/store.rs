@@ -12,11 +12,14 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The store's format. A store of any other format is refused and left as it is: this build
-/// reads only what a build of format 11 wrote, with every table and column this build reads,
-/// text from a source kept cut, in the store's form (see `secrets`), and every match of every
-/// rule kept by the place of its line (`events::SCHEMA`, `rule_line`).
+/// The store's format. This build reads only what a build of format 11 wrote, with every table
+/// and column this build reads, text from a source kept cut, in the store's form (see `secrets`),
+/// and every match of every rule kept by the place of its line (`events::SCHEMA`, `rule_line`). A
+/// store of an older format a release carried is migrated to it in place (`migrate`); a store of
+/// any other format is refused and left as it is.
 pub const FORMAT_VERSION: &str = "11";
+
+mod migrate;
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -129,7 +132,7 @@ CREATE TABLE raw_input (
 
 /// What the journal records: the words `journal_entry` is seeded with. A new kind of entry is a new
 /// word here, which a store of this format learns at its next open, as it learns any vocabulary.
-const JOURNAL_ENTRIES: [&str; 27] = [
+const JOURNAL_ENTRIES: [&str; 28] = [
     "run_started",
     "added",
     "changed",
@@ -174,6 +177,8 @@ const JOURNAL_ENTRIES: [&str; 27] = [
     // list: the time alone, see `service.rs`.
     "turned_on",
     "turned_off",
+    // A store brought from the format a release carried to this build's, see `migrate`.
+    "migrated",
 ];
 
 /// The journal. It cannot be rebuilt from raw input, so it only grows. Its entries are the
@@ -629,7 +634,9 @@ type Res<T> = Result<T, Box<dyn std::error::Error>>;
 /// Every statement that makes a store of this format: every table, index, view and trigger of
 /// every part of the program. It is the one place the schema is made from: a new store is made
 /// from it, in one transaction, and every open compares a store with what it makes (`check`).
-/// No other code creates, alters or drops a table of the store.
+/// No other code creates, alters or drops a table of the store, except a step that migrates a
+/// store of a published format to this one (`migrate`). It holds no row: the vocabulary is
+/// applied at open (`seed`).
 fn schema() -> String {
     [
         SCHEMA,
@@ -790,8 +797,9 @@ fn make(path: &Path) -> Res<()> {
 
 /// Opens a store that is there. It never makes a store or a table, whatever the file holds:
 /// a file that is not a store of this format, or one that does not hold exactly the schema of
-/// this format and its id, is refused before anything is written and is left as it is. Old
-/// stores are not converted and a damaged one is not repaired.
+/// this format and its id, is refused before anything is written and is left as it is. A store of
+/// an older format a release carried is migrated first (`migrate`); a store of any other format
+/// is refused, and a damaged one is not repaired.
 ///
 /// The store is in write-ahead mode, SQLite's design for one writer beside readers in other
 /// processes: a reader reads the last committed state from the file and its `-wal`, and never
@@ -808,17 +816,19 @@ fn make(path: &Path) -> Res<()> {
 /// was open when the last writer closed; then the first open reads the log through to rebuild
 /// its index, and a reader or writer that comes in that moment waits for it, as for a writer.
 pub fn open(path: &Path) -> Result<Connection, Outcome> {
-    opened(path).map_err(Outcome::from)
+    opened(path, &migrate::this()).map_err(Outcome::from)
 }
 
-fn opened(path: &Path) -> Res<Connection> {
+fn opened(path: &Path, plan: &migrate::Plan) -> Res<Connection> {
     if !exists(path)? {
         return Err(absent(path).into());
     }
     no_journal(path)?;
-    let conn = writer(path)?;
-    conn.pragma_update(None, "foreign_keys", true)?;
-    check(&conn, path)?;
+    let conn = checked(path, plan, || {
+        let conn = writer(path)?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        Ok(conn)
+    })?;
     // Only now that the store is this build's does the close copy the log into the file. The
     // `-wal` and `-shm` are kept, for a reader that cannot make them, and the `-wal` is cut to
     // nothing at that close (`journal_size_limit`, which also cuts it back to the size the
@@ -828,12 +838,45 @@ fn opened(path: &Path) -> Res<Connection> {
     conn.pragma_update(None, "journal_size_limit", page * pages)?;
     conn.file_control(Some(rusqlite::MAIN_DB), FileControl::PersistWal(&mut 1))?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
+    seed(&conn)?;
+    Ok(conn)
+}
+
+/// The vocabulary every open that may write applies, and a migration before its commit.
+fn seed(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(VOCABULARY)?;
     conn.execute_batch(&journal_seed())?;
     conn.execute_batch(crate::processes::KINDS)?;
-    crate::autorun::add_kinds(&conn)?;
-    crate::watched::add_kinds(&conn)?;
-    Ok(conn)
+    conn.execute_batch(crate::events::KINDS)?;
+    crate::autorun::add_kinds(conn)?;
+    crate::watched::add_kinds(conn)
+}
+
+/// A connection `open` makes, once the store passed its check (`check`). A store of a published
+/// older format is migrated (`migrate::run`) and opened and checked again.
+fn checked(
+    path: &Path,
+    plan: &migrate::Plan,
+    open: impl Fn() -> Res<Connection>,
+) -> Res<Connection> {
+    let conn = open()?;
+    let Some(found) = check(&conn, path, plan)? else {
+        return Ok(conn);
+    };
+    drop(conn);
+    migrate::run(path, found, plan)?;
+    let conn = open()?;
+    match check(&conn, path, plan)? {
+        None => Ok(conn),
+        Some(again) => {
+            let said = format!(
+                "the store at {} is of format {again} again after it was migrated: another file \
+                 was put in its place",
+                path.display()
+            );
+            Err(Outcome::new(Code::Moved, said).into())
+        }
+    }
 }
 
 /// A connection that may write the store, opened without making it. Its close copies nothing
@@ -882,18 +925,17 @@ fn give_id(conn: &Connection) -> Res<()> {
 }
 
 /// One read of the store, as every command that only reads it reads: the store opened read-only
-/// (`open_read_only`) and `f` run in one read transaction, so that everything `f` reads is of one
-/// state of the store and a writer commits before it or after it, never between two of its
-/// reads. No store at the path is refused as `open` refuses it (`absent`). Every error, the
+/// (`open_read_only`) and its check and `f` run in one read transaction, so that everything `f`
+/// reads is of the one state of the store the check passed and a writer commits before it or
+/// after it, never between two of its reads. No store at the path is refused as `open` refuses it (`absent`). Every error, the
 /// opening's and each of `f`'s, is told by the one mapping (`outcome::of`): another process that
 /// holds the store past the busy timeout is `store_busy`, whichever read met it.
 pub fn read<T>(path: &Path, f: impl FnOnce(&Connection) -> Res<T>) -> Result<T, Outcome> {
     if !exists(path).map_err(Outcome::from)? {
         return Err(absent(path));
     }
-    let conn = open_read_only(path)?;
-    let tx = conn.unchecked_transaction()?;
-    f(&tx).map_err(Outcome::from)
+    let conn = read_only(path, &migrate::this(), true)?;
+    f(&conn).map_err(Outcome::from)
 }
 
 /// One short write of the store, as every command that writes a little writes it: an answer, a
@@ -949,13 +991,20 @@ fn committed<T, E: From<Outcome> + From<rusqlite::Error>>(
 /// store as long as its `-wal` and `-shm` are beside it, which every writer keeps (`opened`).
 /// Without one, SQLite says only that it cannot write or open, so the refusal names the file.
 pub fn open_read_only(path: &Path) -> Result<Connection, Outcome> {
+    read_only(path, &migrate::this(), false)
+}
+
+/// `open_read_only`, in a read transaction begun before the check when `begin`.
+fn read_only(path: &Path, plan: &migrate::Plan, begin: bool) -> Result<Connection, Outcome> {
     no_journal(path).map_err(Outcome::from)?;
-    let read = || -> Res<Connection> {
+    let open = || -> Res<Connection> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        check(&conn, path)?;
+        if begin {
+            conn.execute_batch("BEGIN")?;
+        }
         Ok(conn)
     };
-    read().map_err(|e| {
+    checked(path, plan, open).map_err(|e| {
         let refused = Outcome::from(e);
         let gone = beside(path).into_iter().find(|f| !f.exists());
         match gone.filter(|_| matches!(refused.code, Code::NotWritable | Code::CannotOpen)) {
@@ -1014,8 +1063,45 @@ const NOT_A_STORE: &str = "Nothing was changed. Move it aside with any -wal and 
 /// format, that it is in write-ahead mode, that it holds exactly the schema of this format, and
 /// its id. A store that fails is refused with what to do and is not touched. So no answer ever
 /// rests on a table that is not there, and no command makes again, empty, a table or a store
-/// that was lost with what it held.
-fn check(conn: &Connection, path: &Path) -> Res<()> {
+/// that was lost with what it held. A store of a format `plan` migrates from is not refused: its
+/// format is returned, and the migration checks the rest (`migrate::run`).
+fn check(conn: &Connection, path: &Path, plan: &migrate::Plan) -> Res<Option<u32>> {
+    let at = path.display();
+    let refused =
+        |code, said: String| -> Box<dyn std::error::Error> { Outcome::new(code, said).into() };
+    let ours = plan.version;
+    match format(conn, path)? {
+        found if plan.migrates(found) => return Ok(Some(found)),
+        found if found < ours => {
+            return Err(refused(
+                Code::OlderFormat,
+                format!(
+                    "the store at {at} is from an older format ({found}); this version uses \
+                     format {ours} and does not migrate a store of format {found}. {START_OVER}"
+                ),
+            ));
+        }
+        found if found > ours => {
+            return Err(refused(
+                Code::NewerFormat,
+                format!(
+                    "the store at {at} is from a newer format ({found}) than this version knows \
+                     ({ours}). Nothing was changed. Use the version of Immunity Core that made it, \
+                     or pass another --store."
+                ),
+            ));
+        }
+        _ => {}
+    }
+    match unfit(conn, |got| differs(plan.shape, got))? {
+        Some(why) => Err(refused(Code::Damaged, damaged(path, ours, &why))),
+        None => Ok(None),
+    }
+}
+
+/// The format a store names, once the file is found to be a store at all: refused as not a
+/// store, or as of no format this version knows the form of.
+fn format(conn: &Connection, path: &Path) -> Res<u32> {
     let at = path.display();
     let refused =
         |code, said: String| -> Box<dyn std::error::Error> { Outcome::new(code, said).into() };
@@ -1041,26 +1127,7 @@ fn check(conn: &Connection, path: &Path) -> Res<()> {
             },
         ));
     }
-    let one = |key: &str| -> rusqlite::Result<Option<String>> {
-        // A table `meta` without the columns `key` and `value` holds no value; any other
-        // failure is returned as it is.
-        let readable: bool = conn.query_row(
-            "SELECT COUNT(*) = 2 FROM pragma_table_info('meta') WHERE name IN ('key', 'value')",
-            [],
-            |r| r.get(0),
-        )?;
-        if !readable {
-            return Ok(None);
-        }
-        let (rows, value): (i64, Option<String>) = conn.query_row(
-            "SELECT COUNT(*), MAX(CASE WHEN typeof(value) = 'text' THEN value END)
-             FROM meta WHERE key = ?1",
-            [key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        Ok(value.filter(|_| rows == 1))
-    };
-    let Some(version) = one("format_version")? else {
+    let Some(version) = meta(conn, "format_version")? else {
         return Err(refused(
             Code::UnknownFormat,
             format!(
@@ -1069,58 +1136,60 @@ fn check(conn: &Connection, path: &Path) -> Res<()> {
             ),
         ));
     };
-    let ours: u32 = FORMAT_VERSION.parse()?;
     // A format is a number written as `FORMAT_VERSION` is: digits, with no sign or leading zero.
-    let found = version
+    match version
         .parse::<u32>()
         .ok()
-        .filter(|n| n.to_string() == version);
-    match found {
-        None => {
-            return Err(refused(
-                Code::UnknownFormat,
-                format!(
-                    "the store at {at} names a format this version does not know ({version:?}). \
-                     {START_OVER}"
-                ),
-            ));
-        }
-        Some(found) if found < ours => {
-            return Err(refused(
-                Code::OlderFormat,
-                format!(
-                    "the store at {at} is from an older format ({found}); this version uses \
-                     format {ours} and does not convert old stores. {START_OVER}"
-                ),
-            ));
-        }
-        Some(found) if found > ours => {
-            return Err(refused(
-                Code::NewerFormat,
-                format!(
-                    "the store at {at} is from a newer format ({found}) than this version knows \
-                     ({ours}). Nothing was changed. Use the version of Immunity Core that made it, \
-                     or pass another --store."
-                ),
-            ));
-        }
-        Some(_) => {}
+        .filter(|n| n.to_string() == version)
+    {
+        Some(found) => Ok(found),
+        None => Err(refused(
+            Code::UnknownFormat,
+            format!(
+                "the store at {at} names a format this version does not know ({version:?}). \
+                 {START_OVER}"
+            ),
+        )),
     }
+}
+
+/// The one value of `key` in `meta`, as text: `None` when there is none, more than one, or a
+/// table `meta` without the columns `key` and `value`. Any other failure is returned as it is.
+fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    let readable: bool = conn.query_row(
+        "SELECT COUNT(*) = 2 FROM pragma_table_info('meta') WHERE name IN ('key', 'value')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !readable {
+        return Ok(None);
+    }
+    let (rows, value): (i64, Option<String>) = conn.query_row(
+        "SELECT COUNT(*), MAX(CASE WHEN typeof(value) = 'text' THEN value END)
+         FROM meta WHERE key = ?1",
+        [key],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(value.filter(|_| rows == 1))
+}
+
+/// Why a store is not as its format makes it, in words: not in write-ahead mode, a shape that
+/// `other` says is not the format's, or no id of the form Immunity Core gives one. `None` when it
+/// is as made.
+fn unfit(conn: &Connection, other: impl FnOnce(&Shape) -> Option<String>) -> Res<Option<String>> {
     // The journal mode is written in the file and is part of the format: a store in another
     // was changed by something else, and converting it would be a write at open.
     let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
     if mode != "wal" {
         let why = format!("it is in the journal mode {mode:?}, not in write-ahead mode");
-        return Err(refused(Code::Damaged, damaged(path, &why)));
+        return Ok(Some(why));
     }
-    if let Some(why) = differs(expected(), &shape(conn)?) {
-        return Err(refused(Code::Damaged, damaged(path, &why)));
+    if let Some(why) = other(&shape(conn)?) {
+        return Ok(Some(why));
     }
-    if !one("store_id")?.is_some_and(|id| is_id(&id)) {
-        let why = "it has no id of the form Immunity Core gives one";
-        return Err(refused(Code::Damaged, damaged(path, why)));
-    }
-    Ok(())
+    let id = meta(conn, "store_id")?;
+    let why = "it has no id of the form Immunity Core gives one";
+    Ok((!id.is_some_and(|id| is_id(&id))).then(|| why.to_string()))
 }
 
 /// Whether `id` has the form `give_id` writes: 32 lower-case hexadecimal characters.
@@ -1128,10 +1197,10 @@ fn is_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn damaged(path: &Path, why: &str) -> String {
+fn damaged(path: &Path, format: u32, why: &str) -> String {
     format!(
-        "the store at {} is damaged: {why}. A store of format {FORMAT_VERSION} is exactly as \
-         this version makes it, so something other than Immunity Core changed it. {START_OVER}",
+        "the store at {} is damaged: {why}. A store of format {format} holds exactly the schema \
+         of that format, so something other than Immunity Core changed it. {START_OVER}",
         path.display()
     )
 }
@@ -1153,8 +1222,8 @@ fn expected() -> &'static Shape {
 /// AUTOINCREMENT's counters), by its type and name, with its table and its text. The text is
 /// the statement that made it, so it holds every column, type, constraint, collation, key and
 /// option, `WITHOUT ROWID` and AUTOINCREMENT among them. It is compared as `normal` gives it,
-/// with comments taken out and blank space made one space, so that a comment or the layout of
-/// the schema's source is not a change of format.
+/// with comments taken out and blank space evened, so that a comment or the layout of the
+/// schema's source is not a change of format.
 type Shape = std::collections::BTreeMap<String, String>;
 
 fn shape(conn: &Connection) -> rusqlite::Result<Shape> {
@@ -1170,15 +1239,21 @@ fn shape(conn: &Connection) -> rusqlite::Result<Shape> {
         .collect()
 }
 
-/// A statement of the schema with its comments, from `--` to the end of the line, taken out and
-/// every run of blank space made one space. The schema's source holds no `--` and no run of
-/// blank space inside a quoted string, which a test pins, so this changes no string.
+/// A statement of the schema with its comments, from `--` to the end of the line, taken out,
+/// every run of blank space made one space, and none left before `,` and `)` or after `(`. So a
+/// column `ALTER TABLE … ADD COLUMN` adds, which SQLite writes as `, name TYPE` just before the
+/// table's closing `)`, compares equal to the same column in the schema's source. The source
+/// holds no `--`, no run of blank space and no blank space beside those characters inside a
+/// quoted string, which a test pins, so this changes no string.
 fn normal(sql: &str) -> String {
     sql.lines()
         .map(|line| line.split_once("--").map_or(line, |(code, _)| code))
         .flat_map(str::split_whitespace)
         .collect::<Vec<_>>()
         .join(" ")
+        .replace(" ,", ",")
+        .replace(" )", ")")
+        .replace("( ", "(")
 }
 
 /// The first way a store's schema is not the one this format makes, in words; `None` when it
@@ -2026,15 +2101,17 @@ pub mod steps {
 mod tests {
     use super::*;
 
+    mod migration;
     mod published;
     mod unread;
     mod wal;
 
     #[test]
     fn the_schema_holds_no_quoted_text_that_the_comparison_would_change() {
-        // `normal` takes out `--` comments and makes blank space one. A quoted string or name
-        // holding `--`, a line break or a run of blank space would be changed by it, and two
-        // schemas that differ there would compare equal. Read as SQLite reads quotes.
+        // `normal` takes out `--` comments, makes blank space one and takes it out before `,`
+        // and `)` and after `(`. A quoted string or name holding `--`, a line break, a run of
+        // blank space or blank space beside those would be changed by it, and two schemas that
+        // differ there would compare equal. Read as SQLite reads quotes.
         let sql = schema();
         let mut chars = sql.chars().peekable();
         let mut quoted: Option<(char, String)> = None;
@@ -2044,7 +2121,8 @@ mod tests {
                     assert!(
                         !text.contains("--")
                             && !text.contains("  ")
-                            && !text.contains(['\n', '\t', '\r']),
+                            && !text.contains(['\n', '\t', '\r'])
+                            && ![" ,", " )", "( "].iter().any(|s| text.contains(s)),
                         "{text:?}"
                     );
                     quoted = None;
@@ -2094,7 +2172,8 @@ mod tests {
     #[test]
     fn a_store_whose_schema_differs_only_in_comments_and_layout_is_accepted() {
         // A comment or the layout of the schema's source is not a change of format: a store
-        // made by a build whose source said the same in other lines is still a store of it.
+        // made by a build whose source said the same in other lines is still a store of it. So is
+        // blank space before `,` and `)` and after `(`, where `ADD COLUMN` writes and omits it.
         let dir = crate::common::Scratch::new("layout");
         let path = dir.join("store.db");
         drop(open_or_make(&path).unwrap());
@@ -2102,8 +2181,8 @@ mod tests {
             .unwrap()
             .execute_batch(
                 "PRAGMA writable_schema = ON;
-                 UPDATE sqlite_master SET sql = replace(replace(sql, '(', '( -- a note
-                    '), ' ', '   ') WHERE name = 'meta';",
+                 UPDATE sqlite_master SET sql = 'CREATE TABLE   meta (key TEXT PRIMARY KEY , -- a note
+                    value TEXT NOT NULL)' WHERE name = 'meta';",
             )
             .unwrap();
         let conn = open(&path).unwrap();
@@ -2115,7 +2194,7 @@ mod tests {
             )
             .unwrap();
         assert!(
-            sql.contains("note\n") && sql.contains("TABLE   meta"),
+            sql.contains("note\n") && sql.contains("TABLE   meta (key"),
             "{sql}"
         );
     }
@@ -2181,18 +2260,32 @@ mod tests {
     /// leaves it and its `-wal` byte for byte as they were, with nothing made or taken away
     /// beside them, under the outcome `code`. The words.
     fn refused(path: &Path, code: Code, said: &[&str]) -> String {
+        refused_by(path, &migrate::this(), code, said)
+    }
+
+    /// Every way a command opens a store, as a build of `plan` opens it.
+    type Opens = fn(&Path, &migrate::Plan) -> Result<(), Outcome>;
+    const WAYS: [(&str, Opens); 4] = [
+        ("open", |p, plan| {
+            opened(p, plan).map(drop).map_err(Outcome::from)
+        }),
+        ("open_read_only", |p, plan| {
+            read_only(p, plan, false).map(drop)
+        }),
+        ("read", |p, plan| read_only(p, plan, true).map(drop)),
+        ("open_or_make", |p, plan| {
+            make_if_absent(p).map_err(Outcome::from)?;
+            opened(p, plan).map(drop).map_err(Outcome::from)
+        }),
+    ];
+
+    /// `refused`, by a build of `plan`.
+    fn refused_by(path: &Path, plan: &migrate::Plan, code: Code, said: &[&str]) -> String {
         let before = as_left(path);
-        type Opens = fn(&Path) -> Result<(), Outcome>;
-        let ways: [(&str, Opens); 4] = [
-            ("open", |p| open(p).map(drop)),
-            ("open_read_only", |p| open_read_only(p).map(drop)),
-            ("read", |p| read(p, |_| Ok(()))),
-            ("open_or_make", |p| open_or_make(p).map(drop)),
-        ];
-        let words: Vec<String> = ways
+        let words: Vec<String> = WAYS
             .iter()
             .map(|(way, opened)| {
-                let refusal = opened(path).err().unwrap_or_else(|| panic!("{way}"));
+                let refusal = opened(path, plan).err().unwrap_or_else(|| panic!("{way}"));
                 assert_eq!(refusal.code, code, "{way}: {refusal}");
                 let words = refusal.to_string();
                 for s in said {

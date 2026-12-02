@@ -44,7 +44,7 @@ The core has no download of its own. The Immunity app carries a build of it, and
 
 To build the core, you need an Apple Silicon Mac with macOS 15 or later, Apple's Command Line Tools (`xcode-select --install`) and Rust 1.89 or later. An Apple developer account is unnecessary.
 
-If you have a source build with a format 8 store or the 0.2.0 app package, read the [migration note](docs/reference.md#updating-and-removing) before starting the service or collector.
+If you have a source build with a format 8 store or the 0.2.0 app package, read [updating and removing](docs/reference.md#updating-and-removing) before starting the service or collector.
 
 ```sh
 git clone https://github.com/nuanu-ai/immunity-core
