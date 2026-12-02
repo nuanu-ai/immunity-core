@@ -271,7 +271,6 @@ Every failure met on the store carries `outcome`, one word of a closed list, dec
 | `watch_running` | `watch_in_progress` | 5 | `immunity watch`: another watcher has the store |
 | `no_store`, `not_a_store`, `older_format`, `newer_format`, `unknown_format`, `damaged` | `store_unreadable` | 3 | the store was refused and left as it is: none at the path, a file that is not a store, a store of another format or of none this build knows, or one whose schema or id is not its format's |
 | `not_writable`, `moved`, `disk_full`, `io`, `cannot_open`, `folder` | `store_unreadable` | 3 | the system failed the store: a store or folder that cannot be written, a store moved or replaced while it was read, a full disk, a failed read or write, a file that cannot be opened, a folder that cannot be made |
-
 | `failed` | `command_failed` | 1 | anything else, SQLite's `LOCKED` included |
 
 `hot_journal`, which said that a write left unfinished could not be undone in a folder the command could not write, is no longer given: in write-ahead mode nothing is undone before a read.
