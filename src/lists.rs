@@ -323,13 +323,27 @@ fn lost_said(s: &v1::Evaluated) -> Vec<String> {
                 .to_string(),
         );
     }
-    if s.sequence_shadowed > 0 {
-        said.push(format!(
-            "{} judged where a step of a sequence may have been lost, so the sequence rules' silence over them says nothing",
-            count(s.sequence_shadowed, "event was", "events were")
-        ));
-    }
     said
+}
+
+/// What was lost beside its label, and its style: `nothing` when nothing was.
+fn lost_value(lost: &[String]) -> (String, Style) {
+    match lost {
+        [] => ("nothing".to_string(), PLAIN),
+        _ => (lost.join("; "), YELLOW),
+    }
+}
+
+/// The events read and judged where an earlier step of a sequence may not have been judged, in a
+/// person's words; none when there are none. They were not lost: only the sequence rules' silence
+/// over them says nothing.
+fn shadow_said(s: &v1::Evaluated) -> Option<String> {
+    (s.sequence_shadowed > 0).then(|| {
+        format!(
+            "{} read and judged by every rule over one event; an earlier step of a sequence may not have been judged, so the sequence rules' silence over them says nothing",
+            count(s.sequence_shadowed, "event was", "events were")
+        )
+    })
 }
 
 /// How far the evaluator has read the log, in a person's words, and its style.
@@ -378,8 +392,14 @@ fn collector_word(state: i32) -> String {
     }
 }
 
-/// The collector's state in words and its style, with what else this answer says of it.
-fn collector_said(screen: &Screen, c: &v1::Collector, now: i64) -> Vec<(String, Style)> {
+/// The collector's state in words and its style, with what else this answer says of it. `why`
+/// names the lines above that say why a collector `behind` is not judged running.
+fn collector_said(
+    screen: &Screen,
+    c: &v1::Collector,
+    why: &[&str],
+    now: i64,
+) -> Vec<(String, Style)> {
     use v1::CollectorState as S;
     let wrote = c
         .written_at
@@ -396,7 +416,14 @@ fn collector_said(screen: &Screen, c: &v1::Collector, now: i64) -> Vec<(String, 
         ),
         Ok(S::Failing) => ("failing: its scripts print errors".to_string(), RED),
         Ok(S::Behind) => (
-            "not judged running here: the evaluator line says why".to_string(),
+            match why {
+                [] => "not judged running here, for a reason this answer does not give".to_string(),
+                [one] => format!("not judged running here: the line {one} says why"),
+                lines => format!(
+                    "not judged running here: the lines {} say why",
+                    crate::covered::listed(lines)
+                ),
+            },
             YELLOW,
         ),
         Ok(S::Silent) => (
@@ -476,9 +503,11 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
     let s = m.evaluated.clone().unwrap_or_default();
     let c = m.collector.clone().unwrap_or_default();
     let lost = lost_said(&s);
+    let shadow = shadow_said(&s);
     let quiet = s.state == v1::EvaluatorState::Current as i32
         && c.state == v1::CollectorState::Running as i32
         && lost.is_empty()
+        && shadow.is_none()
         && c.file_events_collected
         && m.unevaluated.is_empty();
     let answer = match (n, high) {
@@ -551,13 +580,22 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
         );
         out.extend(screen.labelled(2, label, "Undecided", &said, YELLOW, None, 0));
     }
-    let lost_value = if lost.is_empty() {
-        ("nothing".to_string(), PLAIN)
-    } else {
-        (lost.join("; "), YELLOW)
-    };
-    out.extend(screen.labelled(2, label, "Lost", &lost_value.0, lost_value.1, None, 0));
-    let parts = collector_said(screen, &c, now);
+    if let Some(said) = &shadow {
+        out.extend(screen.labelled(2, label, "Sequences", said, YELLOW, None, 0));
+    }
+    let (value, style) = lost_value(&lost);
+    out.extend(screen.labelled(2, label, "Lost", &value, style, None, 0));
+    // The lines above that hold why the collector is not judged running, as the core decides it.
+    let why: Vec<&str> = [
+        ("Evaluator", s.state != v1::EvaluatorState::Current as i32),
+        ("Undecided", s.not_judged > 0),
+        ("Sequences", shadow.is_some()),
+        ("Lost", !lost.is_empty()),
+    ]
+    .into_iter()
+    .filter_map(|(line, shown)| shown.then_some(line))
+    .collect();
+    let parts = collector_said(screen, &c, &why, now);
     let parts: Vec<(&str, Style)> = parts.iter().map(|(t, s)| (t.as_str(), *s)).collect();
     out.extend(screen.labelled_parts(2, label, "Collector", &parts, None, 0));
     let unevaluated: Vec<&v1::Unevaluated> = (m.unevaluated.iter())
@@ -1149,12 +1187,7 @@ pub fn replay(m: &v1::Replay, screen: &Screen) -> String {
         unreadable_file_events: m.unreadable_file_events.unwrap_or_default(),
         ..Default::default()
     };
-    let lost = lost_said(&stretch);
-    let (value, style) = if lost.is_empty() {
-        ("nothing".to_string(), PLAIN)
-    } else {
-        (lost.join("; "), YELLOW)
-    };
+    let (value, style) = lost_value(&lost_said(&stretch));
     out.extend(screen.labelled(2, 4, "Lost", &value, style, None, 0));
     joined(&out)
 }
@@ -2225,6 +2258,96 @@ mod tests {
         m.collector.as_mut().unwrap().file_events_collected = true;
         m.collector.as_mut().unwrap().state = v1::CollectorState::Silent as i32;
         assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matched"));
+        // Events judged where a step of a sequence may not have been judged leave the sequence
+        // rules' silence saying nothing, though nothing was lost.
+        m.collector.as_mut().unwrap().state = v1::CollectorState::Running as i32;
+        m.evaluated.as_mut().unwrap().sequence_shadowed = 1;
+        assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matched"));
+    }
+
+    /// The value beside `label` in the text of `immunity matches`, the label taken off.
+    fn line_of(text: &str, label: &str) -> Option<String> {
+        text.lines()
+            .map(str::trim_start)
+            .find(|l| l.starts_with(&format!("{label} ")))
+            .map(|l| l[label.len()..].trim().to_string())
+    }
+
+    #[test]
+    fn the_lost_line_holds_only_what_was_lost_and_events_judged_in_a_shadow_stand_on_their_own_line()
+     {
+        let mut m = v1::Matches {
+            answered_at: NOW,
+            collector: Some(v1::Collector {
+                state: v1::CollectorState::Behind as i32,
+                file_events_collected: true,
+                ..Default::default()
+            }),
+            evaluated: Some(v1::Evaluated {
+                state: v1::EvaluatorState::Current as i32,
+                program_starts: 9_000,
+                file_events: 8_949,
+                sequence_shadowed: 17_949,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let text = matches(&m, false, &Screen::pipe());
+        assert_eq!(line_of(&text, "Lost").as_deref(), Some("nothing"), "{text}");
+        let shadow = line_of(&text, "Sequences").unwrap_or_else(|| panic!("{text}"));
+        assert!(
+            shadow.starts_with(&format!(
+                "{} events were read and judged by every rule over one event;",
+                grouped(17_949)
+            )) && shadow.ends_with("the sequence rules' silence over them says nothing"),
+            "{text}"
+        );
+        // The collector line points only at lines that hold the reason.
+        assert_eq!(
+            line_of(&text, "Collector").as_deref(),
+            Some("not judged running here: the line Sequences says why"),
+            "{text}"
+        );
+        // With a real loss, the Lost line says it as before, and the collector names both lines.
+        let e = m.evaluated.as_mut().unwrap();
+        e.unreadable_lines = 3;
+        let text = matches(&m, false, &Screen::pipe());
+        assert_eq!(
+            line_of(&text, "Lost").as_deref(),
+            Some("3 lines could not be read"),
+            "{text}"
+        );
+        assert_eq!(
+            line_of(&text, "Collector").as_deref(),
+            Some("not judged running here: the lines Sequences and Lost say why"),
+            "{text}"
+        );
+        // An evaluator behind says why on its own line, and a count not judged on its own.
+        let e = m.evaluated.as_mut().unwrap();
+        *e = v1::Evaluated {
+            state: v1::EvaluatorState::Behind as i32,
+            behind: v1::BehindReason::NoWatcher as i32,
+            not_judged: 2,
+            ..Default::default()
+        };
+        let text = matches(&m, false, &Screen::pipe());
+        assert!(line_of(&text, "Sequences").is_none(), "{text}");
+        assert_eq!(
+            line_of(&text, "Collector").as_deref(),
+            Some("not judged running here: the lines Evaluator and Undecided say why"),
+            "{text}"
+        );
+        // A message that holds no reason is not said to hold one.
+        m.evaluated = Some(v1::Evaluated {
+            state: v1::EvaluatorState::Current as i32,
+            ..Default::default()
+        });
+        let text = matches(&m, false, &Screen::pipe());
+        assert_eq!(
+            line_of(&text, "Collector").as_deref(),
+            Some("not judged running here, for a reason this answer does not give"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2691,10 +2814,7 @@ mod tests {
         let undecided = |m: &v1::Matches, not_judged: u64| {
             let mut m = m.clone();
             m.evaluated.as_mut().unwrap().not_judged = not_judged;
-            let text = matches(&m, false, &Screen::pipe());
-            (text.lines())
-                .find(|l| l.trim_start().starts_with("Undecided"))
-                .map(|l| l.trim_start()["Undecided".len()..].trim().to_string())
+            line_of(&matches(&m, false, &Screen::pipe()), "Undecided")
         };
         assert_eq!(undecided(&m, 0), None);
         let said = ": a field of the parent they read is not known";

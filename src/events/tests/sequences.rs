@@ -510,7 +510,7 @@ fn an_answer_that_covers_a_line_judged_in_a_shadow_says_so_and_is_not_quiet_for_
             width: None,
         },
     );
-    assert!(text.contains("16 events were judged where a step of a sequence may have been lost"));
+    assert!(text.contains("  Sequences    16 events were read and judged by every rule"));
     // The next answer covers no line in a shadow.
     let after = answer.continue_after.clone().unwrap();
     let next = ask(rules, &dir.join("store.db"), &root, Some(&after));

@@ -345,7 +345,7 @@ fn predicate_label(p: &str) -> String {
         "known_as" => "Known as".to_string(),
         "signed_by" => "Signed by".to_string(),
         "watched_as" => "Watched as".to_string(),
-        "holds_autorun_point" => "Runs by itself".to_string(),
+        "holds_autorun_point" => "Can run code".to_string(),
         "runs_os" => "System".to_string(),
         "runs_kernel" => "Kernel".to_string(),
         "runs_platform" => "Platform".to_string(),
@@ -384,6 +384,26 @@ fn beside(values: &[String]) -> String {
         [one] => Name::given(one).bare(),
         all => names(all, ", "),
     }
+}
+
+/// The places held where a tool can run code by itself: those this version reads, then those a
+/// reading in the message names as having no reader, said as not read.
+fn points_said(k: &v1::Known, values: &[String]) -> String {
+    let unread = |v: &String| {
+        k.coverage.iter().flat_map(|c| &c.lacks).any(|l| {
+            [crate::autorun::OTHER_WAY, crate::autorun::OTHER_HOME].contains(&l.what.as_str())
+                && l.name_text.as_ref() == Some(v)
+        })
+    };
+    let (unread, read): (Vec<String>, Vec<String>) = values.iter().cloned().partition(unread);
+    let mut said = Vec::new();
+    if !read.is_empty() {
+        said.push(beside(&read));
+    }
+    if !unread.is_empty() {
+        said.push(format!("not read by this version: {}", beside(&unread)));
+    }
+    said.join("; ")
 }
 
 /// What the store holds of the thing, one labelled line a kind: where it is, its own facts, the
@@ -425,8 +445,13 @@ fn known_lines(screen: &Screen, k: &v1::Known, what: &str) -> Vec<(String, Strin
             None => said.push((label, vec![value])),
         }
     }
+    let points = predicate_label(crate::autorun::HOLDS);
     for (label, values) in said {
-        lines.push((label, beside(&values)));
+        let value = match label == points {
+            true => points_said(k, &values),
+            false => beside(&values),
+        };
+        lines.push((label, value));
     }
     if !k.same_as.is_empty() {
         let names: Vec<String> = k.same_as.iter().map(|e| name_of(&e.id_text)).collect();
@@ -1971,6 +1996,61 @@ mod tests {
     }
 
     #[test]
+    fn a_place_that_can_run_code_and_is_not_read_is_never_said_to_run_and_is_said_not_read() {
+        let mut k = project("~/dev/shop", v1::Presence::Held, true);
+        let shop = "checkout:machine:example-host/dev/shop";
+        k.facts = [".vscode/tasks.json", ".git/config"]
+            .map(|point| v1::Fact {
+                subject_text: shop.to_string(),
+                predicate: crate::autorun::HOLDS.to_string(),
+                object_text: point.to_string(),
+                assertions: Vec::new(),
+            })
+            .to_vec();
+        let mut others = reading(
+            crate::autorun::OTHERS_KIND,
+            v1::Completeness::None,
+            Some("not read: .git/config in 1 checkout"),
+        );
+        others.lacks = vec![
+            v1::Lack {
+                what: crate::autorun::OTHER_WAY.to_string(),
+                name_text: Some(".git/config".to_string()),
+            },
+            // A lockfile's lack of the same name says nothing of the place.
+            v1::Lack {
+                what: "lockfile".to_string(),
+                name_text: Some(".vscode/tasks.json".to_string()),
+            },
+        ];
+        k.coverage.push(others);
+        let points = |k: &v1::Known| {
+            let text = known(k, &Screen::pipe());
+            assert!(!text.contains("Runs by itself"), "{text}");
+            (text.lines())
+                .find_map(|l| l.trim_start().strip_prefix("Can run code"))
+                .map(|l| l.trim().to_string())
+        };
+        assert_eq!(
+            points(&k).as_deref(),
+            Some(".vscode/tasks.json; not read by this version: .git/config")
+        );
+        // Only the places no reader reads.
+        k.facts.truncate(1);
+        assert_eq!(points(&k).as_deref(), Some(".vscode/tasks.json"));
+        // A place in the home folder, named by its own reading.
+        k.facts[0].object_text = ".codex/config.toml".to_string();
+        k.coverage[1].lacks = vec![v1::Lack {
+            what: crate::autorun::OTHER_HOME.to_string(),
+            name_text: Some(".codex/config.toml".to_string()),
+        }];
+        assert_eq!(
+            points(&k).as_deref(),
+            Some("not read by this version: .codex/config.toml")
+        );
+    }
+
+    #[test]
     fn what_the_store_holds_is_said_in_a_person_s_words() {
         let mut k = project("~/dev/shop/web", v1::Presence::Held, true);
         let part = "component:checkout:machine:example-host/dev/shop/npm/@scope/left-pad";
@@ -2014,12 +2094,12 @@ mod tests {
         ];
         let text = known(&k, &Screen::pipe());
         for said in [
-            "Where            ~/dev/shop\n",
-            "On               example-host\n",
-            "Runs by itself   .vscode/tasks.json\n",
-            "Packages         1: \"@scope/left-pad\" \"1.3.0\"\n",
-            "Files            1: \".vscode/tasks.json\" (task run when the project folder is opened)\n",
-            "Declared in      package-lock.json\n",
+            "Where          ~/dev/shop\n",
+            "On             example-host\n",
+            "Can run code   .vscode/tasks.json\n",
+            "Packages       1: \"@scope/left-pad\" \"1.3.0\"\n",
+            "Files          1: \".vscode/tasks.json\" (task run when the project folder is opened)\n",
+            "Declared in    package-lock.json\n",
         ] {
             assert!(text.contains(said), "{said}{text}");
         }
