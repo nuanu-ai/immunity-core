@@ -279,7 +279,7 @@ The section on program starts of the page `immunity view` writes shows the start
 
 Counted over SigmaHQ at `d7c9da1`, `elastic/detection-rules` at `032ac5e` and `elastic/protections-artifacts` at `a87715d`, for macOS:
 
-- Connections. `eslogger` has no network event. No Sigma rule for macOS needs one. Of Elastic's 185 detection rules for macOS, 19 of the 145 written in EQL involve the network; of its 278 behaviour rules, 38 do. Seeing every connection needs a network extension signed with Apple's permission.
+- Connections. `eslogger` has no network event. No Sigma rule for macOS needs one. Of Elastic's 185 detection rules for macOS, 23 of the 145 written in EQL involve the network, 19 of them sequences; of its 278 behaviour rules, 38 do. Seeing every connection needs a network extension signed with Apple's permission.
 - A process identity that survives a reused pid (Elastic's `entity_id`), required by 125 of Elastic's rules, mostly as the key of a sequence. The collector keeps what tells processes apart, the pid with its version and the start time. Immunity Core evaluates sequences and keys one by a process with its pid and start time in place of `process.entity_id` (see [Sequences](#sequences)), but gives no rule an `entity_id` to match on.
 - Whether a signature is trusted (`code_signature.trusted`), which `eslogger` does not give. The signer and the code-signing flags are recorded. The three of Elastic's rules for macOS that read `code_signature.signing_id` also read `code_signature.trusted`, so keeping the signer of a file event's program opens none of them.
 - `fork`, required by 5 of Elastic's behaviour rules.
