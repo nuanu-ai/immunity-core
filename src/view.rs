@@ -756,34 +756,6 @@ dl.facts dd .w { font: 12px/20px var(--font); }
 .vr .att.now { color: var(--now-ink); }
 .in .c { font: var(--data); color: var(--t2); overflow-wrap: anywhere; min-width: 0; }
 
-/* What is watched: a row per kind of place, grouped; the state is coverage alone. */
-.wt { overflow-x: auto; }
-.wr { display: grid; grid-template-columns: minmax(0, 1fr) 152px 96px 240px 64px; column-gap: 16px; align-items: start;
-  padding: 8px 12px; border-bottom: 1px solid var(--sep); min-height: 36px; }
-.wr.wh { font: var(--caption); color: var(--t2); padding-top: 12px; }
-.wr .wn { text-align: right; font-variant-numeric: tabular-nums; }
-.wr .wl { color: var(--t2); text-align: right; font-variant-numeric: tabular-nums; }
-.wr .wc { color: var(--t2); }
-.wg { font: 600 12px/16px var(--font); color: var(--t2); padding: 16px 12px 8px; margin: 0; }
-/* Green read; orange hollow a fault; grey none here or a count; grey hollow never checked. */
-.dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--quiet); vertical-align: 1px; margin-right: 4px; }
-.dot.calm { background: var(--calm); }
-.dot.off { background: transparent; box-shadow: inset 0 0 0 1px var(--quiet); }
-.dot.off.look { box-shadow: inset 0 0 0 1.5px var(--look); }
-/* The kinds of place that hold nothing, read in full, folded into one line of their names. */
-.kn { padding: 8px 12px; margin: 0; font: var(--caption); color: var(--t2); border-bottom: 1px solid var(--sep); }
-.kn strong { font-weight: 600; }
-
-/* What this version does not read here, src/not_read_here.rs: collapsed, its heading the control. */
-#not-read-here details { margin: 0; }
-#not-read-here summary { list-style: none; }
-#not-read-here summary::-webkit-details-marker { display: none; }
-#not-read-here summary::before { content: "\25B8"; color: var(--t3); }
-#not-read-here details[open] summary::before { content: "\25BE"; }
-ul.limits { list-style: none; padding: 0; margin: 0; }
-ul.limits li { padding: 8px 12px; border-bottom: 1px solid var(--sep); overflow-wrap: anywhere; }
-ul.limits .advice { display: block; }
-
 /* As it happens: src/happens.rs. */
 #as-it-happens .live { margin-left: auto; font: var(--caption); color: var(--t2); font-variant-numeric: tabular-nums; }
 #as-it-happens .first { padding: 16px 12px 0; color: var(--t2); margin: 0; }
@@ -837,17 +809,77 @@ ul.limits .advice { display: block; }
 .tip .td { margin-top: 4px; }
 .tip .ts { margin-top: 4px; color: var(--t2); }
 
-/* Could not be read: each thing a row, who can act on it beside what it is, what its source
-   said, what it means and what to do. */
-#not-read article.item { display: grid; grid-template-columns: 152px minmax(0, 1fr); column-gap: 16px; padding: 12px; border-top: 0; border-bottom: 1px solid var(--sep); }
-#not-read article.item > * { min-width: 0; }
-#not-read .who { font: var(--caption); color: var(--t2); margin: 2px 0 0; }
+/* What is read, Could not be read and the end of the page (src/pages/read.rs, not_read.rs,
+   src/not_read_here.rs): one grid of a label, the text, and a state or a command. */
+.sw { display: grid; grid-template-columns: 148px minmax(0, 1fr) 184px; column-gap: 20px; align-items: baseline;
+  padding: 12px; margin: 0; border-bottom: 1px solid var(--sep); }
+.sw > * { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.swl { font-weight: 600; }
+.swm { color: var(--t2); }
+.swr { text-align: right; }
+/* A row with nothing on the right gives its text the width of both. */
+.sw > .swm:last-child { grid-column: 2 / -1; }
+/* The table of every kind, folded. */
+details.kinds { margin: 0; }
+details.kinds > summary { list-style: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 12px;
+  color: var(--link); border-bottom: 1px solid var(--sep); }
+details.kinds > summary::-webkit-details-marker { display: none; }
+details.kinds > summary::before { content: "\25B8"; color: var(--t3); margin-right: -4px; }
+details.kinds[open] > summary::before { content: "\25BE"; }
+details.kinds > summary .n { font: var(--caption); color: var(--t2); }
+/* A row per kind of place; the state is coverage alone. */
+.wt { overflow-x: auto; }
+.wr { display: grid; grid-template-columns: minmax(0, 1fr) 112px 96px 216px 112px; column-gap: 16px; align-items: start;
+  padding: 8px 12px; border-bottom: 1px solid var(--sep); min-height: 36px; }
+.wr.wh { font: var(--caption); color: var(--t2); padding-top: 12px; }
+.wr .wn { text-align: right; font-variant-numeric: tabular-nums; }
+.wr .wl { color: var(--t2); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wr .wc { color: var(--t2); }
+.wg { font: 600 12px/16px var(--font); color: var(--t2); padding: 16px 12px 8px; margin: 0; }
+/* Green read; orange hollow a fault; grey none here or a count; grey hollow never checked. */
+.dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--quiet); vertical-align: 1px; margin-right: 4px; }
+.dot.calm { background: var(--calm); }
+.dot.off { background: transparent; box-shadow: inset 0 0 0 1px var(--quiet); }
+.dot.off.look { box-shadow: inset 0 0 0 1.5px var(--look); }
+/* The kinds of place that hold nothing, read in full, folded into one line of their names. */
+.kn { padding: 8px 12px; margin: 0; font: var(--caption); color: var(--t2); border-bottom: 1px solid var(--sep); }
+.kn strong { font-weight: 600; }
+/* Could not be read: who can act, what and why, the command. */
+#not-read .who { font: var(--caption); color: var(--t2); }
 #not-read .who.you { color: var(--look-ink); }
+#not-read .swm { color: var(--t1); }
 #not-read h3 { margin: 0 0 4px; }
-#not-read p { margin: 4px 0 0; }
+#not-read .swm p { margin: 4px 0 0; }
+#not-read .swm .advice { color: var(--t2); }
 #not-read ul.readings { list-style: none; padding: 0; }
+#not-read .cmd { white-space: nowrap; }
+#not-read .cmd .mono { user-select: all; }
+/* What this version does not read here: collapsed, its heading the control. */
+#not-read-here details { margin: 0; }
+#not-read-here summary { list-style: none; }
+#not-read-here summary::-webkit-details-marker { display: none; }
+#not-read-here summary::before { content: "\25B8"; color: var(--t3); }
+#not-read-here details[open] summary::before { content: "\25BE"; }
+ul.limits { list-style: none; padding: 0; margin: 0; grid-column: 2 / -1; color: var(--t1); }
+ul.limits li { padding: 0 0 8px; }
+ul.limits li:last-child { padding-bottom: 0; }
+ul.limits .advice { display: block; color: var(--t2); }
 footer.links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: var(--section); padding: 16px 12px 0; border-top: 1px solid var(--sep); }
 .wfoot { font: var(--caption); color: var(--t2); padding: 8px 12px 0; margin: 0; }
+@media (max-width: 760px) {
+  .wr.wh { display: none; }
+  .wr { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
+  .wr .wn { grid-row: 1; grid-column: 2; }
+  .wr .wh2 { grid-row: 2; grid-column: 1; }
+  .wr .wl { grid-row: 2; grid-column: 2; }
+  .wr .wc { grid-column: 1 / -1; }
+}
+@media (max-width: 640px) {
+  .sw { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
+  .sw > .swm, .sw > .swm:last-child { grid-column: 1 / -1; order: 3; }
+  /* A command goes under the words it ends. */
+  #not-read .swr { grid-column: 1 / -1; order: 4; text-align: left; }
+}
 
 @media (max-width: 820px) {
   .mast { grid-template-columns: minmax(0, 1fr) 292px; column-gap: 28px; }
@@ -883,12 +915,7 @@ footer.links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: var(--
   .scroll td { font: var(--caption); color: var(--t2); }
   .scroll td:first-child { font: var(--body); color: var(--t1); }
   .scroll td.mono:first-child { font: var(--data); }
-  .wr.wh { display: none; }
-  .wr { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
-  .wr .wh2, .wr .wc { grid-column: 1 / -1; }
-  .wr .wn { grid-row: 1; grid-column: 2; }
-  .wr .wl { display: none; }
-  .stats, #not-read article.item { grid-template-columns: minmax(0, 1fr); }
+  .stats { grid-template-columns: minmax(0, 1fr); }
   .rr { grid-template-columns: minmax(0, 1fr) auto; }
   .rr .rl, .rr.rh { display: none; }
   .tactic { grid-template-columns: minmax(0, 1fr); }
