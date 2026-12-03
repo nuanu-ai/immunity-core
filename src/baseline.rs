@@ -119,6 +119,20 @@ pub fn past_checkouts(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
     .collect()
 }
 
+/// The deepest checkout the store ever knew on `machine` that holds `path`, as ids name its
+/// path (the part after `<machine>/` in `past_checkouts`).
+pub fn deepest_checkout<'a>(
+    known: &'a BTreeSet<String>,
+    machine: &str,
+    path: &str,
+) -> Option<&'a str> {
+    known
+        .iter()
+        .filter_map(|c| c.strip_prefix(machine)?.strip_prefix('/'))
+        .filter(|rel| under(path, rel))
+        .max_by_key(|rel| rel.len())
+}
+
 /// A physical path, or one selected part of it. Only the public name combines the two.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Unit {

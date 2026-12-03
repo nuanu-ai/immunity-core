@@ -904,31 +904,31 @@ pub fn is_finding_id(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// The rules whose findings about files of one folder are one group, answered by one command
-/// (`group`). A hooks folder is written as a whole by one tool, so its files changed together
-/// have one cause. The folder of launch agents, the SSH folder and the home folder are shared
-/// places, where neighbours need not have one cause, so their rules are not here.
+/// The rules whose findings about files of one checkout or folder seen changed in the same check
+/// are one group (`group`). The folder of launch agents, the SSH folder and the home folder are
+/// shared places, where neighbours need not belong together, so their rules are not here.
 const GROUPED: [&str; 1] = ["watched.git-hook"];
 
 /// What the findings of one group share, as the store holds them: the rule, the machine, the
-/// kind of change and the folder that holds the file (`baseline::parent`). `None` for a finding
-/// of a rule not in `GROUPED`, the response layer's included, and for one whose subject holds
-/// `#` anywhere: the store's id joins a path and a part of a file with `#` and does not escape
-/// one in a name, so where such a subject splits is not known. `None` too for a file a row of
-/// the table reads, such as a hook manager's configuration or Husky's script: only a hook of a
-/// hooks folder is in a group. The finding does not keep which reader read its file, so its
-/// path says it (`autorun::read_as_git_command`).
-pub fn group(i: &Item) -> Option<[&str; 4]> {
-    if i.about.contains('#') {
+/// kind of change, the place that holds the file (the deepest checkout the store knows, or the
+/// folder that holds the file when it is in no checkout), and the check that saw the change
+/// (`last_seen_run`). `None` for a finding of a rule not in `GROUPED`, the response layer's
+/// included; for one whose subject holds `#` anywhere (the store's id joins a path and a part of
+/// a file with `#` and does not escape one in a name, so where such a subject splits is not
+/// known); and for one first seen in an earlier check (`first_seen_run != last_seen_run`), so an
+/// unanswered change from an earlier check never rides inside a later check's row.
+pub fn group(i: &Item) -> Option<[&str; 5]> {
+    if i.about.contains('#') || i.first_seen_run != i.last_seen_run {
         return None;
     }
     let (machine, unit) = crate::known::place_of(&i.about)?;
-    if autorun::read_as_git_command(unit) {
-        return None;
-    }
     let rule = GROUPED.into_iter().find(|r| *r == i.rule)?;
     let change = i.change.as_deref()?;
-    Some([rule, machine, change, crate::baseline::parent(unit)])
+    let place = i
+        .checkout
+        .as_deref()
+        .unwrap_or_else(|| crate::baseline::parent(unit));
+    Some([rule, machine, change, place, i.last_seen_run.as_str()])
 }
 
 /// The key a client groups findings by, equal for the findings of one group (`group`): `g` and
@@ -1151,6 +1151,9 @@ pub struct Found {
     /// `not_read` entry in the journal's order, kept here. For a `verdict.suspicious` finding, the same of
     /// the finding its opening verdict named (`judged_as_read`). `None` otherwise.
     pub unread_at: Option<i64>,
+    /// The deepest checkout the store knows on the same machine that holds `about`, as ids name
+    /// its path (`baseline::deepest_checkout`); `None` when `about` lies in no known checkout.
+    pub checkout: Option<String>,
 }
 
 /// Whether a finding whose `expected` mark has ended is open again, over a row of `finding`: it
@@ -1180,6 +1183,7 @@ fn state_at(state: String, until: Option<i64>, again: bool, now: i64) -> String 
 /// Every finding, newest first.
 pub fn all(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Found>> {
     let this = This::of(conn, this_machine(conn)?)?;
+    let checkouts = crate::baseline::past_checkouts(conn)?;
     let mut affecting: Option<Vec<crate::vulnerabilities::Affecting>> = None;
     let mut kept: Option<std::collections::BTreeMap<String, crate::vulnerabilities::Kept>> = None;
     conn.prepare(&format!(
@@ -1217,6 +1221,11 @@ pub fn all(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Found>> {
             (r.get(3)?, r.get(9)?, r.get(11)?, r.get(7)?);
         let again = r.get::<_, Option<bool>>(17)?.unwrap_or(false);
         let about: String = r.get(2)?;
+        let checkout = crate::known::place_of(&about)
+            .and_then(|(machine, unit)| {
+                crate::baseline::deepest_checkout(&checkouts, machine, unit)
+            })
+            .map(str::to_string);
         // Where it is installed, as the reader wrote it: under the home folder when it does
         // not start at the root.
         let installed: Option<String> = r.get(12)?;
@@ -1247,6 +1256,7 @@ pub fn all(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Found>> {
             sampled: None,
             verdicts: None,
             unread_at: r.get(16)?,
+            checkout,
         })
     })?
     .map(|f| {
@@ -1489,16 +1499,17 @@ fn shown(f: &Found, id: &str) -> bool {
 }
 
 /// The findings named, in order, once the whole set is checked to be answered by one command:
-/// one finding; the pair, a rule's finding and the response layer's `verdict.suspicious` finding
-/// of that rule about the same thing (`one_thing`, as the page folds them into one row); or
-/// findings that all share one `group`. Refused, naming the id that does not fit: an id the
-/// store has no finding for, one named twice, and one of another group than the first, a
-/// finding of no group included. The pair is checked by rule and thing, not by occurrence:
-/// each answer then refuses a finding it cannot answer. Returns whether the set is the pair.
-/// Nothing is written here.
+/// every id must exist in the store and none may be named twice. For `seen` and `reopen`, which
+/// hide nothing that happens later, any named findings are accepted. For `expected`, which hides
+/// a finding for its days whatever changes meanwhile, the set must be one finding, the pair (a
+/// rule's finding and the response layer's `verdict.suspicious` finding of that rule about the
+/// same thing, `one_thing`, as the page folds them into one row), or findings that all share one
+/// `group`. The pair is checked by rule and thing, not by occurrence: each answer then refuses a
+/// finding it cannot answer. Returns whether the set is the pair. Nothing is written here.
 pub fn together<'a>(
     all: &'a [Found],
     ids: &[&str],
+    act: &Act,
 ) -> Result<(Vec<&'a Found>, bool), Box<dyn std::error::Error>> {
     let mut named: Vec<&Found> = Vec::new();
     for (n, id) in ids.iter().enumerate() {
@@ -1518,12 +1529,14 @@ pub fn together<'a>(
         [a, b] => one_thing(a, b) || one_thing(b, a),
         _ => false,
     };
-    let first = group(&items[0]);
-    if let Some(odd) = items[1..]
-        .iter()
-        .find(|i| !pair && (first.is_none() || group(i) != first))
-    {
-        return Err(refused(Refused::NotTogether(odd.id.clone())));
+    if matches!(act, Act::Answer(Answer::Expected { .. })) {
+        let first = group(&items[0]);
+        if let Some(odd) = items[1..]
+            .iter()
+            .find(|i| !pair && (first.is_none() || group(i) != first))
+        {
+            return Err(refused(Refused::NotTogether(odd.id.clone())));
+        }
     }
     Ok((named, pair))
 }
@@ -1754,7 +1767,7 @@ impl std::fmt::Display for Refused {
             }
             Refused::NotTogether(_) => write!(
                 f,
-                "the finding named by --with cannot be answered with the others: answered together are the pair, a rule's finding and the response layer's verdict.suspicious finding of that rule about the same thing, or findings of one group, as group names it"
+                "the finding named by --with cannot be marked expected with the others: marked expected together are the pair, a rule's finding and the response layer's verdict.suspicious finding of that rule about the same thing, or findings of one group, as group names it"
             ),
             Refused::Twice(_) => write!(f, "the same finding is named twice: name each once"),
             Refused::With(_, r) => write!(f, "about the finding named by --with: {r}"),
@@ -1793,6 +1806,9 @@ pub struct Item {
     pub change: Option<String>,
     pub first_seen: Option<i64>,
     pub last_seen: Option<i64>,
+    pub first_seen_run: String,
+    pub last_seen_run: String,
+    pub checkout: Option<String>,
     pub words: Words,
     /// What the source says, such as why a machine could not be reached.
     pub value: Option<String>,
@@ -2099,6 +2115,9 @@ fn published_item(f: &Found, l: &'static crate::sigma::Loaded) -> Option<Item> {
         change: f.change.clone(),
         first_seen: Some(f.first_seen.0),
         last_seen: Some(f.last_seen.0),
+        first_seen_run: f.first_seen.1.clone(),
+        last_seen_run: f.last_seen.1.clone(),
+        checkout: f.checkout.clone(),
         words,
         // The rule's title with its authors: wherever the finding is shown, the page and the
         // app's card included, the authors travel with it, as the Detection Rule License asks.
@@ -2165,6 +2184,9 @@ fn verdict_item(f: &Found, subject: &str) -> Item {
         change: f.change.clone(),
         first_seen: Some(f.first_seen.0),
         last_seen: Some(f.last_seen.0),
+        first_seen_run: f.first_seen.1.clone(),
+        last_seen_run: f.last_seen.1.clone(),
+        checkout: f.checkout.clone(),
         words: crate::verdict::words(f.verdicts.as_ref()),
         value: Some(value),
         place: Some(f.place.clone()),
@@ -2205,6 +2227,9 @@ fn kept_item(f: &Found) -> Item {
         change: f.change.clone(),
         first_seen: Some(f.first_seen.0),
         last_seen: Some(f.last_seen.0),
+        first_seen_run: f.first_seen.1.clone(),
+        last_seen_run: f.last_seen.1.clone(),
+        checkout: f.checkout.clone(),
         words: KEPT_WORDS,
         value: f.became.clone(),
         place: Some(f.place.clone()),
@@ -2274,6 +2299,9 @@ pub fn item(f: &Found) -> Item {
         change: f.change.clone(),
         first_seen: Some(f.first_seen.0),
         last_seen: Some(f.last_seen.0),
+        first_seen_run: f.first_seen.1.clone(),
+        last_seen_run: f.last_seen.1.clone(),
+        checkout: f.checkout.clone(),
         words: if let Some(at) = f.unread_at {
             not_read_words(r.kind, at)
         } else if r.kind == indicators::MATCHED && f.sampled.is_some() {
@@ -2541,6 +2569,7 @@ mod tests {
             sampled: None,
             verdicts: None,
             unread_at: None,
+            checkout: None,
         };
         let silent = super::item(&found(
             "elastic-behaviour:2ed9c6bf-025e-4edf-a9ec-1493d0bb4f81",
@@ -2588,6 +2617,7 @@ mod tests {
             sampled: None,
             verdicts: None,
             unread_at: None,
+            checkout: None,
         };
         let mut items = vec![
             super::item(&found("a-high-unsure", "lockfiles.malicious-name-removed")),
@@ -2632,6 +2662,7 @@ mod tests {
                 ..Default::default()
             }),
             unread_at: None,
+            checkout: None,
         };
         let item = |rule: &str, about: &str| super::item(&found(rule, about));
         let padding = "sigma:95361ce5-c891-4b0a-87ca-e24607884a96";
@@ -2684,6 +2715,7 @@ mod tests {
             sampled: None,
             verdicts: None,
             unread_at: unread_only.then_some(86_400),
+            checkout: None,
         };
         let rule = "watched.authentication";
         let judged = format!("verdict.suspicious:{rule}");

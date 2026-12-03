@@ -118,17 +118,27 @@ pub(crate) fn urgent_cell(count: u64, urgent: u64) -> String {
     }
 }
 
-/// How many need a look, never without how many of them are urgent.
-pub(crate) fn needing(total: u64, urgent: u64) -> String {
+/// How many need a look, never without how many of them are urgent. When a group joins several
+/// findings, the grouped count comes first and the count of findings beside.
+pub(crate) fn needing(n: &v1::NeedsALook) -> String {
+    let shown_total = n.grouped_total.unwrap_or(n.total);
+    let shown_urgent = n.urgent_grouped_total.unwrap_or(n.urgent_total);
+    let beside = if shown_total != n.total {
+        format!(" ({})", count(n.total, "finding", "findings"))
+    } else {
+        String::new()
+    };
+    let urgent = match shown_urgent {
+        0 => "none urgent".to_string(),
+        u if u != n.urgent_total => format!(
+            "{} urgent ({})",
+            grouped(u),
+            count(n.urgent_total, "finding", "findings")
+        ),
+        u => format!("{} urgent", grouped(u)),
+    };
     let (needs, need) = ("thing needs a look", "things need a look");
-    format!(
-        "{}, {}",
-        count(total, needs, need),
-        match urgent {
-            0 => "none urgent".to_string(),
-            u => format!("{} urgent", grouped(u)),
-        }
-    )
+    format!("{}{beside}, {urgent}", count(shown_total, needs, need))
 }
 
 /// A machine as a person names it: an entity id's type and machine prefix left out.
@@ -889,20 +899,32 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
     // nothing to look at, by the headline; and what is not known.
     let (said, style, own_right) = if findings {
         let n = look.cloned().unwrap_or_default();
-        let urgent = match n.urgent_total {
-            0 => String::new(),
-            u => format!(" · {} urgent", grouped(u)),
-        };
-        let style = if n.urgent_total > 0 { RED } else { YELLOW };
         // Never fewer than the message lists, by item or by rule.
         let total = n
             .total
             .max(n.items.len() as u64)
             .max(n.by_rule.iter().map(|g| g.count).sum());
+        let shown_total = n.grouped_total.unwrap_or(total);
+        let shown_urgent = n.urgent_grouped_total.unwrap_or(n.urgent_total);
+        let beside = if shown_total != total {
+            format!(" ({})", count(total, "finding", "findings"))
+        } else {
+            String::new()
+        };
+        let urgent = match shown_urgent {
+            0 => String::new(),
+            u if u != n.urgent_total => format!(
+                " · {} urgent ({})",
+                grouped(u),
+                count(n.urgent_total, "finding", "findings")
+            ),
+            u => format!(" · {} urgent", grouped(u)),
+        };
+        let style = if n.urgent_total > 0 { RED } else { YELLOW };
         (
             format!(
-                "● {}{urgent}",
-                count(total, "thing needs a look", "things need a look")
+                "● {}{beside}{urgent}",
+                count(shown_total, "thing needs a look", "things need a look")
             ),
             style.bold(),
             checking(checked(screen, s)),
@@ -1705,7 +1727,7 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
         )),
         Some(n) => lines.push((
             "Needs a look",
-            needing(n.total, n.urgent_total),
+            needing(n),
             if n.total > 0 { RED } else { PLAIN },
         )),
     }
@@ -2121,7 +2143,7 @@ pub fn findings(f: &v1::Findings, all: bool, screen: &Screen) -> String {
                 let r = l.finding.clone().unwrap_or_default();
                 let mut row = vec![match n {
                     1 => Cell::new(r.id.clone(), DIM),
-                    n => Cell::new(count(n, "finding", "findings"), BOLD),
+                    n => Cell::new(count(n, "file", "files"), BOLD),
                 }];
                 if with_state {
                     row.push(Cell::plain(words::<v1::FindingState>(r.state)));
@@ -2186,14 +2208,39 @@ pub fn findings(f: &v1::Findings, all: bool, screen: &Screen) -> String {
                 }
                 // Every id whole, under the line, so the folder ends its own line as a path does
                 // and the ids' lines hold nothing from the Mac: one line in a pipe, wrapped on a
-                // terminal.
+                // terminal. Open folded rows are followed by the one `seen` command that answers
+                // every id of the row.
                 let ids: Vec<String> = line
                     .iter()
                     .map(|l| l.finding.as_ref().map_or(String::new(), |r| r.id.clone()))
                     .collect();
                 let width = screen.fits().map(|w| w.saturating_sub(6));
+                for l in screen::wrap("seen changed in the same check", width) {
+                    out.push(format!("      {}", screen.paint(DIM, &l)));
+                }
                 for l in screen::wrap(&ids.join(", "), width) {
                     out.push(format!("      {}", screen.paint(DIM, &l)));
+                }
+                if is_open(line[0]) {
+                    let mut cmd = format!(
+                        "immunity finding {} seen",
+                        crate::text::shell_word_or(&ids[0], "<id>")
+                    );
+                    for id in &ids[1..] {
+                        cmd.push_str(&format!(
+                            " --with {}",
+                            crate::text::shell_word_or(id, "<id>")
+                        ));
+                    }
+                    cmd.push_str(&format!(" --journal-seq {}", f.journal_seq));
+                    // A line that is not the last ends in the shell's continuation, so the
+                    // lines pasted into a shell are one command and never a shorter one.
+                    let parts = screen::wrap(&cmd, width.map(|w| w.saturating_sub(2)));
+                    let last = parts.len().saturating_sub(1);
+                    for (k, l) in parts.iter().enumerate() {
+                        let more = if k < last { " \\" } else { "" };
+                        out.push(format!("      {}{more}", screen.paint(CYAN, l)));
+                    }
                 }
             }
         }
@@ -2466,6 +2513,7 @@ pub(crate) mod tests {
                         ..group("kept.rule", v1::Level::Unspecified, 546, 0)
                     },
                 ],
+                ..Default::default()
             }),
             this_mac: Some(v1::ThisMac {
                 state: v1::ThisMacState::WatchedInPart as i32,
@@ -3186,14 +3234,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_folded_line_counts_the_findings_it_names_and_names_each_by_its_whole_id() {
-        let folder = Some("~/dev/shop/.git/hooks");
+    fn a_folded_line_prints_files_same_check_each_id_and_the_seen_command_for_an_open_group() {
+        let folder = Some("~/dev/shop");
         let mut list: Vec<v1::ListedFinding> = (0..14)
             .map(|i| hook(i, Some("g1"), folder, false))
             .collect();
         // A group of one is an ordinary row.
-        list.push(hook(20, Some("g2"), Some("~/dev/cart/.git/hooks"), false));
-        let f = list_of(list);
+        list.push(hook(20, Some("g2"), Some("~/dev/cart"), false));
+        let mut f = list_of(list);
+        f.journal_seq = 42;
         for screen in screens() {
             let text = visible(&findings(&f, false, &screen));
             // The heading counts findings, and says the lines too.
@@ -3201,19 +3250,26 @@ pub(crate) mod tests {
                 text.contains("Script git runs by itself changed   15 findings in 2 lines"),
                 "{text}"
             );
-            // Every id whole, once; the folded line says how many, and no more nor fewer.
-            for l in &f.findings {
+            // Every id of the open folded group appears twice: once in the id list and once in
+            // the `seen` command; the group of one appears once.
+            for l in &f.findings[..14] {
                 let id = &l.finding.as_ref().unwrap().id;
-                assert_eq!(text.matches(id.as_str()).count(), 1, "{id}\n{text}");
+                assert_eq!(text.matches(id.as_str()).count(), 2, "{id}\n{text}");
             }
-            // The folder ends its line, as a path does; the ids are on the lines under it and
-            // nothing else is, one line in a pipe.
+            assert_eq!(text.matches("f0000000014").count(), 1, "{text}");
+            // The folder ends its line, as a path does; under it come the same-check note, the
+            // ids, and the `seen` command (never `expected`).
             let lines: Vec<&str> = text.lines().collect();
             let k = lines
                 .iter()
-                .position(|l| *l == "    14 findings  added  ~/dev/shop/.git/hooks")
+                .position(|l| *l == "    14 files     added  ~/dev/shop")
                 .unwrap_or_else(|| panic!("{text}"));
-            let under: Vec<&str> = lines[k + 1..]
+            assert_eq!(
+                lines[k + 1],
+                "      seen changed in the same check",
+                "{text}"
+            );
+            let under: Vec<&str> = lines[k + 2..]
                 .iter()
                 .take_while(|l| l.starts_with("      f"))
                 .copied()
@@ -3228,15 +3284,53 @@ pub(crate) mod tests {
             if !screen.terminal {
                 assert_eq!(under.len(), 1, "{text}");
             }
+            let cmd_lines: Vec<&str> = lines[k + 2 + under.len()..]
+                .iter()
+                .take_while(|l| l.starts_with("      "))
+                .copied()
+                .collect();
+            // Pasted into a shell the lines are one command: each but the last ends in the
+            // shell's continuation, so no line is a shorter command of its own.
+            let (last, wrapped) = cmd_lines.split_last().unwrap_or_else(|| panic!("{text}"));
+            assert!(wrapped.iter().all(|l| l.ends_with(" \\")), "{text}");
+            assert!(!last.ends_with('\\'), "{text}");
+            if let Some(width) = screen.fits() {
+                assert!(!wrapped.is_empty(), "{text}");
+                assert!(
+                    cmd_lines.iter().all(|l| l.chars().count() <= width),
+                    "{text}"
+                );
+            }
+            let cmd = cmd_lines
+                .iter()
+                .map(|l| l.trim().trim_end_matches('\\').trim())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut expected_cmd = format!("immunity finding {} seen", ids[0]);
+            for id in &ids[1..] {
+                expected_cmd.push_str(&format!(" --with {id}"));
+            }
+            expected_cmd.push_str(" --journal-seq 42");
+            assert_eq!(cmd, expected_cmd, "{text}");
+            assert!(!cmd.contains("expected"), "{cmd}");
             // The group of one: its own id first on its row, with its own place.
             assert!(
                 holding(&text, "f0000000014")[0]
                     .starts_with("    f0000000014  added  \"~/dev/shop/.git/hooks/h20"),
                 "{text}"
             );
-            // Nothing on it answers.
-            assert!(!text.contains("--with"), "{text}");
         }
+        // Answered folded rows do not print a `seen` command.
+        let answered: Vec<v1::ListedFinding> = (0..2)
+            .map(|i| {
+                let mut h = hook(i, Some("g1"), folder, false);
+                h.finding.as_mut().unwrap().state = v1::FindingState::Seen as i32;
+                h
+            })
+            .collect();
+        let text = visible(&findings(&list_of(answered), true, &Screen::pipe()));
+        assert!(text.contains("seen changed in the same check"), "{text}");
+        assert!(!text.contains("--with"), "{text}");
     }
 
     #[test]
@@ -3289,15 +3383,15 @@ pub(crate) mod tests {
             // The folded line an id is named under.
             let line = |id: &str| {
                 let at = text.find(id).unwrap();
-                let head = text[..at].rfind("findings").unwrap();
+                let head = text[..at].rfind("files").unwrap();
                 text[text[..head].rfind('\n').unwrap()..]
                     .lines()
                     .nth(1)
                     .unwrap()
             };
-            assert!(line("f0000000001").contains("2 findings"), "{text}");
+            assert!(line("f0000000001").contains("2 files"), "{text}");
             assert!(line("f0000000001").contains("urgent"), "{text}");
-            assert!(line("f0000000000").contains("3 findings"), "{text}");
+            assert!(line("f0000000000").contains("3 files"), "{text}");
             assert!(!line("f0000000000").contains("urgent"), "{text}");
             // The answered one of the group apart from the open ones.
             let row = |id: &str| holding(&text, id)[0].starts_with(&format!("    {id}  "));
@@ -4311,6 +4405,7 @@ pub(crate) mod tests {
             total: 1 + (0..9).map(|i| 2 + i).sum::<u64>(),
             urgent_total: 5,
             by_rule,
+            ..Default::default()
         });
         let text = status(&s, &Screen::pipe(), false);
         let lines: Vec<&str> = text.lines().collect();
@@ -4490,6 +4585,112 @@ pub(crate) mod tests {
         assert_eq!(before, JSON_GOLDEN);
     }
 
+    #[test]
+    fn when_grouped_and_finding_counts_are_equal_status_and_run_show_one_number_and_both_when_they_differ()
+     {
+        let mut s = calm_status();
+        s.needs_a_look = Some(v1::NeedsALook {
+            total: 2,
+            urgent_total: 0,
+            grouped_total: Some(2),
+            urgent_grouped_total: Some(0),
+            by_rule: vec![group("watched.git-hook", v1::Level::Medium, 2, 0)],
+            ..Default::default()
+        });
+        // Equal counts: one number, exactly as before.
+        let equal_status = status(&s, &Screen::pipe(), false);
+        assert!(
+            equal_status.starts_with("● 2 things need a look   checked "),
+            "{equal_status}"
+        );
+        assert!(!equal_status.contains("(2 findings)"), "{equal_status}");
+        let equal_cov = status(&s, &Screen::pipe(), true);
+        let cov_line = |text: &str| {
+            text.lines()
+                .find_map(|l| l.trim_start().strip_prefix("Needs a look"))
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string()
+        };
+        assert_eq!(
+            cov_line(&equal_cov),
+            "2 things need a look, none urgent",
+            "{equal_cov}"
+        );
+        let equal_run = ran(&s, &Screen::pipe());
+        assert!(
+            equal_run.starts_with("● 2 things need a look"),
+            "{equal_run}"
+        );
+        assert!(!equal_run.contains("(2 findings)"), "{equal_run}");
+        // Measured case: 2 to look at, 18 findings.
+        s.needs_a_look = Some(v1::NeedsALook {
+            total: 18,
+            urgent_total: 0,
+            grouped_total: Some(2),
+            urgent_grouped_total: Some(0),
+            by_rule: vec![
+                group("watched.git-hook", v1::Level::Medium, 17, 0),
+                group("autorun.package-install", v1::Level::Medium, 1, 0),
+            ],
+            ..Default::default()
+        });
+        let grouped_status = status(&s, &Screen::pipe(), false);
+        assert!(
+            grouped_status.starts_with("● 2 things need a look (18 findings)   checked "),
+            "{grouped_status}"
+        );
+        let grouped_cov = status(&s, &Screen::pipe(), true);
+        assert_eq!(
+            cov_line(&grouped_cov),
+            "2 things need a look (18 findings), none urgent",
+            "{grouped_cov}"
+        );
+        let grouped_run = ran(&s, &Screen::pipe());
+        assert!(
+            grouped_run.starts_with("● 2 things need a look (18 findings)"),
+            "{grouped_run}"
+        );
+        // Urgent count grouped too.
+        s.needs_a_look = Some(v1::NeedsALook {
+            total: 20,
+            urgent_total: 3,
+            grouped_total: Some(2),
+            urgent_grouped_total: Some(1),
+            by_rule: vec![group("watched.git-hook", v1::Level::High, 20, 3)],
+            ..Default::default()
+        });
+        let urgent_status = status(&s, &Screen::pipe(), false);
+        assert!(
+            urgent_status
+                .starts_with("● 2 things need a look (20 findings) · 1 urgent (3 findings)"),
+            "{urgent_status}"
+        );
+        let urgent_cov = status(&s, &Screen::pipe(), true);
+        assert_eq!(
+            cov_line(&urgent_cov),
+            "2 things need a look (20 findings), 1 urgent (3 findings)",
+            "{urgent_cov}"
+        );
+        // Equal urgent counts show one urgent number without parenthesis in both status and --coverage.
+        s.needs_a_look = Some(v1::NeedsALook {
+            total: 19,
+            urgent_total: 2,
+            grouped_total: Some(3),
+            urgent_grouped_total: Some(2),
+            by_rule: vec![group("watched.git-hook", v1::Level::High, 19, 2)],
+            ..Default::default()
+        });
+        assert!(
+            status(&s, &Screen::pipe(), false)
+                .starts_with("● 3 things need a look (19 findings) · 2 urgent   checked ")
+        );
+        assert_eq!(
+            cov_line(&status(&s, &Screen::pipe(), true)),
+            "3 things need a look (19 findings), 2 urgent"
+        );
+    }
+
     /// The JSON of the status above, as this build gives it and gave it before its text changed.
-    const JSON_GOLDEN: &str = r#"{"format":0,"answered_at":1794807960,"store_id":null,"running":false,"store":null,"cannot_judge":[],"rules":null,"watching":{"since_at":null,"last_read_at":null,"failed":[{"what":"read","at":1794807780,"detail_text":"busy"}],"cannot_see":[]},"this_mac":{"state":"watched","live":true,"checked_at":1794807780,"live_read_at":null,"watched":[],"fresh":true,"stale_reason":null,"fresh_for_seconds":0,"id_text":null,"name_text":null,"latest_sample":null},"event_level":null,"not_covered":[{"id":"could-not-read","who":"nothing","scope":"","kind":"","title":"1 thing.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["~/a"],"holds_on":"this_mac","examples":[{"name_text":"~/a","reason_text":null}],"class":"failed","fault":true,"watched_kinds":[]},{"id":"not-understood","who":"nothing","scope":"","kind":"","title":"Some files.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["x.lock"],"holds_on":"this_mac","examples":[{"name_text":"x.lock","reason_text":null}],"class":"no_reader","fault":false,"watched_kinds":[]}],"last_run":null,"last_finished_run":null,"estate":null,"watched":null,"threats":null,"vulnerability_data":null,"vulnerabilities":null,"integrity":null,"no_reader_for":null,"coverage":null,"needs_a_look":{"items":[],"total":0,"urgent_total":0,"by_rule":[]},"answers_note":"","answered_outside_app":null,"statements_outside_app":null,"not_computed":[],"journal_seq":null,"login_job_installed":null,"watcher_restarting_since_at":null,"turned_on_at":null,"turned_off_at":null,"turned_on_latest":null,"check_stage":null,"check_stage_started_at":null,"headline":"in_part","headline_because":["watcher","not_covered"]}"#;
+    const JSON_GOLDEN: &str = r#"{"format":0,"answered_at":1794807960,"store_id":null,"running":false,"store":null,"cannot_judge":[],"rules":null,"watching":{"since_at":null,"last_read_at":null,"failed":[{"what":"read","at":1794807780,"detail_text":"busy"}],"cannot_see":[]},"this_mac":{"state":"watched","live":true,"checked_at":1794807780,"live_read_at":null,"watched":[],"fresh":true,"stale_reason":null,"fresh_for_seconds":0,"id_text":null,"name_text":null,"latest_sample":null},"event_level":null,"not_covered":[{"id":"could-not-read","who":"nothing","scope":"","kind":"","title":"1 thing.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["~/a"],"holds_on":"this_mac","examples":[{"name_text":"~/a","reason_text":null}],"class":"failed","fault":true,"watched_kinds":[]},{"id":"not-understood","who":"nothing","scope":"","kind":"","title":"Some files.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["x.lock"],"holds_on":"this_mac","examples":[{"name_text":"x.lock","reason_text":null}],"class":"no_reader","fault":false,"watched_kinds":[]}],"last_run":null,"last_finished_run":null,"estate":null,"watched":null,"threats":null,"vulnerability_data":null,"vulnerabilities":null,"integrity":null,"no_reader_for":null,"coverage":null,"needs_a_look":{"items":[],"total":0,"urgent_total":0,"by_rule":[],"grouped_total":null,"urgent_grouped_total":null},"answers_note":"","answered_outside_app":null,"statements_outside_app":null,"not_computed":[],"journal_seq":null,"login_job_installed":null,"watcher_restarting_since_at":null,"turned_on_at":null,"turned_off_at":null,"turned_on_latest":null,"check_stage":null,"check_stage_started_at":null,"headline":"in_part","headline_because":["watcher","not_covered"]}"#;
 }

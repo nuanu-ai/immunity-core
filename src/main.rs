@@ -1414,14 +1414,14 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
     // commit: a command that is refused, by a check or by the read, has written nothing, and one
     // that wrote cannot be refused afterwards.
     let answered = store::write(&args.store, store::LOCK_WAIT, store::open, |tx| {
-        // With `--with`, the same answer to the other finding of the pair, or to the other
-        // findings of one group, in the same transaction: all are recorded or none is. Each keeps
-        // its own answer, as one given alone; the shared run id says they were given together.
-        // The whole set is read once and checked before anything is written.
+        // With `--with`, the same answer to every named finding in the same transaction: all are
+        // recorded or none is. Each keeps its own answer, as one given alone; the shared run id
+        // says they were given together. The whole set is read once and checked before anything is
+        // written.
         let mut ids = vec![args.id.as_str()];
         ids.extend(args.with.iter().map(String::as_str));
         let all = findings::all(tx, now)?;
-        let (named, pair) = findings::together(&all, &ids)?;
+        let (named, pair) = findings::together(&all, &ids, act)?;
         // An answer that names what it was read at is refused when anything joined a finding it
         // names since that the answer did not already take in, before it writes anything.
         if let Some(seq) = args.journal_seq {
@@ -1469,12 +1469,6 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
         use usage::FindingNext as Next;
         let with_refused = detail.and_then(|id| args.with.iter().position(|w| w == id));
         let other = |or: Next| with_refused.map_or(or, Next::OtherId);
-        // One `--with` keeps the code of the pair, whatever does not fit.
-        let misfit = match (&r, args.with.len()) {
-            (_, 1) => "not_the_pair",
-            (findings::Refused::Twice(_), _) => "named_twice",
-            _ => "not_one_group",
-        };
         let (code, example, next) = match about {
             findings::Refused::ChangedSinceRead(_) => (
                 "changed_since_read",
@@ -1491,8 +1485,16 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
                 "immunity findings --all lists every finding with its id; then: immunity finding <id> seen",
                 other(Next::List),
             ),
-            findings::Refused::NotTogether(_) | findings::Refused::Twice(_) => (
-                misfit,
+            findings::Refused::Twice(_) => (
+                "named_twice",
+                "name each finding once: immunity finding <id> seen --with <other id> --journal-seq <n>",
+                other(Next::Read),
+            ),
+            findings::Refused::NotTogether(_) => (
+                match args.with.len() {
+                    1 => "not_the_pair",
+                    _ => "not_one_group",
+                },
                 "immunity finding <id> --json names the response layer's finding about the same rule and thing in verdicts.verdict_finding, and immunity findings --json gives each finding's group",
                 other(Next::Read),
             ),

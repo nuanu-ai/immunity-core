@@ -95,9 +95,9 @@ pub const COMMANDS: &[Command] = &[
         about: "One finding whole: its words, evidence, journal entries and answer. expected \
                 takes it out of what needs a look for 30 days, or --days. seen closes it; if it \
                 happens again, a new finding opens. reopen takes an answer back. Each answers \
-                with the finding as it left it. --with gives the same answer to the other \
-                finding of a pair, or, once for each, to other findings of one group, in one \
-                transaction. --journal-seq names the answer the \
+                with the finding as it left it. With seen and reopen, --with accepts any findings \
+                you name, in one transaction. With expected, --with accepts the other finding of \
+                a pair or other findings of one group. --journal-seq names the answer the \
                 findings were read in; the answer is refused if anything joined them since, and \
                 it is needed with --with, --via agent or --via app. --via says who gave the \
                 answer; without it, the command line.",

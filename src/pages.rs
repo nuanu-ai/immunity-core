@@ -416,6 +416,52 @@ mod tests {
                 && urgent.contains("<h1>1 needs you now · 2 to look at</h1>"),
             "{urgent}"
         );
+        // Equal grouped and finding counts produce the exact same masthead as before; when a group
+        // joins several, the headline counts groups with no parenthesis and the count of findings
+        // sits in the quiet line under it.
+        r.needs_a_look = Some(v1::NeedsALook {
+            total: 3,
+            urgent_total: 1,
+            grouped_total: Some(3),
+            urgent_grouped_total: Some(1),
+            ..Default::default()
+        });
+        let equal = draw(&r);
+        assert_eq!(equal, urgent);
+        assert!(!equal.contains("3 findings"), "{equal}");
+        r.needs_a_look = Some(v1::NeedsALook {
+            total: 18,
+            urgent_total: 0,
+            grouped_total: Some(2),
+            urgent_grouped_total: Some(0),
+            ..Default::default()
+        });
+        let grouped_page = draw(&r);
+        assert!(
+            grouped_page.contains("<h1>2 to look at</h1>")
+                && grouped_page.contains("<p class=\"sub\">18 findings · "),
+            "{grouped_page}"
+        );
+        r.needs_a_look = Some(v1::NeedsALook {
+            total: 27,
+            urgent_total: 2,
+            grouped_total: Some(11),
+            urgent_grouped_total: Some(2),
+            ..Default::default()
+        });
+        let both = draw(&r);
+        assert!(
+            both.contains("<h1>2 need you now · 9 to look at</h1>")
+                && both.contains("<p class=\"sub\">27 findings · "),
+            "{both}"
+        );
+        // When the headline is not `needs_a_look`, the findings count is not added to the sub line.
+        r.headline = v1::Headline::Stale as i32;
+        let stale_with_counts = draw(&r);
+        assert!(
+            !stale_with_counts.contains("27 findings"),
+            "{stale_with_counts}"
+        );
         // In part never stands bare: whatever reason `headline_because` gives, a reason this
         // build does not know among them, a line under the masthead says what kept it from calm.
         use v1::HeadlineBecause as B;

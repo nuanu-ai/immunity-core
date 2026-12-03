@@ -869,6 +869,20 @@ fn every_open_finding_is_in_its_tier_whatever_its_words_or_place_and_each_head_c
         1
     );
     assert_eq!(
+        page.matches(
+            "<span class=\"fl\"><span>Seen changed in the same check</span></span></span><span class=\"fc\">10 files</span>"
+        )
+        .count(),
+        1,
+        "{page}"
+    );
+    assert_eq!(
+        page.matches("<span class=\"fl\"><span>Seen changed in the same check</span></span>")
+            .count(),
+        1,
+        "{page}"
+    );
+    assert_eq!(
         page.matches("<span class=\"fc\"></span>").count(),
         44,
         "{page}"

@@ -676,6 +676,7 @@ mod tests {
                     rule_count("watched.shell-profile", PROFILE, v1::Level::Medium, 1, 0),
                 ],
                 items,
+                ..Default::default()
             }),
             ..Default::default()
         }

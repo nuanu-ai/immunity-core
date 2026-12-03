@@ -803,6 +803,7 @@
         "urgent": 0
       }
     ],
+    "grouped_total": 7,
     "items": [
       {
         "advice": "Read its reason and look at what it is about. Mark this finding seen once you have. Immunity Core's own finding about the same thing, if there is one, keeps an answer of its own; one answer that names both answers both.",
@@ -1371,6 +1372,7 @@
       }
     ],
     "total": 7,
+    "urgent_grouped_total": 5,
     "urgent_total": 5
   },
   "no_reader_for": {

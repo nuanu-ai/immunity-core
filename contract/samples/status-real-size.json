@@ -693,6 +693,7 @@
   },
   "login_job_installed": null,
   "needs_a_look": {
+    "grouped_total": 2,
     "items": [
       {
         "advice": "If you did not, read the whole file and compare it with what you expect it to hold, since a line can be added anywhere. A tool's installer adding a line is the usual cause.",
@@ -782,6 +783,7 @@
       }
     ],
     "total": 2,
+    "urgent_grouped_total": 0,
     "urgent_total": 0
   },
   "no_reader_for": {

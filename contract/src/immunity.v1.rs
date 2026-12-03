@@ -2155,16 +2155,17 @@ pub struct ListedFinding {
     #[prost(string, repeated, tag = "14")]
     pub releases_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     /// The group the finding is one of: findings of one rule, on one machine, with one kind of
-    /// change, about files of one folder, which one command answers together, each named
-    /// (`immunity finding <id> seen --with <id> --with <id>`). An opaque key, `g` and 32
-    /// hexadecimal digits: equal for the findings of one group, and different for two groups but
-    /// by a chance of one in 2^128. Absent for a finding of no group: only `watched.git-hook` has
-    /// groups, a hooks folder being written as a whole by one tool; a `verdict.suspicious` finding
-    /// has none and keeps its pair; nor has a finding whose file's path holds `#`. Since 1.22.0.
+    /// change, in one place (the deepest checkout the store knows, or the folder that holds the
+    /// file when it is in no checkout), where the files were seen changed in the same check.
+    /// An opaque key, `g` and 32 hexadecimal digits: equal for the findings of one group, and
+    /// different for two groups but by a chance of one in 2^128. Absent for a finding of no group:
+    /// only `watched.git-hook` has groups; a finding first seen in an earlier check and found again
+    /// stays out of every group; a `verdict.suspicious` finding has none and keeps its pair; nor
+    /// has a finding whose file's path holds `#`. Since 1.22.0.
     #[prost(string, optional, tag = "15")]
     pub group: ::core::option::Option<::prost::alloc::string::String>,
-    /// The folder of the group, as `where_text` gives a place, `~` for the home folder itself.
-    /// Absent when `group` is. Since 1.22.0.
+    /// The checkout or folder of the group, as `where_text` gives a place, `~` for the home folder
+    /// itself. Absent when `group` is. Since 1.22.0.
     #[prost(string, optional, tag = "16")]
     pub folder_text: ::core::option::Option<::prost::alloc::string::String>,
     /// What happened to the place, for a finding whose evidence is a place that changed: always
@@ -2238,7 +2239,7 @@ pub struct Finding {
     pub kind_title: ::prost::alloc::string::String,
     /// The other finding of the pair that an answer given with `--with` answered beside this one,
     /// as that answer left it: its `state` is the one it has now. Absent when the command named no
-    /// other finding, when the findings named were a group, and when it only read. Since 1.9.0.
+    /// other finding, when the findings named were not a pair, and when it only read. Since 1.9.0.
     #[prost(message, optional, tag = "20")]
     pub answered_with: ::core::option::Option<FindingRef>,
     /// The journal's latest sequence number in the state of the store this answer was read from:
@@ -2265,8 +2266,8 @@ pub struct Finding {
     pub folder_text: ::core::option::Option<::prost::alloc::string::String>,
     /// Every other finding an answer given with `--with` named, in the order given, each as that
     /// answer left it: its `state` is the one it has now. The other of a pair is here and in
-    /// `answered_with`; the others of a group are only here. Empty when the command named no other
-    /// finding, and when it only read. Since 1.22.0.
+    /// `answered_with`; any other findings answered together are only here. Empty when the command
+    /// named no other finding, and when it only read. Since 1.22.0.
     #[prost(message, repeated, tag = "25")]
     pub answered_together: ::prost::alloc::vec::Vec<FindingRef>,
     /// The latest earlier occurrence of this finding: of the same rule about the same thing, which
@@ -4981,6 +4982,17 @@ pub struct NeedsALook {
     /// the most severe, then the most findings, then by rule. Since 1.16.0.
     #[prost(message, repeated, tag = "4")]
     pub by_rule: ::prost::alloc::vec::Vec<RuleCount>,
+    /// How many things need a look when the findings of each group (`ListedFinding.group`) are
+    /// counted once and every finding in no group is counted as one. Only a group joins: a
+    /// vulnerable package in seven projects counts as seven, and a core finding with the response
+    /// layer's finding about it counts as two. Absent in messages from cores before 1.47.0.
+    /// Since 1.47.0.
+    #[prost(uint64, optional, tag = "5")]
+    pub grouped_total: ::core::option::Option<u64>,
+    /// How many of those are urgent, counted the same way over all urgent findings and not over
+    /// `items`. Absent in messages from cores before 1.47.0. Since 1.47.0.
+    #[prost(uint64, optional, tag = "6")]
+    pub urgent_grouped_total: ::core::option::Option<u64>,
 }
 /// The findings of one rule that need a look, counted.
 #[derive(serde::Serialize, serde::Deserialize)]

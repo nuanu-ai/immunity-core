@@ -424,6 +424,11 @@ fn finding_row(
         Some(folder) => Name::given(folder).html_path(),
         None => thing_of(i.l, wholes[0].as_ref()),
     };
+    let same_check = if i.l.group.is_some() && n > 1 {
+        "<span>Seen changed in the same check</span>"
+    } else {
+        ""
+    };
     let verdict = verdict_word(i.l).map_or(String::new(), |w| {
         format!("<span class=\"fv\"><span class=\"src\">Response layer: </span>{w}</span>")
     });
@@ -439,7 +444,7 @@ fn finding_row(
             esc(crate::finding_text::given_by(a.via))
         )
     });
-    let under = format!("{verdict}{}", answer.unwrap_or_default());
+    let under = format!("{same_check}{verdict}{}", answer.unwrap_or_default());
     let under = match under.is_empty() {
         true => under,
         false => format!("<span class=\"fl\">{under}</span>"),
