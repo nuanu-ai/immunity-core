@@ -825,6 +825,10 @@ pub(crate) struct Told {
     pub(crate) faults: Vec<Fault>,
 }
 
+/// The headline's words for `in_part`, in the text and on the pages: nothing needs a look in a
+/// fresh answer, but a fault stands, so it speaks only of what was read and never says calm.
+pub(crate) const IN_PART: &str = "No finding is open in what was read";
+
 /// The decision `answer` lays out, from the message alone.
 pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
     use v1::Headline as H;
@@ -955,10 +959,17 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
             YELLOW.bold(),
             checking(None),
         )
-    } else if matches!(headline, Ok(H::InPart | H::Calm)) {
+    } else if headline == Ok(H::Calm) {
         (
             "✓ Nothing needs a look".to_string(),
             GREEN.bold(),
+            checking(checked(screen, s)),
+        )
+    } else if headline == Ok(H::InPart) {
+        // Not calm: the claim is only of what was read, and never in calm's colour.
+        (
+            format!("✓ {IN_PART}"),
+            YELLOW.bold(),
             checking(checked(screen, s)),
         )
     } else {
@@ -3468,7 +3479,9 @@ pub(crate) mod tests {
             view::utc(NOW - 600)
         );
         assert_eq!(faults_in(&s), [said]);
-        assert!(status(&s, &Screen::pipe(), false).starts_with("✓ Nothing needs a look"));
+        assert!(
+            status(&s, &Screen::pipe(), false).starts_with("✓ No finding is open in what was read")
+        );
         // While it runs, it has not died: the headline says it is checking now.
         s.running = true;
         assert!(faults_in(&s).is_empty());
@@ -3658,7 +3671,7 @@ pub(crate) mod tests {
         });
         let text = status(&s, &Screen::pipe(), false);
         assert!(
-            text.starts_with("✓ Nothing needs a look   checked ")
+            text.starts_with("✓ No finding is open in what was read   checked ")
                 && text.lines().next().unwrap().ends_with(" · checking now"),
             "{text}"
         );
@@ -3765,7 +3778,7 @@ pub(crate) mod tests {
         in_part.this_mac.as_mut().unwrap().state = v1::ThisMacState::WatchedInPart as i32;
         let s = crate::headline::headed(in_part);
         assert_eq!(s.headline, v1::Headline::InPart as i32);
-        assert!(pipe(&s).starts_with("✓ Nothing needs a look"));
+        assert!(pipe(&s).starts_with("✓ No finding is open in what was read"));
         assert_eq!(fault_lines_of(&pipe(&s)), line, "{}", pipe(&s));
         // A reason, or a state of this Mac, this build does not know.
         let mut s = calm_status();
@@ -3828,7 +3841,10 @@ pub(crate) mod tests {
             ("no reason", status(&[])),
         ] {
             let text = super::status(&s, &Screen::pipe(), false);
-            assert!(text.starts_with("✓ Nothing needs a look"), "{case}\n{text}");
+            assert!(
+                text.starts_with("✓ No finding is open in what was read"),
+                "{case}\n{text}"
+            );
             assert_eq!(fault_lines_of(&text), line, "{case}\n{text}");
         }
         let mut s = status(&[m, B::NotCovered as i32]);
@@ -4066,10 +4082,12 @@ pub(crate) mod tests {
                     true => assert_eq!(faults, [format!("! {}", unstopped(&u.title))], "{}", u.id),
                     false => assert!(faults.is_empty(), "{}: {faults:?}", u.id),
                 }
-                // The headline stays as the status's rule has it: `in_part` is green too.
-                assert!(
-                    status(&s, &screen, false).starts_with("\u{1b}[1;32m✓ Nothing needs a look")
-                );
+                // The headline stays as the status's rule has it: a fault holds it in part.
+                let head = match fault {
+                    true => "\u{1b}[1;33m✓ No finding is open in what was read",
+                    false => "\u{1b}[1;32m✓ Nothing needs a look",
+                };
+                assert!(status(&s, &screen, false).starts_with(head), "{}", u.id);
                 // In the full account a fault is red and a limit is not.
                 let red = screen.paint(RED, &view::shown(unstopped(&u.title)));
                 assert_eq!(status(&s, &screen, true).contains(&red), fault, "{}", u.id);
@@ -4215,7 +4233,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn each_headline_has_its_glyph_and_only_nothing_to_look_at_is_green() {
+    fn each_headline_has_its_glyph_and_only_calm_says_nothing_needs_a_look_in_green() {
         let screen = Screen::terminal(80, true);
         let first = |s: &v1::Status| {
             status(s, &screen, false)
@@ -4225,14 +4243,19 @@ pub(crate) mod tests {
                 .to_string()
         };
         assert!(first(&calm_status()).starts_with("\u{1b}[1;32m✓ Nothing needs a look\u{1b}[0m"));
-        // In part: the same words, and what keeps it from calm is a fault line under it.
+        // In part: the claim is only of what was read, in yellow, and never calm's words.
         let mut s = calm_status();
         s.coverage.as_mut().unwrap().unreached_total = 1;
         assert_eq!(
             crate::headline::headed(s.clone()).headline,
             v1::Headline::InPart as i32
         );
-        assert_eq!(first(&s), first(&calm_status()));
+        assert!(
+            first(&s).starts_with("\u{1b}[1;33m✓ No finding is open in what was read\u{1b}[0m"),
+            "{}",
+            first(&s)
+        );
+        assert!(!status(&s, &screen, false).contains("Nothing needs a look"));
         // Something to look at: red when some of it is urgent, yellow when none is.
         let mut s = calm_status();
         s.needs_a_look = Some(v1::NeedsALook {

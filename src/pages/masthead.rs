@@ -82,7 +82,7 @@ pub(super) fn state(out: &mut String, r: &v1::Status, now: i64) -> Out {
             },
         ),
         Ok(H::Calm) => (GLYPH_CALM, "Nothing needs you".to_string()),
-        Ok(H::InPart) => (GLYPH_PART, "Nothing needs you".to_string()),
+        Ok(H::InPart) => (GLYPH_PART, crate::overview::IN_PART.to_string()),
         _ => {
             if why.is_empty() {
                 why.push(match r.needs_a_look {
