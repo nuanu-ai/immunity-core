@@ -136,11 +136,12 @@ fn migrated(path: &Path, plan: &Plan) -> Res<()> {
 }
 
 /// Why the store, after the steps, is not a store of `plan`'s format as a new one is: today's
-/// whole check of the store, and then no row that names one that is not there. `migrated` sets
-/// `meta.format_version` to `plan.version` after the last step, so `super::format` checks only
-/// that the row is still there and valid.
+/// whole check of the store, and then no row that names one that is not there.
 fn left(tx: &Transaction, path: &Path, plan: &Plan) -> Res<Option<String>> {
-    super::format(tx, path)?;
+    let format = super::format(tx, path)?;
+    if format != plan.version {
+        return Ok(Some(format!("it names format {format}")));
+    }
     if let Some(why) = super::unfit(tx, |got| super::differs(plan.shape, got))? {
         return Ok(Some(why));
     }

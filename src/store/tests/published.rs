@@ -41,9 +41,13 @@ fn sort_rows(rows: &mut [Row]) {
     rows.sort_by_cached_key(|row| format!("{row:?}"));
 }
 
-/// Every non-SQLite table of `conn`, with its column names and sorted rows.
+/// Every table of `conn` and `sqlite_sequence`, with their column names and sorted rows.
 fn snapshot(conn: &Connection) -> Snapshot {
-    let tables = super::migration::columns(conn);
+    let mut tables = super::migration::columns(conn);
+    tables.insert(
+        "sqlite_sequence".to_string(),
+        vec!["name".to_string(), "seq".to_string()],
+    );
     tables
         .into_iter()
         .map(|(table, names)| {
@@ -118,7 +122,7 @@ fn apply(snap: &mut Snapshot, allowed: &[Difference]) {
 /// Opens the store at `path` (of format `from`) with `plan` and checks that every table, column
 /// and row matches what `path` held before, with only the differences `allowed` states (plus,
 /// when `plan` migrates to a newer format, `meta.format_version`, the `migrated` journal entry,
-/// and newly seeded vocabulary rows).
+/// `journal`'s counter in `sqlite_sequence`, and newly seeded vocabulary rows).
 pub(super) fn assert_carried(path: &Path, from: u32, plan: &migrate::Plan, allowed: &[Difference]) {
     let mut expected = snapshot(&Connection::open(path).unwrap());
     drop(read_only(path, plan, false).unwrap());
@@ -135,6 +139,16 @@ pub(super) fn assert_carried(path: &Path, from: u32, plan: &migrate::Plan, allow
             }
         }
         sort_rows(meta_rows);
+        // The `migrated` journal entry advances `journal`'s rowid counter by one.
+        let (_, seq_rows) = expected.get_mut("sqlite_sequence").unwrap();
+        for row in seq_rows.iter_mut() {
+            if row.get("name") == Some(&Value::Text("journal".to_string()))
+                && let Some(Value::Integer(n)) = row.get("seq")
+            {
+                row.insert("seq".to_string(), Value::Integer(n + 1));
+            }
+        }
+        sort_rows(seq_rows);
     }
 
     let expected_tables: Vec<&String> = expected.keys().collect();

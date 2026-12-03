@@ -419,6 +419,16 @@ fn to_12_broken(tx: &Transaction) -> rusqlite::Result<()> {
     )
 }
 
+/// `to_12`, with a temporary trigger that keeps `meta.format_version` from changing.
+fn to_12_keeps_format(tx: &Transaction) -> rusqlite::Result<()> {
+    to_12(tx)?;
+    tx.execute_batch(
+        "CREATE TEMP TRIGGER keep_format BEFORE UPDATE ON meta
+         WHEN OLD.key = 'format_version'
+         BEGIN SELECT RAISE(IGNORE); END;",
+    )
+}
+
 #[test]
 fn a_failing_step_leaves_the_stores_content_and_schema_as_they_were() {
     // The steps from 11 to 13 run in one transaction: the second fails, and the first, which
@@ -464,6 +474,22 @@ fn a_migration_that_does_not_end_in_this_formats_schema_is_not_committed() {
         assert!(said.contains(why) || why.starts_with("it holds"), "{said}");
         assert_eq!(content(&path), before);
     }
+}
+
+#[test]
+fn a_migration_whose_step_keeps_the_formats_number_from_being_written_is_rolled_back() {
+    static KEEPS_FORMAT: &[(u32, Step)] = &[(11, to_12_keeps_format)];
+    let (_dir, path) = store_11();
+    let before = as_left(&path);
+    let failed = opened(&path, &plan_12(KEEPS_FORMAT))
+        .err()
+        .map(Outcome::from)
+        .unwrap();
+    assert_eq!(failed.code, Code::Failed, "{failed}");
+    let said = failed.to_string();
+    assert!(said.contains("did not end in format 12's schema"), "{said}");
+    assert!(said.contains("it names format 11"), "{said}");
+    assert!(as_left(&path) == before);
 }
 
 #[test]
