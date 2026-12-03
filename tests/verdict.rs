@@ -1106,6 +1106,12 @@ fn said_and_drawn(mac: &Mac, page: &str) -> ([usize; 5], [usize; 5]) {
     };
     let number = |s: &str| -> usize { s.replace(',', "").parse().unwrap() };
     let headline = between("<h1>", "</h1>");
+    let sub = between("<p class=\"sub\">", "</p>");
+    let beside = sub.split(" · ").find_map(|part| {
+        part.strip_suffix(" findings")
+            .or_else(|| part.strip_suffix(" finding"))
+            .map(|n| number(n.trim()))
+    });
     let band = |words: &[&str]| -> usize {
         headline
             .split(" · ")
@@ -1125,7 +1131,9 @@ fn said_and_drawn(mac: &Mac, page: &str) -> ([usize; 5], [usize; 5]) {
         tab("Answered"),
         tab("All"),
     ];
-    let needs: std::collections::BTreeMap<String, bool> = looks(&mac.status())
+    let status = mac.status();
+    let look = &status["needs_a_look"];
+    let needs: std::collections::BTreeMap<String, bool> = looks(&status)
         .as_array()
         .unwrap()
         .iter()
@@ -1138,13 +1146,18 @@ fn said_and_drawn(mac: &Mac, page: &str) -> ([usize; 5], [usize; 5]) {
     let mut expected: Vec<&String> = needs.keys().chain(answered.iter()).collect();
     expected.sort();
     assert_eq!(every, expected, "every finding drawn once: {page}");
-    // Each finding counts once, as the status counts it: both of a pair, each of a group.
+    // The tabs count findings; the headline counts groups once with no parenthesis, and the
+    // quiet line under it shows the count of findings only when the two counts differ.
     let count = |f: &dyn Fn(&String) -> bool| -> usize { every.iter().filter(|id| f(id)).count() };
-    let now = count(&|id| needs.get(id) == Some(&true));
     let open = count(&|id| needs.contains_key(id));
+    let grouped_total = look["grouped_total"].as_u64().unwrap() as usize;
+    let grouped_urgent = look["urgent_grouped_total"].as_u64().unwrap() as usize;
+    let expected_beside = (grouped_total != open).then_some(open);
+    assert!(!headline.contains('('), "headline: {headline}");
+    assert_eq!(beside, expected_beside, "sub: {sub}");
     let drawn = [
-        now,
-        open - now,
+        grouped_urgent,
+        grouped_total - grouped_urgent,
         open,
         count(&|id| answered.contains(id)),
         count(&|_| true),
@@ -4017,6 +4030,19 @@ fn an_answer_whose_other_finding_is_not_its_pair_is_refused_and_the_store_is_as_
         r["recorded"]["finding"]["id"].as_str().unwrap().to_string()
     };
     let seq = read(&mac);
+    let expected_with = |with: &str| -> Vec<String> {
+        [
+            "expected",
+            "--reason",
+            "invented",
+            "--with",
+            with,
+            "--journal-seq",
+            &seq,
+        ]
+        .map(str::to_string)
+        .to_vec()
+    };
     let seen_with = |with: &str| -> Vec<String> {
         ["seen", "--with", with, "--journal-seq", &seq]
             .map(str::to_string)
@@ -4032,11 +4058,18 @@ fn an_answer_whose_other_finding_is_not_its_pair_is_refused_and_the_store_is_as_
         (&other, &core),
         // The same rule about another thing.
         (&core, &elsewhere),
-        // The same finding twice.
-        (&core, &core),
-        (&verdict, &verdict),
     ] {
-        refuse(id, &seen_with(with), "not_the_pair", Some(with.as_str()));
+        refuse(
+            id,
+            &expected_with(with),
+            "not_the_pair",
+            Some(with.as_str()),
+        );
+    }
+    // The same finding twice is always `named_twice`, for `expected` and `seen` alike.
+    for id in [&core, &verdict] {
+        refuse(id, &expected_with(id), "named_twice", Some(id.as_str()));
+        refuse(id, &seen_with(id), "named_twice", Some(id.as_str()));
     }
     refuse(
         &core,
@@ -5234,7 +5267,7 @@ fn when_the_last_finding_named_cannot_be_answered_the_earlier_ones_are_not_recor
 }
 
 #[test]
-fn a_set_that_is_not_one_group_is_refused_naming_the_finding_that_does_not_fit() {
+fn expected_with_refuses_findings_that_are_not_one_group_and_not_the_pair() {
     let (mac, ids) = hooks("group-refused");
     let (a, b) = (&ids[0], &ids[1]);
     let partner = partner_of(&mac, a, "case-3");
@@ -5264,7 +5297,7 @@ fn a_set_that_is_not_one_group_is_refused_naming_the_finding_that_does_not_fit()
     ];
     let seq = read(&mac);
     let refuse = |first: &str, with: &[&str], code: &str, misfit: &str| {
-        let mut args = vec!["seen"];
+        let mut args = vec!["expected", "--reason", "invented"];
         for w in with {
             args.extend(["--with", w]);
         }
@@ -5272,6 +5305,7 @@ fn a_set_that_is_not_one_group_is_refused_naming_the_finding_that_does_not_fit()
         refused_answer(&mac, first, &args, code, Some(misfit));
     };
     // An id named twice, the first included.
+    refuse(a, &[a], "named_twice", a);
     refuse(a, &[b, b], "named_twice", b);
     refuse(a, &[b, a], "named_twice", a);
     // A pair partner mixed with a sibling, either way round.
@@ -5301,19 +5335,27 @@ fn a_set_that_is_not_one_group_is_refused_naming_the_finding_that_does_not_fit()
         "not_one_group",
         &hashed[1],
     );
-    // The pair alone is still answered.
+    // The pair alone is still accepted with `expected`.
     let before = whole(&mac);
     let seq = read(&mac);
     given(
         &mac,
         a,
-        &["seen", "--with", &partner, "--journal-seq", &seq],
+        &[
+            "expected",
+            "--reason",
+            "invented",
+            "--with",
+            &partner,
+            "--journal-seq",
+            &seq,
+        ],
     );
     only_answered(&mac, &before, &[a, &partner]);
 }
 
 #[test]
-fn the_group_key_is_equal_for_siblings_and_differs_by_folder_machine_rule_and_change() {
+fn the_group_key_is_equal_for_siblings_and_differs_by_place_machine_rule_change_and_check() {
     let (mac, ids) = hooks("group-key");
     let row =
         |n: u64, rule: &str, about: &str, change: &str| finding_row(&mac, n, rule, about, change);
@@ -5372,8 +5414,9 @@ fn the_group_key_is_equal_for_siblings_and_differs_by_folder_machine_rule_and_ch
     for no in &none {
         assert_eq!((group(no), folder(no)), (None, None), "{no}");
     }
-    // The folder is data, written as a place is shown.
-    assert_eq!(folder(&ids[0]).as_deref(), Some("~/dev/shop/.git/hooks"));
+    // In a known checkout, `folder_text` is the checkout; in no checkout, the file's folder.
+    assert_eq!(folder(&ids[0]).as_deref(), Some("~/dev/shop"));
+    assert_eq!(folder(&apart[0]).as_deref(), Some("~/dev/cart/.git/hooks"));
     assert_eq!(folder(&apart[3]).as_deref(), Some("~"));
     assert_eq!(folder(&apart[4]).as_deref(), Some("/"));
     // The one finding whole and the status carry the same.
@@ -5392,46 +5435,525 @@ fn the_group_key_is_equal_for_siblings_and_differs_by_folder_machine_rule_and_ch
     assert_eq!(shown["group"], list[&ids[0]]["group"]);
 }
 
+/// Fourteen hook stub names a hook manager writes under `core.hooksPath`.
+const FOURTEEN_HOOKS: [&str; 14] = [
+    "applypatch-msg",
+    "commit-msg",
+    "post-applypatch",
+    "post-checkout",
+    "post-commit",
+    "post-merge",
+    "post-rewrite",
+    "pre-applypatch",
+    "pre-auto-gc",
+    "pre-commit",
+    "pre-merge-commit",
+    "pre-push",
+    "pre-rebase",
+    "prepare-commit-msg",
+];
+
+/// Sets up a hook manager in the checkout `rel` of `mac`: `core.hooksPath = .husky/_`, 14 stub
+/// hooks, `.husky/_/h`, `.husky/_/husky.sh`, `.husky/pre-commit`, and a `package.json` with a
+/// `prepare` script. All content is invented.
+fn setup_hook_manager(mac: &Mac, rel: &str) {
+    let dir = mac.home().join(rel);
+    mac.put(&dir.join(".git/config"), "[core]\n\thooksPath = .husky/_\n");
+    for hook in FOURTEEN_HOOKS {
+        mac.put(
+            &dir.join(".husky/_").join(hook),
+            "#!/usr/bin/env sh\n. \"$(dirname \"$0\")/h\"\n",
+        );
+    }
+    mac.put(
+        &dir.join(".husky/_/h"),
+        "#!/usr/bin/env sh\n# invented dispatcher\n",
+    );
+    mac.put(
+        &dir.join(".husky/_/husky.sh"),
+        "#!/usr/bin/env sh\n# invented helper\n",
+    );
+    mac.put(&dir.join(".husky/pre-commit"), "npm test\n");
+    mac.put(
+        &dir.join("package.json"),
+        r#"{"name": "example", "scripts": {"prepare": "husky"}}"#,
+    );
+}
+
 #[test]
-fn only_the_hooks_of_a_hooks_folder_share_a_group_and_a_file_a_hook_manager_keeps_has_none() {
-    // A group is the files of one hooks folder, which one tool writes as a whole. A hook
-    // manager's configuration at a checkout's root, Husky's script in `.husky`, its dispatcher
-    // beside the hooks in `.husky/_` and its startup file in the home folder are each a row of
-    // their own, though they are found by the same rule, with the same change, side by side.
-    let (mac, ids) = hooks("group-rows");
-    let husky = "file:machine:mac/dev/shop/.husky/_";
-    let stubs = [
-        finding_row(&mac, 0xe0, HOOK, &format!("{husky}/pre-commit"), "new"),
-        finding_row(&mac, 0xe1, HOOK, &format!("{husky}/pre-push"), "new"),
-    ];
-    let alone = [
-        "file:machine:mac/dev/shop/.pre-commit-config.yaml",
-        "file:machine:mac/dev/shop/lefthook.yml",
-        "file:machine:mac/dev/shop/.husky/pre-commit",
-        &format!("{husky}/h"),
-        "file:machine:mac/.huskyrc",
-    ]
-    .iter()
-    .enumerate()
-    .map(|(k, about)| finding_row(&mac, 0xe8 + k as u64, HOOK, about, "new"))
-    .collect::<Vec<_>>();
+fn after_one_check_sees_the_seventeen_hook_files_of_a_checkout_all_seventeen_are_one_group_and_prepare_is_in_none()
+ {
+    let mac = Mac::new("husky-17");
+    mac.run();
+    setup_hook_manager(&mac, "dev/shop");
+    mac.run();
+    let findings = mac.findings()["findings"].as_array().unwrap().clone();
+    let hooks: Vec<&Value> = findings
+        .iter()
+        .filter(|f| f["finding"]["rule"] == HOOK && f["finding"]["state"] == "open")
+        .collect();
+    let prepare: Vec<&Value> = findings
+        .iter()
+        .filter(|f| {
+            f["finding"]["rule"] == "autorun.package-install" && f["finding"]["state"] == "open"
+        })
+        .collect();
+    assert_eq!(hooks.len(), 17, "{findings:#?}");
+    assert_eq!(prepare.len(), 1, "{findings:#?}");
+    let key = hooks[0]["group"].as_str().unwrap();
+    for h in &hooks {
+        assert_eq!(h["group"].as_str(), Some(key), "{h:#}");
+        assert_eq!(h["folder_text"].as_str(), Some("~/dev/shop"), "{h:#}");
+    }
+    assert!(prepare[0]["group"].is_null(), "{:#}", prepare[0]);
+    assert!(prepare[0]["folder_text"].is_null(), "{:#}", prepare[0]);
+    // Status counts: 2 grouped, 18 findings.
+    let st = mac.status();
+    assert_eq!(st["needs_a_look"]["total"], 18);
+    assert_eq!(st["needs_a_look"]["grouped_total"], 2);
+    assert_eq!(st["needs_a_look"]["urgent_total"], 0);
+    assert_eq!(st["needs_a_look"]["urgent_grouped_total"], 0);
+    let st_text = text(&mac, &["status"]);
+    assert!(
+        st_text.starts_with("● 2 things need a look (18 findings)"),
+        "{st_text}"
+    );
+    // `immunity findings` prints the `seen` command with every id of the 17-file group, and
+    // running that command closes all 17 in one go while leaving `prepare` open.
+    let list_text = text(&mac, &["findings"]);
+    assert!(list_text.contains("17 files"), "{list_text}");
+    assert!(
+        list_text.contains("seen changed in the same check"),
+        "{list_text}"
+    );
+    let cmd_line = list_text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("immunity finding ") && l.contains(" seen --with "))
+        .unwrap_or_else(|| panic!("no group seen command:\n{list_text}"));
+    assert!(!cmd_line.contains("expected"), "{cmd_line}");
+    for h in &hooks {
+        let id = h["finding"]["id"].as_str().unwrap();
+        assert!(cmd_line.contains(id), "{id} missing from {cmd_line}");
+    }
+    let words: Vec<&str> = cmd_line.split_whitespace().collect();
+    let out = mac.command(&words[1..]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let after = mac.status();
+    assert_eq!(after["needs_a_look"]["total"], 1);
+    assert_eq!(after["needs_a_look"]["grouped_total"], 1);
+    // After `seen` on the 17, changing one of those hook files raises a new finding.
+    mac.put(
+        &mac.home().join("dev/shop/.husky/pre-commit"),
+        "npm test\necho changed\n",
+    );
+    mac.run();
+    let open_hooks: Vec<Value> = mac.findings()["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["finding"]["rule"] == HOOK && f["finding"]["state"] == "open")
+        .cloned()
+        .collect();
+    assert_eq!(open_hooks.len(), 1, "{open_hooks:#?}");
+    assert_eq!(open_hooks[0]["where_text"], "~/dev/shop/.husky/pre-commit");
+    let seen_ids: Vec<&str> = hooks
+        .iter()
+        .map(|h| h["finding"]["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        !seen_ids.contains(&open_hooks[0]["finding"]["id"].as_str().unwrap()),
+        "must be a new finding id"
+    );
+}
+
+#[test]
+fn a_hook_file_first_seen_by_a_later_check_is_not_in_the_earlier_checks_group_while_those_are_still_open()
+ {
+    let mac = Mac::new("husky-later-check");
+    mac.run();
+    setup_hook_manager(&mac, "dev/shop");
+    mac.run();
+    // While the 17 findings from check 2 are still open, add another hook file and run check 3.
+    mac.put(
+        &mac.home().join("dev/shop/.husky/_/sendemail-validate"),
+        "#!/usr/bin/env sh\n# added later\n",
+    );
+    mac.run();
+    let hooks: Vec<Value> = mac.findings()["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["finding"]["rule"] == HOOK && f["finding"]["state"] == "open")
+        .cloned()
+        .collect();
+    assert_eq!(hooks.len(), 18, "{hooks:#?}");
+    let later = hooks
+        .iter()
+        .find(|f| f["where_text"] == "~/dev/shop/.husky/_/sendemail-validate")
+        .unwrap();
+    let earlier: Vec<&Value> = hooks
+        .iter()
+        .filter(|f| f["where_text"] != "~/dev/shop/.husky/_/sendemail-validate")
+        .collect();
+    let g1 = earlier[0]["group"].as_str().unwrap();
+    let g2 = later["group"].as_str().unwrap();
+    assert_ne!(g1, g2);
+    for h in earlier {
+        assert_eq!(h["group"].as_str(), Some(g1));
+    }
+}
+
+#[test]
+fn an_open_finding_from_an_earlier_check_found_again_by_a_later_check_is_in_no_group_and_is_a_row_of_its_own()
+ {
+    let mac = Mac::new("husky-found-again");
+    mac.run();
+    // Check 2 sees `.husky/pre-commit` alone; nobody answers it.
+    mac.put(&mac.home().join("dev/shop/.husky/pre-commit"), "npm test\n");
+    mac.run();
+    let first: Vec<Value> = mac.findings()["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["finding"]["rule"] == HOOK && f["finding"]["state"] == "open")
+        .cloned()
+        .collect();
+    assert_eq!(first.len(), 1, "{first:#?}");
+    let carried_id = first[0]["finding"]["id"].as_str().unwrap().to_string();
+    // Check 3 sees the full hook manager setup AND modifies `.husky/pre-commit` again.
+    setup_hook_manager(&mac, "dev/shop");
+    mac.put(
+        &mac.home().join("dev/shop/.husky/pre-commit"),
+        "npm test\necho edited-again\n",
+    );
+    mac.run();
     let list: std::collections::BTreeMap<String, Value> = mac.findings()["findings"]
         .as_array()
         .unwrap()
         .iter()
         .map(|f| (f["finding"]["id"].as_str().unwrap().to_string(), f.clone()))
         .collect();
-    let group = |id: &str| {
-        let f = &list[id];
-        (f["group"].as_str(), f["folder_text"].as_str())
-    };
-    assert!(group(&ids[0]).0.is_some());
-    assert_eq!(group(&ids[1]), group(&ids[0]));
-    assert_eq!(group(&stubs[0]).1, Some("~/dev/shop/.husky/_"));
-    assert_eq!(group(&stubs[1]), group(&stubs[0]));
-    for id in &alone {
-        assert_eq!(group(id), (None, None), "{id}");
+    // The finding open from check 2 and found again in check 3 is in no group.
+    assert!(
+        list[&carried_id]["group"].is_null(),
+        "{:#}",
+        list[&carried_id]
+    );
+    assert!(
+        list[&carried_id]["folder_text"].is_null(),
+        "{:#}",
+        list[&carried_id]
+    );
+    // The other 16 new hook files of check 3 are one group.
+    let others: Vec<&Value> = list
+        .values()
+        .filter(|f| {
+            f["finding"]["rule"] == HOOK
+                && f["finding"]["state"] == "open"
+                && f["finding"]["id"].as_str() != Some(carried_id.as_str())
+        })
+        .collect();
+    assert_eq!(others.len(), 16, "{others:#?}");
+    let g = others[0]["group"].as_str().unwrap();
+    for h in &others {
+        assert_eq!(h["group"].as_str(), Some(g));
     }
+    // In `immunity findings` text and on `immunity view` page, the carried finding is a row of
+    // its own, never inside the 16-file group's row.
+    let listed = text(&mac, &["findings"]);
+    assert!(
+        listed
+            .lines()
+            .any(|l| l.starts_with(&format!("    {carried_id}  "))),
+        "{listed}"
+    );
+    let page = mac.page();
+    let rows = drawn_rows(&page);
+    assert!(rows.contains(&vec![carried_id]), "{rows:?}");
+    assert!(rows.iter().any(|r| r.len() == 16), "{rows:?}");
+}
+
+#[test]
+fn hook_files_of_two_checkouts_seen_by_one_check_are_two_groups() {
+    let mac = Mac::new("husky-two-checkouts");
+    std::fs::create_dir_all(mac.home().join("dev/cart/.git")).unwrap();
+    mac.run();
+    setup_hook_manager(&mac, "dev/shop");
+    setup_hook_manager(&mac, "dev/cart");
+    mac.run();
+    let hooks: Vec<Value> = mac.findings()["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["finding"]["rule"] == HOOK && f["finding"]["state"] == "open")
+        .cloned()
+        .collect();
+    assert_eq!(hooks.len(), 34, "{hooks:#?}");
+    let shop: Vec<&Value> = hooks
+        .iter()
+        .filter(|f| f["folder_text"] == "~/dev/shop")
+        .collect();
+    let cart: Vec<&Value> = hooks
+        .iter()
+        .filter(|f| f["folder_text"] == "~/dev/cart")
+        .collect();
+    assert_eq!(shop.len(), 17);
+    assert_eq!(cart.len(), 17);
+    let g_shop = shop[0]["group"].as_str().unwrap();
+    let g_cart = cart[0]["group"].as_str().unwrap();
+    assert_ne!(g_shop, g_cart);
+    for h in shop {
+        assert_eq!(h["group"].as_str(), Some(g_shop));
+    }
+    for h in cart {
+        assert_eq!(h["group"].as_str(), Some(g_cart));
+    }
+}
+
+#[test]
+fn seen_with_answers_any_named_findings_across_rules_and_without_a_group_all_or_none_and_refuses_duplicates_or_unknown()
+ {
+    let (mac, ids) = hooks("seen-any");
+    let prepare = finding_row(
+        &mac,
+        0xf1,
+        "autorun.package-install",
+        "file:machine:mac/dev/shop/package.json#/scripts/prepare",
+        "new",
+    );
+    let plist = finding_row(
+        &mac,
+        0xf2,
+        "watched.autostart",
+        "file:machine:mac/Library/LaunchAgents/com.example.test.plist",
+        "new",
+    );
+    let seq = read(&mac);
+    // Duplicate id refuses all.
+    refused_answer(
+        &mac,
+        &ids[0],
+        &[
+            "seen",
+            "--with",
+            &prepare,
+            "--with",
+            &prepare,
+            "--journal-seq",
+            &seq,
+        ],
+        "named_twice",
+        Some(&prepare),
+    );
+    // Unknown id refuses all.
+    refused_answer(
+        &mac,
+        &ids[0],
+        &[
+            "seen",
+            "--with",
+            &prepare,
+            "--with",
+            "f0000000000",
+            "--journal-seq",
+            &seq,
+        ],
+        "unknown_finding",
+        Some("f0000000000"),
+    );
+    // Valid mixed-rule `seen --with` records `--via` and `--reason` on every named finding.
+    let before = whole(&mac);
+    let answer = given(
+        &mac,
+        &ids[0],
+        &[
+            "seen",
+            "--with",
+            &prepare,
+            "--with",
+            &plist,
+            "--via",
+            "agent",
+            "--reason",
+            "invented: agreed setup",
+            "--journal-seq",
+            &seq,
+        ],
+    );
+    assert!(answer["answered_with"].is_null(), "{answer:#}");
+    only_answered(&mac, &before, &[&ids[0], &prepare, &plist]);
+    for id in [&ids[0], &prepare, &plist] {
+        let f = mac.finding(id);
+        assert_eq!(f["finding"]["state"], "seen");
+        assert_eq!(f["answer"]["via"], "agent");
+        assert_eq!(f["answer"]["reason_text"], "invented: agreed setup");
+    }
+    // All-or-none: naming one already-seen finding with an open one refuses all and leaves the
+    // open one untouched.
+    let seq = read(&mac);
+    refused_answer(
+        &mac,
+        &ids[1],
+        &["seen", "--with", &prepare, "--journal-seq", &seq],
+        "finding_closed",
+        Some(&prepare),
+    );
+    assert_eq!(mac.finding(&ids[1])["finding"]["state"], "open");
+}
+
+#[test]
+fn seen_with_journal_seq_refuses_when_any_named_finding_has_newer_evidence_and_records_nothing() {
+    let mac = Mac::new("seen-any-seq");
+    mac.run();
+    mac.put(&mac.home().join("dev/shop/.husky/pre-commit"), "npm test\n");
+    mac.put(
+        &mac.home().join("dev/shop/package.json"),
+        r#"{"name": "example", "scripts": {"prepare": "husky"}}"#,
+    );
+    mac.run();
+    let list = mac.findings()["findings"].as_array().unwrap().clone();
+    let hook_id = list.iter().find(|f| f["finding"]["rule"] == HOOK).unwrap()["finding"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let prep_id = list
+        .iter()
+        .find(|f| f["finding"]["rule"] == "autorun.package-install")
+        .unwrap()["finding"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let seq = read(&mac);
+    // Newer evidence joins `prep_id` after the read.
+    mac.put(
+        &mac.home().join("dev/shop/package.json"),
+        r#"{"name": "example", "scripts": {"prepare": "husky && echo newer"}}"#,
+    );
+    mac.run();
+    refused_answer(
+        &mac,
+        &hook_id,
+        &["seen", "--with", &prep_id, "--journal-seq", &seq],
+        "changed_since_read",
+        Some(&prep_id),
+    );
+    assert_eq!(mac.finding(&hook_id)["finding"]["state"], "open");
+    assert_eq!(mac.finding(&prep_id)["finding"]["state"], "open");
+}
+
+#[test]
+fn reopen_with_takes_back_answers_on_any_named_findings_across_rules() {
+    let (mac, ids) = hooks("reopen-any");
+    let prepare = finding_row(
+        &mac,
+        0xf3,
+        "autorun.package-install",
+        "file:machine:mac/dev/shop/package.json#/scripts/prepare",
+        "new",
+    );
+    let plist = finding_row(
+        &mac,
+        0xf4,
+        "watched.autostart",
+        "file:machine:mac/Library/LaunchAgents/com.example.test.plist",
+        "new",
+    );
+    let seq = read(&mac);
+    given(
+        &mac,
+        &ids[0],
+        &[
+            "seen",
+            "--with",
+            &prepare,
+            "--with",
+            &plist,
+            "--journal-seq",
+            &seq,
+        ],
+    );
+    let before = whole(&mac);
+    let back = given(
+        &mac,
+        &ids[0],
+        &["reopen", "--with", &prepare, "--with", &plist],
+    );
+    only_answered(&mac, &before, &[&ids[0], &prepare, &plist]);
+    assert_eq!(back["answered_together"].as_array().unwrap().len(), 2);
+    for id in [&ids[0], &prepare, &plist] {
+        let f = mac.finding(id);
+        assert_eq!(f["finding"]["state"], "open");
+        assert!(f["answer"].is_null());
+    }
+}
+
+#[test]
+fn the_grouped_count_counts_each_group_once_plus_each_finding_in_no_group_beside_the_count_of_findings()
+ {
+    // One group of 17 hooks, 1 prepare finding, 1 vulnerable package in 7 projects, and 1 core
+    // finding with the response layer's finding about it: 1 + 1 + 7 + 2 = 11 beside 27 findings,
+    // with 8 urgent (7 + 1).
+    let mac = Mac::new("grouped-count");
+    for k in 0..7 {
+        let dir = mac.home().join(format!("dev/p{k}"));
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+    }
+    mac.run();
+    setup_hook_manager(&mac, "dev/shop");
+    for k in 0..7 {
+        let lock = json!({ "lockfileVersion": 3, "packages": {
+            "": { "name": format!("p{k}") },
+            "node_modules/ansi-regex": { "version": "6.2.1" } } });
+        mac.put(
+            &mac.home().join(format!("dev/p{k}/package-lock.json")),
+            &lock.to_string(),
+        );
+    }
+    mac.append(&dd(1));
+    mac.run();
+    let core_id = mac.findings()["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["finding"]["rule"] == PADDING)
+        .unwrap()["finding"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let _ = partner_of(&mac, &core_id, "case-grouped-count");
+    let st = mac.status();
+    assert_eq!(st["needs_a_look"]["total"], 27, "{:#}", st["needs_a_look"]);
+    assert_eq!(
+        st["needs_a_look"]["grouped_total"], 11,
+        "{:#}",
+        st["needs_a_look"]
+    );
+    assert_eq!(
+        st["needs_a_look"]["urgent_total"], 8,
+        "{:#}",
+        st["needs_a_look"]
+    );
+    assert_eq!(
+        st["needs_a_look"]["urgent_grouped_total"], 8,
+        "{:#}",
+        st["needs_a_look"]
+    );
+    let st_text = text(&mac, &["status"]);
+    assert!(
+        st_text.starts_with("● 11 things need a look (27 findings) · 8 urgent"),
+        "{st_text}"
+    );
+    let page = mac.page();
+    assert!(
+        page.contains("<h1>8 need you now · 3 to look at</h1>"),
+        "{page}"
+    );
+    assert!(page.contains("<p class=\"sub\">27 findings · "), "{page}");
 }
 
 /// The text a command prints for a person, in a pipe.
@@ -5569,12 +6091,12 @@ fn the_page_draws_a_group_as_one_row_of_its_folder_and_counts_each_finding() {
         "{page}"
     );
     assert!(
-        page.contains("<span class=\"fk\">Git hook · added <span class=\"fw\"><bdi class=\"src\">~/dev/shop/<wbr>.git/hooks</bdi></span></span><span class=\"fc\">2 files</span>"),
+        page.contains("<span class=\"fk\">Git hook · added <span class=\"fw\"><bdi class=\"src\">~/dev/shop</bdi></span><span class=\"fl\"><span>Seen changed in the same check</span></span></span><span class=\"fc\">2 files</span>"),
         "{page}"
     );
     // The folder is data, escaped as every name is.
     assert!(
-        page.contains("<span class=\"fk\">Git hook · changed <span class=\"fw\"><bdi class=\"src\">~/dev/<wbr><span class=\"sg\">&lt;i&gt;odd&lt;/</span><span class=\"sg\">i&gt;/</span><wbr>.git/hooks</bdi></span></span><span class=\"fc\">2 files</span>"),
+        page.contains("<span class=\"fk\">Git hook · changed <span class=\"fw\"><bdi class=\"src\">~/dev/<wbr><span class=\"sg\">&lt;i&gt;odd&lt;/</span><span class=\"sg\">i&gt;/</span><wbr>.git/hooks</bdi></span><span class=\"fl\"><span>Seen changed in the same check</span></span></span><span class=\"fc\">2 files</span>"),
         "{page}"
     );
     assert!(!page.contains("<i>odd"), "{page}");

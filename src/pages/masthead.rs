@@ -57,10 +57,15 @@ pub(super) fn state(out: &mut String, r: &v1::Status, now: i64) -> Out {
         .iter()
         .filter(|n| n.section == "needs_a_look")
         .collect();
-    let (total, urgent) = r
-        .needs_a_look
-        .as_ref()
-        .map_or((0, 0), |n| (n.total, n.urgent_total));
+    let (total, urgent, grouped_total, grouped_urgent) =
+        r.needs_a_look.as_ref().map_or((0, 0, 0, 0), |n| {
+            (
+                n.total,
+                n.urgent_total,
+                n.grouped_total.unwrap_or(n.total),
+                n.urgent_grouped_total.unwrap_or(n.urgent_total),
+            )
+        });
     // Why the headline cannot say more, in the program's own words, set beside the name.
     let mut why: Vec<String> = not_computed.iter().map(|n| esc(&n.reason)).collect();
     // The glyph and the words by the status's own headline: calm only when it is calm.
@@ -68,8 +73,10 @@ pub(super) fn state(out: &mut String, r: &v1::Status, now: i64) -> Out {
     let headline = H::try_from(r.headline);
     let (glyph, words) = match headline {
         // Red only for urgent ones; orange for things to look at, none urgent.
-        Ok(H::NeedsALook) if urgent > 0 => (GLYPH_NOW, esc(&needs_you(urgent, total))),
-        Ok(H::NeedsALook) => (GLYPH_LOOK, esc(&needs_you(urgent, total))),
+        Ok(H::NeedsALook) if urgent > 0 => {
+            (GLYPH_NOW, esc(&needs_you(grouped_urgent, grouped_total)))
+        }
+        Ok(H::NeedsALook) => (GLYPH_LOOK, esc(&needs_you(grouped_urgent, grouped_total))),
         Ok(H::NotChecked) if m.state == v1::ThisMacState::NotChecked as i32 => {
             (GLYPH_UNKNOWN, "Nothing has been checked yet.".to_string())
         }
@@ -94,8 +101,13 @@ pub(super) fn state(out: &mut String, r: &v1::Status, now: i64) -> Out {
         }
     };
     let (tone, named) = kicker(headline.ok(), urgent);
-    // Its name now, which can differ from the one in its id.
-    let mut parts: Vec<String> = m.name_text.iter().map(|n| Name::given(n).html()).collect();
+    // When a group joins several findings, the count of findings sits on the quiet line under
+    // the headline, followed by this Mac's name now, which can differ from the one in its id.
+    let mut parts: Vec<String> = Vec::new();
+    if matches!(headline, Ok(H::NeedsALook)) && grouped_total != total {
+        parts.push(view::counted(total as i64, "finding", "findings"));
+    }
+    parts.extend(m.name_text.iter().map(|n| Name::given(n).html()));
     parts.extend(why);
     let Band {
         state,

@@ -558,8 +558,13 @@ fn a_client_has_a_status_of_real_size_to_be_drawn_from() {
         .iter()
         .filter(|i| i["finding"]["finding"]["urgent"] == true)
         .count();
-    status["needs_a_look"] =
-        json!({"items": [changed, first_read], "total": 2, "urgent_total": urgent});
+    status["needs_a_look"] = json!({
+        "items": [changed, first_read],
+        "total": 2,
+        "urgent_total": urgent,
+        "grouped_total": 2,
+        "urgent_grouped_total": urgent,
+    });
     // Every kind of place Immunity Core watches, with a watcher running, in the core's words (the table
     // in `src/covered.rs` and the rows of `src/autorun.rs`), each found in the binary; counts of
     // real size, up to seven digits, invented.

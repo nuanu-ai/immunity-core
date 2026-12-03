@@ -36,16 +36,6 @@ use crate::watched;
 use rusqlite::Connection;
 use std::collections::BTreeSet;
 
-/// The deepest checkout the store ever knew on `machine` that holds `path`, as
-/// `<machine>/<path>`, the way `baseline::past_checkouts` names it.
-fn deepest<'a>(known: &'a BTreeSet<String>, machine: &str, path: &str) -> Option<&'a str> {
-    let rel = |c: &'a String| c.strip_prefix(machine)?.strip_prefix('/');
-    (known.iter())
-        .filter(|c| rel(c).is_some_and(|rel| baseline::under(path, rel)))
-        .max_by_key(|c| c.len())
-        .map(String::as_str)
-}
-
 /// Whether a unit marked unread by `run_id` was read before that run, by the baseline's own
 /// predicate.
 fn read_before(
@@ -93,7 +83,8 @@ pub fn lost(conn: &Connection, latest: &[Latest]) -> rusqlite::Result<Vec<Lost>>
     // A gone file takes its marks; a gone checkout, those of the kinds read in projects whose
     // deepest known checkout it was.
     let held = |project: bool, unit: &Unit| {
-        let checkout = (deepest(&known, &machine, &unit.path)).map(|c| format!("checkout:{c}"));
+        let checkout = baseline::deepest_checkout(&known, &machine, &unit.path)
+            .map(|rel| format!("checkout:{machine}/{rel}"));
         !gone.iter().any(|g| {
             g.strip_prefix(&file) == Some(&unit.to_string())
                 || project && checkout.as_ref() == Some(g)

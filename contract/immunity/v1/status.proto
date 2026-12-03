@@ -887,6 +887,15 @@ message NeedsALook {
   // `items`: urgent ones first, then the most severe, a rule whose severity is not known taken as
   // the most severe, then the most findings, then by rule. Since 1.16.0.
   repeated RuleCount by_rule = 4;
+  // How many things need a look when the findings of each group (`ListedFinding.group`) are
+  // counted once and every finding in no group is counted as one. Only a group joins: a
+  // vulnerable package in seven projects counts as seven, and a core finding with the response
+  // layer's finding about it counts as two. Absent in messages from cores before 1.47.0.
+  // Since 1.47.0.
+  optional uint64 grouped_total = 5;
+  // How many of those are urgent, counted the same way over all urgent findings and not over
+  // `items`. Absent in messages from cores before 1.47.0. Since 1.47.0.
+  optional uint64 urgent_grouped_total = 6;
 }
 
 // The findings of one rule that need a look, counted.
