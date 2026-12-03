@@ -1153,9 +1153,10 @@ pub struct Found {
     /// `not_read` entry in the journal's order, kept here. For a `verdict.suspicious` finding, the same of
     /// the finding its opening verdict named (`judged_as_read`). `None` otherwise.
     pub unread_at: Option<i64>,
-    /// The deepest checkout the store knows or ever knew on the same machine that holds `about`,
-    /// by its checkout id (`baseline::deepest_checkout`); `None` when `about` lies in no known
-    /// checkout.
+    /// The checkout the store knows or ever knew for `about`, by its checkout id: for a component,
+    /// the checkout it is `part_of` as the lockfiles reader wrote it (`component_checkout`); for a
+    /// file, the deepest checkout on the same machine that holds it
+    /// (`baseline::deepest_checkout`). `None` when `about` belongs to no known checkout.
     pub checkout: Option<String>,
     /// When the core's check found `checkout` gone (`store::gone_at`); `None` while the checkout
     /// is held or when `checkout` is `None`.
@@ -1186,10 +1187,27 @@ fn state_at(state: String, until: Option<i64>, again: bool, now: i64) -> String 
     }
 }
 
+/// The checkout a component is `part_of`, live or retracted, as the lockfiles reader wrote it
+/// (`lockfiles::READER`). Uses `assertion_subject` with the unary `+` on `layer`, as
+/// `store::gone_at` does.
+fn component_checkout(conn: &Connection, about: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT object FROM assertion
+         WHERE subject = ?1 AND predicate = 'part_of'
+           AND reader = ?2 AND +layer IN ('live', 'retracted')
+         ORDER BY layer = 'live' DESC, id DESC LIMIT 1",
+        params![about, crate::lockfiles::READER],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 /// Every finding, newest first.
 pub fn all(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Found>> {
     let this = This::of(conn, this_machine(conn)?)?;
     let checkouts = crate::baseline::past_checkouts(conn)?;
+    let mut component_checkouts: std::collections::HashMap<String, Option<String>> =
+        Default::default();
     let mut gone: std::collections::HashMap<String, Option<i64>> = Default::default();
     let mut affecting: Option<Vec<crate::vulnerabilities::Affecting>> = None;
     let mut kept: Option<std::collections::BTreeMap<String, crate::vulnerabilities::Kept>> = None;
@@ -1228,11 +1246,10 @@ pub fn all(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Found>> {
             (r.get(3)?, r.get(9)?, r.get(11)?, r.get(7)?);
         let again = r.get::<_, Option<bool>>(17)?.unwrap_or(false);
         let about: String = r.get(2)?;
-        let checkout = crate::known::place_of(about.strip_prefix("component:").unwrap_or(&about))
-            .and_then(|(machine, unit)| {
-                crate::baseline::deepest_checkout(&checkouts, machine, unit)
-                    .map(|rel| format!("checkout:{machine}/{rel}"))
-            });
+        let checkout = crate::known::place_of(&about).and_then(|(machine, unit)| {
+            crate::baseline::deepest_checkout(&checkouts, machine, unit)
+                .map(|rel| format!("checkout:{machine}/{rel}"))
+        });
         // Where it is installed, as the reader wrote it: under the home folder when it does
         // not start at the root.
         let installed: Option<String> = r.get(12)?;
@@ -1270,6 +1287,16 @@ pub fn all(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Found>> {
     .map(|f| {
         f.and_then(|mut f| {
             f.in_force = in_force(&f, now);
+            if f.about.starts_with("component:") {
+                f.checkout = match component_checkouts.get(&f.about) {
+                    Some(checkout) => checkout.clone(),
+                    None => {
+                        let checkout = component_checkout(conn, &f.about)?;
+                        component_checkouts.insert(f.about.clone(), checkout.clone());
+                        checkout
+                    }
+                };
+            }
             if let Some(checkout) = &f.checkout {
                 f.project_gone_at = match gone.get(checkout) {
                     Some(at) => *at,

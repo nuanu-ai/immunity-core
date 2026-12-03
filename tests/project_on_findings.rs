@@ -619,3 +619,131 @@ fn a_finding_whose_project_is_there_never_says_it_is_gone_and_text_says_it_only_
         "{shell_text}"
     );
 }
+
+#[test]
+fn a_package_of_an_outer_checkout_names_the_outer_checkout_when_an_inner_checkout_is_named_as_its_ecosystem_and_agrees_with_vulnerable_package()
+ {
+    let e = Estate::new("ecosystem-named-inner");
+    let npm = malicious_npm_zip(&e.0);
+    e.run(Some(&npm));
+
+    common::next_second();
+    let outer = e.home().join("dev/shop");
+    let inner = outer.join("npm");
+    e.put(&outer.join(".git/HEAD"), "ref: refs/heads/main\n");
+    e.put(
+        &outer.join("package-lock.json"),
+        &npm_lock_with_example_pkg(),
+    );
+    e.put(&inner.join(".git/HEAD"), "ref: refs/heads/main\n");
+    // The checkouts walk stops at `.git`, so a session names the inner checkout.
+    e.session("s1", &[&inner]);
+    e.run(Some(&npm));
+
+    let expected = "checkout:machine:mac/dev/shop";
+    let inner_project = e.json(&["project", "checkout:machine:mac/dev/shop/npm"]);
+    assert_eq!(inner_project["presence"], "held", "{inner_project:#}");
+
+    let list = e.json(&["findings"]);
+    let listed = find_by_rule(&list, "lockfiles.malicious-package");
+    let id = listed["finding"]["id"].as_str().unwrap();
+    assert_eq!(listed["project_text"], expected, "{listed:#}");
+    assert!(listed.get("no_longer_found").is_none_or(Value::is_null));
+    assert!(listed.get("no_longer_found_at").is_none_or(Value::is_null));
+
+    let whole = e.json(&["finding", id]);
+    assert_eq!(whole["project_text"], expected, "{whole:#}");
+    assert_eq!(
+        whole["project_text"], whole["evidence"]["vulnerable_package"]["project_text"],
+        "{whole:#}"
+    );
+    assert!(whole.get("no_longer_found").is_none_or(Value::is_null));
+    assert!(whole.get("no_longer_found_at").is_none_or(Value::is_null));
+
+    let proto_list: v1::Findings = e.proto(&["findings"]);
+    let pl = proto_list
+        .findings
+        .iter()
+        .find(|f| f.finding.as_ref().unwrap().id == id)
+        .unwrap();
+    assert_eq!(pl.project_text.as_deref(), Some(expected));
+    assert_eq!(pl.no_longer_found, None);
+    assert_eq!(pl.no_longer_found_at, None);
+
+    let pw: v1::Finding = e.proto(&["finding", id]);
+    assert_eq!(pw.project_text.as_deref(), Some(expected));
+    assert_eq!(pw.no_longer_found, None);
+    assert_eq!(pw.no_longer_found_at, None);
+}
+
+#[test]
+fn deleting_an_inner_checkout_named_as_the_ecosystem_does_not_say_the_outer_package_project_is_gone()
+ {
+    let e = Estate::new("ecosystem-inner-deleted");
+    let npm = malicious_npm_zip(&e.0);
+    e.run(Some(&npm));
+
+    common::next_second();
+    let outer = e.home().join("dev/shop");
+    let inner = outer.join("npm");
+    e.put(&outer.join(".git/HEAD"), "ref: refs/heads/main\n");
+    e.put(
+        &outer.join("package-lock.json"),
+        &npm_lock_with_example_pkg(),
+    );
+    e.put(&inner.join(".git/HEAD"), "ref: refs/heads/main\n");
+    e.session("s1", &[&inner]);
+    e.run(Some(&npm));
+
+    let inner_before = e.json(&["project", "checkout:machine:mac/dev/shop/npm"]);
+    assert_eq!(inner_before["presence"], "held", "{inner_before:#}");
+
+    common::next_second();
+    std::fs::remove_dir_all(&inner).unwrap();
+    e.run(Some(&npm));
+
+    let inner_after = e.json(&["project", "checkout:machine:mac/dev/shop/npm"]);
+    assert_eq!(inner_after["presence"], "gone", "{inner_after:#}");
+    let outer_after = e.json(&["project", "checkout:machine:mac/dev/shop"]);
+    assert_eq!(outer_after["presence"], "held", "{outer_after:#}");
+
+    let expected = "checkout:machine:mac/dev/shop";
+    let list = e.json(&["findings"]);
+    let listed = find_by_rule(&list, "lockfiles.malicious-package");
+    let id = listed["finding"]["id"].as_str().unwrap();
+    assert_eq!(listed["project_text"], expected, "{listed:#}");
+    assert!(
+        listed.get("no_longer_found").is_none_or(Value::is_null),
+        "{listed:#}"
+    );
+    assert!(
+        listed.get("no_longer_found_at").is_none_or(Value::is_null),
+        "{listed:#}"
+    );
+
+    let whole = e.json(&["finding", id]);
+    assert_eq!(whole["project_text"], expected, "{whole:#}");
+    assert_eq!(
+        whole["project_text"], whole["evidence"]["vulnerable_package"]["project_text"],
+        "{whole:#}"
+    );
+    assert!(
+        whole.get("no_longer_found").is_none_or(Value::is_null),
+        "{whole:#}"
+    );
+    assert!(
+        whole.get("no_longer_found_at").is_none_or(Value::is_null),
+        "{whole:#}"
+    );
+
+    let list_text = e.text(&["findings"]);
+    assert!(
+        !list_text.contains("project no longer on this Mac"),
+        "{list_text}"
+    );
+    let whole_text = e.text(&["finding", id]);
+    assert!(
+        !whole_text.contains("project no longer on this Mac"),
+        "{whole_text}"
+    );
+}
