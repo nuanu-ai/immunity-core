@@ -7,9 +7,9 @@
 // minute's count and the counts of its two ranges, the week's matches, what was lost (the
 // section's line of it shown only while something was), the file events checked, and each
 // rule's count, found by its id; every rule's title stays as the page wrote it. Without the
-// file, or with scripting off, the page is as it was made, and says when. It also reads the
-// count under the pointer out of the chart (`scrub`), and says what a technique's square is in
-// the readout under the techniques watched.
+// file, with a file written before the page was made, or with scripting off, the page is as it
+// was made, and says when. It also reads the count under the pointer out of the chart (`scrub`),
+// and says what a technique's square is in the readout under the techniques watched.
 //
 // It also shows the button beside each finding's command for an agent and copies that command,
 // read from the text beside the button when it is clicked: by the clipboard when the browser
@@ -74,6 +74,10 @@
   var sec = document.getElementById("as-it-happens");
   if (!sec) return;
   var latest = null;
+  // When the page was made, in seconds. A file written before it holds older numbers than the
+  // page's own, so it is never drawn, and the header keeps the page's words while it is fresh.
+  var made = Number(sec.getAttribute("data-made"));
+  var asMade = (one("said") || {}).textContent;
 
   function all(sel) {
     return document.querySelectorAll(sel);
@@ -189,6 +193,7 @@
     var age = live ? now - live.written_at_seconds : NaN;
     if (age < -AHEAD) return "updated at a time ahead of this Mac's clock";
     if (!(age <= STALE)) return "not updating: no watcher is running";
+    if (!(live.written_at_seconds >= made)) return asMade;
     var s = Math.max(0, Math.round(age));
     var behind = live.behind ? ", " + live.behind : "";
     return "updated " + s + (s === 1 ? " second ago" : " seconds ago") + behind;
@@ -278,7 +283,7 @@
       if (window.immunityLive) {
         latest = window.immunityLive;
         window.immunityLive = undefined;
-        draw(latest);
+        if (latest.written_at_seconds >= made) draw(latest);
       }
       tell();
     };

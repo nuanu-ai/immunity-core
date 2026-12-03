@@ -11,7 +11,8 @@
 //! starts (`live`): numbers, rule ids of shipped rules and fixed words, nothing from an event,
 //! a rule's text or the store's free text. One fixed script, `src/happens.js`, written beside
 //! the pages, loads it every ten seconds and redraws the numbers in place; the header says how
-//! fresh they are, or "not updating: no watcher is running" once the file is a minute old. It is
+//! fresh they are, or "not updating: no watcher is running" once the file is a minute old. A file
+//! written before the page was made (`data-made` on the section) is never drawn. It is
 //! the page's only script, and it adds no text but its own words and numbers and, in the readout
 //! under the techniques, what a technique's square carries as data. It also shows the button
 //! beside each finding's command for an agent and copies the command's text, as the page wrote
@@ -158,7 +159,7 @@ pub fn draw(
         .collect();
     writeln!(
         out,
-        "<section id=\"{ANCHOR}\" data-state=\"{}\" data-matched=\"{}\">\n<div class=\"wsh\"><h2>{TITLE}</h2><span class=\"n\">every program start, checked against published rules</span><span class=\"live\" data-live=\"said\">as made, {}</span></div>\n<p class=\"first\" data-live=\"moved\" hidden></p>",
+        "<section id=\"{ANCHOR}\" data-state=\"{}\" data-matched=\"{}\" data-made=\"{now}\">\n<div class=\"wsh\"><h2>{TITLE}</h2><span class=\"n\">every program start, checked against published rules</span><span class=\"live\" data-live=\"said\">as made, {}</span></div>\n<p class=\"first\" data-live=\"moved\" hidden></p>",
         known_of(level),
         matched_ids.join(" "),
         crate::view::when(now, now)
