@@ -2233,8 +2233,13 @@ pub fn findings(f: &v1::Findings, all: bool, screen: &Screen) -> String {
                         ));
                     }
                     cmd.push_str(&format!(" --journal-seq {}", f.journal_seq));
-                    for l in screen::wrap(&cmd, width) {
-                        out.push(format!("      {}", screen.paint(CYAN, &l)));
+                    // A line that is not the last ends in the shell's continuation, so the
+                    // lines pasted into a shell are one command and never a shorter one.
+                    let parts = screen::wrap(&cmd, width.map(|w| w.saturating_sub(2)));
+                    let last = parts.len().saturating_sub(1);
+                    for (k, l) in parts.iter().enumerate() {
+                        let more = if k < last { " \\" } else { "" };
+                        out.push(format!("      {}{more}", screen.paint(CYAN, l)));
                     }
                 }
             }
@@ -3284,9 +3289,21 @@ pub(crate) mod tests {
                 .take_while(|l| l.starts_with("      "))
                 .copied()
                 .collect();
+            // Pasted into a shell the lines are one command: each but the last ends in the
+            // shell's continuation, so no line is a shorter command of its own.
+            let (last, wrapped) = cmd_lines.split_last().unwrap_or_else(|| panic!("{text}"));
+            assert!(wrapped.iter().all(|l| l.ends_with(" \\")), "{text}");
+            assert!(!last.ends_with('\\'), "{text}");
+            if let Some(width) = screen.fits() {
+                assert!(!wrapped.is_empty(), "{text}");
+                assert!(
+                    cmd_lines.iter().all(|l| l.chars().count() <= width),
+                    "{text}"
+                );
+            }
             let cmd = cmd_lines
                 .iter()
-                .map(|l| l.trim())
+                .map(|l| l.trim().trim_end_matches('\\').trim())
                 .collect::<Vec<_>>()
                 .join(" ");
             let mut expected_cmd = format!("immunity finding {} seen", ids[0]);
