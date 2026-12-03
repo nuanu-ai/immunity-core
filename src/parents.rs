@@ -53,6 +53,13 @@
 //!   order of their pid versions. If a start with a lower pid version were written after such a
 //!   cut while one with a higher pid version lay before it, the image a process had before its
 //!   `exec` could be taken for its image at fork.
+//! - For the responsible process, `event.exec.target.responsible_audit_token` carries the pid and
+//!   pid version of the process macOS holds responsible for the start, and carries the start's own
+//!   target token when the process is responsible for itself; a pid with its version names one
+//!   program image within a boot. This follows Apple's Endpoint Security documentation for
+//!   `es_process_t::responsible_audit_token` and is not verified beyond it. That macOS's
+//!   responsible process stands in for Elastic's effective parent is not documented, so the
+//!   evaluator uses it only where a wrong value cannot silence a rule (`sigma::unknown`).
 
 use crate::events::{Key, Line, LogFile, ProcessStart};
 use std::collections::HashMap;
@@ -187,6 +194,15 @@ impl Parent {
             args: None,
         }
     }
+}
+
+/// What the table found for one program start: its parent, the start time of the process that
+/// drew the parent token's version when held (`sequences`), and the program of the responsible
+/// process (`who.responsible`) when found.
+pub(crate) struct Resolved {
+    pub parent: Parent,
+    pub named: Option<i64>,
+    pub responsible: Option<Arc<str>>,
 }
 
 /// What the table keeps of one process: the latest image of its pid in the segment. No command
@@ -387,25 +403,30 @@ impl Table {
         }
     }
 
-    /// The parent of the program start `s`, numbered `seq`, whose line `bytes` begins at `offset`
-    /// in the file the table stands in; the line is then read into the table. A line without the
-    /// key the table reads by (`KEY`) is not read into it, however it is read, and its parent is
-    /// not found. With it, when the table holds the process that drew the parent token's version,
-    /// that process's start time (`Entry::started`), which a sequence's key names it by.
+    /// The parent and responsible process of the program start `s`, numbered `seq`, whose line
+    /// `bytes` begins at `offset` in the file the table stands in; the line is then read into the
+    /// table. A line without the key the table reads by (`KEY`) is not read into it, however it is
+    /// read, and neither process is found. With them, when the table holds the process that drew
+    /// the parent token's version, that process's start time (`Entry::started`), which a
+    /// sequence's key names it by.
     pub(crate) fn start(
         &mut self,
         offset: u64,
         bytes: &[u8],
         seq: u64,
         s: &ProcessStart,
-    ) -> (Parent, Option<i64>) {
+    ) -> Resolved {
         match keyed(bytes) {
             true => self.feed(offset, seq, s),
-            false => (Parent::nothing(Cause::CollectorDoesNotKeep), None),
+            false => Resolved {
+                parent: Parent::nothing(Cause::CollectorDoesNotKeep),
+                named: None,
+                responsible: None,
+            },
         }
     }
 
-    fn feed(&mut self, offset: u64, seq: u64, s: &ProcessStart) -> (Parent, Option<i64>) {
+    fn feed(&mut self, offset: u64, seq: u64, s: &ProcessStart) -> Resolved {
         let file = self.files.len().saturating_sub(1);
         let run = self.files.get(file).map(|c| c.key.run);
         let first = self.last_seq.is_none();
@@ -482,7 +503,31 @@ impl Table {
                 self.entries.remove(&s.pid);
             }
         }
-        (parent, named)
+        let responsible = self.responsible(s, &parent);
+        Resolved {
+            parent,
+            named,
+            responsible,
+        }
+    }
+
+    /// The program of the process `s.who.responsible` names, from what the table holds now (which
+    /// already includes `s` itself when `s` carries its pid version), or from `parent` when the
+    /// token is the parent's. A pid with a version other than the remembered start's is never
+    /// joined.
+    ///
+    /// Rests on Apple's Endpoint Security documentation for `responsible_audit_token`: the token
+    /// names the responsible process by pid and pid version within a boot, and names the target's
+    /// own token when the process is responsible for itself; not verified beyond that.
+    fn responsible(&self, s: &ProcessStart, parent: &Parent) -> Option<Arc<str>> {
+        let (pid, version) = (s.who.responsible.pid?, s.who.responsible.pid_version?);
+        if let Some(e) = self.entries.get(&pid).filter(|e| e.version == version) {
+            return Some(self.paths[e.program as usize].clone());
+        }
+        if s.who.parent.pid == Some(pid) && s.who.parent.pid_version == Some(version) {
+            return parent.program.clone();
+        }
+        None
     }
 
     /// The start time of the process the token names, when the table holds the process that drew

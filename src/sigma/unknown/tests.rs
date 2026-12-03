@@ -29,6 +29,13 @@ fn with_parent(
     s
 }
 
+/// `s` with the responsible process the memory of processes found.
+fn with_responsible(s: &ProcessStart, program: Option<&str>) -> ProcessStart {
+    let mut s = s.clone();
+    s.responsible_program = program.map(Into::into);
+    s
+}
+
 fn texts(args: &[&str]) -> Vec<String> {
     args.iter().map(|a| a.to_string()).collect()
 }
@@ -188,7 +195,7 @@ fn with_nothing_unknown_three_values_are_the_plain_evaluator() {
             texts(&["InstallerTool", "--login"]),
         ] {
             let known = with_parent(&s, Found::OwnStart, Some(&program), Some(args));
-            assert_eq!(of(&known), 0);
+            assert_eq!(of(&known).sure & (PROGRAM | ARGS), 0);
             for rules in std::iter::once(shipped).chain(&sets) {
                 let j = rules.judge(&known);
                 let each = rules.judge_each(&known);
@@ -282,7 +289,7 @@ fn an_answer_holds_for_every_value_a_field_not_known_could_take() {
             with_parent(&s, Found::ImageAtFork, Some(&image), None),
         ];
         for variant in variants {
-            let unknown = of(&variant);
+            let unknown = of(&variant).possible;
             for rules in std::iter::once(shipped).chain(&sets) {
                 let j = rules.judge(&variant);
                 for l in rules.rules.iter().filter(|l| l.open.reads & unknown != 0) {
@@ -667,4 +674,222 @@ fn no_shipped_rule_compares_fields_with_fieldref_which_open_of_does_not_read() {
         let text = l.source.files.iter().find(|(f, _)| *f == l.file).unwrap().1;
         assert!(!text.to_lowercase().contains("|fieldref"), "{}", l.file);
     }
+}
+
+/// An invented Elastic rule with `detection`.
+fn elastic_rule(detection: &str) -> Rules {
+    Rules::load_as(
+        &ELASTIC,
+        &[("invented.yml", translated(detection, CATEGORY, ""))],
+    )
+}
+
+#[test]
+fn an_exclusion_of_effective_parents_matches_outside_and_leaves_inside_or_missing_not_judged() {
+    let excluded = "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal";
+    let outside = "/Users/example/bin/agent";
+    let curl = start(
+        "/usr/bin/curl",
+        &["curl", "https://example.test"],
+        "/bin/zsh",
+    );
+    let ls = start("/bin/ls", &["ls"], "/bin/zsh");
+    let by_exe = elastic_rule(&format!(
+        "  s1: {{\"process.name|cased\": [\"curl\"]}}\n  \
+         s2: {{\"process.Ext.effective_parent.executable|cased\": [\"{excluded}\"]}}\n  \
+         condition: \"s1 and not s2\"\n"
+    ));
+    let by_name = elastic_rule(
+        "  s1: {\"process.name|cased\": [\"curl\"]}\n  \
+         s2: {\"process.Ext.effective_parent.name|cased\": [\"Terminal\"]}\n  \
+         condition: \"s1 and not s2\"\n",
+    );
+    let by_folded = elastic_rule(
+        "  s1: {\"process.name|cased\": [\"curl\"]}\n  \
+         s2: {\"immunity.folded.process.Ext.effective_parent.name|re\": \"^terminal$\"}\n  \
+         condition: \"s1 and not s2\"\n",
+    );
+    for rules in [by_exe, by_name, by_folded] {
+        let r = name(&rules.rules[0]);
+        let ask = |s: &ProcessStart| {
+            let (fast, each) = (rules.judge(s), rules.judge_each(s));
+            let a = answer_of(&fast, r);
+            assert_eq!(a, answer_of(&each, r));
+            a
+        };
+        assert_eq!(ask(&with_responsible(&curl, Some(outside))), Answer::Match);
+        assert_eq!(
+            ask(&with_responsible(&curl, Some(excluded))),
+            Answer::NotJudged
+        );
+        assert_eq!(ask(&with_responsible(&curl, None)), Answer::NotJudged);
+        for resp in [Some(outside), Some(excluded), None] {
+            assert_eq!(ask(&with_responsible(&ls, resp)), Answer::No);
+        }
+    }
+}
+
+#[test]
+fn a_rule_needing_effective_parent_in_a_positive_place_is_never_no_match_because_of_the_stand_in() {
+    let browser = "/Applications/Browser.app/Contents/MacOS/Browser";
+    let other = "/Users/example/bin/other";
+    let curl = start(
+        "/usr/bin/curl",
+        &["curl", "https://example.test"],
+        "/bin/zsh",
+    );
+    let ls = start("/bin/ls", &["ls"], "/bin/zsh");
+    let by_exe = elastic_rule(&format!(
+        "  s1: {{\"process.name|cased\": [\"curl\"]}}\n  \
+         s2: {{\"process.Ext.effective_parent.executable|cased\": [\"{browser}\"]}}\n  \
+         condition: \"s1 and s2\"\n"
+    ));
+    let by_name = elastic_rule(
+        "  s1: {\"process.name|cased\": [\"curl\"]}\n  \
+         s2: {\"process.Ext.effective_parent.name|cased\": [\"Browser\"]}\n  \
+         condition: \"s1 and s2\"\n",
+    );
+    for rules in [by_exe, by_name] {
+        let r = name(&rules.rules[0]);
+        let ask = |s: &ProcessStart| {
+            let (fast, each) = (rules.judge(s), rules.judge_each(s));
+            let a = answer_of(&fast, r);
+            assert_eq!(a, answer_of(&each, r));
+            a
+        };
+        assert_eq!(ask(&with_responsible(&curl, Some(browser))), Answer::Match);
+        // Stand-in outside the positive condition: never no match, and never skipped by prefilter.
+        assert_eq!(
+            ask(&with_responsible(&curl, Some(other))),
+            Answer::NotJudged
+        );
+        assert_eq!(ask(&with_responsible(&curl, None)), Answer::NotJudged);
+        for resp in [Some(browser), Some(other), None] {
+            assert_eq!(ask(&with_responsible(&ls, resp)), Answer::No);
+        }
+    }
+    // Effective parent on both sides of `not`.
+    let both = elastic_rule(
+        "  s1: {\"process.name|cased\": [\"curl\"]}\n  \
+         s2: {\"process.Ext.effective_parent.name|cased\": [\"Browser\"]}\n  \
+         condition: \"(s1 and s2) or (not s1 and not s2)\"\n",
+    );
+    let r = name(&both.rules[0]);
+    assert_eq!(
+        answer_of(&both.judge(&with_responsible(&curl, Some(browser))), r),
+        Answer::Match
+    );
+    assert_eq!(
+        answer_of(&both.judge(&with_responsible(&curl, Some(other))), r),
+        Answer::NotJudged
+    );
+    assert_eq!(
+        answer_of(&both.judge(&with_responsible(&ls, Some(browser))), r),
+        Answer::NotJudged
+    );
+    assert_eq!(
+        answer_of(&both.judge(&with_responsible(&ls, Some(other))), r),
+        Answer::Match
+    );
+    // Parent unknown AND stand-in found: lower keeps parent unknown while reading stand-in,
+    // upper treats both as unknown.
+    let combined = elastic_rule(
+        "  s1: {\"process.name|cased\": [\"curl\"]}\n  \
+         s_parent: {\"process.parent.name|cased\": [\"zsh\"]}\n  \
+         s_eff: {\"process.Ext.effective_parent.name|cased\": [\"Browser\"]}\n  \
+         condition: \"(s1 or s_parent) and not s_eff\"\n",
+    );
+    let r = name(&combined.rules[0]);
+    let no_parent_curl = with_parent(&curl, Found::Nothing, None, None);
+    assert_eq!(
+        answer_of(
+            &combined.judge(&with_responsible(&no_parent_curl, Some(other))),
+            r
+        ),
+        Answer::Match
+    );
+    assert_eq!(
+        answer_of(
+            &combined.judge(&with_responsible(&no_parent_curl, Some(browser))),
+            r
+        ),
+        Answer::NotJudged
+    );
+    let no_parent_ls = with_parent(&ls, Found::Nothing, None, None);
+    assert_eq!(
+        answer_of(
+            &combined.judge(&with_responsible(&no_parent_ls, Some(other))),
+            r
+        ),
+        Answer::NotJudged
+    );
+    // Unparseable condition reading effective parent: stand-in match is Match, non-match is NotJudged.
+    let unread = elastic_rule(
+        "  s1: {\"process.name|cased\": [\"curl\"]}\n  \
+         s2: {\"process.Ext.effective_parent.name|cased\": [\"Browser\"]}\n  \
+         condition: \"s1 and s2)\"\n",
+    );
+    let r = name(&unread.rules[0]);
+    assert_eq!(
+        answer_of(&unread.judge(&with_responsible(&curl, Some(browser))), r),
+        Answer::Match
+    );
+    assert_eq!(
+        answer_of(&unread.judge(&with_responsible(&curl, Some(other))), r),
+        Answer::NotJudged
+    );
+    assert_eq!(
+        answer_of(&unread.judge(&with_responsible(&curl, None)), r),
+        Answer::NotJudged
+    );
+}
+
+#[test]
+fn a_rule_that_does_not_read_effective_parent_gives_the_same_answer_with_or_without_a_stand_in() {
+    let shipped = Rules::shipped();
+    let app = "/Applications/Example.app/Contents/MacOS/Example";
+    let mut checked = 0;
+    for s in every_start() {
+        let without = shipped.judge(&with_responsible(&s, None));
+        let with = shipped.judge(&with_responsible(&s, Some(app)));
+        assert_eq!(names(&without.matched), names(&with.matched));
+        assert_eq!(names(&without.not_judged), names(&with.not_judged));
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn a_rule_reading_effective_parent_requires_identity_and_wants_parent_args_when_needed() {
+    use crate::events::IDENTITY;
+    let rules = elastic_rule(
+        "  s1: {\"process.name|cased\": [\"curl\"]}\n  \
+         s2: {\"process.Ext.effective_parent.name|cased\": [\"Browser\"]}\n  \
+         s3: {\"process.parent.args|contains\": [\"\\u0000flag\\u0000\"]}\n  \
+         condition: \"s1 and s2 and s3\"\n",
+    );
+    assert_eq!(rules.rules[0].needs, IDENTITY);
+    let place = LinePlace {
+        file: "exec-20261004T00.jsonl".to_string(),
+        inode: 7,
+        offset: 0,
+    };
+    let mut curl = with_parent(
+        &start("/usr/bin/curl", &["curl"], "/bin/zsh"),
+        Found::OwnStart,
+        Some("/bin/zsh"),
+        None,
+    );
+    let p = curl.parent_seen.as_deref_mut().unwrap();
+    (p.cause, p.at) = (None, Some(place));
+    // Even with a stand-in that does not match Browser, the rule may be NotJudged and wants parent args.
+    assert!(rules.wants_parent_args(&with_responsible(&curl, Some("/Users/example/bin/other"))));
+    // On a line from an earlier collector without IDENTITY, the rule is not asked.
+    let mut old = with_responsible(
+        &curl,
+        Some("/Applications/Browser.app/Contents/MacOS/Browser"),
+    );
+    old.kept = 0;
+    let j = rules.judge(&old);
+    assert!(j.matched.is_empty() && j.not_judged.is_empty());
 }

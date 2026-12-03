@@ -1,18 +1,27 @@
-//! What a rule says of a program start whose parent is not wholly known: match, no match, or not
-//! judged.
+//! What a rule says of a program start whose parent is not wholly known, or whose effective parent
+//! is stood in for by macOS's responsible process: match, no match, or not judged.
 //!
-//! The rules read the parent the memory of processes found (`crate::parents`). Its program is
-//! known unless it was not found, and its arguments only when its own start is in the log and was
-//! read again (`of`). A field not known is not the same as a field absent: absent, a comparison
-//! with it is false; not known, it may be anything, absent included. Elasticsearch, whose meaning
-//! the translated rules were checked against, gives a comparison with a missing field neither
-//! true nor false and its negation the same, which is Kleene's logic of three values; the core
-//! takes that logic for a field not known. What is its own is that "not judged" is kept and told,
-//! never taken for "no match".
+//! The rules read the parent and the responsible process the memory of processes found
+//! (`crate::parents`). The parent's program is known unless it was not found, and its arguments
+//! only when its own start is in the log and was read again (`of`). A field not known is not the
+//! same as a field absent: absent, a comparison with it is false; not known, it may be anything,
+//! absent included. Elasticsearch, whose meaning the translated rules were checked against, gives
+//! a comparison with a missing field neither true nor false and its negation the same, which is
+//! Kleene's logic of three values; the core takes that logic for a field not known. What is its
+//! own is that "not judged" is kept and told, never taken for "no match".
+//!
+//! The responsible process (`process.Ext.effective_parent.executable` and `.name`) is a stand-in
+//! for Elastic's effective parent, and the two are not shown to be the same. A wrong value must
+//! never silence a rule: the sure side (the lower rule) reads the stand-in when one was found,
+//! and the possible side (the upper rule) treats the field as not known always, found or not.
+//! When the stand-in is not found, both sides treat it as not known. So a match may come from the
+//! stand-in, "no match" holds only when the rule matches for no value of the field, and anything
+//! else is not judged.
 //!
 //! The promise, the first invariant of the core (no false calm): for a rule that reads a field not
 //! known, the answer is a match only when the rule matches whatever the field holds, no match only
-//! when it matches for no value, and otherwise not judged.
+//! when it matches for no value, and otherwise not judged. For a stand-in, "no match" holds the
+//! same invariant.
 //!
 //! How, with the evaluator left a black box. From the rule two rules are made for each set of
 //! fields not known that it reads (`Bounds`), at its first use, never at load: a lower one, true
@@ -39,22 +48,27 @@ use serde_norway::{Mapping, Value};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-/// Which fields of a parent an event does not know, or a rule reads: its program, its arguments.
+/// Which fields of a program start an event does not know, or a rule reads: the parent's program,
+/// its arguments, and the effective parent (stood in for by macOS's responsible process).
 pub type Unknown = u8;
 pub const PROGRAM: Unknown = 1;
 pub const ARGS: Unknown = 2;
+pub const EFFECTIVE_PARENT: Unknown = 4;
 
-/// The fields a program start's parent fills, under either schema's names, and which they are.
-const FIELDS: [(&str, Unknown); 6] = [
+/// The fields a program start's parent and responsible process fill, under either schema's names,
+/// and which they are.
+const FIELDS: [(&str, Unknown); 8] = [
     ("ParentImage", PROGRAM),
     ("process.parent.executable", PROGRAM),
     ("process.parent.name", PROGRAM),
     ("process.parent.args", ARGS),
     ("process.parent.args_count", ARGS),
     ("process.parent.command_line", ARGS),
+    ("process.Ext.effective_parent.executable", EFFECTIVE_PARENT),
+    ("process.Ext.effective_parent.name", EFFECTIVE_PARENT),
 ];
 
-/// Whether `name` is a field of a program start's parent that may be not known (`FIELDS`).
+/// Whether `name` is a field of a program start that may be not known (`FIELDS`).
 pub fn may_be_not_known(name: &str) -> bool {
     FIELDS.iter().any(|(n, _)| *n == name)
 }
@@ -64,14 +78,32 @@ pub fn may_be_not_known(name: &str) -> bool {
 const ALWAYS: &str = "immunity.always";
 const NEVER: &str = "immunity.never";
 
-/// What a start does not know of its parent: its program when it was not found, and its
-/// arguments unless they were read from its own line. A start that carries no parent knows
-/// neither.
-pub fn of(s: &ProcessStart) -> Unknown {
-    match s.parent_seen.as_deref() {
+/// What an event does not know on each side of a bound: `sure` for the lower rule (which reads
+/// the stand-in when found) and `possible` for the upper rule (which treats a stand-in as not
+/// known always, so a wrong value can never produce "no match").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sides {
+    pub sure: Unknown,
+    pub possible: Unknown,
+}
+
+/// What a start does not know of its parent and effective parent: the parent's program when it
+/// was not found, its arguments unless they were read from its own line, and the effective parent
+/// always on the possible side and on the sure side when no responsible process was found. A start
+/// that carries no parent knows neither of its parent's fields.
+pub fn of(s: &ProcessStart) -> Sides {
+    let parent = match s.parent_seen.as_deref() {
         Some(p) if p.program.is_some() && p.args.is_some() => 0,
         Some(p) if p.program.is_some() => ARGS,
-        _ => Unknown::MAX,
+        _ => PROGRAM | ARGS,
+    };
+    let sure = match s.responsible_program {
+        Some(_) => parent,
+        None => parent | EFFECTIVE_PARENT,
+    };
+    Sides {
+        sure,
+        possible: parent | EFFECTIVE_PARENT,
     }
 }
 
@@ -114,19 +146,19 @@ pub(super) struct Bounds {
     upper: Vec<sigma_rust::Rule>,
 }
 
-/// What a rule reads of a parent, and its bounds for each set of those fields not known, each
-/// made at its first use.
+/// What a rule reads of a parent or effective parent, and its bounds for each set of those fields
+/// not known, each made at its first use.
 #[derive(Default)]
 pub(super) struct Open {
     pub reads: Unknown,
     text: &'static str,
-    /// By the set of fields not known it reads, less one: program, arguments, both. `None` in a
-    /// cell is a rule not judged wherever those fields are not known.
-    bounds: [OnceLock<Option<Bounds>>; 3],
+    /// By the non-empty subset of `{PROGRAM, ARGS, EFFECTIVE_PARENT}` not known, less one (1..=7).
+    /// `None` in a cell is a rule not judged wherever those fields are not known.
+    bounds: [OnceLock<Option<Bounds>>; 7],
 }
 
 impl Open {
-    /// What the rule `text`, read as `yaml` under `schema`, reads of a parent.
+    /// What the rule `text`, read as `yaml` under `schema`, reads of a parent or effective parent.
     pub fn of(yaml: &Value, schema: &Schema, text: &'static str) -> Open {
         let reads = yaml["detection"]
             .as_mapping()
@@ -143,33 +175,42 @@ impl Open {
         }
     }
 
-    /// What the rule `rule` answers of `event`, which does not know `unknown` of its parent.
+    fn bounds_of(&self, open: Unknown, schema: &Schema) -> Option<&Bounds> {
+        self.bounds[usize::from(open) - 1]
+            .get_or_init(|| bounds(self.text, schema, open))
+            .as_ref()
+    }
+
+    /// What the rule `rule` answers of `event`, which does not know `sides` of its parent and
+    /// effective parent.
     pub fn answer(
         &self,
         rule: &sigma_rust::Rule,
         event: &mut sigma_rust::Event,
-        unknown: Unknown,
+        sides: Sides,
         schema: &Schema,
     ) -> Answer {
-        let open = unknown & self.reads;
-        if open == 0 {
+        let lower_open = sides.sure & self.reads;
+        let upper_open = sides.possible & self.reads;
+        if upper_open == 0 {
             return match rule.is_match(event) {
                 true => Answer::Match,
                 false => Answer::No,
             };
         }
-        let built =
-            self.bounds[usize::from(open) - 1].get_or_init(|| bounds(self.text, schema, open));
-        let Some(b) = built else {
-            return Answer::NotJudged;
-        };
         event.insert(ALWAYS, "1".to_string());
-        if b.lower.iter().all(|r| r.is_match(event)) {
-            Answer::Match
-        } else if b.upper.iter().any(|r| r.is_match(event)) {
-            Answer::NotJudged
-        } else {
-            Answer::No
+        let sure = match lower_open {
+            0 => rule.is_match(event),
+            open => self
+                .bounds_of(open, schema)
+                .is_some_and(|b| b.lower.iter().all(|r| r.is_match(event))),
+        };
+        if sure {
+            return Answer::Match;
+        }
+        match self.bounds_of(upper_open, schema) {
+            Some(b) if !b.upper.iter().any(|r| r.is_match(event)) => Answer::No,
+            _ => Answer::NotJudged,
         }
     }
 }

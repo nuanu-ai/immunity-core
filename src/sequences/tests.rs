@@ -622,7 +622,12 @@ fn a_key_that_may_be_not_known_is_refused_with_its_name() {
     // A field of the parent that may be not known (`sigma::unknown`) would be absent wherever the
     // parent is not wholly known, and the step would never match there, silently.
     use crate::sigma::{Placement, Reason};
-    for field in ["process.parent.command_line", "process.parent.executable"] {
+    for field in [
+        "process.parent.command_line",
+        "process.parent.executable",
+        "process.Ext.effective_parent.executable",
+        "process.Ext.effective_parent.name",
+    ] {
         let rules = invented(&[rule_file("pk", &["a", "b"], &[field], "9s")]);
         assert_eq!(
             rules.rules[0].placement,
@@ -740,6 +745,57 @@ fn a_step_not_judged_is_told_for_its_rule_and_a_completion_on_the_same_line_stan
     let mut feed = Feed::new(rules);
     assert_eq!(feed.line(0, &n, None), (vec![], vec![]));
     assert_eq!(feed.line(1, &a, None), (vec![vec![0, 1]], vec![]));
+}
+
+#[test]
+fn a_sequence_step_not_judged_for_effective_parent_opens_a_shadow_and_tells_its_rule() {
+    // A step that excludes an effective parent leaves a start whose stand-in is in the excluded
+    // list (or not found) not judged, which tells the sequence rule and opens a shadow; a stand-in
+    // outside the excluded list matches the step and completes the sequence.
+    let rule = rule_file("ep", &["a", "b"], &["host.id"], "9s").replace(
+        "  sel:\n    process.command_line|contains: ' a '\n  condition: sel",
+        "  sel:\n    process.command_line|contains: ' a '\n  \
+         excl:\n    process.Ext.effective_parent.name: 'Terminal'\n  \
+         condition: sel and not excl",
+    );
+    let rules = invented(&[rule]);
+    let past = 20_000;
+    let mut feed = Feed::new(rules);
+    feed.line(0, &start(1, 0, &[], "k").line(), None);
+    feed.line(1, &start(2, past, &[], "k").line(), None);
+    assert!(!feed.state.shadowed());
+    // Step 1 with responsible process not found: not judged, opens shadow.
+    let a = start(3, past + 1, &["a"], "k").line();
+    assert_eq!(feed.line(2, &a, None), (vec![], vec![0]));
+    assert!(feed.state.shadowed());
+    // Step 1 with responsible process inside the excluded list: also not judged, never no match.
+    let mut feed = Feed::new(rules);
+    feed.line(0, &start(1, 0, &[], "k").line(), None);
+    feed.line(1, &start(2, past, &[], "k").line(), None);
+    let Ok(crate::events::Line::Exec { mut start, .. }) = crate::events::line(a.as_bytes()) else {
+        panic!("not a start");
+    };
+    start.responsible_program =
+        Some("/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal".into());
+    feed.state
+        .begin(rules.window().unwrap(), 1, &facts(a.as_bytes()));
+    let judged = rules.judge(&*start);
+    let mut place = || Place {
+        file: "f".into(),
+        inode: 1,
+        offset: 2,
+        line: "h".into(),
+    };
+    let taken = feed.state.steps(
+        rules.window().unwrap(),
+        rules,
+        &judged.steps,
+        Subject::Start(&start),
+        None,
+        &mut place,
+    );
+    assert_eq!(taken.not_judged, vec![0]);
+    assert!(feed.state.shadowed());
 }
 
 #[test]

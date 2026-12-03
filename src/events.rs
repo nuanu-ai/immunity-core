@@ -195,10 +195,11 @@ pub const NOT_IN_LINES: &str = "some lines this answer read do not give it: they
 /// kind of event, the field's name under the Elastic Common Schema, and what fills it. A rule
 /// that reads one is not asked about a line whose collector did not keep it, and watches only
 /// while values of it arrive (`Arrival`); otherwise it is named as not watching, with which.
-/// The parent's fields come from the parent's audit token, which only a collector that keeps
-/// `IDENTITY` writes; where a line that keeps it gives no token, the parent is not found and its
-/// fields are not known (`crate::sigma::unknown`).
-pub const ECS_KEPT: [(crate::sigma::Kind, &str, Keeps); 6] = [
+/// The parent's fields come from the parent's audit token, and the effective parent's from the
+/// responsible process's audit token, both of which only a collector that keeps `IDENTITY` writes;
+/// where a line that keeps it gives no token, the process is not found and its fields are not
+/// known (`crate::sigma::unknown`).
+pub const ECS_KEPT: [(crate::sigma::Kind, &str, Keeps); 8] = [
     (
         crate::sigma::Kind::File,
         "process.code_signature.signing_id",
@@ -219,6 +220,16 @@ pub const ECS_KEPT: [(crate::sigma::Kind, &str, Keeps); 6] = [
     (
         crate::sigma::Kind::Process,
         "process.parent.command_line",
+        IDENTITY,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.Ext.effective_parent.executable",
+        IDENTITY,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.Ext.effective_parent.name",
         IDENTITY,
     ),
 ];
@@ -565,6 +576,11 @@ pub struct ProcessStart {
     /// rules read its program and its arguments; absent, both are not known
     /// (`crate::sigma::unknown`).
     pub parent_seen: Option<Box<crate::parents::Parent>>,
+    /// The program of the process `who.responsible` names, as the memory of processes found it
+    /// where the line was read (`parents`), used as a stand-in for Elastic's
+    /// `process.Ext.effective_parent` (`crate::sigma::unknown`); absent when not found or for a
+    /// start read back from the log.
+    pub responsible_program: Option<Arc<str>>,
 }
 
 /// Who the processes of a program start are, the script and the code-signing flags: what a
@@ -582,8 +598,10 @@ pub struct ProcessStart {
 /// | `event.exec.target.responsible_audit_token` | `responsible` |
 /// | `event.exec.target.group_id` | `process_group` |
 ///
-/// The users and groups, the responsible process, the process group and the signer of the
-/// process before the `exec` are handed to the response layer and given to no rule.
+/// The users and groups, the process group and the signer of the process before the `exec` are
+/// handed to the response layer and given to no rule. The responsible process's program, when the
+/// memory of processes finds it, is given to Elastic's rules as a stand-in for
+/// `process.Ext.effective_parent` (`ECS_FIELDS`).
 ///
 /// A finding's evidence keeps it whole as JSON (`rule_evidence.who`), so a start read back from
 /// the store is the start the line gave, but for its arguments.
@@ -704,6 +722,11 @@ fn parent_args(s: &ProcessStart) -> Option<&[String]> {
     s.parent_seen.as_deref()?.args.as_deref()
 }
 
+/// The program of the responsible process the memory of processes found, when it was found.
+fn responsible_program(s: &ProcessStart) -> Option<String> {
+    s.responsible_program.as_deref().map(str::to_string)
+}
+
 /// The last component of a path, as Elastic's `process.name` and `file.name` give it.
 fn basename(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
@@ -725,7 +748,7 @@ fn extension(name: &str) -> Option<&str> {
 /// show how Elastic Defend fills it; how Elastic fills `process.name` and `process.command_line`
 /// on macOS is not documented, and these are assumptions, said in `docs/event-level.md`. Every
 /// text is also given folded (`crate::sigma::ECS`). `process.args_count` is a number.
-pub const ECS_FIELDS: [(&str, Take); 15] = [
+pub const ECS_FIELDS: [(&str, Take); 17] = [
     // What Elastic Defend writes for every program start on macOS, as Elastic's rules ask for
     // it: `event.type == "start" and event.action == "exec"`.
     ("event.type", |_| Some("start".into())),
@@ -754,6 +777,16 @@ pub const ECS_FIELDS: [(&str, Take); 15] = [
     }),
     ("process.parent.command_line", |s| {
         parent_args(s).and_then(joined)
+    }),
+    // The program of the process macOS holds responsible (`who.responsible`), as a stand-in for
+    // Elastic's `process.Ext.effective_parent`: used only where a wrong value cannot silence a
+    // rule (`crate::sigma::unknown`).
+    (
+        "process.Ext.effective_parent.executable",
+        responsible_program,
+    ),
+    ("process.Ext.effective_parent.name", |s| {
+        responsible_program(s).map(|p| basename(&p).to_string())
     }),
     ("process.working_directory", |s| s.working_directory.clone()),
     // The effective user id, as text, as Elastic gives it.
@@ -1161,6 +1194,7 @@ fn start(v: &Value) -> Result<ProcessStart, &'static str> {
             (has(target, "codesigning_flags"), SIGNATURE),
         ]),
         parent_seen: None,
+        responsible_program: None,
     })
 }
 
@@ -3134,11 +3168,19 @@ impl<'a> Walk<'a> {
         let (rules, state) = (self.rules, &mut *self.state);
         match line(bytes) {
             Ok(Line::Exec { seq, mut start, .. }) => {
-                let (parent, named) = table.start(offset, bytes, seq, &start);
-                start.parent_seen = Some(Box::new(parent));
+                let resolved = table.start(offset, bytes, seq, &start);
+                start.parent_seen = Some(Box::new(resolved.parent));
+                start.responsible_program = resolved.responsible;
                 read_parent_args(self.root, rules, &mut start, false)?;
                 let steps = rules.judge_steps(&*start).steps;
-                state.steps(w, rules, &steps, Subject::Start(&start), named, &mut place);
+                state.steps(
+                    w,
+                    rules,
+                    &steps,
+                    Subject::Start(&start),
+                    resolved.named,
+                    &mut place,
+                );
             }
             Ok(Line::File { event: Some(e), .. }) => {
                 let steps = rules.judge_steps(&*e).steps;
@@ -3254,9 +3296,10 @@ fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, S
                 version: v,
                 mut start,
             } => {
-                let (parent, named) = into.parents.start(begins, bytes, seq, &start);
-                into.batch.parents.count(parent.found);
-                start.parent_seen = Some(Box::new(parent));
+                let resolved = into.parents.start(begins, bytes, seq, &start);
+                into.batch.parents.count(resolved.parent.found);
+                start.parent_seen = Some(Box::new(resolved.parent));
+                start.responsible_program = resolved.responsible;
                 into.parent_args(&mut start, false).map_err(Stop::Io)?;
                 let t = &mut into.batch.tally;
                 let counts = (&mut t.lost, &mut t.unknown_gaps);
@@ -3273,7 +3316,13 @@ fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, S
                 if raises && crate::sigma::unknown::readable(&start) {
                     into.parent_args(&mut start, true).map_err(Stop::Io)?;
                 }
-                into.add(judged, Subject::Start(&start), begins, bytes, named)
+                into.add(
+                    judged,
+                    Subject::Start(&start),
+                    begins,
+                    bytes,
+                    resolved.named,
+                )
             }
             Line::File { kind, seq, event } => {
                 let t = &mut into.batch.file_tally;
@@ -7898,11 +7947,10 @@ mod tests {
         //
         // The kept fields known to be their group's mark, by kind, name and group. A field is
         // added here only when the key `MARKS` describes for it is the one its value comes from.
-        // The parent's fields are not the mark either, and need no more: a line that keeps who
-        // each process is and gives no parent token has its parent not found, and a field of a
-        // parent not known leaves a rule that reads it not judged, a row told in `immunity
-        // matches`, never no match (`crate::sigma::unknown`).
-        let parent = |field: &str| field.starts_with("process.parent.") || field == "ParentImage";
+        // The parent's and effective parent's fields are not the mark either, and need no more: a
+        // line that keeps who each process is and gives no parent or responsible token has that
+        // process not found, and a field not known leaves a rule that reads it not judged, a row
+        // told in `immunity matches`, never no match (`crate::sigma::unknown`).
         let marked_by_itself = [(
             crate::sigma::Kind::File,
             "process.code_signature.signing_id",
@@ -7917,7 +7965,7 @@ mod tests {
             for &(kind, field, keep) in source.schema.kept {
                 assert!(
                     marked_by_itself.contains(&(kind, field, keep))
-                        || (parent(field) && keep == IDENTITY),
+                        || (crate::sigma::unknown::may_be_not_known(field) && keep == IDENTITY),
                     "{field} of {} is not its group's mark",
                     source.name
                 );
