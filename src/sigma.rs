@@ -301,7 +301,7 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
 pub use crate::events::{FileEvent, ProcessStart};
 
 pub mod unknown;
-use unknown::{Answer, Unknown};
+use unknown::{Answer, Sides, Unknown};
 
 /// The kinds of event a rule's logsource must name for this level to evaluate it: Sigma's
 /// `process_creation` for a program start, `file_event` for a file created or renamed.
@@ -777,11 +777,12 @@ impl Subject<'_> {
         }
     }
 
-    /// What it does not know of a program start's parent; a file event has none.
-    fn unknown(&self) -> Unknown {
+    /// What it does not know of a program start's parent and effective parent; a file event has
+    /// none.
+    fn unknown(&self) -> Sides {
         match self {
             Subject::Start(s) => unknown::of(s),
-            Subject::File(_) => 0,
+            Subject::File(_) => Sides::default(),
         }
     }
 
@@ -1123,8 +1124,9 @@ impl Loaded {
         self.open.reads & unknown::ARGS != 0
     }
 
-    /// What it answers of `event`, which does not know `unknown` of its parent.
-    fn answer(&self, event: &mut sigma_rust::Event, unknown: Unknown) -> Answer {
+    /// What it answers of `event`, which does not know `unknown` of its parent and effective
+    /// parent.
+    fn answer(&self, event: &mut sigma_rust::Event, unknown: Sides) -> Answer {
         match &self.rule {
             Some(r) => self.open.answer(r, event, unknown, self.source.schema),
             None => Answer::No,
@@ -1285,7 +1287,7 @@ impl Rules {
                 continue;
             }
             for values in layout.forms(subject) {
-                let asked = self.asked(n, kind, subject.kept(), &values, unknown, from);
+                let asked = self.asked(n, kind, subject.kept(), &values, unknown.possible, from);
                 if asked.is_empty() {
                     continue;
                 }
@@ -1390,9 +1392,10 @@ impl Rules {
             return false;
         }
         let subject = Subject::Start(s);
+        let possible = unknown::of(s).possible;
         self.layouts.iter().enumerate().any(|(n, layout)| {
             layout.forms(subject).iter().any(|values| {
-                self.asked(n, Kind::Process, s.kept, values, unknown::ARGS, 0)
+                self.asked(n, Kind::Process, s.kept, values, possible, 0)
                     .into_iter()
                     .any(|i| self.loaded(i).reads_parent_args())
             })
@@ -2927,7 +2930,14 @@ mod tests {
         let mut files = Vec::new();
         for (n, layout) in rules.layouts.iter().enumerate() {
             for values in layout.forms(Subject::Start(s)) {
-                let asked = rules.asked(n, Kind::Process, s.kept, &values, unknown::of(s), 0);
+                let asked = rules.asked(
+                    n,
+                    Kind::Process,
+                    s.kept,
+                    &values,
+                    unknown::of(s).possible,
+                    0,
+                );
                 files.extend(asked.into_iter().map(|i| rules.loaded(i).file));
             }
         }
@@ -3529,7 +3539,7 @@ mod tests {
             "\"needs_fields process.parent.command_line\", \"backslash_in_wildcard process.executable: C:\\\\*\"",
         );
         let alternative = translated(
-            "  s1: [{\"process.name|cased\": [\"curl\"]}, {\"process.Ext.effective_parent.name\": [\"x\"]}]\n  condition: s1\n",
+            "  s1: [{\"process.name|cased\": [\"curl\"]}, {\"process.env_vars\": [\"x\"]}]\n  condition: s1\n",
             CATEGORY,
             "",
         );
@@ -3579,7 +3589,7 @@ mod tests {
             rules.rules[3].placement,
             Placement::InPart(vec![Branch {
                 selection: Some("s1".into()),
-                fields: vec!["process.Ext.effective_parent.name".into()],
+                fields: vec!["process.env_vars".into()],
                 said: None,
             }])
         );
@@ -3748,6 +3758,8 @@ mod tests {
         let mut s = own_start(&s, &["zsh", "-l", ""]);
         s.working_directory = Some("/Users/example".into());
         s.user_id = Some(0);
+        s.responsible_program =
+            Some("/Applications/ExampleTerm.app/Contents/MacOS/ExampleTerm".into());
         // The signer of the process before the `exec` is handed to the response layer, never to
         // a rule.
         s.who.instigator_signing_id = Some("com.example.zsh".into());
@@ -3767,6 +3779,11 @@ mod tests {
             ("process.parent.args", "\0zsh\0-l\0\0"),
             ("process.parent.args_count", "3"),
             ("process.parent.command_line", "zsh -l"),
+            (
+                "process.Ext.effective_parent.executable",
+                "/Applications/ExampleTerm.app/Contents/MacOS/ExampleTerm",
+            ),
+            ("process.Ext.effective_parent.name", "ExampleTerm"),
             ("process.working_directory", "/Users/example"),
             ("user.id", "0"),
             ("user.name", "root"),
@@ -3793,6 +3810,8 @@ mod tests {
             "process.parent.args",
             "process.parent.args_count",
             "process.parent.command_line",
+            "process.Ext.effective_parent.executable",
+            "process.Ext.effective_parent.name",
             "process.working_directory",
             "user.id",
             "user.name",

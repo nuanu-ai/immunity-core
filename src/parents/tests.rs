@@ -26,6 +26,7 @@ struct S {
     image: &'static str,
     args: Vec<&'static str>,
     parent: Option<(i64, i64)>,
+    responsible: Option<(i64, i64)>,
     ppid: i64,
 }
 
@@ -41,6 +42,7 @@ fn exec(seq: u64, pid: i64, version: i64, image: &'static str) -> S {
         image,
         args: vec![image.rsplit('/').next().unwrap()],
         parent: None,
+        responsible: None,
         ppid: 300,
     }
 }
@@ -48,6 +50,10 @@ fn exec(seq: u64, pid: i64, version: i64, image: &'static str) -> S {
 impl S {
     fn by(mut self, pid: i64, version: i64) -> S {
         (self.parent, self.ppid) = (Some((pid, version)), pid);
+        self
+    }
+    fn responsible(mut self, pid: i64, version: i64) -> S {
+        self.responsible = Some((pid, version));
         self
     }
     fn before(mut self, image: &'static str, version: i64) -> S {
@@ -74,14 +80,16 @@ impl S {
     }
     fn line(&self) -> String {
         let args = serde_json::to_string(&self.args).unwrap();
-        let parent = match self.parent {
+        let token = |t: Option<(i64, i64)>| match t {
             Some((pid, version)) => format!(r#"{{"pid":{pid},"pidversion":{version}}}"#),
             None => "null".to_string(),
         };
+        let parent = token(self.parent);
+        let responsible = token(self.responsible);
         let (seq, pid, version, ppid) = (self.seq, self.pid, self.version, self.ppid);
         let (before, bv, st, image) = (self.before, self.before_version, self.started, self.image);
         format!(
-            r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"2026-10-04T00:00:02.000002Z","process":{{"executable":{{"path":"{before}"}},"audit_token":{{"pid":{pid},"pidversion":{bv},"euid":501}},"start_time":"{st}"}},"event":{{"exec":{{"args":{args},"cwd":{{"path":"/Users/example"}},"script":null,"target":{{"executable":{{"path":"{image}"}},"audit_token":{{"pid":{pid},"euid":501,"pidversion":{version}}},"start_time":"{st}","parent_audit_token":{parent},"ppid":{ppid},"signing_id":"com.example.tool","team_id":null,"is_platform_binary":false,"codesigning_flags":570522304}}}}}}}}"#
+            r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"2026-10-04T00:00:02.000002Z","process":{{"executable":{{"path":"{before}"}},"audit_token":{{"pid":{pid},"pidversion":{bv},"euid":501}},"start_time":"{st}"}},"event":{{"exec":{{"args":{args},"cwd":{{"path":"/Users/example"}},"script":null,"target":{{"executable":{{"path":"{image}"}},"audit_token":{{"pid":{pid},"euid":501,"pidversion":{version}}},"start_time":"{st}","parent_audit_token":{parent},"responsible_audit_token":{responsible},"ppid":{ppid},"signing_id":"com.example.tool","team_id":null,"is_platform_binary":false,"codesigning_flags":570522304}}}}}}}}"#
         )
     }
 }
@@ -156,6 +164,10 @@ impl Log {
         self.parent_at(&self.at(file, n))
     }
 
+    fn responsible(&self, file: &str, n: usize) -> Option<Arc<str>> {
+        read_resolved(&mut Table::default(), &self.dir(), &self.at(file, n)).responsible
+    }
+
     /// Where every line of the log begins, in the order of the log.
     fn lines(&self) -> Vec<LinePlace> {
         let (files, _) = events::list(&self.dir()).unwrap();
@@ -172,11 +184,11 @@ impl Log {
 /// reads a line (`events::read_file`, `read_from`): the table brought to the line's place, the
 /// start resolved and read into it, and where the table stands then.
 fn read(table: &mut Table, dir: &std::path::Path, at: &LinePlace) -> Parent {
-    read_named(table, dir, at).0
+    read_resolved(table, dir, at).parent
 }
 
-/// `read`, with the start time of the process the parent token names, when the table holds it.
-fn read_named(table: &mut Table, dir: &std::path::Path, at: &LinePlace) -> (Parent, Option<i64>) {
+/// `read`, returning everything the table resolved for the line.
+fn read_resolved(table: &mut Table, dir: &std::path::Path, at: &LinePlace) -> Resolved {
     let (files, _) = events::list(dir).unwrap();
     let k = files.iter().position(|f| f.name == at.file).unwrap();
     let mut state = crate::sequences::State::default();
@@ -190,9 +202,9 @@ fn read_named(table: &mut Table, dir: &std::path::Path, at: &LinePlace) -> (Pare
     let Ok(events::Line::Exec { seq, start, .. }) = events::line(line) else {
         panic!("not a start: {at:?}");
     };
-    let named = table.start(at.offset, line, seq, &start);
+    let resolved = table.start(at.offset, line, seq, &start);
     table.reached(at.offset + line.len() as u64 + 1, files[k].len);
-    named
+    resolved
 }
 
 fn lines(starts: &[S]) -> Vec<String> {
@@ -426,10 +438,10 @@ fn a_line_an_earlier_filter_wrote_is_not_read_into_the_table() {
         panic!("not a start");
     };
     let mut table = Table::default();
-    let (p, _) = table.start(0, line.as_bytes(), seq, &start);
+    let r = table.start(0, line.as_bytes(), seq, &start);
     assert_eq!(
-        (p.found, p.cause),
-        (Found::Nothing, Some(Cause::CollectorDoesNotKeep))
+        (r.parent.found, r.parent.cause, r.responsible),
+        (Found::Nothing, Some(Cause::CollectorDoesNotKeep), None)
     );
     assert!(table == Table::default());
 }
@@ -1060,7 +1072,7 @@ fn a_parent_is_named_by_its_start_time_only_while_the_table_holds_the_process_th
             exec(7, 605, 34, "/bin/e").by(500, 30),
         ]),
     );
-    let named = |n| read_named(&mut Table::default(), &log.dir(), &log.at(F1, n)).1;
+    let named = |n| read_resolved(&mut Table::default(), &log.dir(), &log.at(F1, n)).named;
     let (t0, t1) = (crate::sequences::nanos(T0), crate::sequences::nanos(T1));
     assert!(t0.is_some() && t0 != t1);
     assert_eq!(named(1), t0);
@@ -1068,4 +1080,252 @@ fn a_parent_is_named_by_its_start_time_only_while_the_table_holds_the_process_th
     assert_eq!(named(3), None, "below any version known to be it");
     assert_eq!(named(5), None, "the pid is another process now");
     assert_eq!(named(6), t1);
+}
+
+#[test]
+fn a_responsible_process_whose_own_start_is_in_the_log_is_found_with_its_program() {
+    let app = "/Applications/ExampleTerm.app/Contents/MacOS/ExampleTerm";
+    let log = Log::new("parents-responsible-own");
+    let term = exec(1, 301, 9100, app).responsible(301, 9100);
+    let shell = zsh(2).by(301, 9100).responsible(301, 9100);
+    let git = exec(3, 402, 9403, "/usr/bin/git")
+        .by(401, 9401)
+        .responsible(301, 9100);
+    log.add(F1, &lines(&[term, shell]));
+    log.add(F2, &lines(&[git]));
+    // Across another run of the filter, the same token may be another process: never joined.
+    log.add(
+        RUN2,
+        &lines(&[exec(1, 403, 9405, "/usr/bin/git")
+            .by(401, 9401)
+            .responsible(301, 9100)]),
+    );
+    assert_eq!(log.responsible(F1, 1).as_deref(), Some(app));
+    assert_eq!(log.responsible(F2, 0).as_deref(), Some(app));
+    assert_eq!(log.responsible(RUN2, 0), None);
+}
+
+#[test]
+fn a_start_responsible_for_itself_is_found_as_itself_and_one_whose_responsible_is_its_parent_gets_the_parent_found()
+ {
+    let app = "/Applications/Example.app/Contents/MacOS/Example";
+    let log = Log::new("parents-responsible-self-parent");
+    let self_start = exec(2, 500, 9500, app).responsible(500, 9500);
+    // In-place exec replacing env with python3, responsible for itself under the new version.
+    let env_start = exec(3, 501, 9502, "/usr/bin/env").by(401, 9401);
+    let py_start = exec(4, 501, 9503, "/usr/bin/python3")
+        .by(401, 9401)
+        .before("/usr/bin/env", 9502)
+        .responsible(501, 9503);
+    // Parent not in the log, found via ImageAtFork; responsible is the same token as parent.
+    let by_fork = exec(5, 502, 9505, "/usr/bin/curl")
+        .by(401, 9401)
+        .before("/bin/zsh", 9504)
+        .responsible(401, 9401);
+    // Parent is launchd; responsible is also launchd.
+    let by_launchd = exec(6, 503, 9507, "/usr/bin/caffeinate")
+        .by(1, 1)
+        .responsible(1, 1);
+    // Responsible shares parent's pid with another version, or parent's version with another pid:
+    // neither matches the parent token.
+    let wrong_ver = exec(7, 504, 9509, "/usr/bin/curl")
+        .by(401, 9401)
+        .before("/bin/zsh", 9508)
+        .responsible(401, 9400);
+    let wrong_pid = exec(8, 505, 9511, "/usr/bin/curl")
+        .by(401, 9401)
+        .before("/bin/zsh", 9510)
+        .responsible(499, 9401);
+    log.add(
+        F1,
+        &lines(&[
+            earlier(1),
+            self_start,
+            env_start,
+            py_start,
+            by_fork,
+            by_launchd,
+            wrong_ver,
+            wrong_pid,
+        ]),
+    );
+    assert_eq!(log.responsible(F1, 1).as_deref(), Some(app));
+    assert_eq!(log.responsible(F1, 3).as_deref(), Some("/usr/bin/python3"));
+    assert_eq!(log.responsible(F1, 4).as_deref(), Some("/bin/zsh"));
+    assert_eq!(log.responsible(F1, 5).as_deref(), Some(LAUNCHD));
+    assert_eq!(log.responsible(F1, 6), None);
+    assert_eq!(log.responsible(F1, 7), None);
+}
+
+#[test]
+fn a_responsible_token_with_a_pid_version_other_than_the_remembered_one_is_not_found() {
+    let app = "/Applications/Example.app/Contents/MacOS/Example";
+    let log = Log::new("parents-responsible-version");
+    let first = exec(1, 301, 9100, app);
+    // Pid 301 reused by another process with a new pid version.
+    let reused = exec(2, 301, 9120, "/bin/sh").started(T1);
+    let child_reused = exec(3, 402, 9403, "/usr/bin/curl")
+        .by(401, 9401)
+        .responsible(301, 9100);
+    // Pid 302 remembered at version 9200; child names version 9199.
+    let other = exec(4, 302, 9200, app);
+    let child_mismatch = exec(5, 403, 9405, "/usr/bin/curl")
+        .by(401, 9401)
+        .responsible(302, 9199);
+    // Own pid with a version other than its own.
+    let child_own_wrong = exec(6, 404, 9407, "/usr/bin/curl")
+        .by(401, 9401)
+        .responsible(404, 9406);
+    // Token missing pidversion.
+    let missing_ver = exec(7, 405, 9409, "/usr/bin/curl")
+        .by(401, 9401)
+        .responsible(302, 9200)
+        .line()
+        .replace(
+            r#""responsible_audit_token":{"pid":302,"pidversion":9200}"#,
+            r#""responsible_audit_token":{"pid":302}"#,
+        );
+    let mut all = lines(&[
+        first,
+        reused,
+        child_reused,
+        other,
+        child_mismatch,
+        child_own_wrong,
+    ]);
+    all.push(missing_ver);
+    log.add(F1, &all);
+    assert_eq!(log.responsible(F1, 2), None);
+    assert_eq!(log.responsible(F1, 4), None);
+    assert_eq!(log.responsible(F1, 5), None);
+    assert_eq!(log.responsible(F1, 6), None);
+}
+
+#[test]
+fn a_responsible_process_whose_start_is_not_in_the_log_is_not_found() {
+    let app = "/Applications/Example.app/Contents/MacOS/Example";
+    let log = Log::new("parents-responsible-missing");
+    let term = exec(1, 301, 9100, app);
+    // Start 2 is lost; child 3 names a responsible process whose start was before the log or lost.
+    let before_log = exec(3, 402, 9403, "/usr/bin/curl")
+        .by(401, 9401)
+        .responsible(200, 8000);
+    let from_f1 = exec(4, 403, 9405, "/usr/bin/curl")
+        .by(401, 9401)
+        .responsible(301, 9100);
+    let none = exec(5, 404, 9407, "/usr/bin/curl").by(401, 9401);
+    log.add(F1, &lines(&[term]));
+    log.add(F2, &lines(&[before_log, from_f1, none]));
+    assert_eq!(log.responsible(F2, 0), None);
+    assert_eq!(log.responsible(F2, 1).as_deref(), Some(app));
+    assert_eq!(log.responsible(F2, 2), None);
+    // Once F1 is deleted, the responsible process's start is no longer in the log.
+    std::fs::remove_file(log.dir().join(F1)).unwrap();
+    assert_eq!(log.responsible(F2, 1), None);
+}
+
+#[test]
+fn the_reader_and_walk_pass_the_resolved_responsible_process_to_rules_and_sequences() {
+    use crate::sigma::{CATEGORY, ELASTIC, Rules};
+    // A single rule excluding Terminal as effective parent, and a two-step sequence whose first
+    // step excludes Terminal as effective parent: the reader's `read_from` evaluates the single
+    // rule, and a fresh reader starting at the frontier walks the first step through `Walk::line`.
+    let single: &'static str = Box::leak(
+        format!(
+            "title: Invented effective parent\n\
+             id: 00000000-0000-4000-8000-000000000091\n\
+             status: test\n\
+             level: medium\n\
+             logsource: {{\"product\": \"macos\", \"category\": \"{CATEGORY}\"}}\n\
+             detection:\n  \
+               s1: {{\"process.name|cased\": [\"curl\"]}}\n  \
+               s2: {{\"process.Ext.effective_parent.name|cased\": [\"Terminal\"]}}\n  \
+               condition: \"s1 and not s2\"\n\
+             elastic:\n  \
+               rule_id: \"00000000-0000-4000-8000-000000000091\"\n  \
+               severity: \"medium\"\n  \
+               risk_score: 47\n  \
+               query_sha256: \"0000000000000000000000000000000000000000000000000000000000000000\"\n  \
+               kinds: [\"exec\"]\n  \
+               in_part_missing_fields: []\n  \
+               also_asks_events: []\n  \
+               null_sensitive: []\n  \
+               folded_fields: []\n"
+        )
+        .into_boxed_str(),
+    );
+    let seq_rule: &'static str = Box::leak(
+        crate::sequences::tests::rule_file("epw", &["a", "b"], &["host.id"], "9s")
+            .replace(
+                "  sel:\n    process.command_line|contains: ' a '\n  condition: sel",
+                "  sel:\n    process.command_line|contains: ' a '\n  \
+                 excl:\n    process.Ext.effective_parent.name: 'Terminal'\n  \
+                 condition: sel and not excl",
+            )
+            .into_boxed_str(),
+    );
+    let rules: &'static Rules = Box::leak(Box::new(Rules::load_as(
+        &ELASTIC,
+        &[("single.yml", single), ("seq.yml", seq_rule)],
+    )));
+    let log = Log::new("parents-responsible-e2e");
+    let store = store_of(&log, "store");
+    let agent = "/Users/example/bin/agent";
+    let term = "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal";
+    log.add(
+        F1,
+        &lines(&[
+            exec(1, 301, 9100, agent).responsible(301, 9100),
+            exec(2, 302, 9102, term).responsible(302, 9102),
+            exec(3, 402, 9403, "/usr/bin/curl")
+                .args(&["curl", "a", "x"])
+                .by(301, 9100)
+                .responsible(301, 9100),
+            exec(4, 403, 9405, "/usr/bin/curl")
+                .args(&["curl", "x"])
+                .by(302, 9102)
+                .responsible(302, 9102),
+        ]),
+    );
+    let read_now = |store: &std::path::Path| {
+        let mut conn = crate::store::open_or_make(store).unwrap();
+        let tx = conn.transaction().unwrap();
+        crate::store::put_entity(&tx, "machine:mac").unwrap();
+        let mut r = events::Reader::load(&tx, &log.root)
+            .unwrap()
+            .with_rules(rules);
+        r.relist(NOW, u64::MAX, |_, _| {});
+        r.write(&tx, "events-1", "machine:mac", NOW, true)
+            .unwrap()
+            .unwrap();
+        tx.commit().unwrap();
+    };
+    read_now(&store);
+    // Line 2 (curl from agent): single matched (not_judged is None); line 3 (curl from Terminal):
+    // single is not_judged.
+    let rows = recorded(&store);
+    let single_name = "elastic:00000000-0000-4000-8000-000000000091".to_string();
+    assert_eq!(
+        rows[&(F1.into(), log.at(F1, 2).offset as i64, single_name.clone())].6,
+        None
+    );
+    assert!(
+        rows[&(F1.into(), log.at(F1, 3).offset as i64, single_name)]
+            .6
+            .is_some()
+    );
+    // Now append step 2 ("b") and let a fresh reader walk lines 0..4 through `Walk::line` before
+    // judging line 4: the sequence completes only if `Walk::line` resolved line 2's responsible.
+    log.add(
+        F1,
+        &lines(&[exec(5, 404, 9407, "/usr/bin/true").args(&["true", "b", "x"])]),
+    );
+    read_now(&store);
+    let rows = recorded(&store);
+    let seq_name = rules.rules[1].meta.as_ref().unwrap().name.clone();
+    assert_eq!(
+        rows.get(&(F1.into(), log.at(F1, 4).offset as i64, seq_name))
+            .map(|k| k.6.as_deref()),
+        Some(None)
+    );
 }
