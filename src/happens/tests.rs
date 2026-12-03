@@ -497,10 +497,16 @@ fn a_range_with_no_counts_or_with_losses_is_said_so_and_never_drawn_as_none() {
 const JSC: &str =
     "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc";
 
-/// Runs the section's script over a stand-in for the page made while the level was
-/// `state`, with `live` as the file holds it, written `age` seconds ago, or no file. Returns
-/// the text the script left in each element it names, by name, and whether it is hidden.
+/// Runs the section's script over a stand-in for the page made a minute and a half ago while
+/// the level was `state`, with `live` as the file holds it, written `age` seconds ago, or no
+/// file. Returns the text the script left in each element it names, by name, and whether it
+/// is hidden.
 fn page_after(state: &str, live: Option<Value>, age: i64) -> Value {
+    page_made_after(state, live, age, 90)
+}
+
+/// As `page_after`, for a page made `made_age` seconds ago, whose header said "as made, 12:00".
+fn page_made_after(state: &str, live: Option<Value>, age: i64, made_age: i64) -> Value {
     let stand_in = format!(
         r#"var window = globalThis;
 var LIVE = {};
@@ -515,6 +521,9 @@ function el() {{
 var sec = el();
 sec.a["data-state"] = "{state}";
 sec.a["data-matched"] = "";
+sec.a["data-made"] = String(Date.now() / 1000 - {made_age});
+made.said = el();
+made.said.textContent = "as made, 12:00";
 sec.querySelector = function (sel) {{
   var m = /data-live="([^"]+)"/.exec(sel);
   return m ? (made[m[1]] = made[m[1]] || el()) : null;
@@ -598,6 +607,28 @@ fn the_page_says_how_fresh_its_numbers_are_and_that_it_is_not_updating_once_the_
     let none = page_after(events::RUNNING, None, 0);
     assert_eq!(none["said"]["text"], "not updating: no watcher is running");
     assert!(none.get("last_day").is_none(), "{none}");
+}
+
+#[test]
+fn a_file_written_before_the_page_was_made_never_replaces_the_page_s_numbers() {
+    // The page carries the moment it was made, the `now` it was drawn with, for the script.
+    let mut section = String::new();
+    let r = charted(Some(vec![1; 24]), None, Tally::default());
+    let (rules, found) = (v1::Rules::default(), v1::Findings::default());
+    draw(&mut section, &r, &rules, &found, 1_791_000_123).unwrap();
+    assert!(section.contains(" data-made=\"1791000123\">"), "{section}");
+    // A watcher's file older than the page holds older numbers: none of them is drawn, and
+    // while it is fresh the header keeps the page's own words, with no age.
+    let older = page_made_after(events::RUNNING, Some(running_live()), 36, 0);
+    assert_eq!(older["said"]["text"], "as made, 12:00", "{older}");
+    assert!(older.get("last_day").is_none(), "{older}");
+    assert!(older.get("week").is_none(), "{older}");
+    let stale = page_made_after(events::RUNNING, Some(running_live()), 61, 0);
+    assert_eq!(stale["said"]["text"], "not updating: no watcher is running");
+    // One written at the moment the page was made is drawn.
+    let same = page_made_after(events::RUNNING, Some(running_live()), 36, 36);
+    assert_eq!(same["last_day"]["text"], "154,358", "{same}");
+    assert_eq!(same["said"]["text"], "updated 36 seconds ago", "{same}");
 }
 
 #[test]
@@ -696,7 +727,7 @@ plot.kids[".pt:not(.at)"] = el();
 svg.parentNode = plot;
 plot.closest = function () {{ return chart; }};
 plot.getBoundingClientRect = function () {{ return {{ left: 10, width: 300 }}; }};
-var sec = el({{ "data-state": "running", "data-matched": "" }});
+var sec = el({{ "data-state": "running", "data-matched": "", "data-made": "0" }});
 var found = {{ "svg[data-series]": [svg], ".plot": [plot], ".chart[data-lost]": [chart] }};
 var document = {{
   querySelectorAll: function (s) {{ return found[s] || []; }}, addEventListener: function () {{}},
