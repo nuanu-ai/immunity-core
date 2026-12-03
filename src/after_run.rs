@@ -812,7 +812,7 @@ mod tests {
         let text = run(&s, &Screen::terminal(80, false));
         assert_eq!(
             text,
-            "✓ Nothing needs a look · the first check of this Mac                   took 12 s\n  What it found is kept as the baseline: a change from now on is a finding\n  ! No watcher runs: changes are seen only at a check you run        immunity on\n"
+            "✓ No finding is open in what was read · the first check of this Mac    took 12 s\n  What it found is kept as the baseline: a change from now on is a finding\n  ! No watcher runs: changes are seen only at a check you run        immunity on\n"
         );
         // A first run that is not a full check is not called the first check of this Mac.
         let full = s.this_mac.as_mut().unwrap().checked_at.take();

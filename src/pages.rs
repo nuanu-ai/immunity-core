@@ -324,12 +324,13 @@ mod tests {
         );
     }
 
-    /// The masthead's glyph and the name above its words are the status's headline: the calm disc
-    /// and "Calm" in green only for `calm`, the ring and "In part" for `in_part`, the clock for
-    /// `stale`, and the question mark and "Not known" for a headline not known. How this Mac is
-    /// watched is said by the message's watcher, and one not live is never said to be.
+    /// The masthead's glyph, the name above its words and its words are the status's headline:
+    /// the calm disc, "Calm" in green and "Nothing needs you" only for `calm`; the ring, "In part"
+    /// and words that speak only of what was read for `in_part`; the clock for `stale`; and the
+    /// question mark and "Not known" for a headline not known. How this Mac is watched is said by
+    /// the message's watcher, and one not live is never said to be.
     #[test]
-    fn a_page_draws_the_calm_disc_only_for_a_calm_headline() {
+    fn a_page_draws_the_calm_disc_and_says_nothing_needs_you_only_for_a_calm_headline() {
         let now = 1_000_001;
         let draw = |r: &v1::Status| {
             let mut out = String::new();
@@ -353,7 +354,9 @@ mod tests {
         assert_eq!(calm.headline, v1::Headline::Calm as i32);
         let drawn = draw(&calm);
         assert!(
-            drawn.contains(GLYPH_CALM) && drawn.contains("Watching live"),
+            drawn.contains(GLYPH_CALM)
+                && drawn.contains("<h1>Nothing needs you</h1>")
+                && drawn.contains("Watching live"),
             "{drawn}"
         );
         // Every other headline, set by hand to pick the glyph, never draws the calm disc.
@@ -386,10 +389,16 @@ mod tests {
             assert!(
                 drawn.contains(&kicker(tone, glyph, named))
                     && !drawn.contains(GLYPH_CALM)
-                    && !drawn.contains("kicker calm"),
+                    && !drawn.contains("kicker calm")
+                    && !drawn.contains("Nothing needs you"),
                 "{headline:?}: {drawn}"
             );
         }
+        let part = band(v1::Headline::InPart);
+        assert!(
+            part.contains("<h1>No finding is open in what was read</h1>"),
+            "{part}"
+        );
         // A value this build does not know is not known, never calm.
         let mut r = calm.clone();
         r.headline = 99;

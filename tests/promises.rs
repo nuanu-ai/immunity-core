@@ -7422,8 +7422,13 @@ fn a_new_catalogue_entry_is_reported_as_new_exactly_once() {
     // Promise 1 of the machine-readable form: `immunity status --json` says the same numbers.
     assert_agrees(&second, &f.store());
     let page = view(&f.store());
-    // With the catalogue read and nothing else to look at, the summary says so.
-    assert!(page.contains("<h1>Nothing needs you</h1>"), "{page}");
+    // With the catalogue read and nothing else to look at, the summary says so of what was
+    // read: no watcher runs, so the answer is in part and never calm.
+    assert!(
+        page.contains("<h1>No finding is open in what was read</h1>")
+            && !page.contains("Nothing needs you"),
+        "{page}"
+    );
     let third = f.run(&kev(&kev_plus_one()));
 
     assert!(
@@ -13818,7 +13823,7 @@ fn the_summary_page_says_what_status_says_with_each_item_in_full_and_no_markup_f
         &[&finding, "expected", "--reason", "my <b>own</b> agent"],
     );
     let page = &view_pages(&w.store())[0].1;
-    assert!(page.contains("<h1>Nothing needs you</h1>"));
+    assert!(page.contains("<h1>No finding is open in what was read</h1>"));
     assert!(
         page.contains(
             "<a id=\"answered\" href=\"#answered\">Answered <span class=\"tn\">1</span></a>"

@@ -3823,7 +3823,10 @@ fn the_watcher_writes_no_page_and_the_page_asked_for_after_a_change_shows_it() {
     let summary = mac.root.join("store/view.html");
     let mut w = mac.watch().ready(&mac);
     let page = mac.view_if_stale();
-    assert!(page.contains("<h1>Nothing needs you</h1>"), "{page}");
+    assert!(
+        page.contains("<h1>No finding is open in what was read</h1>"),
+        "{page}"
+    );
     std::fs::write(&summary, "as it was").unwrap();
     assert!(mac.view_if_stale().starts_with("as it was"));
     mac.put(".zprofile", "two\n");
@@ -4146,7 +4149,10 @@ fn a_folder_macos_asks_permission_for_does_not_lengthen_the_report_of_a_quiet_ma
     mac.run();
     let out = mac.run_cmd().output().unwrap();
     let line = String::from_utf8_lossy(&out.stdout);
-    assert!(line.starts_with("✓ Nothing needs a look"), "{line}");
+    assert!(
+        line.starts_with("✓ No finding is open in what was read"),
+        "{line}"
+    );
     assert!(
         !line.contains("read nothing") && !line.contains("Documents"),
         "{line}"
