@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 /// any other format is refused and left as it is.
 pub const FORMAT_VERSION: &str = "11";
 
-mod migrate;
+pub(crate) mod migrate;
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -931,34 +931,38 @@ fn give_id(conn: &Connection) -> Res<()> {
 /// opening's and each of `f`'s, is told by the one mapping (`outcome::of`): another process that
 /// holds the store past the busy timeout is `store_busy`, whichever read met it.
 pub fn read<T>(path: &Path, f: impl FnOnce(&Connection) -> Res<T>) -> Result<T, Outcome> {
+    read_with(path, &migrate::this(), f)
+}
+
+/// `read` under `plan`.
+pub(crate) fn read_with<T>(
+    path: &Path,
+    plan: &migrate::Plan,
+    f: impl FnOnce(&Connection) -> Res<T>,
+) -> Result<T, Outcome> {
     if !exists(path).map_err(Outcome::from)? {
         return Err(absent(path));
     }
-    let conn = read_only(path, &migrate::this(), true)?;
+    let conn = read_only(path, plan, true)?;
     f(&conn).map_err(Outcome::from)
 }
 
 /// One short write of the store, as every command that writes a little writes it: an answer, a
 /// verdict, a statement about a machine, the entry of `immunity off`, a sample, a check's start.
-/// A store that is there is checked first, read-only (`read`), so one this build refuses is told
-/// at once and never as a skip. Then the run lock is taken, waited for up to `wait`, and `open`
-/// opens the store under it: `open_or_make` for a command that makes the store where there is
-/// none. `f` runs in one transaction, which takes the write lock as it begins, and is committed
-/// only when `f` returns `Ok`. The check, the lock and the opening fail with their `Outcome`;
-/// SQLite's error at the transaction's start or commit is given as SQLite gave it, for the
-/// caller's mapping (`outcome::of`), as `f`'s own errors are.
+/// `lock_run_waiting` brings a store that is there to this build's format, or refuses it, before
+/// taking the run lock, so one this build refuses is told at once and never as a skip. Then
+/// `open` opens the store under the lock: `open_or_make` for a command that makes the store where
+/// there is none. `f` runs in one transaction, which takes the write lock as it begins, and is
+/// committed only when `f` returns `Ok`. The check, the lock and the opening fail with their
+/// `Outcome`; SQLite's error at the transaction's start or commit is given as SQLite gave it, for
+/// the caller's mapping (`outcome::of`), as `f`'s own errors are.
 pub fn write<T, E: From<Outcome> + From<rusqlite::Error>>(
     path: &Path,
     wait: Duration,
     open: fn(&Path) -> Result<Connection, Outcome>,
     f: impl FnOnce(&Transaction) -> Result<T, E>,
 ) -> Result<T, E> {
-    if exists(path).map_err(Outcome::from)? {
-        read(path, |_| Ok(()))?;
-    }
-    let _lock = lock_run_waiting(&crate::home(path), wait)
-        .map_err(|e| crate::outcome::of(&e))?
-        .ok_or_else(|| Outcome::new(Code::RunLockHeld, ""))?;
+    let _lock = lock_run_waiting(path, wait)?.ok_or_else(|| Outcome::new(Code::RunLockHeld, ""))?;
     committed(open(path)?, f)
 }
 
@@ -1280,14 +1284,50 @@ fn differs(want: &Shape, got: &Shape) -> Option<String> {
 /// status` holds the lock shared for a moment only; a check holds it for minutes.
 pub const LOCK_WAIT: Duration = Duration::from_secs(2);
 
-/// Takes the run lock on the store's folder, for as long as the handle returned stays open,
-/// or `None` when another run holds it. The lock is flock(2) on the folder: on macOS flock
-/// and the record locks SQLite takes on the database file are one mechanism, so the file
-/// itself cannot carry it, and a folder needs no file of its own. It is the kernel's lock:
-/// it goes when the process ends, however it ends, so a run that died never looks like one
-/// in progress. Two stores in one folder share it.
-pub fn lock_run(folder: &Path) -> std::io::Result<Option<File>> {
+/// Brings the store at `path`, when a file is there, to `plan`'s format, or refuses it, before
+/// the run lock is taken.
+///
+/// Rule: every command that works on a store brings it to this build's format, or refuses it,
+/// before taking the run lock, because a migration takes the run lock itself. Every command that
+/// takes the run lock passes here through `lock_run` or `lock_run_waiting`, and every open of a
+/// store without the lock passes `checked`. On a store already of `plan`'s format, this opens it
+/// read-only, takes no lock and writes nothing.
+fn ready(path: &Path, plan: &migrate::Plan) -> Result<(), Outcome> {
+    if exists(path).map_err(Outcome::from)? {
+        read_only(path, plan, true).map(drop)?;
+    }
+    Ok(())
+}
+
+/// Takes the kernel's run lock on `folder`, waiting up to `LOCK_WAIT`. Only `lock_folder_waiting`
+/// and `migrate::run` take the lock without running `ready` first.
+fn lock_folder(folder: &Path) -> std::io::Result<Option<File>> {
     lock_waiting(File::open(folder)?)
+}
+
+/// Takes the kernel's run lock on `folder`, waiting up to `wait`.
+pub(super) fn lock_folder_waiting(folder: &Path, wait: Duration) -> std::io::Result<Option<File>> {
+    let start = Instant::now();
+    loop {
+        if let Some(lock) = lock_folder(folder)? {
+            return Ok(Some(lock));
+        }
+        if start.elapsed() >= wait {
+            return Ok(None);
+        }
+    }
+}
+
+/// Takes the run lock on the folder of the store at `path`, for as long as the handle returned
+/// stays open, or `None` when another run holds it. Brings a store that is there to this build's
+/// format, or refuses it, before taking the lock (`ready`), so no command waits on its own lock
+/// during a migration. The lock is flock(2) on the folder: on macOS flock and the record locks
+/// SQLite takes on the database file are one mechanism, so the file itself cannot carry it, and a
+/// folder needs no file of its own. It is the kernel's lock: it goes when the process ends,
+/// however it ends, so a run that died never looks like one in progress. Two stores in one folder
+/// share it.
+pub fn lock_run(path: &Path) -> Result<Option<File>, Outcome> {
+    lock_run_waiting(path, LOCK_WAIT)
 }
 
 /// Takes the kernel's lock on `handle`, waiting up to `LOCK_WAIT` for whoever holds it, or
@@ -1356,19 +1396,23 @@ pub fn watch_in_progress(folder: &Path) -> std::io::Result<bool> {
 /// the store for 12 s.
 pub const CHECK_WAIT: Duration = Duration::from_secs(60);
 
-/// The run lock, waited for up to `wait`, then `None`: `LOCK_WAIT` for a command, `CHECK_WAIT`
-/// for a full run. A full run holds the lock on the downloads (`osv::lock_fetch`), so whoever
-/// holds the run lock it waits for is a reading or a command, never another full run.
-pub fn lock_run_waiting(folder: &Path, wait: Duration) -> std::io::Result<Option<File>> {
-    let start = Instant::now();
-    loop {
-        if let Some(lock) = lock_run(folder)? {
-            return Ok(Some(lock));
-        }
-        if start.elapsed() >= wait {
-            return Ok(None);
-        }
-    }
+/// The run lock for the store at `path`, waited for up to `wait`, then `None`: `LOCK_WAIT` for a
+/// command, `CHECK_WAIT` for a full run. Brings a store that is there to this build's format, or
+/// refuses it, before taking the lock (`ready`). A full run holds the lock on the downloads
+/// (`osv::lock_fetch`), so whoever holds the run lock it waits for is a reading or a command,
+/// never another full run.
+pub fn lock_run_waiting(path: &Path, wait: Duration) -> Result<Option<File>, Outcome> {
+    lock_run_waiting_with(path, wait, &migrate::this())
+}
+
+/// `lock_run_waiting` under `plan`.
+pub(crate) fn lock_run_waiting_with(
+    path: &Path,
+    wait: Duration,
+    plan: &migrate::Plan,
+) -> Result<Option<File>, Outcome> {
+    ready(path, plan)?;
+    lock_folder_waiting(&crate::home(path), wait).map_err(|e| crate::outcome::of(&e))
 }
 
 // --- End of the watcher's lock. ---
@@ -2098,10 +2142,10 @@ pub mod steps {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    mod migration;
+    pub(crate) mod migration;
     mod published;
     mod unread;
     mod wal;
@@ -2263,9 +2307,9 @@ mod tests {
         refused_by(path, &migrate::this(), code, said)
     }
 
-    /// Every way a command opens a store, as a build of `plan` opens it.
+    /// Every way a command opens or locks a store, as a build of `plan` does it.
     type Opens = fn(&Path, &migrate::Plan) -> Result<(), Outcome>;
-    const WAYS: [(&str, Opens); 4] = [
+    const WAYS: [(&str, Opens); 5] = [
         ("open", |p, plan| {
             opened(p, plan).map(drop).map_err(Outcome::from)
         }),
@@ -2276,6 +2320,9 @@ mod tests {
         ("open_or_make", |p, plan| {
             make_if_absent(p).map_err(Outcome::from)?;
             opened(p, plan).map(drop).map_err(Outcome::from)
+        }),
+        ("lock_run", |p, plan| {
+            lock_run_waiting_with(p, LOCK_WAIT, plan).map(drop)
         }),
     ];
 

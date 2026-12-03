@@ -86,7 +86,7 @@ pub fn hash(shape: &Shape) -> String {
 /// lock is held, so a store another process migrated meanwhile is left as it is. `Ok` means the
 /// store is at `plan`'s format.
 pub fn run(path: &Path, found: u32, plan: &Plan) -> Res<()> {
-    let _lock = super::lock_run_waiting(&crate::home(path), super::LOCK_WAIT)
+    let _lock = super::lock_folder_waiting(&crate::home(path), super::LOCK_WAIT)
         .map_err(|e| crate::outcome::of(&e))?
         .ok_or_else(|| Outcome::new(Code::RunLockHeld, ""))?;
     migrated(path, plan).map_err(|e| told(path, found, plan, &*e).into())
@@ -136,12 +136,11 @@ fn migrated(path: &Path, plan: &Plan) -> Res<()> {
 }
 
 /// Why the store, after the steps, is not a store of `plan`'s format as a new one is: today's
-/// whole check of the store, and then no row that names one that is not there.
+/// whole check of the store, and then no row that names one that is not there. `migrated` sets
+/// `meta.format_version` to `plan.version` after the last step, so `super::format` checks only
+/// that the row is still there and valid.
 fn left(tx: &Transaction, path: &Path, plan: &Plan) -> Res<Option<String>> {
-    let format = super::format(tx, path)?;
-    if format != plan.version {
-        return Ok(Some(format!("it names format {format}")));
-    }
+    super::format(tx, path)?;
     if let Some(why) = super::unfit(tx, |got| super::differs(plan.shape, got))? {
         return Ok(Some(why));
     }

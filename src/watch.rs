@@ -1178,12 +1178,12 @@ impl Watcher<'_> {
     /// or stdout is gone. A full run holds the lock for as long as it runs, minutes at times:
     /// meanwhile the watcher refreshes its heartbeat and says it is alive at its usual interval.
     /// Past the time a check may take, its lock file says it waits, and it is not live.
-    fn lock(&mut self) -> std::io::Result<Option<std::fs::File>> {
+    fn lock(&mut self) -> Result<Option<std::fs::File>, Outcome> {
         self.lock_from(Instant::now())
     }
 
     /// The run lock, for a wait that began at `waiting`, in awake time.
-    fn lock_from(&mut self, waiting: Instant) -> std::io::Result<Option<std::fs::File>> {
+    fn lock_from(&mut self, waiting: Instant) -> Result<Option<std::fs::File>, Outcome> {
         let mut alive = Instant::now() + self.args.alive_every;
         let since = crate::now_secs();
         loop {
@@ -1200,7 +1200,7 @@ impl Watcher<'_> {
                 self.heartbeat.waiting(Some(since));
             }
             // Waits a little each time.
-            if let Some(lock) = store::lock_run(&self.folder)? {
+            if let Some(lock) = store::lock_run(&self.args.store)? {
                 self.heartbeat.waiting(None);
                 self.mark_pending();
                 return Ok(Some(lock));
@@ -1216,7 +1216,7 @@ impl Watcher<'_> {
 
     /// The run lock for a reading of the kind `what`. When it cannot be taken, the failure
     /// cannot be recorded either, and the lock file says so.
-    fn lock_for(&mut self, what: &'static str) -> std::io::Result<Option<std::fs::File>> {
+    fn lock_for(&mut self, what: &'static str) -> Result<Option<std::fs::File>, Outcome> {
         let lock = self.lock();
         if let Err(e) = &lock {
             self.unrecorded(what, e);
@@ -1442,7 +1442,7 @@ impl Watcher<'_> {
     }
 
     /// A failure of `what` that cannot be recorded: the run lock could not be taken.
-    fn unrecorded(&mut self, what: &'static str, why: &std::io::Error) {
+    fn unrecorded(&mut self, what: &'static str, why: &Outcome) {
         self.standing.insert(what);
         self.heartbeat.unrecorded(what, &why.to_string());
     }
@@ -2843,7 +2843,7 @@ mod tests {
         let file = || std::fs::read_to_string(dir.join(store::WATCH_LOCK)).unwrap();
         let limit = crate::background::LIMIT;
         for waited in [limit - Duration::from_secs(60), limit] {
-            let check = store::lock_run(&dir).unwrap().unwrap();
+            let check = store::lock_run(&args.store).unwrap().unwrap();
             let began = Instant::now().checked_sub(waited).unwrap();
             let seen = std::thread::scope(|s| {
                 let seen = s.spawn(|| {

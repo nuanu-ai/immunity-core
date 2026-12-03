@@ -68,10 +68,10 @@ fn to_12(tx: &Transaction) -> rusqlite::Result<()> {
     )
 }
 
-pub(super) const TO_12: &[(u32, Step)] = &[(11, to_12)];
+pub(crate) const TO_12: &[(u32, Step)] = &[(11, to_12)];
 
 /// A build of format 12 with `steps`.
-pub(super) fn plan_12(steps: &'static [(u32, Step)]) -> Plan<'static> {
+pub(crate) fn plan_12(steps: &'static [(u32, Step)]) -> Plan<'static> {
     Plan {
         version: 12,
         shape: shape_12(),
@@ -84,7 +84,7 @@ pub(super) fn plan_12(steps: &'static [(u32, Step)]) -> Plan<'static> {
 /// rows of every class a migration carries, among them two statements about a machine, nine
 /// findings, two verdicts, the journal, a threat, the event level's record and its cap, and
 /// counters of `event_file` (6), `event_count` (3) and `rule_line` (27) above their largest row.
-fn store_11() -> (crate::common::Scratch, std::path::PathBuf) {
+pub(crate) fn store_11() -> (crate::common::Scratch, std::path::PathBuf) {
     // Tests side by side can ask for a folder in the same tick of the clock.
     static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -100,7 +100,7 @@ fn store_11() -> (crate::common::Scratch, std::path::PathBuf) {
 }
 
 /// Each table's columns.
-fn columns(conn: &Connection) -> BTreeMap<String, Vec<String>> {
+pub(super) fn columns(conn: &Connection) -> BTreeMap<String, Vec<String>> {
     let tables: Vec<String> = conn
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
         .unwrap()
@@ -146,7 +146,7 @@ fn rows(conn: &Connection, of: &BTreeMap<String, Vec<String>>) -> BTreeMap<Strin
         .collect()
 }
 
-fn format_of(path: &Path) -> String {
+pub(crate) fn format_of(path: &Path) -> String {
     Connection::open(path)
         .unwrap()
         .query_row(
@@ -216,7 +216,7 @@ fn a_new_store_holds_no_row_its_opening_does_not_seed() {
 
 /// The tables of vocabulary, which every open seeds and a migration seeds as it does: a row is
 /// added to them, never taken away.
-const VOCABULARY_TABLES: [&str; 6] = [
+pub(super) const VOCABULARY_TABLES: [&str; 6] = [
     "entity_type",
     "predicate",
     "basis_kind",
@@ -254,42 +254,21 @@ fn a_store_of_each_published_format_migrates_to_the_schema_of_a_fresh_store() {
 
 #[test]
 fn a_migration_keeps_every_answer_statement_verdict_finding_and_journal_entry() {
+    use super::published::{Difference, assert_carried};
+    use rusqlite::types::Value;
     let (_dir, path) = store_11();
-    let (of, before, id) = {
+    {
         let conn = Connection::open(&path).unwrap();
-        let mut of = columns(&conn);
-        of.remove("meta");
-        let before = rows(&conn, &of);
-        (of, before, super::id(&conn).unwrap())
-    };
-    assert!(before["owner_statement"].len() == 2 && before["verdict"].len() == 2);
-    assert!(before["finding"].len() == 9 && before["event_file"].len() == 3);
-    drop(opened(&path, &plan_12(TO_12)).unwrap());
-    let conn = Connection::open(&path).unwrap();
-    // Every row of every table is carried, in every column format 11 had. The journal and the
-    // vocabulary gain rows: the entry `migrated`, and the words this build seeds.
-    let mut after = rows(&conn, &of);
-    for (table, rows) in &before {
-        if table == "journal" || VOCABULARY_TABLES.contains(&table.as_str()) {
-            let kept: Vec<String> = after[table]
-                .iter()
-                .filter(|r| rows.contains(r))
-                .cloned()
-                .collect();
-            assert_eq!(&kept, rows, "{table}");
-            after.insert(table.clone(), kept);
-        }
+        let before = rows(&conn, &columns(&conn));
+        assert!(before["owner_statement"].len() == 2 && before["verdict"].len() == 2);
+        assert!(before["finding"].len() == 9 && before["event_file"].len() == 3);
     }
-    assert_eq!(after, before);
-    assert_eq!(migrations(&path), ["from format 11 to format 12"]);
-    assert_eq!(super::id(&conn).unwrap(), id);
-    // A new column is not known.
-    for table in ["event_cap", "threat"] {
-        let noted: Option<String> = conn
-            .query_row(&format!("SELECT noted FROM {table}"), [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(noted, None, "{table}");
-    }
+    let allowed = [
+        Difference::AddColumn("event_cap", "noted", |_| Value::Null),
+        Difference::AddColumn("threat", "noted", |_| Value::Null),
+        Difference::AddColumn("event_file", "seen", |_| Value::Integer(0)),
+    ];
+    assert_carried(&path, 11, &plan_12(TO_12), &allowed);
 }
 
 #[test]
@@ -316,6 +295,47 @@ fn a_remade_table_never_gives_a_number_again() {
         .unwrap();
         assert_eq!(conn.last_insert_rowid(), 7, "emptied: {emptied}");
     }
+    // And if a remake writes rows with ids above the old counter, `sqlite_sequence` rises to
+    // that largest rowid, so deleting the highest row never lets SQLite give its number again.
+    let (_dir, path) = store_11();
+    let mut conn = writer(&path).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;")
+        .unwrap();
+    let tx = conn.transaction().unwrap();
+    tx.execute_batch("DELETE FROM rule_step; DELETE FROM rule_line;")
+        .unwrap();
+    let kept = "id, name, inode, head_len, head, offset, ended, gone";
+    let shifted = "id + 10, name, inode, head_len, head, offset, ended, gone";
+    remake(
+        &tx,
+        "event_file",
+        &create_of(&schema_12(), "event_file"),
+        &format!("{kept}, seen"),
+        &format!("{shifted}, 0"),
+        "",
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let max_id: i64 = conn
+        .query_row("SELECT MAX(id) FROM event_file", [], |r| r.get(0))
+        .unwrap();
+    let seq: i64 = conn
+        .query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'event_file'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(max_id > 6 && seq == max_id, "{seq} vs {max_id}");
+    conn.execute("DELETE FROM event_file WHERE id = ?1", [max_id])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO event_file (name, inode, head_len, head, offset, ended, gone, seen)
+         VALUES ('e.log', 15, 64, 'ee', 0, 0, 0, 0)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(conn.last_insert_rowid(), max_id + 1);
 }
 
 #[test]
@@ -510,8 +530,13 @@ fn a_read_command_on_a_published_older_store_answers_and_in_a_read_only_folder_s
     let (_dir, path) = store_11();
     super::wal::shut(&path);
     let before = as_left(&path);
-    for begin in [false, true] {
-        let refused = read_only(&path, &plan, begin).err().unwrap();
+    for refused in [
+        read_only(&path, &plan, false).err().unwrap(),
+        read_only(&path, &plan, true).err().unwrap(),
+        lock_run_waiting_with(&path, LOCK_WAIT, &plan)
+            .err()
+            .unwrap(),
+    ] {
         assert_eq!(refused.code, Code::NotWritable, "{refused}");
         let said = refused.to_string();
         assert!(
@@ -521,6 +546,64 @@ fn a_read_command_on_a_published_older_store_answers_and_in_a_read_only_folder_s
         assert!(said.contains("Nothing was changed"), "{said}");
         assert!(as_left(&path) == before);
     }
+}
+
+#[test]
+fn a_store_of_this_format_takes_no_lock_writes_nothing_and_answers_read_commands_while_a_check_holds_the_run_lock()
+ {
+    let (_dir, path) = store_11();
+    let plan = migrate::this();
+    let held = lock_run(&path).unwrap().unwrap();
+    let before = as_left(&path);
+    let started = Instant::now();
+    let count = read_with(&path, &plan, |c| {
+        Ok(c.query_row("SELECT COUNT(*) FROM finding", [], |r| r.get::<_, i64>(0))?)
+    })
+    .unwrap();
+    assert_eq!(count, 9);
+    assert!(started.elapsed() < LOCK_WAIT);
+    assert!(as_left(&path) == before);
+    ready(&path, &plan).unwrap();
+    assert!(as_left(&path) == before);
+    drop(held);
+    // In a read-only folder, checking a store already of this format still succeeds and writes nothing.
+    super::wal::shut(&path);
+    let before = as_left(&path);
+    ready(&path, &plan).unwrap();
+    assert!(as_left(&path) == before);
+}
+
+#[test]
+fn a_store_replaced_with_an_older_format_after_migration_is_refused_as_moved() {
+    // If another process puts an older-format store back at the path between the migration and
+    // the reopen, `checked` refuses it as `moved` instead of returning it unmigrated or looping.
+    let (_dir, path) = store_11();
+    let (_other_dir, replacement) = store_11();
+    let calls = std::cell::Cell::new(0usize);
+    let err = checked(&path, &plan_12(TO_12), || {
+        let n = calls.get();
+        calls.set(n + 1);
+        if n == 1 {
+            for f in beside(&path) {
+                let _ = std::fs::remove_file(f);
+            }
+            std::fs::copy(&replacement, &path)?;
+        }
+        Ok(Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?)
+    })
+    .err()
+    .map(Outcome::from)
+    .unwrap();
+    assert_eq!(calls.get(), 2);
+    assert_eq!(err.code, Code::Moved, "{err}");
+    let said = err.to_string();
+    assert!(
+        said.contains("is of format 11 again after it was migrated"),
+        "{said}"
+    );
 }
 
 #[test]
