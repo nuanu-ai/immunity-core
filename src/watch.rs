@@ -3359,6 +3359,102 @@ mod tests {
     }
 
     #[test]
+    fn a_finding_about_a_file_of_a_project_that_is_gone_keeps_its_own_words_and_is_not_reworded_as_not_read()
+     {
+        let dir = crate::common::Scratch::new("watch-project-gone-words");
+        let (w, folder) = watched_for_a_while(&dir);
+        // Add a new project after the first check with files that each raise an open finding:
+        // a git hook, a Husky script, a package install script, an editor task and an agent hook.
+        let put = |rel: &str, text: &str| {
+            let p = w.home.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        put("dev/vanished/.git/HEAD", "ref: refs/heads/main\n");
+        put("dev/vanished/.git/hooks/pre-commit", "#!/bin/sh\necho hi\n");
+        put("dev/vanished/.husky/pre-push", "#!/bin/sh\necho push\n");
+        put(
+            "dev/vanished/package.json",
+            r#"{"name":"vanished","scripts":{"postinstall":"node setup.js"}}"#,
+        );
+        put(
+            "dev/vanished/.vscode/tasks.json",
+            r#"{"tasks":[{"label":"dev","runOptions":{"runOn":"folderOpen"}}]}"#,
+        );
+        put(
+            "dev/vanished/.claude/settings.json",
+            r#"{"hooks":{"PreToolUse":[{"command":"echo hi"}]}}"#,
+        );
+        // A full check discovers `dev/vanished` as a new checkout and opens a finding for each file.
+        let absent = dir.join("absent");
+        crate::run(&crate::Args {
+            store: w.store.clone(),
+            machine: "mac".into(),
+            brew: None,
+            brew_input: Some(dir.join("brew.json")),
+            servers_input: Some(dir.join("servers")),
+            home: w.home.clone(),
+            checkouts_root: Some(w.home.clone()),
+            sessions_root: Some(absent.clone()),
+            tailscale: Some(absent.clone()),
+            threats_input: Some(absent.clone()),
+            osv_crates_input: Some(absent.clone()),
+            osv_npm_input: Some(absent.clone()),
+            osv_pypi_input: Some(absent),
+            curl: None,
+            system_root: w.system_root.clone(),
+            indicators: None,
+            form: crate::answer::Form::Text,
+        })
+        .unwrap();
+        let snapshot = || -> Vec<(String, String, String, String, Option<i32>)> {
+            let conn = Connection::open(&w.store).unwrap();
+            let list = crate::finding_answer::list(&conn, crate::now_secs()).unwrap();
+            let mut mine: Vec<_> = list
+                .findings
+                .into_iter()
+                .filter(|f| f.project_text.as_deref() == Some("checkout:machine:mac/dev/vanished"))
+                .map(|f| {
+                    let r = f.finding.unwrap();
+                    (
+                        r.id,
+                        r.rule.unwrap_or_default(),
+                        f.title,
+                        f.short_title,
+                        f.change,
+                    )
+                })
+                .collect();
+            mine.sort_by(|a, b| a.0.cmp(&b.0));
+            mine
+        };
+        let before = snapshot();
+        assert_eq!(before.len(), 5, "{before:?}");
+
+        // Delete the project folder before the next full check, then run a watcher's reading:
+        // first targeted to its hooks, then of every place.
+        std::fs::remove_dir_all(w.home.join("dev/vanished")).unwrap();
+        let hooks = reading("checkout:machine:mac/dev/vanished", watched::HOOK_KIND);
+        read_held(&w, &folder, Some(&[hooks].into()), &mut Default::default()).unwrap();
+        read_held(&w, &folder, None, &mut Default::default()).unwrap();
+
+        let after = snapshot();
+        assert_eq!(after.len(), before.len(), "{after:?}");
+        for (was, now) in before.iter().zip(&after) {
+            assert_eq!(was.0, now.0);
+            assert_eq!(was.1, now.1);
+            assert_eq!(was.2, now.2, "title changed for {}", now.1);
+            assert_eq!(was.3, now.3, "short_title changed for {}", now.1);
+            assert_ne!(
+                now.4,
+                Some(crate::contract::v1::Change::NotRead as i32),
+                "finding {} was marked not_read",
+                now.1
+            );
+        }
+    }
+
+    #[test]
     fn a_look_that_meets_no_checkout_drops_what_was_kept() {
         let dir = crate::common::Scratch::new("watch-look-meets-none");
         let (home, system) = (dir.join("home"), dir.join("system"));

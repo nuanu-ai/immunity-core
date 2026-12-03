@@ -243,12 +243,18 @@ fn the_fixture_of_format_11_loads_into_a_store_this_build_opens_and_lists_the_fi
     let path = dir.join("store.db");
     loaded(FORMAT_11, &path);
     let conn = open(&path).unwrap();
-    let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
-    let mut beside: serde_json::Value = serde_json::from_str(FORMAT_11_FINDINGS).unwrap();
+    let mut listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
+    // Fields added to `ListedFinding` after 0.4.0 wrote the fixture beside it.
+    for f in &mut listed.findings {
+        f.project_text = None;
+        f.no_longer_found = None;
+        f.no_longer_found_at = None;
+    }
+    let mut beside: crate::contract::v1::Findings =
+        serde_json::from_str(FORMAT_11_FINDINGS).unwrap();
     // Opening migrated format 11 to format 12, which appended the one `migrated` journal entry.
-    let seq = beside["journal_seq"].as_i64().unwrap();
-    beside["journal_seq"] = serde_json::json!(seq + 1);
-    assert_eq!(serde_json::to_value(&listed).unwrap(), beside);
+    beside.journal_seq += 1;
+    assert_eq!(listed, beside);
 }
 
 #[test]

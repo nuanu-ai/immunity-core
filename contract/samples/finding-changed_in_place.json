@@ -78,6 +78,9 @@
   "kind_title": "Package changed in place",
   "last_seen_at": 1796014564,
   "meaning": "Package managers put in a new version rather than change an installed one, so this is rare; it happens when something adds code to a tool you run.",
+  "no_longer_found": null,
+  "no_longer_found_at": null,
+  "project_text": null,
   "rests_on": [
     {
       "entry": "changed",

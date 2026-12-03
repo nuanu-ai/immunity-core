@@ -48,6 +48,9 @@
   "kind_title": "Indicator match",
   "last_seen_at": 1795677788,
   "meaning": "The list names files, sites and addresses that the attack is known to use, so a match is rarely chance; it is wrong only when the list itself is wrong.",
+  "no_longer_found": null,
+  "no_longer_found_at": null,
+  "project_text": null,
   "rests_on": [
     {
       "entry": "sampled",

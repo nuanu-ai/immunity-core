@@ -52,6 +52,9 @@
   "kind_title": "Package in a project",
   "last_seen_at": 1795677917,
   "meaning": "The package, or this release of it, was reported as carrying harmful code. If the project's packages were installed on this Mac, that code may have run here.",
+  "no_longer_found": null,
+  "no_longer_found_at": null,
+  "project_text": "checkout:machine:mac/dev/shop",
   "rests_on": [
     {
       "entry": "added",

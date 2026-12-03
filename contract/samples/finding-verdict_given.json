@@ -30,6 +30,9 @@
   "kind_title": "Response layer",
   "last_seen_at": 1795677918,
   "meaning": "Another program that runs Immunity Core, the response layer, looked into what a rule found here and judged it suspicious. The rule and the thing are named with this finding; the reason is the response layer's own, quoted.",
+  "no_longer_found": null,
+  "no_longer_found_at": null,
+  "project_text": null,
   "rests_on": [
     {
       "entry": "verdict",

@@ -429,6 +429,17 @@ fn finding_row(
     } else {
         ""
     };
+    let gone = if members
+        .iter()
+        .all(|m| crate::finding_text::project_gone(m.l.no_longer_found))
+    {
+        format!(
+            "<span>{}</span>",
+            esc(&capital(crate::finding_text::PROJECT_GONE))
+        )
+    } else {
+        String::new()
+    };
     let verdict = verdict_word(i.l).map_or(String::new(), |w| {
         format!("<span class=\"fv\"><span class=\"src\">Response layer: </span>{w}</span>")
     });
@@ -444,7 +455,7 @@ fn finding_row(
             esc(crate::finding_text::given_by(a.via))
         )
     });
-    let under = format!("{same_check}{verdict}{}", answer.unwrap_or_default());
+    let under = format!("{same_check}{gone}{verdict}{}", answer.unwrap_or_default());
     let under = match under.is_empty() {
         true => under,
         false => format!("<span class=\"fl\">{under}</span>"),

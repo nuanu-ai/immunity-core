@@ -203,6 +203,7 @@ fn grouped_count_counts_each_group_once_for_both_total_and_urgent_counts() {
             first_seen_run: "run-1".into(),
             last_seen_run: "run-1".into(),
             checkout: checkout.map(str::to_string),
+            project_gone_at: None,
             words: findings::rules()[0].words,
             value: None,
             place: None,
@@ -220,7 +221,7 @@ fn grouped_count_counts_each_group_once_for_both_total_and_urgent_counts() {
                 &format!("h{k}"),
                 "watched.git-hook",
                 &path,
-                Some("dev/shop"),
+                Some("checkout:machine:mac/dev/shop"),
                 false,
             )
         })
@@ -267,7 +268,7 @@ fn grouped_count_counts_each_group_once_for_both_total_and_urgent_counts() {
                 &format!("uh{k}"),
                 "watched.git-hook",
                 &path,
-                Some("dev/shop"),
+                Some("checkout:machine:mac/dev/shop"),
                 true,
             )
         })

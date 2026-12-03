@@ -994,3 +994,127 @@ fn without_the_script_each_tab_shows_its_findings_by_the_classes_of_its_rows_and
         assert!(style.contains(rule), "{rule}");
     }
 }
+
+#[test]
+fn a_row_of_a_gone_project_says_so_in_its_quiet_line_without_changing_counts() {
+    let file_finding =
+        |id: &str, project: &str, why: Option<v1::NoLongerFound>| v1::ListedFinding {
+            finding: Some(v1::FindingRef {
+                id: id.to_string(),
+                rule: Some("autorun.package-install".to_string()),
+                about_text: format!("file:machine:mac/{project}/package.json#/scripts/postinstall"),
+                state: v1::FindingState::Open as i32,
+                severity: Some(v1::Level::High as i32),
+                urgent: false,
+                ..Default::default()
+            }),
+            kind_title: "Package install script or hook".to_string(),
+            where_text: format!("~/{project}/package.json#/scripts/postinstall"),
+            project_text: Some(format!("checkout:machine:mac/{project}")),
+            no_longer_found: why.map(|w| w as i32),
+            first_seen_at: 1,
+            last_seen_at: 1,
+            ..Default::default()
+        };
+    let gone_file = file_finding("f-gone", "dev/old", Some(v1::NoLongerFound::ProjectGone));
+    let present_file = file_finding("f-here", "dev/keep", None);
+    let other_why_file = file_finding("f-other", "dev/keep", Some(v1::NoLongerFound::NotDeclared));
+
+    // A folded git-hook group whose project is gone carries both quiet spans.
+    let hook = |id: &str, name: &str| v1::ListedFinding {
+        finding: Some(v1::FindingRef {
+            id: id.to_string(),
+            rule: Some("watched.git-hook".to_string()),
+            about_text: format!("file:machine:mac/dev/old/.git/hooks/{name}"),
+            state: v1::FindingState::Open as i32,
+            severity: Some(v1::Level::Medium as i32),
+            ..Default::default()
+        }),
+        kind_title: "Git hook".to_string(),
+        where_text: format!("~/dev/old/.git/hooks/{name}"),
+        group: Some("ggone".to_string()),
+        folder_text: Some("~/dev/old".to_string()),
+        project_text: Some("checkout:machine:mac/dev/old".to_string()),
+        no_longer_found: Some(v1::NoLongerFound::ProjectGone as i32),
+        first_seen_at: 1,
+        last_seen_at: 1,
+        ..Default::default()
+    };
+
+    // A folded package row with one gone project and one present project does not say the
+    // project is gone; a folded package row where both projects are gone does.
+    let mut mixed_a = package("p-mix-a", "dev/old");
+    mixed_a.no_longer_found = Some(v1::NoLongerFound::ProjectGone as i32);
+    let mixed_b = package("p-mix-b", "dev/keep");
+
+    let mut both_a = package("p-both-a", "dev/old-1");
+    both_a.finding.as_mut().unwrap().about_text =
+        "component:machine:mac/dev/old-1/npm/other-pkg".to_string();
+    both_a.package_text = Some("other-pkg".to_string());
+    both_a.no_longer_found = Some(v1::NoLongerFound::ProjectGone as i32);
+    let mut both_b = package("p-both-b", "dev/old-2");
+    both_b.finding.as_mut().unwrap().about_text =
+        "component:machine:mac/dev/old-2/npm/other-pkg".to_string();
+    both_b.package_text = Some("other-pkg".to_string());
+    both_b.no_longer_found = Some(v1::NoLongerFound::ProjectGone as i32);
+
+    let page = drawn_with(
+        vec![
+            gone_file,
+            present_file,
+            other_why_file,
+            hook("h1", "pre-commit"),
+            hook("h2", "post-checkout"),
+            mixed_a,
+            mixed_b,
+            both_a,
+            both_b,
+        ],
+        Vec::new(),
+    );
+
+    let row_of = |anchor: &str| -> &str {
+        let at = page
+            .find(&format!(" id=\"{anchor}\""))
+            .unwrap_or_else(|| panic!("no row {anchor} in {page}"));
+        let end = page[at..].find("</details>").unwrap() + at;
+        &page[at..end]
+    };
+
+    assert!(
+        row_of("f-gone")
+            .contains("<span class=\"fl\"><span>Project no longer on this Mac</span></span>"),
+        "{}",
+        row_of("f-gone")
+    );
+    assert!(
+        row_of("h1").contains(
+            "<span class=\"fl\"><span>Seen changed in the same check</span><span>Project no longer on this Mac</span></span>"
+        ),
+        "{}",
+        row_of("h1")
+    );
+    assert!(
+        !row_of("f-here").contains("Project no longer on this Mac"),
+        "{}",
+        row_of("f-here")
+    );
+    assert!(
+        !row_of("f-other").contains("Project no longer on this Mac"),
+        "{}",
+        row_of("f-other")
+    );
+    assert!(
+        !row_of("p-mix-a").contains("Project no longer on this Mac"),
+        "{}",
+        row_of("p-mix-a")
+    );
+    assert!(
+        row_of("p-both-a")
+            .contains("<span class=\"fl\"><span>Project no longer on this Mac</span></span>"),
+        "{}",
+        row_of("p-both-a")
+    );
+    // All 9 open findings are still counted in the Open tab.
+    assert!(page.contains("Open <span class=\"tn\">9</span>"), "{page}");
+}

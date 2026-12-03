@@ -58,6 +58,9 @@
   "kind_title": "Script running in the background",
   "last_seen_at": 1795677858,
   "meaning": "Tools and agents do this for a moment while they work; staying alive on its own, with no terminal or app it belongs to, is how some malware keeps hidden code running.",
+  "no_longer_found": null,
+  "no_longer_found_at": null,
+  "project_text": null,
   "rests_on": [
     {
       "entry": "sampled",

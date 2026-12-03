@@ -141,6 +141,11 @@ pub fn of(
         kind_title: findings::kind_title(i.kind).to_string(),
         short_title: i.words.short.to_string(),
         earlier: earlier(conn, found, f)?,
+        project_text: i.checkout.as_deref().map(whole),
+        no_longer_found: i
+            .project_gone_at
+            .map(|_| v1::NoLongerFound::ProjectGone as i32),
+        no_longer_found_at: i.project_gone_at,
     }))
 }
 
@@ -262,6 +267,11 @@ pub fn listed(
         answer: i.answer.as_ref().map(answer),
         thing: i.thing.clone(),
         kind_title: findings::kind_title(i.kind).to_string(),
+        project_text: i.checkout.as_deref().map(whole),
+        no_longer_found: i
+            .project_gone_at
+            .map(|_| v1::NoLongerFound::ProjectGone as i32),
+        no_longer_found_at: i.project_gone_at,
     }
 }
 
