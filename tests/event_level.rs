@@ -3329,10 +3329,10 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
             &rules["judged"],
             &rules["matches_last_day"]
         ),
-        // 188 for program starts and 15 for file events, which this install collects, less the
-        // 77 that wait for a line that keeps who each process is: 60 that read a parent and 17
-        // sequences keyed by who a process is.
-        (&json!(true), &json!(203 - 77), &json!("all"), &json!(1)),
+        // 207 for program starts and 15 for file events, which this install collects, less the
+        // 96 that wait for a line that keeps who each process is: the rules that read a parent or
+        // the responsible process, and the sequences keyed by who a process is.
+        (&json!(true), &json!(222 - 96), &json!("all"), &json!(1)),
         "{rules:#}"
     );
     assert_eq!(
@@ -4361,7 +4361,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             &rules["file_events_collected"],
             &rules["not_watching"]
         ),
-        (&json!(203), &json!(true), &json!([])),
+        (&json!(222), &json!(true), &json!([])),
         "{rules:#}"
     );
     let l = &r["event_level"];
@@ -4435,9 +4435,9 @@ fn file_events_lost_or_unreadable_judge_files_in_part_and_leave_program_starts_w
             &rules["judged_note"]
         ),
         (
-            // The rules that read a parent, and the sequences keyed by who a process is, wait for
-            // a line that keeps who each process is.
-            &json!(203 - 77),
+            // The rules that read a parent or the responsible process, and the sequences keyed by
+            // who a process is, wait for a line that keeps who each process is.
+            &json!(222 - 96),
             &json!("part"),
             &json!(
                 "Over the last day some file events were lost, could not be read or were deleted before they were read, so the rules judged only those that were read."

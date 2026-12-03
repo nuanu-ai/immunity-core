@@ -1,0 +1,19 @@
+title: "Execution of JavaScript Payload via Python"
+id: "36536aab-671a-4f3f-aad2-8d113bedec8a"
+status: "test"
+description: "Identifies when Python spawns the native Osascript binary to execute a Javascript payload. An adversary may use this\ntechnique to execute their malicious payload and obtain initial access to an endpoint."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_execution_of_javascript_payload_via_python.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.007"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["osascript"]}
+  s2: {"process.parent.name": ["python*"]}
+  s3: {"process.args|contains|cased": ["\u0000-l\u0000"]}
+  s4: {"process.args|contains": ["\u0000JavaScript"]}
+  s5: {"process.command_line|cased": ["osascript -l JavaScript -e ObjC.import('Foundation'); ObjC.unwrap($.NSUserDefaults.alloc.initWithSuiteName('ManagedInstalls').objectForKey('ManagedInstallDir'))"]}
+  s6: {"process.Ext.effective_parent.executable|cased": ["/usr/local/jamf/bin/jamf", "/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon", "/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfManagementService.app/Contents/MacOS/JamfManagementService"]}
+  s7: {"process.Ext.effective_parent.executable|exists": true}
+  s8: {"process.Ext.effective_parent.executable": ["/Applications/*/Contents/MacOS/*", "/System/Applications/*/Contents/MacOS/*"]}
+  condition: "(s1 and s2 and s3 and s4 and not s5 and (s7 and not s6) and (s7 and not s8))"
+elastic: {"rule_id": "36536aab-671a-4f3f-aad2-8d113bedec8a", "severity": null, "risk_score": null, "query_sha256": "d43d89de881afa84807afa4437505cc2a86220e591873f466b8423e6d2dd6d80", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable"], "folded_fields": [], "version": "1.0.12", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": []}

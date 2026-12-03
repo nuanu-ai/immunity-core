@@ -2282,7 +2282,7 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
                 "the lines the collector installed here writes do not carry it: it is an earlier collector, and installing the event level again adds it"
             ),
         ),
-        (22 + 92, 22, 92),
+        (22 + 115, 22, 115),
         "{not_collected:#?}"
     );
     // Installed as today, the rules for file events judge, and only the rules in part, the
@@ -2304,15 +2304,15 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
             ("function", 1),
             ("in_part", 11),
             ("needs_events", 23 + 42),
-            ("needs_fields", 11 + 57),
+            ("needs_fields", 7 + 40),
             ("never_true", 4),
-            ("not_collected", 97),
+            ("not_collected", 120),
             ("not_eql", 40),
             ("parent_not_known", 1),
             ("regex", 1 + 1),
-            ("sequence", 23 + 93),
+            ("sequence", 23 + 89),
             ("spans_kinds", 1 + 1),
-            ("unsupported", 2),
+            ("unsupported", 4),
         ]
         .into(),
     );
@@ -2737,8 +2737,8 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
             .collect::<Vec<_>>(),
         [
             (json!("sigma"), json!(75), json!(0)),
-            (json!("elastic"), json!(82), json!(103)),
-            (json!("elastic-behaviour"), json!(77), json!(201)),
+            (json!("elastic"), json!(86), json!(99)),
+            (json!("elastic-behaviour"), json!(96), json!(182)),
         ]
     );
     let not_evaluated: Vec<Value> = rules["not_evaluated"]
@@ -2747,7 +2747,7 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
         .iter()
         .map(flat)
         .collect();
-    assert_eq!(not_evaluated.len(), 103 + 201);
+    assert_eq!(not_evaluated.len(), 99 + 182);
     assert!(
         not_evaluated
             .iter()
@@ -2766,12 +2766,12 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
         [
             ("function", 1),
             ("needs_events", 42),
-            ("needs_fields", 57),
+            ("needs_fields", 40),
             ("never_true", 4),
             ("regex", 1),
-            ("sequence", 93),
+            ("sequence", 89),
             ("spans_kinds", 1),
-            ("unsupported", 2),
+            ("unsupported", 4),
         ]
         .into()
     );
@@ -2864,7 +2864,7 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
     for said in [
         "  not evaluated  could never be true over the events here (asks for a field",
         "  not evaluated  needs a regular expression of EQL's (regex match~(",
-        "  not evaluated  uses a function of EQL's that is not translated (expected a field, got length(",
+        "  not evaluated  uses a construct of EQL's that is not translated (expected a field, got length(",
         "  not evaluated  compares one field with another (function startswith: ",
     ] {
         assert!(plain.contains(said), "{said}");
@@ -2934,7 +2934,7 @@ fn a_rule_a_translated_set_did_not_take_is_named_with_its_reason_and_what_the_tr
             "starts": null,
         })
     );
-    let fields = by_name("elastic:d75991f2-b989-419d-b797-ac1e54ec2d61");
+    let fields = by_name("elastic:15606250-449d-46a8-aaff-4043e42aefb9");
     assert_eq!(
         (
             &fields["reason"],
@@ -2943,8 +2943,8 @@ fn a_rule_a_translated_set_did_not_take_is_named_with_its_reason_and_what_the_tr
         ),
         (
             &json!("needs_fields"),
-            &json!(["process.Ext.effective_parent.executable"]),
-            &json!("needs_fields process.Ext.effective_parent.executable")
+            &json!(["process.code_signature.trusted"]),
+            &json!("needs_fields process.code_signature.trusted")
         )
     );
     let in_part = by_name("elastic:10a500bb-a28f-418e-ba29-ca4c8d1a9f2f");

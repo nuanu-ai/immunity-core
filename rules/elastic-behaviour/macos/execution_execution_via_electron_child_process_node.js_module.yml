@@ -1,0 +1,23 @@
+title: "Execution via Electron Child Process Node.js Module"
+id: "1d43f87d-2466-4714-8fef-d52816cc25fb"
+status: "test"
+description: "Identifies attempts to execute a child process from within the context of an Electron application using the\nchild_process Node.js module. Adversaries may abuse this technique to inherit permissions from parent processes."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_execution_via_electron_child_process_node.js_module.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.007", "attack.t1218.015"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.args|contains|cased": ["\u0000-e\u0000"]}
+  s2: {"process.command_line": ["*require*child_process*"]}
+  s3: {"process.command_line": ["*spawn*"]}
+  s4: {"process.command_line": ["*spawn*bash*-c*", "*spawn*sh*-c*", "*spawn*zsh*-c*"]}
+  s5: {"process.command_line": ["*spawn*curl*", "*spawn*wget*"]}
+  s6: {"process.command_line": ["*spawn*osascript*"]}
+  s7: {"process.command_line": ["*spawn*python*-c*"]}
+  s8: {"process.command_line": ["*spawn*base64*"]}
+  s9: {"process.command_line": ["*spawn*/tmp/*", "*spawn*/Users/Shared/*", "*spawn*/private/tmp/*", "*spawn*/var/tmp/*"]}
+  s10: {"process.executable|cased": ["/usr/bin/grep", "/Applications/Docker.app/Contents/Resources/bin/docker", "/Applications/Docker.app/Contents/Resources/bin/com.docker.cli"]}
+  s11: {"process.Ext.effective_parent.executable|cased": ["/Users/*/Library/Application Support/Claude/claude-code/*/claude.app/Contents/MacOS/claude", "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT", "/Applications/Orca.app/Contents/MacOS/Orca"]}
+  s12: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(s1 and s2 and s3 and (s4 or s5 or s6 or s7 or s8 or s9) and not s10 and (s12 and not s11))"
+elastic: {"rule_id": "1d43f87d-2466-4714-8fef-d52816cc25fb", "severity": null, "risk_score": null, "query_sha256": "9b5967e9670bb7c432d5db9218ca235912a830b5b63511255c8be87e27e16f24", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable"], "folded_fields": [], "version": "1.0.37", "actions_ignored": ["kill_process process.entity_id"], "elastic_also_evaluates_on": []}

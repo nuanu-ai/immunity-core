@@ -1,0 +1,26 @@
+title: "Suspicious Unload of Elastic Agent via Launchctl"
+id: "4abdbb10-6653-4a3b-8e7a-9c4f9382f03b"
+status: "test"
+description: "Detects the abnormal unload of the Elastic Agent plist via the launchctl system binary. This activity can indicate an\nattempt to disable or destroy the agent's ability to continuously monitor system activity and may indicate a threat\nactors attempt to evade defenses and remain undetected or not be recorded while performing actions on their objective."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_suspicious_unload_of_elastic_agent_via_launchctl.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1562.001"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["launchctl"]}
+  s2: {"process.args|contains": ["\u0000unload\u0000"]}
+  s3: {"process.args|contains": ["co.elastic.elastic-agent.plist\u0000"]}
+  s4: {"process.name|cased": ["sh", "zsh", "bash", "dash", "csh", "tcsh", "ksh", "tclsh", "fish"]}
+  s5: {"process.name|cased": ["tclsh*"]}
+  s6: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s7: {"process.command_line": ["*unload*co.elastic.elastic-agent.plist*"]}
+  s8: {"process.parent.name|cased": ["elastic-agent"]}
+  s9: {"process.parent.name|exists": true}
+  s10: {"process.parent.executable": ["/sbin/launchd", "/Library/PrivilegedHelperTools/*", "/Library/Application Support/Mosyle/MosyleMDM.app/Contents/MacOS/MosyleMDM", "/usr/local/jamf/bin/jamf", "/usr/bin/sudo"]}
+  s11: {"process.parent.executable|exists": true}
+  s12: {"process.Ext.effective_parent.executable": ["/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", "/usr/local/jamf/bin/jamf", "/usr/libexec/xpcproxy", "/Library/Kandji/Kandji Agent.app/Contents/Helpers/Kandji Library Manager.app/Contents/MacOS/kandji-library-manager", "/Library/PrivilegedHelperTools/com.todyl.SGNCoreHelper", "/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfManagementService.app/Contents/MacOS/JamfManagementService", "/Library/Elastic/Agent/data/elastic-agent*/elastic-agent.app/Contents/MacOS/elastic-agent", "/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon", "/opt/jc/bin/jumpcloud-agent", "/Library/Elastic/Agent/*", "/Library/PrivilegedHelperTools/com.todyl.SGNCoreHelper", "/Applications/NinjaRMMAgent/programfiles/ninjarmm-macagent", "/Library/Intune/Microsoft Intune Agent.app/Contents/MacOS/IntuneMdmDaemon", "/Library/Endgame/esensor", "/Library/Application Support/Mosyle/MosyleMDM.app/Contents/MacOS/MosyleMDM", "/Applications/iTerm.app/Contents/MacOS/iTerm2"]}
+  s13: {"process.Ext.effective_parent.executable|exists": true}
+  s14: {"process.parent.command_line": ["/Library/Application Support/Mosyle/MosyleMDM.app/Contents/MacOS/MosyleMDM*"]}
+  s15: {"process.parent.command_line|exists": true}
+  condition: "(((s1 and s2 and s3) or ((s4 or s5) and s6 and s7)) and (s9 and not s8) and (s11 and not s10) and (s13 and not s12) and (s15 and not s14))"
+elastic: {"rule_id": "4abdbb10-6653-4a3b-8e7a-9c4f9382f03b", "severity": null, "risk_score": null, "query_sha256": "91d7afa56c705160ec34912d68909fc9ec77577c84c026d4d650e302222dd6b3", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable", "process.parent.command_line", "process.parent.executable", "process.parent.name"], "folded_fields": [], "version": "1.0.25", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": ["fork"]}

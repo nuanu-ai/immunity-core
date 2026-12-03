@@ -1,0 +1,18 @@
+title: "Payload Decoded and Decrypted via Built-In Utilities"
+id: "5dce3865-838f-4773-9781-87226af1fc12"
+status: "test"
+description: "Identifies when a built-in utility is used to decode and decrypt a payload after a macOS disk image (DMG) is executed.\nMalware authors may attempt to evade detection and trick users into executing malicious code by encoding and encrypting\ntheir payload and placing it in a disk image file. This behavior is consistent with adware or malware families such as\nBundlore and Shlayer."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_payload_decoded_and_decrypted_via_built_in_utilities.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1027", "attack.t1059.004", "attack.t1140", "attack.t1204.002"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["openssl"]}
+  s2: {"process.args|contains": ["\u0000enc\u0000"]}
+  s3: {"process.args|contains": ["\u0000-base64\u0000"]}
+  s4: {"process.args|contains|cased": ["\u0000-d\u0000"]}
+  s5: {"process.args_count|gt": 4}
+  s6: {"process.Ext.effective_parent.executable|cased": ["/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon", "/Applications/iTerm.app/Contents/MacOS/iTerm2", "/usr/local/jamf/bin/jamf", "/Library/Addigy/go-agent"]}
+  s7: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(s1 and s2 and s3 and s4 and s5 and (s7 and not s6))"
+elastic: {"rule_id": "5dce3865-838f-4773-9781-87226af1fc12", "severity": null, "risk_score": null, "query_sha256": "a8fb4ea05c32d16cb56e534ff477fd77c583606434954c5b7e8b34071cb55734", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable"], "folded_fields": [], "version": "1.0.33", "actions_ignored": ["kill_process process.entity_id"], "elastic_also_evaluates_on": []}

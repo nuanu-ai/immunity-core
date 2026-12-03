@@ -1,0 +1,19 @@
+title: "Potential Decoy Document via Open"
+id: "3f2c51ce-5da8-4c9b-8a39-17677ed08eb9"
+status: "test"
+description: "Detects when the native system binary 'open' is used to open a .doc or .pdf file in a temporary directory or via an\nunsigned or untrusted process. Decoy documents are often used to trick users into believing a file or executable is\nharmless and distract them from what the malware is doing behind the scenes."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_potential_decoy_document_via_open.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1204.002"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["open"]}
+  s2: {"process.args_count|lt": 3}
+  s3: {"immunity.folded.process.args|re": ["(?s)\\x00/tmp/[^\\x00]*\\.doc[^\\x00]*\\x00", "(?s)\\x00/tmp/[^\\x00]*\\.pdf[^\\x00]*\\x00", "(?s)\\x00/private/tmp/[^\\x00]*\\.doc[^\\x00]*\\x00", "(?s)\\x00/private/tmp/[^\\x00]*\\.pdf[^\\x00]*\\x00", "(?s)\\x00/users/shared/[^\\x00]*\\.doc[^\\x00]*\\x00", "(?s)\\x00/users/shared/[^\\x00]*\\.pdf[^\\x00]*\\x00", "(?s)\\x00/users/[^\\x00]*/library/[^\\x00]*\\.pdf\\x00"]}
+  s4: {"process.args|contains": ["\u0000/tmp/PKInstallSandbox"]}
+  s5: {"process.args|exists": true}
+  s6: {"process.args|contains|cased": ["\u0000-R\u0000"]}
+  s7: {"process.Ext.effective_parent.executable|cased": ["/usr/bin/open", "/Applications/Cursor.app/Contents/MacOS/Cursor"]}
+  s8: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(s1 and s2 and s3 and (s5 and not s4) and (s5 and not s6) and (s8 and not s7))"
+elastic: {"rule_id": "3f2c51ce-5da8-4c9b-8a39-17677ed08eb9", "severity": null, "risk_score": null, "query_sha256": "52faa990744fe20480a61768561d2f8cea0d0ed1f254c9137ba7a2546bd1ad03", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable", "process.args"], "folded_fields": ["process.args"], "version": "1.0.9", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": []}

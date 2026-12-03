@@ -1,0 +1,20 @@
+title: "Potential Admin Group Account Addition"
+id: "565c2b44-7a21-4818-955f-8d4737967d2e"
+status: "test"
+description: "Identifies attempts to add an account to the admin group via the command line. This could be an indication of privilege\nescalation activity."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/privilege_escalation_local_user_added_to_admin.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2020-01-05"
+modified: "2026-09-18"
+tags: ["attack.t1078.003", "attack.t1098.007"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["dscl", "dseditgroup"]}
+  s2: {"process.args|contains": ["\u0000/Groups/admin\u0000", "\u0000admin\u0000"]}
+  s3: {"process.args|contains|cased": ["\u0000-a\u0000", "\u0000-append\u0000"]}
+  s4: {"process.Ext.effective_parent.executable|cased": ["/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon", "/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfManagementService.app/Contents/MacOS/JamfManagementService", "/opt/jc/bin/jumpcloud-agent", "/Library/Addigy/go-agent"]}
+  s5: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(s1 and s2 and s3 and (s5 and not s4))"
+level: "medium"
+elastic: {"rule_id": "565c2b44-7a21-4818-955f-8d4737967d2e", "severity": "medium", "risk_score": 47, "query_sha256": "0a90d5340896ec77aa5e85b30790f0f9443347c3ed8cf934ffd70a064087ba4e", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["process_started"], "null_sensitive": ["process.Ext.effective_parent.executable"], "folded_fields": []}

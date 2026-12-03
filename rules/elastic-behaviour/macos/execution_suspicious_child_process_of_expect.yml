@@ -1,0 +1,15 @@
+title: "Suspicious Child Process of Expect"
+id: "e1b837f1-625b-4494-a489-20356b6dedc0"
+status: "test"
+description: "Detects when commonly abused tools on macOS are executed via the Expect binary. The Expect binary on macOS (by default\nand other Unix-like systems) is a powerful scripting tool designed to automate interactive applications. It utilizes the\nTCL (Tool Command Language) for its syntax. An Expect script can be created using the .exp file extension. It can then\nbe executed as either a normal binary or via the Expect binary itself. Expect is ripe for abuse by threat actors that\ncan use it to avoid security controls and traditional defense detections."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_child_process_of_expect.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.004"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.parent.name|cased": ["expect"]}
+  s2: {"process.name|cased": ["curl", "nscurl", "osascript", "security", "node", "ruby"]}
+  s3: {"process.Ext.effective_parent.executable|cased": ["/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon"]}
+  s4: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(s1 and s2 and (s4 and not s3))"
+elastic: {"rule_id": "e1b837f1-625b-4494-a489-20356b6dedc0", "severity": null, "risk_score": null, "query_sha256": "c81e64368711f14c979d8137d7a85def0ce54887d400354d4a58d3dea28ea1f0", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.code_signature.exists", "needs_fields process.code_signature.trusted"], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable"], "folded_fields": [], "version": "1.0.6", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": []}

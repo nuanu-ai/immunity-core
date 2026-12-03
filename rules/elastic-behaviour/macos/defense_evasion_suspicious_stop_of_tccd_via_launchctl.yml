@@ -1,0 +1,22 @@
+title: "Suspicious Stop of TCCD via Launchctl"
+id: "ffda6af2-fa65-4ef6-88a4-318b396844fe"
+status: "test"
+description: "Detects the abnormal stop of the TCC daemon via the launchctl system binary. This activity can indicate an attempt to\nrestart the TCC daemon following an exploit and may indicate a threat actors attempt to bypass security controls,\nescalate privileges, evade defenses."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_suspicious_stop_of_tccd_via_launchctl.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1553"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["launchctl"]}
+  s2: {"process.args|contains": ["\u0000stop\u0000"]}
+  s3: {"process.args|contains": ["\u0000com.apple.tccd\u0000"]}
+  s4: {"process.name|cased": ["sh", "zsh", "bash", "dash", "csh", "tcsh", "ksh", "tclsh", "fish"]}
+  s5: {"process.name|cased": ["tclsh*"]}
+  s6: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s7: {"process.args|contains": ["com.apple.tccd\u0000"]}
+  s8: {"process.parent.executable|cased": ["/sbin/launchd", "/usr/local/jamf/bin/jamf", "/usr/bin/sudo"]}
+  s9: {"process.parent.executable|exists": true}
+  s10: {"process.Ext.effective_parent.executable|cased": ["/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", "/usr/local/jamf/bin/jamf", "/Applications/iTerm.app/Contents/MacOS/iTerm2"]}
+  s11: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(((s1 and s2 and s3) or ((s4 or s5) and s6 and s7)) and (s9 and not s8) and (s11 and not s10))"
+elastic: {"rule_id": "ffda6af2-fa65-4ef6-88a4-318b396844fe", "severity": null, "risk_score": null, "query_sha256": "da277bb158ba93e9da8ca140f10a4a765f652505ecaaecaf2546eece1205ea90", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable", "process.parent.executable"], "folded_fields": [], "version": "1.0.15", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": ["fork"]}

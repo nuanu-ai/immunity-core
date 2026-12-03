@@ -1,0 +1,50 @@
+title: "Quarantine Cleared via Xattr Followed by Ad-hoc Codesign, step 1"
+id: "de4cb671-ce95-51e3-a8c2-a637d5921671"
+status: "test"
+description: "Step 1 of the sequence Quarantine Cleared via Xattr Followed by Ad-hoc Codesign."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_quarantine_cleared_via_xattr_followed_by_ad_hoc_codesign.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["xattr"]}
+  s2: {"process.args|contains|cased": ["\u0000-rc\u0000", "\u0000-cr\u0000"]}
+  s3: {"process.args|contains|cased": ["\u0000-r\u0000"]}
+  s4: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s5: {"process.args|contains|cased": ["\u0000-d\u0000"]}
+  s6: {"process.args|contains|cased": ["\u0000com.apple.quarantine\u0000"]}
+  s7: {"process.Ext.effective_parent.executable|cased": ["/Volumes/Hermes*/Hermes.app/Contents/MacOS/Hermes-Setup"]}
+  s8: {"process.Ext.effective_parent.executable|exists": true}
+  s9: {"process.args|re": ["(?s)\\x00/Users/[^\\x00]*/\\.hermes/hermes\\-agent/apps/desktop/release/mac\\-arm64/Hermes\\.app\\x00"]}
+  s10: {"process.args|exists": true}
+  s11: {"process.Ext.effective_parent.executable|cased": ["/Applications/Cursor.app/Contents/MacOS/Cursor"]}
+  condition: "(s1 and (s2 or (s3 and s4) or (s5 and s6)) and (s8 and not s7) and (s10 and not s9) and (s8 and not s11))"
+elastic: {"rule_id": "de4cb671-ce95-51e3-a8c2-a637d5921671", "query_sha256": "8c4c7f2ed3719ece653dc2e4f1a2bdf13cb0df24000858d2806ab4d19f620d75", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable", "process.args"], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Quarantine Cleared via Xattr Followed by Ad-hoc Codesign, step 2"
+id: "281d6dec-91d0-5af1-9de8-42b37972ab2b"
+status: "test"
+description: "Step 2 of the sequence Quarantine Cleared via Xattr Followed by Ad-hoc Codesign."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_quarantine_cleared_via_xattr_followed_by_ad_hoc_codesign.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["codesign"]}
+  s2: {"process.args|contains|cased": ["\u0000--sign\u0000", "\u0000-s\u0000"]}
+  s3: {"process.args|contains|cased": ["\u0000--force\u0000", "\u0000-f\u0000"]}
+  s4: {"process.args|contains|cased": ["\u0000--deep\u0000"]}
+  condition: "(s1 and s2 and s3 and s4)"
+elastic: {"rule_id": "281d6dec-91d0-5af1-9de8-42b37972ab2b", "query_sha256": "4f811d41c513d7e8d83aad4ca8cd27a0e1633cb9017c94d16405f9f822b96306", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Quarantine Cleared via Xattr Followed by Ad-hoc Codesign"
+id: "2b792fe4-bcda-4ee7-ba6c-4a90c7fc9c4e"
+status: "test"
+description: "Identifies recursive clearing of extended attributes with xattr -rc immediately followed by ad-hoc codesigning using a\ndash identity (codesign --sign -). Malware and stealers use this chain to remove the quarantine flag from downloaded\npayloads and apply an ad-hoc signature so binaries can run with fewer Gatekeeper prompts."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_quarantine_cleared_via_xattr_followed_by_ad_hoc_codesign.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1553.001"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["de4cb671-ce95-51e3-a8c2-a637d5921671", "281d6dec-91d0-5af1-9de8-42b37972ab2b"]
+  group-by: ["process.parent.entity_id"]
+  timespan: "30s"
+elastic: {"rule_id": "2b792fe4-bcda-4ee7-ba6c-4a90c7fc9c4e", "severity": null, "risk_score": null, "query_sha256": "1974d3ec62e30c5613abc67d7bc35f65351725309b295ce14b171ab86d629930", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 30000, "in_part_missing_fields": [], "version": "1.0.1", "actions_ignored": ["kill_process process.entity_id", "kill_process process.entity_id", "kill_process process.parent.entity_id"]}

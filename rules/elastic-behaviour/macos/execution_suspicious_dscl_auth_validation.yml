@@ -1,0 +1,16 @@
+title: "Suspicious Dscl Auth Validation"
+id: "4c0a820c-fe42-400b-8b20-57bc7d256f36"
+status: "test"
+description: "Detects the execution of the Dscl binary with the '-authonly' option set, via an unsigned or untrusted binary. This\nallows a username and password to be provided validating that username and password against the directory services on\nmacOS. Many malware samples will execute this after collecting a users password via some type of prompt in order to\nvalidate the correct password was provided and authenticate them locally without logging in."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_dscl_auth_validation.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1033", "attack.t1059.004"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["dscl"]}
+  s2: {"process.args|contains": ["\u0000-authonly\u0000"]}
+  s3: {"process.parent.name|cased": ["sh", "zsh", "bash"]}
+  s4: {"process.Ext.effective_parent.executable|cased": ["/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon", "/Library/csdaemon/csdaemon", "/Applications/NinjaRMMAgent/programfiles/ninjarmm-macagent", "/usr/bin/dscl", "/usr/local/jamf/bin/jamf", "/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfManagementService.app/Contents/MacOS/JamfManagementService", "/Library/Intune/Microsoft Intune Agent.app/Contents/MacOS/IntuneMdmDaemon", "/Applications/Splashtop Streamer.app/Contents/MacOS/SRStreamerDaemon", "/opt/jc/bin/jumpcloud-agent", "/Library/Application Support/Mosyle/MosyleMDM.app/Contents/MacOS/MosyleMDM", "/Library/Iru/Iru Agent.app/Contents/Helpers/Iru Library Manager.app/Contents/MacOS/kandji-library-manager"]}
+  s5: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(s1 and s2 and s3 and (s5 and not s4))"
+elastic: {"rule_id": "4c0a820c-fe42-400b-8b20-57bc7d256f36", "severity": null, "risk_score": null, "query_sha256": "a03f00ea3049b873d01869659f997e7ccd286a88b6da95be3a9fd5454dd02d77", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.parent.code_signature.exists", "needs_fields process.parent.code_signature.trusted"], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable"], "folded_fields": [], "version": "1.0.13", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": []}
