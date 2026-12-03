@@ -360,7 +360,6 @@ fn write(
     conclude: bool,
     shared: &Shared,
 ) -> Result<Option<(events::Outcome, Option<events::Level>)>, String> {
-    let home = crate::home(store);
     let _ = shared
         .waiting
         .compare_exchange(0, shared.now(), Ordering::SeqCst, Ordering::SeqCst);
@@ -368,7 +367,7 @@ fn write(
         if shared.stop.load(Ordering::SeqCst) {
             break Ok(None);
         }
-        let _lock = match store::lock_run(&home) {
+        let _lock = match store::lock_run(store) {
             Ok(Some(lock)) => lock,
             Ok(None) => continue,
             Err(e) => break Err(format!("the run lock: {e}")),
@@ -776,7 +775,7 @@ mod tests {
         // and says so.
         let (dir, root, store) = scene("evaluator-held");
         let (mut e, _rx) = started(&store, &root);
-        let held = store::lock_run(&crate::home(&store)).unwrap().unwrap();
+        let held = store::lock_run(&store).unwrap().unwrap();
         append(&root, HIGH);
         let t = Instant::now();
         while e.shared.since(&e.shared.waiting).is_none() {
@@ -804,7 +803,7 @@ mod tests {
         // place of the one the evaluator started on, of another Mac, is written about its own.
         let (dir, root, store) = scene("evaluator-swap");
         let (mut e, _rx) = started(&store, &root);
-        let held = store::lock_run(&crate::home(&store)).unwrap().unwrap();
+        let held = store::lock_run(&store).unwrap().unwrap();
         let fresh = dir.join("fresh.db");
         let old = rusqlite::Connection::open(&store).unwrap();
         old.execute("VACUUM INTO ?1", [fresh.to_str().unwrap()])

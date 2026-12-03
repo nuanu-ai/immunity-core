@@ -1784,11 +1784,16 @@ struct Survey {
 const NO_WORD: &str = "No store was found, so no statement about a server was applied.";
 
 /// The owner's statements that stand, from the store; `None` when there is no store.
-fn owner_word(store: &Path) -> Result<Option<Vec<owner::Standing>>, Box<dyn Error>> {
+fn owner_word(
+    store: &Path,
+    plan: &store::migrate::Plan,
+) -> Result<Option<Vec<owner::Standing>>, Box<dyn Error>> {
     if !store.is_file() {
         return Ok(None);
     }
-    Ok(Some(store::read(store, |c| Ok(owner::standing(c)?))?))
+    Ok(Some(store::read_with(store, plan, |c| {
+        Ok(owner::standing(c)?)
+    })?))
 }
 
 /// Whether the tailnet's name for a system is one the server check cannot read at all.
@@ -1798,9 +1803,9 @@ fn device(platform: Option<&str>) -> bool {
 
 /// Finds the servers this machine knows from local files and the owner's word. Never writes
 /// and never runs ssh.
-fn survey(args: &ServersArgs) -> Result<Survey, Box<dyn Error>> {
+fn survey(args: &ServersArgs, plan: &store::migrate::Plan) -> Result<Survey, Box<dyn Error>> {
     let dir = home(&args.store).join("sweep");
-    let word = owner_word(&args.store)?;
+    let word = owner_word(&args.store, plan)?;
     let stored = word.is_some();
     let standing = word.unwrap_or_default();
     let traces = [
@@ -2381,10 +2386,17 @@ const SWEEP_HELD: &str = "another check or command holds the store";
 /// about the script on disk. The lock is on the store's folder, which is made first, as writing
 /// the script would make it.
 fn write_sweep(args: &ServersArgs) -> Result<(Survey, bool), Box<dyn Error>> {
+    write_sweep_with(args, &store::migrate::this())
+}
+
+fn write_sweep_with(
+    args: &ServersArgs,
+    plan: &store::migrate::Plan,
+) -> Result<(Survey, bool), Box<dyn Error>> {
     let folder = home(&args.store);
     std::fs::create_dir_all(&folder)?;
-    let lock = store::lock_run_waiting(&folder, store::LOCK_WAIT)?;
-    let s = survey(args)?;
+    let lock = store::lock_run_waiting_with(&args.store, store::LOCK_WAIT, plan)?;
+    let s = survey(args, plan)?;
     if lock.is_some() {
         sweep::write(&s.dir, &s.machines)?;
     }
@@ -2464,8 +2476,8 @@ fn last_reading(dir: &Path, names: &[&str]) -> (String, bool) {
 /// The run lock for a full check, waiting up to `wait` for a reading or a command that holds the
 /// store. The check holds the downloads, so whoever still holds the lock after the wait is a
 /// reading or a command: the skip `run_lock_held`, asked again soon.
-fn take_store(home: &Path, wait: std::time::Duration) -> Result<std::fs::File, Box<dyn Error>> {
-    Ok(store::lock_run_waiting(home, wait)?.ok_or(Outcome::new(Code::RunLockHeld, ""))?)
+fn take_store(store: &Path, wait: std::time::Duration) -> Result<std::fs::File, Box<dyn Error>> {
+    Ok(store::lock_run_waiting(store, wait)?.ok_or(Outcome::new(Code::RunLockHeld, ""))?)
 }
 
 /// Runs every reader and returns the report line, and the watched places that changed or
@@ -2502,7 +2514,7 @@ fn run(args: &Args) -> Result<(String, Rows), Box<dyn Error>> {
     let catalogue = get_catalogue(read_only.as_ref(), args)?;
     drop(read_only);
     // Held until the run returns. Whoever holds it now is a reading or a command, waited out.
-    let _lock = take_store(&home, store::CHECK_WAIT)?;
+    let _lock = take_store(&args.store, store::CHECK_WAIT)?;
     let mut conn = store::open_or_make(&args.store)?;
 
     let tx = conn.transaction()?;
@@ -5974,7 +5986,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let held = std::fs::File::open(&dir).unwrap();
         held.lock().unwrap();
-        let held_long = take_store(&dir, std::time::Duration::ZERO).unwrap_err();
+        let store = dir.join("store.db");
+        let held_long = take_store(&store, std::time::Duration::ZERO).unwrap_err();
         let (error, exit) = not_run(&*held_long);
         assert_eq!(exit, 4);
         assert_eq!(error.outcome.as_deref(), Some("run_lock_held"));
@@ -5983,7 +5996,7 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_secs(3));
                 crate::common::release(held);
             });
-            assert!(take_store(&dir, std::time::Duration::from_secs(10)).is_ok());
+            assert!(take_store(&store, std::time::Duration::from_secs(10)).is_ok());
         });
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -6322,7 +6335,7 @@ mod tests {
         let script = home(&args.store).join("sweep").join("sweep.sh");
         std::fs::create_dir_all(script.parent().unwrap()).unwrap();
         std::fs::write(&script, "ssh db-1\n").unwrap();
-        let held = store::lock_run(&home(&args.store)).unwrap().unwrap();
+        let held = store::lock_run(&args.store).unwrap().unwrap();
         assert!(!write_sweep(&args).unwrap().1);
         assert_eq!(std::fs::read_to_string(&script).unwrap(), "ssh db-1\n");
         let refused = rewrite_sweep(&args).unwrap_err().to_string();
@@ -6351,7 +6364,7 @@ mod tests {
         drop(store::open_or_make(&store).unwrap());
         std::fs::create_dir_all(dir.join("home/.ssh")).unwrap();
         std::fs::write(dir.join("home/.ssh/config"), "Host web-1\nHost db-1\n").unwrap();
-        let held = store::lock_run(&home(&store)).unwrap().unwrap();
+        let held = store::lock_run(&store).unwrap().unwrap();
         let started = std::time::Instant::now();
         let (go, went) = std::sync::mpsc::channel();
         let writer = std::thread::spawn({
@@ -6386,6 +6399,35 @@ mod tests {
         let script = std::fs::read_to_string(home(&store).join("sweep/sweep.sh")).unwrap();
         assert!(script.contains("\nweb-1\n"), "{script}");
         assert!(!script.contains("db-1"), "{script}");
+    }
+
+    #[test]
+    fn immunity_servers_migrates_a_published_older_store_before_taking_the_run_lock() {
+        // `write_sweep` takes the run lock and then reads the store. Bringing the store to this
+        // format before the lock is taken migrates it once and never answers `run_lock_held`
+        // because of its own lock.
+        let (dir, path) = store::tests::migration::store_11();
+        let home_dir = dir.join("home");
+        std::fs::create_dir_all(home_dir.join(".ssh")).unwrap();
+        // `old-web` is retired in format 11's fixture; `live-web` is not.
+        std::fs::write(
+            home_dir.join(".ssh/config"),
+            "Host old-web\nHost live-web\n",
+        )
+        .unwrap();
+        let args = ServersArgs {
+            store: path.clone(),
+            home: home_dir,
+            tailscale: Some(dir.join("no-tailscale")),
+        };
+        let plan = store::tests::migration::plan_12(store::tests::migration::TO_12);
+        let (s, written) = write_sweep_with(&args, &plan).unwrap();
+        assert!(written);
+        assert!(s.stored);
+        assert_eq!(store::tests::migration::format_of(&path), "12");
+        let script = std::fs::read_to_string(home(&path).join("sweep/sweep.sh")).unwrap();
+        assert!(script.contains("\nlive-web\n"), "{script}");
+        assert!(!script.contains("old-web"), "{script}");
     }
 
     #[test]

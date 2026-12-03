@@ -2,6 +2,217 @@
 //! of a store of each, with the findings it lists beside it.
 
 use super::*;
+use rusqlite::types::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// One row of a table, keyed by column name.
+pub(super) type Row = BTreeMap<String, Value>;
+/// A table's column names and sorted rows.
+type Table = (BTreeSet<String>, Vec<Row>);
+/// Every table of a store, with its columns and rows.
+type Snapshot = BTreeMap<String, Table>;
+
+/// One difference a migration step from format 11 is allowed to make to the fixture: a table, a
+/// column and what becomes of the old values (or a table added or removed). Any row or value that
+/// differs without an entry here fails the test.
+#[allow(dead_code)] // Variants wait for the first real step that needs them.
+pub(super) enum Difference {
+    /// A column added to `table`, with the value each existing row takes from its old row.
+    AddColumn(&'static str, &'static str, fn(&Row) -> Value),
+    /// A column removed from `table`.
+    DropColumn(&'static str, &'static str),
+    /// Values of `column` in `table` replaced by the function of each old row.
+    ChangeColumn(&'static str, &'static str, fn(&Row) -> Value),
+    /// A new table added by the step, with its columns and rows derived from the old snapshot.
+    AddTable(
+        &'static str,
+        &'static [&'static str],
+        fn(&Snapshot) -> Vec<Row>,
+    ),
+    /// A table removed by the step.
+    DropTable(&'static str),
+}
+
+/// Each difference a step from format 11 to this build's format is allowed to make to the
+/// fixture's tables, columns and values. Empty while this build's format is 11.
+const FORMAT_11_ALLOWED: &[Difference] = &[];
+
+fn sort_rows(rows: &mut [Row]) {
+    rows.sort_by_cached_key(|row| format!("{row:?}"));
+}
+
+/// Every table of `conn` and `sqlite_sequence`, with their column names and sorted rows.
+fn snapshot(conn: &Connection) -> Snapshot {
+    let mut tables = super::migration::columns(conn);
+    tables.insert(
+        "sqlite_sequence".to_string(),
+        vec!["name".to_string(), "seq".to_string()],
+    );
+    tables
+        .into_iter()
+        .map(|(table, names)| {
+            let sql = format!("SELECT {} FROM {table}", names.join(", "));
+            let mut got: Vec<Row> = conn
+                .prepare(&sql)
+                .unwrap()
+                .query_map([], |r| {
+                    let mut row = Row::new();
+                    for (i, col) in names.iter().enumerate() {
+                        row.insert(col.clone(), r.get(i)?);
+                    }
+                    Ok(row)
+                })
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            sort_rows(&mut got);
+            (table, (names.into_iter().collect(), got))
+        })
+        .collect()
+}
+
+fn apply(snap: &mut Snapshot, allowed: &[Difference]) {
+    for diff in allowed {
+        match diff {
+            Difference::AddColumn(table, col, value) => {
+                let (cols, rows) = snap
+                    .get_mut(*table)
+                    .unwrap_or_else(|| panic!("no table {table}"));
+                assert!(cols.insert((*col).to_string()), "{table}.{col} exists");
+                for row in rows {
+                    let v = value(row);
+                    row.insert((*col).to_string(), v);
+                }
+            }
+            Difference::DropColumn(table, col) => {
+                let (cols, rows) = snap
+                    .get_mut(*table)
+                    .unwrap_or_else(|| panic!("no table {table}"));
+                assert!(cols.remove(*col), "{table}.{col} absent");
+                for row in rows {
+                    row.remove(*col);
+                }
+            }
+            Difference::ChangeColumn(table, col, map) => {
+                let (cols, rows) = snap
+                    .get_mut(*table)
+                    .unwrap_or_else(|| panic!("no table {table}"));
+                assert!(cols.contains(*col), "{table}.{col} absent");
+                for row in rows {
+                    let v = map(row);
+                    row.insert((*col).to_string(), v);
+                }
+            }
+            Difference::AddTable(table, cols, rows) => {
+                assert!(!snap.contains_key(*table), "table {table} exists");
+                let built = rows(snap);
+                let cols: BTreeSet<String> = cols.iter().map(|c| (*c).to_string()).collect();
+                snap.insert((*table).to_string(), (cols, built));
+            }
+            Difference::DropTable(table) => {
+                assert!(snap.remove(*table).is_some(), "no table {table}");
+            }
+        }
+    }
+    for (_, rows) in snap.values_mut() {
+        sort_rows(rows);
+    }
+}
+
+/// Opens the store at `path` (of format `from`) with `plan` and checks that every table, column
+/// and row matches what `path` held before, with only the differences `allowed` states (plus,
+/// when `plan` migrates to a newer format, `meta.format_version`, the `migrated` journal entry,
+/// `journal`'s counter in `sqlite_sequence`, and newly seeded vocabulary rows).
+pub(super) fn assert_carried(path: &Path, from: u32, plan: &migrate::Plan, allowed: &[Difference]) {
+    let mut expected = snapshot(&Connection::open(path).unwrap());
+    drop(read_only(path, plan, false).unwrap());
+    let after = snapshot(&Connection::open(path).unwrap());
+    apply(&mut expected, allowed);
+
+    let migrated = plan.version > from;
+    if migrated {
+        // `meta.format_version` moves from `from` to `plan.version`; every other meta row stays.
+        let (_, meta_rows) = expected.get_mut("meta").unwrap();
+        for row in meta_rows.iter_mut() {
+            if row.get("key") == Some(&Value::Text("format_version".to_string())) {
+                row.insert("value".to_string(), Value::Text(plan.version.to_string()));
+            }
+        }
+        sort_rows(meta_rows);
+        // The `migrated` journal entry advances `journal`'s rowid counter by one.
+        let (_, seq_rows) = expected.get_mut("sqlite_sequence").unwrap();
+        for row in seq_rows.iter_mut() {
+            if row.get("name") == Some(&Value::Text("journal".to_string()))
+                && let Some(Value::Integer(n)) = row.get("seq")
+            {
+                row.insert("seq".to_string(), Value::Integer(n + 1));
+            }
+        }
+        sort_rows(seq_rows);
+    }
+
+    let expected_tables: Vec<&String> = expected.keys().collect();
+    let after_tables: Vec<&String> = after.keys().collect();
+    assert_eq!(after_tables, expected_tables, "tables differ");
+
+    // Vocabulary that a fresh store seeds, only needed when a migration ran `seed`.
+    let fresh_vocab = migrated.then(|| {
+        let fresh = crate::common::Scratch::new("carried-vocab");
+        let other = fresh.join("store.db");
+        drop(open_or_make(&other).unwrap());
+        snapshot(&Connection::open(&other).unwrap())
+    });
+
+    for (table, (exp_cols, exp_rows)) in &expected {
+        let (got_cols, got_rows) = &after[table];
+        assert_eq!(got_cols, exp_cols, "columns differ in {table}");
+        if migrated && table == "journal" {
+            let mut extra = Vec::new();
+            let mut kept = Vec::new();
+            for row in got_rows {
+                if exp_rows.contains(row) {
+                    kept.push(row.clone());
+                } else {
+                    extra.push(row);
+                }
+            }
+            assert_eq!(&kept, exp_rows, "journal lost or altered an old row");
+            assert_eq!(
+                extra.len(),
+                1,
+                "expected one migrated journal row: {extra:?}"
+            );
+            let added = extra[0];
+            assert_eq!(added.get("entry"), Some(&Value::Text("migrated".into())));
+            assert_eq!(added.get("run_id"), Some(&Value::Text("migration".into())));
+            assert_eq!(
+                added.get("text"),
+                Some(&Value::Text(format!(
+                    "from format {from} to format {}",
+                    plan.version
+                )))
+            );
+            continue;
+        }
+        if migrated && super::migration::VOCABULARY_TABLES.contains(&table.as_str()) {
+            let (_, seeded) = &fresh_vocab.as_ref().unwrap()[table];
+            let mut kept = Vec::new();
+            for row in got_rows {
+                if exp_rows.contains(row) {
+                    kept.push(row.clone());
+                } else {
+                    assert!(
+                        seeded.contains(row),
+                        "unexpected row added to vocabulary {table}: {row:?}"
+                    );
+                }
+            }
+            assert_eq!(&kept, exp_rows, "vocabulary {table} lost or altered a row");
+            continue;
+        }
+        assert_eq!(got_rows, exp_rows, "rows differ in {table}");
+    }
+}
 
 /// The time the findings beside the fixture of format 11 were listed at, 2026-10-07T10:00:00Z.
 const FORMAT_11_LISTED_AT: i64 = 1_791_367_200;
@@ -71,4 +282,12 @@ fn what_the_release_showed_as_needing_a_look_this_build_shows_after_migrating() 
     for finding in &before {
         assert!(after.contains(finding), "{finding}");
     }
+}
+
+#[test]
+fn the_fixture_of_format_11_keeps_every_row_of_every_table_under_this_build_s_plan() {
+    let dir = crate::common::Scratch::new("format-11-real-plan");
+    let path = dir.join("store.db");
+    loaded(FORMAT_11, &path);
+    assert_carried(&path, 11, &migrate::this(), FORMAT_11_ALLOWED);
 }
