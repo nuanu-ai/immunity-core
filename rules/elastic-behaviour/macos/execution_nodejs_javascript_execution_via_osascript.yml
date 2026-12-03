@@ -1,0 +1,17 @@
+title: "Nodejs Javascript Execution via Osascript"
+id: "177d5e00-0fb0-4469-9f7d-4f145e31f7cc"
+status: "test"
+description: "Detects when Node.js spawns osascript to execute a JavaScript payload. This technique has been seen being used in npm\ntyposquatting attacks to deploy credential harvesters that steal sensitive information from user systems. Attackers\nabuse the osascript utility to execute malicious JavaScript code that maintains persistence and executes additional\nmalicious payloads."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_nodejs_javascript_execution_via_osascript.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.007"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["osascript"]}
+  s2: {"process.args|contains|cased": ["\u0000-e\u0000"]}
+  s3: {"process.command_line": ["*/Users/*.js*"]}
+  s4: {"process.parent.name|cased": ["node"]}
+  s5: {"process.Ext.effective_parent.executable|cased": ["/Users/*/Library/Application Support/Claude/claude-code/*/claude.app/Contents/MacOS/claude", "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT", "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node"]}
+  s6: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(s1 and s2 and s3 and s4 and (s6 and not s5))"
+elastic: {"rule_id": "177d5e00-0fb0-4469-9f7d-4f145e31f7cc", "severity": null, "risk_score": null, "query_sha256": "2aa782d2dc965bd17003564eb0642637727b6ea608c90f3b2e22d5a9733a0c07", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable"], "folded_fields": [], "version": "1.0.4", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": []}

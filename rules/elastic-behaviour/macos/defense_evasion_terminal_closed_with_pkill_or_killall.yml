@@ -1,0 +1,20 @@
+title: "Terminal closed with Pkill or Killall"
+id: "266f9d58-2277-4e78-b551-7d07b3ed9020"
+status: "test"
+description: "Detects when Pkill is used to close all Terminal windows with the responsible process having been executed from a volume\nmount. Information stealers in particular kill or close any open Terminal windows in order to ensure their shell script\nexecution commands aren't observed by the user. In order to gain quick code execution these samples instruct the user to\nexecute their payloads directly from the volume mounted image which is not a common practice especially when paired with\nuncommon commands invocations like this."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_terminal_closed_with_pkill_or_killall.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1564.003"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["pkill", "killall"]}
+  s2: {"process.args|contains": ["\u0000Terminal\u0000"]}
+  s3: {"process.parent.executable|cased": ["/Volumes/*"]}
+  s4: {"process.parent.name|cased": ["bash", "sh", "zsh"]}
+  s5: {"process.Ext.effective_parent.executable|cased": ["/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon", "/usr/local/jamf/bin/jamf"]}
+  s6: {"process.Ext.effective_parent.executable|exists": true}
+  s7: {"process.parent.name|cased": ["bash"]}
+  s8: {"process.parent.name|exists": true}
+  s9: {"process.parent.command_line|exists": true}
+  condition: "(s1 and s2 and (s3 or s4) and (s6 and not s5) and ((s8 and not s7) or s9))"
+elastic: {"rule_id": "266f9d58-2277-4e78-b551-7d07b3ed9020", "severity": null, "risk_score": null, "query_sha256": "8321a6d1b5b1e0be820328cbfd5ae4df170e00250639acc77f6e1919aadafbe6", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.parent.code_signature.exists", "needs_fields process.parent.code_signature.trusted"], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable", "process.parent.name"], "folded_fields": [], "version": "1.0.9", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": []}

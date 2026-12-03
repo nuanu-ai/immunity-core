@@ -169,6 +169,8 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/credential_access_kerberosdump_kcc.yml",
     "macos/credential_access_keychain_pwd_retrieval_security_cmd.yml",
     "macos/credential_access_mitm_localhost_webproxy.yml",
+    "macos/credential_access_promt_for_pwd_via_osascript.yml",
+    "macos/credential_access_systemkey_dumping.yml",
     "macos/defense_evasion_apple_softupdates_modification.yml",
     "macos/defense_evasion_attempt_to_disable_gatekeeper.yml",
     "macos/defense_evasion_install_root_certificate.yml",
@@ -184,6 +186,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/execution_defense_evasion_electron_app_childproc_node_js.yml",
     "macos/execution_initial_access_suspicious_browser_childproc.yml",
     "macos/execution_shell_execution_via_apple_scripting.yml",
+    "macos/initial_access_suspicious_mac_ms_office_child_process.yml",
     "macos/lateral_movement_credential_access_kerberos_bifrostconsole.yml",
     "macos/lateral_movement_mounting_smb_share.yml",
     "macos/lateral_movement_remote_ssh_login_enabled.yml",
@@ -206,6 +209,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/persistence_suspicious_file_creation_via_pkg_install_script.yml",
     "macos/privilege_escalation_explicit_creds_via_scripting.yml",
     "macos/privilege_escalation_exploit_adobe_acrobat_updater.yml",
+    "macos/privilege_escalation_local_user_added_to_admin.yml",
 ];
 
 /// Elastic's behaviour rules for macOS, translated into Sigma: each file's path under
@@ -226,12 +230,14 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/command_and_control_shlayer_malware_infection.yml",
     "macos/command_and_control_suspicious_curl_to_oast_domain.yml",
     "macos/command_and_control_suspicious_curl_user_agent.yml",
+    "macos/credential_access_crypto_wallet_file_access_via_commandline.yml",
     "macos/credential_access_dumping_account_hashes_via_built_in_commands.yml",
     "macos/credential_access_keychain_credential_files_collected_via_archive_utility.yml",
     "macos/credential_access_potential_access_to_kerberos_cached_credentials.yml",
     "macos/credential_access_potential_cloud_credential_harvesting_via_bun.yml",
     "macos/credential_access_potential_credential_harvesting_via_python.yml",
     "macos/credential_access_suspicious_trufflehog_execution_via_nodejs.yml",
+    "macos/credential_access_systemkey_access_via_command_line.yml",
     "macos/credential_access_user_keychain_copied_via_script_interpreter.yml",
     "macos/credential_access_user_keychain_copied_via_shell_interpreter.yml",
     "macos/credential_access_user_keychain_copied_via_suspicious_parent.yml",
@@ -247,36 +253,53 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/defense_evasion_killall_execution_via_python.yml",
     "macos/defense_evasion_launchpad_hijack.yml",
     "macos/defense_evasion_modification_of_safari_settings_via_defaults_command.yml",
+    "macos/defense_evasion_multi_layered_deobfuscation_via_unusual_parent.yml",
     "macos/defense_evasion_operating_system_security_updates_disabled.yml",
+    "macos/defense_evasion_payload_decoded_and_decrypted_via_built_in_utilities.yml",
     "macos/defense_evasion_potential_masquerading_as_system_binary.yml",
     "macos/defense_evasion_potential_privacy_control_bypass_via_localhost_secure_copy.yml",
     "macos/defense_evasion_potential_tcc_bypass_via_electron_web_inspector_api.yml",
+    "macos/defense_evasion_quarantine_cleared_via_xattr_followed_by_ad_hoc_codesign.yml",
     "macos/defense_evasion_suspicious_crypto_wallet_process_termination.yml",
     "macos/defense_evasion_suspicious_dmg_file_creation_in_tmp_directory.yml",
+    "macos/defense_evasion_suspicious_openssl_execution_via_macos_application.yml",
+    "macos/defense_evasion_suspicious_stop_of_tccd_via_launchctl.yml",
+    "macos/defense_evasion_suspicious_unload_of_elastic_agent_via_launchctl.yml",
     "macos/defense_evasion_tccutil_reset_via_suspicious_binary.yml",
+    "macos/defense_evasion_terminal_closed_with_pkill_or_killall.yml",
     "macos/defense_evasion_terminal_window_hidden_or_closed_via_osascript.yml",
     "macos/execution_arbitrary_python_code_execution_via_nodejs.yml",
     "macos/execution_background_process_execution_via_shell.yml",
     "macos/execution_cocoa_applet_binary_execution.yml",
+    "macos/execution_command_execution_via_screen_session.yml",
     "macos/execution_curl_output_piped_to_osascript.yml",
     "macos/execution_disown_execution_via_shell_command_from_volume_mount.yml",
     "macos/execution_dscl_execution_via_osascript.yml",
+    "macos/execution_execution_of_javascript_payload_via_osascript.yml",
+    "macos/execution_execution_of_javascript_payload_via_python.yml",
+    "macos/execution_execution_via_electron_child_process_node.js_module.yml",
     "macos/execution_hidden_folder_or_file_access_in_tmp_via_python.yml",
     "macos/execution_initial_access_discovery_via_applet_executable.yml",
     "macos/execution_macos_interactive_shell_spawned_via_hidden_process.yml",
+    "macos/execution_nodejs_javascript_execution_via_osascript.yml",
     "macos/execution_osascript_execution_via_piped_applescript.yml",
     "macos/execution_payload_piped_to_script_interpreter.yml",
+    "macos/execution_potential_decoy_document_via_open.yml",
     "macos/execution_potential_reverse_shell_activity_via_terminal.yml",
     "macos/execution_shell_command_curl_execution_via_osascript.yml",
+    "macos/execution_shell_script_execution_from_abnormal_volume_mount_path.yml",
     "macos/execution_suspicious_apple_script_execution.yml",
     "macos/execution_suspicious_audio_unit_plug_in_file_access.yml",
+    "macos/execution_suspicious_child_process_of_expect.yml",
     "macos/execution_suspicious_curl_execution_via_automator_workflow.yml",
+    "macos/execution_suspicious_dscl_auth_validation.yml",
     "macos/execution_suspicious_electron_command_execution.yml",
     "macos/execution_suspicious_elevated_command_execution.yml",
     "macos/execution_suspicious_installer_remote_plugin_service_child_process.yml",
     "macos/execution_suspicious_python_package_child_process_execution.yml",
     "macos/execution_suspicious_terminal_child_process_execution.yml",
     "macos/execution_temporary_binary_execution_via_osascript.yml",
+    "macos/execution_user_discovery_command_execution_from_volume_mount.yml",
     "macos/execution_volume_muted_via_osascript.yml",
     "macos/execution_vscode_extension_install_via_uri_handler.yml",
     "macos/exfiltration_user_keychain_exfiltration_via_curl.yml",
@@ -1015,8 +1038,8 @@ pub enum Reason {
     NeverTrue,
     /// A part it cannot do without is a regular expression of EQL's, which is not translated.
     Regex,
-    /// A part it cannot do without uses a function of EQL's that the translation does not
-    /// carry.
+    /// A part it cannot do without uses a construct of EQL's that the translation does not
+    /// carry: a function, a comparison with a value of another type, `descendant of`.
     Unsupported,
     /// A part it cannot do without compares one field of the event with another, which a Sigma
     /// rule cannot.
@@ -2984,7 +3007,7 @@ mod tests {
 
     /// The documents of a shipped file as the reader splits them (`Rules::add`): the rule, or a
     /// sequence's steps and then its correlation.
-    fn documents(text: &str) -> Vec<Value> {
+    pub(super) fn documents(text: &str) -> Vec<Value> {
         (text.split("\n---\n"))
             .filter(|d| !d.trim().is_empty())
             .map(|d| serde_norway::from_str(d).unwrap())
@@ -3041,22 +3064,22 @@ mod tests {
             ]
         };
         assert_eq!(totals("sigma"), [75, 0, 74, 1, 0]);
-        // Of Elastic's 185 rules for macOS, 82 translated, 7 of them sequences: 17 of them with
+        // Of Elastic's 185 rules for macOS, 86 translated, 7 of them sequences: 17 of them with
         // an alternative the translation left out, a field or a kind of event, one of those a
-        // sequence, and 103 not taken.
-        assert_eq!(totals("elastic"), [82, 103, 65, 17, 103]);
-        // Of Elastic's 278 behaviour rules for macOS, 77 translated, 16 of them sequences: 13
-        // of them with an alternative the translation left out, two of those sequences, and 201
-        // not taken.
-        assert_eq!(totals("elastic-behaviour"), [77, 201, 64, 13, 201]);
+        // sequence, and 99 not taken.
+        assert_eq!(totals("elastic"), [86, 99, 69, 17, 99]);
+        // Of Elastic's 278 behaviour rules for macOS, 96 translated, 20 of them sequences: 17
+        // of them with an alternative the translation left out, three of those sequences, and
+        // 182 not taken.
+        assert_eq!(totals("elastic-behaviour"), [96, 182, 79, 17, 182]);
         assert_eq!(
             s.totals,
             Some(v1::RuleTotals {
-                shipped: 234,
-                not_taken: 304,
-                evaluated: 203,
-                in_part: 31,
-                not_evaluated: 304
+                shipped: 257,
+                not_taken: 281,
+                evaluated: 222,
+                in_part: 35,
+                not_evaluated: 281
             })
         );
         let ids = |key: &str, source: &str, events: &str| -> Vec<String> {
@@ -3078,16 +3101,16 @@ mod tests {
         // The five rules for file events, each evaluated in full over files created or renamed.
         assert_eq!(ids("evaluated", "sigma", FILE_CATEGORY), FILE_RULES);
         // A sequence with a step over file events is listed with the rules for file events.
-        assert_eq!(ids("evaluated", "elastic", CATEGORY).len(), 60);
+        assert_eq!(ids("evaluated", "elastic", CATEGORY).len(), 64);
         assert_eq!(ids("evaluated", "elastic", FILE_CATEGORY).len(), 5);
-        assert_eq!(ids("evaluated", "elastic-behaviour", CATEGORY).len(), 59);
+        assert_eq!(ids("evaluated", "elastic-behaviour", CATEGORY).len(), 74);
         assert_eq!(
             ids("evaluated", "elastic-behaviour", FILE_CATEGORY).len(),
             5
         );
         assert_eq!(
             (rules.evaluated(Kind::Process), rules.evaluated(Kind::File)),
-            (69 + 60 + 59, 5 + 5 + 5)
+            (69 + 64 + 74, 5 + 5 + 5)
         );
         // No two rules share an id: the store counts matches by a rule's id.
         let all: Vec<&str> = rules
@@ -3174,6 +3197,8 @@ mod tests {
                         user_id: number("user_id"),
                         signing_id: text("signing_id"),
                         team_id: text("team_id"),
+                        // The stand-in for Elastic's effective parent; not known when absent.
+                        responsible_program: text("effective_parent").map(Into::into),
                         ..ProcessStart::default()
                     });
                     Sample::Start(match texts("parent_args") {
@@ -3206,9 +3231,9 @@ mod tests {
         let starts = samples_match_as_the_reference_said(
             &ELASTIC,
             include_str!("../tests/elastic/samples.jsonl"),
-            75,
+            79,
         );
-        assert_eq!(starts, (400, 9));
+        assert_eq!(starts, (424, 9));
     }
 
     #[test]
@@ -3219,9 +3244,9 @@ mod tests {
         let starts = samples_match_as_the_reference_said(
             &ELASTIC_BEHAVIOUR,
             include_str!("../tests/elastic-behaviour/samples.jsonl"),
-            61,
+            76,
         );
-        assert_eq!(starts, (338, 10));
+        assert_eq!(starts, (428, 10));
     }
 
     #[test]
@@ -3243,7 +3268,7 @@ mod tests {
             &ELASTIC_BEHAVIOUR,
             include_str!("../tests/elastic-behaviour/sequences.jsonl"),
         );
-        assert_eq!(held, (16, 33));
+        assert_eq!(held, (20, 41));
     }
 
     /// Every sample of a step is answered by that step as the reference said, judged as the
@@ -3381,20 +3406,30 @@ mod tests {
             .filter(|l| std::ptr::eq(l.source, source) && l.reads_parent_args())
             .map(|l| l.meta.as_ref().unwrap().name.clone())
             .collect();
+        // A rule that reads the effective parent can never say "no match" by its stand-in: where
+        // the reference says no match, it says no match or not judged, and it matches exactly
+        // where the reference says it does.
+        let effective: BTreeSet<String> = (rules.rules.iter())
+            .filter(|l| std::ptr::eq(l.source, source))
+            .filter(|l| l.open.reads & unknown::EFFECTIVE_PARENT != 0)
+            .map(|l| l.meta.as_ref().unwrap().name.clone())
+            .collect();
         // What a judgement must say of the rules, by what it knows of the parent's arguments.
         let agrees = |s: &ProcessStart, args: Args, expected: &BTreeSet<String>| {
             let j = rules.judge(s);
             let (got, open) = (mine(&j.matched), mine(&j.not_judged));
             let others = |x: &BTreeSet<String>| x - &reads;
+            let stand_in = open.is_subset(&effective) && open.is_disjoint(expected);
             let ok = match args {
-                Args::Known => got == *expected && open.is_empty(),
+                Args::Known => got == *expected && stand_in,
                 Args::NotKnown => {
                     others(&got) == others(expected)
-                        && open.is_subset(&reads)
+                        && (&open - &reads).is_subset(&effective)
+                        && (&open - &reads).is_disjoint(expected)
                         && got.is_subset(expected)
                         && expected.is_subset(&(&got | &open))
                 }
-                Args::Invented => others(&got) == others(expected) && open.is_empty(),
+                Args::Invented => others(&got) == others(expected) && stand_in,
             };
             (!ok).then(|| {
                 format!("{args:?}: expected {expected:?}, matched {got:?}, not judged {open:?}")
@@ -5226,10 +5261,10 @@ mod tests {
             .iter()
             .filter(|r| level(r) == "not_stated")
             .collect();
-        assert_eq!(none.len(), 64);
+        assert_eq!(none.len(), 79);
         assert!(none.iter().all(|r| r["source"] == "elastic-behaviour"));
         assert!(
-            evaluated[evaluated.len() - 64..]
+            evaluated[evaluated.len() - 79..]
                 .iter()
                 .all(|r| level(r) == "not_stated")
         );
@@ -5271,12 +5306,12 @@ mod tests {
         assert_eq!(
             lines[..6],
             [
-                "Immunity Core evaluates 203 published rules in full and 31 in part; 304 it cannot yet",
+                "Immunity Core evaluates 222 published rules in full and 35 in part; 281 it cannot yet",
                 "",
                 "  Source                     In full  In part  Not evaluated",
                 "  SigmaHQ's rule set              74        1              0",
-                "  Elastic's detection rules       65       17            103",
-                "  Elastic's behaviour rules       64       13            201",
+                "  Elastic's detection rules       69       17             99",
+                "  Elastic's behaviour rules       79       17            182",
             ],
             "{text}"
         );
@@ -5299,12 +5334,12 @@ mod tests {
             })
             .filter(|r| r.contains(&"in full"))
             .collect();
-        assert_eq!(full.len(), 203);
+        assert_eq!(full.len(), 222);
         let first_silent = full
             .iter()
             .position(|r| r[0] == "not stated")
             .expect("rules of a set that states no level");
-        assert_eq!(full.len() - first_silent, 64);
+        assert_eq!(full.len() - first_silent, 79);
         assert!(full[first_silent..].iter().all(|r| r[0] == "not stated"));
         assert!(
             full.iter()
@@ -5415,6 +5450,10 @@ mod tests {
                 .or_else(|| named(value("process.parent.name"))),
             working_directory: value("process.working_directory"),
             user_id: value("user.id").and_then(|u| u.parse().ok()),
+            // A responsible process no rule excludes, so a rule that reads the effective parent
+            // only to exclude meets starts it matches; the rules' own values for it are the ones
+            // they exclude.
+            responsible_program: Some("/Applications/Example.app/Contents/MacOS/Example".into()),
             ..ProcessStart::default()
         });
         let path = value("TargetFilename")
@@ -5801,6 +5840,7 @@ mod tests {
             .into_iter()
             .map(|(_, hit, _)| changed(&hit, |t| format!("{long} {t} {long}")))
             .collect();
+        // A sample's responsible process tells it apart from a start made from a rule's values.
         let mut seen = BTreeSet::new();
         base.retain(|s| {
             seen.insert((
@@ -5808,6 +5848,7 @@ mod tests {
                 s.args.clone(),
                 s.parent_executable.clone(),
                 s.parent_seen.as_deref().and_then(|p| p.args.clone()),
+                s.responsible_program.clone(),
             ))
         });
         let mut seen = BTreeSet::new();

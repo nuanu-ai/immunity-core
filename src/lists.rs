@@ -179,8 +179,8 @@ fn reason_words(reason: i32) -> (&'static str, &'static str) {
             "need a regular expression of EQL's",
         ),
         Ok(R::Unsupported) => (
-            "uses a function of EQL's that is not translated",
-            "use a function of EQL's that is not translated",
+            "uses a construct of EQL's that is not translated",
+            "use a construct of EQL's that is not translated",
         ),
         Ok(R::Function) => (
             "compares one field with another",

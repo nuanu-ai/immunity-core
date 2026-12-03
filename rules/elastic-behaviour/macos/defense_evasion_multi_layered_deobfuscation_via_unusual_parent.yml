@@ -1,0 +1,44 @@
+title: "Multi-Layered Deobfuscation via Unusual Parent, step 1"
+id: "30c045c4-e832-5c39-86d0-6d2df9f83aa9"
+status: "test"
+description: "Step 1 of the sequence Multi-Layered Deobfuscation via Unusual Parent."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_multi_layered_deobfuscation_via_unusual_parent.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["osascript", "bash", "sh", "zsh", "dash", "csh", "tcsh", "ksh", "tclsh", "fish"]}
+  s2: {"process.name|cased": ["tclsh*"]}
+  s3: {"process.args_count|lte": 3}
+  s4: {"process.args|contains|cased": ["\u0000-c\u0000", "\u0000-e\u0000"]}
+  s5: {"process.args|contains|cased": ["\u0000echo"]}
+  s6: {"process.Ext.effective_parent.executable|cased": ["/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon"]}
+  s7: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "((s1 or s2) and s3 and s4 and s5 and (s7 and not s6))"
+elastic: {"rule_id": "30c045c4-e832-5c39-86d0-6d2df9f83aa9", "query_sha256": "198c403c2c368f697b73fafbdbb4e23b78420e94467d09654f54a8a617aecf6f", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable"], "folded_fields": [], "step_keys": ["process.entity_id"]}
+---
+title: "Multi-Layered Deobfuscation via Unusual Parent, step 2"
+id: "6e737b3b-e7bf-5c5e-9a1d-4df6132c180e"
+status: "test"
+description: "Step 2 of the sequence Multi-Layered Deobfuscation via Unusual Parent."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_multi_layered_deobfuscation_via_unusual_parent.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["base64", "xxd"]}
+  condition: "s1"
+elastic: {"rule_id": "6e737b3b-e7bf-5c5e-9a1d-4df6132c180e", "query_sha256": "cc11749c32fb3a585795285e8804859503847ab6b2396cafd66c3428df32b4f2", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Multi-Layered Deobfuscation via Unusual Parent"
+id: "0a9e507e-e2a7-4e35-8a7e-93a54dc167e3"
+status: "test"
+description: "Detects multiple base64/xxd deobfuscation processes spawned by scripting interpreters within 5 seconds. This pattern\nindicates multi-layered payload decoding commonly used by malware and scripted attacks."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_multi_layered_deobfuscation_via_unusual_parent.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1027", "attack.t1140"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["30c045c4-e832-5c39-86d0-6d2df9f83aa9", "6e737b3b-e7bf-5c5e-9a1d-4df6132c180e", "6e737b3b-e7bf-5c5e-9a1d-4df6132c180e"]
+  group-by: ["key_1"]
+  timespan: "5s"
+  aliases: {"key_1": {"30c045c4-e832-5c39-86d0-6d2df9f83aa9": "process.entity_id", "6e737b3b-e7bf-5c5e-9a1d-4df6132c180e": "process.parent.entity_id"}}
+elastic: {"rule_id": "0a9e507e-e2a7-4e35-8a7e-93a54dc167e3", "severity": null, "risk_score": null, "query_sha256": "ae955a9417624592917222394842831943bb20a8587283f7e34e77b92451427a", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 5000, "in_part_missing_fields": [], "version": "1.0.10", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

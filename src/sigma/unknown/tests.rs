@@ -1,4 +1,6 @@
-use super::super::tests::{Sample, high_samples, invented, own_start, start, translated};
+use super::super::tests::{
+    Sample, documents, high_samples, invented, own_start, start, translated,
+};
 use super::super::{CATEGORY, ELASTIC, Judgement, Kind, Loaded, Match, Rules, Subject};
 use super::*;
 use crate::parents::{Cause, Found, LinePlace, Parent};
@@ -163,14 +165,35 @@ fn every_sigmahq_sample_answers_alike_with_its_parent_found_at_its_fork_or_by_it
         .filter(|l| l.reads_parent_args())
         .map(|l| name(l).to_string())
         .collect();
-    let others = |m: &[Match]| &names(m) - &reads;
+    // The responsible process is known. A rule that reads the effective parent can never say "no
+    // match" by its stand-in, so of it the promise is: a match exactly where the evaluator alone
+    // matches over the same event, and no match or not judged elsewhere, never a match.
+    let effective: BTreeSet<String> = (rules.rules.iter())
+        .filter(|l| l.open.reads & EFFECTIVE_PARENT != 0)
+        .map(|l| name(l).to_string())
+        .collect();
+    let others = |m: &[Match]| &(&names(m) - &reads) - &effective;
     let mut n = 0;
     for (id, hit, miss) in high_samples() {
         for (s, fires) in [(hit, true), (miss, false)] {
+            let s = with_responsible(&s, Some("/Applications/Example.app/Contents/MacOS/Example"));
+            let own_s = own_start(&s, &["sh", "-c", "x"]);
             let at_fork = rules.judge(&s);
-            let own = rules.judge(&own_start(&s, &["sh", "-c", "x"]));
+            let own = rules.judge(&own_s);
             assert_eq!(others(&at_fork.matched), others(&own.matched), "{id}");
-            assert!(others(&at_fork.not_judged).is_empty() && own.not_judged.is_empty());
+            assert!(others(&at_fork.not_judged).is_empty());
+            assert!((&names(&own.not_judged) - &effective).is_empty());
+            // At its fork the parent's arguments are not known, so a rule that reads them is held
+            // only by its own start.
+            let none = BTreeSet::new();
+            for (start, j, apart) in [(&s, &at_fork, &reads), (&own_s, &own, &none)] {
+                let held = &effective - apart;
+                let alone: BTreeSet<String> = (rules.rules.iter())
+                    .filter(|l| held.contains(name(l)) && plain(rules, l, start))
+                    .map(|l| name(l).to_string())
+                    .collect();
+                assert_eq!(&names(&j.matched) & &held, alone, "{id}");
+            }
             assert_eq!(at_fork.matched.iter().any(|m| m.meta.id == id), fires);
             n += 1;
         }
@@ -181,8 +204,8 @@ fn every_sigmahq_sample_answers_alike_with_its_parent_found_at_its_fork_or_by_it
 #[test]
 fn with_nothing_unknown_three_values_are_the_plain_evaluator() {
     // A start whose parent is known whole, program and arguments, is asked once per rule, as
-    // before: the matches are exactly the evaluator's, and nothing is not judged, for every
-    // rule shipped or invented and every sample.
+    // before: the matches are exactly the evaluator's, and nothing is not judged but a rule that
+    // reads the effective parent, for every rule shipped or invented and every sample.
     let sets = invented_rules();
     let shipped = Rules::shipped();
     let mut checked = 0;
@@ -195,7 +218,11 @@ fn with_nothing_unknown_three_values_are_the_plain_evaluator() {
             texts(&["InstallerTool", "--login"]),
         ] {
             let known = with_parent(&s, Found::OwnStart, Some(&program), Some(args));
-            assert_eq!(of(&known).sure & (PROGRAM | ARGS), 0);
+            // The responsible process is known too: the sample's own stand-in, or an app's.
+            let responsible = (s.responsible_program.as_deref())
+                .unwrap_or("/Applications/Example.app/Contents/MacOS/Example");
+            let known = with_responsible(&known, Some(responsible));
+            assert_eq!(of(&known).sure, 0);
             for rules in std::iter::once(shipped).chain(&sets) {
                 let j = rules.judge(&known);
                 let each = rules.judge_each(&known);
@@ -205,7 +232,16 @@ fn with_nothing_unknown_three_values_are_the_plain_evaluator() {
                     .collect();
                 assert_eq!(names(&j.matched), reference, "{known:?}");
                 assert_eq!(names(&each.matched), reference, "{known:?}");
-                assert!(j.not_judged.is_empty() && each.not_judged.is_empty());
+                // A rule that reads the effective parent can never say "no match" by its
+                // stand-in: where the evaluator alone does not match, it says no match or not
+                // judged. Every other rule is judged.
+                let effective: BTreeSet<String> = (rules.rules.iter())
+                    .filter(|l| l.open.reads & EFFECTIVE_PARENT != 0)
+                    .map(|l| name(l).to_string())
+                    .collect();
+                for not_judged in [&j.not_judged, &each.not_judged] {
+                    assert!(names(not_judged).is_subset(&effective), "{known:?}");
+                }
                 checked += 1;
             }
         }
@@ -654,7 +690,7 @@ fn every_shipped_rule_that_reads_the_parent_s_arguments_is_marked_so_and_no_othe
     }
     assert_eq!(
         read,
-        BTreeMap::from([("elastic", 11), ("elastic-behaviour", 4)])
+        BTreeMap::from([("elastic", 12), ("elastic-behaviour", 6)])
     );
     assert_eq!(
         marked(&touch_rule()).into_values().collect::<Vec<_>>(),
@@ -674,6 +710,77 @@ fn no_shipped_rule_compares_fields_with_fieldref_which_open_of_does_not_read() {
         let text = l.source.files.iter().find(|(f, _)| *f == l.file).unwrap().1;
         assert!(!text.to_lowercase().contains("|fieldref"), "{}", l.file);
     }
+}
+
+#[test]
+fn every_shipped_rule_that_reads_the_effective_parent_reads_it_only_to_exclude() {
+    // The responsible process stands in for Elastic's effective parent and is not shown to be
+    // the same, so the translator gives it to a rule only where every reading of it excludes. In a
+    // file that is: in each document that names it, some selection that names it stands under
+    // `not`, and any other that names it stands outside `not` only to test that it exists, which
+    // the translator writes beside an exclusion ("it exists and is none of these"). A rule that
+    // asked for an effective parent would be not judged wherever the stand-in is, and one joined
+    // on it is refused as a key. Whether a rule reads it is read from its keys, as for the
+    // parent's arguments.
+    let names_it = |key: &Value| {
+        key.as_str().is_some_and(|k| {
+            let base = k.split('|').next().unwrap_or_default();
+            let base = base.strip_prefix("immunity.folded.").unwrap_or(base);
+            (FIELDS.iter()).any(|(f, g)| *g == EFFECTIVE_PARENT && *f == base)
+        })
+    };
+    let exists_only = |m: &&Mapping| {
+        m.len() == 1
+            && (m.iter()).all(|(k, v)| {
+                k.as_str().is_some_and(|k| k.ends_with("|exists")) && v.as_bool() == Some(true)
+            })
+    };
+    let shipped = Rules::shipped();
+    let mut read = BTreeMap::new();
+    for l in shipped.rules.iter().filter(|l| !l.not_taken()) {
+        let text = l.source.files.iter().find(|(f, _)| *f == l.file).unwrap().1;
+        let mut reads = false;
+        for doc in documents(text) {
+            let Some(detection) = doc["detection"].as_mapping() else {
+                continue;
+            };
+            let mut stands = BTreeMap::new();
+            for name in detection.keys().filter_map(Value::as_str) {
+                stands.insert(
+                    name.to_string(),
+                    Polarity(BTreeMap::from([(name.to_string(), OUTSIDE)])),
+                );
+            }
+            let condition = doc["detection"]["condition"].as_str().unwrap();
+            let polarity = Condition::parse(condition, &stands).unwrap();
+            let mut excludes = false;
+            for (name, selection) in detection {
+                let Some(alternatives) = maps(selection) else {
+                    continue;
+                };
+                if !alternatives.iter().any(|m| m.keys().any(names_it)) {
+                    continue;
+                }
+                reads = true;
+                match polarity.0.get(name.as_str().unwrap()).copied() {
+                    Some(UNDER) => excludes = true,
+                    Some(OUTSIDE) if alternatives.iter().all(exists_only) => {}
+                    at => panic!("{}: {name:?} stands at {at:?}", l.file),
+                }
+            }
+            let named = detection.values().filter_map(maps).flatten();
+            let names = named.flat_map(Mapping::keys).any(names_it);
+            assert_eq!(names, excludes, "{}", l.file);
+        }
+        assert_eq!(l.open.reads & EFFECTIVE_PARENT != 0, reads, "{}", l.file);
+        if reads {
+            *read.entry(l.source.name).or_insert(0) += 1;
+        }
+    }
+    assert_eq!(
+        read,
+        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 19)])
+    );
 }
 
 /// An invented Elastic rule with `detection`.
@@ -848,12 +955,17 @@ fn a_rule_needing_effective_parent_in_a_positive_place_is_never_no_match_because
 fn a_rule_that_does_not_read_effective_parent_gives_the_same_answer_with_or_without_a_stand_in() {
     let shipped = Rules::shipped();
     let app = "/Applications/Example.app/Contents/MacOS/Example";
+    let effective: BTreeSet<String> = (shipped.rules.iter())
+        .filter(|l| l.open.reads & EFFECTIVE_PARENT != 0)
+        .map(|l| name(l).to_string())
+        .collect();
+    let others = |m: &[Match]| &names(m) - &effective;
     let mut checked = 0;
     for s in every_start() {
         let without = shipped.judge(&with_responsible(&s, None));
         let with = shipped.judge(&with_responsible(&s, Some(app)));
-        assert_eq!(names(&without.matched), names(&with.matched));
-        assert_eq!(names(&without.not_judged), names(&with.not_judged));
+        assert_eq!(others(&without.matched), others(&with.matched));
+        assert_eq!(others(&without.not_judged), others(&with.not_judged));
         checked += 1;
     }
     assert!(checked > 0);

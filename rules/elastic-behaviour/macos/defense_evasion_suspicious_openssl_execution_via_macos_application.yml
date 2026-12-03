@@ -1,0 +1,45 @@
+title: "Suspicious OpenSSL Execution via macOS Application, step 1"
+id: "9f0aef9e-6a6c-5b73-9407-48e99956dcd7"
+status: "test"
+description: "Step 1 of the sequence Suspicious OpenSSL Execution via macOS Application."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_suspicious_openssl_execution_via_macos_application.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["bash", "sh", "zsh", "dash", "csh", "tcsh", "ksh", "tclsh", "fish"]}
+  s2: {"process.name|cased": ["tclsh*"]}
+  s3: {"process.args|contains|cased": ["/bin/bash\u0000", "/bin/sh\u0000", "/bin/zsh\u0000", "/bin/dash\u0000", "/bin/csh\u0000", "/bin/tcsh\u0000", "/bin/ksh\u0000", "/bin/tclsh", "/bin/fish\u0000"]}
+  s4: {"process.args|contains|cased": ["\u0000/Applications/", "\u0000/Volumes/"]}
+  s5: {"process.args_count|lte": 2}
+  condition: "((s1 or s2) and s3 and s4 and s5)"
+elastic: {"rule_id": "9f0aef9e-6a6c-5b73-9407-48e99956dcd7", "query_sha256": "0aa535a6c49888e1f572e9104aea88eb232f1ddd3e75fc33426c7669fbc1e0d8", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Suspicious OpenSSL Execution via macOS Application, step 2"
+id: "59a0c87d-7e29-513b-8e0d-c68ebc80012b"
+status: "test"
+description: "Step 2 of the sequence Suspicious OpenSSL Execution via macOS Application."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_suspicious_openssl_execution_via_macos_application.toml"]
+license: "Elastic License v2"
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["openssl"]}
+  s2: {"process.parent.executable|cased": ["/Library/PrivilegedHelperTools/com.amazonaws.acvc.helper"]}
+  s3: {"process.parent.executable|exists": true}
+  s4: {"process.Ext.effective_parent.executable|cased": ["/usr/local/jamf/*", "/Applications/AWS VPN Client/AWS VPN Client.app/Contents/Resources/openvpn/openssl", "/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon"]}
+  s5: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(s1 and (s3 and not s2) and (s5 and not s4))"
+elastic: {"rule_id": "59a0c87d-7e29-513b-8e0d-c68ebc80012b", "query_sha256": "a13275755d3db2ecce27b3dcc07ac2d7605aaf2fd7ec6cc91f57d88d4e70ed94", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable", "process.parent.executable"], "folded_fields": [], "step_keys": ["process.parent.entity_id"]}
+---
+title: "Suspicious OpenSSL Execution via macOS Application"
+id: "8f00ad1b-d04a-466e-819b-39cd2a80b877"
+status: "test"
+description: "Detects a suspicious sequence of events where a shell (bash, sh, or zsh) is used to launch an application from the\n/Applications directory, followed by the execution of the 'openssl' command. This pattern could indicate potential\nmalicious activity, such as a shell script attempting to use openssl to perform encryption or decryption operations,\nexfiltrating sensitive data, or interacting with command and control servers. Monitoring for such sequences can help\nidentify potentially compromised systems or unauthorized activities. This rule alerts on Shlayer malware activity."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_suspicious_openssl_execution_via_macos_application.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1027", "attack.t1059.004", "attack.t1140", "attack.t1204.002"]
+correlation:
+  type: "temporal_ordered"
+  rules: ["9f0aef9e-6a6c-5b73-9407-48e99956dcd7", "59a0c87d-7e29-513b-8e0d-c68ebc80012b"]
+  group-by: ["process.parent.entity_id"]
+  timespan: "30s"
+elastic: {"rule_id": "8f00ad1b-d04a-466e-819b-39cd2a80b877", "severity": null, "risk_score": null, "query_sha256": "a661796d664ba438608178a6f615118e602cb9ff723582e7806249f6400663f8", "meaning": "elasticsearch-eql-sequence", "maxspan_ms": 30000, "in_part_missing_fields": [], "version": "1.0.20", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"]}

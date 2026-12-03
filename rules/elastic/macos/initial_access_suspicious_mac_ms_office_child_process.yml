@@ -1,0 +1,28 @@
+title: "Suspicious macOS MS Office Child Process"
+id: "66da12b1-ac83-40eb-814c-07ed1d82b7b9"
+status: "test"
+description: "Identifies suspicious child processes of frequently targeted Microsoft Office applications (Word, PowerPoint, and\nExcel). These child processes are often launched during exploitation of Office applications or by documents with\nmalicious macros."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/initial_access_suspicious_mac_ms_office_child_process.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2021-01-04"
+modified: "2026-09-18"
+tags: ["attack.t1059.002", "attack.t1059.004", "attack.t1059.006", "attack.t1203", "attack.t1204.002", "attack.t1566.001"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.parent.name": ["Microsoft Word", "Microsoft Outlook", "Microsoft Excel", "Microsoft PowerPoint", "Microsoft OneNote"]}
+  s2: {"process.name": ["curl", "nscurl", "bash", "sh", "osascript", "python*", "perl*", "mktemp", "chmod", "php", "nohup", "openssl", "plutil", "PlistBuddy", "xattr", "mktemp", "sqlite3", "funzip", "popen"]}
+  s3: [{"process.args|contains": ["\u0000ProductVersion\u0000", "\u0000hw.model\u0000", "\u0000ioreg\u0000", "\u0000ProductName\u0000", "\u0000ProductUserVisibleVersion\u0000", "\u0000ProductBuildVersion\u0000", "\u0000open -a Safari ", "\u0000defaults read ", "\u0000sysctl hw.model", "\u0000ioreg -d2 -c IOPlatformExpertDevice ", "\u0000ps aux | grep 'ToDesk_Desktop' | grep -v grep\u0000", "\u0000PIPE=\"$CFFIXED_USER_HOME/.zoteroIntegrationPipe"]}, {"immunity.folded.process.args|re": ["(?s)\\x00/library/application support/microsoft/merp[^\\x00]*/microsoft error reporting\\.app/contents/macos/microsoft error reporting\\x00"]}]
+  s4: {"process.args|exists": true}
+  s5: {"process.parent.executable": ["/Applications/ToDesk.app/Contents/MacOS/ToDesk_Service", "/usr/local/Privacy-i/PISupervisor", "/Library/Addigy/lan-cache", "/Library/Elastic/Agent/*", "/opt/jc/bin/jumpcloud-agent", "/usr/sbin/networksetup"]}
+  s6: {"process.parent.executable|exists": true}
+  s7: {"process.name": ["sh"]}
+  s8: {"process.command_line": ["*$CFFIXED_USER_HOME/.zoteroIntegrationPipe*"]}
+  s9: {"process.Ext.effective_parent.executable": ["/Applications/ToDesk.app/Contents/MacOS/ToDesk_Service", "/usr/local/Privacy-i/PISupervisor", "/Library/Addigy/auditor", "/Library/Elastic/Agent/*", "/opt/jc/bin/jumpcloud-agent", "/usr/sbin/networksetup"]}
+  s10: {"process.Ext.effective_parent.executable|exists": true}
+  s11: {"process.name|cased": ["sh", "bash"]}
+  s12: {"process.command_line|cased": ["*com.microsoft.Outlook/Data/tmp/Outlook*Temp*"]}
+  s13: {"process.parent.executable|cased": ["/Applications/Microsoft Outlook.app/Contents/MacOS/Microsoft Outlook", "/Applications/Microsoft Outlook 2.app/Contents/MacOS/Microsoft Outlook", "/Applications/Microsoft/Microsoft Outlook.app/Contents/MacOS/Microsoft Outlook"]}
+  condition: "(s1 and s2 and (s4 and not s3) and (s6 and not s5) and (not s7 or not s8) and (s10 and not s9) and (not s11 or not s12 or (s6 and not s13)))"
+level: "medium"
+elastic: {"rule_id": "66da12b1-ac83-40eb-814c-07ed1d82b7b9", "severity": "medium", "risk_score": 47, "query_sha256": "91551029a7dd35fd517c7b4f43993943d5c4647eaf6541d084483d7736eeff98", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable", "process.args", "process.parent.executable"], "folded_fields": ["process.args"]}
