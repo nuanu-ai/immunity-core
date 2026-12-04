@@ -2869,17 +2869,21 @@ impl<'a, T: Logic> Condition<'a, T> {
 
 /// Whether a name matches a pattern in which `*` stands for any run of characters.
 fn glob(pattern: &str, name: &str) -> bool {
-    match pattern.split_once('*') {
-        None => pattern == name,
-        Some((head, rest)) => {
-            let Some(tail) = name.strip_prefix(head) else {
-                return false;
-            };
-            (0..=tail.len())
-                .filter(|i| tail.is_char_boundary(*i))
-                .any(|i| glob(rest, &tail[i..]))
-        }
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap();
+    let Some(last) = parts.next_back() else {
+        return first == name;
+    };
+    let Some(mut rest) = name.strip_prefix(first).and_then(|s| s.strip_suffix(last)) else {
+        return false;
+    };
+    for part in parts {
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
     }
+    true
 }
 
 /// The texts the rules need, per field: one automaton that finds every text wanted within the
@@ -6752,5 +6756,35 @@ mod tests {
             .unwrap();
         assert_eq!(calls, 0);
         assert_eq!(judged.matched.len(), 1);
+    }
+
+    #[test]
+    fn glob_matches_in_linear_time_including_utf8_and_repeated_wildcards() {
+        for (pattern, name, expected) in [
+            ("", "", true),
+            ("", "a", false),
+            ("sel", "sel", true),
+            ("sel", "sel2", false),
+            ("*", "", true),
+            ("**", "", true),
+            ("a*a", "a", false),
+            ("a*a", "aa", true),
+            ("a*b", "axxb", true),
+            ("*a*a*", "xxa", false),
+            ("*a*a*", "xxaa", true),
+            ("a*b*c*d", "axbyczd", true),
+            ("a*b*c*d", "axbycz", false),
+            ("α*β*γ", "α😀β🚀γ", true),
+            ("α*β*γ", "α😀β", false),
+            ("*é*", "café", true),
+        ] {
+            assert_eq!(glob(pattern, name), expected, "{pattern:?} vs {name:?}");
+        }
+        // Repeated wildcards on a non-matching input finish immediately in linear time.
+        let text = "a".repeat(120);
+        let tail_miss = format!("{}b", "*a".repeat(60));
+        let middle_miss = format!("a{}c*a", "*a".repeat(60));
+        assert!(!glob(&tail_miss, &text));
+        assert!(!glob(&middle_miss, &text));
     }
 }

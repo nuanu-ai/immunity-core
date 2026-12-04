@@ -1625,13 +1625,6 @@ WHERE c0 IS completeness AND r0 IS reason AND k0 IS cause AND t0 <= t
   AND c1 IS completeness AND r1 IS reason AND k1 IS cause AND t <= t1
 ";
 
-/// How many readings `fold` took out, of how many there were.
-#[derive(Debug, Default, PartialEq)]
-pub struct Folded {
-    pub removed: usize,
-    pub rows: i64,
-}
-
 /// Whether `free` pages of the file's `pages` are a quarter of it or more: then the space goes
 /// back to the file, whichever run freed it. Fewer free pages are left for the rows written
 /// next, as SQLite keeps them.
@@ -1656,11 +1649,10 @@ const FOLD_AT_ONCE: i64 = 10_000;
 /// unchanged for a year is two rows and not one per run. A fold cut short leaves only readings
 /// that lay between two of the same kept, and the next one goes on. Nothing a finding or an
 /// answer rests on is a coverage row, and the latest reading of each reader, scope and kind is
-/// never taken out.
-pub fn fold(conn: &Connection) -> rusqlite::Result<Folded> {
-    let rows: i64 = conn.query_row("SELECT COUNT(*) FROM coverage", [], |r| r.get(0))?;
+/// never taken out. Returns how many readings were taken out.
+pub fn fold(conn: &Connection) -> rusqlite::Result<usize> {
     let Some(kept_from) = kept_from(conn)? else {
-        return Ok(Folded { removed: 0, rows });
+        return Ok(0);
     };
     conn.execute_batch(
         "DROP TABLE IF EXISTS temp.folded;
@@ -1689,7 +1681,7 @@ pub fn fold(conn: &Connection) -> rusqlite::Result<Folded> {
         }
     }
     conn.execute_batch("DROP TABLE temp.folded")?;
-    Ok(Folded { removed, rows })
+    Ok(removed)
 }
 
 /// Gives the file back the space of what was taken out of it, outside any transaction. SQLite
@@ -2698,7 +2690,7 @@ pub(crate) mod tests {
             run_id
         }
 
-        fn fold(&self) -> Folded {
+        fn fold(&self) -> usize {
             fold(&self.conn).unwrap()
         }
 
@@ -2789,7 +2781,7 @@ pub(crate) mod tests {
         for _ in 0..RUNS_KEPT {
             k.run(true, &[("brew", MAC, BREW, FULL)]);
         }
-        assert!(k.fold().removed > 0);
+        assert!(k.fold() > 0);
         let kept: Vec<(String, Option<String>)> = k
             .history(MAC, PROFILES)
             .into_iter()
@@ -2836,7 +2828,7 @@ pub(crate) mod tests {
         for _ in 0..RUNS_KEPT {
             k.run(true, &[("watched-places", MAC, PROFILES, FULL)]);
         }
-        assert_eq!(k.fold().removed, 5);
+        assert_eq!(k.fold(), 5);
         let left: Vec<_> = k.history(MAC, BREW).into_iter().map(|h| h.3).collect();
         let at = |run: i64| 1_900_000_000 + run * 60;
         assert_eq!(
@@ -2976,7 +2968,7 @@ pub(crate) mod tests {
             )
         };
         let before = answers(&k);
-        assert!(k.fold().removed > 0);
+        assert!(k.fold() > 0);
         assert_eq!(answers(&k), before);
         // Since when the server fails is the first failure after the last full visit.
         assert_eq!(before.1[0].1, 1_900_000_000 + 11 * 60);
@@ -2997,7 +2989,7 @@ pub(crate) mod tests {
         for _ in 0..RUNS_KEPT {
             k.run(true, &[("watched-places", MAC, PROFILES, FULL)]);
         }
-        assert_eq!(k.fold().removed, 8);
+        assert_eq!(k.fold(), 8);
         let each: Vec<(String, i64, i64)> = k
             .conn
             .prepare(
@@ -3077,7 +3069,7 @@ pub(crate) mod tests {
         };
         let before = answers(&k);
         assert_eq!((before.0, before.1), (Some(300), Some(300)));
-        assert_eq!(k.fold().removed, 1);
+        assert_eq!(k.fold(), 1);
         assert_eq!(answers(&k), before);
         let left: Vec<i64> = k
             .history(server, "system packages")
@@ -3228,7 +3220,7 @@ pub(crate) mod tests {
             .chain([&finished])
             .collect();
         let before: Vec<_> = kept.iter().map(|r| per_run(&k, r)).collect();
-        assert!(k.fold().removed > 0);
+        assert!(k.fold() > 0);
         let after: Vec<_> = kept.iter().map(|r| per_run(&k, r)).collect();
         assert_eq!(after, before);
         assert!(before.iter().all(|t| t.1 == 1), "{before:?}");
@@ -3282,19 +3274,13 @@ pub(crate) mod tests {
         for _ in 0..5 {
             k.run(false, &[("watched-places", MAC, PROFILES, FULL)]);
         }
-        assert_eq!(
-            k.fold(),
-            Folded {
-                removed: 0,
-                rows: 5
-            }
-        );
+        assert_eq!((k.fold(), k.rows()), (0, 5));
         for _ in 0..RUNS_KEPT {
             k.run(true, &[("watched-places", MAC, PROFILES, FULL)]);
         }
         // The watcher's readings before the first run are older than every run kept whole.
-        assert_eq!(k.fold().removed, 3);
-        assert_eq!(k.fold().removed, 0);
+        assert_eq!(k.fold(), 3);
+        assert_eq!(k.fold(), 0);
     }
 
     #[test]
