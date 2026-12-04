@@ -9,10 +9,10 @@ Apple Silicon, macOS 15 or later · Rust · MIT licence · answers in JSON or pr
 [First run](#first-run) · [What it does not judge](#what-it-does-not-judge) · [With an AI agent](#running-it-from-your-ai-coding-agent) · [Docs](docs/README.md) · [Website](https://immunity.bot)
 
 <p align="center">
-  <img src="docs/img/page-dark.png" width="760" alt="The top of the page immunity view writes: the headline says 5 need you now and 4 to look at, beside a chart of 4,812,337 program starts in the last day. Under it a grid of ATT&amp;CK techniques shows 68 watched, then the first rows of the findings that need the person now and of those to look at.">
+  <img src="docs/img/page-dark.png" width="760" alt="The top of the page immunity view writes: the headline says 5 need you now and 3 to look at (10 findings in all), beside a chart of 4,812,337 program starts in the last day. Under it a grid of watched ATT&amp;CK techniques shows 69 watched, then the first rows of the findings that need the person now and of those to look at.">
 </p>
 
-The picture is the top of the page `immunity view` writes, here for an invented Mac: the headline with the chart of program starts, a square for each attack technique, and the first findings.
+The picture is the top of the page `immunity view` writes, here for an invented Mac: the headline with the chart of program starts, a square for each watched attack technique, and the first findings.
 
 Immunity Core reads the settings, hooks and MCP server lists of coding agents such as Claude Code and Cursor, because those can make a tool run code by itself, and the sessions of Claude Code and Codex CLI, to find your projects. It finds what you have on the Mac: projects and their dependencies, installed apps and packages, the places where persistence lives, the servers your SSH configuration knows. It matches dependencies against published vulnerability data from OSV and CISA, and checks program starts and new files against published rules for macOS from SigmaHQ and Elastic. Each finding says how bad it would be and how sure Immunity Core is, as two separate values, and every answer says what Immunity Core could not see. There is no model inside, and nothing about your Mac is sent anywhere.
 
