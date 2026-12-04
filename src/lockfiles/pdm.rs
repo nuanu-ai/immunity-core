@@ -1,15 +1,11 @@
 //! The reader of `pdm.lock`.
 
 use super::pypi::{Files, pypi_files, pypi_name, text_version, toml_lock};
-use super::{Parsed, Source};
+use super::{Parsed, Source, VCS, field_text};
 use std::cell::Cell;
 use toml::de::DeTable;
 
 pub(super) const READ: Option<super::Reader> = Some(|text, _| pdm(text));
-
-/// The keys that make an entry a requirement of version control, in the order PDM's
-/// `Requirement.from_req_dict` tries them (`VCS_SCHEMA`).
-const VCS: [&str; 4] = ["git", "hg", "svn", "bzr"];
 
 /// The versions of the format PDM 2.17 and later read: `metadata.lock_version` 4.0 to 4.5, with
 /// any third part (`PDMLock.compatibility`, `spec_version` 4.5.1).
@@ -55,10 +51,7 @@ fn pdm(text: &str) -> Parsed {
         text_version(version, "pdm.lock", known).map(|()| "package")
     };
     toml_lock(text, head, |package, name| {
-        let version = match package.get("version") {
-            None => None,
-            Some(v) => Some(v.get_ref().as_str()?),
-        };
+        let version = field_text(package, "version")?;
         let files = package.get("files").map(|f| f.get_ref());
         let rows = files
             .and_then(|f| f.as_array())

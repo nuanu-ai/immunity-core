@@ -1,7 +1,7 @@
 //! The reader of `pylock.toml` and `pylock.<name>.toml` (PEP 751).
 
 use super::pypi::{PYPI_INDEX, Told, pypi_file, pypi_name, text_version, toml_lock};
-use super::{Parsed, Source};
+use super::{Parsed, Source, field_text};
 use toml::de::{DeTable, DeValue};
 
 pub(super) const READ: Option<super::Reader> = Some(|text, _| pylock(text));
@@ -33,15 +33,14 @@ fn pylock(text: &str) -> Parsed {
 /// One `[[packages]]` with its name: what it is, `None` inside when the lockfile does not tell
 /// its package; `None` when it is not of the specification's shape.
 fn pylock_entry(package: &DeTable, name: &str) -> Option<Told> {
-    let text = |key: &str| match package.get(key) {
-        None => Some(None),
-        Some(v) => v.get_ref().as_str().map(Some),
-    };
     let table = |key: &str| match package.get(key) {
         None => Some(None),
         Some(v) => v.get_ref().as_table().map(Some),
     };
-    let (version, index) = (text("version")?, text("index")?);
+    let (version, index) = (
+        field_text(package, "version")?,
+        field_text(package, "index")?,
+    );
     let (vcs, directory, archive) = (table("vcs")?, table("directory")?, table("archive")?);
     let mut files: Vec<&DeTable> = table("sdist")?.into_iter().collect();
     if let Some(wheels) = package.get("wheels") {

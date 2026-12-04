@@ -2,7 +2,8 @@
 //! is read by `crate::yarn1`.
 
 use super::{
-    At, Dep, NPM_REGISTRY, Parsed, Source, WEB, npm_name, registry_tarball, version_shape,
+    At, Dep, NPM_REGISTRY, Parsed, Source, WEB, field_text, npm_name, registry_tarball,
+    version_shape,
 };
 
 /// The values of `__metadata.version` read in a `yarn.lock` of Yarn 2 and later: those found in
@@ -78,12 +79,8 @@ pub(super) fn yarn(text: &str) -> Parsed {
 /// registry's address. A `version` field that differs from the resolution's version leaves the
 /// entry not told.
 fn yarn_entry(key: &str, entry: &serde_norway::Value) -> Option<Option<Dep>> {
-    let text = |field: &str| match entry.get(field) {
-        None => Some(None),
-        Some(v) => v.as_str().map(Some),
-    };
-    let resolution = text("resolution")??;
-    let stated = text("version")?;
+    let resolution = field_text(entry, "resolution")??;
+    let stated = field_text(entry, "version")?;
     let at = resolution.get(1..)?.find('@')? + 1;
     let (name, reference) = (&resolution[..at], &resolution[at + 1..]);
     // The project itself, whatever it is named.
@@ -183,13 +180,6 @@ fn yarn1(entries: &[crate::yarn1::Entry]) -> Parsed {
 /// character, as Yarn's `normalizePattern` reads a key. An entry with no `resolved` is resolved again by Yarn and is
 /// told only when every key names a `file:` or `link:` range, a path.
 fn yarn1_entry(keys: &[String], fields: &[crate::yarn1::Entry]) -> Option<Dep> {
-    let text = |name: &str| match fields.iter().find(|f| f.keys.iter().any(|k| k == name)) {
-        None => Some(None),
-        Some(field) => match &field.value {
-            crate::yarn1::Value::Text(t) => Some(Some(t.as_str())),
-            _ => None,
-        },
-    };
     fn split(key: &str) -> (&str, &str) {
         match key.get(1..).and_then(|k| k.find('@')) {
             Some(i) => (&key[..=i], &key[i + 2..]),
@@ -207,7 +197,7 @@ fn yarn1_entry(keys: &[String], fields: &[crate::yarn1::Entry]) -> Option<Dep> {
             .strip_prefix("npm:")
             .map_or(name, |real| split(real).0)
     }
-    let name = match text("name")? {
+    let name = match field_text(fields, "name")? {
         Some(name) => name,
         None => {
             let name = asks_for(keys.first()?);
@@ -217,11 +207,11 @@ fn yarn1_entry(keys: &[String], fields: &[crate::yarn1::Entry]) -> Option<Dep> {
             name
         }
     };
-    let version = text("version")?;
+    let version = field_text(fields, "version")?;
     if !npm_name(name) || version == Some("") {
         return None;
     }
-    let source = match text("resolved")?.and_then(|r| r.split('#').next()) {
+    let source = match field_text(fields, "resolved")?.and_then(|r| r.split('#').next()) {
         None => {
             let local = |k: &String| ["file:", "link:"].iter().any(|p| split(k).1.starts_with(p));
             if !keys.iter().all(local) {

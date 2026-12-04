@@ -1,7 +1,7 @@
 //! The reader of `uv.lock`.
 
 use super::pypi::{PYPI_INDEX, Told, pypi_file, pypi_name, toml_lock};
-use super::{Parsed, Source};
+use super::{Parsed, Source, field_text};
 use toml::de::{DeTable, DeValue};
 
 /// The kinds of `source` uv reads (`SourceWire` in uv's `crates/uv-lock/src/lock/mod.rs`).
@@ -55,10 +55,7 @@ fn uv(text: &str) -> Parsed {
 /// One `[[package]]` with its name: what it is, `None` inside when the lockfile does not tell
 /// its package; `None` when uv would refuse it.
 fn uv_entry(package: &DeTable, name: &str) -> Option<Told> {
-    let version = match package.get("version") {
-        None => None,
-        Some(v) => Some(v.get_ref().as_str()?),
-    };
+    let version = field_text(package, "version")?;
     let source = package.get("source")?.get_ref().as_table()?;
     // Each file's address, `None` for a file with none.
     let mut files = Vec::new();
@@ -104,10 +101,7 @@ fn uv_entry(package: &DeTable, name: &str) -> Option<Told> {
 /// The address of an `sdist` or a wheel, `None` inside for a file with none; `None` when uv
 /// would refuse it.
 fn address<'a>(file: &'a DeValue) -> Option<Option<&'a str>> {
-    match file.as_table()?.get("url") {
-        None => Some(None),
-        Some(url) => url.get_ref().as_str().map(Some),
-    }
+    field_text(file.as_table()?, "url")
 }
 
 #[cfg(test)]

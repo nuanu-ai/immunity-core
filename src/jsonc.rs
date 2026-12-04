@@ -28,9 +28,23 @@ pub struct Read {
 /// Reads JSON with comments, with trailing commas when `commas`; else the crate's reason, which
 /// says where it stopped and quotes nothing of the file.
 pub fn read(bytes: &[u8], commas: bool) -> Result<Read, String> {
-    let text = std::str::from_utf8(bytes).map_err(|e| format!("not UTF-8: {e}"))?;
-    let options = ParseOptions {
-        allow_comments: true,
+    parse(bytes, options(true, commas))
+}
+
+/// Reads strict JSON (an object or array at the root, no comments, no trailing commas) keeping
+/// every equal key, so both the last and the first reading and every differing duplicate key are
+/// seen; else why it was refused.
+pub fn read_strict(bytes: &[u8]) -> Result<Read, String> {
+    let r = parse(bytes, options(false, false))?;
+    if !matches!(r.value, Some(Value::Object(_) | Value::Array(_))) {
+        return Err("top-level value is not an object or array".to_string());
+    }
+    Ok(r)
+}
+
+fn options(comments: bool, commas: bool) -> ParseOptions {
+    ParseOptions {
+        allow_comments: comments,
         allow_trailing_commas: commas,
         allow_loose_object_property_names: false,
         allow_missing_commas: false,
@@ -40,7 +54,11 @@ pub fn read(bytes: &[u8], commas: bool) -> Result<Read, String> {
         allow_bare_decimal_point_numbers: false,
         allow_non_finite_numbers: false,
         allow_extended_string_escapes: false,
-    };
+    }
+}
+
+fn parse(bytes: &[u8], options: ParseOptions) -> Result<Read, String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("not UTF-8: {e}"))?;
     let parsed = jsonc_parser::parse_to_ast(text, &CollectOptions::default(), &options)
         .map_err(|e| e.to_string())?;
     let mut doubts = Vec::new();
@@ -65,18 +83,7 @@ pub fn read(bytes: &[u8], commas: bool) -> Result<Read, String> {
 /// is refused anyway. Not strict JSON is the crate's reason.
 pub fn twice(bytes: &[u8]) -> Result<Option<String>, String> {
     let text = std::str::from_utf8(bytes).map_err(|e| format!("not UTF-8: {e}"))?;
-    let strict = ParseOptions {
-        allow_comments: false,
-        allow_trailing_commas: false,
-        allow_loose_object_property_names: false,
-        allow_missing_commas: false,
-        allow_single_quoted_strings: false,
-        allow_hexadecimal_numbers: false,
-        allow_unary_plus_numbers: false,
-        allow_bare_decimal_point_numbers: false,
-        allow_non_finite_numbers: false,
-        allow_extended_string_escapes: false,
-    };
+    let strict = options(false, false);
     let parsed = jsonc_parser::parse_to_ast(text, &CollectOptions::default(), &strict)
         .map_err(|e| e.to_string())?;
     fn first(v: &ast::Value, at: &str) -> Option<String> {
@@ -130,7 +137,7 @@ fn convert(
                 let here = format!("{at}/{}", name.replace('~', "~0").replace('/', "~1"));
                 let value = convert(&p.value, &here, first, doubts)?;
                 if let Some(before) = map.insert(name, value.clone())
-                    && before != value
+                    && serde_json::to_vec(&before).ok() != serde_json::to_vec(&value).ok()
                     && !doubts.contains(&here)
                 {
                     doubts.push(here);
@@ -193,5 +200,32 @@ mod tests {
         // Comments only, or nothing, say nothing.
         assert_eq!(read(b"// nothing yet\n", true).unwrap().value, None);
         assert_eq!(read(b"", true).unwrap().value, None);
+    }
+
+    #[test]
+    fn strict_mode_rejects_comments_and_trailing_commas_and_sees_every_equal_key() {
+        // Both two-way and three-way differing duplicates are seen as doubts.
+        let r = read_strict(br#"{"z": 1, "a": {"k": "a", "k": "b"}}"#).unwrap();
+        assert_eq!(r.first, Some(serde_json::json!({"a": {"k": "a"}, "z": 1})));
+        assert_eq!(r.value, Some(serde_json::json!({"a": {"k": "b"}, "z": 1})));
+        assert_eq!(r.doubts, ["/a/k"]);
+        let three = read_strict(br#"{"k": 1, "k": 2, "k": 1}"#).unwrap();
+        assert_eq!(three.doubts, ["/k"]);
+        let signed_zero = read_strict(br#"{"k": 0.0, "k": -0.0}"#).unwrap();
+        assert_eq!(signed_zero.doubts, ["/k"]);
+        // Scalar roots, comments and trailing commas are refused by strict mode.
+        for scalar in [&b"1"[..], b"\"a\"", b"true", b"null"] {
+            assert!(read_strict(scalar).is_err());
+        }
+        for not_strict in [
+            &b"{\"a\": 1,}"[..],
+            b"{\"a\": 1} // comment",
+            b"/* comment */ {\"a\": 1}",
+        ] {
+            assert!(read_strict(not_strict).is_err());
+            assert!(twice(not_strict).is_err());
+        }
+        let e = read_strict(b"{\"a\": }").err().unwrap_or_default();
+        assert!(e.contains("line 1"), "{e}");
     }
 }
