@@ -98,9 +98,7 @@
 use crate::sigma::{Judgement, Meta, Rules, Subject};
 use crate::store::{Cause, Gap, Reading};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde::de::{
-    Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor,
-};
+use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1154,12 +1152,26 @@ trait JsonKind<'de>: Sized {
         Default::default()
     }
     fn seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Out, A::Error> {
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        while seq.next_element::<SkipJson>()?.is_some() {}
         Ok(Default::default())
     }
     fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
-        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        while map.next_entry::<SkipJson, SkipJson>()?.is_some() {}
         Ok(Default::default())
+    }
+}
+
+/// Validates and discards a JSON value through `deserialize_any` (rather than `IgnoredAny`'s raw
+/// skip path) so lone UTF-16 surrogates, out-of-range floats and excess nesting return `Unreadable`
+/// just as `serde_json::Value` did, with zero heap allocations.
+#[derive(Default)]
+struct SkipJson;
+impl<'de> JsonKind<'de> for SkipJson {
+    type Out = ();
+}
+impl<'de> Deserialize<'de> for SkipJson {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Forgiving(SkipJson).deserialize(d).map(|()| SkipJson)
     }
 }
 
@@ -1249,7 +1261,7 @@ impl<'de> JsonKind<'de> for PathField {
             if k.0 == "path" {
                 path = map.next_value_seed(Forgiving(OptStr))?;
             } else {
-                map.next_value::<IgnoredAny>()?;
+                map.next_value::<SkipJson>()?;
             }
         }
         Ok(path)
@@ -1331,7 +1343,7 @@ impl<'de> JsonKind<'de> for OptToken {
                 "rgid" => t.rgid = map.next_value_seed(Forgiving(OptI64))?,
                 "pidversion" => t.pid_version = map.next_value_seed(Forgiving(OptI64))?,
                 _ => {
-                    map.next_value::<IgnoredAny>()?;
+                    map.next_value::<SkipJson>()?;
                 }
             }
         }
@@ -1376,7 +1388,7 @@ impl<'de> JsonKind<'de> for OptFile {
                 "destination" => f.destination = map.next_value_seed(Forgiving(OptStr))?,
                 "source" => f.source = map.next_value_seed(Forgiving(OptStr))?,
                 _ => {
-                    map.next_value::<IgnoredAny>()?;
+                    map.next_value::<SkipJson>()?;
                 }
             }
         }
@@ -1436,7 +1448,7 @@ impl<'de> JsonKind<'de> for OptProcess {
                     p.start_time = map.next_value_seed(Forgiving(OptStr))?;
                 }
                 _ => {
-                    map.next_value::<IgnoredAny>()?;
+                    map.next_value::<SkipJson>()?;
                 }
             }
         }
@@ -1468,7 +1480,7 @@ impl<'de> JsonKind<'de> for OptExec {
                     e.script = map.next_value_seed(Forgiving(PathField))?;
                 }
                 _ => {
-                    map.next_value::<IgnoredAny>()?;
+                    map.next_value::<SkipJson>()?;
                 }
             }
         }
@@ -1493,7 +1505,7 @@ impl<'de> JsonKind<'de> for OptEvent {
                 "rename" => e.files[1] = Some(map.next_value_seed(Forgiving(OptFile))?),
                 "exec" => e.exec = Some(map.next_value_seed(Forgiving(OptExec))?),
                 _ => {
-                    map.next_value::<IgnoredAny>()?;
+                    map.next_value::<SkipJson>()?;
                 }
             }
         }
@@ -1537,7 +1549,7 @@ impl<'de> Deserialize<'de> for RawLine {
                         "event" => line.event = Some(map.next_value_seed(Forgiving(OptEvent))?),
                         "process" => line.process = map.next_value_seed(Forgiving(OptProcess))?,
                         _ => {
-                            map.next_value::<IgnoredAny>()?;
+                            map.next_value::<SkipJson>()?;
                         }
                     }
                 }
@@ -8995,5 +9007,15 @@ mod tests {
                 event: None,
             })
         );
+
+        // Ignored fields and wrong-typed containers still reject lone UTF-16 surrogates and
+        // out-of-range floats as `Line::Unreadable`.
+        for unreadable in [
+            &br#"{"schema_version":1,"event":{"fork":{"note":"\uD800"}}}"#[..],
+            br#"{"unreadable":true,"extra":1e309}"#,
+            br#"{"schema_version":1,"seq_num":[1e309],"event":{"exec":{}}}"#,
+        ] {
+            assert_eq!(line(unreadable), Ok(Line::Unreadable));
+        }
     }
 }
