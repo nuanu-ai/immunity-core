@@ -10,8 +10,9 @@ mod common;
 
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const H: &str = "abababababababababababababababababababababababababababababababab";
@@ -106,10 +107,19 @@ struct Estate {
     began_written: String,
 }
 
-/// One store and the seconds each of its checks ran in, by the check's number.
+/// One check recorded on a store: its UTC-second span, run id and number.
+#[derive(Clone)]
+struct Check {
+    from: i64,
+    to: i64,
+    run_id: String,
+    n: usize,
+}
+
+/// One store and the checks run on it, each with its shifted UTC-second span and run id.
 struct Store {
     dir: PathBuf,
-    checks: Vec<(i64, i64, usize)>,
+    checks: Vec<Check>,
 }
 
 fn now() -> i64 {
@@ -119,35 +129,105 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
-impl Estate {
-    fn new(tag: &str) -> Estate {
-        let root = common::Scratch::new(tag);
-        let began = now();
-        let written = Command::new("/bin/date")
-            .args(["-u", "-r", &began.to_string(), "+%Y-%m-%d %H:%M UTC"])
-            .output()
-            .unwrap();
-        let estate = Estate {
-            root,
-            began,
-            began_written: String::from_utf8(written.stdout)
-                .unwrap()
-                .trim()
-                .to_string(),
-        };
-        estate.lay();
-        let src = estate.root.join("osv-src");
+/// UTC seconds as an answer writes a time for a person, `2026-01-02 03:04 UTC`.
+fn utc_minute(secs: i64) -> String {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let t = secs as libc::time_t;
+    unsafe {
+        assert!(!libc::gmtime_r(&t, &mut tm).is_null());
+    }
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02} UTC",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+    )
+}
+
+/// Cached bytes of the invented OSV npm archive.
+fn osv_npm_zip_bytes() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| {
+        let scratch = common::Scratch::new("skip-osv-zip");
+        let src = scratch.join("osv-src");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join(format!("{ADVISORY_ID}.json")), ADVISORY).unwrap();
+        let out = scratch.join("osv-npm.zip");
         let zip = Command::new("/usr/bin/bsdtar")
             .args(["-c", "--format", "zip", "-f"])
-            .arg(estate.root.join("osv-npm.zip"))
+            .arg(&out)
             .arg("-C")
             .arg(&src)
             .arg(format!("{ADVISORY_ID}.json"))
             .status()
             .unwrap();
         assert!(zip.success());
+        std::fs::read(&out).unwrap()
+    })
+}
+
+/// Moves stored UTC-second timestamps back by `secs` seconds so the next check falls in a later
+/// second without changing `coverage_file`.
+fn step_back(store: &Path, secs: i64) {
+    common::rewrite_journal(
+        store,
+        &format!(
+            "BEGIN;
+             UPDATE assertion SET
+                 observed_at = CASE WHEN observed_at >= 1000000000 THEN observed_at - {secs} ELSE observed_at END,
+                 retracted_at = CASE WHEN retracted_at >= 1000000000 THEN retracted_at - {secs} ELSE retracted_at END;
+             UPDATE coverage SET observed_at = observed_at - {secs} WHERE observed_at >= 1000000000;
+             UPDATE journal SET at = at - {secs} WHERE at >= 1000000000;
+             UPDATE owner_statement SET
+                 made_at = CASE WHEN made_at >= 1000000000 THEN made_at - {secs} ELSE made_at END,
+                 withdrawn_at = CASE WHEN withdrawn_at >= 1000000000 THEN withdrawn_at - {secs} ELSE withdrawn_at END;
+             UPDATE threat SET
+                 first_seen_at = CASE WHEN first_seen_at >= 1000000000 THEN first_seen_at - {secs} ELSE first_seen_at END,
+                 gone_at = CASE WHEN gone_at >= 1000000000 THEN gone_at - {secs} ELSE gone_at END;
+             UPDATE feed_reading SET at = at - {secs} WHERE at >= 1000000000;
+             UPDATE advisory SET
+                 first_seen_at = CASE WHEN first_seen_at >= 1000000000 THEN first_seen_at - {secs} ELSE first_seen_at END,
+                 written_at = CASE WHEN written_at >= 1000000000 THEN written_at - {secs} ELSE written_at END,
+                 gone_at = CASE WHEN gone_at >= 1000000000 THEN gone_at - {secs} ELSE gone_at END;
+             UPDATE unit_read SET at = at - {secs} WHERE at >= 1000000000;
+             UPDATE finding SET
+                 first_seen_at = CASE WHEN first_seen_at >= 1000000000 THEN first_seen_at - {secs} ELSE first_seen_at END,
+                 last_seen_at = CASE WHEN last_seen_at >= 1000000000 THEN last_seen_at - {secs} ELSE last_seen_at END,
+                 answered_at = CASE WHEN answered_at >= 1000000000 THEN answered_at - {secs} ELSE answered_at END,
+                 until_at = CASE WHEN until_at >= 1000000000 THEN until_at - {secs} ELSE until_at END;
+             UPDATE vulnerability_answer SET
+                 read_at = CASE WHEN read_at >= 1000000000 THEN read_at - {secs} ELSE read_at END,
+                 since_at = CASE WHEN since_at >= 1000000000 THEN since_at - {secs} ELSE since_at END,
+                 at = CASE WHEN at >= 1000000000 THEN at - {secs} ELSE at END;
+             UPDATE vulnerability_answer_past SET
+                 read_at = CASE WHEN read_at >= 1000000000 THEN read_at - {secs} ELSE read_at END,
+                 since_at = CASE WHEN since_at >= 1000000000 THEN since_at - {secs} ELSE since_at END,
+                 at = CASE WHEN at >= 1000000000 THEN at - {secs} ELSE at END,
+                 until_at = CASE WHEN until_at >= 1000000000 THEN until_at - {secs} ELSE until_at END;
+             UPDATE vulnerability_place SET
+                 read_at = CASE WHEN read_at >= 1000000000 THEN read_at - {secs} ELSE read_at END,
+                 at = CASE WHEN at >= 1000000000 THEN at - {secs} ELSE at END;
+             UPDATE verdict SET at = at - {secs} WHERE at >= 1000000000;
+             COMMIT;"
+        ),
+    );
+}
+
+impl Estate {
+    fn new(tag: &str) -> Estate {
+        let root = common::Scratch::new(tag);
+        // Set 10 minutes before the test starts so timestamps shifted back across checks remain
+        // after `began` and after `began_written`.
+        let began = now() - 600;
+        let estate = Estate {
+            root,
+            began,
+            began_written: utc_minute(began),
+        };
+        estate.lay();
+        std::fs::write(estate.root.join("osv-npm.zip"), osv_npm_zip_bytes()).unwrap();
         std::fs::write(
             estate.root.join("brew.json"),
             r#"{"formulae": [], "casks": []}"#,
@@ -192,11 +272,19 @@ impl Estate {
     }
 
     /// `immunity run` on `store` as its check number `n`, every outside source but the projects
-    /// and the npm data pointed at nothing. It begins in a second of its own, so that each time
-    /// a store holds tells which check wrote it.
+    /// and the npm data pointed at nothing. Earlier stored timestamps are stepped back so each
+    /// check's timestamps stay in a disjoint second range.
     fn check(&self, store: &mut Store, n: usize) {
         let no = self.root.join("absent");
-        common::next_second();
+        if store.db().exists() {
+            let max_to = store.checks.iter().map(|c| c.to).max().unwrap_or(0);
+            let shift = (max_to - now() + 2).max(2);
+            step_back(&store.db(), shift);
+            for c in &mut store.checks {
+                c.from -= shift;
+                c.to -= shift;
+            }
+        }
         let began = now();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_immunity"));
         cmd.env_clear()
@@ -226,13 +314,31 @@ impl Estate {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        store.checks.push((began, now(), n));
+        let ended = now();
+        let run_id: String = Connection::open(store.db())
+            .unwrap()
+            .query_row(
+                "SELECT run_id FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        store.checks.push(Check {
+            from: began,
+            to: ended,
+            run_id,
+            n,
+        });
     }
 
     /// The answer of a command of the contract on `store`, as JSON, made comparable.
     fn answer(&self, store: &Store, args: &[&str]) -> String {
+        static ASKED_AT: OnceLock<regex::Regex> = OnceLock::new();
+        let asked_at = ASKED_AT
+            .get_or_init(|| regex::Regex::new(r#""(answered_at|ends_at)":\s*\d{10}"#).unwrap());
         let text = self.json(store, args);
         let text = text.replace(&store.dir.display().to_string(), "<store>");
+        let text = asked_at.replace_all(&text, r#""$1":"now""#);
         store.timeless(&text, self)
     }
 
@@ -293,18 +399,26 @@ impl Store {
     /// written for a person, to the minute, is `later` too when it is since the test began: two
     /// stores checked seconds apart may stand on either side of a minute.
     fn timeless(&self, text: &str, estate: &Estate) -> String {
+        static IDS: OnceLock<regex::Regex> = OnceLock::new();
+        static TIMES: OnceLock<regex::Regex> = OnceLock::new();
+        static WRITTEN: OnceLock<regex::Regex> = OnceLock::new();
+        let ids = IDS.get_or_init(|| regex::Regex::new(r"\b\d{10}-\d{9}\b").unwrap());
+        let times = TIMES.get_or_init(|| regex::Regex::new(r"\b\d{10}\b").unwrap());
+        let written = WRITTEN
+            .get_or_init(|| regex::Regex::new(r"\b\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\b").unwrap());
         let began = estate.began;
         let of = |secs: i64| {
             (self.checks.iter())
-                .find(|(from, to, _)| (*from..=*to).contains(&secs))
-                .map(|(.., n)| format!("t{n}"))
+                .find(|c| (c.from..=c.to).contains(&secs))
+                .map(|c| format!("t{}", c.n))
         };
-        let ids = regex::Regex::new(r"\b(\d{10})-\d{9}\b").unwrap();
         let text = ids.replace_all(text, |c: &regex::Captures| {
-            let secs = c[1].parse().unwrap();
-            format!("run-{}", of(secs).unwrap_or_else(|| c[0].to_string()))
+            let matched = &c[0];
+            match self.checks.iter().find(|ch| ch.run_id == matched) {
+                Some(ch) => format!("run-t{}", ch.n),
+                None => format!("run-{matched}"),
+            }
         });
-        let times = regex::Regex::new(r"\b\d{10}\b").unwrap();
         let text = times.replace_all(&text, |c: &regex::Captures| {
             let secs: i64 = c[0].parse().unwrap();
             match of(secs) {
@@ -313,7 +427,6 @@ impl Store {
                 None => c[0].to_string(),
             }
         });
-        let written = regex::Regex::new(r"\b\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\b").unwrap();
         written
             .replace_all(&text, |c: &regex::Captures| {
                 match &c[0] >= estate.began_written.as_str() {
@@ -370,7 +483,7 @@ fn answers(estate: &Estate, store: &Store) -> Vec<String> {
         vec!["vulnerabilities"],
         vec!["vulnerability", ADVISORY_ID],
     ];
-    let projects: Vec<String> = matrix()
+    let mut projects: Vec<String> = matrix()
         .iter()
         .map(|(rel, _)| {
             format!(
@@ -379,10 +492,23 @@ fn answers(estate: &Estate, store: &Store) -> Vec<String> {
             )
         })
         .collect();
+    projects.dedup();
     asked.extend(projects.iter().map(|p| vec!["project", p.as_str()]));
-    (asked.iter())
-        .map(|args| format!("{args:?} {}", estate.answer(store, args)))
-        .collect()
+    let mid = asked.len() / 2;
+    let (left, right) = asked.split_at(mid);
+    let run_slice = |slice: &[Vec<&str>]| -> Vec<String> {
+        slice
+            .iter()
+            .map(|args| format!("{args:?} {}", estate.answer(store, args)))
+            .collect()
+    };
+    let (mut a, b) = std::thread::scope(|s| {
+        let h = s.spawn(|| run_slice(left));
+        let b = run_slice(right);
+        (h.join().unwrap(), b)
+    });
+    a.extend(b);
+    a
 }
 
 /// The store that skips and the store read in full every time are the same, and so is every
@@ -397,7 +523,12 @@ fn same(estate: &Estate, skipping: &Store, full: &Store, when: &str) {
         b.len(),
         &differ[..differ.len().min(5)]
     );
-    for (x, y) in answers(estate, skipping).iter().zip(answers(estate, full)) {
+    let (left, right) = std::thread::scope(|s| {
+        let h = s.spawn(|| answers(estate, skipping));
+        let right = answers(estate, full);
+        (h.join().unwrap(), right)
+    });
+    for (x, y) in left.iter().zip(right) {
         assert_eq!(*x, y, "{when}");
     }
 }

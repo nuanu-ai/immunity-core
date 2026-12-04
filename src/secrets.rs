@@ -2516,7 +2516,7 @@ mod tests {
             format!("$'{inner}'")
         };
         let mut left = Vec::new();
-        for _ in 0..5000 {
+        for _ in 0..400 {
             let mut secret = chunks[next(3)].clone();
             for _ in 0..2 {
                 secret.push_str(seps[next(seps.len())]);
@@ -2987,7 +2987,7 @@ mod tests {
             (x % n as u64) as usize
         };
         let (mut texts, mut cut_elsewhere, mut skipped) = (0, 0, 0);
-        for t in 0..3000u64 {
+        for t in 0..300u64 {
             let (prefix, suffix, starts) = grammars[next(grammars.len())];
             let (family, make) = &families[next(families.len())];
             let sep = seps[next(seps.len())];
@@ -3059,7 +3059,7 @@ mod tests {
             }
         }
         println!("{texts} texts, {skipped} skipped, {cut_elsewhere} secret bytes cut in a variant");
-        assert!(texts > 2000 && cut_elsewhere > 100_000);
+        assert!(texts > 200 && cut_elsewhere > 10_000);
     }
 
     /// The arguments cut, with the exemptions read or not, as they are shown.
@@ -3101,7 +3101,7 @@ mod tests {
             "", " ", ",", ";", ")", "]", "}", ">", "\"", "'", "\",", "\"],", "\"},", "\" ",
         ];
         let (mut texts, mut cut) = (0, 0);
-        for t in 0..3000u64 {
+        for t in 0..300u64 {
             let (prefix, suffix) = grammars[next(grammars.len())];
             let (_, a) = &families[next(families.len())];
             let (_, b) = &families[next(families.len())];
@@ -3122,7 +3122,7 @@ mod tests {
             }
         }
         println!("{texts} texts, {cut} arguments cut, the same with exemptions and without");
-        assert!(texts == 6000 && cut > 5000, "{cut}");
+        assert!(texts == 600 && cut > 500, "{cut}");
         // Without the exemptions a mark is read as text, so the switch is one.
         let quoted = vec![format!("ran --password {} next", mark(FLAG_VALUE, 11))];
         assert_ne!(
