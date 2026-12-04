@@ -1274,25 +1274,15 @@ fn run_cmd(args: &Args) -> ExitCode {
     let done = run(args);
     drop(running);
     match done {
-        Ok(mut conn) => {
-            let read = conn
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
-                .map_err(Outcome::from)
-                .and_then(|tx| {
-                    status_read(&tx, &args.store, now_secs())
-                        .map(|(_, m)| m)
-                        .map_err(Outcome::from)
-                });
-            match read {
-                Ok(m) => answer::print("run", args.form, &m, |m| {
-                    after_run::run(m, &screen::Screen::of_stdout())
-                }),
-                Err(o) => {
-                    let (error, exit) = unread(&o);
-                    answer::fail("run", args.form, error, exit)
-                }
+        Ok(()) => match status_answer(&args.store, now_secs()) {
+            Ok(m) => answer::print("run", args.form, &m, |m| {
+                after_run::run(m, &screen::Screen::of_stdout())
+            }),
+            Err(o) => {
+                let (error, exit) = unread(&o);
+                answer::fail("run", args.form, error, exit)
             }
-        }
+        },
         Err(e) => {
             let (error, exit) = not_run(&*e);
             answer::fail("run", args.form, error, exit)
@@ -2493,8 +2483,8 @@ fn take_store(store: &Path, wait: std::time::Duration) -> Result<std::fs::File, 
     Ok(store::lock_run_waiting(store, wait)?.ok_or(Outcome::new(Code::RunLockHeld, ""))?)
 }
 
-/// Runs every reader and returns the open connection after committing and releasing the locks.
-fn run(args: &Args) -> Result<rusqlite::Connection, Box<dyn Error>> {
+/// Runs every reader and commits the run.
+fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let at = now.as_secs() as i64;
     let run_id = format!("{}-{:09}", now.as_secs(), now.subsec_nanos());
@@ -2642,7 +2632,7 @@ fn run(args: &Args) -> Result<rusqlite::Connection, Box<dyn Error>> {
     // The readings no page or answer asks for one by one any more are folded, under the run
     // lock still held; what the run did is committed, whatever comes of that.
     store::tidy(&conn);
-    Ok(conn)
+    Ok(())
 }
 
 /// What a run was told not to read of what a full check reads, `None` for a full check

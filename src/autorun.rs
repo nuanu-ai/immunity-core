@@ -2119,9 +2119,19 @@ mod tests {
             Selected::Values(vec![])
         );
         assert_eq!(select(b"[1, 2]", Strict, keys), Selected::Values(vec![]));
-        for top in [&b"1"[..], b"\"a\"", b"null"] {
-            assert_eq!(select(top, Strict, keys), Selected::Values(vec![]));
+        for top in [&b"1"[..], b"\"a\"", b"true", b"null"] {
+            assert!(
+                matches!(select(top, Strict, keys), Selected::Whole(w) if w.starts_with("not read alike by a second reader")),
+            );
         }
+        assert_eq!(
+            select(
+                br#"{"scripts": {"install": 0.0, "install": -0.0}}"#,
+                Strict,
+                keys
+            ),
+            Selected::Whole(EQUAL_KEYS.to_string())
+        );
         assert_eq!(
             select(br#"{"scripts": {"install": 3}}"#, Strict, keys),
             Selected::Values(vec![("/scripts/install".to_string(), hash("3"), false)])
