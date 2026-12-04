@@ -199,21 +199,92 @@ pub fn journal(
     checkout: &str,
     file: &str,
 ) -> rusqlite::Result<()> {
-    tx.execute(
-        "INSERT INTO journal (at, run_id, entry, reader, scope, kind, subject, predicate,
-                              new_value, text)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'has_content', ?8, ?9)",
-        params![
-            r.at,
-            r.run_id,
-            SAME,
-            r.reader,
-            r.scope,
-            r.kind,
-            subject,
-            content,
-            json!({ "checkout": checkout, "file": file }).to_string()
-        ],
-    )?;
-    Ok(())
+    let text = json!({ "checkout": checkout, "file": file }).to_string();
+    crate::store::journal_event(
+        tx,
+        r,
+        &crate::store::Event {
+            kind: SAME,
+            subject: subject.to_string(),
+            predicate: "has_content".to_string(),
+            old: None,
+            new: content,
+        },
+        Some(&text),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn journal_records_same_as_sibling_with_content_and_comparison_target() {
+        let dir = crate::common::Scratch::new("worktrees-journal");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let r = Reading {
+            reader: crate::watched::READER,
+            scope: "checkout:machine:mac/dev/wt",
+            kind: crate::watched::HOOK_KIND,
+            run_id: "run-1",
+            at: 1_700_000_000,
+            observed_at: 1_700_000_000,
+        };
+        journal(
+            &tx,
+            &r,
+            "file:machine:mac/dev/wt/.git/hooks/pre-commit",
+            Some("sha256:abc".to_string()),
+            "checkout:machine:mac/dev/main",
+            "file:machine:mac/dev/main/.git/hooks/pre-commit",
+        )
+        .unwrap();
+        let (at, strings, opts): (i64, [String; 7], [Option<String>; 3]) = tx
+            .query_row(
+                "SELECT at, run_id, entry, reader, scope, kind, subject, predicate,
+                        old_value, new_value, text
+                 FROM journal WHERE entry = ?1",
+                [SAME],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        [
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                            row.get(6)?,
+                            row.get(7)?,
+                        ],
+                        [row.get(8)?, row.get(9)?, row.get(10)?],
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(at, 1_700_000_000);
+        assert_eq!(
+            strings,
+            [
+                "run-1",
+                SAME,
+                crate::watched::READER,
+                "checkout:machine:mac/dev/wt",
+                crate::watched::HOOK_KIND,
+                "file:machine:mac/dev/wt/.git/hooks/pre-commit",
+                "has_content",
+            ]
+        );
+        assert_eq!(opts[0], None);
+        assert_eq!(opts[1].as_deref(), Some("sha256:abc"));
+        let note: serde_json::Value = serde_json::from_str(opts[2].as_deref().unwrap()).unwrap();
+        assert_eq!(
+            note,
+            json!({
+                "checkout": "checkout:machine:mac/dev/main",
+                "file": "file:machine:mac/dev/main/.git/hooks/pre-commit",
+            })
+        );
+    }
 }

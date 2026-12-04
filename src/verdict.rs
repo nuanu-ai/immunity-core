@@ -756,7 +756,7 @@ pub(crate) fn taken(
     if !args.store.is_file() {
         return Err(store::absent(&args.store).into());
     }
-    let now = crate::now_secs();
+    let (now, run_id) = crate::covered::stamped_run(RUN_PREFIX);
     // Everything that can refuse is checked first against the store opened for reading only, so
     // a refused verdict records nothing: it makes no store of a file and gives none an id. A store
     // of a published older format is migrated by that opening, as by any command's.
@@ -773,7 +773,7 @@ pub(crate) fn taken(
     };
     // A short write, as every command that writes a little writes.
     store::write(&args.store, store::LOCK_WAIT, store::open, |tx| {
-        record(tx, &sent, line, now)
+        record(tx, &sent, line, now, &run_id)
     })
 }
 
@@ -783,6 +783,7 @@ fn record(
     sent: &Sent,
     line: Option<Line>,
     now: i64,
+    run_id: &str,
 ) -> Result<v1::VerdictRecorded, Refusal> {
     // Decided again under the write lock: another process may have recorded the same verdict
     // since it was read. The unique index on the id backs this.
@@ -793,10 +794,6 @@ fn record(
     if let Some(earlier) = earlier {
         return answer(tx, earlier, true, now);
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let run_id = format!("{RUN_PREFIX}{now}-{nanos:09}");
     let (named, position, rule) = sent.named();
     let (reason, case) = sent.kept();
     let verdict_id = sent.verdict_id.as_deref();
@@ -847,7 +844,7 @@ fn record(
                 &format!("{PREFIX}{subject}"),
                 &about,
                 "new",
-                &run_id,
+                run_id,
                 now,
             )?;
             if raised {
@@ -1007,15 +1004,13 @@ fn checked_match(
         // A start is kept with the parent the record kept with the match, its arguments read
         // again from its own line, as `immunity matches` gives them.
         Ok(AtLine::Event(mut event, _)) => {
-            if let events::Evidence::Start(s) = event.as_mut() {
-                if let Some(mut p) = row.parent {
-                    let token = s.who.parent.clone();
-                    let read = crate::parents::read_args(&args.system_root, &mut p, &token);
-                    read.map_err(|why| Refusal::of("log_unreadable", UNREADABLE, why, 1))?;
-                    s.parent_seen = Some(Box::new(p));
-                }
-                s.responsible_program = row.responsible;
-            }
+            crate::matches::rehydrate_start(
+                &args.system_root,
+                &mut event,
+                row.parent.as_ref(),
+                row.responsible.as_ref(),
+            )
+            .map_err(|why| Refusal::of("log_unreadable", UNREADABLE, why, 1))?;
             Ok(Line::Read(event))
         }
         Ok(AtLine::Gone | AtLine::NoLine) => gone(),
@@ -1200,5 +1195,70 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn taken_records_a_verdict_with_one_clock_reading_for_at_and_run_id() {
+        let dir = crate::common::Scratch::new("verdict-taken-stamp");
+        let store_path = dir.join("store.db");
+        let mut conn = store::open_or_make(&store_path).unwrap();
+        let store_id = store::id(&conn).unwrap();
+        let finding_id = {
+            let tx = conn.transaction().unwrap();
+            store::put_entity(&tx, "machine:mac").unwrap();
+            let (id, _) = findings::occur(
+                &tx,
+                "watched.shell-profile",
+                "machine:mac",
+                "new",
+                "run-1",
+                1_700_000_000,
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            id
+        };
+        let msg = v1::Verdict {
+            format: FORMAT,
+            store_id,
+            about: Some(v1::verdict::About::Finding(v1::AboutFinding {
+                id: finding_id.clone(),
+            })),
+            kind: v1::VerdictKind::Harmless as i32,
+            reason_text: "invented harmless reason".to_string(),
+            case_text: "case-1".to_string(),
+            severity: None,
+            confidence: None,
+            verdict_id: Some("v-1".to_string()),
+        };
+        let args = VerdictArgs {
+            store: store_path.clone(),
+            form: answer::Form::Proto,
+            system_root: dir.join("sys"),
+        };
+        let res = match taken(&args, &msg.encode_to_vec(), Rules::shipped()) {
+            Ok(res) => res,
+            Err(r) => panic!("refused: {} {:?}", r.error.code, r.error.detail_text),
+        };
+        assert!(!res.already_recorded);
+        assert_eq!(res.format, FORMAT);
+        let rec = res.recorded.as_ref().unwrap();
+        assert_eq!(
+            rec.verdict.as_ref().unwrap().verdict_id.as_deref(),
+            Some("v-1")
+        );
+        let (at, run_id): (i64, String) = conn
+            .query_row(
+                "SELECT at, run_id FROM journal WHERE entry = 'verdict'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(at, res.answered_at);
+        let rest = run_id
+            .strip_prefix(&format!("{RUN_PREFIX}{at}-"))
+            .unwrap_or_else(|| panic!("run_id {run_id} did not start with {RUN_PREFIX}{at}-"));
+        assert_eq!(rest.len(), 9);
+        assert!(rest.bytes().all(|b| b.is_ascii_digit()), "{rest}");
     }
 }

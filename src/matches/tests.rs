@@ -1350,3 +1350,179 @@ fn a_sequence_rule_needs_what_each_of_its_steps_needs_and_is_named_for_a_line_of
     assert_eq!(lacking(&[Kind::File]), 1);
     assert_eq!(lacking(&[Kind::Process, Kind::File]), 1);
 }
+
+#[test]
+fn with_signature_maps_codesign_fields_and_preserves_base_process() {
+    let base = v1::Process {
+        executable_text: whole("/usr/bin/tool"),
+        pid: Some(42),
+        ..Default::default()
+    };
+    let out = with_signature(
+        base,
+        Signed {
+            signing_id: Some("com.example.tool"),
+            team_id: Some("TEAM123456"),
+            platform_binary: Some(false),
+            codesigning_flags: Some(0x2200_0001),
+        },
+    );
+    assert_eq!(out.executable_text, "/usr/bin/tool");
+    assert_eq!(out.pid, Some(42));
+    assert_eq!(out.signing_id_text.as_deref(), Some("com.example.tool"));
+    assert_eq!(out.team_id_text.as_deref(), Some("TEAM123456"));
+    assert_eq!(out.platform_binary, Some(false));
+    assert_eq!(out.codesigning_flags, Some(0x2200_0001));
+    // Negative or out-of-u32 flags become absent rather than wrapping.
+    let bad = with_signature(
+        v1::Process::default(),
+        Signed {
+            signing_id: None,
+            team_id: None,
+            platform_binary: None,
+            codesigning_flags: Some(-1),
+        },
+    );
+    assert_eq!(bad.codesigning_flags, None);
+}
+
+#[test]
+fn rehydrate_start_attaches_parent_and_responsible_and_event_vs_event_cut_keep_redaction_mode() {
+    use std::sync::Arc;
+    // Build a log containing a parent start (pid 401) and a child start (pid 402, parent 401).
+    let dir = crate::common::Scratch::new("matches-rehydrate");
+    let log = dir.join(events::LOG);
+    std::fs::create_dir_all(&log).unwrap();
+    let token = format!("{}{}", "ghp_", "0123456789abcdef0123456789abcdef0123");
+    let parent_line = format!(
+        r#"{{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":1,"time":"2026-10-04T00:00:01.000000Z","process":{{"executable":{{"path":"/bin/zsh"}}}},"event":{{"exec":{{"args":["/bin/sh","-c","echo {token}"],"target":{{"executable":{{"path":"/bin/sh"}},"audit_token":{{"pid":401,"euid":501,"pidversion":9401}},"ppid":1,"parent_audit_token":{{"pid":1,"pidversion":1}}}}}}}}}}"#
+    );
+    let file = log.join(NAME);
+    std::fs::write(&file, format!("{parent_line}\n")).unwrap();
+    let inode = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(&file).unwrap().ino()
+    };
+    let mut child = Evidence::Start(events::ProcessStart {
+        timestamp: "2026-10-04T00:00:02.000000Z".to_string(),
+        executable: "/bin/dd".to_string(),
+        args: vec!["dd".to_string()],
+        parent_executable: Some("/bin/sh".to_string()),
+        working_directory: None,
+        pid: 402,
+        parent_pid: Some(401),
+        user_id: Some(501),
+        signing_id: None,
+        team_id: None,
+        platform_binary: None,
+        who: Box::new(events::Who {
+            parent: events::Identity {
+                pid: Some(401),
+                pid_version: Some(9401),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        kept: 0,
+        parent_seen: None,
+        responsible_program: None,
+    });
+    let parent = crate::parents::Parent {
+        found: crate::parents::Found::OwnStart,
+        program: Some(Arc::from("/bin/sh")),
+        cause: None,
+        at: Some(crate::parents::LinePlace {
+            file: NAME.to_string(),
+            inode,
+            offset: 0,
+        }),
+        args: None,
+    };
+    let resp: Arc<str> = Arc::from("/Applications/Terminal.app/Contents/MacOS/Terminal");
+    let len = rehydrate_start(&dir.0, &mut child, Some(&parent), Some(&resp)).unwrap();
+    assert_eq!(len, parent_line.len() + 1);
+    // `event` cuts raw parent arguments read from the log.
+    let v1::Event {
+        body: Some(v1::event::Body::ProgramStart(raw_msg)),
+    } = event(&child)
+    else {
+        panic!("expected ProgramStart");
+    };
+    assert_eq!(
+        raw_msg.responsible_program_text.as_deref(),
+        Some("/Applications/Terminal.app/Contents/MacOS/Terminal")
+    );
+    let ps = raw_msg.parent_seen.as_ref().unwrap();
+    assert_eq!(ps.executable_text.as_deref(), Some("/bin/sh"));
+    assert_eq!(ps.cuts.len(), 1);
+    assert!(ps.args_text.iter().all(|a| !a.contains(&token)));
+    // `event_cut` reads stored-form parent arguments (recognising existing redaction marks).
+    let stored_args = Args::raw(match &child {
+        Evidence::Start(s) => s.parent_seen.as_ref().unwrap().args.as_deref().unwrap(),
+        _ => unreachable!(),
+    })
+    .store();
+    if let Evidence::Start(s) = &mut child {
+        s.parent_seen.as_mut().unwrap().args = Some(stored_args);
+    }
+    let v1::Event {
+        body: Some(v1::event::Body::ProgramStart(cut_msg)),
+    } = event_cut(&child, &Args::raw(&["dd".to_string()]))
+    else {
+        panic!("expected ProgramStart");
+    };
+    let ps_cut = cut_msg.parent_seen.as_ref().unwrap();
+    assert_eq!(ps_cut.cuts.len(), 1);
+    assert_eq!(ps_cut.args_text, ps.args_text);
+    // A file event is untouched and reads 0 bytes.
+    let mut file_ev = Evidence::File(events::FileEvent {
+        timestamp: "2026-10-04T00:00:02.000000Z".to_string(),
+        action: "create",
+        path: "/tmp/a".to_string(),
+        source: None,
+        executable: "/bin/cp".to_string(),
+        signing_id: None,
+        team_id: None,
+        platform_binary: None,
+        codesigning_flags: None,
+        instigator: events::Identity::default(),
+        kept: 0,
+    });
+    assert_eq!(
+        rehydrate_start(&dir.0, &mut file_ev, Some(&parent), Some(&resp)).unwrap(),
+        0
+    );
+}
+
+#[test]
+fn answered_byte_budget_sums_match_lines_and_rehydrated_parent_lines() {
+    // Each match adds its own line's length (~400 KiB) and its parent's line's length (~300 KiB)
+    // to the page budget (`BYTES`), so summing crosses 4 MiB after 6 matches, while subtracting
+    // or multiplying either length stops at a different count.
+    let (dir, root) = installed_root("matches-budget-sum");
+    let parent_pad = "p".repeat(300 << 10);
+    let child_pad = "c".repeat(400 << 10);
+    let mut text = format!(
+        r#"{{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":1,"time":"2026-10-04T00:00:01.000000Z","process":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{{"pid":1,"pidversion":1}},"start_time":"2026-10-04T00:00:00.000000Z"}},"event":{{"exec":{{"args":["deploy","{parent_pad}"],"target":{{"executable":{{"path":"/Users/example/bin/deploy"}},"audit_token":{{"pid":401,"euid":501,"pidversion":9401}},"start_time":"2026-10-04T00:00:01.000000Z","parent_audit_token":{{"pid":1,"pidversion":1}},"ppid":1}}}}}}}}"#
+    );
+    text.push('\n');
+    for i in 0..8u64 {
+        let seq = i + 2;
+        let pid = 402 + i;
+        let ver = 9402 + i;
+        text.push_str(&format!(
+            r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"2026-10-04T00:00:02.000002Z","process":{{"executable":{{"path":"/Users/example/bin/deploy"}},"audit_token":{{"pid":401,"pidversion":9401}},"start_time":"2026-10-04T00:00:01.000000Z"}},"event":{{"exec":{{"args":["dd","if=/dev/zero","bs=1","count=1","{child_pad}"],"cwd":{{"path":"/Users/example"}},"target":{{"executable":{{"path":"/bin/dd"}},"audit_token":{{"pid":{pid},"euid":501,"pidversion":{ver}}},"start_time":"2026-10-04T00:00:02.000000Z","parent_audit_token":{{"pid":401,"pidversion":9401}},"ppid":401,"signing_id":"com.apple.dd","team_id":null,"is_platform_binary":true}}}}}}}}"#
+        ));
+        text.push('\n');
+    }
+    log_file(&root, NAME, &text, 100);
+    let store = dir.join("store.db");
+    core_reads(&store, &root);
+    let _watch = watching(&dir.0);
+    let args = args(&store, &root, None, 20);
+    let answer = read_with(Rules::shipped(), &args, NOW).ok().unwrap();
+    assert_eq!(
+        (answer.matches.len(), answer.not_judged.len(), answer.more),
+        (6, 0, true)
+    );
+}

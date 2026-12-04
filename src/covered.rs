@@ -1863,5 +1863,48 @@ pub fn clause(list: &[Uncovered]) -> Option<String> {
     (!said.is_empty()).then(|| said.join(" "))
 }
 
+/// Formats a run id from `prefix` and `d` since the Unix epoch as `{prefix}{secs}-{nanos:09}`.
+pub fn run_id_of(prefix: &str, d: std::time::Duration) -> String {
+    format!("{prefix}{}-{:09}", d.as_secs(), d.subsec_nanos())
+}
+
+/// A run's timestamp in UTC seconds and its run id (`{prefix}{secs}-{nanos:09}`), both taken from
+/// one reading of the system clock so they cannot straddle a second boundary.
+pub fn stamped_run(prefix: &str) -> (i64, String) {
+    let d = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    (d.as_secs() as i64, run_id_of(prefix, d))
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::{run_id_of, stamped_run};
+    use std::time::Duration;
+
+    #[test]
+    fn run_id_of_formats_prefix_seconds_and_zero_padded_nanos() {
+        assert_eq!(
+            run_id_of("watch-", Duration::new(1_700_000_000, 42)),
+            "watch-1700000000-000000042"
+        );
+        assert_eq!(
+            run_id_of("", Duration::new(1_700_000_000, 987_654_321)),
+            "1700000000-987654321"
+        );
+    }
+
+    #[test]
+    fn stamped_run_derives_seconds_and_run_id_from_one_clock_reading() {
+        let (secs, run_id) = stamped_run("verdict-");
+        assert!(secs > 1_000_000_000, "unexpected epoch seconds: {secs}");
+        let rest = run_id
+            .strip_prefix(&format!("verdict-{secs}-"))
+            .unwrap_or_else(|| panic!("run_id {run_id} did not start with verdict-{secs}-"));
+        assert_eq!(rest.len(), 9);
+        assert!(rest.bytes().all(|b| b.is_ascii_digit()), "{rest}");
+    }
+}

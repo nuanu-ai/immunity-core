@@ -171,21 +171,17 @@ pub fn retire(tx: &Transaction, r: &Reading, why: &str) -> rusqlite::Result<(usi
                 )?;
             }
             closed += objects.len();
-            tx.execute(
-                "INSERT INTO journal (at, run_id, entry, reader, scope, kind, subject, predicate,
-                                      old_value, text)
-                 VALUES (?1, ?2, 'retired', ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    r.at,
-                    r.run_id,
-                    r.reader,
-                    scope,
-                    r.kind,
+            crate::store::journal_event(
+                tx,
+                &here,
+                &Event {
+                    kind: "retired",
                     subject,
                     predicate,
-                    joined(&objects),
-                    reason
-                ],
+                    old: joined(&objects),
+                    new: None,
+                },
+                Some(&reason),
             )?;
         }
         crate::store::put_coverage(tx, &here, "none", Some(&reason), &Gap::of(Cause::NoReader))?;
@@ -276,4 +272,81 @@ pub(crate) fn placements(
     )?
     .query_map([reader], |row| Ok([row.get(0)?, row.get(1)?]))?
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retire_closes_live_facts_and_journals_retired_entry() {
+        let dir = crate::common::Scratch::new("lifecycle-retire");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let scope = "machine:mac";
+        let subject = "file:machine:mac/.zshrc";
+        crate::store::put_entity(&tx, scope).unwrap();
+        crate::store::put_entity(&tx, subject).unwrap();
+        tx.execute(
+            "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                    source_ref, basis, observed_at, run_id)
+             VALUES ('live', ?1, 'has_content', 'sha256:abc', ?2, ?3, ?4, 's', 'observed', 100, 'r0')",
+            params![subject, crate::watched::READER, scope, crate::watched::PROFILE_KIND],
+        )
+        .unwrap();
+        let r = Reading {
+            reader: crate::watched::READER,
+            scope: "",
+            kind: crate::watched::PROFILE_KIND,
+            run_id: "r1",
+            at: 200,
+            observed_at: 200,
+        };
+        let (closed, scopes) = retire(&tx, &r, "removed from table").unwrap();
+        assert_eq!((closed, scopes), (1, 1));
+        let (at, strings, opts): (i64, [String; 7], [Option<String>; 3]) = tx
+            .query_row(
+                "SELECT at, run_id, entry, reader, scope, kind, subject, predicate,
+                        old_value, new_value, text
+                 FROM journal WHERE entry = 'retired'",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        [
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                            row.get(6)?,
+                            row.get(7)?,
+                        ],
+                        [row.get(8)?, row.get(9)?, row.get(10)?],
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(at, 200);
+        assert_eq!(
+            strings,
+            [
+                "r1",
+                "retired",
+                crate::watched::READER,
+                scope,
+                crate::watched::PROFILE_KIND,
+                subject,
+                "has_content",
+            ]
+        );
+        assert_eq!(
+            opts,
+            [
+                Some("sha256:abc".to_string()),
+                None,
+                Some("no longer read by this version: removed from table".to_string()),
+            ]
+        );
+    }
 }
