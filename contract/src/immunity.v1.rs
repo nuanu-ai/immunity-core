@@ -2215,14 +2215,14 @@ pub struct ListedFinding {
     /// The project the finding belongs to, by its checkout's id, the deepest checkout the store
     /// knows or ever knew that holds the file or package: the same id `immunity project` takes and
     /// `VulnerablePackage.project_text` gives. Absent when the finding is in no checkout, as for a
-    /// shell profile, a startup item or a program start. Whole. Since 1.48.0.
+    /// shell profile, a startup item or a program start. Whole. Since 1.49.0.
     #[prost(string, optional, tag = "18")]
     pub project_text: ::core::option::Option<::prost::alloc::string::String>,
     /// That the finding's project is no longer on this Mac (`NO_LONGER_FOUND_PROJECT_GONE`), when
     /// the checkout `project_text` names is gone. It describes and decides nothing: the finding
     /// stays open with its levels and urgency unchanged until the person answers it. Absent while
     /// the project is there, after a deleted project is made again, and when `project_text` is
-    /// absent. Since 1.48.0.
+    /// absent. Since 1.49.0.
     #[prost(enumeration = "NoLongerFound", optional, tag = "19")]
     #[serde(
         serialize_with = "crate::optional_enum_name::<NoLongerFound, _>",
@@ -2230,7 +2230,7 @@ pub struct ListedFinding {
     )]
     pub no_longer_found: ::core::option::Option<i32>,
     /// When the core's check found the project gone. Absent when `no_longer_found` is. Since
-    /// 1.48.0.
+    /// 1.49.0.
     #[prost(int64, optional, tag = "20")]
     pub no_longer_found_at: ::core::option::Option<i64>,
 }
@@ -2337,12 +2337,12 @@ pub struct Finding {
     #[prost(string, optional, tag = "27")]
     pub value_text: ::core::option::Option<::prost::alloc::string::String>,
     /// As in `ListedFinding`: the project the finding belongs to, by its checkout's id, the same id
-    /// `immunity project` takes and `VulnerablePackage.project_text` gives. Whole. Since 1.48.0.
+    /// `immunity project` takes and `VulnerablePackage.project_text` gives. Whole. Since 1.49.0.
     #[prost(string, optional, tag = "28")]
     pub project_text: ::core::option::Option<::prost::alloc::string::String>,
     /// As in `ListedFinding`: `NO_LONGER_FOUND_PROJECT_GONE` when the project is no longer on this
     /// Mac. It describes and decides nothing, and the finding stays open until the person answers
-    /// it. Since 1.48.0.
+    /// it. Since 1.49.0.
     #[prost(enumeration = "NoLongerFound", optional, tag = "29")]
     #[serde(
         serialize_with = "crate::optional_enum_name::<NoLongerFound, _>",
@@ -2350,7 +2350,7 @@ pub struct Finding {
     )]
     pub no_longer_found: ::core::option::Option<i32>,
     /// When the core's check found the project gone. Absent when `no_longer_found` is. Since
-    /// 1.48.0.
+    /// 1.49.0.
     #[prost(int64, optional, tag = "30")]
     pub no_longer_found_at: ::core::option::Option<i64>,
 }

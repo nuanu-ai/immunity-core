@@ -111,16 +111,16 @@ message ListedFinding {
   // The project the finding belongs to, by its checkout's id, the deepest checkout the store
   // knows or ever knew that holds the file or package: the same id `immunity project` takes and
   // `VulnerablePackage.project_text` gives. Absent when the finding is in no checkout, as for a
-  // shell profile, a startup item or a program start. Whole. Since 1.48.0.
+  // shell profile, a startup item or a program start. Whole. Since 1.49.0.
   optional string project_text = 18;
   // That the finding's project is no longer on this Mac (`NO_LONGER_FOUND_PROJECT_GONE`), when
   // the checkout `project_text` names is gone. It describes and decides nothing: the finding
   // stays open with its levels and urgency unchanged until the person answers it. Absent while
   // the project is there, after a deleted project is made again, and when `project_text` is
-  // absent. Since 1.48.0.
+  // absent. Since 1.49.0.
   optional NoLongerFound no_longer_found = 19;
   // When the core's check found the project gone. Absent when `no_longer_found` is. Since
-  // 1.48.0.
+  // 1.49.0.
   optional int64 no_longer_found_at = 20;
 }
 
@@ -199,14 +199,14 @@ message Finding {
   // Absent when no source said anything. Since 1.38.0.
   optional string value_text = 27;
   // As in `ListedFinding`: the project the finding belongs to, by its checkout's id, the same id
-  // `immunity project` takes and `VulnerablePackage.project_text` gives. Whole. Since 1.48.0.
+  // `immunity project` takes and `VulnerablePackage.project_text` gives. Whole. Since 1.49.0.
   optional string project_text = 28;
   // As in `ListedFinding`: `NO_LONGER_FOUND_PROJECT_GONE` when the project is no longer on this
   // Mac. It describes and decides nothing, and the finding stays open until the person answers
-  // it. Since 1.48.0.
+  // it. Since 1.49.0.
   optional NoLongerFound no_longer_found = 29;
   // When the core's check found the project gone. Absent when `no_longer_found` is. Since
-  // 1.48.0.
+  // 1.49.0.
   optional int64 no_longer_found_at = 30;
 }
 
