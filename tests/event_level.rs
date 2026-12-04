@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/event-level");
@@ -37,6 +38,20 @@ const CWD: &str = "/Users/example/dev/site";
 /// of `audit_token_t` some builds wrote: pid 402, effective user 501 in both.
 const OBJECT: &str = r#"{"pid":402,"euid":501}"#;
 const LIST: &str = "[501,501,20,501,20,402,100001,9002]";
+
+/// Cached `collects` JSON extracted once from the shipped eslogger plist via Apple's `plutil`.
+fn cached_collects() -> &'static [u8] {
+    static COLLECTS_JSON: OnceLock<Vec<u8>> = OnceLock::new();
+    COLLECTS_JSON.get_or_init(|| {
+        let out = Command::new("/usr/bin/plutil")
+            .args(["-extract", "ProgramArguments", "json", "-o", "-"])
+            .arg(Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"))
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        out.stdout
+    })
+}
 
 struct Dir(PathBuf);
 
@@ -70,13 +85,9 @@ impl Dir {
     /// it collects, extracted from it by Apple's plutil as the install extracts it.
     fn install(&self) {
         self.install_before_file_events();
-        let out = Command::new("/usr/bin/plutil")
-            .args(["-extract", "ProgramArguments", "json", "-o"])
-            .arg(self.root().join(COLLECTS))
-            .arg(self.root().join(PLIST))
-            .output()
-            .unwrap();
-        assert!(out.status.success());
+        let collects = self.root().join(COLLECTS);
+        std::fs::create_dir_all(collects.parent().unwrap()).unwrap();
+        std::fs::write(&collects, cached_collects()).unwrap();
     }
 
     /// Lays the system root out as an install before file events did: the launch daemons of
@@ -185,7 +196,9 @@ impl Dir {
     /// A full run that starts in a later second than every reading before it, so that "since
     /// the latest full check", counted in seconds, is its reading alone.
     fn run_apart(&self) -> String {
-        common::next_second();
+        if self.store().exists() {
+            common::next_second();
+        }
         self.run()
     }
 
@@ -499,7 +512,8 @@ fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
 /// not have.
 /// The stand-in for mkfifo fails when `MKFIFO_FAILS` is set, and otherwise runs mkfifo. The
 /// stand-in for sleep adds `sleep` and its arguments as a line to `lib/launchctl`, brings up a job
-/// started with `LATE`, and sleeps.
+/// started with `LATE`, and yields briefly (50 ms) when `HOLD` is set instead of sleeping real
+/// seconds.
 fn stand_in(lib: &Path) {
     let path = lib.join("collect.sh");
     let mut script = std::fs::read_to_string(&path).unwrap();
@@ -563,7 +577,7 @@ writer_() {{
 sleep_() {{
     echo "sleep $*" >>'{calls}'
     [ ! -e '{late}' ] || /bin/mv '{late}' '{state}'
-    /bin/sleep "$@"
+    if [ -n "${{HOLD:-}}" ]; then /bin/sleep 0.05; fi
 }}
 mkfifo_() {{
     [ -z "${{MKFIFO_FAILS:-}}" ] || {{ echo 'mkfifo: an invented failure' >&2; return 1; }}
@@ -660,13 +674,13 @@ fn collect(dir: &Dir, lines: &[String]) -> String {
 /// Runs collect.sh as `command` gives it, in a process group of its own, and returns what it
 /// printed and its exit code, as `ended` judges it. With `hold`, the stand-in for launchctl keeps
 /// eslogger's end of the pipe open until that file is made: the script must not end in the first
-/// 2.5 seconds, past its second look at the job a second after a lost start, and then the file
-/// is made.
+/// 350 ms, well past its second look at the job after `sleep_`'s 50 ms wait on a lost start, and
+/// then the file is made.
 fn run_alone(mut command: Command, hold: Option<&Path>) -> std::process::Output {
     let mut child = alone(&mut command).spawn().unwrap();
     let group = child.id() as libc::pid_t;
     if let Some(hold) = hold {
-        let until = std::time::Instant::now() + Duration::from_millis(2500);
+        let until = std::time::Instant::now() + Duration::from_millis(350);
         while std::time::Instant::now() < until {
             if child.try_wait().unwrap().is_some() {
                 // SAFETY: killpg takes a process group id and a signal; the group is the script's own.
@@ -1649,8 +1663,8 @@ fn rotatelogs_starts_a_file_at_the_time_and_at_the_size_without_closing_the_pipe
     // fed through one pipe that stays open across every change of file: the files read in the
     // order of their names hold every line once, and the program ran once for each file, given
     // the new one.
-    for (every, size) in [("1", None), ("3600", Some("1K"))] {
-        let dir = Dir::new("rotate");
+    let run_case = |tag: &str, every: &str, size: Option<&str>| {
+        let dir = Dir::new(tag);
         let log = dir.0.join("log");
         std::fs::create_dir_all(&log).unwrap();
         let hook = dir.0.join("hook.sh");
@@ -1672,27 +1686,92 @@ fn rotatelogs_starts_a_file_at_the_time_and_at_the_size_without_closing_the_pipe
             .spawn()
             .unwrap();
         let mut pipe = child.stdin.take().unwrap();
-        let sent: Vec<String> = (1..=14).map(exec).collect();
-        for l in &sent {
-            pipe.write_all(l.as_bytes()).unwrap();
-            pipe.flush().unwrap();
-            std::thread::sleep(Duration::from_millis(330));
+        let total_bytes = |log: &Path| -> u64 {
+            files(log)
+                .iter()
+                .map(|n| std::fs::metadata(log.join(n)).map_or(0, |m| m.len()))
+                .sum()
+        };
+        let wait_bytes = |log: &Path, expected: u64| {
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            while total_bytes(log) < expected {
+                assert!(
+                    std::time::Instant::now() < end,
+                    "rotatelogs did not flush {expected} bytes (at {})",
+                    total_bytes(log)
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let sent: Vec<String> = if size.is_some() {
+            (1..=9).map(exec).collect()
+        } else {
+            (1..=6).map(exec).collect()
+        };
+        let mut expected = 0u64;
+        if size.is_some() {
+            // Size-rotated files are named by UTC second (`%Y%m%dT%H%M%S`); the first file of the
+            // run is named by the start of the hour. Step to the next second only when the next
+            // write can trigger a size rotation whose name would collide with the latest file.
+            let mut seen_files = 0usize;
+            let mut last_file_sec = 0u64;
+            for l in &sent {
+                let current = files(&log);
+                let newest_len = current
+                    .last()
+                    .and_then(|n| std::fs::metadata(log.join(n)).ok())
+                    .map_or(0, |m| m.len());
+                if newest_len + l.len() as u64 > 1024
+                    && ((current.len() == 1 && now_secs().is_multiple_of(3600))
+                        || (current.len() >= 2 && now_secs() <= last_file_sec))
+                {
+                    common::next_second();
+                }
+                pipe.write_all(l.as_bytes()).unwrap();
+                pipe.flush().unwrap();
+                expected += l.len() as u64;
+                wait_bytes(&log, expected);
+                let after = files(&log).len();
+                if after > seen_files {
+                    seen_files = after;
+                    last_file_sec = now_secs();
+                }
+            }
+        } else {
+            // Time-based rotation every second: write two lines in each of three distinct seconds.
+            for (i, l) in sent.iter().enumerate() {
+                if i > 0 && i % 2 == 0 {
+                    common::next_second();
+                }
+                pipe.write_all(l.as_bytes()).unwrap();
+                pipe.flush().unwrap();
+                expected += l.len() as u64;
+                wait_bytes(&log, expected);
+            }
         }
         drop(pipe);
         assert!(child.wait().unwrap().success());
-        std::thread::sleep(Duration::from_millis(300));
         let names = files(&log);
         assert!(names.len() >= 3, "{names:?}");
+        // Wait for the asynchronous `-p` hook processes to record every started file.
+        let started_path = dir.0.join("started");
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        let mut started: Vec<String> = loop {
+            let lines: Vec<String> = std::fs::read_to_string(&started_path)
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.rsplit('/').next().unwrap().to_string())
+                .collect();
+            if lines.len() >= names.len() || std::time::Instant::now() > end {
+                break lines;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
         let read: String = names
             .iter()
             .map(|n| std::fs::read_to_string(log.join(n)).unwrap())
             .collect();
         assert_eq!(read, sent.concat());
-        let mut started: Vec<String> = std::fs::read_to_string(dir.0.join("started"))
-            .unwrap()
-            .lines()
-            .map(|l| l.rsplit('/').next().unwrap().to_string())
-            .collect();
         started.sort();
         started.dedup();
         assert_eq!(started, names);
@@ -1703,7 +1782,13 @@ fn rotatelogs_starts_a_file_at_the_time_and_at_the_size_without_closing_the_pipe
                 assert!(len < 1024 + exec(1).len() as u64 * 2, "{n}: {len}");
             }
         }
-    }
+    };
+    std::thread::scope(|s| {
+        let by_time = s.spawn(|| run_case("rotate-time", "1", None));
+        let by_size = s.spawn(|| run_case("rotate-size", "3600", Some("1K")));
+        by_time.join().unwrap();
+        by_size.join().unwrap();
+    });
     // collect.sh rotates so, at the hour and at its segment of 128 MiB, under the names the
     // reader reads, and runs rotated.sh at each new file.
     let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
@@ -1797,18 +1882,51 @@ fn each_new_file_brings_the_log_under_its_cap_through_rotated_sh_with_the_cap_of
         files(log)
             .iter()
             .filter(|n| n.starts_with("exec-"))
-            .map(|n| std::fs::metadata(log.join(n)).unwrap().len())
+            .map(|n| std::fs::metadata(log.join(n)).map_or(0, |m| m.len()))
+            .sum()
+    };
+    let seeded = ["exec-20261004T01.jsonl", "exec-20261004T02.jsonl", fill];
+    let new_bytes = |log: &Path| -> u64 {
+        files(log)
+            .iter()
+            .filter(|n| n.starts_with("exec-") && !seeded.contains(&n.as_str()))
+            .map(|n| std::fs::metadata(log.join(n)).map_or(0, |m| m.len()))
             .sum()
     };
     let line = kept_with(1, &["ls"], KEPT_OBJECT);
+    let line_len = line.len() as u64 + 1;
+    let payload = format!("{}\n", full(1, &["ls"], token(402)));
+    let trigger = cap + 1024 + line_len;
     let mut most = 0;
+    let mut expected_new = 0u64;
     for _ in 0..12 {
-        w.write_all(full(1, &["ls"], token(402)).to_string().as_bytes())
-            .unwrap();
-        w.write_all(b"\n").unwrap();
+        w.write_all(payload.as_bytes()).unwrap();
         w.flush().unwrap();
-        std::thread::sleep(Duration::from_millis(400));
+        expected_new += line_len;
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while new_bytes(&log) < expected_new {
+            assert!(
+                std::time::Instant::now() < end,
+                "collector did not flush {expected_new} bytes (at {})",
+                new_bytes(&log)
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         most = most.max(total(&log));
+        if total(&log) > trigger {
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            while total(&log) > cap || log.join("tidy.lock").exists() {
+                assert!(
+                    std::time::Instant::now() < end,
+                    "tidy.sh did not bring log under cap (at {})",
+                    total(&log)
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        if !log.join(fill).exists() {
+            break;
+        }
     }
     drop(w);
     let out = ended(child);

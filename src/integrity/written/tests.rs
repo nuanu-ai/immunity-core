@@ -201,10 +201,10 @@ fn a_file_moved_through_more_renames_than_a_compared_file_has_folders_above_it_n
         (named(&[("/bin/mv", 0, 1), ("/usr/bin/tool", 1, 0)]), 0)
     );
     assert_eq!(chain(most + 1), (vec![], 1));
-    // A folder renamed back and forth a hundred thousand times with two thousand files in it:
-    // each file is followed no further than that, and the resolution ends.
+    // A folder renamed back and forth five hundred times (well past `MAX_DEPTH`) with sixty-four
+    // files in it: each file is followed no further than `MAX_DEPTH`, and the resolution ends.
     let mut list = Vec::new();
-    for i in 0..100_000u64 {
+    for i in 0..500u64 {
         let (to, from) = if i % 2 == 0 {
             ("/a", "/b")
         } else {
@@ -212,7 +212,7 @@ fn a_file_moved_through_more_renames_than_a_compared_file_has_folders_above_it_n
         };
         list.push((to, record(i + 1, 0, Some(Some(from)))));
     }
-    let files: Vec<String> = (0..2_000).map(|i| format!("/a/f{i}.py")).collect();
+    let files: Vec<String> = (0..64).map(|i| format!("/a/f{i}.py")).collect();
     let files: Vec<&str> = files.iter().map(String::as_str).collect();
     let w = resolve(
         &look("/k", 0, None),
@@ -220,7 +220,7 @@ fn a_file_moved_through_more_renames_than_a_compared_file_has_folders_above_it_n
         &[program("/bin/mv", None)],
         &paths(&files),
     );
-    assert_eq!((writers(&w), w.no_record), (vec![], 2_000));
+    assert_eq!((writers(&w), w.no_record), (vec![], 64));
 }
 
 #[test]

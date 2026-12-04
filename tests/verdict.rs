@@ -13,6 +13,7 @@ use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/event-level");
@@ -36,6 +37,64 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64
+}
+
+/// Formats `secs` as `YYYY-MM-DDTHH:MM:SS` in UTC via libc's `gmtime_r`.
+fn utc_iso(secs: i64) -> String {
+    let t = secs as libc::time_t;
+    // SAFETY: `tm` is a C POD struct zeroed before passing to `gmtime_r`.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: `gmtime_r` reads `t` and writes into our stack-allocated `tm`.
+    assert!(!unsafe { libc::gmtime_r(&t, &mut tm) }.is_null());
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec,
+    )
+}
+
+/// Builds the OSV npm zip fixture with `modified` set to `modified_secs`.
+fn build_npm_zip(modified_secs: i64) -> Vec<u8> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/osv/npm/MAL-2025-46966.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(src).unwrap()).unwrap();
+    v["modified"] = json!(format!("{}Z", utc_iso(modified_secs)));
+    let dir = common::Scratch::new("verdict-npm");
+    std::fs::write(dir.join("MAL-2025-46966.json"), v.to_string()).unwrap();
+    let zip = dir.join("npm.zip");
+    let ok = Command::new("/usr/bin/bsdtar")
+        .args(["-c", "--format", "zip", "-f"])
+        .arg(&zip)
+        .arg("-C")
+        .arg(&*dir)
+        .arg("MAL-2025-46966.json")
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    std::fs::read(&zip).unwrap()
+}
+
+/// Cached OSV npm zip fixture, built once per test binary with `modified` an hour ago.
+fn cached_npm_zip() -> &'static [u8] {
+    static ZIP: OnceLock<Vec<u8>> = OnceLock::new();
+    ZIP.get_or_init(|| build_npm_zip(now() - 3600))
+}
+
+/// Cached `collects` JSON extracted once from the shipped eslogger plist via Apple's `plutil`.
+fn cached_collects() -> &'static [u8] {
+    static COLLECTS_JSON: OnceLock<Vec<u8>> = OnceLock::new();
+    COLLECTS_JSON.get_or_init(|| {
+        let out = Command::new("/usr/bin/plutil")
+            .args(["-extract", "ProgramArguments", "json", "-o", "-"])
+            .arg(Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"))
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        out.stdout
+    })
 }
 
 /// An invented Mac: a home folder with one project, a system root with the collector, the
@@ -100,29 +159,12 @@ impl Mac {
     /// The npm records the run reads, as OSV's archive gives them: the one malicious record,
     /// modified an hour ago.
     fn records(&self) {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/osv/npm/MAL-2025-46966.json");
-        let mut v: Value = serde_json::from_slice(&std::fs::read(src).unwrap()).unwrap();
-        let out = Command::new("/bin/date")
-            .args([
-                "-u",
-                "-r",
-                &(now() - 3600).to_string(),
-                "+%Y-%m-%dT%H:%M:%SZ",
-            ])
-            .output()
-            .unwrap();
-        v["modified"] = json!(String::from_utf8(out.stdout).unwrap().trim());
-        let dir = self.0.join("npm-src");
-        self.put(&dir.join("MAL-2025-46966.json"), &v.to_string());
-        let ok = Command::new("/usr/bin/bsdtar")
-            .args(["-c", "--format", "zip", "-f"])
-            .arg(self.0.join("npm.zip"))
-            .arg("-C")
-            .arg(&dir)
-            .arg("MAL-2025-46966.json")
-            .status()
-            .unwrap();
-        assert!(ok.success());
+        std::fs::write(self.0.join("npm.zip"), cached_npm_zip()).unwrap();
+    }
+
+    /// Writes a freshly built npm archive with `modified` set to `modified_secs`.
+    fn records_at(&self, modified_secs: i64) {
+        std::fs::write(self.0.join("npm.zip"), build_npm_zip(modified_secs)).unwrap();
     }
 
     /// Lays the system root out as the event level's install does.
@@ -135,13 +177,9 @@ impl Mac {
             &plist,
         )
         .unwrap();
-        let out = Command::new("/usr/bin/plutil")
-            .args(["-extract", "ProgramArguments", "json", "-o"])
-            .arg(self.root().join(COLLECTS))
-            .arg(&plist)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
+        let collects = self.root().join(COLLECTS);
+        std::fs::create_dir_all(collects.parent().unwrap()).unwrap();
+        std::fs::write(&collects, cached_collects()).unwrap();
     }
 
     /// Appends a line to the log; its offset.
@@ -457,11 +495,7 @@ fn levels(mut v: Value, (s, c): (&str, &str)) -> Value {
 
 /// An `exec` line as the collector's filter writes it, with invented content.
 fn start(seq: u64, image: &str, args: &[&str]) -> String {
-    let out = Command::new("/bin/date")
-        .args(["-u", "+%Y-%m-%dT%H:%M:%S.000001Z"])
-        .output()
-        .unwrap();
-    let time = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    let time = format!("{}.000001Z", utc_iso(now()));
     let args = serde_json::to_string(args).unwrap();
     format!(
         r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"{time}","process":{{"executable":{{"path":"/bin/sh"}}}},"event":{{"exec":{{"args":{args},"cwd":{{"path":"/Users/example/dev/site"}},"target":{{"executable":{{"path":"{image}"}},"audit_token":{{"pid":402,"euid":501}},"ppid":401,"signing_id":"com.example.tool","team_id":null,"is_platform_binary":false}}}}}}}}"#
@@ -3170,14 +3204,19 @@ fn every_command_refuses_a_damaged_store_in_the_check_s_words_and_leaves_it_unch
 }
 
 #[test]
-fn every_command_tells_a_person_of_a_store_of_another_format_in_one_wording_and_leaves_it_unchanged()
- {
-    // Each command words the refusal for a person from the code of its own failure, so the one
-    // wording is a promise of every command. An older store stands for a newer one; `condition`
-    // tells both from any other refusal (`store::tests`).
+fn verdict_and_run_refuse_a_store_of_another_format_in_one_wording_and_leave_it_unchanged() {
+    // The other commands' older-format refusals are pinned in `tests/errors.rs`; here `verdict`
+    // and `run` (which are not covered there) refuse an older format in the same wording and
+    // leave the store byte for byte unchanged. An older store stands for a newer one;
+    // `condition` tells both from any other refusal (`store::tests`).
     let r = Refusable::new("format");
     r.damage("UPDATE meta SET value = '8' WHERE key = 'format_version'");
-    r.refused_by_every_command_told(
+    r.refused_by(
+        &[
+            vec!["verdict", "--json"],
+            vec!["run"],
+            vec!["run", "--json"],
+        ],
         &["is from an older format (8)", START_OVER],
         Some(&[
             "error: this store was made by another build of Immunity Core",
@@ -3392,12 +3431,6 @@ impl Refusable {
     /// Every command, reading or writing, refuses the store as it is now, saying each of `said`,
     /// and leaves it byte for byte as it was, with nothing beside it.
     fn refused_by_every_command(&self, said: &[&str]) {
-        self.refused_by_every_command_told(said, None);
-    }
-
-    /// The same, where the text for a person words the refusal its own way, saying each of
-    /// `told`, while `--json` and `--proto` say each of `said`.
-    fn refused_by_every_command_told(&self, said: &[&str], told: Option<&[&str]>) {
         let root = self.mac.root();
         let root = root.to_str().unwrap();
         let missing = self.mac.0.join("missing");
@@ -3425,7 +3458,7 @@ impl Refusable {
                 vec!["sample", "--sample-input", self.sample.as_str()],
             ],
             said,
-            told,
+            None,
         );
     }
 
@@ -4816,7 +4849,7 @@ fn a_lockfile_finding_found_again_on_newer_data_refuses_an_answer_read_before() 
     // check reads them and finds the same package: what the finding rests on is newer than the
     // read.
     common::next_second();
-    mac.records();
+    mac.records_at(now() - 3500);
     rusqlite::Connection::open(mac.store())
         .unwrap()
         .execute("UPDATE feed_reading SET at = at - 30 * 86400", [])
