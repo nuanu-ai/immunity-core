@@ -20,6 +20,7 @@
 
 use crate::contract::v1;
 use crate::findings::SHORT_MAX;
+use crate::overview::{count, grouped, words};
 use crate::screen::{
     self, BOLD, CYAN, Cell, Column, Cut, DIM, GREEN, PLAIN, RED, Screen, Style, YELLOW,
 };
@@ -27,31 +28,6 @@ use crate::secrets::{Name, Said};
 use crate::text::{names, word};
 use crate::view;
 use std::collections::BTreeMap;
-
-/// `n one` or `n many`, with thousands grouped.
-fn count(n: u64, one: &str, many: &str) -> String {
-    crate::things(i64::try_from(n).unwrap_or(i64::MAX), one, many)
-}
-
-/// `n` with thousands grouped.
-fn grouped(n: u64) -> String {
-    count(n, "", "").trim_end().to_string()
-}
-
-/// An enum's value in words: the JSON's name with spaces for underscores.
-fn words<E: TryFrom<i32> + serde::Serialize>(value: i32) -> String {
-    word::<E>(value).replace('_', " ")
-}
-
-/// The lines of a text, each ended.
-fn joined(lines: &[String]) -> String {
-    let mut out = String::new();
-    for l in lines {
-        out.push_str(l);
-        out.push('\n');
-    }
-    out
-}
 
 /// A first line that may hold text from a source: escaped, then broken to the width, every line
 /// after the first indented by two, so that nothing from a source ever begins a line.
@@ -73,31 +49,6 @@ fn opening(screen: &Screen, text: &str, style: Style) -> Vec<String> {
         }
     }
     out
-}
-
-/// A sentence of Immunity Core's own under a first line, indented by two and broken to the width.
-fn under(screen: &Screen, text: &str, style: Style) -> Vec<String> {
-    let text = view::shown(text);
-    screen::wrap(&text, screen.fits().map(|w| w.saturating_sub(2)))
-        .into_iter()
-        .map(|l| format!("  {}", screen.paint(style, &l)))
-        .collect()
-}
-
-/// A published rule's level: its rank, the most severe highest, its word and its style. A rule of
-/// a set that states no level ranks below every level, as a group of its own; a level this build
-/// does not know ranks as the highest, as the contract says.
-fn rule_level(level: i32) -> (u8, String, Style) {
-    match v1::Level::try_from(level) {
-        Ok(v1::Level::Critical) => (5, "critical".into(), RED),
-        Ok(v1::Level::High) => (4, "high".into(), YELLOW),
-        Ok(v1::Level::Medium) => (3, "medium".into(), PLAIN),
-        Ok(v1::Level::Low) => (2, "low".into(), PLAIN),
-        Ok(v1::Level::Informational) => (1, "informational".into(), PLAIN),
-        // In a column headed "Level": the set states none.
-        Ok(v1::Level::NotStated) => (0, "not stated".into(), PLAIN),
-        _ => (6, "not known".into(), RED),
-    }
 }
 
 /// A published rule's title in a list: on a terminal cut to the length of a short title, in a pipe
@@ -492,7 +443,7 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
     let mut out: Vec<String> = Vec::new();
     let now = m.answered_at;
     let n = m.matches.len() as u64;
-    let rank = |r: &v1::RuleMatch| rule_level(r.rule.as_ref().map_or(0, |x| x.level)).0;
+    let rank = |r: &v1::RuleMatch| screen::rule_level(r.rule.as_ref().map_or(0, |x| x.level)).0;
     let high = m.matches.iter().filter(|r| rank(r) >= 4).count() as u64;
     let critical = m.matches.iter().any(|r| rank(r) == 5);
     let span = if m.after.is_some() {
@@ -539,8 +490,8 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
     }
     if m.more {
         out.push(String::new());
-        out.extend(under(
-            screen,
+        out.extend(screen.para(
+            2,
             "More are left past the limit of this answer; --json gives the place to read on from.",
             PLAIN,
         ));
@@ -672,7 +623,7 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
         next.push(("immunity rules", "every reason a rule is not evaluated"));
     }
     out.extend(screen.nexts(&next));
-    joined(&out)
+    screen::joined(&out)
 }
 
 /// The matches grouped by rule: the most severe level first, then the most matches.
@@ -687,9 +638,9 @@ fn grouped_rows(m: &v1::Matches, screen: &Screen) -> Vec<String> {
         }
     }
     groups.sort_by(|a, b| {
-        rule_level(b.0.level)
+        screen::rule_level(b.0.level)
             .0
-            .cmp(&rule_level(a.0.level).0)
+            .cmp(&screen::rule_level(a.0.level).0)
             .then(b.1.len().cmp(&a.1.len()))
             .then(a.0.title_text.cmp(&b.0.title_text))
     });
@@ -697,7 +648,7 @@ fn grouped_rows(m: &v1::Matches, screen: &Screen) -> Vec<String> {
     let rows: Vec<Vec<Cell>> = groups
         .iter()
         .map(|(rule, list)| {
-            let (_, word, style) = rule_level(rule.level);
+            let (_, word, style) = screen::rule_level(rule.level);
             let last = list.iter().filter_map(|r| happened(r)).max();
             vec![
                 Cell::new(word, style),
@@ -732,7 +683,7 @@ fn single_rows(m: &v1::Matches, screen: &Screen) -> Vec<String> {
         .iter()
         .map(|r| {
             let rule = r.rule.as_ref().unwrap_or(&none);
-            let (_, word, style) = rule_level(rule.level);
+            let (_, word, style) = screen::rule_level(rule.level);
             vec![
                 Cell::new(
                     happened(r)
@@ -1008,7 +959,7 @@ pub fn rules(m: &v1::Rules, all: bool, screen: &Screen) -> String {
         out.extend(every_rule(m, screen));
         out.push(String::new());
         out.push(screen.next("immunity rules", "the summary"));
-        return joined(&out);
+        return screen::joined(&out);
     }
     let rows: Vec<Vec<Cell>> = m
         .sources
@@ -1094,7 +1045,7 @@ pub fn rules(m: &v1::Rules, all: bool, screen: &Screen) -> String {
         ("immunity rules --all", "every rule, one per line"),
         ("immunity rules --over-log", "what matched in the event log"),
     ]));
-    joined(&out)
+    screen::joined(&out)
 }
 
 /// Every rule one per line: evaluated in full, in part, then not, each in the message's order.
@@ -1112,13 +1063,8 @@ fn every_rule(m: &v1::Rules, screen: &Screen) -> Vec<String> {
         .iter()
         .flat_map(|(part, list)| list.iter().map(move |r| (*part, r)))
         .map(|(part, r)| {
-            let (level, style) = r
-                .rule
-                .as_ref()
-                .map_or(("not known".to_string(), RED), |rule| {
-                    let (_, w, s) = rule_level(rule.level);
-                    (w, s)
-                });
+            let (_, level, style) =
+                screen::rule_level(r.rule.as_ref().map_or(0, |rule| rule.level));
             let name = r
                 .rule
                 .as_ref()
@@ -1163,7 +1109,7 @@ pub fn replay(m: &v1::Replay, screen: &Screen) -> String {
             BOLD,
             None,
         ));
-        return joined(&out);
+        return screen::joined(&out);
     }
     let total = m.matches_total.unwrap_or_default();
     let not_judged = m.not_judged_total.unwrap_or_default();
@@ -1190,7 +1136,7 @@ pub fn replay(m: &v1::Replay, screen: &Screen) -> String {
             .iter()
             .map(|h| {
                 let rule = h.rule.as_ref().unwrap_or(&none);
-                let (_, word, style) = rule_level(rule.level);
+                let (_, word, style) = screen::rule_level(rule.level);
                 vec![
                     Cell::new(word, style),
                     Cell::plain(title(screen, rule, &among)),
@@ -1223,7 +1169,7 @@ pub fn replay(m: &v1::Replay, screen: &Screen) -> String {
             .iter()
             .map(|h| {
                 let rule = h.rule.as_ref().unwrap_or(&none);
-                let (_, word, style) = rule_level(rule.level);
+                let (_, word, style) = screen::rule_level(rule.level);
                 vec![
                     Cell::new(word, style),
                     Cell::plain(title(screen, rule, &among)),
@@ -1267,7 +1213,7 @@ pub fn replay(m: &v1::Replay, screen: &Screen) -> String {
     };
     let (value, style) = lost_value(&lost_said(&stretch));
     out.extend(screen.labelled(2, 4, "Lost", &value, style, None, 0));
-    joined(&out)
+    screen::joined(&out)
 }
 
 // ---- `immunity owner` ----
@@ -1364,7 +1310,7 @@ pub fn statements(m: &v1::Statements, screen: &Screen) -> String {
         "sets a machine aside",
     ));
     out.extend(screen.nexts(&next));
-    joined(&out)
+    screen::joined(&out)
 }
 
 /// `immunity owner <name> retired|not-mine|withdraw` for a person: what was said or withdrawn on
@@ -1383,21 +1329,21 @@ pub fn statement_made(m: &v1::StatementMade, screen: &Screen) -> String {
                 ),
                 GREEN.bold(),
             ));
-            out.extend(under(
-                screen,
+            out.extend(screen.para(
+                2,
                 &format!("Its reason: {}", Said::given(&s.reason_text).quoted()),
                 PLAIN,
             ));
             if !s.reason_cuts.is_empty() {
-                out.extend(under(
-                    screen,
+                out.extend(screen.para(
+                    2,
                     "Its reason held what Immunity Core recognises as a secret, and is kept with it cut.",
                     PLAIN,
                 ));
             }
             if s.replaced > 0 {
-                out.extend(under(
-                    screen,
+                out.extend(screen.para(
+                    2,
                     "It replaces the statement that stood about the same machine, which is kept.",
                     PLAIN,
                 ));
@@ -1423,8 +1369,8 @@ pub fn statement_made(m: &v1::StatementMade, screen: &Screen) -> String {
         }
         None => {}
     }
-    out.extend(under(
-        screen,
+    out.extend(screen.para(
+        2,
         &format!(
             "It covers the machine under every name: {}.",
             names(&m.names_text, ", ")
@@ -1436,16 +1382,16 @@ pub fn statement_made(m: &v1::StatementMade, screen: &Screen) -> String {
         .as_ref()
         .map(|s| (s.servers, s.problem_text.as_deref()))
     {
-        Some((Some(n), _)) => out.extend(under(
-            screen,
+        Some((Some(n), _)) => out.extend(screen.para(
+            2,
             &format!(
                 "The sweep script was written again: it visits {}.",
                 count(n, "server", "servers")
             ),
             PLAIN,
         )),
-        Some((None, problem)) => out.extend(under(
-            screen,
+        Some((None, problem)) => out.extend(screen.para(
+            2,
             &format!(
                 "✗ The sweep script could not be written again: {}.",
                 Said::given(problem.unwrap_or_default()).quoted()
@@ -1458,7 +1404,7 @@ pub fn statement_made(m: &v1::StatementMade, screen: &Screen) -> String {
         out.push(String::new());
         out.push(screen.next(command, does));
     }
-    joined(&out)
+    screen::joined(&out)
 }
 
 // ---- `immunity servers` ----
@@ -1511,13 +1457,9 @@ pub struct Servers {
 
 /// A source's line, its first letter a capital; `ssh` is written `SSH`.
 fn capital(line: &str) -> String {
-    if let Some(rest) = line.strip_prefix("ssh ") {
-        return format!("SSH {rest}");
-    }
-    let mut c = line.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().chain(c).collect(),
-        None => String::new(),
+    match line.strip_prefix("ssh ") {
+        Some(rest) => format!("SSH {rest}"),
+        None => screen::capital(line),
     }
 }
 
@@ -1660,15 +1602,15 @@ pub fn servers(s: &Servers, screen: &Screen) -> String {
     );
     out.push(String::new());
     for line in &s.said {
-        out.extend(under(screen, &format!("{}.", capital(line)), PLAIN));
+        out.extend(screen.para(2, &format!("{}.", capital(line)), PLAIN));
     }
-    out.extend(under(screen, &s.summary, PLAIN));
+    out.extend(screen.para(2, &s.summary, PLAIN));
     if let Some(line) = &s.owner_word {
-        out.extend(under(screen, line, PLAIN));
+        out.extend(screen.para(2, line, PLAIN));
     }
     if s.spare > 0 {
-        out.extend(under(
-            screen,
+        out.extend(screen.para(
+            2,
             &format!(
                 "The sweep visits each offered server once, through one alias; {} not visited.",
                 count(
@@ -1698,8 +1640,8 @@ pub fn servers(s: &Servers, screen: &Screen) -> String {
         out.push(String::new());
         // The command is never cut: it is what the person runs.
         out.push(screen.paint(CYAN, &format!("→ {}", s.sweep_command)));
-        out.extend(under(
-            screen,
+        out.extend(screen.para(
+            2,
             &format!(
                 "reads the offered servers. Name aliases after it to visit only those again, such as those that failed. To choose which alias the sweep uses, add the others to {} in the same folder, one per line, then run immunity run.",
                 crate::sweep::SKIP
@@ -1711,67 +1653,82 @@ pub fn servers(s: &Servers, screen: &Screen) -> String {
         "immunity owner <name> retired --reason <text>",
         "sets a server aside",
     ));
-    joined(&out)
+    screen::joined(&out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen::test_v1::{
+        self, NOW, assert_lines_fit, assert_styles_own, finding_ref, rule_match, screens, src,
+        unevaluated,
+    };
     use crate::screen::visible;
 
-    const NOW: i64 = 1_794_807_960;
     /// A style sequence, a title sequence, a C1 control, a right-to-left override, a zero-width
     /// space, a line break and a line shaped like Immunity Core's own, as a source may hold them.
     const ODD: &str = "x\u{1b}[31mRED\u{1b}[0m\u{9b}31m\u{202e}evil\u{200b}\u{1b}]0;owned\u{7}\n→ immunity rules --all   every rule\n✓ Nothing needs a look";
 
-    /// The screens a text is rendered for, those that cut first.
-    fn screens() -> Vec<Screen> {
-        let mut out = vec![Screen::pipe()];
-        for width in [20, 40, 80, 120] {
-            out.push(Screen::terminal(width, true));
-            out.push(Screen::terminal(width, false));
-        }
-        out
-    }
-
-    /// Text as the contract carries it from a source: escaped one to one.
-    fn src(s: &str) -> String {
-        crate::known::whole(s)
-    }
-
     fn rule(id: &str, title: &str, level: v1::Level) -> v1::Rule {
-        v1::Rule {
-            name: format!("sigma:{id}"),
-            file: format!("macos/{id}.yml"),
-            id_text: id.to_string(),
-            title_text: src(title),
-            level: level as i32,
-            source: "sigma".to_string(),
-            set: "SigmaHQ's rule set".to_string(),
+        test_v1::rule(id, src(title), level)
+    }
+
+    fn a_match(r: &v1::Rule, at: i64, exe: &str) -> v1::RuleMatch {
+        rule_match(r, at, exe, vec![src(ODD)])
+    }
+
+    fn shipped_rule(r: v1::Rule, matches_last_day: Option<u64>) -> v1::ShippedRule {
+        v1::ShippedRule {
+            set: r.set.clone(),
+            source: r.source.clone(),
+            file: src(&r.file),
+            rule: Some(r),
+            matches_last_day,
             ..Default::default()
         }
     }
 
-    fn start(at: i64, exe: &str) -> v1::Event {
-        v1::Event {
-            body: Some(v1::event::Body::ProgramStart(v1::ProgramStart {
-                happened_at: Some(at),
-                process: Some(v1::Process {
-                    executable_text: src(exe),
-                    ..Default::default()
-                }),
-                args_text: vec![src(ODD)],
+    fn rule_set(set: &str, levels: bool, e: u64, p: u64, n: u64) -> v1::RuleSet {
+        v1::RuleSet {
+            name: set.to_lowercase(),
+            set: src(set),
+            states_levels: levels,
+            commit: "d7c9da10c170aa".into(),
+            totals: Some(v1::RuleTotals {
+                shipped: e + p,
+                evaluated: e,
+                in_part: p,
+                not_evaluated: n,
                 ..Default::default()
-            })),
+            }),
+            ..Default::default()
         }
     }
 
-    fn a_match(r: &v1::Rule, at: i64, exe: &str) -> v1::RuleMatch {
-        v1::RuleMatch {
-            position: format!("20261116T04-330625740-{at}"),
-            rule: Some(r.clone()),
-            event: Some(start(at, exe)),
-            raised: v1::Raised::BelowHigh as i32,
+    fn replay_read(starts: u64, total: u64, matched: Vec<v1::ReplayMatch>) -> v1::Replay {
+        v1::Replay {
+            outcome: v1::ReplayOutcome::Read as i32,
+            answered_at: NOW,
+            program_starts: Some(starts),
+            matches_total: Some(total),
+            matched,
+            ..Default::default()
+        }
+    }
+
+    fn statement(
+        machine: String,
+        said: &str,
+        via: v1::Via,
+        at: i64,
+        reason: String,
+    ) -> v1::Statement {
+        v1::Statement {
+            machine_text: machine,
+            said: said.into(),
+            via: via as i32,
+            at,
+            reason_text: reason,
             ..Default::default()
         }
     }
@@ -1789,10 +1746,13 @@ mod tests {
         let silent = rule("e5f6a7b8", odd, v1::Level::NotStated);
         let mut flagged = a_match(&high, NOW - 3600, &format!("/usr/bin/osacompile{odd}"));
         flagged.raised = v1::Raised::Finding as i32;
-        flagged.findings = vec![v1::FindingRef {
-            id: "f0123456789".to_string(),
-            ..Default::default()
-        }];
+        flagged.findings = vec![finding_ref(
+            "f0123456789",
+            None,
+            v1::FindingState::Unspecified,
+            None,
+            false,
+        )];
         flagged.verdicts = Some(v1::Verdicts {
             total: 1,
             suspicious: 1,
@@ -1846,8 +1806,7 @@ mod tests {
                     file: format!("rules/{r}.yml"),
                     title_text: Some(src(odd)),
                     detail_text: Some(src(odd)),
-                    reason: r,
-                    ..Default::default()
+                    ..unevaluated(r, None)
                 })
                 .collect(),
             store_id: Some("0123456789abcdef0123456789abcdef".to_string()),
@@ -1856,17 +1815,9 @@ mod tests {
     }
 
     fn rules_of(odd: &str) -> v1::Rules {
-        let shipped = |r: v1::Rule, n: Option<u64>| v1::ShippedRule {
-            set: r.set.clone(),
-            source: r.source.clone(),
-            file: src(&r.file),
-            rule: Some(r),
-            matches_last_day: n,
-            ..Default::default()
-        };
         let mut not = Vec::new();
         for (i, reason) in [(0, 1), (1, 7), (2, 7), (3, 2), (4, 99)] {
-            let mut r = shipped(
+            let mut r = shipped_rule(
                 rule(&format!("n{i}"), &format!("Not {odd}"), v1::Level::Low),
                 None,
             );
@@ -1875,40 +1826,26 @@ mod tests {
             r.fields_text = vec![src(odd)];
             not.push(r);
         }
-        let mut part = shipped(rule("p0", odd, v1::Level::Critical), Some(2));
+        let mut part = shipped_rule(rule("p0", odd, v1::Level::Critical), Some(2));
         part.never_matches = vec![v1::NeverMatches {
             selection_text: Some(src(odd)),
             fields_text: vec![src(odd)],
             left_out_text: None,
         }];
-        let source = |set: &str, levels: bool, e: u64, p: u64, n: u64| v1::RuleSet {
-            name: set.to_lowercase(),
-            set: src(set),
-            states_levels: levels,
-            commit: "d7c9da10c170aa".to_string(),
-            totals: Some(v1::RuleTotals {
-                shipped: e + p,
-                evaluated: e,
-                in_part: p,
-                not_evaluated: n,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
         let evaluated = vec![
-            shipped(
+            shipped_rule(
                 rule("e0", "Binary Padding - MacOS", v1::Level::High),
                 Some(4),
             ),
-            shipped(rule("e1", odd, v1::Level::Medium), Some(1)),
-            shipped(rule("e2", "Quiet one", v1::Level::NotStated), Some(0)),
+            shipped_rule(rule("e1", odd, v1::Level::Medium), Some(1)),
+            shipped_rule(rule("e2", "Quiet one", v1::Level::NotStated), Some(0)),
         ];
         v1::Rules {
             format: 1,
             answered_at: NOW,
             sources: vec![
-                source("SigmaHQ's rule set", true, 2, 1, 3),
-                source(&format!("Behaviour {odd}"), false, 1, 0, 2),
+                rule_set("SigmaHQ's rule set", true, 2, 1, 3),
+                rule_set(&format!("Behaviour {odd}"), false, 1, 0, 2),
             ],
             totals: Some(v1::RuleTotals {
                 evaluated: 3,
@@ -1957,26 +1894,26 @@ mod tests {
             answered_at: NOW,
             statements: vec![
                 v1::Statement {
-                    machine_text: src(&format!("old-box{odd}")),
-                    said: "retired".to_string(),
-                    via: v1::Via::Agent as i32,
-                    at: NOW - 86_400 * 3,
-                    reason_text: src(odd),
                     names_text: vec![src(odd), src("203.0.113.8")],
                     seen_after: Some(v1::SeenAfter {
                         at: NOW - 60,
                         what_text: src(odd),
                     }),
-                    ..Default::default()
+                    ..statement(
+                        src(&format!("old-box{odd}")),
+                        "retired",
+                        v1::Via::Agent,
+                        NOW - 86_400 * 3,
+                        src(odd),
+                    )
                 },
-                v1::Statement {
-                    machine_text: src("web-1"),
-                    said: "not mine".to_string(),
-                    via: v1::Via::Command as i32,
-                    at: NOW - 7200,
-                    reason_text: src("Handed over to a client"),
-                    ..Default::default()
-                },
+                statement(
+                    src("web-1"),
+                    "not mine",
+                    v1::Via::Command,
+                    NOW - 7200,
+                    src("Handed over to a client"),
+                ),
             ],
             withdrawn: 1,
             ..Default::default()
@@ -2044,17 +1981,16 @@ mod tests {
     /// Every text of this module for `odd`, on `screen`, each with its name.
     fn every_text(odd: &str, screen: &Screen) -> Vec<(&'static str, String)> {
         let replay = v1::Replay {
-            outcome: v1::ReplayOutcome::Read as i32,
-            answered_at: NOW,
-            matches_total: Some(5),
-            program_starts: Some(12),
             lost: Some(3),
-            matched: vec![v1::ReplayMatch {
-                rule: Some(rule("r", odd, v1::Level::NotStated)),
-                status: "test".to_string(),
-                matches: 5,
-            }],
-            ..Default::default()
+            ..replay_read(
+                12,
+                5,
+                vec![v1::ReplayMatch {
+                    rule: Some(rule("r", odd, v1::Level::NotStated)),
+                    status: "test".to_string(),
+                    matches: 5,
+                }],
+            )
         };
         let mut withdrawn = said_of(odd);
         withdrawn.done = Some(v1::statement_made::Done::Withdrawn(v1::Withdrawn {
@@ -2085,25 +2021,7 @@ mod tests {
     fn text_from_a_source_never_opens_a_style_starts_a_line_or_reaches_the_screen_raw() {
         for screen in screens() {
             for (name, text) in every_text(ODD, &screen) {
-                // Every escape sequence is one this module wrote: a style opened or closed.
-                for (i, _) in text.match_indices('\u{1b}') {
-                    let rest = &text[i..];
-                    let end = rest.find('m').unwrap_or(rest.len());
-                    let seq = &rest[..=end.min(rest.len() - 1)];
-                    assert!(
-                        seq == "\u{1b}[0m"
-                            || seq[2..seq.len() - 1]
-                                .split(';')
-                                .all(|c| { ["1", "2", "31", "32", "33", "36"].contains(&c) }),
-                        "{name} {screen:?}: {seq:?}"
-                    );
-                }
-                for c in text.chars() {
-                    assert!(
-                        c == '\n' || c == '\u{1b}' || !crate::icu::hidden(c),
-                        "{name} {screen:?}: {c:?} reached the screen"
-                    );
-                }
+                assert_styles_own(&text, screen.colour, &format!("{name} {screen:?}"));
                 // The line shaped like Immunity Core's own is written out inside the text it came in,
                 // never at the start of a line.
                 for line in text.lines().map(visible) {
@@ -2113,10 +2031,6 @@ mod tests {
                     }
                     assert!(!line.starts_with("→ immunity rules --all   every rule\\u"));
                     assert!(!line.starts_with("✓ Nothing"), "{name}: {line}");
-                }
-                // Off a terminal and without colour no escape is written.
-                if !screen.colour {
-                    assert!(!text.contains('\u{1b}'), "{name} {screen:?}");
                 }
             }
         }
@@ -2129,17 +2043,8 @@ mod tests {
                 let Some(width) = screen.fits().filter(|w| *w >= 80) else {
                     continue;
                 };
-                for line in text.lines() {
-                    // The sweep's command is never cut: a person runs it whole.
-                    if visible(line).starts_with("→ sh ") {
-                        continue;
-                    }
-                    assert!(
-                        screen::columns(&visible(line)) <= width,
-                        "{name} at {width}: {}",
-                        visible(line)
-                    );
-                }
+                // The sweep's command is never cut: a person runs it whole.
+                assert_lines_fit(&text, width, |line| line.starts_with("→ sh "), name);
             }
         }
     }
@@ -2740,17 +2645,15 @@ mod tests {
 
     #[test]
     fn the_replay_lists_rules_by_level_and_says_when_there_is_no_log() {
-        let r = v1::Replay {
-            outcome: v1::ReplayOutcome::Read as i32,
-            matches_total: Some(5),
-            program_starts: Some(12),
-            matched: vec![v1::ReplayMatch {
+        let r = replay_read(
+            12,
+            5,
+            vec![v1::ReplayMatch {
                 rule: Some(rule("r", "Binary Padding - MacOS", v1::Level::High)),
                 status: "test".to_string(),
                 matches: 5,
             }],
-            ..Default::default()
-        };
+        );
         let text = replay(&r, &Screen::pipe());
         assert!(
             text.starts_with("The rules matched 5 times in the event log on disk\n"),
@@ -2794,10 +2697,12 @@ mod tests {
             servers: Some(1),
             problem_text: None,
         });
-        assert!(
-            statement_made(&ok, &Screen::pipe())
-                .contains("  The sweep script was written again: it visits 1 server.")
-        );
+        if let Some(v1::statement_made::Done::Said(s)) = &mut ok.done {
+            s.replaced = 0;
+        }
+        let ok_text = statement_made(&ok, &Screen::pipe());
+        assert!(ok_text.contains("  The sweep script was written again: it visits 1 server."));
+        assert!(!ok_text.contains("It replaces the statement"));
     }
 
     #[test]
@@ -2851,6 +2756,12 @@ mod tests {
             piped.contains("\n  web-1     ssh configuration, known hosts  visited  "),
             "{piped}"
         );
+        assert!(
+            piped.contains("2 aliases of the same machines are not visited."),
+            "{piped}"
+        );
+        s.spare = 0;
+        assert!(!servers(&s, &Screen::pipe()).contains("not visited."));
     }
 
     #[test]
@@ -2882,10 +2793,7 @@ mod tests {
                 ..Default::default()
             }),
             unevaluated: [parent, parent, v1::UnevaluatedReason::InPart as i32]
-                .map(|reason| v1::Unevaluated {
-                    reason,
-                    ..Default::default()
-                })
+                .map(|r| unevaluated(r, None))
                 .to_vec(),
             ..Default::default()
         };
@@ -2914,11 +2822,7 @@ mod tests {
         let effective = v1::UnevaluatedReason::EffectiveParentNotKnown as i32;
         let eff_said =
             ": the responsible process standing in for the effective parent did not settle it";
-        m.unevaluated = vec![v1::Unevaluated {
-            reason: effective,
-            starts: Some(2),
-            ..Default::default()
-        }];
+        m.unevaluated = vec![unevaluated(effective, Some(2))];
         let mut only_eff = m.clone();
         only_eff.evaluated.as_mut().unwrap().not_judged = 2;
         let rendered = matches(&only_eff, false, &Screen::pipe());
@@ -2930,21 +2834,9 @@ mod tests {
         assert_eq!(line_of(&rendered, "Not judged"), None);
         // Both causes together: each named apart with its own start and rule counts.
         m.unevaluated = vec![
-            v1::Unevaluated {
-                reason: parent,
-                starts: Some(3),
-                ..Default::default()
-            },
-            v1::Unevaluated {
-                reason: effective,
-                starts: Some(2),
-                ..Default::default()
-            },
-            v1::Unevaluated {
-                reason: effective,
-                starts: Some(1),
-                ..Default::default()
-            },
+            unevaluated(parent, Some(3)),
+            unevaluated(effective, Some(2)),
+            unevaluated(effective, Some(1)),
         ];
         assert_eq!(
             undecided(&m, 6),
@@ -2977,22 +2869,17 @@ mod tests {
     #[test]
     fn replay_text_says_when_starts_were_not_judged_and_names_their_rules() {
         let m = v1::Replay {
-            outcome: v1::ReplayOutcome::Read as i32,
-            program_starts: Some(4),
             file_events: Some(0),
-            matches_total: Some(0),
             not_judged_total: Some(1),
             not_judged: vec![v1::ReplayNotJudged {
                 rule: Some(v1::Rule {
                     name: "elastic:invented".into(),
-                    title_text: "Invented Stand-In Rule".into(),
-                    level: v1::Level::High as i32,
-                    ..Default::default()
+                    ..rule("invented", "Invented Stand-In Rule", v1::Level::High)
                 }),
                 status: "test".into(),
                 starts: 1,
             }],
-            ..Default::default()
+            ..replay_read(4, 0, Vec::new())
         };
         let text = replay(&m, &Screen::pipe());
         assert!(

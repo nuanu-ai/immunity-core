@@ -30,17 +30,13 @@ const PLACED: [(&str, &str, &str); 2] = [
 /// not known for a rule that could not be read. `None` as the place on the scale for a rule of a
 /// set that states no level, which is a group of its own.
 fn level(rule: Option<&v1::Rule>) -> (&'static str, &'static str) {
-    use v1::Level as L;
-    match rule.map(|r| L::try_from(r.level)) {
-        None => ("unknown", "unknown"),
-        Some(Ok(L::NotStated)) => ("none", crate::sigma::NO_LEVEL),
-        Some(Ok(L::Informational)) => ("informational", "informational"),
-        Some(Ok(L::Low)) => ("low", "low"),
-        Some(Ok(L::Medium)) => ("medium", "medium"),
-        Some(Ok(L::High)) => ("high", "high"),
-        Some(Ok(L::Critical)) => ("critical", "critical"),
-        // A level the reader does not know is read as the highest (`common.proto`).
-        Some(_) => ("critical", "critical"),
+    let Some(rule) = rule else {
+        return ("unknown", "unknown");
+    };
+    match crate::screen::rule_level(rule.level) {
+        (0, ..) => ("none", crate::sigma::NO_LEVEL),
+        (6, ..) => ("critical", "critical"),
+        (_, word, _) => (word, word),
     }
 }
 
@@ -496,5 +492,29 @@ mod tests {
         assert_eq!(earlier.matches(said).count(), 1, "{earlier}");
         let off = page(&level_as("not_installed", false, Arrivals::default()));
         assert!(!off.contains(said), "{off}");
+    }
+
+    #[test]
+    fn rule_levels_map_each_published_level_missing_rule_and_unknown_to_its_chip_and_label() {
+        use v1::Level as L;
+        let with = |l: i32| {
+            let r = v1::Rule {
+                level: l,
+                ..Default::default()
+            };
+            level(Some(&r))
+        };
+        assert_eq!(level(None), ("unknown", "unknown"));
+        assert_eq!(with(L::NotStated as i32), ("none", crate::sigma::NO_LEVEL));
+        assert_eq!(
+            with(L::Informational as i32),
+            ("informational", "informational")
+        );
+        assert_eq!(with(L::Low as i32), ("low", "low"));
+        assert_eq!(with(L::Medium as i32), ("medium", "medium"));
+        assert_eq!(with(L::High as i32), ("high", "high"));
+        assert_eq!(with(L::Critical as i32), ("critical", "critical"));
+        assert_eq!(with(L::Unspecified as i32), ("critical", "critical"));
+        assert_eq!(with(99), ("critical", "critical"));
     }
 }

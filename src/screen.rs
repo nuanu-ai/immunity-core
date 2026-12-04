@@ -35,32 +35,25 @@ const FALLBACK_WIDTH: usize = 80;
 impl Screen {
     /// The screen of this process's standard output and environment.
     pub fn of_stdout() -> Screen {
-        let terminal = std::io::stdout().is_terminal();
-        Screen::decide(
-            terminal,
-            std::env::var_os("NO_COLOR"),
-            std::env::var_os("TERM"),
-            if terminal {
-                asked_width(libc::STDOUT_FILENO)
-            } else {
-                None
-            },
-        )
+        Screen::of_fd(std::io::stdout().is_terminal(), libc::STDOUT_FILENO)
     }
 
     /// The screen of this process's standard error, where a refusal or a failure is told to a
     /// person: the same rules, asked of standard error.
     pub fn of_stderr() -> Screen {
-        let terminal = std::io::stderr().is_terminal();
+        Screen::of_fd(std::io::stderr().is_terminal(), libc::STDERR_FILENO)
+    }
+
+    /// The screen of `fd`, given whether it is a terminal and this process's environment.
+    fn of_fd(terminal: bool, fd: libc::c_int) -> Screen {
+        if !terminal {
+            return Screen::pipe();
+        }
         Screen::decide(
-            terminal,
+            true,
             std::env::var_os("NO_COLOR"),
             std::env::var_os("TERM"),
-            if terminal {
-                asked_width(libc::STDERR_FILENO)
-            } else {
-                None
-            },
+            asked_width(fd),
         )
     }
 
@@ -257,6 +250,42 @@ impl Style {
     /// The same style, bold.
     pub const fn bold(self) -> Style {
         Style { bold: true, ..self }
+    }
+}
+
+/// The lines of a text, each ended.
+pub fn joined(lines: &[String]) -> String {
+    let mut out = String::new();
+    for l in lines {
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
+}
+
+/// A text with its first letter in capitals.
+pub fn capital(s: &str) -> String {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// A published rule's level: its rank, the most severe highest, its word and its style. A rule of
+/// a set that states no level ranks below every level (`0`), as a group of its own; a level this
+/// build does not know ranks highest (`6`), as the contract says.
+pub(crate) fn rule_level(level: i32) -> (u8, &'static str, Style) {
+    use crate::contract::v1::Level as L;
+    match L::try_from(level) {
+        Ok(L::Critical) => (5, "critical", RED),
+        Ok(L::High) => (4, "high", YELLOW),
+        Ok(L::Medium) => (3, "medium", PLAIN),
+        Ok(L::Low) => (2, "low", PLAIN),
+        Ok(L::Informational) => (1, "informational", PLAIN),
+        // In a column headed "Level": the set states none.
+        Ok(L::NotStated) => (0, "not stated", PLAIN),
+        _ => (6, "not known", RED),
     }
 }
 
@@ -765,6 +794,50 @@ impl Screen {
             .collect()
     }
 
+    /// Text escaped, broken into lines after `indent` on a terminal, in one style, without
+    /// trailing space.
+    pub fn para(&self, indent: usize, text: &str, style: Style) -> Vec<String> {
+        let text = view::shown(text);
+        let room = self.fits().map(|w| w.saturating_sub(indent));
+        wrap(&text, room)
+            .iter()
+            .map(|l| format!("{}{}", " ".repeat(indent), self.paint(style, l)))
+            .map(|l| l.trim_end_matches(' ').to_string())
+            .collect()
+    }
+
+    /// A line made of parts in styles of their own, after `indent` (at least 3), broken into lines
+    /// after the same indent on a terminal. Each part is escaped before it is measured.
+    pub fn parts_line(&self, indent: usize, parts: &[(&str, Style)]) -> Vec<String> {
+        self.labelled_parts(0, indent.saturating_sub(3), "", parts, None, 0)
+    }
+
+    /// A labelled field whose value goes under its label on a screen with fewer than `beside`
+    /// columns left for the value, indented to `under_indent` (at least 3).
+    #[allow(clippy::too_many_arguments)]
+    pub fn field(
+        &self,
+        indent: usize,
+        label_width: usize,
+        beside: usize,
+        under_indent: usize,
+        label: &str,
+        parts: &[(&str, Style)],
+    ) -> Vec<String> {
+        let lead = indent + label_width + 3;
+        match self.fits() {
+            Some(width) if width < lead + beside => {
+                let mut out = Vec::new();
+                if !label.is_empty() {
+                    out.push(format!("{}{}", " ".repeat(indent), self.paint(BOLD, label)));
+                }
+                out.extend(self.parts_line(under_indent, parts));
+                out
+            }
+            _ => self.labelled_parts(indent, label_width, label, parts, None, 0),
+        }
+    }
+
     /// The last line: the next command after `→`, cyan, and what it does.
     pub fn next(&self, command: &str, does: &str) -> String {
         self.next_in(command, does, columns(command))
@@ -930,6 +1003,9 @@ impl Screen {
             .collect()
     }
 }
+
+#[cfg(test)]
+pub(crate) mod test_v1;
 
 /// What a line shows on a terminal, without the style sequences this module writes, for tests.
 #[cfg(test)]
@@ -1169,5 +1245,61 @@ mod tests {
         let day = t.time(now - 3 * 86_400, now);
         assert!(day.contains(" Nov ") && day.contains(':'), "{day}");
         assert_eq!(Screen::pipe().time(now - 180, now), view::utc(now - 180));
+    }
+
+    #[test]
+    fn of_fd_returns_a_pipe_off_a_terminal_and_a_terminal_screen_on_one() {
+        assert_eq!(Screen::of_fd(false, libc::STDOUT_FILENO), Screen::pipe());
+        let term = Screen::of_fd(true, -1);
+        assert!(term.terminal);
+        assert_eq!(term.width, Some(FALLBACK_WIDTH));
+    }
+
+    #[test]
+    fn joined_capital_and_rule_level_keep_their_exact_forms() {
+        assert_eq!(joined(&["a".into(), "b".into()]), "a\nb\n");
+        assert_eq!(joined(&[]), "");
+        assert_eq!(capital("alpha beta"), "Alpha beta");
+        assert_eq!(capital(""), "");
+        use crate::contract::v1::Level as L;
+        assert_eq!(rule_level(L::Critical as i32), (5, "critical", RED));
+        assert_eq!(rule_level(L::High as i32), (4, "high", YELLOW));
+        assert_eq!(rule_level(L::Medium as i32), (3, "medium", PLAIN));
+        assert_eq!(rule_level(L::Low as i32), (2, "low", PLAIN));
+        assert_eq!(
+            rule_level(L::Informational as i32),
+            (1, "informational", PLAIN)
+        );
+        assert_eq!(rule_level(L::NotStated as i32), (0, "not stated", PLAIN));
+        assert_eq!(rule_level(L::Unspecified as i32), (6, "not known", RED));
+        assert_eq!(rule_level(99), (6, "not known", RED));
+    }
+
+    #[test]
+    fn para_parts_line_and_field_respect_indent_wrapping_and_narrow_fallback() {
+        let narrow = Screen::terminal(20, false);
+        assert_eq!(narrow.para(2, "", PLAIN), [""]);
+        assert_eq!(
+            narrow.para(2, "one two three four five", PLAIN),
+            ["  one two three four", "  five"]
+        );
+        assert_eq!(
+            narrow.parts_line(4, &[("head", BOLD), (" · ", PLAIN), ("tail", DIM)]),
+            ["    head · tail"]
+        );
+        // Wide enough for beside (lead = 2 + 5 + 3 = 10; 10 + 12 = 22 <= 22): stays beside.
+        let exact = Screen::terminal(22, false);
+        assert_eq!(
+            exact.field(2, 5, 12, 4, "Label", &[("val", PLAIN)]),
+            ["  Label   val"]
+        );
+        // Narrower by one column (21 < 22): label on its own line, value under at under_indent.
+        let tight = Screen::terminal(21, false);
+        assert_eq!(
+            tight.field(2, 5, 12, 7, "Label", &[("val", PLAIN)]),
+            ["  Label", "       val"]
+        );
+        // Empty label omits the heading line when narrow.
+        assert_eq!(tight.field(2, 5, 12, 4, "", &[("val", PLAIN)]), ["    val"]);
     }
 }

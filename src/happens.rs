@@ -134,11 +134,9 @@ fn known_of(l: Option<&v1::EventLevel>) -> &'static str {
 /// that states no level, which is not on it. A level the reader does not know is read as the
 /// highest (`common.proto`).
 fn rank(rule: &v1::Rule) -> Option<i32> {
-    use v1::Level as L;
-    match L::try_from(rule.level) {
-        Ok(L::NotStated) => None,
-        Ok(L::Informational | L::Low | L::Medium | L::High | L::Critical) => Some(rule.level),
-        _ => Some(L::Critical as i32),
+    match crate::screen::rule_level(rule.level).0 {
+        0 => None,
+        r => Some(i32::from(r.min(5))),
     }
 }
 
