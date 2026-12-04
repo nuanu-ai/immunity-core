@@ -361,13 +361,21 @@ CREATE INDEX assertion_subject ON assertion (subject, predicate);
 CREATE INDEX finding_basis_finding ON finding_basis (finding);
 ";
 
-/// The journal by run: what one run found, how it started and ended, what a reading of a feed
-/// or the catalogue changed. Every run, watcher reading and sample adds to the journal and
-/// nothing is ever removed from it, so without this each of those questions went through
-/// the whole journal: the page of threats asked it once for each of the catalogue's 1,450
-/// entries, 2.5 s of a full `immunity view` on a journal of 40,000 entries.
+/// Indexes on the append-only `journal` table. Every run, watcher reading and sample adds rows
+/// and nothing is ever removed, so without them queries for one run or the latest entry of a
+/// kind scan the whole table.
+///
+/// `journal_run (run_id, entry)` answers per-run questions (`status`, `findings`,
+/// `vulnerabilities`, `service`), such as what one run found, how it started and ended, and what
+/// a reading of a feed or the catalogue changed; without it, the page of threats asked the whole
+/// journal once for each of the catalogue's 1,450 entries, 2.5 s of a full `immunity view` on a
+/// journal of 40,000 entries. `journal_entry_seq (entry, seq)` answers latest-by-entry lookups
+/// (`run_started`, `run_finished`, `run_narrowed`, `advisories_read`, `migrated`) without
+/// scanning every `matched` row in the journal; bulk passes over `added` and `changed` rows use
+/// unary `+entry` where primary-key order is faster.
 const JOURNAL_INDEXES: &str = "
 CREATE INDEX journal_run ON journal (run_id, entry);
+CREATE INDEX journal_entry_seq ON journal (entry, seq);
 ";
 
 /// The start of a query that names two tables: `reading (reader, scope, kind)`, one row for

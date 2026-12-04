@@ -687,3 +687,55 @@ fn no_store_of_a_published_format_is_ever_answered_older_format_or_unknown_forma
         }
     }
 }
+
+#[test]
+fn journal_lookups_by_entry_use_journal_entry_seq_without_regressing_per_run_or_bulk_scans() {
+    fn explain(conn: &Connection, sql: &str, args: impl rusqlite::Params) -> String {
+        conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(args, |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n")
+    }
+
+    let fresh_dir = crate::common::Scratch::new("journal-indexes-fresh");
+    let fresh_path = fresh_dir.join("store.db");
+    let fresh = open_or_make(&fresh_path).unwrap();
+
+    let (_migrated_dir, migrated_path) = store_11();
+    let migrated = open(&migrated_path).unwrap();
+
+    for (label, conn) in [("fresh", &fresh), ("migrated", &migrated)] {
+        let by_entry = explain(
+            conn,
+            "SELECT run_id, at FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1",
+            [],
+        );
+        assert!(
+            by_entry.contains("journal_entry_seq") && !by_entry.contains("TEMP B-TREE"),
+            "{label} by_entry: {by_entry}"
+        );
+
+        let per_run = explain(
+            conn,
+            "SELECT COUNT(*) FROM journal WHERE run_id = ?1 AND reader = ?2 AND entry = ?3",
+            ["run-1", "threats", "added"],
+        );
+        assert!(
+            per_run.contains("journal_run"),
+            "{label} per_run: {per_run}"
+        );
+
+        let bulk = explain(
+            conn,
+            "SELECT seq FROM journal WHERE +entry IN ('added', 'changed', 'removed') ORDER BY seq",
+            [],
+        );
+        assert!(
+            !bulk.contains("journal_entry_seq") && !bulk.contains("TEMP B-TREE"),
+            "{label} bulk: {bulk}"
+        );
+    }
+}
