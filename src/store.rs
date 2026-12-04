@@ -412,6 +412,21 @@ pub fn gone_entity(x: &str) -> String {
     )
 }
 
+/// When `entity` was found gone (`gone_entity`): the latest `retracted_at` of its `located_on`
+/// assertions when none is live, `None` while it is held or never had one. Uses
+/// `assertion_subject` with the unary `+` as `gone_entity` does.
+pub fn gone_at(conn: &Connection, entity: &str) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT MAX(r.retracted_at) FROM assertion r
+         WHERE r.subject = ?1 AND r.predicate = 'located_on' AND +r.layer = 'retracted'
+           AND NOT EXISTS (SELECT 1 FROM assertion l
+                           WHERE l.subject = ?1 AND l.predicate = 'located_on'
+                             AND +l.layer = 'live')",
+        [entity],
+        |r| r.get(0),
+    )
+}
+
 /// Why a reading is incomplete. The order is from worst: a reading incomplete for several
 /// reasons takes the worst of them, so that it never looks better than it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

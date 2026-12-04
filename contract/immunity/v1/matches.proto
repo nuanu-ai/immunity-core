@@ -488,7 +488,7 @@ enum UnevaluatedReason {
   // A part it cannot do without is a regular expression in EQL's syntax, which is not
   // translated.
   UNEVALUATED_REASON_REGEX = 12;
-  // A part it cannot do without uses a function of EQL's that is not translated.
+  // A part it cannot do without uses a construct of EQL's that the translation does not carry.
   UNEVALUATED_REASON_UNSUPPORTED = 13;
   // A part it cannot do without compares one field of the event with another, which a Sigma
   // rule cannot.

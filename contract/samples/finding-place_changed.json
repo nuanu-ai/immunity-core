@@ -33,6 +33,9 @@
   "kind_title": "Shell startup file",
   "last_seen_at": 1795677917,
   "meaning": "This is normal when you or an installer just edited it; many tools add a line there.",
+  "no_longer_found": null,
+  "no_longer_found_at": null,
+  "project_text": null,
   "rests_on": [
     {
       "entry": "changed",

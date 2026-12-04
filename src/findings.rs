@@ -927,6 +927,8 @@ pub fn group(i: &Item) -> Option<[&str; 5]> {
     let place = i
         .checkout
         .as_deref()
+        .and_then(crate::known::place_of)
+        .map(|(_, rel)| rel)
         .unwrap_or_else(|| crate::baseline::parent(unit));
     Some([rule, machine, change, place, i.last_seen_run.as_str()])
 }
@@ -1151,9 +1153,14 @@ pub struct Found {
     /// `not_read` entry in the journal's order, kept here. For a `verdict.suspicious` finding, the same of
     /// the finding its opening verdict named (`judged_as_read`). `None` otherwise.
     pub unread_at: Option<i64>,
-    /// The deepest checkout the store knows on the same machine that holds `about`, as ids name
-    /// its path (`baseline::deepest_checkout`); `None` when `about` lies in no known checkout.
+    /// The checkout the store knows or ever knew for `about`, by its checkout id: for a component,
+    /// the checkout it is `part_of` as the lockfiles reader wrote it (`component_checkout`); for a
+    /// file, the deepest checkout on the same machine that holds it
+    /// (`baseline::deepest_checkout`). `None` when `about` belongs to no known checkout.
     pub checkout: Option<String>,
+    /// When the core's check found `checkout` gone (`store::gone_at`); `None` while the checkout
+    /// is held or when `checkout` is `None`.
+    pub project_gone_at: Option<i64>,
 }
 
 /// Whether a finding whose `expected` mark has ended is open again, over a row of `finding`: it
@@ -1180,10 +1187,28 @@ fn state_at(state: String, until: Option<i64>, again: bool, now: i64) -> String 
     }
 }
 
+/// The checkout a component is `part_of`, live or retracted, as the lockfiles reader wrote it
+/// (`lockfiles::READER`). Uses `assertion_subject` with the unary `+` on `layer`, as
+/// `store::gone_at` does.
+fn component_checkout(conn: &Connection, about: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT object FROM assertion
+         WHERE subject = ?1 AND predicate = 'part_of'
+           AND reader = ?2 AND +layer IN ('live', 'retracted')
+         ORDER BY layer = 'live' DESC, id DESC LIMIT 1",
+        params![about, crate::lockfiles::READER],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 /// Every finding, newest first.
 pub fn all(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Found>> {
     let this = This::of(conn, this_machine(conn)?)?;
     let checkouts = crate::baseline::past_checkouts(conn)?;
+    let mut component_checkouts: std::collections::HashMap<String, Option<String>> =
+        Default::default();
+    let mut gone: std::collections::HashMap<String, Option<i64>> = Default::default();
     let mut affecting: Option<Vec<crate::vulnerabilities::Affecting>> = None;
     let mut kept: Option<std::collections::BTreeMap<String, crate::vulnerabilities::Kept>> = None;
     conn.prepare(&format!(
@@ -1221,11 +1246,10 @@ pub fn all(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Found>> {
             (r.get(3)?, r.get(9)?, r.get(11)?, r.get(7)?);
         let again = r.get::<_, Option<bool>>(17)?.unwrap_or(false);
         let about: String = r.get(2)?;
-        let checkout = crate::known::place_of(&about)
-            .and_then(|(machine, unit)| {
-                crate::baseline::deepest_checkout(&checkouts, machine, unit)
-            })
-            .map(str::to_string);
+        let checkout = crate::known::place_of(&about).and_then(|(machine, unit)| {
+            crate::baseline::deepest_checkout(&checkouts, machine, unit)
+                .map(|rel| format!("checkout:{machine}/{rel}"))
+        });
         // Where it is installed, as the reader wrote it: under the home folder when it does
         // not start at the root.
         let installed: Option<String> = r.get(12)?;
@@ -1257,11 +1281,32 @@ pub fn all(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Found>> {
             verdicts: None,
             unread_at: r.get(16)?,
             checkout,
+            project_gone_at: None,
         })
     })?
     .map(|f| {
         f.and_then(|mut f| {
             f.in_force = in_force(&f, now);
+            if f.about.starts_with("component:") {
+                f.checkout = match component_checkouts.get(&f.about) {
+                    Some(checkout) => checkout.clone(),
+                    None => {
+                        let checkout = component_checkout(conn, &f.about)?;
+                        component_checkouts.insert(f.about.clone(), checkout.clone());
+                        checkout
+                    }
+                };
+            }
+            if let Some(checkout) = &f.checkout {
+                f.project_gone_at = match gone.get(checkout) {
+                    Some(at) => *at,
+                    None => {
+                        let at = crate::store::gone_at(conn, checkout)?;
+                        gone.insert(checkout.clone(), at);
+                        at
+                    }
+                };
+            }
             // The item of places read for the first time names them, from what it rests on, and
             // is about them, counted: the machine is where they are.
             if f.rule == FIRST_READ_RULE {
@@ -1809,6 +1854,7 @@ pub struct Item {
     pub first_seen_run: String,
     pub last_seen_run: String,
     pub checkout: Option<String>,
+    pub project_gone_at: Option<i64>,
     pub words: Words,
     /// What the source says, such as why a machine could not be reached.
     pub value: Option<String>,
@@ -2118,6 +2164,7 @@ fn published_item(f: &Found, l: &'static crate::sigma::Loaded) -> Option<Item> {
         first_seen_run: f.first_seen.1.clone(),
         last_seen_run: f.last_seen.1.clone(),
         checkout: f.checkout.clone(),
+        project_gone_at: f.project_gone_at,
         words,
         // The rule's title with its authors: wherever the finding is shown, the page and the
         // app's card included, the authors travel with it, as the Detection Rule License asks.
@@ -2187,6 +2234,7 @@ fn verdict_item(f: &Found, subject: &str) -> Item {
         first_seen_run: f.first_seen.1.clone(),
         last_seen_run: f.last_seen.1.clone(),
         checkout: f.checkout.clone(),
+        project_gone_at: f.project_gone_at,
         words: crate::verdict::words(f.verdicts.as_ref()),
         value: Some(value),
         place: Some(f.place.clone()),
@@ -2230,6 +2278,7 @@ fn kept_item(f: &Found) -> Item {
         first_seen_run: f.first_seen.1.clone(),
         last_seen_run: f.last_seen.1.clone(),
         checkout: f.checkout.clone(),
+        project_gone_at: f.project_gone_at,
         words: KEPT_WORDS,
         value: f.became.clone(),
         place: Some(f.place.clone()),
@@ -2302,6 +2351,7 @@ pub fn item(f: &Found) -> Item {
         first_seen_run: f.first_seen.1.clone(),
         last_seen_run: f.last_seen.1.clone(),
         checkout: f.checkout.clone(),
+        project_gone_at: f.project_gone_at,
         words: if let Some(at) = f.unread_at {
             not_read_words(r.kind, at)
         } else if r.kind == indicators::MATCHED && f.sampled.is_some() {
@@ -2570,6 +2620,7 @@ mod tests {
             verdicts: None,
             unread_at: None,
             checkout: None,
+            project_gone_at: None,
         };
         let silent = super::item(&found(
             "elastic-behaviour:2ed9c6bf-025e-4edf-a9ec-1493d0bb4f81",
@@ -2618,6 +2669,7 @@ mod tests {
             verdicts: None,
             unread_at: None,
             checkout: None,
+            project_gone_at: None,
         };
         let mut items = vec![
             super::item(&found("a-high-unsure", "lockfiles.malicious-name-removed")),
@@ -2663,6 +2715,7 @@ mod tests {
             }),
             unread_at: None,
             checkout: None,
+            project_gone_at: None,
         };
         let item = |rule: &str, about: &str| super::item(&found(rule, about));
         let padding = "sigma:95361ce5-c891-4b0a-87ca-e24607884a96";
@@ -2716,6 +2769,7 @@ mod tests {
             verdicts: None,
             unread_at: unread_only.then_some(86_400),
             checkout: None,
+            project_gone_at: None,
         };
         let rule = "watched.authentication";
         let judged = format!("verdict.suspicious:{rule}");

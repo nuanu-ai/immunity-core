@@ -2022,7 +2022,7 @@ pub enum UnevaluatedReason {
     /// translated.
     #[serde(rename = "regex")]
     Regex = 12,
-    /// A part it cannot do without uses a function of EQL's that is not translated.
+    /// A part it cannot do without uses a construct of EQL's that the translation does not carry.
     #[serde(rename = "unsupported")]
     Unsupported = 13,
     /// A part it cannot do without compares one field of the event with another, which a Sigma
@@ -2212,6 +2212,27 @@ pub struct ListedFinding {
         deserialize_with = "crate::optional_enum_from_name::<Change, _>"
     )]
     pub change: ::core::option::Option<i32>,
+    /// The project the finding belongs to, by its checkout's id, the deepest checkout the store
+    /// knows or ever knew that holds the file or package: the same id `immunity project` takes and
+    /// `VulnerablePackage.project_text` gives. Absent when the finding is in no checkout, as for a
+    /// shell profile, a startup item or a program start. Whole. Since 1.49.0.
+    #[prost(string, optional, tag = "18")]
+    pub project_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// That the finding's project is no longer on this Mac (`NO_LONGER_FOUND_PROJECT_GONE`), when
+    /// the checkout `project_text` names is gone. It describes and decides nothing: the finding
+    /// stays open with its levels and urgency unchanged until the person answers it. Absent while
+    /// the project is there, after a deleted project is made again, and when `project_text` is
+    /// absent. Since 1.49.0.
+    #[prost(enumeration = "NoLongerFound", optional, tag = "19")]
+    #[serde(
+        serialize_with = "crate::optional_enum_name::<NoLongerFound, _>",
+        deserialize_with = "crate::optional_enum_from_name::<NoLongerFound, _>"
+    )]
+    pub no_longer_found: ::core::option::Option<i32>,
+    /// When the core's check found the project gone. Absent when `no_longer_found` is. Since
+    /// 1.49.0.
+    #[prost(int64, optional, tag = "20")]
+    pub no_longer_found_at: ::core::option::Option<i64>,
 }
 /// The answer to `immunity finding <id>`: one finding whole.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -2315,6 +2336,23 @@ pub struct Finding {
     /// Absent when no source said anything. Since 1.38.0.
     #[prost(string, optional, tag = "27")]
     pub value_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// As in `ListedFinding`: the project the finding belongs to, by its checkout's id, the same id
+    /// `immunity project` takes and `VulnerablePackage.project_text` gives. Whole. Since 1.49.0.
+    #[prost(string, optional, tag = "28")]
+    pub project_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// As in `ListedFinding`: `NO_LONGER_FOUND_PROJECT_GONE` when the project is no longer on this
+    /// Mac. It describes and decides nothing, and the finding stays open until the person answers
+    /// it. Since 1.49.0.
+    #[prost(enumeration = "NoLongerFound", optional, tag = "29")]
+    #[serde(
+        serialize_with = "crate::optional_enum_name::<NoLongerFound, _>",
+        deserialize_with = "crate::optional_enum_from_name::<NoLongerFound, _>"
+    )]
+    pub no_longer_found: ::core::option::Option<i32>,
+    /// When the core's check found the project gone. Absent when `no_longer_found` is. Since
+    /// 1.49.0.
+    #[prost(int64, optional, tag = "30")]
+    pub no_longer_found_at: ::core::option::Option<i64>,
 }
 /// An earlier occurrence of a finding, as it stands now. Since 1.34.0.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -3056,8 +3094,10 @@ impl Change {
         }
     }
 }
-/// Why a finding about a package no longer finds it. `UNSPECIFIED`, or a value the reader does not
-/// know, is read as not known why: the finding's `state` alone says whether it needs a look.
+/// Why what a finding is about is no longer found: on `VulnerablePackage` for a finding about a
+/// package, and with `NO_LONGER_FOUND_PROJECT_GONE` on `ListedFinding` and `Finding` when a
+/// finding's project is gone. `UNSPECIFIED`, or a value the reader does not know, is read as not
+/// known why: the finding's `state` alone says whether it needs a look.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]

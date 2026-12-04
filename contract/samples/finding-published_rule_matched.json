@@ -169,6 +169,9 @@
   "kind_title": "Program start",
   "last_seen_at": 1795677917,
   "meaning": "The rule, named with this finding, comes from SigmaHQ's rule set and was written from attacks seen elsewhere. Coding agents, build tools and people run the same commands for ordinary work, so a match is often harmless.",
+  "no_longer_found": null,
+  "no_longer_found_at": null,
+  "project_text": null,
   "rests_on": [
     {
       "entry": "matched",

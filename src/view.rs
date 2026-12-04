@@ -680,6 +680,11 @@ body:has(#as-it-happens[data-moved="yes"]) .chart { opacity: .5; }
 .findings .fr.urgent .fk { font-weight: 600; }
 .findings .fr .fw { font: 12px/20px var(--font); color: var(--t2); }
 .findings .fr .fw bdi.src { font-family: var(--mono); }
+.findings .fr.gone .fw, .findings .fr.gone .fw .v { color: var(--t3); }
+.fgone { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 4px;
+  background: var(--fill); color: var(--t2); font: var(--caption); white-space: nowrap; vertical-align: -2px; }
+.fgone .gi { width: 13px; height: 13px; flex: none; }
+.fr > summary:hover .fgone, .fr[open] > summary .fgone { background: var(--bg); }
 /* A part of a path (`Name::html_path`), whole where it fits. */
 bdi.src .sg { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .fr .fl { display: block; font: var(--caption); color: var(--t2); margin-top: 2px; }

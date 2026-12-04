@@ -242,10 +242,43 @@ fn second_line(s: &Screen, f: &v1::Finding) -> Vec<String> {
     out
 }
 
+/// What a finding of a project that is no longer on this Mac says in lists.
+pub const PROJECT_GONE: &str = "project deleted";
+
+/// Whether a finding's `no_longer_found` field says its project is no longer on this Mac.
+pub fn project_gone(why: Option<i32>) -> bool {
+    why == Some(v1::NoLongerFound::ProjectGone as i32)
+}
+
+/// The project a finding belongs to, as a person recognises it, and whether it is no longer on
+/// this Mac with when, when the message holds them.
+fn project_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(project) = &f.project_text {
+        let place = Name::given(&findings::place(project, None)).bare();
+        out.extend(field(s, 2, LABEL, "Project", &[(&place, PLAIN)]));
+    }
+    if project_gone(f.no_longer_found) {
+        let label = if out.is_empty() { "Project" } else { "" };
+        let since = f
+            .no_longer_found_at
+            .map(|at| format!(", since {}", s.time(at, f.answered_at)))
+            .unwrap_or_default();
+        out.extend(field(
+            s,
+            2,
+            LABEL,
+            label,
+            &[("deleted", PLAIN), (&since, PLAIN)],
+        ));
+    }
+    out
+}
+
 /// The core's three sentences: what happened, when it is normal, what to do. A title that only
 /// says again what the short title said is not said twice.
 fn words_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out = project_lines(s, f);
     let same = unstopped(&f.title).eq_ignore_ascii_case(short_of(f));
     for (label, text) in [
         ("What it is", if same { "" } else { f.title.as_str() }),
@@ -3000,5 +3033,90 @@ mod tests {
         q.occurrences.truncate(crate::events::EVIDENCE);
         let text = finding(&finding_of(Body::PublishedRuleMatched(q), "odd"), &s);
         assert_eq!(count(&text), 0, "{text}");
+    }
+
+    #[test]
+    fn a_finding_says_its_project_and_whether_it_is_gone_with_when() {
+        let base = || v1::Finding {
+            answered_at: NOW,
+            finding: Some(v1::FindingRef {
+                id: "f0000000001".to_string(),
+                rule: Some("autorun.package-install".to_string()),
+                state: v1::FindingState::Open as i32,
+                severity: Some(v1::Level::High as i32),
+                ..Default::default()
+            }),
+            short_title: "Project package install script or hook".to_string(),
+            title:
+                "A project file that can run code during package installation was added or changed."
+                    .to_string(),
+            where_text: "~/dev/shop/package.json#/scripts/postinstall".to_string(),
+            first_seen_at: NOW - 3600,
+            last_seen_at: NOW - 3600,
+            ..Default::default()
+        };
+
+        // Present project: named once, never said deleted.
+        let mut present = base();
+        present.project_text = Some("checkout:machine:mac/dev/shop".to_string());
+        let text = finding(&present, &Screen::pipe());
+        assert!(text.contains("\n  Project       ~/dev/shop\n"), "{text}");
+        assert!(!text.contains("deleted"), "{text}");
+
+        // Gone project with time: names project, then deleted with when on the next line.
+        let gone_at = NOW - 1200;
+        let mut gone = present.clone();
+        gone.no_longer_found = Some(v1::NoLongerFound::ProjectGone as i32);
+        gone.no_longer_found_at = Some(gone_at);
+        let text = finding(&gone, &Screen::pipe());
+        let expected_since = format!(
+            "  Project       ~/dev/shop\n                deleted, since {}\n",
+            Screen::pipe().time(gone_at, NOW)
+        );
+        assert!(text.contains(&expected_since), "{text}");
+
+        // Gone project without a recorded time: omits `, since`.
+        let mut gone_no_time = gone.clone();
+        gone_no_time.no_longer_found_at = None;
+        let text = finding(&gone_no_time, &Screen::pipe());
+        assert!(
+            text.contains("  Project       ~/dev/shop\n                deleted\n"),
+            "{text}"
+        );
+        assert!(!text.contains(", since"), "{text}");
+
+        // Gone without `project_text`: still carries the `Project` label.
+        let mut gone_no_name = gone.clone();
+        gone_no_name.project_text = None;
+        let text = finding(&gone_no_name, &Screen::pipe());
+        assert!(text.contains("  Project       deleted, since "), "{text}");
+
+        // Another NoLongerFound cause is not treated as project gone.
+        let mut other_why = present.clone();
+        other_why.no_longer_found = Some(v1::NoLongerFound::NotDeclared as i32);
+        let text = finding(&other_why, &Screen::pipe());
+        assert!(text.contains("\n  Project       ~/dev/shop\n"), "{text}");
+        assert!(!text.contains("deleted"), "{text}");
+
+        // Neither project nor gone: no `Project` line.
+        let text = finding(&base(), &Screen::pipe());
+        assert!(!text.contains("\n  Project"), "{text}");
+        assert!(!text.contains("deleted"), "{text}");
+
+        // Source text in `project_text` is escaped and stays within width on a terminal.
+        let mut odd = gone;
+        odd.project_text = Some(format!("checkout:machine:mac/dev/{ODD}"));
+        for width in [40, 80] {
+            let text = finding(&odd, &Screen::terminal(width, false));
+            assert!(!text.contains('\x1b'), "{text}");
+            assert!(!text.contains('\u{202e}'), "{text}");
+            for l in text.lines().filter(|l| !l.starts_with('→')) {
+                assert!(
+                    screen::columns(l) <= width,
+                    "width {width}, got {}: {l:?}",
+                    screen::columns(l)
+                );
+            }
+        }
     }
 }

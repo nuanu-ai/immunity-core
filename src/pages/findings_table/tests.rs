@@ -994,3 +994,151 @@ fn without_the_script_each_tab_shows_its_findings_by_the_classes_of_its_rows_and
         assert!(style.contains(rule), "{rule}");
     }
 }
+
+#[test]
+fn a_row_of_a_gone_project_shows_a_deleted_tag_with_its_label_and_keeps_counts_unchanged() {
+    let file_finding =
+        |id: &str, project: &str, why: Option<v1::NoLongerFound>| v1::ListedFinding {
+            finding: Some(v1::FindingRef {
+                id: id.to_string(),
+                rule: Some("autorun.package-install".to_string()),
+                about_text: format!("file:machine:mac/{project}/package.json#/scripts/postinstall"),
+                state: v1::FindingState::Open as i32,
+                severity: Some(v1::Level::High as i32),
+                urgent: false,
+                ..Default::default()
+            }),
+            kind_title: "Package install script or hook".to_string(),
+            where_text: format!("~/{project}/package.json#/scripts/postinstall"),
+            project_text: Some(format!("checkout:machine:mac/{project}")),
+            no_longer_found: why.map(|w| w as i32),
+            first_seen_at: 1,
+            last_seen_at: 1,
+            ..Default::default()
+        };
+    let gone_file = file_finding("f-gone", "dev/old", Some(v1::NoLongerFound::ProjectGone));
+    let present_file = file_finding("f-here", "dev/keep", None);
+    let other_why_file = file_finding("f-other", "dev/keep", Some(v1::NoLongerFound::NotDeclared));
+
+    // A folded git-hook group whose project is gone puts the deleted tag once after the folder
+    // and keeps only "Seen changed in the same check" on the quiet line under it.
+    let hook = |id: &str, name: &str| v1::ListedFinding {
+        finding: Some(v1::FindingRef {
+            id: id.to_string(),
+            rule: Some("watched.git-hook".to_string()),
+            about_text: format!("file:machine:mac/dev/old/.git/hooks/{name}"),
+            state: v1::FindingState::Open as i32,
+            severity: Some(v1::Level::Medium as i32),
+            ..Default::default()
+        }),
+        kind_title: "Git hook".to_string(),
+        where_text: format!("~/dev/old/.git/hooks/{name}"),
+        group: Some("ggone".to_string()),
+        folder_text: Some("~/dev/old".to_string()),
+        project_text: Some("checkout:machine:mac/dev/old".to_string()),
+        no_longer_found: Some(v1::NoLongerFound::ProjectGone as i32),
+        first_seen_at: 1,
+        last_seen_at: 1,
+        ..Default::default()
+    };
+
+    // A folded package row with one gone project and one present project does not carry the
+    // deleted tag; a folded package row where both projects are gone does.
+    let mut mixed_a = package("p-mix-a", "dev/old");
+    mixed_a.no_longer_found = Some(v1::NoLongerFound::ProjectGone as i32);
+    let mixed_b = package("p-mix-b", "dev/keep");
+
+    let mut both_a = package("p-both-a", "dev/old-1");
+    both_a.finding.as_mut().unwrap().about_text =
+        "component:machine:mac/dev/old-1/npm/other-pkg".to_string();
+    both_a.package_text = Some("other-pkg".to_string());
+    both_a.no_longer_found = Some(v1::NoLongerFound::ProjectGone as i32);
+    let mut both_b = package("p-both-b", "dev/old-2");
+    both_b.finding.as_mut().unwrap().about_text =
+        "component:machine:mac/dev/old-2/npm/other-pkg".to_string();
+    both_b.package_text = Some("other-pkg".to_string());
+    both_b.no_longer_found = Some(v1::NoLongerFound::ProjectGone as i32);
+
+    let page = drawn_with(
+        vec![
+            gone_file,
+            present_file,
+            other_why_file,
+            hook("h1", "pre-commit"),
+            hook("h2", "post-checkout"),
+            mixed_a,
+            mixed_b,
+            both_a,
+            both_b,
+        ],
+        Vec::new(),
+    );
+
+    let row_of = |anchor: &str| -> &str {
+        let at = page
+            .find(&format!(" id=\"{anchor}\""))
+            .unwrap_or_else(|| panic!("no row {anchor} in {page}"));
+        let start = page[..at].rfind("<details").unwrap();
+        let end = page[at..].find("</details>").unwrap() + at;
+        &page[start..end]
+    };
+
+    let tag = format!(
+        " <span class=\"fgone\" title=\"{PROJECT_GONE_LABEL}\" aria-label=\"{PROJECT_GONE_LABEL}\">{GLYPH_FOLDER_GONE}deleted</span>"
+    );
+    assert!(
+        !page.contains("Project no longer on this Mac"),
+        "old prose left in page:\n{page}"
+    );
+
+    let gone_row = row_of("f-gone");
+    assert!(
+        gone_row.starts_with("<details class=\"fr open gone\""),
+        "{gone_row}"
+    );
+    assert!(
+        gone_row.contains(&format!("</span>{tag}</span><span class=\"fc\">")),
+        "{gone_row}"
+    );
+    assert!(!gone_row.contains("<span class=\"fl\">"), "{gone_row}");
+
+    let hook_row = row_of("h1");
+    assert!(
+        hook_row.starts_with("<details class=\"fr open gone\""),
+        "{hook_row}"
+    );
+    assert_eq!(hook_row.matches(&tag).count(), 1, "{hook_row}");
+    assert!(
+        hook_row.contains(&format!(
+            "</span>{tag}<span class=\"fl\"><span>Seen changed in the same check</span></span></span>"
+        )),
+        "{hook_row}"
+    );
+
+    for anchor in ["f-here", "f-other", "p-mix-a"] {
+        let r = row_of(anchor);
+        assert!(!r.contains(" gone\""), "{anchor}: {r}");
+        assert!(!r.contains("fgone"), "{anchor}: {r}");
+        assert!(!r.contains(GLYPH_FOLDER_GONE), "{anchor}: {r}");
+    }
+
+    let both_row = row_of("p-both-a");
+    assert!(
+        both_row.starts_with("<details class=\"fr open urgent gone\""),
+        "{both_row}"
+    );
+    assert_eq!(both_row.matches(&tag).count(), 1, "{both_row}");
+    assert!(!both_row.contains("<span class=\"fl\">"), "{both_row}");
+
+    // All 9 open findings are still counted in the Open tab.
+    assert!(page.contains("Open <span class=\"tn\">9</span>"), "{page}");
+
+    let style = view::head("");
+    for rule in [
+        ".findings .fr.gone .fw, .findings .fr.gone .fw .v { color: var(--t3); }",
+        "white-space: nowrap;",
+        "background: var(--fill); color: var(--t2);",
+    ] {
+        assert!(style.contains(rule), "{rule}");
+    }
+}
