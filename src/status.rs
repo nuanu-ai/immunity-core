@@ -810,17 +810,6 @@ pub fn needs(conn: &Connection, now: i64) -> Res<findings::Needs> {
     Ok(findings::needs(conn, now)?)
 }
 
-/// Text from a source as a field's value: hidden characters as the terminal shows them,
-/// and at most `TEXT_CAP` characters.
-pub fn text(s: &str) -> Value {
-    Value::String(text_string(s))
-}
-
-/// The same as a string, for the contract's `_text` fields.
-pub fn text_string(s: &str) -> String {
-    capped(view::shown(s))
-}
-
 /// What a source said as a field's value: cut, and at most `TEXT_CAP` characters
 /// (`secrets::said_within`).
 pub fn said_text(s: &str) -> Value {
@@ -828,6 +817,7 @@ pub fn said_text(s: &str) -> Value {
 }
 
 /// Text already shown, cut to `TEXT_CAP` characters.
+#[cfg(test)]
 pub fn capped(shown: String) -> String {
     if shown.chars().count() <= TEXT_CAP {
         return shown;

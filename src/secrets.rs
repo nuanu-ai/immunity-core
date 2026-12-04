@@ -4,7 +4,7 @@
 //! person's agent, which may be a model in the cloud. The published rules are evaluated on the
 //! event as the log holds it, in memory, before anything here runs, so no rule ever sees a cut.
 //! The cut is made where an event becomes stored evidence (`events::keep`) and again where stored
-//! evidence or an event is printed (`events::finding_detail`, `matches::event`), so a newer set
+//! evidence or an event is printed (`finding_answer`, `matches::event`), so a newer set
 //! applies to rows kept before it. Prose is cut and never refused: what the collector printed
 //! (`said`), the reasons a person or their agent gives (`findings::answer`, `owner::say`) and a
 //! verdict's reason. A value that is a key, such as a verdict's case, is refused when it holds a

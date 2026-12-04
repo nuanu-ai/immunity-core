@@ -512,7 +512,7 @@ fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str) -> Vec<St
 
 /// The reason the latest occurrence of a watched place could not be read, as its `not_read`
 /// journal entry gives it.
-fn unread(f: &v1::Finding) -> Option<&str> {
+pub fn unread(f: &v1::Finding) -> Option<&str> {
     let latest = f.rests_on.last()?;
     f.rests_on
         .iter()
