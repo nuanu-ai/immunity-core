@@ -860,7 +860,10 @@ fn opened(path: &Path, plan: &migrate::Plan) -> Res<Connection> {
     let pages: i64 = conn.query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))?;
     conn.pragma_update(None, "journal_size_limit", page * pages)?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    // `synchronous` stays SQLite's default, FULL: a commit is synced to the log before the
+    // command answers. With NORMAL an answer, a verdict or an answer taken back that a command
+    // said it recorded could be lost whole to a crash of the system before the next checkpoint,
+    // and nothing would say so.
     conn.file_control(Some(rusqlite::MAIN_DB), FileControl::PersistWal(&mut 1))?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
     seed(&conn)?;
@@ -3350,14 +3353,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn connections_keep_temp_tables_in_memory_writers_use_wal_normal_sync_and_readers_size_their_cache()
+    fn connections_keep_temp_tables_in_memory_a_writer_syncs_every_commit_and_readers_size_their_cache()
      {
+        // What a command said it recorded is on disk when it answers: a writer keeps SQLite's
+        // FULL (2), which syncs the log at every commit.
         let dir = crate::common::Scratch::new("store-pragmas");
         let path = dir.join("store.db");
         let w = open_or_make(&path).unwrap();
         let pragma = |c: &Connection, p: &str| c.query_row(p, [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(pragma(&w, "PRAGMA temp_store"), 2);
-        assert_eq!(pragma(&w, "PRAGMA synchronous"), 1);
+        assert_eq!(pragma(&w, "PRAGMA synchronous"), 2);
         drop(w);
         let r = open_read_only(&path).unwrap();
         assert_eq!(pragma(&r, "PRAGMA cache_size"), -65536);
