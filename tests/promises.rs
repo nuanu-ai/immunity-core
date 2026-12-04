@@ -14470,13 +14470,13 @@ fn as_it_happens_draws_the_day_the_status_counts_and_a_published_rule_finding_wh
     // section of the techniques watched, and the rest the rules watch now are drawn watched.
     let t = section(page, "techniques");
     let tier = if finding["urgent"].as_bool().unwrap_or_default() {
-        "now\" role=\"img\" title=\"T1027 Obfuscated Files or Information: needs you now"
+        "now\" href=\"#open\" title=\"T1027 Obfuscated Files or Information: needs you now"
     } else {
-        "look\" role=\"img\" title=\"T1027 Obfuscated Files or Information: to look at"
+        "look\" href=\"#open\" title=\"T1027 Obfuscated Files or Information: to look at"
     };
     assert!(
-        t.contains(&format!("<span class=\"tq {tier}: an open finding names it · "))
-            && t.contains("data-t=\"T1027\" data-n=\"Obfuscated Files or Information\" data-d=\"Adversaries may attempt to make an executable or file difficult to discover or analyze by encrypting, encoding, or otherwise obfuscating its contents on the system or in transit.\"></span>")
+        t.contains(&format!("<a class=\"tq {tier}: an open finding names it · "))
+            && t.contains("data-t=\"T1027\" data-n=\"Obfuscated Files or Information\" data-d=\"Adversaries may attempt to make an executable or file difficult to discover or analyze by encrypting, encoding, or otherwise obfuscating its contents on the system or in transit.\"></a>")
             && t.contains("<span class=\"tq watched\"")
             && !t.contains("<p class=\"tqo\">")
             && !s.contains("<span class=\"tq ")
