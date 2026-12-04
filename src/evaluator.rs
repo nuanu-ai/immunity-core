@@ -240,7 +240,7 @@ fn run(
     let mut last_conclusion: Option<Instant> = None;
     let (mut starts, mut state) = (0, None);
     while !shared.stop.load(Ordering::SeqCst) {
-        let now = crate::now_secs();
+        let (now, run_id) = crate::covered::stamped_run(events::RUN_PREFIX);
         let due = last_conclusion.is_none_or(|t| t.elapsed() >= every);
         // A conclusion rests on a look at the whole log, and lines left by a budget are read on
         // in the order of the files, from a look.
@@ -257,7 +257,7 @@ fn run(
         let matched = reader.matched() > 0 && last_match.is_none_or(|t| t.elapsed() >= GROUP);
         let idle = reader.owed() && (last_write.elapsed() >= IDLE || reader.more());
         if (matched || idle || conclude) && !reader.holds_back() {
-            let wrote = write(store, &mut reader, now, conclude, shared);
+            let wrote = write(store, &mut reader, now, &run_id, conclude, shared);
             let (out, level) = match wrote {
                 Ok(Some(written)) => written,
                 // Another reader read since: the store's frontier is taken and read on from.
@@ -357,6 +357,7 @@ fn write(
     store: &Path,
     reader: &mut events::Reader,
     now: i64,
+    run_id: &str,
     conclude: bool,
     shared: &Shared,
 ) -> Result<Option<(events::Outcome, Option<events::Level>)>, String> {
@@ -379,7 +380,7 @@ fn write(
                 Ok(tx) => {
                     shared.waiting.store(0, Ordering::SeqCst);
                     shared.held.store(0, Ordering::SeqCst);
-                    break written(tx, reader, now, conclude).map_err(|e| e.to_string());
+                    break written(tx, reader, now, run_id, conclude).map_err(|e| e.to_string());
                 }
                 Err(rusqlite::Error::SqliteFailure(e, _))
                     if e.code == rusqlite::ErrorCode::DatabaseBusy => {}
@@ -409,15 +410,12 @@ fn written(
     tx: rusqlite::Transaction,
     reader: &mut events::Reader,
     now: i64,
+    run_id: &str,
     conclude: bool,
 ) -> rusqlite::Result<Option<(events::Outcome, Option<events::Level>)>> {
     let machine = &crate::this_machine_or_named(&tx)?;
     store::put_entity(&tx, machine)?;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let run_id = format!("{}{now}-{nanos:09}", events::RUN_PREFIX);
-    let Some(out) = reader.write(&tx, &run_id, machine, now, conclude)? else {
+    let Some(out) = reader.write(&tx, run_id, machine, now, conclude)? else {
         reader.reload(&tx)?;
         return Ok(None);
     };
@@ -651,6 +649,46 @@ mod tests {
             }
         };
         assert_eq!((read.starts, read.behind), (n as i64, false));
+        e.stop();
+        drop(dir);
+    }
+
+    #[test]
+    fn a_fresh_store_holds_back_part_way_backlog_writes_until_the_log_ends() {
+        // Without a prior conclusion in the store, writing part way through a backlog past the
+        // budget would record a partial conclusion before the log was read whole.
+        let (dir, root, store) = scene("evaluator-holds-back");
+        let quiet = HIGH.replace("password", "nothing");
+        let n = BUDGET as usize / quiet.len() + 100;
+        let mut backlog = format!("{HIGH}\n");
+        for i in 2..=n + 1 {
+            backlog.push_str(&quiet.replace("_num\":1,", &format!("_num\":{i},")));
+            backlog.push('\n');
+        }
+        backlog.push_str(&HIGH.replace("_num\":1,", &format!("_num\":{},", n + 2)));
+        backlog.push('\n');
+        std::fs::write(root.join(events::LOG).join(NAME), backlog).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let every = Duration::from_secs(10);
+        let mut e = Evaluator::start(store.clone(), root.clone(), every, move |said| {
+            tx.send(said).is_ok()
+        })
+        .unwrap();
+        let read = loop {
+            if let Said::Concluded(read) = rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                break read;
+            }
+        };
+        assert_eq!((read.starts, read.behind), ((n + 2) as i64, false));
+        let conn = store::open_read_only(&store).unwrap();
+        let writes: i64 = conn
+            .query_row(
+                "SELECT COUNT(DISTINCT run_id) FROM journal WHERE entry = 'matched'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(writes, 1);
         e.stop();
         drop(dir);
     }

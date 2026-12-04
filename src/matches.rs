@@ -301,10 +301,19 @@ fn answered(
             answer.more = true;
             break;
         }
-        let event = match events::at_line(&args.system_root, &row.at, row.inode, &row.line) {
-            Ok(AtLine::Event(e, len)) => {
+        let given = match events::at_line(&args.system_root, &row.at, row.inode, &row.line) {
+            Ok(AtLine::Event(mut e, len)) => {
                 bytes += len;
-                Some(e)
+                match rehydrate_start(
+                    &args.system_root,
+                    &mut e,
+                    row.parent.as_ref(),
+                    row.responsible.as_ref(),
+                ) {
+                    Ok(parent_len) => bytes += parent_len,
+                    Err(why) => return Ok(Err(Failure::Log(why))),
+                }
+                Some(self::event(&e))
             }
             // The line judged went from the log a moment ago, or another line is in its place:
             // the match is given, and that its event is gone said.
@@ -314,22 +323,6 @@ fn answered(
             }
             Err(why) => return Ok(Err(Failure::Log(why))),
         };
-        let mut given = event.as_deref().map(self::event);
-        if let Some(v1::Event {
-            body: Some(v1::event::Body::ProgramStart(start)),
-        }) = &mut given
-        {
-            start.responsible_program_text = row.responsible.as_deref().map(whole);
-            if let (Some(Evidence::Start(s)), Some(p)) = (event.as_deref(), &row.parent) {
-                match parent_seen(&args.system_root, p, &s.who.parent) {
-                    Ok((seen, len)) => {
-                        bytes += len;
-                        start.parent_seen = Some(seen);
-                    }
-                    Err(why) => return Ok(Err(Failure::Log(why))),
-                }
-            }
-        }
         let loaded = rules.by_name(&row.rule);
         let (rule, (raised, mut findings)) =
             match loaded.and_then(|l| Some((l.file, l.meta.as_ref()?))) {
@@ -639,6 +632,25 @@ fn flags(f: Option<i64>) -> Option<u32> {
     f.and_then(|f| u32::try_from(f).ok())
 }
 
+/// Code-signing fields of a process, as the contract's `v1::Process` carries them.
+pub(crate) struct Signed<'a> {
+    pub signing_id: Option<&'a str>,
+    pub team_id: Option<&'a str>,
+    pub platform_binary: Option<bool>,
+    pub codesigning_flags: Option<i64>,
+}
+
+/// Attaches code-signing fields to `base` in the contract's form.
+pub(crate) fn with_signature(base: v1::Process, s: Signed<'_>) -> v1::Process {
+    v1::Process {
+        signing_id_text: s.signing_id.map(whole),
+        team_id_text: s.team_id.map(whole),
+        platform_binary: s.platform_binary,
+        codesigning_flags: flags(s.codesigning_flags),
+        ..base
+    }
+}
+
 /// An event as the contract gives it: every field the log holds, each whole, but for the
 /// secrets cut out of the arguments.
 pub fn event(e: &Evidence) -> v1::Event {
@@ -646,13 +658,20 @@ pub fn event(e: &Evidence) -> v1::Event {
         Evidence::Start(s) => Args::raw(&s.args),
         Evidence::File(_) => Args(Vec::new()),
     };
-    event_cut(e, &args)
+    event_with(e, &args, Args::raw)
 }
 
 /// The same, with a program start's arguments as given, already cut: a stored row's are read
 /// back from the store (`finding_answer`). The start's own `args` are not read; a parent it
 /// carries is given with its arguments as the store keeps them (`events::keep`).
 pub fn event_cut(e: &Evidence, args: &Args) -> v1::Event {
+    event_with(e, args, Args::stored)
+}
+
+/// Converts `e` to a contract event using `args` for a program start's arguments and
+/// `parent_args` for any attached parent's arguments (`Args::raw` from the log, `Args::stored`
+/// from the store).
+fn event_with(e: &Evidence, args: &Args, parent_args: fn(&[String]) -> Args) -> v1::Event {
     use v1::event::Body;
     let when = happened(e);
     let (happened_at, happened_nanos) = (when.map(|w| w.0), when.map(|w| w.1));
@@ -661,12 +680,8 @@ pub fn event_cut(e: &Evidence, args: &Args) -> v1::Event {
             Evidence::Start(s) => Body::ProgramStart(v1::ProgramStart {
                 happened_at,
                 happened_nanos,
-                process: Some(v1::Process {
-                    signing_id_text: s.signing_id.as_deref().map(whole),
-                    team_id_text: s.team_id.as_deref().map(whole),
-                    platform_binary: s.platform_binary,
-                    codesigning_flags: flags(s.who.codesigning_flags),
-                    ..program(
+                process: Some(with_signature(
+                    program(
                         &s.executable,
                         &events::Identity {
                             pid: Some(s.pid),
@@ -675,14 +690,24 @@ pub fn event_cut(e: &Evidence, args: &Args) -> v1::Event {
                             user_id: s.user_id,
                             users: s.who.users.clone(),
                         },
+                    ),
+                    Signed {
+                        signing_id: s.signing_id.as_deref(),
+                        team_id: s.team_id.as_deref(),
+                        platform_binary: s.platform_binary,
+                        codesigning_flags: s.who.codesigning_flags,
+                    },
+                )),
+                instigator: s.parent_executable.as_deref().map(|p| {
+                    with_signature(
+                        program(p, &s.who.instigator),
+                        Signed {
+                            signing_id: s.who.instigator_signing_id.as_deref(),
+                            team_id: s.who.instigator_team_id.as_deref(),
+                            platform_binary: s.who.instigator_platform_binary,
+                            codesigning_flags: s.who.instigator_codesigning_flags,
+                        },
                     )
-                }),
-                instigator: s.parent_executable.as_deref().map(|p| v1::Process {
-                    signing_id_text: s.who.instigator_signing_id.as_deref().map(whole),
-                    team_id_text: s.who.instigator_team_id.as_deref().map(whole),
-                    platform_binary: s.who.instigator_platform_binary,
-                    codesigning_flags: flags(s.who.instigator_codesigning_flags),
-                    ..program(p, &s.who.instigator)
                 }),
                 parent_pid: s.parent_pid,
                 args_text: args.shown(whole),
@@ -692,10 +717,8 @@ pub fn event_cut(e: &Evidence, args: &Args) -> v1::Event {
                 script_text: s.who.script.as_deref().map(whole),
                 responsible: identity(&s.who.responsible),
                 process_group_id: s.who.process_group,
-                // A parent the start carries, as a finding's evidence keeps it: its arguments
-                // read back as the store keeps them, cut again.
                 parent_seen: (s.parent_seen.as_deref()).map(|p| {
-                    let args = Args::stored(p.args.as_deref().unwrap_or_default());
+                    let args = parent_args(p.args.as_deref().unwrap_or_default());
                     seen(p, &args)
                 }),
                 responsible_program_text: s.responsible_program.as_deref().map(whole),
@@ -706,33 +729,42 @@ pub fn event_cut(e: &Evidence, args: &Args) -> v1::Event {
                 action: value_of::<v1::FileAction>(f.action),
                 path_text: whole(&f.path),
                 source_text: f.source.as_deref().map(whole),
-                instigator: Some(v1::Process {
-                    signing_id_text: f.signing_id.as_deref().map(whole),
-                    team_id_text: f.team_id.as_deref().map(whole),
-                    platform_binary: f.platform_binary,
-                    codesigning_flags: flags(f.codesigning_flags),
-                    ..program(&f.executable, &f.instigator)
-                }),
+                instigator: Some(with_signature(
+                    program(&f.executable, &f.instigator),
+                    Signed {
+                        signing_id: f.signing_id.as_deref(),
+                        team_id: f.team_id.as_deref(),
+                        platform_binary: f.platform_binary,
+                        codesigning_flags: f.codesigning_flags,
+                    },
+                )),
             }),
         }),
     }
 }
 
-/// The parent the reader found for a program start, as the record kept it with the match
-/// (`p`), and for its own start its arguments read again from its own line, cut as the start's
-/// own are, when that line is still the start of the process `token`, the child's parent token,
-/// names (`parents::read_args`). Otherwise no arguments, and the cause says why. With it, the
-/// length of the parent's line when it was read into the answer, which the page's budget counts as
-/// it counts the match's own line. A failure to read the log is the reason, in the program's words.
-fn parent_seen(
+/// Rehydrates a program start read from the log with the parent and responsible program kept on
+/// its recorded match, reading the parent's arguments again from its own log line when that line
+/// is still the start of the process the child's parent token names (`parents::read_args`).
+/// Returns the length of the parent's line read from the log, or `0` when none was read. A
+/// failure to read the log is the reason, in the program's words.
+pub(crate) fn rehydrate_start(
     root: &Path,
-    p: &crate::parents::Parent,
-    token: &events::Identity,
-) -> Result<(v1::ParentSeen, usize), String> {
-    let mut p = p.clone();
-    let len = crate::parents::read_args(root, &mut p, token)?;
-    let args = Args::raw(p.args.as_deref().unwrap_or_default());
-    Ok((seen(&p, &args), len))
+    event: &mut Evidence,
+    parent: Option<&crate::parents::Parent>,
+    responsible: Option<&std::sync::Arc<str>>,
+) -> Result<usize, String> {
+    let Evidence::Start(s) = event else {
+        return Ok(0);
+    };
+    let mut len = 0;
+    if let Some(p) = parent {
+        let mut p = p.clone();
+        len = crate::parents::read_args(root, &mut p, &s.who.parent)?;
+        s.parent_seen = Some(Box::new(p));
+    }
+    s.responsible_program = responsible.cloned();
+    Ok(len)
 }
 
 /// A parent as the contract gives it: how it was found, its program, its arguments as given,

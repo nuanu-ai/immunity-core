@@ -1504,9 +1504,7 @@ fn read_held(
     parsed: &mut crate::git_hooks::Parsed,
 ) -> Result<Value, Box<dyn Error>> {
     let (machine, found) = holds(args)?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-    let at = now.as_secs() as i64;
-    let run_id = format!("{RUN_PREFIX}{}-{:09}", now.as_secs(), now.subsec_nanos());
+    let (at, run_id) = crate::covered::stamped_run(RUN_PREFIX);
     let mut conn = store::open(&args.store)?;
     let tx = conn.transaction()?;
     store::put_entity(&tx, &machine)?;
@@ -1585,18 +1583,11 @@ fn reader_args(args: &WatchArgs) -> crate::Args {
     }
 }
 
-/// The machine whose watched places were read last, so the watcher reads the same one as
-/// the full runs; this Mac's own name when they never were.
+/// The machine the store's readings of this Mac are scoped to (`covered::this_machine`), so the
+/// watcher reads the same one as the full runs; this Mac's own name when they never were.
 fn this_machine(conn: Option<&Connection>) -> rusqlite::Result<String> {
-    let last: Option<String> = match conn {
-        Some(conn) => conn
-            .query_row(
-                "SELECT scope FROM coverage WHERE reader = ?1 AND kind = ?2
-                 ORDER BY id DESC LIMIT 1",
-                params![watched::READER, watched::AUTOSTART_KIND],
-                |r| r.get(0),
-            )
-            .optional()?,
+    let last = match conn {
+        Some(conn) => crate::covered::this_machine(conn)?,
         None => None,
     };
     Ok(last.unwrap_or_else(|| format!("machine:{}", crate::machine_name())))
@@ -3955,5 +3946,14 @@ mod tests {
             .clone();
         assert_eq!(shown, crate::secrets::said(&odd));
         assert!(!shown.contains(&token));
+    }
+
+    #[test]
+    fn this_machine_reads_held_mac_from_meta_before_coverage() {
+        let dir = crate::common::Scratch::new("watch-this-machine");
+        let conn = store::open_or_make(&dir.join("store.db")).unwrap();
+        store::this_mac(&conn, "held-mac").unwrap();
+        assert_eq!(this_machine(Some(&conn)).unwrap(), "machine:held-mac");
+        assert!(this_machine(None).unwrap().starts_with("machine:"));
     }
 }

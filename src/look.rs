@@ -755,22 +755,27 @@ pub fn retire_facts(
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    for (id, predicate, object) in &facts {
+    let count = facts.len();
+    for (id, predicate, object) in facts {
         tx.execute(
             "UPDATE assertion SET layer = 'retracted', retracted_at = ?1, retracted_by = ?2
              WHERE id = ?3",
             params![r.at, r.run_id, id],
         )?;
-        tx.execute(
-            "INSERT INTO journal (at, run_id, entry, reader, scope, kind, subject, predicate,
-                                  old_value, text)
-             VALUES (?1, ?2, 'retired', ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                r.at, r.run_id, reader, scope, kind, subject, predicate, object, why
-            ],
+        crate::store::journal_event(
+            tx,
+            r,
+            &crate::store::Event {
+                kind: "retired",
+                subject: subject.to_string(),
+                predicate,
+                old: Some(object),
+                new: None,
+            },
+            Some(why),
         )?;
     }
-    Ok(facts.len())
+    Ok(count)
 }
 
 #[cfg(test)]

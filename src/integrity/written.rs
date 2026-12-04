@@ -116,16 +116,19 @@ impl Written {
         if !adds_up || self.writers.iter().any(|w| w.moved > files) {
             return None;
         }
-        let text = |s: &str| crate::known::whole(cut(s));
         let writers = self.writers.iter().map(|w| v1::Writer {
-            program: Some(v1::Process {
-                executable_text: text(&w.program.executable),
-                signing_id_text: w.program.signing_id.as_deref().map(text),
-                team_id_text: w.program.team_id.as_deref().map(text),
-                platform_binary: w.program.platform_binary,
-                codesigning_flags: w.program.codesigning_flags.and_then(|f| f.try_into().ok()),
-                ..Default::default()
-            }),
+            program: Some(crate::matches::with_signature(
+                v1::Process {
+                    executable_text: crate::known::whole(cut(&w.program.executable)),
+                    ..Default::default()
+                },
+                crate::matches::Signed {
+                    signing_id: w.program.signing_id.as_deref().map(cut),
+                    team_id: w.program.team_id.as_deref().map(cut),
+                    platform_binary: w.program.platform_binary,
+                    codesigning_flags: w.program.codesigning_flags,
+                },
+            )),
             created: w.created,
             moved_into_place: w.moved,
             application_team: w.application_team,
@@ -469,3 +472,39 @@ fn resolve(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod message_tests {
+    use super::*;
+
+    #[test]
+    fn message_preserves_writer_executable_and_codesign_fields() {
+        let w = Written {
+            writers: vec![Writer {
+                program: Program {
+                    executable: "/usr/bin/installer".to_string(),
+                    signing_id: Some("com.example.installer".to_string()),
+                    team_id: Some("TEAM123456".to_string()),
+                    platform_binary: Some(false),
+                    codesigning_flags: Some(0x2200_0001),
+                    signature: true,
+                },
+                created: 1,
+                moved: 0,
+                application_team: Some(true),
+            }],
+            since: 100,
+            ..Written::default()
+        };
+        let msg = w.message(1, 0).unwrap();
+        let prog = msg.writers[0].program.as_ref().unwrap();
+        assert_eq!(prog.executable_text, "/usr/bin/installer");
+        assert_eq!(
+            prog.signing_id_text.as_deref(),
+            Some("com.example.installer")
+        );
+        assert_eq!(prog.team_id_text.as_deref(), Some("TEAM123456"));
+        assert_eq!(prog.platform_binary, Some(false));
+        assert_eq!(prog.codesigning_flags, Some(0x2200_0001));
+    }
+}
