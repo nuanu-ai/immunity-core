@@ -1333,7 +1333,8 @@ fn the_reader_and_walk_pass_the_resolved_responsible_process_to_rules_and_sequen
 /// When oldest log files leave the front of the log while the remaining files the table read stay
 /// intact in order, the table drops those front files without re-reading the log or resetting
 /// pending sequences; surviving entries shift to their new file indices and entries whose own
-/// start was in a dropped file keep their program with `Cause::LineGone` for their arguments.
+/// start was in a dropped file keep their program with `Cause::LineGone` for their arguments,
+/// also when the expiry let go of a path and moved the others down.
 #[test]
 fn oldest_files_leaving_keep_the_table_and_sequence_state_without_rereading_the_log() {
     use std::os::unix::fs::PermissionsExt;
@@ -1341,10 +1342,14 @@ fn oldest_files_leaving_keep_the_table_and_sequence_state_without_rereading_the_
     const F4: &str = "exec-20261004T000000-20261004T030000.jsonl";
 
     let log = Log::new("parents-front-expiry");
-    let bash = exec(2, 402, 9403, "/bin/bash").args(&["bash", "-eu"]);
-    let sh = exec(3, 403, 9405, "/bin/sh").args(&["sh", "-x"]);
-    log.add(F1, &lines(&[zsh(1)]));
-    log.add(F2, &lines(&[bash]));
+    // Pid 420 runs one program in F1 and another in F2: once F1 leaves, no entry names the first,
+    // and the paths read after it move down.
+    let old = exec(2, 420, 9402, "/opt/example/old-tool");
+    let bash = exec(3, 402, 9403, "/bin/bash").args(&["bash", "-eu"]);
+    let new = exec(4, 420, 9404, "/opt/example/new-tool").before("/opt/example/old-tool", 9402);
+    let sh = exec(5, 403, 9405, "/bin/sh").args(&["sh", "-x"]);
+    log.add(F1, &lines(&[zsh(1), old]));
+    log.add(F2, &lines(&[bash, new]));
     log.add(F3, &lines(&[sh]));
 
     let dir = log.dir();
@@ -1352,14 +1357,23 @@ fn oldest_files_leaving_keep_the_table_and_sequence_state_without_rereading_the_
     for a in log.lines() {
         read(&mut kept, &dir, &a);
     }
+    let index = |t: &Table, p: &str| t.path_of.get(p).copied();
+    assert_eq!(
+        (
+            index(&kept, "/opt/example/old-tool"),
+            index(&kept, "/bin/bash")
+        ),
+        (Some(1), Some(2))
+    );
 
     // Drop the oldest file (d = 1) and make the next surviving file unreadable while reading on
     // in F3: F2 must never be opened again.
     std::fs::remove_file(dir.join(F1)).unwrap();
-    let c1 = exec(4, 410, 9410, "/usr/bin/git").by(401, 9401);
-    let c2 = exec(5, 411, 9412, "/usr/bin/git").by(402, 9403);
-    let c3 = exec(6, 412, 9414, "/usr/bin/git").by(403, 9405);
-    log.add(F3, &lines(&[c1.clone(), c2.clone(), c3.clone()]));
+    let c1 = exec(6, 410, 9410, "/usr/bin/git").by(401, 9401);
+    let c2 = exec(7, 411, 9412, "/usr/bin/git").by(402, 9403);
+    let c3 = exec(8, 412, 9414, "/usr/bin/git").by(403, 9405);
+    let c4 = exec(9, 416, 9416, "/usr/bin/git").by(420, 9404);
+    log.add(F3, &lines(&[c1.clone(), c2.clone(), c3.clone(), c4]));
     let mode = |f: &str, m| {
         std::fs::set_permissions(dir.join(f), std::fs::Permissions::from_mode(m)).unwrap()
     };
@@ -1367,7 +1381,26 @@ fn oldest_files_leaving_keep_the_table_and_sequence_state_without_rereading_the_
     let mut p1 = read(&mut kept, &dir, &log.at(F3, 1));
     let p2 = read(&mut kept, &dir, &log.at(F3, 2));
     let p3 = read(&mut kept, &dir, &log.at(F3, 3));
+    let p4 = read(&mut kept, &dir, &log.at(F3, 4));
     mode(F2, 0o644);
+
+    // The expiry let go of the path no entry names and moved the later ones down.
+    assert_eq!(
+        (
+            index(&kept, "/opt/example/old-tool"),
+            index(&kept, "/bin/bash")
+        ),
+        (None, Some(1))
+    );
+    assert!(!kept.paths.iter().any(|p| &**p == "/opt/example/old-tool"));
+    // A parent whose start is in a kept file is given as a table built from nothing gives it.
+    for (p, n) in [(&p2, 2), (&p3, 3), (&p4, 4)] {
+        assert_eq!(p, &log.parent(F3, n), "line {n}");
+    }
+    assert_eq!(
+        (program(&p4), &p4.at),
+        (Some("/opt/example/new-tool"), &Some(log.at(F2, 1)))
+    );
 
     assert_eq!(
         (p1.found, program(&p1), p1.cause, &p1.at),
@@ -1416,15 +1449,15 @@ fn oldest_files_leaving_keep_the_table_and_sequence_state_without_rereading_the_
     assert_eq!(args3, vec!["sh", "-x"]);
 
     // Advance into F4, then expire two oldest files at once (F2 and F3, d = 2).
-    let dash = exec(7, 404, 9420, "/bin/dash").args(&["dash", "-v"]);
+    let dash = exec(10, 404, 9420, "/bin/dash").args(&["dash", "-v"]);
     log.add(F4, &lines(&[dash]));
     read(&mut kept, &dir, &log.at(F4, 0));
 
     std::fs::remove_file(dir.join(F2)).unwrap();
     std::fs::remove_file(dir.join(F3)).unwrap();
-    let d1 = exec(8, 413, 9422, "/usr/bin/git").by(402, 9403);
-    let d2 = exec(9, 414, 9424, "/usr/bin/git").by(403, 9405);
-    let d3 = exec(10, 415, 9426, "/usr/bin/git").by(404, 9420);
+    let d1 = exec(11, 413, 9422, "/usr/bin/git").by(402, 9403);
+    let d2 = exec(12, 414, 9424, "/usr/bin/git").by(403, 9405);
+    let d3 = exec(13, 415, 9426, "/usr/bin/git").by(404, 9420);
     log.add(F4, &lines(&[d1, d2, d3.clone()]));
     let q1 = read(&mut kept, &dir, &log.at(F4, 1));
     let q2 = read(&mut kept, &dir, &log.at(F4, 2));
@@ -1625,6 +1658,81 @@ fn oldest_files_leaving_keep_the_table_and_sequence_state_without_rereading_the_
             .parents()
             .holds(&listed, 0, run2_len, Some(window), Some(f2_clock)),
         Some(1)
+    );
+}
+
+/// Three processes in the first of two files of one run, every path under `/opt/example/`; in the
+/// second file two of them run other programs, and the third still holds the image it was forked
+/// from, which no entry runs. Read whole, then the first file gone and the table brought to the
+/// end of the second, so the first file expires.
+fn kept_across_expiry(tag: &str) -> (Log, Table) {
+    let log = Log::new(tag);
+    log.add(
+        F1,
+        &lines(&[
+            exec(1, 360, 9010, "/opt/example/gone").before("/opt/example/shell", 9009),
+            exec(2, 370, 9020, "/opt/example/stage1").before("/opt/example/forker", 9019),
+            exec(3, 380, 9030, "/opt/example/build").before("/opt/example/shell", 9029),
+        ]),
+    );
+    log.add(
+        F2,
+        &lines(&[
+            exec(4, 360, 9040, "/opt/example/after").before("/opt/example/gone", 9010),
+            exec(5, 380, 9050, "/opt/example/link").before("/opt/example/build", 9030),
+        ]),
+    );
+    let mut table = Table::default();
+    for a in log.lines() {
+        read(&mut table, &log.dir(), &a);
+    }
+    std::fs::remove_file(log.dir().join(F1)).unwrap();
+    let (files, _) = events::list(&log.dir()).unwrap();
+    let mut state = crate::sequences::State::default();
+    let mut walk = events::Walk::idle(&mut state);
+    table.place(&files, 0, files[0].len, &mut walk).unwrap();
+    assert_eq!(table.files.len(), 1, "the first file expired");
+    (log, table)
+}
+
+/// A table kept across the expiry of its oldest file holds every path an entry names, as its
+/// program or its image at fork, once, and no other.
+#[test]
+fn a_table_kept_across_an_expiry_holds_no_path_none_of_its_entries_names() {
+    let (_log, t) = kept_across_expiry("parents-expiry-paths");
+    let held: Vec<&str> = t.paths.iter().map(|p| &**p).collect();
+    assert_eq!(
+        held,
+        [
+            "/opt/example/shell",
+            "/opt/example/stage1",
+            "/opt/example/forker",
+            "/opt/example/after",
+            "/opt/example/link",
+        ]
+    );
+    let named: std::collections::BTreeSet<&str> = (t.entries.values())
+        .flat_map(|e| std::iter::once(e.program).chain(e.fork.map(|(image, _)| image)))
+        .map(|i| &*t.paths[i as usize])
+        .collect();
+    assert_eq!(named, held.iter().copied().collect());
+    assert_eq!(t.path_of.len(), t.paths.len());
+    assert!((t.path_of.iter()).all(|(p, i)| t.paths[*i as usize] == *p));
+}
+
+/// An entry's image at fork that no other entry names is still given after an expiry let go of
+/// other paths: its next `exec`, whose parent's start is not in the log, gets that image.
+#[test]
+fn an_image_at_fork_no_other_entry_names_is_still_given_after_an_expiry() {
+    let (log, mut t) = kept_across_expiry("parents-expiry-fork");
+    let next = exec(6, 370, 9060, "/opt/example/stage2")
+        .before("/opt/example/stage1", 9020)
+        .by(390, 9015);
+    log.add(F2, &lines(&[next]));
+    let p = read(&mut t, &log.dir(), &log.at(F2, 2));
+    assert_eq!(
+        (p.found, program(&p)),
+        (Found::ImageAtFork, Some("/opt/example/forker"))
     );
 }
 
