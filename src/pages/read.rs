@@ -359,7 +359,7 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
         {
             faulted.push(told("not all can be read now".to_string()));
         }
-        let mut things = n.map_or("—".to_string(), grouped);
+        let things = n.map_or("—".to_string(), grouped);
         // The packages' own state, and beside it what the comparison found.
         let (mut read, mut beside, mut last) = (None, Vec::new(), None);
         if let Count::Dependencies = count {
@@ -369,9 +369,6 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
             ];
             faulted.extend(by(&data, "vulnerability data not current"));
             let t = t.clone().unwrap_or_default();
-            if let Some(n) = n {
-                things = grouped(n);
-            }
             // At every check only where every project was compared in full, against data
             // current now, and projects were looked for everywhere; why one was not is a fault
             // above or a limit at the end.

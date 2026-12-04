@@ -98,7 +98,9 @@
 use crate::sigma::{Judgement, Meta, Rules, Subject};
 use crate::store::{Cause, Gap, Reading};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
@@ -953,52 +955,43 @@ pub enum Line {
 /// Reads one line. `Err` says the format changed: a message without a field this reader
 /// needs, or with a `schema_version` it does not know. That fails the reading.
 pub fn line(bytes: &[u8]) -> Result<Line, String> {
-    let Ok(Value::Object(m)) = serde_json::from_slice::<Value>(bytes) else {
+    let Ok(m) = serde_json::from_slice::<RawLine>(bytes) else {
         return Ok(Line::Unreadable);
     };
-    if m.get("unreadable") == Some(&Value::Bool(true)) && !m.contains_key("event") {
+    if m.unreadable == Some(true) && m.event.is_none() {
         return Ok(Line::Marker);
     }
     let changed = |what: &str| {
         format!("a message without {what}: the format of eslogger or of its filter has changed")
     };
-    let schema = m
-        .get("schema_version")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| changed("schema_version"))?;
+    let schema = m.schema_version.ok_or_else(|| changed("schema_version"))?;
     if !SCHEMA_VERSIONS.contains(&schema) {
         return Err(format!(
             "eslogger writes schema_version {schema}, which this version does not read"
         ));
     }
-    let event = m
-        .get("event")
-        .and_then(Value::as_object)
-        .ok_or_else(|| changed("an event"))?;
+    let mut event = m.event.flatten().ok_or_else(|| changed("an event"))?;
     // A file event without its number is not made out: what was lost around it could not be
     // counted.
-    if let Some(kind) = FILE_KINDS.iter().position(|k| event.contains_key(*k)) {
-        let seq = m.get("seq_num").and_then(Value::as_u64);
+    if let Some(kind) = event.files.iter().position(Option::is_some) {
+        let seq = m.seq_num;
+        let raw = event.files[kind].take().flatten();
         return Ok(Line::File {
             kind,
             seq,
             event: seq
-                .and_then(|_| file(&m, event, FILE_KINDS[kind]))
+                .and_then(|_| file(m.time, m.process, raw?, FILE_KINDS[kind]))
                 .map(Box::new),
         });
     }
-    if !event.contains_key("exec") {
+    let Some(exec) = event.exec else {
         return Ok(Line::Other);
-    }
-    let seq = m
-        .get("seq_num")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| changed("seq_num"))?;
-    let v = Value::Object(m);
-    let start = start(&v).map_err(changed)?;
+    };
+    let seq = m.seq_num.ok_or_else(|| changed("seq_num"))?;
+    let start = start(m.time, m.process, exec).map_err(changed)?;
     Ok(Line::Exec {
         seq,
-        version: v.get("version").and_then(Value::as_u64),
+        version: m.version,
         start: Box::new(start),
     })
 }
@@ -1007,49 +1000,32 @@ pub fn line(bytes: &[u8]) -> Result<Line, String> {
 /// when a part it needs is missing or is not an absolute path: the filter writes such a line
 /// for an event whose shape it did not know.
 fn file(
-    m: &serde_json::Map<String, Value>,
-    event: &serde_json::Map<String, Value>,
+    time: Option<String>,
+    process: Option<RawProcess>,
+    e: RawFile,
     action: &'static str,
 ) -> Option<FileEvent> {
-    let e = event.get(action)?;
-    let path = |v: Option<&Value>| {
-        v.and_then(Value::as_str)
-            .filter(|p| p.starts_with('/'))
-            .map(str::to_string)
-    };
-    let process = m.get("process");
-    let has = |key: &str| process.and_then(|p| p.get(key)).is_some();
+    let path = |s: Option<String>| s.filter(|p| p.starts_with('/'));
+    let process = process?;
     Some(FileEvent {
-        timestamp: m.get("time")?.as_str()?.to_string(),
+        timestamp: time?,
         action,
-        path: path(e.get("destination"))?,
+        path: path(e.destination)?,
         source: match action {
-            "rename" => Some(path(e.get("source"))?),
+            "rename" => Some(path(e.source)?),
             _ => None,
         },
-        executable: path(process.and_then(|p| p.pointer("/executable/path")))?,
-        instigator: process.map(identity).unwrap_or_default(),
-        signing_id: text(process.and_then(|p| p.get("signing_id"))),
-        team_id: text(process.and_then(|p| p.get("team_id"))),
-        platform_binary: flag(process.and_then(|p| p.get("is_platform_binary"))),
-        codesigning_flags: process
-            .and_then(|p| p.get("codesigning_flags"))
-            .and_then(Value::as_i64),
+        executable: path(process.executable)?,
+        instigator: process.audit_token.into_identity(process.start_time),
+        signing_id: process.signing_id,
+        team_id: process.team_id,
+        platform_binary: process.is_platform_binary,
+        codesigning_flags: process.codesigning_flags,
         kept: kept(&[
-            (has("start_time"), IDENTITY),
-            (has("signing_id"), SIGNATURE),
+            (process.has_start_time, IDENTITY),
+            (process.has_signing_id, SIGNATURE),
         ]),
     })
-}
-
-/// A text, or absent for anything else.
-fn text(v: Option<&Value>) -> Option<String> {
-    v.and_then(Value::as_str).map(str::to_string)
-}
-
-/// True or false, or absent for anything else.
-fn flag(v: Option<&Value>) -> Option<bool> {
-    v.and_then(Value::as_bool)
 }
 
 /// Which of `KEEPS` a line's collector kept, from the keys the line holds: the filter that keeps
@@ -1084,137 +1060,503 @@ fn second_of(timestamp: &str, now: i64) -> i64 {
     instant(timestamp).map_or(now, |(secs, _)| secs)
 }
 
-/// Who a process eslogger describes is: the pid, pid version, users and groups of its
-/// `audit_token` and its `start_time`, each absent when the line does not give it as eslogger
-/// writes it.
-fn identity(process: &Value) -> Identity {
-    let token = process.get("audit_token");
-    let (pid, pid_version) = other_token(token);
-    let (user_id, users) = users(token);
-    Identity {
-        pid,
-        pid_version,
-        started: text(process.get("start_time")),
-        user_id,
-        users,
-    }
-}
-
-/// The effective user id and the other users and groups of an audit token, in either shape
-/// `token` reads: as an object, by `euid`, `ruid`, `egid` and `rgid`, or as the eight words of
-/// `audit_token_t`, the second to the fifth. Any other shape gives none, and fails nothing.
-fn users(v: Option<&Value>) -> (Option<i64>, Users) {
-    let [user, real_user, group, real_group] = match v {
-        Some(Value::Object(m)) => ["euid", "ruid", "egid", "rgid"].map(|k| m.get(k)),
-        Some(Value::Array(words)) if words.len() == 8 => [1, 3, 2, 4].map(|i| words.get(i)),
-        _ => [None; 4],
-    }
-    .map(|v| v.and_then(Value::as_i64));
-    (
-        user,
-        Users {
-            real_user_id: real_user,
-            group_id: group,
-            real_group_id: real_group,
-        },
-    )
-}
-
-/// The pid and pid version of an audit token that is not the one a program start needs: as an
-/// object, or as the eight words of `audit_token_t` (`token`); any other shape gives neither,
-/// and fails nothing.
-fn other_token(v: Option<&Value>) -> (Option<i64>, Option<i64>) {
-    match v {
-        Some(Value::Object(m)) => (
-            m.get("pid").and_then(Value::as_i64),
-            m.get("pidversion").and_then(Value::as_i64),
-        ),
-        Some(Value::Array(words)) if words.len() == 8 => (words[5].as_i64(), words[7].as_i64()),
-        _ => (None, None),
-    }
-}
-
 /// The program start an `exec` message describes, or the name of a field it needs and lacks.
-fn start(v: &Value) -> Result<ProcessStart, &'static str> {
+fn start(
+    time: Option<String>,
+    instigator: Option<RawProcess>,
+    exec: Option<RawExec>,
+) -> Result<ProcessStart, &'static str> {
     const ARGS: &str = "event.exec.args";
     const TOKEN: &str = "event.exec.target.audit_token";
-    let exec = v.pointer("/event/exec").ok_or("event.exec")?;
-    let target = exec.get("target").ok_or("event.exec.target")?;
-    let token = token(target.get("audit_token").ok_or(TOKEN)?).ok_or(TOKEN)?;
-    let instigator = v.get("process");
-    let has = |v: &Value, key: &str| v.get(key).is_some();
-    let (parent_pid, parent_version) = other_token(target.get("parent_audit_token"));
-    let (responsible_pid, responsible_version) = other_token(target.get("responsible_audit_token"));
+    let exec = exec.ok_or("event.exec.target")?;
+    let target = exec.target.ok_or("event.exec.target")?.ok_or(TOKEN)?;
+    let pid = target.audit_token.pid.ok_or(TOKEN)?;
+    let instigator = instigator.unwrap_or_default();
+    let (user_id, users) = target.audit_token.users();
     Ok(ProcessStart {
-        timestamp: text(v.get("time")).ok_or("time")?,
-        executable: text(target.pointer("/executable/path"))
+        timestamp: time.ok_or("time")?,
+        executable: target
+            .executable
             .ok_or("event.exec.target.executable.path")?,
-        args: exec
-            .get("args")
-            .and_then(Value::as_array)
-            .ok_or(ARGS)?
-            .iter()
-            .map(|a| a.as_str().map(str::to_string))
-            .collect::<Option<_>>()
-            .ok_or(ARGS)?,
-        parent_executable: text(v.pointer("/process/executable/path")),
-        working_directory: text(exec.pointer("/cwd/path")),
-        pid: token.0,
-        parent_pid: target.get("ppid").and_then(Value::as_i64),
-        user_id: token.1,
-        signing_id: text(target.get("signing_id")),
-        team_id: text(target.get("team_id")),
-        platform_binary: flag(target.get("is_platform_binary")),
+        args: exec.args.ok_or(ARGS)?,
+        parent_executable: instigator.executable,
+        working_directory: exec.cwd,
+        pid,
+        parent_pid: target.ppid,
+        user_id,
+        signing_id: target.signing_id,
+        team_id: target.team_id,
+        platform_binary: target.is_platform_binary,
         who: Box::new(Who {
-            pid_version: token.2,
-            started: text(target.get("start_time")),
-            parent: Identity {
-                pid: parent_pid,
-                pid_version: parent_version,
-                ..Identity::default()
-            },
-            instigator: instigator.map(identity).unwrap_or_default(),
-            script: text(exec.pointer("/script/path")),
-            codesigning_flags: target.get("codesigning_flags").and_then(Value::as_i64),
-            instigator_codesigning_flags: instigator
-                .and_then(|p| p.get("codesigning_flags"))
-                .and_then(Value::as_i64),
-            instigator_signing_id: text(instigator.and_then(|p| p.get("signing_id"))),
-            instigator_team_id: text(instigator.and_then(|p| p.get("team_id"))),
-            instigator_platform_binary: flag(instigator.and_then(|p| p.get("is_platform_binary"))),
-            users: users(target.get("audit_token")).1,
-            responsible: Identity {
-                pid: responsible_pid,
-                pid_version: responsible_version,
-                ..Identity::default()
-            },
-            process_group: target.get("group_id").and_then(Value::as_i64),
+            pid_version: target.audit_token.pid_version,
+            started: target.start_time,
+            parent: target.parent_audit_token.pid_identity(),
+            instigator: instigator.audit_token.into_identity(instigator.start_time),
+            script: exec.script,
+            codesigning_flags: target.codesigning_flags,
+            instigator_codesigning_flags: instigator.codesigning_flags,
+            instigator_signing_id: instigator.signing_id,
+            instigator_team_id: instigator.team_id,
+            instigator_platform_binary: instigator.is_platform_binary,
+            users,
+            responsible: target.responsible_audit_token.pid_identity(),
+            process_group: target.group_id,
         }),
         kept: kept(&[
-            (has(target, "start_time"), IDENTITY),
-            (has(exec, "script"), SCRIPT),
-            (has(target, "codesigning_flags"), SIGNATURE),
+            (target.has_start_time, IDENTITY),
+            (exec.has_script, SCRIPT),
+            (target.has_codesigning_flags, SIGNATURE),
         ]),
         parent_seen: None,
         responsible_program: None,
     })
 }
 
-/// The pid, effective user id and pid version of an audit token. `eslogger` writes it as an
-/// object with named fields, and in some builds as the eight words of `audit_token_t`, in the
-/// order OpenBSM's `audit_token_to_*` read them: auid, euid, egid, ruid, rgid, pid, asid,
-/// pidversion. Mullvad's parser accepts both the same way.
-fn token(v: &Value) -> Option<(i64, Option<i64>, Option<i64>)> {
-    match v {
-        Value::Object(m) => Some((
-            m.get("pid")?.as_i64()?,
-            m.get("euid").and_then(Value::as_i64),
-            m.get("pidversion").and_then(Value::as_i64),
-        )),
-        Value::Array(words) if words.len() == 8 => {
-            Some((words[5].as_i64()?, words[1].as_i64(), words[7].as_i64()))
+/// A JSON object key, borrowed from the input slice whenever it contains no escape sequences.
+struct JsonKey<'de>(Cow<'de, str>);
+
+impl<'de> Deserialize<'de> for JsonKey<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = JsonKey<'de>;
+            #[allow(clippy::unit_arg)]
+            fn expecting(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                Ok(Default::default())
+            }
+            fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(JsonKey(Cow::Borrowed(v)))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(JsonKey(Cow::Owned(v.to_owned())))
+            }
         }
-        _ => None,
+        d.deserialize_str(V)
+    }
+}
+
+/// Reads one JSON kind into `Out`, skipping any other valid JSON value as `Out::default()` so a
+/// mismatched type on a field leaves it absent instead of making the line `Line::Unreadable`.
+trait JsonKind<'de>: Sized {
+    type Out: Default;
+    fn bool(self, _: bool) -> Self::Out {
+        Default::default()
+    }
+    fn i64(self, _: i64) -> Self::Out {
+        Default::default()
+    }
+    fn u64(self, _: u64) -> Self::Out {
+        Default::default()
+    }
+    fn str(self, _: &str) -> Self::Out {
+        Default::default()
+    }
+    fn seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Out, A::Error> {
+        while seq.next_element::<SkipJson>()?.is_some() {}
+        Ok(Default::default())
+    }
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        while map.next_entry::<SkipJson, SkipJson>()?.is_some() {}
+        Ok(Default::default())
+    }
+}
+
+/// Validates and discards a JSON value through `deserialize_any` (rather than `IgnoredAny`'s raw
+/// skip path) so lone UTF-16 surrogates, out-of-range floats and excess nesting return `Unreadable`
+/// just as `serde_json::Value` did, with zero heap allocations.
+#[derive(Default)]
+struct SkipJson;
+impl<'de> JsonKind<'de> for SkipJson {
+    type Out = ();
+}
+impl<'de> Deserialize<'de> for SkipJson {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Forgiving(SkipJson).deserialize(d).map(|()| SkipJson)
+    }
+}
+
+struct Forgiving<K>(K);
+
+impl<'de, K: JsonKind<'de>> Visitor<'de> for Forgiving<K> {
+    type Value = K::Out;
+    #[allow(clippy::unit_arg)]
+    fn expecting(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(Default::default())
+    }
+    fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+        Ok(self.0.bool(v))
+    }
+    fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+        Ok(self.0.i64(v))
+    }
+    fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(self.0.u64(v))
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(Default::default())
+    }
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(self.0.str(v))
+    }
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(Default::default())
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        self.0.seq(seq)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        self.0.map(map)
+    }
+}
+
+impl<'de, K: JsonKind<'de>> DeserializeSeed<'de> for Forgiving<K> {
+    type Value = K::Out;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+struct OptStr;
+impl<'de> JsonKind<'de> for OptStr {
+    type Out = Option<String>;
+    fn str(self, v: &str) -> Self::Out {
+        Some(v.to_owned())
+    }
+}
+
+struct OptBool;
+impl<'de> JsonKind<'de> for OptBool {
+    type Out = Option<bool>;
+    fn bool(self, v: bool) -> Self::Out {
+        Some(v)
+    }
+}
+
+struct OptU64;
+impl<'de> JsonKind<'de> for OptU64 {
+    type Out = Option<u64>;
+    fn u64(self, v: u64) -> Self::Out {
+        Some(v)
+    }
+}
+
+struct OptI64;
+impl<'de> JsonKind<'de> for OptI64 {
+    type Out = Option<i64>;
+    fn i64(self, v: i64) -> Self::Out {
+        Some(v)
+    }
+    fn u64(self, v: u64) -> Self::Out {
+        i64::try_from(v).ok()
+    }
+}
+
+/// An object carrying a string `"path"` field (such as `executable`, `cwd` or `script`).
+struct PathField;
+impl<'de> JsonKind<'de> for PathField {
+    type Out = Option<String>;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut path = None;
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            if k.0 == "path" {
+                path = map.next_value_seed(Forgiving(OptStr))?;
+            } else {
+                map.next_value::<SkipJson>()?;
+            }
+        }
+        Ok(path)
+    }
+}
+
+/// An array of strings (`event.exec.args`); any non-string element makes the whole list absent.
+struct OptArgs;
+impl<'de> JsonKind<'de> for OptArgs {
+    type Out = Option<Vec<String>>;
+    fn seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Out, A::Error> {
+        let mut args = Some(Vec::new());
+        while let Some(a) = seq.next_element_seed(Forgiving(OptStr))? {
+            match (&mut args, a) {
+                (Some(list), Some(s)) => list.push(s),
+                _ => args = None,
+            }
+        }
+        Ok(args)
+    }
+}
+
+/// The fields this reader takes from an audit token, parsed from either the named-field object or
+/// the eight words of `audit_token_t` (auid, euid, egid, ruid, rgid, pid, asid, pidversion).
+/// Mullvad's parser accepts both the same way.
+#[derive(Clone, Copy, Default)]
+struct RawToken {
+    pid: Option<i64>,
+    euid: Option<i64>,
+    ruid: Option<i64>,
+    egid: Option<i64>,
+    rgid: Option<i64>,
+    pid_version: Option<i64>,
+}
+
+impl RawToken {
+    fn into_identity(self, started: Option<String>) -> Identity {
+        let (user_id, users) = self.users();
+        Identity {
+            pid: self.pid,
+            pid_version: self.pid_version,
+            started,
+            user_id,
+            users,
+        }
+    }
+
+    fn pid_identity(self) -> Identity {
+        Identity {
+            pid: self.pid,
+            pid_version: self.pid_version,
+            ..Identity::default()
+        }
+    }
+
+    fn users(&self) -> (Option<i64>, Users) {
+        (
+            self.euid,
+            Users {
+                real_user_id: self.ruid,
+                group_id: self.egid,
+                real_group_id: self.rgid,
+            },
+        )
+    }
+}
+
+struct OptToken;
+impl<'de> JsonKind<'de> for OptToken {
+    type Out = RawToken;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut t = RawToken::default();
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            match k.0.as_ref() {
+                "pid" => t.pid = map.next_value_seed(Forgiving(OptI64))?,
+                "euid" => t.euid = map.next_value_seed(Forgiving(OptI64))?,
+                "ruid" => t.ruid = map.next_value_seed(Forgiving(OptI64))?,
+                "egid" => t.egid = map.next_value_seed(Forgiving(OptI64))?,
+                "rgid" => t.rgid = map.next_value_seed(Forgiving(OptI64))?,
+                "pidversion" => t.pid_version = map.next_value_seed(Forgiving(OptI64))?,
+                _ => {
+                    map.next_value::<SkipJson>()?;
+                }
+            }
+        }
+        Ok(t)
+    }
+    fn seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Out, A::Error> {
+        let mut words = [None; 8];
+        let mut len = 0usize;
+        while let Some(v) = seq.next_element_seed(Forgiving(OptI64))? {
+            if let Some(slot) = words.get_mut(len) {
+                *slot = v;
+            }
+            len += 1;
+        }
+        if len != 8 {
+            return Ok(RawToken::default());
+        }
+        Ok(RawToken {
+            euid: words[1],
+            egid: words[2],
+            ruid: words[3],
+            rgid: words[4],
+            pid: words[5],
+            pid_version: words[7],
+        })
+    }
+}
+
+#[derive(Default)]
+struct RawFile {
+    destination: Option<String>,
+    source: Option<String>,
+}
+
+struct OptFile;
+impl<'de> JsonKind<'de> for OptFile {
+    type Out = Option<RawFile>;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut f = RawFile::default();
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            match k.0.as_ref() {
+                "destination" => f.destination = map.next_value_seed(Forgiving(OptStr))?,
+                "source" => f.source = map.next_value_seed(Forgiving(OptStr))?,
+                _ => {
+                    map.next_value::<SkipJson>()?;
+                }
+            }
+        }
+        Ok(Some(f))
+    }
+}
+
+#[derive(Default)]
+struct RawProcess {
+    executable: Option<String>,
+    audit_token: RawToken,
+    parent_audit_token: RawToken,
+    responsible_audit_token: RawToken,
+    ppid: Option<i64>,
+    group_id: Option<i64>,
+    signing_id: Option<String>,
+    team_id: Option<String>,
+    is_platform_binary: Option<bool>,
+    codesigning_flags: Option<i64>,
+    start_time: Option<String>,
+    has_start_time: bool,
+    has_signing_id: bool,
+    has_codesigning_flags: bool,
+}
+
+struct OptProcess;
+impl<'de> JsonKind<'de> for OptProcess {
+    type Out = Option<RawProcess>;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut p = RawProcess::default();
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            match k.0.as_ref() {
+                "executable" => p.executable = map.next_value_seed(Forgiving(PathField))?,
+                "audit_token" => p.audit_token = map.next_value_seed(Forgiving(OptToken))?,
+                "parent_audit_token" => {
+                    p.parent_audit_token = map.next_value_seed(Forgiving(OptToken))?;
+                }
+                "responsible_audit_token" => {
+                    p.responsible_audit_token = map.next_value_seed(Forgiving(OptToken))?;
+                }
+                "ppid" => p.ppid = map.next_value_seed(Forgiving(OptI64))?,
+                "group_id" => p.group_id = map.next_value_seed(Forgiving(OptI64))?,
+                "signing_id" => {
+                    p.has_signing_id = true;
+                    p.signing_id = map.next_value_seed(Forgiving(OptStr))?;
+                }
+                "team_id" => p.team_id = map.next_value_seed(Forgiving(OptStr))?,
+                "is_platform_binary" => {
+                    p.is_platform_binary = map.next_value_seed(Forgiving(OptBool))?;
+                }
+                "codesigning_flags" => {
+                    p.has_codesigning_flags = true;
+                    p.codesigning_flags = map.next_value_seed(Forgiving(OptI64))?;
+                }
+                "start_time" => {
+                    p.has_start_time = true;
+                    p.start_time = map.next_value_seed(Forgiving(OptStr))?;
+                }
+                _ => {
+                    map.next_value::<SkipJson>()?;
+                }
+            }
+        }
+        Ok(Some(p))
+    }
+}
+
+#[derive(Default)]
+struct RawExec {
+    target: Option<Option<RawProcess>>,
+    args: Option<Vec<String>>,
+    cwd: Option<String>,
+    has_script: bool,
+    script: Option<String>,
+}
+
+struct OptExec;
+impl<'de> JsonKind<'de> for OptExec {
+    type Out = Option<RawExec>;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut e = RawExec::default();
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            match k.0.as_ref() {
+                "target" => e.target = Some(map.next_value_seed(Forgiving(OptProcess))?),
+                "args" => e.args = map.next_value_seed(Forgiving(OptArgs))?,
+                "cwd" => e.cwd = map.next_value_seed(Forgiving(PathField))?,
+                "script" => {
+                    e.has_script = true;
+                    e.script = map.next_value_seed(Forgiving(PathField))?;
+                }
+                _ => {
+                    map.next_value::<SkipJson>()?;
+                }
+            }
+        }
+        Ok(Some(e))
+    }
+}
+
+#[derive(Default)]
+struct RawEvent {
+    files: [Option<Option<RawFile>>; FILE_KINDS.len()],
+    exec: Option<Option<RawExec>>,
+}
+
+struct OptEvent;
+impl<'de> JsonKind<'de> for OptEvent {
+    type Out = Option<RawEvent>;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut e = RawEvent::default();
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            match k.0.as_ref() {
+                "create" => e.files[0] = Some(map.next_value_seed(Forgiving(OptFile))?),
+                "rename" => e.files[1] = Some(map.next_value_seed(Forgiving(OptFile))?),
+                "exec" => e.exec = Some(map.next_value_seed(Forgiving(OptExec))?),
+                _ => {
+                    map.next_value::<SkipJson>()?;
+                }
+            }
+        }
+        Ok(Some(e))
+    }
+}
+
+#[derive(Default)]
+struct RawLine {
+    unreadable: Option<bool>,
+    schema_version: Option<u64>,
+    seq_num: Option<u64>,
+    version: Option<u64>,
+    time: Option<String>,
+    event: Option<Option<RawEvent>>,
+    process: Option<RawProcess>,
+}
+
+impl<'de> Deserialize<'de> for RawLine {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = RawLine;
+            #[allow(clippy::unit_arg)]
+            fn expecting(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                Ok(Default::default())
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut line = RawLine::default();
+                while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+                    match k.0.as_ref() {
+                        "unreadable" => {
+                            line.unreadable = map.next_value_seed(Forgiving(OptBool))?;
+                        }
+                        "schema_version" => {
+                            line.schema_version = map.next_value_seed(Forgiving(OptU64))?;
+                        }
+                        "seq_num" => line.seq_num = map.next_value_seed(Forgiving(OptU64))?,
+                        "version" => line.version = map.next_value_seed(Forgiving(OptU64))?,
+                        "time" => line.time = map.next_value_seed(Forgiving(OptStr))?,
+                        "event" => line.event = Some(map.next_value_seed(Forgiving(OptEvent))?),
+                        "process" => line.process = map.next_value_seed(Forgiving(OptProcess))?,
+                        _ => {
+                            map.next_value::<SkipJson>()?;
+                        }
+                    }
+                }
+                Ok(line)
+            }
+        }
+        d.deserialize_map(V)
     }
 }
 
@@ -8418,5 +8760,262 @@ mod tests {
         let left = before(&crate::store::open(&path).unwrap()).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(left, None);
+    }
+
+    #[test]
+    fn line_reader_matches_json_semantics_for_duplicates_wrong_types_nulls_and_tokens() {
+        // Non-objects, trailing garbage, and malformed syntax inside skipped/wrong-type values.
+        for bad in [
+            b"".as_slice(),
+            b"123",
+            b"[1,2]",
+            b"\"text\"",
+            b"true",
+            b"null",
+            b"{} trailing",
+            b"{\"schema_version\":1,\"event\":{\"exec\":{\"target\":{\"signing_id\":[1,}}}}",
+            b"{\"schema_version\":1,\"event\":{\"exec\":{\"target\":{\"signing_id\":{\"a\":}}}}}",
+        ] {
+            assert_eq!(
+                line(bad),
+                Ok(Line::Unreadable),
+                "{:?}",
+                std::str::from_utf8(bad)
+            );
+        }
+
+        // Marker requires exact boolean true and absent `event` key (`"event": null` is present).
+        assert_eq!(line(br#"{"unreadable":true}"#), Ok(Line::Marker));
+        for non_marker in [
+            br#"{"unreadable":true,"event":null}"#.as_slice(),
+            br#"{"unreadable":"true"}"#,
+            br#"{"unreadable":1}"#,
+            br#"{"unreadable":true,"unreadable":false}"#,
+        ] {
+            let err = line(non_marker).unwrap_err();
+            assert!(err.contains("schema_version"), "{err}");
+        }
+        assert!(
+            line(br#"{"schema_version":1,"event":null}"#)
+                .unwrap_err()
+                .contains("an event")
+        );
+
+        // `"create": null` / `"rename": null` are still file lines with `event: None`;
+        // `"exec": null` and `"exec": {}` lack `event.exec.target`, while `"target": null`
+        // passes the target check and lacks `event.exec.target.audit_token`.
+        assert_eq!(
+            line(br#"{"schema_version":1,"seq_num":4,"event":{"create":null}}"#),
+            Ok(Line::File {
+                kind: 0,
+                seq: Some(4),
+                event: None,
+            })
+        );
+        assert_eq!(
+            line(br#"{"schema_version":1,"seq_num":5,"event":{"rename":null}}"#),
+            Ok(Line::File {
+                kind: 1,
+                seq: Some(5),
+                event: None,
+            })
+        );
+        assert!(
+            line(br#"{"schema_version":1,"seq_num":1,"event":{"exec":null}}"#)
+                .unwrap_err()
+                .contains("event.exec.target")
+        );
+        assert!(
+            line(br#"{"schema_version":1,"seq_num":1,"event":{"exec":{}}}"#)
+                .unwrap_err()
+                .contains("event.exec.target")
+        );
+        assert!(
+            line(br#"{"schema_version":1,"seq_num":1,"event":{"exec":{"target":null}}}"#)
+                .unwrap_err()
+                .contains("event.exec.target.audit_token")
+        );
+
+        // Duplicate keys (last-wins), escaped keys, `null` MARKS keys, and wrong-typed optional
+        // fields parse cleanly without turning into `Line::Unreadable`.
+        let dup_and_wrong = br#"{
+            "a\"b": 1,
+            "\u0073chema_version": 2,
+            "schema_version": 1,
+            "seq_num": 1,
+            "seq_num": 9,
+            "version": -1,
+            "time": "2026-10-04T00:00:02Z",
+            "process": 42,
+            "event": {
+                "exec": {
+                    "args": [1],
+                    "args": ["tool", "-v"],
+                    "cwd": 7,
+                    "script": null,
+                    "target": {
+                        "executable": {"ignored": 1, "path": "/old", "path": "/usr/bin/tool"},
+                        "audit_token": {"\u0070id": 1, "pid": 77, "euid": 501, "ruid": 502, "egid": 20, "rgid": 21, "pidversion": 3, "extra": true},
+                        "parent_audit_token": "bad",
+                        "responsible_audit_token": [1, 2, 3, 4, 5, 6, 7],
+                        "ppid": -5,
+                        "group_id": 1.5,
+                        "signing_id": [1, 2],
+                        "team_id": {"k": 1},
+                        "is_platform_binary": "yes",
+                        "start_time": null,
+                        "codesigning_flags": 9223372036854775808
+                    }
+                }
+            }
+        }"#;
+        let Ok(Line::Exec {
+            seq,
+            version,
+            start,
+        }) = line(dup_and_wrong)
+        else {
+            panic!("expected Line::Exec");
+        };
+        assert_eq!(seq, 9);
+        assert_eq!(version, None);
+        assert_eq!(start.executable, "/usr/bin/tool");
+        assert_eq!(start.args, vec!["tool", "-v"]);
+        assert_eq!(start.pid, 77);
+        assert_eq!(start.parent_pid, Some(-5));
+        assert_eq!(start.user_id, Some(501));
+        assert_eq!(start.who.pid_version, Some(3));
+        assert_eq!(start.who.users.real_user_id, Some(502));
+        assert_eq!(start.who.users.group_id, Some(20));
+        assert_eq!(start.who.users.real_group_id, Some(21));
+        assert_eq!(start.who.process_group, None);
+        assert_eq!(start.signing_id, None);
+        assert_eq!(start.team_id, None);
+        assert_eq!(start.platform_binary, None);
+        assert_eq!(start.working_directory, None);
+        assert_eq!(start.who.codesigning_flags, None);
+        assert_eq!(start.who.started, None);
+        assert_eq!(start.who.script, None);
+        assert_eq!(start.who.parent, Identity::default());
+        assert_eq!(start.who.responsible, Identity::default());
+        assert_eq!(start.kept, IDENTITY | SCRIPT | SIGNATURE);
+
+        // 8-word array `audit_token` shape vs wrong lengths (7 and 9 words).
+        let arr_token = br#"{
+            "schema_version": 1,
+            "seq_num": 2,
+            "time": "2026-10-04T00:00:02Z",
+            "event": {
+                "exec": {
+                    "args": ["tool"],
+                    "target": {
+                        "executable": {"path": "/usr/bin/tool"},
+                        "audit_token": [0, 501, 20, 502, 21, 99, 100, 7],
+                        "parent_audit_token": [0, 0, 0, 0, 0, 10, 0, 2],
+                        "responsible_audit_token": [0, 0, 0, 0, 0, 11, 0, 3, 999]
+                    }
+                }
+            }
+        }"#;
+        let Ok(Line::Exec { start, .. }) = line(arr_token) else {
+            panic!("expected Line::Exec for 8-word audit_token");
+        };
+        assert_eq!(start.pid, 99);
+        assert_eq!(start.user_id, Some(501));
+        assert_eq!(start.who.pid_version, Some(7));
+        assert_eq!(start.who.users.real_user_id, Some(502));
+        assert_eq!(start.who.users.group_id, Some(20));
+        assert_eq!(start.who.users.real_group_id, Some(21));
+        assert_eq!(start.who.parent.pid, Some(10));
+        assert_eq!(start.who.parent.pid_version, Some(2));
+        assert_eq!(start.who.responsible, Identity::default());
+        assert_eq!(start.kept, 0);
+
+        // Wrong-typed required fields return the exact missing-field errors, never Unreadable.
+        for (expected, raw) in [
+            (
+                "seq_num",
+                r#"{"schema_version":1,"seq_num":-1,"time":"2026-10-04T00:00:02Z","event":{"exec":{"args":[],"target":{"executable":{"path":"/a"},"audit_token":{"pid":1}}}}}"#,
+            ),
+            (
+                "seq_num",
+                r#"{"schema_version":1,"seq_num":"1","time":"2026-10-04T00:00:02Z","event":{"exec":{"args":[],"target":{"executable":{"path":"/a"},"audit_token":{"pid":1}}}}}"#,
+            ),
+            (
+                "time",
+                r#"{"schema_version":1,"seq_num":1,"time":42,"event":{"exec":{"args":[],"target":{"executable":{"path":"/a"},"audit_token":{"pid":1}}}}}"#,
+            ),
+            (
+                "event.exec.target.executable.path",
+                r#"{"schema_version":1,"seq_num":1,"time":"2026-10-04T00:00:02Z","event":{"exec":{"args":[],"target":{"executable":7,"audit_token":{"pid":1}}}}}"#,
+            ),
+            (
+                "event.exec.args",
+                r#"{"schema_version":1,"seq_num":1,"time":"2026-10-04T00:00:02Z","event":{"exec":{"args":["ok",2],"target":{"executable":{"path":"/a"},"audit_token":{"pid":1}}}}}"#,
+            ),
+            (
+                "event.exec.args",
+                r#"{"schema_version":1,"seq_num":1,"time":"2026-10-04T00:00:02Z","event":{"exec":{"args":"nope","target":{"executable":{"path":"/a"},"audit_token":{"pid":1}}}}}"#,
+            ),
+            (
+                "event.exec.target.audit_token",
+                r#"{"schema_version":1,"seq_num":1,"time":"2026-10-04T00:00:02Z","event":{"exec":{"args":[],"target":{"executable":{"path":"/a"},"audit_token":[0,1,2,3,4,5,6]}}}}"#,
+            ),
+            (
+                "event.exec.target.audit_token",
+                r#"{"schema_version":1,"seq_num":1,"time":"2026-10-04T00:00:02Z","event":{"exec":{"args":[],"target":{"executable":{"path":"/a"},"audit_token":[0,1,2,3,4,"bad",6,7]}}}}"#,
+            ),
+        ] {
+            let err = line(raw.as_bytes()).unwrap_err();
+            assert!(err.contains(expected), "{expected}: {err}");
+        }
+
+        // File event duplicate keys and `null` MARKS keys (`start_time`, `signing_id`).
+        let file_dup = br#"{
+            "schema_version": 1,
+            "seq_num": 3,
+            "time": "2026-10-04T00:00:02Z",
+            "process": {
+                "executable": {"path": "/usr/bin/touch"},
+                "start_time": null,
+                "signing_id": "first",
+                "signing_id": null
+            },
+            "event": {
+                "create": {"ignored": 1, "destination": "/tmp/a", "destination": "/tmp/b"}
+            }
+        }"#;
+        let Ok(Line::File {
+            kind: 0,
+            seq: Some(3),
+            event: Some(ev),
+        }) = line(file_dup)
+        else {
+            panic!("expected Line::File");
+        };
+        assert_eq!(ev.path, "/tmp/b");
+        assert_eq!(ev.signing_id, None);
+        assert_eq!(ev.instigator.started, None);
+        assert_eq!(ev.kept, IDENTITY | SIGNATURE);
+
+        // Duplicate `create` overwritten by `null` yields `event: None`.
+        assert_eq!(
+            line(br#"{"schema_version":1,"seq_num":3,"time":"2026-10-04T00:00:02Z","process":{"executable":{"path":"/usr/bin/touch"}},"event":{"create":{"destination":"/tmp/a"},"create":null}}"#),
+            Ok(Line::File {
+                kind: 0,
+                seq: Some(3),
+                event: None,
+            })
+        );
+
+        // Ignored fields and wrong-typed containers still reject lone UTF-16 surrogates and
+        // out-of-range floats as `Line::Unreadable`.
+        for unreadable in [
+            &br#"{"schema_version":1,"event":{"fork":{"note":"\uD800"}}}"#[..],
+            br#"{"unreadable":true,"extra":1e309}"#,
+            br#"{"schema_version":1,"seq_num":[1e309],"event":{"exec":{}}}"#,
+        ] {
+            assert_eq!(line(unreadable), Ok(Line::Unreadable));
+        }
     }
 }
