@@ -1,15 +1,16 @@
 //! The summary's section "Attack techniques watched", under the masthead: the ATT&CK techniques
-//! for macOS, a row for each tactic in the matrix's order, in two columns. A row has the tactic's
-//! name, how many of its techniques are watched, and a square for every technique of it, watched
-//! or not, a sub-technique counted as its parent. A technique that serves several tactics has a
-//! square in each.
+//! for macOS watched, matched or named by an open finding here, a row for each tactic with at
+//! least one shown technique in the matrix's order, in two columns. A row has the tactic's name,
+//! how many of its techniques are watched, and a square for each shown technique, a sub-technique
+//! counted as its parent. Unwatched techniques with no recent match or open finding are omitted.
+//! A technique that serves several tactics has a square in each.
 //!
 //! A square's state, the most telling first (`State`): an open finding that needs the person now
 //! names it; an open finding to look at names it; a rule matched it this week; a rule watching now
-//! names it; no rule watching now names it. Watched is a neutral colour and never green: one narrow
-//! rule and ten rules draw the same square, and green would read as safe from it. What is not
-//! watched is an empty square, so a row shows all of its tactic. The section counts techniques
-//! watched and gives no share of the matrix.
+//! names it. Watched is a neutral colour and never green: one narrow rule and ten rules draw the
+//! same square, and green would read as safe from it. Alert squares (`now` and `look`) render as
+//! native `#open` links so clicking or pressing Enter switches the findings table to Open even
+//! without JavaScript. The section counts techniques watched and gives no share of the matrix.
 //!
 //! Whose rules. A published rule watches a technique only while the status says it watches
 //! (`happens::drawn`): checked in full, the level running, and not named among the rules that do
@@ -22,9 +23,10 @@
 //! technique) and the one `immunity finding <id>` gives as its `technique_text`. Its tier is
 //! `FindingRef.urgent`, as the findings table groups the open ones.
 //!
-//! Under the grid a readout of fixed height says what a square is. The page's one script
-//! (`src/happens.js`) sets it as text from the square's title, data and row. Without the script
-//! every square has its id, name, state and whose rules watch it as its title, also its name.
+//! Under the grid a readout of fixed height says what a square is while pointed at or focused.
+//! The page's one script (`src/happens.js`) sets it as text from the square's title, data and
+//! row, without sticky pinning. Without the script every square has its id, name, state and whose
+//! rules watch it as its title, also its accessible name.
 //!
 //! The list of techniques is MITRE's, `rules/attack/macos.json` with its NOTICE, compiled in,
 //! each with the first sentence of MITRE's description of it. Text from that file and from rules
@@ -118,13 +120,7 @@ pub(crate) enum State {
 }
 
 impl State {
-    const ALL: [State; 5] = [
-        State::Now,
-        State::Look,
-        State::Matched,
-        State::Watched,
-        State::NotWatched,
-    ];
+    const SHOWN: [State; 4] = [State::Now, State::Look, State::Matched, State::Watched];
 
     fn class(self) -> &'static str {
         match self {
@@ -225,25 +221,27 @@ pub(crate) fn known<'a>(
     out
 }
 
-/// Every tactic of the matrix with a square for each of its techniques, in its state, the most
-/// telling first and then by id.
+/// Every tactic of the matrix with watched or matched/alerting techniques, in its state, the most
+/// telling first and then by id. Empty tactics and unwatched techniques are omitted so the grid
+/// shows only what Immunity watches here.
 pub(crate) fn grid<'a>(
     attack: &'a Attack,
     known: &BTreeMap<&str, Known>,
 ) -> Vec<(&'a Tactic, Vec<(&'a str, State)>)> {
     let none = Known::default();
     (attack.tactics.iter())
-        .map(|t| {
+        .filter_map(|t| {
             let mut squares: Vec<(&str, State)> = (t.techniques.iter())
-                .map(|tech| {
-                    (
-                        tech.as_str(),
-                        known.get(tech.as_str()).unwrap_or(&none).state(),
-                    )
+                .filter_map(|tech| {
+                    let s = known.get(tech.as_str()).unwrap_or(&none).state();
+                    (s != State::NotWatched).then_some((tech.as_str(), s))
                 })
                 .collect();
+            if squares.is_empty() {
+                return None;
+            }
             squares.sort_by_key(|(tech, s)| (*s, *tech));
-            (t, squares)
+            Some((t, squares))
         })
         .collect()
 }
@@ -294,40 +292,46 @@ pub(crate) fn draw(out: &mut String, known: &BTreeMap<&str, Known>, off: Option<
     if let Some(state) = off {
         writeln!(
             out,
-            "<p class=\"tqo\"><strong>Program starts: {}.</strong> No published rule is watching now, so only the techniques Immunity Core's own rules name are drawn as watched.</p>",
+            "<p class=\"tqo\"><strong>Program starts: {}.</strong> No published rule is watching now, so only techniques Immunity Core's own rules watch, recent matches or open findings are shown.</p>",
             esc(state)
         )?;
     }
-    out.push_str("<ul class=\"tql\">");
-    for s in State::ALL {
-        write!(
-            out,
-            "<li><span class=\"tq {}\" aria-hidden=\"true\"></span>{}</li>",
-            s.class(),
-            super::capital(s.word())
-        )?;
-    }
-    out.push_str("</ul>\n<div class=\"tqg\">\n");
     let grid = grid(attack, known);
-    for column in grid.chunks(grid.len().div_ceil(2).max(1)) {
-        out.push_str("<div class=\"tqc\">\n");
-        for (tactic, squares) in column {
-            let n = squares.iter().filter(|(t, _)| of(t).watched()).count();
+    if grid.is_empty() {
+        out.push_str(
+            "<p class=\"empty\">No watched techniques, recent activity or open findings to show here.</p>\n",
+        );
+    } else {
+        out.push_str("<ul class=\"tql\">");
+        for s in State::SHOWN {
             write!(
                 out,
-                "<div class=\"tqt\"><span class=\"tqn\">{}</span><span class=\"tqk\" title=\"{}\">{n}</span><span class=\"tqs\">",
-                Name::of(&tactic.name).html(),
-                counted(n as i64, "technique watched", "techniques watched")
+                "<li><span class=\"tq {}\" aria-hidden=\"true\"></span>{}</li>",
+                s.class(),
+                super::capital(s.word())
             )?;
-            for (tech, s) in squares {
-                square(out, tech, *s, of(tech))?;
+        }
+        out.push_str("</ul>\n<div class=\"tqg\">\n");
+        for column in grid.chunks(grid.len().div_ceil(2).max(1)) {
+            out.push_str("<div class=\"tqc\">\n");
+            for (tactic, squares) in column {
+                let n = squares.iter().filter(|(t, _)| of(t).watched()).count();
+                write!(
+                    out,
+                    "<div class=\"tqt\"><span class=\"tqn\">{}</span><span class=\"tqk\" title=\"{}\">{n}</span><span class=\"tqs\">",
+                    Name::of(&tactic.name).html(),
+                    counted(n as i64, "technique watched", "techniques watched")
+                )?;
+                for (tech, s) in squares {
+                    square(out, tech, *s, of(tech))?;
+                }
+                out.push_str("</span></div>\n");
             }
-            out.push_str("</span></div>\n");
+            out.push_str("</div>\n");
         }
         out.push_str("</div>\n");
+        readout(out)?;
     }
-    out.push_str("</div>\n");
-    readout(out)?;
     // The techniques the rules name are the rules' words: each through the printer.
     let outside: Vec<String> = (known.keys())
         .filter(|t| !attack.names.contains_key(**t))
@@ -352,7 +356,7 @@ pub(crate) fn draw(out: &mut String, known: &BTreeMap<&str, Known>, off: Option<
 /// The readout under the grid, of fixed height: what the squares are, until the script sets in
 /// it what a square pointed at or focused says. Its lines are named for the script.
 fn readout(out: &mut String) -> Out {
-    out.push_str("<div class=\"tqr\" aria-live=\"polite\"><p data-r=\"t\">Each square is one ATT&amp;CK technique for macOS, in each tactic it serves.</p><p data-r=\"s\">A square's title says what it is, its state and whose rules watch it.</p><p class=\"tqd\" data-r=\"d\"></p><span class=\"tqp\" hidden>Kept: click it again or press Esc</span></div>\n");
+    out.push_str("<div class=\"tqr\" aria-live=\"polite\"><p data-r=\"t\">Each square is a watched ATT&amp;CK technique for macOS, or one with recent activity or an open finding; unwatched techniques are omitted.</p><p data-r=\"s\">A square's title says what it is, its state and whose rules watch it.</p><p class=\"tqd\" data-r=\"d\"></p></div>\n");
     Ok(())
 }
 
@@ -397,14 +401,25 @@ fn square(out: &mut String, tech: &str, s: State, k: &Known) -> Out {
     let name = attack.names.get(tech).map_or("", String::as_str);
     let about = attack.about.get(tech).map_or("", String::as_str);
     let (t, n) = (attr(tech), attr(name));
-    write!(
-        out,
-        "<span class=\"tq {}\" role=\"img\" title=\"{t} {n}: {} · {}\" data-t=\"{t}\" data-n=\"{n}\" data-d=\"{}\"></span>",
-        s.class(),
-        esc(&said(s, k)),
-        esc(&who(k)),
-        attr(about)
-    )?;
+    if matches!(s, State::Now | State::Look) {
+        write!(
+            out,
+            "<a class=\"tq {}\" href=\"#open\" title=\"{t} {n}: {} · {} · open findings\" data-t=\"{t}\" data-n=\"{n}\" data-d=\"{}\"></a>",
+            s.class(),
+            esc(&said(s, k)),
+            esc(&who(k)),
+            attr(about)
+        )?;
+    } else {
+        write!(
+            out,
+            "<span class=\"tq {}\" role=\"img\" title=\"{t} {n}: {} · {}\" data-t=\"{t}\" data-n=\"{n}\" data-d=\"{}\"></span>",
+            s.class(),
+            esc(&said(s, k)),
+            esc(&who(k)),
+            attr(about)
+        )?;
+    }
     Ok(())
 }
 

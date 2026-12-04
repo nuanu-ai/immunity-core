@@ -6,6 +6,10 @@ Immunity Core has no numbered release yet. Entries go by the day a change reache
 
 ## Unreleased
 
+### Changed
+
+- `immunity view` aligns its palette, surfaces, cards, typography and ATT&CK matrix with the Immunity app's v11.2 design system: the matrix now shows only watched, recently matched or alerting techniques without unwatched outlines or sticky pinning, and alert squares render as `#open` links to the open findings tab.
+
 ### Added
 
 - A program start in `immunity matches` and in a finding's evidence (`immunity finding <id>`) carries `responsible_program_text`, the program of the process macOS holds responsible that the evaluator found when it read the line and that rules read as a stand-in for Elastic's effective parent. `immunity finding <id>` shows it on a `Responsible` line beside `Started by` when kept. It is absent when not found and in rows and evidence kept before 1.48.0.

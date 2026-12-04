@@ -299,8 +299,9 @@
 // "Attack techniques watched" (src/pages/techniques.rs): the readout under the grid. While a
 // square is pointed at or has the keyboard's focus it says what the square says: the
 // technique's id, name and tactics, its state and whose rules watch it, and MITRE's first
-// sentence of what it is, each set as text. A click or Enter keeps it; a second click or Escape
-// lets it go. Every square of the technique is marked while it is shown. A square's title, which
+// sentence of what it is, each set as text. Every square of the technique is marked while it is
+// shown; pointing at another square updates immediately without getting stuck. Clicking an alert
+// square (`now` or `look`) scrolls to the open findings section below. A square's title, which
 // says the same with the script off, becomes its accessible name and is taken off, so the
 // browser draws no second tooltip. The grid is one tab stop, and the arrow keys move along it.
 (function () {
@@ -311,10 +312,9 @@
   var squares = grid ? grid.querySelectorAll(".tq[data-t]") : [];
   if (!box || !squares.length) return;
   var lines = box.querySelectorAll("[data-r]");
-  var kept = box.querySelector(".tqp");
   var rest = [];
   for (var i = 0; i < lines.length; i++) rest.push(lines[i].textContent);
-  rest[1] = "Point at a square or focus it to read it here; a click or Enter keeps it.";
+  rest[1] = "Point at a square to inspect it here. Click an alert square to jump to findings.";
   lines[1].textContent = rest[1];
   // A square's title, its name once the title is off, and the tactics of every technique, named
   // by the rows its squares are in.
@@ -331,8 +331,9 @@
     var tactic = row && row.querySelector(".tqn");
     (tactics[t] = tactics[t] || []).push(tactic ? tactic.textContent : "");
   }
+  var hovered = null;
+  var focused = null;
   var shown = null;
-  var pinned = false;
 
   function at(sq, name) {
     return sq.getAttribute(name) || "";
@@ -346,8 +347,7 @@
     if (shown) mark(shown, false);
     shown = sq;
     mark(sq, true);
-    box.setAttribute("data-shown", "yes");
-    // The title is "<id> <name>: <state> · <whose rules>".
+    // The title is "<id> <name>: <state> · <whose rules>[ · open findings]".
     var named = at(sq, "data-t") + " " + at(sq, "data-n");
     lines[0].textContent = named + " · " + tactics[at(sq, "data-t")].join(", ");
     lines[1].textContent = says[Array.prototype.indexOf.call(squares, sq)].slice(named.length + 2);
@@ -356,18 +356,12 @@
   function clear() {
     if (shown) mark(shown, false);
     shown = null;
-    box.setAttribute("data-shown", "no");
     for (var k = 0; k < lines.length; k++) lines[k].textContent = rest[k];
   }
-  function keep(on) {
-    pinned = on;
-    box.setAttribute("data-kept", on ? "yes" : "no");
-    if (kept) kept.hidden = !on;
-  }
-  function toggle(sq) {
-    if (pinned && shown && at(shown, "data-t") === at(sq, "data-t")) return keep(false);
-    show(sq);
-    keep(true);
+  function sync() {
+    var active = hovered || focused;
+    if (active) show(active);
+    else clear();
   }
   function square(e) {
     var t = e.target;
@@ -375,29 +369,29 @@
   }
   grid.addEventListener("pointerover", function (e) {
     var sq = square(e);
-    if (sq && !pinned) show(sq);
+    if (sq) {
+      hovered = sq;
+      sync();
+    }
   });
   grid.addEventListener("pointerleave", function () {
-    if (!pinned) clear();
-  });
-  grid.addEventListener("click", function (e) {
-    var sq = square(e);
-    if (sq) toggle(sq);
+    hovered = null;
+    sync();
   });
   grid.addEventListener("focusin", function (e) {
     var sq = square(e);
-    if (sq && !pinned) show(sq);
+    if (sq) {
+      focused = sq;
+      sync();
+    }
   });
   grid.addEventListener("focusout", function () {
-    if (!pinned) clear();
+    focused = null;
+    sync();
   });
   grid.addEventListener("keydown", function (e) {
     var sq = square(e);
     if (!sq) return;
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      return toggle(sq);
-    }
     var step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
     var next = step && squares[Array.prototype.indexOf.call(squares, sq) + step];
     if (!next) return;
@@ -405,10 +399,5 @@
     sq.tabIndex = -1;
     next.tabIndex = 0;
     next.focus();
-  });
-  document.addEventListener("keydown", function (e) {
-    if (e.key !== "Escape" || !pinned) return;
-    keep(false);
-    clear();
   });
 })();

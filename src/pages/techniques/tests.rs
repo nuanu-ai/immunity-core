@@ -69,25 +69,52 @@ fn of_core() -> BTreeSet<String> {
 }
 
 #[test]
-fn every_technique_of_the_matrix_has_one_square_in_each_of_its_tactics_watched_or_not() {
-    // What is not watched is on the page: each tactic's row holds every technique MITRE lists
-    // for it, once, whatever its state, in the matrix's order of tactics. Counted again from
-    // MITRE's file as it is.
+fn only_watched_or_active_techniques_are_drawn_in_mitres_tactic_order() {
+    // Only techniques watched or matched/alerting here are drawn: unwatched techniques and empty
+    // tactics are omitted, and every active technique still appears in each of its MITRE tactics.
     let data: Value = serde_json::from_str(ATTACK).unwrap();
     let raw = data["tactics"].as_array().unwrap();
-    for l in [None, Some(&all_arriving())] {
+    let published = tagged_in_full(Rules::shipped());
+    let core = of_core();
+    let both: BTreeSet<String> = published.union(&core).cloned().collect();
+    for (l, expected_ids) in [(None, &core), (Some(&all_arriving()), &both)] {
         let grid = grid_of(Rules::shipped(), l, &[]);
-        assert_eq!(grid.len(), raw.len());
-        for ((tactic, squares), raw) in grid.iter().zip(raw) {
-            assert_eq!(tactic.name, raw["name"].as_str().unwrap());
-            let listed: Vec<&str> = (raw["techniques"].as_array().unwrap().iter())
-                .map(|t| t.as_str().unwrap())
-                .collect();
+        let expected_tactics: Vec<(&str, BTreeSet<&str>)> = raw
+            .iter()
+            .filter_map(|t| {
+                let name = t["name"].as_str().unwrap();
+                let techs: BTreeSet<&str> = t["techniques"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap())
+                    .filter(|id| expected_ids.contains(*id))
+                    .collect();
+                (!techs.is_empty()).then_some((name, techs))
+            })
+            .collect();
+        assert_eq!(grid.len(), expected_tactics.len());
+        for ((tactic, squares), (exp_name, exp_techs)) in grid.iter().zip(expected_tactics) {
+            assert_eq!(tactic.name, exp_name);
+            assert!(
+                squares.iter().all(|(_, s)| *s != State::NotWatched),
+                "not watched square in {}",
+                tactic.name
+            );
             let drawn: BTreeSet<&str> = squares.iter().map(|(t, _)| *t).collect();
-            assert_eq!(squares.len(), listed.len(), "{}", tactic.name);
-            assert_eq!(drawn, listed.into_iter().collect(), "{}", tactic.name);
+            assert_eq!(drawn, exp_techs, "{}", tactic.name);
         }
     }
+    // An empty matrix renders an explicit empty notice instead of a legend and readout.
+    let mut empty_page = String::new();
+    draw(&mut empty_page, &BTreeMap::new(), Some("not installed")).unwrap();
+    assert!(
+        empty_page
+            .contains("No watched techniques, recent activity or open findings to show here.")
+    );
+    assert!(!empty_page.contains("<ul class=\"tql\">"));
+    assert!(!empty_page.contains("<div class=\"tqr\""));
+    assert!(empty_page.contains("Program starts: not installed."));
     // MITRE's file as made: the matrix's order, and a name for every technique drawn.
     let a = attack();
     assert_eq!(a.release, "v20.1");
@@ -129,11 +156,7 @@ fn a_square_is_drawn_watched_only_when_a_rule_watching_now_names_its_technique()
         .difference(&core)
         .find(|t| attack().names.contains_key(*t));
     let only_published = only_published.unwrap();
-    assert!(
-        states(&off, only_published)
-            .iter()
-            .all(|s| *s == State::NotWatched)
-    );
+    assert!(states(&off, only_published).is_empty());
     // The status names every rule among those that do not watch.
     let (m, mut r) = answers(Rules::shipped(), Some(&all_arriving()));
     r.not_watching = (m.evaluated.iter().filter_map(|s| s.rule.clone()))
@@ -198,7 +221,7 @@ fn a_technique_only_a_rule_checked_in_part_names_is_not_watched_and_what_it_matc
     };
     let n = in_tactics("T1021");
     let part = state(&[("in-part.yml", IN_PART)], BTreeMap::new());
-    assert_eq!(part, vec![State::NotWatched; n]);
+    assert!(part.is_empty());
     let week = BTreeMap::from([("11111111-1111-4111-8111-111111111111".to_string(), 1)]);
     let hit = state(&[("in-part.yml", IN_PART)], week);
     assert_eq!(hit, vec![State::Matched; n]);
@@ -403,7 +426,11 @@ fn the_section_counts_techniques_watched_and_never_says_coverage_covered_protect
             .keys()
             .filter(|t| page.contains(&format!("data-t=\"{t}\" data-n")))
             .count();
-        assert_eq!(n, 154);
+        assert!(
+            n > 0 && n < 154,
+            "expected only watched techniques, got {n}"
+        );
+        assert!(!page.contains("class=\"tq not\""));
         assert!(
             page.contains(" techniques watched, by what an attacker"),
             "{page}"
@@ -411,7 +438,7 @@ fn the_section_counts_techniques_watched_and_never_says_coverage_covered_protect
     }
 }
 
-/// Every square of a section: its attributes, by name, as a browser reads them.
+/// Every square of a section (`<span class="tq ...">` and alert `<a class="tq ...">`): its attributes, by name.
 fn squares(page: &str) -> Vec<BTreeMap<String, String>> {
     let unescape = |v: &str| {
         (v.replace("&lt;", "<")
@@ -422,27 +449,33 @@ fn squares(page: &str) -> Vec<BTreeMap<String, String>> {
     };
     let grid = &page[page.find("<div class=\"tqg\">").unwrap()..];
     let grid = &grid[..grid.find("<div class=\"tqr\"").unwrap()];
-    (grid.split("<span class=\"tq ").skip(1))
-        .map(|s| {
-            let tag = &s[..s.find('>').unwrap()];
-            let mut attrs = BTreeMap::new();
-            let (class, mut rest) = tag.split_once('"').unwrap();
-            attrs.insert("class".to_string(), class.to_string());
-            while let Some((name, value)) = rest.split_once("=\"") {
-                let (value, after) = value.split_once('"').unwrap();
-                attrs.insert(name.trim().to_string(), unescape(value));
-                rest = after;
-            }
-            attrs
-        })
-        .collect()
+    let mut out = Vec::new();
+    let mut rest = grid;
+    while let Some(pos) = rest.find("class=\"tq ") {
+        let tag_start = rest[..pos].rfind('<').unwrap();
+        let tag_name = rest[tag_start + 1..pos].trim();
+        let after_cls = &rest[pos + "class=\"tq ".len()..];
+        let tag_end = after_cls.find('>').unwrap();
+        let tag = &after_cls[..tag_end];
+        let mut attrs = BTreeMap::new();
+        attrs.insert("tag".to_string(), tag_name.to_string());
+        let (class, mut attr_rest) = tag.split_once('"').unwrap();
+        attrs.insert("class".to_string(), class.to_string());
+        while let Some((name, value)) = attr_rest.split_once("=\"") {
+            let (value, after) = value.split_once('"').unwrap();
+            attrs.insert(name.trim().to_string(), unescape(value));
+            attr_rest = after;
+        }
+        out.push(attrs);
+        rest = &after_cls[tag_end + 1..];
+    }
+    out
 }
 
 #[test]
 fn without_the_script_every_square_has_its_name_and_state_as_its_title_and_accessible_name() {
-    // The section is whole without its script: each square says its id, its name, its state
-    // and whose rules watch it in its title, which a browser shows when it is pointed at and a
-    // screen reader reads as the name of an image.
+    // The section is whole without its script: alert squares render as native `#open` links,
+    // and non-alert squares render as images with their title as accessible name.
     let l = all_arriving();
     let a = with_findings(
         vec![("f1", "watched.login-hook", v1::FindingState::Open, true)],
@@ -451,45 +484,55 @@ fn without_the_script_every_square_has_its_name_and_state_as_its_title_and_acces
     );
     let page = section_for(Some(&l), &a);
     let all = squares(&page);
-    assert_eq!(all.len(), 179);
+    assert!(!all.is_empty() && all.len() < 179);
     let mut seen = BTreeSet::new();
     for s in &all {
         let (t, name) = (&s["data-t"], &attack().names[&s["data-t"]]);
-        let word = State::ALL
+        let word = State::SHOWN
             .into_iter()
             .find(|w| w.class() == s["class"])
             .unwrap()
             .word();
-        let (said, who) = s["title"].rsplit_once(" · ").unwrap();
-        assert!(said.starts_with(&format!("{t} {name}: {word}")), "{s:?}");
-        let rules = [
-            "published rule",
-            "of Immunity Core's own",
-            "no rule watching now",
-        ];
-        assert!(rules.iter().any(|r| who.contains(r)), "{s:?}");
-        assert_eq!(s["role"], "img");
+        let is_alert = matches!(s["class"].as_str(), "now" | "look");
+        assert!(
+            s["title"].starts_with(&format!("{t} {name}: {word}")),
+            "{s:?}"
+        );
+        let rules = ["published rule", "of Immunity Core's own"];
+        assert!(rules.iter().any(|r| s["title"].contains(r)), "{s:?}");
+        if is_alert {
+            assert_eq!(s["tag"], "a", "{s:?}");
+            assert_eq!(s.get("href").map(String::as_str), Some("#open"), "{s:?}");
+            assert!(s["title"].ends_with(" · open findings"), "{s:?}");
+        } else {
+            assert_eq!(s["tag"], "span", "{s:?}");
+            assert_eq!(s.get("role").map(String::as_str), Some("img"), "{s:?}");
+        }
         seen.insert(word);
     }
-    assert!(seen.is_superset(&BTreeSet::from(["needs you now", "watched", "not watched"])));
+    assert!(seen.is_superset(&BTreeSet::from(["needs you now", "watched"])));
+    assert!(!seen.contains("not watched"));
 }
 
 #[test]
 fn the_readout_says_what_the_square_says_sets_it_as_text_and_marks_every_square_of_its_technique() {
     // The script's readout and the page's markup say the same of a square: its id and name,
     // its tactics, its state and whose rules watch it, and MITRE's first sentence, each set as
-    // text, never as markup. Pointing marks every square of the technique; a click keeps the
-    // readout while the pointer moves on; Escape lets it go and the readout says again what the
-    // squares are.
+    // text, never as markup. Pointing marks every square of the technique, moving to another
+    // square updates immediately (no sticky pin), and leaving restores the default prompt.
     let k = Known {
         published: 2,
         core: 1,
         ..Default::default()
     };
+    let k2 = Known {
+        published: 1,
+        ..Default::default()
+    };
     let mut page = String::from("<div class=\"tqg\">");
     square(&mut page, "T1546", State::Watched, &k).unwrap();
     square(&mut page, "T1546", State::Watched, &k).unwrap();
-    square(&mut page, "T1059", State::NotWatched, &Known::default()).unwrap();
+    square(&mut page, "T1059", State::Watched, &k2).unwrap();
     readout(&mut page).unwrap();
     let all = squares(&page);
     let made: Vec<Value> = all.iter().map(|a| serde_json::json!(a)).collect();
@@ -519,36 +562,33 @@ var squares = {made}.map(function (a, i) {{
 var lines = [el(), el(), el()];
 lines[0].textContent = "Each square";
 lines[2].textContent = "";
-var kept = el();
-kept.hidden = true;
 var grid = el(), box = el();
 grid.querySelectorAll = function () {{ return squares; }};
 box.querySelectorAll = function () {{ return lines; }};
-box.querySelector = function () {{ return kept; }};
 var sec = el();
 sec.querySelector = function (s) {{ return s === ".tqg" ? grid : s === ".tqr" ? box : null; }};
 var doc = el();
 var document = {{
   getElementById: function (id) {{ return id === "techniques" ? sec : null; }},
+  querySelector: function () {{ return null; }},
   querySelectorAll: function () {{ return []; }},
   addEventListener: function (t, f) {{ doc.on[t] = f; }},
 }};
 function setInterval() {{}}
 {SCRIPT}
 function read() {{
-  return {{ lines: lines.map(function (l) {{ return l.textContent; }}), kept: !kept.hidden,
+  return {{ lines: lines.map(function (l) {{ return l.textContent; }}),
     lit: squares.map(function (s) {{ return !!s.cls.lit; }}) }};
 }}
 var out = {{ titles: squares.map(function (s) {{ return s.getAttribute("title"); }}),
   labels: squares.map(function (s) {{ return s.getAttribute("aria-label"); }}),
   tabs: squares.map(function (s) {{ return s.tabIndex; }}) }};
-grid.on.pointerover({{ target: squares[1] }});
-out.pointed = read();
-grid.on.click({{ target: squares[1] }});
+grid.on.focusin({{ target: squares[0] }});
 grid.on.pointerover({{ target: squares[2] }});
+out.moved = read();
 grid.on.pointerleave({{}});
-out.kept = read();
-doc.on.keydown({{ key: "Escape" }});
+out.restored = read();
+grid.on.focusout({{}});
 out.gone = read();
 grid.on.focusin({{ target: squares[2] }});
 out.focused = read();
@@ -568,21 +608,24 @@ print(JSON.stringify(out));
     );
     let tactics = "Persistence, Privilege <b>Escalation</b>";
     let shown = serde_json::json!([format!("{id_name} · {tactics}"), said, s["data-d"]]);
-    assert_eq!(v["pointed"]["lines"], shown, "{v}");
-    assert_eq!(v["pointed"]["lit"], serde_json::json!([true, true, false]));
-    assert_eq!(v["kept"]["lines"], shown, "{v}");
-    assert_eq!(v["kept"]["kept"], true);
+    assert_eq!(
+        v["moved"]["lines"][1],
+        "watched · 1 published rule watching now"
+    );
+    assert_eq!(v["moved"]["lit"], serde_json::json!([false, false, true]));
+    // Pointer exit restores the keyboard-focused square instead of wiping it.
+    assert_eq!(v["restored"]["lines"], shown, "{v}");
+    assert_eq!(v["restored"]["lit"], serde_json::json!([true, true, false]));
     let rest = serde_json::json!([
         "Each square",
-        "Point at a square or focus it to read it here; a click or Enter keeps it.",
+        "Point at a square to inspect it here. Click an alert square to jump to findings.",
         ""
     ]);
     assert_eq!(v["gone"]["lines"], rest, "{v}");
     assert_eq!(v["gone"]["lit"], serde_json::json!([false, false, false]));
-    assert_eq!(v["gone"]["kept"], false);
     assert_eq!(
         v["focused"]["lines"][1],
-        "not watched · no rule watching now names it"
+        "watched · 1 published rule watching now"
     );
     // One tab stop, the title kept as the square's name, and no second tooltip over the readout.
     let titles: Vec<&String> = all.iter().map(|s| &s["title"]).collect();

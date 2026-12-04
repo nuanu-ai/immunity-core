@@ -473,26 +473,28 @@ const HEAD: &str = r#"<!doctype html>
    --bar. */
 :root {
   color-scheme: light dark;
-  --now: #D92D20; --look: #CC7000; --calm: #1A8738; --link: #0969DA; --quiet: #8A8A94;
-  --now-ink: #BC2015; --look-ink: #A15500; --calm-ink: #156F2E;
-  --bg: #FAF9F6; --fill: #EFEDE7; --t1: #161618; --t2: #575760; --t3: #6E6E78;
-  --sep: rgba(20, 20, 24, .10); --sep-soft: rgba(20, 20, 24, .055); --sep-strong: rgba(20, 20, 24, .22);
-  --grid: var(--sep-strong); --bar: #1F6FEB; --on: #FFFFFF;
+  --now: #dc2626; --look: #b45309; --calm: #15803d; --link: #0066d6; --quiet: #63636c;
+  --now-ink: #b91c1c; --look-ink: #92400e; --calm-ink: #15803d;
+  --bg: #f5f5f3; --surface: #ffffff; --fill: #f5f5f3; --t1: #18181b; --t2: #52525b; --t3: #63636c;
+  --sep: rgba(24, 24, 27, .10); --sep-soft: rgba(24, 24, 27, .05); --sep-strong: rgba(24, 24, 27, .20);
+  --grid: var(--sep-strong); --bar: #007aff; --on: #ffffff; --tq-watched: #8e8e98;
+  --caution-soft: rgba(180, 83, 9, .08); --caution-border: rgba(180, 83, 9, .26);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  /* Type: size / line height. */
-  --title: 600 22px/28px var(--font); --heading: 600 15px/20px var(--font); --body: 13px/20px var(--font);
-  --caption: 12px/16px var(--font); --data: 12px/20px var(--mono); --number: 600 22px/28px var(--font);
-  /* Measures, every one a multiple of 4. */
-  --page: 880px; --gutter: 40px; --section: 40px; --radius: 12px; --radius-row: 8px; --radius-tab: 6px;
+  /* Type: size / line height (v11.2 Design System parity with Immunity.app). */
+  --title: 600 20px/26px var(--font); --heading: 600 15px/20px var(--font); --body: 13px/20px var(--font);
+  --caption: 12px/16px var(--font); --data: 12px/20px var(--mono); --number: 600 20px/26px var(--font);
+  /* Measures, aligned with Immunity.app v11.2 radii and spacing. */
+  --page: 880px; --gutter: 32px; --section: 24px; --radius: 10px; --radius-row: 10px; --radius-tab: 6px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --now: #FF5147; --look: #F5A524; --calm: #32D74B; --link: #58A6FF; --quiet: #767682;
-    --now-ink: #FF6E66; --look-ink: #FBBF4A; --calm-ink: #46DE5D;
-    --bg: #0C0C0E; --fill: #16161A; --t1: #F2F2F5; --t2: #9B9BA6; --t3: #767682;
-    --sep: rgba(255, 255, 255, .09); --sep-soft: rgba(255, 255, 255, .05); --sep-strong: rgba(255, 255, 255, .20);
-    --bar: #8AB4F8;
+    --now: #ff453a; --look: #ff9f0a; --calm: #30d158; --link: #409cff; --quiet: #9b9ba5;
+    --now-ink: #ff6961; --look-ink: #ff9f0a; --calm-ink: #30d158;
+    --bg: #18181b; --surface: #222226; --fill: rgba(255, 255, 255, .04); --t1: #f4f4f5; --t2: #a1a1aa; --t3: #9b9ba5;
+    --sep: rgba(255, 255, 255, .10); --sep-soft: rgba(255, 255, 255, .06); --sep-strong: rgba(255, 255, 255, .22);
+    --bar: #0a84ff; --tq-watched: #6e6e78;
+    --caution-soft: rgba(255, 159, 10, .12); --caution-border: rgba(255, 159, 10, .30);
   }
 }
 * { box-sizing: border-box; }
@@ -506,7 +508,8 @@ h4 { font: 600 12px/16px var(--font); margin: 12px 0 4px; }
 p { margin: 8px 0; }
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
-a:focus-visible, summary:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 4px; }
+a:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 4px; }
+summary:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; border-radius: 4px; }
 .meta { color: var(--t2); font: var(--caption); margin: 0; overflow-wrap: anywhere; }
 .muted, .sec, .quiet, .t2 { color: var(--t2); }
 .mono, code, .said { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
@@ -580,31 +583,32 @@ article.rule ul.about { margin: 4px 0 0; padding-left: 16px; }
 article.rule ul.about li { margin: 4px 0; overflow-wrap: anywhere; }
 footer.licence { margin-top: 32px; }
 
-/* The report: src/pages.rs and src/happens.rs. */
+/* The report: src/pages.rs and src/happens.rs — v11.2 elevated cards matching Immunity.app. */
 .summary section { margin-top: var(--section); }
-.wsh { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-bottom: 8px; border-bottom: 1px solid var(--sep); min-height: 37px; }
-.wsh h2 { margin: 0; }
+.summary section:not(#this-mac) { background: var(--surface); border: 1px solid var(--sep); border-radius: var(--radius); overflow: hidden; }
+.wsh { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 14px 16px; border-bottom: 1px solid var(--sep); min-height: 44px; }
+.wsh h2 { margin: 0; letter-spacing: -0.015em; }
 .wsh .n { font: var(--caption); color: var(--t2); }
 .wsh .tabs { margin-left: auto; }
 
 /* The summary is one column. */
-.summary main { max-width: 860px; padding: 24px 32px 96px; }
+.summary main { max-width: 920px; padding: 20px 28px 72px; }
 
 /* The masthead: a line with the program's name, then the state on the left and the chart of
    program starts on the right, then the faults the width of the column. */
 #this-mac { margin-top: 0; }
 .colophon { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font: var(--caption); color: var(--t2);
-  padding-bottom: 24px; }
+  padding-bottom: 16px; border-bottom: 1px solid var(--sep); margin-bottom: 20px; }
 .colophon .brand { font-weight: 600; letter-spacing: -0.01em; color: var(--t1); }
-.mast { display: grid; grid-template-columns: minmax(0, 1.15fr) 324px; column-gap: 44px; row-gap: 24px; align-items: end; }
+.mast { display: grid; grid-template-columns: minmax(0, 1.15fr) 324px; column-gap: 40px; row-gap: 20px; align-items: end; }
 .mast > * { min-width: 0; }
-.kicker { display: flex; align-items: center; gap: 8px; font: 500 12px/16px var(--font); color: var(--t2); margin: 0 0 10px; }
-.kicker .glyph { width: 16px; height: 16px; flex: none; }
+.kicker { display: flex; align-items: center; gap: 8px; font: 500 12px/16px var(--font); color: var(--t2); margin: 0 0 8px; }
+.kicker .glyph { width: 18px; height: 18px; flex: none; }
 .kicker.now { color: var(--now-ink); }
 .kicker.look { color: var(--look-ink); }
 .kicker.calm { color: var(--calm-ink); }
-#this-mac h1 { font: 600 36px/1.08 var(--font); letter-spacing: -0.032em; margin: 0; overflow-wrap: anywhere; }
-#this-mac .sub { font: var(--body); color: var(--t2); margin: 10px 0 0; overflow-wrap: anywhere; }
+#this-mac h1 { font: 600 28px/1.15 var(--font); letter-spacing: -0.025em; margin: 0; overflow-wrap: anywhere; }
+#this-mac .sub { font: var(--body); color: var(--t2); margin: 8px 0 0; overflow-wrap: anywhere; }
 /* Each fault of Immunity Core's own work, and what could not be read counted on a line of its
    own, in the main colour, leading to where each is told. */
 #this-mac .faults { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--sep); }
@@ -644,13 +648,13 @@ footer.licence { margin-top: 32px; }
 body:has(#as-it-happens[data-moved="yes"]) .chart { opacity: .5; }
 
 /* Findings: the tabs, a group for each, one row per thing that opens in place. */
-.tabs { display: inline-flex; padding: 2px; background: var(--fill); border-radius: var(--radius-row); }
-.tabs a { height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border-radius: var(--radius-tab);
-  font: 13px/24px var(--font); color: var(--t1); }
-.tabs a:hover { text-decoration: none; }
+.tabs { display: inline-flex; padding: 2px; background: var(--sep-soft); border-radius: 8px; }
+.tabs a { height: 26px; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border-radius: var(--radius-tab);
+  font: 500 12px/26px var(--font); color: var(--t2); }
+.tabs a:hover { text-decoration: none; color: var(--t1); }
 .tabs .tn { color: var(--t2); font-variant-numeric: tabular-nums; }
 .findings:not(:has(#answered:target, #all:target)) #open, #answered:target, #all:target {
-  background: var(--bg); box-shadow: 0 0 0 .5px rgba(0, 0, 0, .12), 0 1px 2px rgba(0, 0, 0, .10); font-weight: 600; }
+  background: var(--surface); color: var(--t1); box-shadow: 0 0 0 .5px rgba(0, 0, 0, .10), 0 1px 2px rgba(0, 0, 0, .08); font-weight: 600; }
 .findings:not(:has(#answered:target, #all:target, .fr.answered:not(.open):target, .fr.answered:not(.open) :target)) :is(.fr, .empty, .more, .fg):not(.open) { display: none; }
 .findings:has(#answered:target) :is(.fr, .empty, .more, .fg):not(.answered) { display: none; }
 /* A tier's head: its name in its colour, and how many findings it holds in how many rows. */
@@ -785,48 +789,42 @@ dl.facts dd .w { font: 12px/20px var(--font); }
 .matched .sh h4 { font: 600 12px/16px var(--font); color: var(--t2); margin: 0; }
 .matched .sh .n { font: var(--caption); color: var(--t2); }
 
-/* Attack techniques watched: src/pages/techniques.rs. The tactics in two columns, one below
-   780px: a tactic's name, how many of its techniques are watched, and a square for each of them.
-   A square: needs you now red with a dot, to look at orange, matched this week the chart's blue,
-   watched a neutral grey and never green, not watched an empty outline. The readout under the
-   grid keeps its height, so nothing on the page moves. */
-#techniques .tqo { padding: 16px 12px 0; margin: 0; color: var(--t2); }
+/* Attack techniques watched: src/pages/techniques.rs — v11.2 watched-only matrix matching Immunity.app.
+   The tactics with watched techniques in two columns, one below 780px: a tactic's name, how many
+   of its techniques are watched, and a square for each watched technique. A square: needs you now
+   red with a dot, to look at amber, matched this week accent blue, watched neutral grey (never
+   green). The readout under the grid keeps a fixed height so hovering moves nothing. */
+#techniques { padding-bottom: 16px; }
+#techniques .tqo { margin: 12px 16px 0; padding: 8px 12px; border-radius: var(--radius-tab); border: 1px solid var(--caution-border); background: var(--caution-soft); color: var(--t1); font: var(--caption); }
 #techniques .tqo strong { color: var(--t1); font-weight: 600; }
-.tql { display: flex; flex-wrap: wrap; gap: 6px 20px; list-style: none; padding: 16px 12px 14px; margin: 0; font: var(--caption); color: var(--t2); }
+.tql { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; padding: 14px 16px 12px; margin: 0; font: var(--caption); color: var(--t2); }
 .tql li { display: flex; align-items: center; gap: 6px; }
-.tqg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 36px; padding: 0 12px; }
-.tqc { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.tqt { display: grid; grid-template-columns: 134px 20px minmax(0, 1fr); column-gap: 8px; align-items: start; min-height: 16px; }
-.tqn { font: 500 12px/16px var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tqk { font: var(--caption); color: var(--t2); text-align: right; font-variant-numeric: tabular-nums; }
-.tqs { display: flex; flex-wrap: wrap; gap: 3px; padding-top: 2px; min-width: 0; }
-.tq { display: block; flex: none; position: relative; width: 12px; height: 12px; border-radius: 3px; }
-.tq.not { box-shadow: inset 0 0 0 1px var(--grid); }
-.tq.watched { background: color-mix(in srgb, var(--t2) 50%, var(--bg)); }
-.tq.hit { background: color-mix(in srgb, var(--bar) 60%, var(--bg)); }
-.tq.look { background: var(--look); }
-.tq.now { background: var(--now); }
-.tq.now::after { content: ""; position: absolute; left: 4px; top: 4px; width: 4px; height: 4px; border-radius: 50%; background: var(--on); }
-.tq.lit { outline: 2px solid var(--t1); outline-offset: 1px; }
+.tqg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; padding: 0 16px; }
+.tqc { display: flex; flex-direction: column; min-width: 0; }
+.tqt { display: grid; grid-template-columns: 140px 22px minmax(0, 1fr); column-gap: 8px; align-items: start; padding: 8px 0; border-top: 1px solid var(--sep); min-height: 20px; }
+.tqt:first-child { border-top: 0; }
+.tqn { font: 500 12px/16px var(--font); color: var(--t1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tqk { font: var(--caption); color: var(--t3); text-align: right; font-variant-numeric: tabular-nums; }
+.tqs { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 2px; min-width: 0; }
+.tq { display: block; flex: none; position: relative; width: 13px; height: 13px; border-radius: 3px; cursor: default; text-decoration: none; transition: transform 120ms ease-out; }
+.tq:hover { transform: scale(1.15); z-index: 1; text-decoration: none; }
+.tq.watched { background: var(--tq-watched); }
+.tq.hit { background: var(--bar); }
+.tq.look { background: var(--look); cursor: pointer; }
+.tq.now { background: var(--now); cursor: pointer; }
+.tq.now::after { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: var(--on); }
+.tq.lit { box-shadow: 0 0 0 1px var(--surface), 0 0 0 2.5px var(--t1); z-index: 2; }
 .tq:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
-.tqr { position: relative; height: 82px; margin: 18px 12px 0; padding-top: 10px; border-top: 1px solid var(--sep); overflow: hidden; }
-.tqr p { margin: 0; font: var(--caption); color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tqr p:first-child { font: 13px/18px var(--font); color: var(--t1); }
-.tqr[data-shown="yes"] p:first-child { font-weight: 600; }
-.tqr .tqd { margin-top: 2px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.tqr[data-kept="yes"] { border-top-color: var(--t1); }
-.tqr[data-kept="yes"] p:first-child { padding-right: 240px; }
-.tqp { position: absolute; right: 0; top: 10px; font: var(--caption); color: var(--t2); }
-.tqp[hidden] { display: none; }
-#techniques > .meta { margin: 8px 12px 0; }
+.tqr { height: 96px; margin: 14px 16px 0; padding: 10px 12px; border: 1px solid var(--sep); border-radius: var(--radius-tab); background: var(--fill); display: flex; flex-direction: column; gap: 4px; overflow: hidden; }
+.tqr p { flex: none; margin: 0; font: var(--caption); color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tqr p:first-child { font: 600 12px/16px var(--font); color: var(--t1); }
+.tqr .tqd { font-size: 11px; line-height: 15px; color: var(--t3); white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+#techniques > .meta { margin: 10px 16px 0; font-size: 11px; color: var(--t3); }
 @media (max-width: 780px) {
-  .tqg { grid-template-columns: minmax(0, 1fr); row-gap: 10px; }
+  .tqg { grid-template-columns: minmax(0, 1fr); }
   .tqt { grid-template-columns: 144px 24px minmax(0, 1fr); column-gap: 10px; }
-  /* Narrow, each line may take two, in a readout that keeps its taller height. */
-  .tqr { height: 118px; }
+  .tqr { height: 128px; }
   .tqr p { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-  .tqr[data-kept="yes"] p:first-child { padding-right: 0; }
-  .tqp { display: none; }
 }
 
 /* What is read, Could not be read and the end of the page (src/pages/read.rs, not_read.rs,
