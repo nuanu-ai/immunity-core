@@ -200,13 +200,6 @@ fn number(value: CFTypeRef) -> i64 {
     out
 }
 
-/// The bytes of a data object lent by a dictionary, as lowercase hex.
-fn hex(value: CFTypeRef) -> String {
-    // SAFETY: `value` is a live data object.
-    let bytes = unsafe { data_bytes(value) };
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// A copy of the bytes of a data object. An empty one gives none without its pointer, which may
 /// then be null, and a slice is never made from a null pointer. `plist.rs` and `json5.rs` read
 /// their data with it too.
@@ -347,7 +340,12 @@ impl Code {
         let identifier = string(identifier);
         let flags = get(&info, flags, number_id).map_or(0, number);
         if flags & SIGNATURE_ADHOC != 0 {
-            let cdhash = get(&info, unique, data_id).map(hex).unwrap_or_default();
+            let cdhash = get(&info, unique, data_id)
+                .map(|v| {
+                    // SAFETY: `v` is a live data object checked against `data_id`.
+                    crate::sha256::hex_bytes(&unsafe { data_bytes(v) })
+                })
+                .unwrap_or_default();
             return Some((format!("ad hoc, cdhash {cdhash}"), identifier));
         }
         let class = if self.satisfies(APPLE) {
