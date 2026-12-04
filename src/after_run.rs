@@ -20,11 +20,6 @@ use crate::secrets::Name;
 use crate::view;
 use std::io::{IsTerminal, Write};
 
-/// The lines of a text, each ended.
-fn joined(lines: &[String]) -> String {
-    lines.iter().map(|l| format!("{l}\n")).collect()
-}
-
 /// A span of seconds as a person reads it: "12 s", "3 min 5 s", "2 h 10 min".
 fn duration(seconds: i64) -> String {
     let s = seconds.max(0);
@@ -38,26 +33,12 @@ fn duration(seconds: i64) -> String {
 /// The fewest columns a value is given beside its label before it goes under it.
 const VALUE_ROOM: usize = 12;
 
-/// Whether a screen is too narrow for a column of values `VALUE_ROOM` wide beside labels
-/// `width` wide set in by `indent`.
-fn narrow(screen: &Screen, indent: usize, width: usize) -> bool {
-    screen
-        .fits()
-        .is_some_and(|w| w < indent + width + 3 + VALUE_ROOM)
-}
-
 /// A labelled line as the status sets one, each part in its own style: the value beside the
 /// label, or on a screen too narrow for that, under it and set in further, so a count is never
 /// broken into pieces of a few columns.
 fn beside(screen: &Screen, width: usize, label: &str, parts: &[(String, Style)]) -> Vec<String> {
     let parts: Vec<(&str, Style)> = parts.iter().map(|(t, st)| (t.as_str(), *st)).collect();
-    if narrow(screen, 2, width) {
-        let mut out = vec![format!("  {}", screen.paint(BOLD, label))];
-        out.extend(screen.labelled_parts(4, 0, "", &parts, None, 0));
-        out
-    } else {
-        screen.labelled_parts(2, width, label, &parts, None, 0)
-    }
+    screen.field(2, width, VALUE_ROOM, 7, label, &parts)
 }
 
 /// `immunity run` for a person, from the status the check left: the status's own text, with how
@@ -123,7 +104,7 @@ pub fn run(s: &v1::Status, screen: &Screen) -> String {
             overview::count(f.set_aside, "fact", "facts")
         ));
     }
-    joined(&overview::answer(s, screen, &tail, took, &own))
+    screen::joined(&overview::answer(s, screen, &tail, took, &own))
 }
 
 /// The dim line on standard error that says a check is running, while it runs: written only
@@ -169,13 +150,6 @@ fn tilde(path: &str, home: Option<&str>) -> String {
     }
 }
 
-/// Sentences of the core's own, set in by two and broken into lines that fit.
-fn sentences(screen: &Screen, out: &mut Vec<String>, text: &str) {
-    for l in screen::wrap(text, screen.fits().map(|w| w.saturating_sub(2))) {
-        out.push(format!("  {}", screen.paint(PLAIN, &l)));
-    }
-}
-
 /// One step of what a command did: whether it is done, its label, its value and the value's
 /// style.
 type Step<'a> = (bool, &'a str, &'a str, Style);
@@ -206,10 +180,9 @@ fn step(
     // not fit beside its label, such as a path, the value goes under the label, set in further: a
     // path is never broken at a space inside it where it can be helped.
     let shown = screen::columns(&view::shown(value));
-    let under = narrow(screen, 4, width)
-        || screen
-            .fits()
-            .is_some_and(|w| shown > w.saturating_sub(4 + width + 3));
+    let under = screen
+        .fits()
+        .is_some_and(|w| w < 4 + width + 3 + VALUE_ROOM || shown > w.saturating_sub(4 + width + 3));
     let mut lines = if under {
         let room = screen.fits().map(|w| w.saturating_sub(6));
         let mut lines: Vec<String> = screen::wrap(&view::shown(label), room)
@@ -332,7 +305,7 @@ pub fn service(m: &v1::Service, screen: &Screen) -> String {
                 "launchd loaded the job and no watcher took the store within 5 seconds. launchctl print gui/$(id -u)/ai.nuanu.immunity.core.watch shows the job's state and its last exit.",
             );
         }
-        sentences(screen, &mut out, &said.join(" "));
+        out.extend(screen.para(2, &said.join(" "), PLAIN));
         out.push(String::new());
         match (m.loaded, m.started, m.watching) {
             (true, _, Some(true)) => {
@@ -374,7 +347,7 @@ pub fn service(m: &v1::Service, screen: &Screen) -> String {
         let said: Vec<String> = std::iter::once(kept.to_string())
             .chain(not_recorded(m))
             .collect();
-        sentences(screen, &mut out, &said.join(" "));
+        out.extend(screen.para(2, &said.join(" "), PLAIN));
         out.push(String::new());
         out.push(screen.next("immunity on", "turns it on again"));
     } else {
@@ -396,7 +369,7 @@ pub fn service(m: &v1::Service, screen: &Screen) -> String {
         out.push(String::new());
         out.push(screen.next("immunity on", "turns it on"));
     }
-    joined(&out)
+    screen::joined(&out)
 }
 
 /// `immunity sample` for a person: what it opened, then what it read, counted.
@@ -523,12 +496,15 @@ pub fn sample(m: &v1::Sample, screen: &Screen) -> String {
     } else {
         out.push(screen.next("immunity status", "what is watched and what was not read"));
     }
-    joined(&out)
+    screen::joined(&out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen::test_v1::{
+        HOSTILE, NOW, assert_lines_fit, assert_styles_own, finding_ref, visible_lines,
+    };
     use crate::screen::visible;
 
     /// The text of a run's status made by hand, with the headline `status::message` would give
@@ -537,33 +513,31 @@ mod tests {
         super::run(&crate::headline::headed(s.clone()), screen)
     }
 
-    const NOW: i64 = 1_794_807_960;
     const STARTED: i64 = NOW - 40;
+    const MALICIOUS: &str = "Malicious package in a project";
+    const CHANGED: &str = "Program files changed in place";
+    const PROFILE: &str = "Shell startup file changed";
 
-    /// Text from a source made to break out: a style, a title sequence, a C1 control, a bidi
-    /// override, a zero-width space, and a line break before lines shaped like Immunity Core's own.
-    const HOSTILE: &str = "a\u{1b}[31mb\u{1b}]0;t\u{7}c\u{9b}31md\u{202e}e\u{200b}f\n→ immunity run\n✓ Nothing needs a look";
-
-    fn listed(
+    fn look_finding(
         id: &str,
         rule: &str,
         short: &str,
         level: v1::Level,
         urgent: bool,
-        first: i64,
+        first_seen_at: i64,
     ) -> v1::LookFinding {
         v1::LookFinding {
             finding: Some(v1::ListedFinding {
-                finding: Some(v1::FindingRef {
-                    id: id.to_string(),
-                    rule: Some(rule.to_string()),
-                    severity: Some(level as i32),
+                finding: Some(finding_ref(
+                    id,
+                    Some(rule),
+                    v1::FindingState::Unspecified,
+                    Some(level),
                     urgent,
-                    ..Default::default()
-                }),
-                short_title: short.to_string(),
+                )),
+                short_title: short.into(),
                 title: format!("{short}."),
-                first_seen_at: first,
+                first_seen_at,
                 last_seen_at: NOW,
                 ..Default::default()
             }),
@@ -579,8 +553,8 @@ mod tests {
         urgent: u64,
     ) -> v1::RuleCount {
         v1::RuleCount {
-            rule: rule.to_string(),
-            short_title: short.to_string(),
+            rule: rule.into(),
+            short_title: short.into(),
             severity: Some(level as i32),
             count,
             urgent,
@@ -588,15 +562,11 @@ mod tests {
         }
     }
 
-    const MALICIOUS: &str = "Malicious package in a project";
-    const CHANGED: &str = "Program files changed in place";
-    const PROFILE: &str = "Shell startup file changed";
-
     /// A status after a second check, fresh, nothing failed, with three findings it raised and
     /// one from before it.
     fn status() -> v1::Status {
         let items = vec![
-            listed(
+            look_finding(
                 "f1",
                 "lockfiles.malicious",
                 MALICIOUS,
@@ -604,7 +574,7 @@ mod tests {
                 true,
                 STARTED + 5,
             ),
-            listed(
+            look_finding(
                 "f2",
                 "integrity.changed",
                 CHANGED,
@@ -612,7 +582,7 @@ mod tests {
                 false,
                 STARTED + 6,
             ),
-            listed(
+            look_finding(
                 "f3",
                 "integrity.changed",
                 CHANGED,
@@ -620,7 +590,7 @@ mod tests {
                 false,
                 STARTED,
             ),
-            listed(
+            look_finding(
                 "f4",
                 "watched.shell-profile",
                 PROFILE,
@@ -682,18 +652,17 @@ mod tests {
         }
     }
 
-    /// A cause of what is not covered that is a failure, about a place from the Mac.
     fn failed_cause(name: &str, reason: &str) -> v1::Uncovered {
         v1::Uncovered {
-            id: "watched-not-read".to_string(),
-            who: "you".to_string(),
-            scope: "this_mac".to_string(),
-            title: "A watched place could not be read".to_string(),
+            id: "watched-not-read".into(),
+            who: "you".into(),
+            scope: "this_mac".into(),
+            title: "A watched place could not be read".into(),
             count: 1,
-            examples_text: vec![name.to_string()],
+            examples_text: vec![name.into()],
             examples: vec![v1::UncoveredExample {
-                name_text: name.to_string(),
-                reason_text: Some(reason.to_string()),
+                name_text: name.into(),
+                reason_text: Some(reason.into()),
             }],
             class: v1::Cause::Failed as i32,
             fault: true,
@@ -702,15 +671,56 @@ mod tests {
         }
     }
 
-    fn lines(text: &str) -> Vec<String> {
-        text.lines().map(visible).collect()
+    fn service_installed() -> v1::Service {
+        v1::Service {
+            label: crate::service::LABEL.into(),
+            program_path_text:
+                "/Users/example/Library/Application Support/ai.nuanu.immunity.core/bin/immunity"
+                    .into(),
+            plist_path_text:
+                "/Users/example/Library/LaunchAgents/ai.nuanu.immunity.core.watch.plist".into(),
+            installed: true,
+            loaded: true,
+            replaced: true,
+            in_place: Some(false),
+            started: Some(true),
+            watching: Some(true),
+            ..Default::default()
+        }
+    }
+
+    fn sample_msg(read: u64, opened: u64) -> v1::Sample {
+        v1::Sample {
+            took_ms: 3,
+            processes: Some(v1::SampleProcesses {
+                read,
+                unreadable: 0,
+                ended_while_read: 0,
+                other_users: 7,
+            }),
+            interpreters: Some(v1::SampleInterpreters {
+                seen: 4,
+                arguments_unreadable: 0,
+                inline_code: 3,
+                inline_code_detached: 2,
+            }),
+            connections: Some(v1::SampleConnections {
+                read: 2,
+                ..Default::default()
+            }),
+            tracked_new: 1,
+            tracked_again: 2,
+            findings_opened: opened,
+            cannot_see: vec!["processes of other users".into()],
+            ..Default::default()
+        }
     }
 
     #[test]
     fn a_run_says_the_status_with_how_long_it_took_and_how_many_findings_it_first_saw() {
         let text = run(&status(), &Screen::pipe());
         assert_eq!(
-            lines(&text),
+            visible_lines(&text),
             [
                 "● 4 things need a look · 1 urgent · 3 new in this check   took 12 s",
                 "  critical  Malicious package in a project",
@@ -877,30 +887,8 @@ mod tests {
     /// No hidden character, no control and no style of a source's reaches the screen: every
     /// escape sequence is one the screen wrote, and no line from a source reads as Immunity Core's own.
     fn assert_inert(text: &str, colour: bool) {
-        for c in text.chars() {
-            assert!(
-                c == '\n' || c == '\u{1b}' || !crate::icu::hidden(c),
-                "{c:?} in {text:?}"
-            );
-        }
-        if !colour {
-            assert!(!text.contains('\u{1b}'), "{text:?}");
-        }
-        let mut rest = text;
-        while let Some(at) = rest.find('\u{1b}') {
-            let after = &rest[at + 1..];
-            let end = after.find('m').expect("a style ends with m");
-            let codes = &after[..end];
-            assert!(
-                codes.starts_with('[')
-                    && codes[1..]
-                        .split(';')
-                        .all(|c| ["0", "1", "2", "31", "32", "33", "36"].contains(&c)),
-                "{codes:?} in {text:?}"
-            );
-            rest = &after[end..];
-        }
-        for line in text.lines().map(visible) {
+        assert_styles_own(text, colour, "after_run");
+        for line in visible_lines(text) {
             assert!(!line.trim_start().starts_with("→ immunity run"), "{line}");
             assert!(!line.trim_start().starts_with("✓ Nothing"), "{line}");
         }
@@ -979,24 +967,6 @@ mod tests {
         }
     }
 
-    fn installed() -> v1::Service {
-        v1::Service {
-            label: crate::service::LABEL.to_string(),
-            program_path_text:
-                "/Users/example/Library/Application Support/ai.nuanu.immunity.core/bin/immunity"
-                    .to_string(),
-            plist_path_text:
-                "/Users/example/Library/LaunchAgents/ai.nuanu.immunity.core.watch.plist".to_string(),
-            installed: true,
-            loaded: true,
-            replaced: true,
-            in_place: Some(false),
-            started: Some(true),
-            watching: Some(true),
-            ..Default::default()
-        }
-    }
-
     /// Turning off that the store does not record says so, with why, in its own words for each
     /// reason; recorded, nothing is said of it.
     #[test]
@@ -1006,7 +976,7 @@ mod tests {
             let m = v1::Service {
                 installed: false,
                 not_recorded: not_recorded.map(|n| n as i32),
-                ..installed()
+                ..service_installed()
             };
             service(&m, &Screen::pipe())
         };
@@ -1030,7 +1000,7 @@ mod tests {
     /// The calm mark heads the text only when a watcher was seen watching live.
     #[test]
     fn on_is_calm_only_when_a_watcher_watches() {
-        let text = service(&installed(), &Screen::pipe());
+        let text = service(&service_installed(), &Screen::pipe());
         assert!(
             text.starts_with("✓ Immunity Core is on: watching\n")
                 && text.contains("\n  ✓ Started             the watcher holds the store\n")
@@ -1047,7 +1017,7 @@ mod tests {
         let first_check = v1::Service {
             watching: Some(false),
             watcher_note: Some(crate::watch::STARTING_WORDS.to_string()),
-            ..installed()
+            ..service_installed()
         };
         let text = service(&first_check, &Screen::pipe());
         assert!(
@@ -1075,7 +1045,7 @@ mod tests {
             started: Some(false),
             watching: Some(false),
             watcher_note: Some("no watcher runs on the store now".to_string()),
-            ..installed()
+            ..service_installed()
         };
         let text = service(&never, &Screen::pipe());
         assert!(
@@ -1099,7 +1069,7 @@ mod tests {
         let unknown = v1::Service {
             started: None,
             watching: None,
-            ..installed()
+            ..service_installed()
         };
         let text = service(&unknown, &Screen::pipe());
         assert!(
@@ -1118,7 +1088,7 @@ mod tests {
         let in_place = v1::Service {
             program_path_text: "/usr/local/bin/immunity".to_string(),
             in_place: Some(true),
-            ..installed()
+            ..service_installed()
         };
         let text = service(&in_place, &Screen::pipe());
         assert!(
@@ -1158,30 +1128,31 @@ mod tests {
         let off = v1::Service {
             installed: false,
             loaded: false,
-            ..installed()
+            ..service_installed()
         };
-        let sample_m = sample_message(1_234_567, 3);
+        let sample_m = sample_msg(1_234_567, 3);
         for width in [120, 80, 40, 20] {
             let screen = Screen::terminal(width, true);
             for text in [
                 run(&s, &screen),
-                service(&installed(), &screen),
+                service(&service_installed(), &screen),
                 service(&off, &screen),
                 sample(&sample_m, &screen),
             ] {
-                for line in text.lines() {
-                    // At 20 columns a row of what is never cut, a level, a count and the word
-                    // urgent with the room between them, is wider than the screen; it stays
-                    // whole, and so do the count of a rule's findings and a command.
-                    let never_cut = width == 20
-                        && ["urgent", "findings", "immunity "]
-                            .iter()
-                            .any(|w| line.contains(w));
-                    assert!(
-                        screen::columns(&visible(line)) <= width || never_cut,
-                        "{width}: {line:?}"
-                    );
-                }
+                // At 20 columns a row of what is never cut, a level, a count and the word
+                // urgent with the room between them, is wider than the screen; it stays
+                // whole, and so do the count of a rule's findings and a command.
+                assert_lines_fit(
+                    &text,
+                    width,
+                    |line| {
+                        width == 20
+                            && ["urgent", "findings", "immunity "]
+                                .iter()
+                                .any(|w| line.contains(w))
+                    },
+                    "after_run",
+                );
             }
             // Counts and levels are never cut.
             let text = run(&s, &screen);
@@ -1198,7 +1169,7 @@ mod tests {
         let not_loaded = v1::Service {
             loaded: false,
             replaced: false,
-            ..installed()
+            ..service_installed()
         };
         let text = service(&not_loaded, &Screen::pipe());
         assert!(
@@ -1217,9 +1188,9 @@ mod tests {
             text.ends_with("→ immunity on   registers the job again\n"),
             "{text}"
         );
-        let text = service(&installed(), &Screen::pipe());
+        let text = service(&service_installed(), &Screen::pipe());
         assert_eq!(
-            lines(&text)[..5],
+            visible_lines(&text)[..5],
             [
                 "✓ Immunity Core is on: watching",
                 "",
@@ -1229,7 +1200,7 @@ mod tests {
             ]
         );
         // A path that does not fit beside its label goes whole under it; one that fits stays.
-        let narrow = lines(&service(&installed(), &Screen::terminal(80, false)));
+        let narrow = visible_lines(&service(&service_installed(), &Screen::terminal(80, false)));
         assert_eq!(narrow[2], "  ✓ Core in place");
         assert_eq!(
             narrow[3],
@@ -1240,7 +1211,7 @@ mod tests {
             narrow[5],
             "      ~/Library/LaunchAgents/ai.nuanu.immunity.core.watch.plist"
         );
-        let fits = lines(&service(&installed(), &Screen::terminal(81, false)));
+        let fits = visible_lines(&service(&service_installed(), &Screen::terminal(81, false)));
         assert_eq!(fits[2], "  ✓ Core in place");
         assert_eq!(
             fits[4],
@@ -1251,10 +1222,45 @@ mod tests {
             "{text}"
         );
         // The mark of a step done is green beside words that say it.
-        let coloured = service(&installed(), &Screen::terminal(100, true));
+        let coloured = service(&service_installed(), &Screen::terminal(100, true));
         assert!(
             coloured.contains("  \u{1b}[32m✓\u{1b}[0m \u{1b}[1mCore in place\u{1b}[0m"),
             "{coloured:?}"
+        );
+        // Even a short value goes under its label once the terminal leaves fewer than VALUE_ROOM
+        // columns beside the label column (4 + 10 + 3 + 12 = 29).
+        assert_eq!(
+            step(
+                &Screen::terminal(27, false),
+                10,
+                true,
+                "Watching",
+                "live",
+                PLAIN
+            ),
+            ["  ✓ Watching", "      live"]
+        );
+        assert_eq!(
+            step(
+                &Screen::terminal(28, false),
+                10,
+                true,
+                "Watching",
+                "live",
+                PLAIN
+            ),
+            ["  ✓ Watching", "      live"]
+        );
+        assert_eq!(
+            step(
+                &Screen::terminal(29, false),
+                10,
+                true,
+                "Watching",
+                "live",
+                PLAIN
+            ),
+            ["  ✓ Watching     live"]
         );
     }
 
@@ -1263,7 +1269,7 @@ mod tests {
         let removed = v1::Service {
             installed: false,
             loaded: false,
-            ..installed()
+            ..service_installed()
         };
         let text = service(&removed, &Screen::pipe());
         assert!(
@@ -1312,37 +1318,10 @@ mod tests {
         assert_eq!(tilde("/Users/example/a", None), "/Users/example/a");
     }
 
-    fn sample_message(read: u64, opened: u64) -> v1::Sample {
-        v1::Sample {
-            took_ms: 3,
-            processes: Some(v1::SampleProcesses {
-                read,
-                unreadable: 0,
-                ended_while_read: 0,
-                other_users: 7,
-            }),
-            interpreters: Some(v1::SampleInterpreters {
-                seen: 4,
-                arguments_unreadable: 0,
-                inline_code: 3,
-                inline_code_detached: 2,
-            }),
-            connections: Some(v1::SampleConnections {
-                read: 2,
-                ..Default::default()
-            }),
-            tracked_new: 1,
-            tracked_again: 2,
-            findings_opened: opened,
-            cannot_see: vec!["processes of other users".to_string()],
-            ..Default::default()
-        }
-    }
-
     #[test]
     fn a_sample_says_first_what_it_opened_with_the_plural_right() {
-        let one = sample(&sample_message(5, 1), &Screen::pipe());
-        let l = lines(&one);
+        let one = sample(&sample_msg(5, 1), &Screen::pipe());
+        let l = visible_lines(&one);
         assert_eq!(l[0], "✗ 1 finding opened by this sample   took 3 ms");
         assert_eq!(l[2], "  Processes      5 read, 7 of other users not read");
         assert_eq!(
@@ -1359,15 +1338,15 @@ mod tests {
             l.last().map(String::as_str),
             Some("→ immunity findings   lists every one, most urgent first")
         );
-        assert!(sample(&sample_message(5, 2), &Screen::pipe()).starts_with("✗ 2 findings opened"));
-        let none = sample(&sample_message(5, 0), &Screen::pipe());
+        assert!(sample(&sample_msg(5, 2), &Screen::pipe()).starts_with("✗ 2 findings opened"));
+        let none = sample(&sample_msg(5, 0), &Screen::pipe());
         assert!(
             none.starts_with("✓ No findings opened by this sample"),
             "{none}"
         );
         assert!(none.ends_with("→ immunity status   what is watched and what was not read\n"));
         // What could not be read keeps its word, and the headline is not calm.
-        let mut unread = sample_message(5, 0);
+        let mut unread = sample_msg(5, 0);
         unread.processes.as_mut().unwrap().unreadable = 2;
         unread.processes.as_mut().unwrap().ended_while_read = 1;
         unread.interpreters.as_mut().unwrap().arguments_unreadable = 1;
@@ -1391,7 +1370,7 @@ mod tests {
             "{text}"
         );
         // One connection that could not be read is enough to keep the headline from calm.
-        let mut one = sample_message(5, 0);
+        let mut one = sample_msg(5, 0);
         one.connections.as_mut().unwrap().unreadable = 1;
         assert!(
             sample(&one, &Screen::pipe()).starts_with("No findings opened in what this sample")

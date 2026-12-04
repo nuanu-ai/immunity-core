@@ -17,7 +17,7 @@
 //! after the core's words or in a list it is quoted, each name by itself (`Name::quoted`).
 
 use crate::contract::v1;
-use crate::overview::{count, joined, level, unstopped, words};
+use crate::overview::{count, level, unstopped, words};
 use crate::screen::{self, BOLD, CYAN, DIM, GREEN, PLAIN, RED, Screen, Style};
 use crate::secrets::{Name, Said};
 use crate::{findings, view};
@@ -48,36 +48,7 @@ fn field(
     label: &str,
     parts: &[(&str, Style)],
 ) -> Vec<String> {
-    let lead = indent + label_width + 3;
-    match s.fits() {
-        Some(width) if width < lead + BESIDE => {
-            let mut out = Vec::new();
-            if !label.is_empty() {
-                out.push(format!("{}{}", " ".repeat(indent), s.paint(BOLD, label)));
-            }
-            // An empty label in a column of `indent - 1` puts the value at `indent + 2`.
-            out.extend(s.labelled_parts(0, indent.saturating_sub(1), "", parts, None, 0));
-            out
-        }
-        _ => s.labelled_parts(indent, label_width, label, parts, None, 0),
-    }
-}
-
-/// A line made of parts in styles of their own, after `indent` (at least 3), broken into lines
-/// after the same indent on a terminal. Each part is escaped before it is measured.
-fn parts_line(s: &Screen, indent: usize, parts: &[(&str, Style)]) -> Vec<String> {
-    s.labelled_parts(0, indent.saturating_sub(3), "", parts, None, 0)
-}
-
-/// A sentence of the core's own, broken into lines after `indent` on a terminal, in one style.
-fn para(s: &Screen, indent: usize, text: &str, style: Style) -> Vec<String> {
-    let text = view::shown(text);
-    let room = s.fits().map(|w| w.saturating_sub(indent).max(1));
-    screen::wrap(&text, room)
-        .iter()
-        .map(|l| format!("{}{}", " ".repeat(indent), s.paint(style, l)))
-        .map(|l| l.trim_end().to_string())
-        .collect()
+    s.field(indent, label_width, BESIDE, indent + 2, label, parts)
 }
 
 /// A section's head, bold, two columns in.
@@ -170,7 +141,7 @@ fn first_line(s: &Screen, f: &v1::Finding) -> Vec<String> {
             s.paint(DIM, &id)
         ));
     }
-    out.extend(para(s, 2, &title, BOLD));
+    out.extend(s.para(2, &title, BOLD));
     out
 }
 
@@ -237,7 +208,7 @@ fn second_line(s: &Screen, f: &v1::Finding) -> Vec<String> {
             s.paint(PLAIN, &state)
         ));
     } else {
-        out.extend(para(s, 2, &state, PLAIN));
+        out.extend(s.para(2, &state, PLAIN));
     }
     out
 }
@@ -455,7 +426,7 @@ fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str) -> Vec<St
     };
     let headed = |what: &str| {
         let what = format!("{what}{mark}");
-        parts_line(s, 4, &[(&what, BOLD), (" · ", PLAIN), (&said_when, DIM)])
+        s.parts_line(4, &[(&what, BOLD), (" · ", PLAIN), (&said_when, DIM)])
     };
     let f = |label: &str, value: &str| field(s, 6, EVENT_LABEL, label, &[(value, PLAIN)]);
     // A value from a source alone beside its label.
@@ -824,7 +795,7 @@ fn published_lines(s: &Screen, f: &v1::Finding, p: &v1::PublishedRuleMatched) ->
     for (i, o) in p.occurrences.iter().enumerate() {
         out.push(String::new());
         let heading = format!("Completed sequence{}", raised(p.occurrences.len(), i));
-        out.extend(parts_line(s, 4, &[(&heading, BOLD)]));
+        out.extend(s.parts_line(4, &[(&heading, BOLD)]));
         let n = o.steps.len();
         for (k, step) in o.steps.iter().enumerate() {
             let at = format!(", step {} of {n}", k + 1);
@@ -833,7 +804,7 @@ fn published_lines(s: &Screen, f: &v1::Finding, p: &v1::PublishedRuleMatched) ->
                 None => {
                     let gone = "its line had left the log when the sequence was recorded";
                     let step = format!("Step {} of {n}", k + 1);
-                    parts_line(s, 4, &[(&step, BOLD), (" · ", PLAIN), (gone, DIM)])
+                    s.parts_line(4, &[(&step, BOLD), (" · ", PLAIN), (gone, DIM)])
                 }
             });
         }
@@ -855,7 +826,7 @@ fn published_lines(s: &Screen, f: &v1::Finding, p: &v1::PublishedRuleMatched) ->
     if let Some(more) = p.matches.filter(|n| *n > kept).map(|n| n - kept) {
         out.push(String::new());
         let said = format!("… {} more, not kept", count(more, "", "").trim_end());
-        out.extend(para(s, 4, &said, PLAIN));
+        out.extend(s.para(4, &said, PLAIN));
     }
     out
 }
@@ -1153,10 +1124,9 @@ fn verdict_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
             }
         )
     };
-    out.extend(para(s, 4, &intro, PLAIN));
+    out.extend(s.para(4, &intro, PLAIN));
     if (v.listed.len() as u64) < u64::from(v.total) && !v.listed.is_empty() {
-        out.extend(para(
-            s,
+        out.extend(s.para(
             4,
             &format!(
                 "Listed here: the first and the latest {}.",
@@ -1183,8 +1153,7 @@ fn verdict_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
             true => " · raised this finding",
             false => "",
         };
-        out.extend(parts_line(
-            s,
+        out.extend(s.parts_line(
             4,
             &[
                 (&kind, style.bold()),
@@ -1195,7 +1164,7 @@ fn verdict_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
         ));
         // The core's own words come before the response layer's text, never after it.
         if r.event_gone {
-            out.extend(para(s, 6, EVENT_GONE, PLAIN));
+            out.extend(s.para(6, EVENT_GONE, PLAIN));
         }
         out.extend(field(
             s,
@@ -1213,8 +1182,7 @@ fn verdict_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
         ));
     }
     if harmless && state_of(f) == v1::FindingState::Open {
-        out.extend(para(
-            s,
+        out.extend(s.para(
             4,
             "A harmless verdict changes nothing here: this finding stays open until you answer it.",
             PLAIN,
@@ -1222,8 +1190,7 @@ fn verdict_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
     }
     if let Some(other) = &v.verdict_finding {
         let state = words::<v1::FindingState>(other.state);
-        out.extend(para(
-            s,
+        out.extend(s.para(
             4,
             &format!(
                 "The response layer's own finding about the same thing is {}, {state}.",
@@ -1321,7 +1288,7 @@ fn rule_line(s: &Screen, f: &v1::Finding) -> Vec<String> {
     if parts.is_empty() {
         return Vec::new();
     }
-    para(s, 2, &parts.join(" · "), DIM)
+    s.para(2, &parts.join(" · "), DIM)
 }
 
 /// The next commands, each after `→` in cyan with what it does beside it, the columns of what
@@ -1355,7 +1322,7 @@ fn next_lines(s: &Screen, steps: &[(String, &str)]) -> Vec<String> {
             }
             Some(_) => {
                 out.push(s.paint(CYAN, arrow));
-                out.extend(para(s, 2, does, PLAIN));
+                out.extend(s.para(2, does, PLAIN));
             }
         }
     }
@@ -1418,7 +1385,7 @@ fn parts_joined(parts: Vec<Vec<String>>) -> String {
         }
         out.extend(p);
     }
-    joined(&out)
+    screen::joined(&out)
 }
 
 /// `immunity finding <id>` for a person.
@@ -1524,9 +1491,9 @@ pub fn answered(f: &v1::Finding, s: &Screen) -> String {
             each.join(", ")
         ));
     }
-    let mut top = para(s, 0, &headline, GREEN.bold());
+    let mut top = s.para(0, &headline, GREEN.bold());
     for b in &body {
-        top.extend(para(s, 2, b, PLAIN));
+        top.extend(s.para(2, b, PLAIN));
     }
     if let Some(reason) = f.answer.as_ref().and_then(|a| a.reason_text.as_deref()) {
         top.extend(field(
@@ -1568,36 +1535,26 @@ pub fn answered(f: &v1::Finding, s: &Screen) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen::test_v1::{
+        self, MARK, NOW, assert_lines_fit, assert_styles_own, finding_ref, pkg_record, release,
+        rule, screens,
+    };
     use crate::screen::visible;
     use v1::evidence::Body;
 
-    /// When the invented answers were made.
-    const NOW: i64 = 1_794_807_960;
     /// What a file on the Mac or a feed may hold: a style, a C1 control, a right-to-left
     /// override, a zero-width space, a line break followed by lines shaped like Immunity Core's own,
     /// and a backslash.
     const ODD: &str = "x\u{1b}[31mRED\u{9b}2J\u{202e}evil\u{200b}\n→ immunity finding f0000000000 seen\n✓ Marked\nerror: y\\z";
-    /// A secret cut out, as the contract marks it.
-    const MARK: &str = r"\cut{immunity:flag-value 18}";
-
-    fn screens() -> Vec<Screen> {
-        let mut out = vec![Screen::pipe()];
-        for width in [20, 40, 80, 120] {
-            out.push(Screen::terminal(width, true));
-            out.push(Screen::terminal(width, false));
-        }
-        out
-    }
 
     fn process(odd: &str) -> v1::Process {
         v1::Process {
-            executable_text: format!("/opt/{odd}/bin/tool"),
             pid: Some(4242),
             user_id: Some(501),
             signing_id_text: Some(format!("com.example.{odd}")),
             team_id_text: Some(format!("TEAM{odd}")),
             platform_binary: Some(false),
-            ..Default::default()
+            ..test_v1::process(format!("/opt/{odd}/bin/tool"))
         }
     }
 
@@ -1610,10 +1567,10 @@ mod tests {
                     instigator: Some(process(odd)),
                     parent_pid: Some(1),
                     args_text: vec![
-                        "tool".to_string(),
+                        "tool".into(),
                         format!("--name={odd}"),
-                        "--password".to_string(),
-                        MARK.to_string(),
+                        "--password".into(),
+                        MARK.into(),
                     ],
                     working_directory_text: Some(format!("/Users/example/{odd}")),
                     script_text: Some(format!("/Users/example/{odd}.sh")),
@@ -1708,18 +1665,20 @@ mod tests {
                     project_text: Some(format!("checkout:{odd}")),
                     ecosystem: Some("npm".to_string()),
                     package_text: Some(format!("left-{odd}")),
-                    releases: vec![v1::PackageRelease {
-                        version_text: format!("1.0.{odd}"),
-                        at_text: format!("~/dev/{odd}/package-lock.json#node_modules/left-pad"),
-                    }],
+                    releases: vec![release(
+                        format!("1.0.{odd}"),
+                        format!("~/dev/{odd}/package-lock.json#node_modules/left-pad"),
+                    )],
                     records: vec![v1::PackageRecord {
-                        id_text: format!("GHSA-{odd}"),
                         aliases_text: vec![format!("CVE-{odd}")],
-                        source: "GitHub Advisory Database".to_string(),
-                        label: "high".to_string(),
-                        exploited: Some(true),
                         summary_text: Some(format!("Summary {odd}")),
-                        fixed_text: vec![format!("1.0.9{odd}")],
+                        ..pkg_record(
+                            format!("GHSA-{odd}"),
+                            "high",
+                            "GitHub Advisory Database",
+                            Some(true),
+                            &[&format!("1.0.9{odd}")],
+                        )
                     }],
                     ..Default::default()
                 }),
@@ -1728,12 +1687,12 @@ mod tests {
                 "published",
                 Body::PublishedRuleMatched(v1::PublishedRuleMatched {
                     rule: Some(v1::Rule {
-                        name: "sigma:00000000-0000-0000-0000-000000000000".to_string(),
-                        title_text: format!("Rule title {odd}"),
                         author_text: Some(format!("Author {odd}")),
-                        source: "sigma".to_string(),
-                        set: "SigmaHQ's rule set".to_string(),
-                        ..Default::default()
+                        ..rule(
+                            "00000000-0000-0000-0000-000000000000",
+                            format!("Rule title {odd}"),
+                            v1::Level::Unspecified,
+                        )
                     }),
                     matches: Some(1_234_567),
                     events: events(odd),
@@ -1763,7 +1722,7 @@ mod tests {
                             steps: [
                                 Some(events(odd)[0].clone()),
                                 None,
-                                Some(events(odd)[1].clone())
+                                Some(events(odd)[1].clone()),
                             ]
                             .into_iter()
                             .map(|event| v1::OccurrenceStep {
@@ -1791,10 +1750,10 @@ mod tests {
                         added: 250,
                         removed: 1,
                         changed: 23,
-                        added_paths: vec![path(&format!("2.0/{odd}"), 250)],
-                        removed_paths: vec![path(&format!("1.0/{odd}"), 1)],
+                        added_paths: vec![changed_path(format!("2.0/{odd}"), 250)],
+                        removed_paths: vec![changed_path(format!("1.0/{odd}"), 1)],
                         changed_paths: (0..20)
-                            .map(|i| path(&format!("lib/{i}{odd}.js"), 1))
+                            .map(|i| changed_path(format!("lib/{i}{odd}.js"), 1))
                             .collect(),
                     }),
                     written: Some(v1::FilesWritten {
@@ -1813,41 +1772,64 @@ mod tests {
         ]
     }
 
-    /// An entry of `FilesChanged`: a folder when it holds more than one file.
-    fn path(path: &str, files: u64) -> v1::ChangedPath {
+    fn changed_path(path: impl Into<String>, files: u64) -> v1::ChangedPath {
         v1::ChangedPath {
-            path_text: path.to_string(),
+            path_text: path.into(),
             folder: files > 1,
             files,
+        }
+    }
+
+    fn verdict(kind: v1::VerdictKind, reason: String, case: String) -> v1::RecordedVerdict {
+        let susp = kind == v1::VerdictKind::Suspicious;
+        v1::RecordedVerdict {
+            verdict: Some(v1::Verdict {
+                kind: kind as i32,
+                reason_text: reason,
+                case_text: case,
+                severity: susp.then_some(v1::Level::High as i32),
+                confidence: susp.then_some(v1::Level::Medium as i32),
+                ..Default::default()
+            }),
+            recorded_at: NOW - 60,
+            ..Default::default()
+        }
+    }
+
+    fn answer(
+        given: v1::AnswerKind,
+        via: v1::Via,
+        given_at: i64,
+        reason: Option<String>,
+        until_at: Option<i64>,
+        in_force: bool,
+    ) -> v1::Answer {
+        v1::Answer {
+            given: given as i32,
+            via: via as i32,
+            given_at,
+            reason_text: reason,
+            until_at,
+            in_force,
+            ..Default::default()
         }
     }
 
     /// A finding with this evidence, every text from a source holding `odd`: open, urgent, with
     /// a harmless and a suspicious verdict and the response layer's own finding beside it.
     fn finding_of(body: Body, odd: &str) -> v1::Finding {
-        let verdict = |kind: v1::VerdictKind| v1::RecordedVerdict {
-            verdict: Some(v1::Verdict {
-                kind: kind as i32,
-                reason_text: format!("reason {odd}"),
-                case_text: format!("case {odd}"),
-                severity: (kind == v1::VerdictKind::Suspicious).then_some(v1::Level::High as i32),
-                confidence: (kind == v1::VerdictKind::Suspicious)
-                    .then_some(v1::Level::Medium as i32),
-                ..Default::default()
-            }),
-            recorded_at: NOW - 60,
-            ..Default::default()
-        };
         v1::Finding {
             answered_at: NOW,
             finding: Some(v1::FindingRef {
-                id: "f1e26d7c725".to_string(),
-                rule: Some("autorun.agent-start".to_string()),
                 about_text: format!("file:machine:example-host/{odd}"),
-                state: v1::FindingState::Open as i32,
-                severity: Some(v1::Level::High as i32),
                 confidence: Some(v1::Level::Low as i32),
-                urgent: true,
+                ..finding_ref(
+                    "f1e26d7c725",
+                    Some("autorun.agent-start"),
+                    v1::FindingState::Open,
+                    Some(v1::Level::High),
+                    true,
+                )
             }),
             kind: "agent start".to_string(),
             title: "A project on this Mac now tells your coding agent to run a program."
@@ -1891,30 +1873,43 @@ mod tests {
                 total: 2,
                 suspicious: 1,
                 listed: vec![
-                    verdict(v1::VerdictKind::Harmless),
-                    verdict(v1::VerdictKind::Suspicious),
+                    verdict(
+                        v1::VerdictKind::Harmless,
+                        format!("reason {odd}"),
+                        format!("case {odd}"),
+                    ),
+                    verdict(
+                        v1::VerdictKind::Suspicious,
+                        format!("reason {odd}"),
+                        format!("case {odd}"),
+                    ),
                 ],
-                verdict_finding: Some(v1::FindingRef {
-                    id: "f7a76b7b86f".to_string(),
-                    state: v1::FindingState::Open as i32,
-                    ..Default::default()
-                }),
+                verdict_finding: Some(finding_ref(
+                    "f7a76b7b86f",
+                    None,
+                    v1::FindingState::Open,
+                    None,
+                    false,
+                )),
             }),
             journal_seq: 57,
             // Found before and seen through an agent, `odd` in the reason given then.
             earlier: Some(v1::EarlierOccurrence {
-                finding: Some(v1::FindingRef {
-                    id: "f0e26d7c725".to_string(),
-                    state: v1::FindingState::Seen as i32,
-                    ..Default::default()
-                }),
-                answer: Some(v1::Answer {
-                    given: v1::AnswerKind::Seen as i32,
-                    via: v1::Via::Agent as i32,
-                    given_at: NOW - 86_400,
-                    reason_text: Some(format!("earlier reason {odd}")),
-                    ..Default::default()
-                }),
+                finding: Some(finding_ref(
+                    "f0e26d7c725",
+                    None,
+                    v1::FindingState::Seen,
+                    None,
+                    false,
+                )),
+                answer: Some(answer(
+                    v1::AnswerKind::Seen,
+                    v1::Via::Agent,
+                    NOW - 86_400,
+                    Some(format!("earlier reason {odd}")),
+                    None,
+                    false,
+                )),
             }),
             ..Default::default()
         }
@@ -1925,15 +1920,14 @@ mod tests {
         if let Some(r) = f.finding.as_mut() {
             r.state = v1::FindingState::Expected as i32;
         }
-        f.answer = Some(v1::Answer {
-            given: v1::AnswerKind::Expected as i32,
-            via: v1::Via::Agent as i32,
-            given_at: NOW - 60,
-            reason_text: Some(format!("reason {odd}")),
-            until_at: Some(NOW + 14 * 86_400),
-            in_force: true,
-            ..Default::default()
-        });
+        f.answer = Some(answer(
+            v1::AnswerKind::Expected,
+            v1::Via::Agent,
+            NOW - 60,
+            Some(format!("reason {odd}")),
+            Some(NOW + 14 * 86_400),
+            true,
+        ));
         f
     }
 
@@ -1951,43 +1945,13 @@ mod tests {
         out
     }
 
-    /// Whether every escape byte of a text begins a style of the program's own, each closed on
-    /// its line, and nothing hidden reached the screen raw.
-    fn styles_are_the_programs_own(text: &str) -> bool {
-        let own = |seq: &str| {
-            seq.strip_prefix("\u{1b}[")
-                .and_then(|s| s.strip_suffix('m'))
-                .is_some_and(|codes| {
-                    codes
-                        .split(';')
-                        .all(|c| ["0", "1", "2", "31", "32", "33", "36"].contains(&c))
-                })
-        };
-        text.lines().all(|line| {
-            let mut opened = 0i32;
-            let mut rest = line;
-            while let Some(at) = rest.find('\u{1b}') {
-                let after = &rest[at..];
-                let Some(end) = after.find('m') else {
-                    return false;
-                };
-                if !own(&after[..=end]) {
-                    return false;
-                }
-                opened += if &after[..=end] == "\u{1b}[0m" { -1 } else { 1 };
-                rest = &after[end + 1..];
-            }
-            opened == 0
-        }) && !text.contains(['\u{9b}', '\u{202e}', '\u{200b}'])
-            && !text.contains("\u{1b}[31mRED")
-    }
-
     #[test]
     fn text_from_a_source_never_styles_never_hides_and_never_starts_a_line_of_immunitys_own() {
         for odd in [ODD.to_string(), crate::known::whole(ODD)] {
             for s in screens() {
                 for text in texts(&s, &odd) {
-                    assert!(styles_are_the_programs_own(&text), "{s:?}\n{text:?}");
+                    assert_styles_own(&text, s.colour, &format!("{s:?}"));
+                    assert!(!text.contains("\u{1b}[31mRED"), "{s:?}\n{text:?}");
                     for line in text.lines().map(visible) {
                         // A line of Immunity Core's own begins at the first column; one that holds
                         // text from a source never does.
@@ -2054,17 +2018,15 @@ mod tests {
         for s in screens().into_iter().filter(|s| s.terminal) {
             let width = s.width.unwrap();
             for text in texts(&s, ODD) {
-                for line in text.lines().map(visible) {
-                    // A mark wider than the room a narrow terminal leaves stands alone on its
-                    // line, whole, rather than be broken; a command is one line whatever the
-                    // width, since its first line alone would be another command.
-                    let lone_mark = line.trim() == MARK;
-                    let command = line.starts_with("→ immunity ");
-                    assert!(
-                        screen::columns(&line) <= width || lone_mark || command,
-                        "{width}: {line:?}\n{text}"
-                    );
-                }
+                // A mark wider than the room a narrow terminal leaves stands alone on its
+                // line, whole, rather than be broken; a command is one line whatever the
+                // width, since its first line alone would be another command.
+                assert_lines_fit(
+                    &text,
+                    width,
+                    |line| line.trim() == MARK || line.starts_with("→ immunity "),
+                    "finding_text",
+                );
                 // A command an answer needs is whole on its line, never broken before its flags.
                 for line in text.lines().map(visible).filter(|l| l.starts_with("→ ")) {
                     if line.contains(" seen") || line.contains(" expected") {
@@ -2086,9 +2048,8 @@ mod tests {
             writers: vec![
                 v1::Writer {
                     program: Some(v1::Process {
-                        executable_text: "/opt/homebrew/bin/node".to_string(),
-                        signing_id_text: Some("node".to_string()),
-                        ..Default::default()
+                        signing_id_text: Some("node".into()),
+                        ..test_v1::process("/opt/homebrew/bin/node")
                     }),
                     created: 1_200,
                     moved_into_place: 0,
@@ -2096,9 +2057,8 @@ mod tests {
                 },
                 v1::Writer {
                     program: Some(v1::Process {
-                        executable_text: "/bin/mv".to_string(),
                         platform_binary: Some(true),
-                        ..Default::default()
+                        ..test_v1::process("/bin/mv")
                     }),
                     created: 0,
                     moved_into_place: 7,
@@ -2171,9 +2131,15 @@ mod tests {
             added: 250,
             removed: 3,
             changed: 4_000,
-            added_paths: vec![path("app/2.0", 250)],
-            removed_paths: vec![path("lock", 1), path("run", 1), path("socket", 1)],
-            changed_paths: (0..3).map(|i| path(&format!("d{i}/a.js"), 1)).collect(),
+            added_paths: vec![changed_path("app/2.0", 250)],
+            removed_paths: vec![
+                changed_path("lock", 1),
+                changed_path("run", 1),
+                changed_path("socket", 1),
+            ],
+            changed_paths: (0..3)
+                .map(|i| changed_path(format!("d{i}/a.js"), 1))
+                .collect(),
         };
         let text = files_lines(&Screen::pipe(), &files).join("\n");
         assert_eq!(
@@ -2330,11 +2296,13 @@ mod tests {
         // A finding with no evidence, no verdict, no answer, no levels and no technique.
         let bare = v1::Finding {
             answered_at: NOW,
-            finding: Some(v1::FindingRef {
-                id: "f1e26d7c725".to_string(),
-                state: v1::FindingState::Cleared as i32,
-                ..Default::default()
-            }),
+            finding: Some(finding_ref(
+                "f1e26d7c725",
+                None,
+                v1::FindingState::Cleared,
+                None,
+                false,
+            )),
             title: "A title.".to_string(),
             where_text: "~/x".to_string(),
             first_seen_at: NOW - 60,
@@ -2383,16 +2351,16 @@ mod tests {
                 project_text: Some("checkout:machine:example-host/dev/shop".to_string()),
                 ecosystem: Some("npm".to_string()),
                 package_text: Some("left-pad".to_string()),
-                releases: vec![v1::PackageRelease {
-                    version_text: "1.0.7".to_string(),
-                    at_text: at.to_string(),
-                }],
+                releases: vec![release("1.0.7", at)],
                 records: vec![v1::PackageRecord {
-                    id_text: "MAL-2099-0001".to_string(),
-                    source: "OpenSSF malicious packages".to_string(),
-                    label: "malicious".to_string(),
                     summary_text: Some("Malicious code in left-pad (npm)".to_string()),
-                    ..Default::default()
+                    ..pkg_record(
+                        "MAL-2099-0001",
+                        "malicious",
+                        "OpenSSF malicious packages",
+                        None,
+                        &[],
+                    )
                 }],
                 no_longer_found: why,
                 no_longer_found_at: why.map(|_| NOW - 3600),
@@ -2558,12 +2526,13 @@ mod tests {
         );
         // A pair: both named, the other said whose it is, both taken back by one command.
         let mut pair = seen.clone();
-        pair.answered_with = Some(v1::FindingRef {
-            id: "f7a76b7b86f".to_string(),
-            rule: Some(crate::verdict::RULE.to_string()),
-            state: v1::FindingState::Seen as i32,
-            ..Default::default()
-        });
+        pair.answered_with = Some(finding_ref(
+            "f7a76b7b86f",
+            Some(crate::verdict::RULE),
+            v1::FindingState::Seen,
+            None,
+            false,
+        ));
         pair.answered_together = pair.answered_with.iter().cloned().collect();
         let text = answered(&pair, &s);
         assert!(
@@ -2593,11 +2562,14 @@ mod tests {
         // that names each.
         let mut group = seen.clone();
         group.answered_together = ["f7a76b7b86f", "f00000000b2"]
-            .map(|id| v1::FindingRef {
-                id: id.to_string(),
-                rule: Some("watched.git-hook".to_string()),
-                state: v1::FindingState::Seen as i32,
-                ..Default::default()
+            .map(|id| {
+                finding_ref(
+                    id,
+                    Some("watched.git-hook"),
+                    v1::FindingState::Seen,
+                    None,
+                    false,
+                )
             })
             .to_vec();
         let text = answered(&group, &s);
@@ -2778,10 +2750,8 @@ mod tests {
         // Releases declared in two places name each by its version.
         let mut package = bodies("odd").remove(4).1;
         if let Body::VulnerablePackage(p) = &mut package {
-            p.releases.push(v1::PackageRelease {
-                version_text: "2.0.0".to_string(),
-                at_text: "~/dev/b/package-lock.json".to_string(),
-            });
+            p.releases
+                .push(release("2.0.0", "~/dev/b/package-lock.json"));
         }
         let package = with(package);
         assert!(
@@ -2792,6 +2762,18 @@ mod tests {
         // layer's finding says so only there; a harmless one keeps an open finding open, and
         // says so only while it is open.
         let mut f = finding_of(bodies("odd").remove(1).1, "odd");
+        assert!(!finding(&f, &s).contains("Listed here:"));
+        // On a narrow terminal, a labelled field puts the value two columns deeper than its label.
+        assert_eq!(
+            field(
+                &Screen::terminal(20, false),
+                4,
+                10,
+                "Label",
+                &[("val", PLAIN)]
+            ),
+            ["    Label", "      val"]
+        );
         let v = f.verdicts.as_mut().unwrap();
         v.total = 30;
         v.listed[1].raised = true;
@@ -3039,13 +3021,13 @@ mod tests {
     fn a_finding_says_its_project_and_whether_it_is_gone_with_when() {
         let base = || v1::Finding {
             answered_at: NOW,
-            finding: Some(v1::FindingRef {
-                id: "f0000000001".to_string(),
-                rule: Some("autorun.package-install".to_string()),
-                state: v1::FindingState::Open as i32,
-                severity: Some(v1::Level::High as i32),
-                ..Default::default()
-            }),
+            finding: Some(finding_ref(
+                "f0000000001",
+                Some("autorun.package-install"),
+                v1::FindingState::Open,
+                Some(v1::Level::High),
+                false,
+            )),
             short_title: "Project package install script or hook".to_string(),
             title:
                 "A project file that can run code during package installation was added or changed."

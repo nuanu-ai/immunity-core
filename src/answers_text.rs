@@ -24,7 +24,8 @@
 
 use crate::contract::v1;
 use crate::covered::Found;
-use crate::overview::{level, rank, short_title, urgent_cell};
+use crate::overview::{count, grouped, level, rank, short_title, urgent_cell};
+use crate::pages::findings_table::is_open;
 use crate::screen::{self, BOLD, Cell, Column, Cut, DIM, GREEN, PLAIN, RED, Screen, Style, YELLOW};
 use crate::secrets::{self, Name};
 use crate::text::names;
@@ -44,35 +45,6 @@ const NOT_FULL_SHOWN: usize = 8;
 const ROWS_SHOWN: usize = 10;
 /// The widest an item named in a labelled line is on a terminal, cut in the middle.
 const ITEM_WIDTH: usize = 40;
-
-/// `n one` or `n many`, with thousands grouped.
-fn count(n: u64, one: &str, many: &str) -> String {
-    crate::things(i64::try_from(n).unwrap_or(i64::MAX), one, many)
-}
-
-/// `n` with thousands grouped.
-fn grouped(n: u64) -> String {
-    count(n, "", "").trim_end().to_string()
-}
-
-/// The lines of a text, each ended.
-fn joined(lines: &[String]) -> String {
-    let mut out = String::new();
-    for l in lines {
-        out.push_str(l);
-        out.push('\n');
-    }
-    out
-}
-
-/// A text with its first letter in capitals.
-fn capital(s: &str) -> String {
-    let mut chars = s.chars();
-    chars
-        .next()
-        .map(|c| c.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
 
 /// A sentence of Immunity Core's own words that may hold text from a source, at `indent`: escaped,
 /// broken into lines that fit, and every line after the first two columns further in, so that no
@@ -189,14 +161,6 @@ fn name_of(id: &str) -> String {
     }
 }
 
-/// Whether a finding needs a look: open, or in a state this build does not know, read as open.
-fn is_open(f: &v1::FindingRef) -> bool {
-    matches!(
-        v1::FindingState::try_from(f.state),
-        Ok(v1::FindingState::Open | v1::FindingState::Unspecified) | Err(_)
-    )
-}
-
 /// Whether a reading was full; a value this build does not know is read as not full.
 fn full(c: &v1::Coverage) -> bool {
     c.completeness == v1::Completeness::Full as i32
@@ -241,7 +205,7 @@ struct Group<'a> {
 
 fn groups(findings: &[v1::FindingRef]) -> Vec<Group<'_>> {
     let mut out: Vec<Group> = Vec::new();
-    for f in findings.iter().filter(|f| is_open(f)) {
+    for f in findings.iter().filter(|f| is_open(f.state)) {
         let rule = f.rule.as_deref();
         let at = match out.iter().position(|g| g.rule == rule) {
             Some(at) => at,
@@ -350,7 +314,7 @@ fn predicate_label(p: &str) -> String {
         "runs_kernel" => "Kernel".to_string(),
         "runs_platform" => "Platform".to_string(),
         "runs_image" => "Image".to_string(),
-        other => capital(&other.replace('_', " ")),
+        other => screen::capital(&other.replace('_', " ")),
     }
 }
 
@@ -469,7 +433,7 @@ fn known_lines(screen: &Screen, k: &v1::Known, what: &str) -> Vec<(String, Strin
             "component" => (1, "Programs".to_string()),
             "file" => (2, "Files".to_string()),
             "container" => (3, "Containers".to_string()),
-            other => (4, capital(&format!("{other}s"))),
+            other => (4, screen::capital(&format!("{other}s"))),
         };
         let mut item = match (
             p.r#type.as_str(),
@@ -602,7 +566,7 @@ pub fn known(k: &v1::Known, screen: &Screen) -> String {
     };
     out.extend(first_line(screen, label, &what, &right));
     // The answer: whether it is there, then what needs a look.
-    let open: Vec<&v1::FindingRef> = k.findings.iter().filter(|f| is_open(f)).collect();
+    let open: Vec<&v1::FindingRef> = k.findings.iter().filter(|f| is_open(f.state)).collect();
     let urgent = open.iter().filter(|f| f.urgent).count() as u64;
     // Every reading that is not full, those made by rule among them, keeps the answer from calm.
     let not_full_all = k.coverage.iter().filter(|c| !full(c)).count() as u64;
@@ -723,7 +687,7 @@ pub fn known(k: &v1::Known, screen: &Screen) -> String {
         ));
     }
     let mut states: BTreeMap<String, u64> = BTreeMap::new();
-    for f in k.findings.iter().filter(|f| !is_open(f)) {
+    for f in k.findings.iter().filter(|f| !is_open(f.state)) {
         *states
             .entry(crate::text::word::<v1::FindingState>(f.state))
             .or_default() += 1;
@@ -758,7 +722,7 @@ pub fn known(k: &v1::Known, screen: &Screen) -> String {
             "shows one and how to answer it",
         ));
     }
-    joined(&out)
+    screen::joined(&out)
 }
 
 /// Each reading that is not full, under the count of readings: its reader, what it looked for,
@@ -932,7 +896,7 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
             out.push(String::new());
             out.push(screen.next("immunity run", "checks this Mac now"));
         }
-        return joined(&out);
+        return screen::joined(&out);
     };
     let items: &[v1::AffectedPackage] = m.affected.as_ref().map_or(&[], |a| &a.items);
     let total = m.affected.as_ref().map_or(0, |a| a.total);
@@ -1277,7 +1241,7 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
             "one record in every project",
         ));
     }
-    joined(&out)
+    screen::joined(&out)
 }
 
 /// What a record says of one project, as one class: affected, cannot be told, not affected.
@@ -1607,13 +1571,18 @@ pub fn vulnerability(m: &v1::Vulnerability, screen: &Screen) -> String {
             "every known vulnerability in your projects",
         ));
     }
-    joined(&out)
+    screen::joined(&out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::known::whole;
+    use crate::screen::test_v1::{
+        HOSTILE, affected_pkg, asked_coverage as asked, assert_lines_fit, assert_styles_own,
+        declared_fact, entity, fact, known_project as project, lack, open_finding as finding,
+        pkg_record, place_answer, reading, release, screens, unread_place,
+    };
     use crate::screen::visible;
 
     /// The words that say a thing is calm, each allowed only where the message says it.
@@ -1625,89 +1594,33 @@ mod tests {
         "no known",
     ];
 
-    /// Text from a source made to break out: a style, a title sequence, a C1 control, a bidi
-    /// override, a zero-width space, line breaks, and lines that read as Immunity Core's own.
-    const HOSTILE: &str = "x\u{1b}[31my\u{1b}]0;t\u{7}\u{9b}2J\u{202e}\u{200b}\n✓ Nothing needs a look\n→ immunity run";
-
-    /// Every screen a text is checked on: a pipe, terminals of several widths, with and
-    /// without colour.
-    fn screens() -> Vec<Screen> {
-        vec![
-            Screen::pipe(),
-            Screen::terminal(120, true),
-            Screen::terminal(80, true),
-            Screen::terminal(80, false),
-            Screen::terminal(40, true),
-            Screen::terminal(20, false),
-        ]
-    }
-
     /// The calm words a text holds.
     fn calm_in(text: &str) -> Vec<&'static str> {
         let lower = visible(text).to_lowercase();
         CALM.into_iter().filter(|w| lower.contains(w)).collect()
     }
 
-    fn reading(kind: &str, completeness: v1::Completeness, reason: Option<&str>) -> v1::Coverage {
-        v1::Coverage {
-            reader: "lockfiles".to_string(),
-            kind: kind.to_string(),
-            scope_text: "checkout:machine:example-host/dev/shop".to_string(),
-            completeness: completeness as i32,
-            reason_text: reason.map(str::to_string),
-            cause: (completeness != v1::Completeness::Full).then_some(v1::Cause::NoReader as i32),
-            observed_at: Some(1_794_800_000),
+    fn feed_freshness(
+        eco: &str,
+        matched: bool,
+        read_at: Option<i64>,
+        not_current_why: Option<&str>,
+    ) -> v1::FeedFreshness {
+        v1::FeedFreshness {
+            ecosystem: eco.into(),
+            matched,
+            read_at,
+            current: read_at.is_some() && not_current_why.is_none(),
+            not_current_why: not_current_why.map(str::to_string),
             ..Default::default()
         }
     }
 
-    /// The reading made by rule about what was asked, as `known::by_rule` makes it.
-    fn asked(question: v1::Question, reason: &str) -> v1::Coverage {
-        v1::Coverage {
-            reader: crate::known::RULE_READER.to_string(),
-            kind: crate::known::unread_kind(question).to_string(),
-            scope_text: "machine:example-host".to_string(),
-            completeness: v1::Completeness::None as i32,
-            reason_text: Some(reason.to_string()),
-            cause: Some(v1::Cause::NotGiven as i32),
-            observed_at: None,
+    fn projects_found_all() -> Option<v1::ProjectsFound> {
+        Some(v1::ProjectsFound {
+            all: true,
             ..Default::default()
-        }
-    }
-
-    fn finding(id: &str, rule: &str, severity: v1::Level, urgent: bool) -> v1::FindingRef {
-        v1::FindingRef {
-            id: id.to_string(),
-            rule: Some(rule.to_string()),
-            about_text: "component:checkout:machine:example-host/dev/shop/npm/ansi-regex"
-                .to_string(),
-            state: v1::FindingState::Open as i32,
-            severity: Some(severity as i32),
-            confidence: Some(v1::Level::High as i32),
-            urgent,
-        }
-    }
-
-    fn project(asked: &str, presence: v1::Presence, thing: bool) -> v1::Known {
-        v1::Known {
-            format: 1,
-            asked_text: asked.to_string(),
-            answered_at: 1_794_807_960,
-            presence: presence as i32,
-            thing: thing.then(|| v1::Entity {
-                id_text: "checkout:machine:example-host/dev/shop".to_string(),
-                r#type: "checkout".to_string(),
-                parts_total: None,
-            }),
-            question: v1::Question::Project as i32,
-            latest_run_at: Some(1_794_800_000),
-            coverage: vec![reading(
-                "lockfile dependencies",
-                v1::Completeness::Full,
-                None,
-            )],
-            ..Default::default()
-        }
+        })
     }
 
     #[test]
@@ -2000,12 +1913,7 @@ mod tests {
         let mut k = project("~/dev/shop", v1::Presence::Held, true);
         let shop = "checkout:machine:example-host/dev/shop";
         k.facts = [".vscode/tasks.json", ".git/config"]
-            .map(|point| v1::Fact {
-                subject_text: shop.to_string(),
-                predicate: crate::autorun::HOLDS.to_string(),
-                object_text: point.to_string(),
-                assertions: Vec::new(),
-            })
+            .map(|point| fact(shop, crate::autorun::HOLDS, point))
             .to_vec();
         let mut others = reading(
             crate::autorun::OTHERS_KIND,
@@ -2013,15 +1921,9 @@ mod tests {
             Some("not read: .git/config in 1 checkout"),
         );
         others.lacks = vec![
-            v1::Lack {
-                what: crate::autorun::OTHER_WAY.to_string(),
-                name_text: Some(".git/config".to_string()),
-            },
+            lack(crate::autorun::OTHER_WAY, Some(".git/config")),
             // A lockfile's lack of the same name says nothing of the place.
-            v1::Lack {
-                what: "lockfile".to_string(),
-                name_text: Some(".vscode/tasks.json".to_string()),
-            },
+            lack("lockfile", Some(".vscode/tasks.json")),
         ];
         k.coverage.push(others);
         let points = |k: &v1::Known| {
@@ -2040,10 +1942,7 @@ mod tests {
         assert_eq!(points(&k).as_deref(), Some(".vscode/tasks.json"));
         // A place in the home folder, named by its own reading.
         k.facts[0].object_text = ".codex/config.toml".to_string();
-        k.coverage[1].lacks = vec![v1::Lack {
-            what: crate::autorun::OTHER_HOME.to_string(),
-            name_text: Some(".codex/config.toml".to_string()),
-        }];
+        k.coverage[1].lacks = vec![lack(crate::autorun::OTHER_HOME, Some(".codex/config.toml"))];
         assert_eq!(
             points(&k).as_deref(),
             Some("not read by this version: .codex/config.toml")
@@ -2055,42 +1954,28 @@ mod tests {
         let mut k = project("~/dev/shop/web", v1::Presence::Held, true);
         let part = "component:checkout:machine:example-host/dev/shop/npm/@scope/left-pad";
         let file = "file:machine:example-host/dev/shop/.vscode/tasks.json";
-        k.parts = vec![
-            v1::Entity {
-                id_text: part.to_string(),
-                r#type: "component".to_string(),
-                parts_total: None,
-            },
-            v1::Entity {
-                id_text: file.to_string(),
-                r#type: "file".to_string(),
-                parts_total: None,
-            },
-        ];
-        let fact = |s: &str, p: &str, o: &str| v1::Fact {
-            subject_text: s.to_string(),
-            predicate: p.to_string(),
-            object_text: o.to_string(),
-            assertions: vec![v1::Assertion {
-                basis: v1::Basis::Declared as i32,
-                source_ref_text: "dev/shop/package-lock.json#node_modules/@scope/left-pad"
-                    .to_string(),
-                ..Default::default()
-            }],
+        k.parts = vec![entity(part, "component"), entity(file, "file")];
+        let df = |s: &str, p: &str, o: &str| {
+            declared_fact(
+                s,
+                p,
+                o,
+                "dev/shop/package-lock.json#node_modules/@scope/left-pad",
+            )
         };
         let shop = "checkout:machine:example-host/dev/shop";
         k.facts = vec![
-            fact(part, "has_version", "1.3.0"),
-            fact(part, "part_of", shop),
-            fact(
+            df(part, "has_version", "1.3.0"),
+            df(part, "part_of", shop),
+            df(
                 file,
                 "watched_as",
                 "task run when the project folder is opened",
             ),
-            fact(shop, "located_on", "machine:example-host"),
-            fact(shop, "part_of", "machine:example-host"),
-            fact(shop, "holds_autorun_point", ".vscode/tasks.json"),
-            fact(shop, "has_digest", "sha256:0"),
+            df(shop, "located_on", "machine:example-host"),
+            df(shop, "part_of", "machine:example-host"),
+            df(shop, "holds_autorun_point", ".vscode/tasks.json"),
+            df(shop, "has_digest", "sha256:0"),
         ];
         let text = known(&k, &Screen::pipe());
         for said in [
@@ -2106,11 +1991,7 @@ mod tests {
         assert!(!text.contains("sha256"), "{text}");
         // Past the first few, a kind is counted.
         k.parts = (0..8)
-            .map(|i| v1::Entity {
-                id_text: format!("component:{shop}/npm/p{i}"),
-                r#type: "component".to_string(),
-                parts_total: None,
-            })
+            .map(|i| entity(format!("component:{shop}/npm/p{i}"), "component"))
             .collect();
         let text = known(&k, &Screen::pipe());
         assert!(
@@ -2121,16 +2002,8 @@ mod tests {
         // asked by its id by its name.
         let mut mac = project("", v1::Presence::Held, true);
         mac.question = v1::Question::Machine as i32;
-        mac.thing = Some(v1::Entity {
-            id_text: "machine:example-host".to_string(),
-            r#type: "machine".to_string(),
-            parts_total: None,
-        });
-        mac.same_as = vec![v1::Entity {
-            id_text: "machine:web-1".to_string(),
-            r#type: "machine".to_string(),
-            parts_total: None,
-        }];
+        mac.thing = Some(entity("machine:example-host", "machine"));
+        mac.same_as = vec![entity("machine:web-1", "machine")];
         let text = known(&mac, &Screen::pipe());
         assert!(
             text.starts_with("This Mac  \"example-host\"   checked "),
@@ -2144,11 +2017,7 @@ mod tests {
             true,
         );
         app.question = v1::Question::Program as i32;
-        app.thing = Some(v1::Entity {
-            id_text: app.asked_text.clone(),
-            r#type: "component".to_string(),
-            parts_total: None,
-        });
+        app.thing = Some(entity(app.asked_text.clone(), "component"));
         let text = known(&app, &Screen::pipe());
         assert!(text.starts_with("Program  \"component:"), "{text}");
         assert!(text.contains("Name       org.example.editor\n"), "{text}");
@@ -2159,34 +2028,14 @@ mod tests {
         let h = whole(HOSTILE);
         let mut k = project(&h, v1::Presence::Unknown, true);
         let thing = format!("checkout:machine:example-host/dev/{h}");
-        k.thing = Some(v1::Entity {
-            id_text: thing.clone(),
-            r#type: "checkout".to_string(),
-            parts_total: None,
-        });
-        k.same_as = vec![v1::Entity {
-            id_text: format!("machine:{h}"),
-            r#type: "machine".to_string(),
-            parts_total: None,
-        }];
-        k.parts = vec![v1::Entity {
-            id_text: format!("component:{thing}/npm/{h}"),
-            r#type: "component".to_string(),
-            parts_total: None,
-        }];
-        k.facts = vec![v1::Fact {
-            subject_text: thing.clone(),
-            predicate: "known_as".to_string(),
-            object_text: h.clone(),
-            assertions: Vec::new(),
-        }];
+        k.thing = Some(entity(thing.clone(), "checkout"));
+        k.same_as = vec![entity(format!("machine:{h}"), "machine")];
+        k.parts = vec![entity(format!("component:{thing}/npm/{h}"), "component")];
+        k.facts = vec![fact(&thing, "known_as", h.clone())];
         let mut c = reading(&h, v1::Completeness::Partial, Some(&h));
         c.reader = h.clone();
         c.scope_text = h.clone();
-        c.lacks = vec![v1::Lack {
-            what: "lockfile kind".to_string(),
-            name_text: Some(h.clone()),
-        }];
+        c.lacks = vec![lack("lockfile kind", Some(&h))];
         k.coverage = vec![c, asked(v1::Question::Project, &h)];
         k.findings = vec![v1::FindingRef {
             state: v1::FindingState::Seen as i32,
@@ -2195,29 +2044,17 @@ mod tests {
         let m = v1::Vulnerabilities {
             totals: Some(v1::VulnerabilityTotals {
                 projects_not_read: 1,
-                feeds: vec![v1::FeedFreshness {
-                    ecosystem: h.clone(),
-                    not_current_why: Some(h.clone()),
-                    ..Default::default()
-                }],
+                feeds: vec![feed_freshness(&h, false, None, Some(&h))],
                 ..Default::default()
             }),
             affected: Some(v1::AffectedPackages {
-                items: vec![v1::AffectedPackage {
-                    project_text: h.clone(),
-                    package_text: h.clone(),
-                    releases: vec![v1::PackageRelease {
-                        version_text: h.clone(),
-                        at_text: h.clone(),
-                    }],
-                    record: Some(v1::PackageRecord {
-                        id_text: h.clone(),
-                        label: h.clone(),
-                        fixed_text: vec![h.clone()],
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }],
+                items: vec![affected_pkg(
+                    h.clone(),
+                    h.clone(),
+                    "",
+                    vec![release(h.clone(), h.clone())],
+                    pkg_record(h.clone(), h.clone(), "", None, &[&h]),
+                )],
                 total: 1,
             }),
             unknown: Some(v1::UnknownPackages {
@@ -2230,20 +2067,13 @@ mod tests {
                 total: 1,
             }),
             unread: Some(v1::UnreadPlaces {
-                items: vec![v1::UnreadPlace {
-                    project_text: h.clone(),
-                    ecosystem: h.clone(),
-                    lockfiles: "partial".to_string(),
-                    why_text: Some(h.clone()),
-                }],
+                items: vec![unread_place(h.clone(), &h, "partial", Some(&h))],
                 total: 1,
             }),
             declared_note: h.clone(),
             ..Default::default()
         };
         let place = v1::PlaceAnswer {
-            project_text: h.clone(),
-            ecosystem: h.clone(),
             packages: vec![v1::PackageAnswerOf {
                 package_text: h.clone(),
                 answer: v1::PackageAnswer::Unknown as i32,
@@ -2254,7 +2084,7 @@ mod tests {
                 reason: Some(h.clone()),
                 ..Default::default()
             }],
-            ..Default::default()
+            ..place_answer(h.clone(), &h, None)
         };
         let one = v1::Vulnerability {
             id_text: h.clone(),
@@ -2291,16 +2121,8 @@ mod tests {
                 vulnerability(&one, &screen),
                 vulnerability(&no_record, &screen),
             ] {
+                assert_styles_own(&text, screen.colour, &format!("{screen:?}"));
                 let shown = visible(&text);
-                // Every escape sequence is one this renderer wrote; nothing hidden is left.
-                assert!(!shown.contains('\u{1b}'), "{text}");
-                assert!(
-                    shown.chars().all(|c| c == '\n' || !crate::icu::hidden(c)),
-                    "{text:?}"
-                );
-                if !screen.colour {
-                    assert!(!text.contains('\u{1b}'), "{text}");
-                }
                 // No line of text from a source stands where Immunity Core's own words stand.
                 for line in shown.lines() {
                     for own in ["✓", "✗", "→ immunity run", "x\\u{1b}", "Nothing needs"] {
@@ -2355,11 +2177,8 @@ mod tests {
             if width < 40 {
                 continue;
             }
-            for line in text.lines().chain(words.lines()).chain(counts.lines()) {
-                assert!(
-                    screen::columns(&visible(line)) <= width,
-                    "{width}: {line:?}"
-                );
+            for text in [&text, &words, &counts] {
+                assert_lines_fit(text, width, |_| false, "answers_text");
             }
         }
     }
@@ -2389,20 +2208,15 @@ mod tests {
             ..Default::default()
         };
         let place = |p: &str, eco: &str, answer: v1::PackageAnswer| v1::PlaceAnswer {
-            project_text: p.to_string(),
-            ecosystem: eco.to_string(),
             packages: vec![package(answer)],
-            ..Default::default()
+            ..place_answer(p, eco, None)
         };
         v1::Vulnerability {
             format: 1,
             id_text: "GHSA-0000-0000-0000".to_string(),
             in_catalogue: Some(false),
             data: Some(v1::RecordData::Held as i32),
-            projects_found: Some(v1::ProjectsFound {
-                all: true,
-                ..Default::default()
-            }),
+            projects_found: projects_found_all(),
             records: vec![v1::RecordAnswers {
                 record_text: "GHSA-0000-0000-0000".to_string(),
                 record_source: "GitHub Advisory Database".to_string(),
@@ -2525,12 +2339,7 @@ mod tests {
         let text = vulnerability(&m, &Screen::terminal(40, false));
         assert!(text.starts_with("Vulnerability \"GHSA-0000-0000-0000\"\n  used in attacks\n"));
         // An id no record names: the core's sentence, and each place's answer with how sure.
-        let place = |p: &str, answer: v1::PackageAnswer| v1::PlaceAnswer {
-            project_text: p.to_string(),
-            ecosystem: "npm".to_string(),
-            answer: Some(answer as i32),
-            ..Default::default()
-        };
+        let place = |p: &str, answer: v1::PackageAnswer| place_answer(p, "npm", Some(answer));
         let mut no_record = v1::Vulnerability {
             data: Some(v1::RecordData::NoRecord as i32),
             said: Some("The catalogue holds this id, and no record names it.".to_string()),
@@ -2650,13 +2459,9 @@ mod tests {
 
     #[test]
     fn the_list_is_calm_only_when_its_totals_allow_it_and_counts_what_was_not_read() {
-        let all = Some(v1::ProjectsFound {
-            all: true,
-            ..Default::default()
-        });
         let calm = totals(v1::VulnerabilityTotals {
             projects_compared: 3,
-            projects_found: all,
+            projects_found: projects_found_all(),
             ..Default::default()
         });
         assert!(
@@ -2746,24 +2551,9 @@ mod tests {
         let text = totals(v1::VulnerabilityTotals {
             projects_compared: 1,
             feeds: vec![
-                v1::FeedFreshness {
-                    ecosystem: "crates.io".to_string(),
-                    matched: true,
-                    not_current_why: Some("it has never been read".to_string()),
-                    ..Default::default()
-                },
-                v1::FeedFreshness {
-                    ecosystem: "npm".to_string(),
-                    matched: true,
-                    read_at: Some(1_794_800_000),
-                    current: true,
-                    ..Default::default()
-                },
-                v1::FeedFreshness {
-                    matched: false,
-                    read_at: Some(1_794_900_000),
-                    ..Default::default()
-                },
+                feed_freshness("crates.io", true, None, Some("it has never been read")),
+                feed_freshness("npm", true, Some(1_794_800_000), None),
+                feed_freshness("", false, Some(1_794_900_000), None),
             ],
             ..Default::default()
         });
@@ -2817,22 +2607,19 @@ mod tests {
                 ..Default::default()
             }),
             affected: Some(v1::AffectedPackages {
-                items: vec![v1::AffectedPackage {
-                    project_text: "~/dev/a-project-with-a-rather-long-name".to_string(),
-                    ecosystem: "npm".to_string(),
-                    package_text: "react-server-dom-webpack".to_string(),
-                    releases: vec![v1::PackageRelease {
-                        version_text: "19.0.0".to_string(),
-                        at_text: "~/dev/x/package-lock.json".to_string(),
-                    }],
-                    record: Some(v1::PackageRecord {
-                        id_text: "GHSA-fv66-9v8q-g76r".to_string(),
-                        label: "critical".to_string(),
-                        fixed_text: vec!["19.0.1".into(), "19.1.2".into(), "19.2.1".into()],
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }],
+                items: vec![affected_pkg(
+                    "~/dev/a-project-with-a-rather-long-name",
+                    "react-server-dom-webpack",
+                    "npm",
+                    vec![release("19.0.0", "~/dev/x/package-lock.json")],
+                    pkg_record(
+                        "GHSA-fv66-9v8q-g76r",
+                        "critical",
+                        "",
+                        None,
+                        &["19.0.1", "19.1.2", "19.2.1"],
+                    ),
+                )],
                 total: 1,
             }),
             ..Default::default()
@@ -2876,22 +2663,14 @@ mod tests {
 
     #[test]
     fn rows_of_two_lines_stay_under_their_own_group_used_in_attacks_or_other() {
-        let item = |id: &str, exploited: bool| v1::AffectedPackage {
-            project_text: "~/dev/a-project-with-a-rather-long-name".to_string(),
-            ecosystem: "npm".to_string(),
-            package_text: "react-server-dom-webpack".to_string(),
-            releases: vec![v1::PackageRelease {
-                version_text: "19.0.0".to_string(),
-                at_text: "~/dev/x/package-lock.json".to_string(),
-            }],
-            record: Some(v1::PackageRecord {
-                id_text: id.to_string(),
-                label: "critical".to_string(),
-                exploited: Some(exploited),
-                fixed_text: vec!["19.0.1".into()],
-                ..Default::default()
-            }),
-            ..Default::default()
+        let item = |id: &str, exploited: bool| {
+            affected_pkg(
+                "~/dev/a-project-with-a-rather-long-name",
+                "react-server-dom-webpack",
+                "npm",
+                vec![release("19.0.0", "~/dev/x/package-lock.json")],
+                pkg_record(id, "critical", "", Some(exploited), &["19.0.1"]),
+            )
         };
         let m = v1::Vulnerabilities {
             totals: Some(v1::VulnerabilityTotals {
@@ -2928,22 +2707,14 @@ mod tests {
 
     #[test]
     fn the_list_names_what_affects_with_its_fix_and_what_cannot_be_told_in_words() {
-        let item = |id: &str, exploited: Option<bool>, fixed: &[&str]| v1::AffectedPackage {
-            project_text: "~/dev/shop".to_string(),
-            ecosystem: "npm".to_string(),
-            package_text: "react-server-dom-webpack".to_string(),
-            releases: vec![v1::PackageRelease {
-                version_text: "19.0.0".to_string(),
-                at_text: "~/dev/shop/package-lock.json".to_string(),
-            }],
-            record: Some(v1::PackageRecord {
-                id_text: id.to_string(),
-                label: "critical".to_string(),
-                exploited,
-                fixed_text: fixed.iter().map(|f| f.to_string()).collect(),
-                ..Default::default()
-            }),
-            ..Default::default()
+        let item = |id: &str, exploited: Option<bool>, fixed: &[&str]| {
+            affected_pkg(
+                "~/dev/shop",
+                "react-server-dom-webpack",
+                "npm",
+                vec![release("19.0.0", "~/dev/shop/package-lock.json")],
+                pkg_record(id, "critical", "", exploited, fixed),
+            )
         };
         let unknown: Vec<v1::UnknownPackage> = (0..12)
             .map(|i| v1::UnknownPackage {
@@ -3046,30 +2817,24 @@ mod tests {
 
     #[test]
     fn a_place_not_read_and_a_project_with_no_lockfile_are_named_with_why() {
-        let place = |p: &str, eco: &str, lockfiles: &str, why: Option<&str>| v1::UnreadPlace {
-            project_text: p.to_string(),
-            ecosystem: eco.to_string(),
-            lockfiles: lockfiles.to_string(),
-            why_text: why.map(str::to_string),
-        };
         let mut items = vec![
-            place(
+            unread_place(
                 "~/dev/notes",
                 "any",
                 "none_found",
                 Some("no lockfile was found"),
             ),
-            place(
+            unread_place(
                 "~/dev/yarn",
                 "npm",
                 "partial",
                 Some("not supported yet: yarn.lock"),
             ),
-            place("~/dev/go", "go", "no_reader", None),
-            place("~/dev/shut", "any", "not_read", None),
-            place("~/dev/new", "npm", "some_new_word", None),
+            unread_place("~/dev/go", "go", "no_reader", None),
+            unread_place("~/dev/shut", "any", "not_read", None),
+            unread_place("~/dev/new", "npm", "some_new_word", None),
         ];
-        items.extend((0..8).map(|i| place(&format!("~/dev/p{i}"), "npm", "partial", None)));
+        items.extend((0..8).map(|i| unread_place(format!("~/dev/p{i}"), "npm", "partial", None)));
         let m = v1::Vulnerabilities {
             totals: Some(v1::VulnerabilityTotals {
                 projects_not_read: 12,
@@ -3136,15 +2901,14 @@ mod tests {
             text.contains("\u{1b}[33mlimited reading: in part, \"y\""),
             "{text}"
         );
-        let item = |label: &str| v1::AffectedPackage {
-            project_text: "~/dev/shop".to_string(),
-            package_text: "p".to_string(),
-            record: Some(v1::PackageRecord {
-                id_text: format!("ID-{label}"),
-                label: label.to_string(),
-                ..Default::default()
-            }),
-            ..Default::default()
+        let item = |label: &str| {
+            affected_pkg(
+                "~/dev/shop",
+                "p",
+                "",
+                Vec::new(),
+                pkg_record(format!("ID-{label}"), label, "", None, &[]),
+            )
         };
         let m = v1::Vulnerabilities {
             totals: Some(v1::VulnerabilityTotals {
@@ -3189,14 +2953,13 @@ mod tests {
     fn on_a_terminal_a_long_name_is_cut_in_the_middle_and_the_time_stays_on_the_first_line() {
         let long = format!("~/dev/{}end", "a-long-folder-name/".repeat(5));
         let mut k = project(&long, v1::Presence::Held, true);
-        k.parts = vec![v1::Entity {
-            id_text: format!(
+        k.parts = vec![entity(
+            format!(
                 "file:machine:example-host/elsewhere/{}x.json",
                 "n/".repeat(30)
             ),
-            r#type: "file".to_string(),
-            parts_total: None,
-        }];
+            "file",
+        )];
         let screen = Screen::terminal(80, false);
         let text = known(&k, &screen);
         let first = text.lines().next().unwrap();
@@ -3250,14 +3013,8 @@ mod tests {
             Some("one was skipped"),
         );
         c.lacks = vec![
-            v1::Lack {
-                what: "lockfile kind".to_string(),
-                name_text: Some("bun.lockb".to_string()),
-            },
-            v1::Lack {
-                what: "ecosystem".to_string(),
-                name_text: None,
-            },
+            lack("lockfile kind", Some("bun.lockb")),
+            lack("ecosystem", None),
         ];
         k.coverage = vec![c];
         let text = known(&k, &Screen::pipe());
