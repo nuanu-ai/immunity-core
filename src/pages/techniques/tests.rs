@@ -534,6 +534,11 @@ fn the_readout_says_what_the_square_says_sets_it_as_text_and_marks_every_square_
     square(&mut page, "T1546", State::Watched, &k).unwrap();
     square(&mut page, "T1059", State::Watched, &k2).unwrap();
     readout(&mut page).unwrap();
+    // Which techniques are not drawn is said in the line that wraps, so no width cuts it.
+    assert!(
+        page.contains("<p class=\"tqd\" data-r=\"d\">A technique no rule watches, with no match this week and no open finding, is not drawn.</p>"),
+        "{page}"
+    );
     let all = squares(&page);
     let made: Vec<Value> = all.iter().map(|a| serde_json::json!(a)).collect();
     // The name of the row each square is in; markup in it is text.

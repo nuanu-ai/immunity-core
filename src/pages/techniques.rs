@@ -353,10 +353,12 @@ pub(crate) fn draw(out: &mut String, known: &BTreeMap<&str, Known>, off: Option<
     Ok(())
 }
 
-/// The readout under the grid, of fixed height: what the squares are, until the script sets in
-/// it what a square pointed at or focused says. Its lines are named for the script.
+/// The readout under the grid, of fixed height: what the squares are and which techniques are
+/// not drawn, until the script sets in it what a square pointed at or focused says. Which are not
+/// drawn stands in the last line, the one the style sheet lets wrap at every width, so it is read
+/// whole. Its lines are named for the script.
 fn readout(out: &mut String) -> Out {
-    out.push_str("<div class=\"tqr\" aria-live=\"polite\"><p data-r=\"t\">Each square is a watched ATT&amp;CK technique for macOS, or one with recent activity or an open finding; unwatched techniques are omitted.</p><p data-r=\"s\">A square's title says what it is, its state and whose rules watch it.</p><p class=\"tqd\" data-r=\"d\"></p></div>\n");
+    out.push_str("<div class=\"tqr\" aria-live=\"polite\"><p data-r=\"t\">Each square is one ATT&amp;CK technique for macOS, in each tactic it serves.</p><p data-r=\"s\">A square's title says what it is, its state and whose rules watch it.</p><p class=\"tqd\" data-r=\"d\">A technique no rule watches, with no match this week and no open finding, is not drawn.</p></div>\n");
     Ok(())
 }
 
