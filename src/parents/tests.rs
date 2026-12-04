@@ -203,7 +203,7 @@ fn read_resolved(table: &mut Table, dir: &std::path::Path, at: &LinePlace) -> Re
         panic!("not a start: {at:?}");
     };
     let resolved = table.start(at.offset, line, seq, &start);
-    table.reached(at.offset + line.len() as u64 + 1, files[k].len);
+    table.reached(at.offset + line.len() as u64 + 1, files[k].len, None);
     resolved
 }
 
@@ -1328,4 +1328,438 @@ fn the_reader_and_walk_pass_the_resolved_responsible_process_to_rules_and_sequen
             .map(|k| k.6.as_deref()),
         Some(None)
     );
+}
+
+/// When oldest log files leave the front of the log while the remaining files the table read stay
+/// intact in order, the table drops those front files without re-reading the log or resetting
+/// pending sequences; surviving entries shift to their new file indices and entries whose own
+/// start was in a dropped file keep their program with `Cause::LineGone` for their arguments.
+#[test]
+fn oldest_files_leaving_keep_the_table_and_sequence_state_without_rereading_the_log() {
+    use std::os::unix::fs::PermissionsExt;
+    const F3: &str = "exec-20261004T000000-20261004T020000.jsonl";
+    const F4: &str = "exec-20261004T000000-20261004T030000.jsonl";
+
+    let log = Log::new("parents-front-expiry");
+    let bash = exec(2, 402, 9403, "/bin/bash").args(&["bash", "-eu"]);
+    let sh = exec(3, 403, 9405, "/bin/sh").args(&["sh", "-x"]);
+    log.add(F1, &lines(&[zsh(1)]));
+    log.add(F2, &lines(&[bash]));
+    log.add(F3, &lines(&[sh]));
+
+    let dir = log.dir();
+    let mut kept = Table::default();
+    for a in log.lines() {
+        read(&mut kept, &dir, &a);
+    }
+
+    // Drop the oldest file (d = 1) and make the next surviving file unreadable while reading on
+    // in F3: F2 must never be opened again.
+    std::fs::remove_file(dir.join(F1)).unwrap();
+    let c1 = exec(4, 410, 9410, "/usr/bin/git").by(401, 9401);
+    let c2 = exec(5, 411, 9412, "/usr/bin/git").by(402, 9403);
+    let c3 = exec(6, 412, 9414, "/usr/bin/git").by(403, 9405);
+    log.add(F3, &lines(&[c1.clone(), c2.clone(), c3.clone()]));
+    let mode = |f: &str, m| {
+        std::fs::set_permissions(dir.join(f), std::fs::Permissions::from_mode(m)).unwrap()
+    };
+    mode(F2, 0o000);
+    let mut p1 = read(&mut kept, &dir, &log.at(F3, 1));
+    let p2 = read(&mut kept, &dir, &log.at(F3, 2));
+    let p3 = read(&mut kept, &dir, &log.at(F3, 3));
+    mode(F2, 0o644);
+
+    assert_eq!(
+        (p1.found, program(&p1), p1.cause, &p1.at),
+        (
+            Found::OwnStart,
+            Some("/bin/zsh"),
+            Some(Cause::LineGone),
+            &None
+        )
+    );
+    assert_eq!(
+        read_args(&log.root, &mut p1, &read_start(&c1).who.parent).unwrap(),
+        0
+    );
+    assert_eq!((p1.args, p1.cause), (None, Some(Cause::LineGone)));
+
+    assert_eq!(
+        (p2.found, program(&p2), p2.cause, &p2.at),
+        (
+            Found::OwnStart,
+            Some("/bin/bash"),
+            None,
+            &Some(log.at(F2, 0))
+        )
+    );
+    let (args2, _) = arguments(
+        &log.root,
+        p2.at.as_ref().unwrap(),
+        &read_start(&c2).who.parent,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(args2, vec!["bash", "-eu"]);
+
+    assert_eq!(
+        (p3.found, program(&p3), p3.cause, &p3.at),
+        (Found::OwnStart, Some("/bin/sh"), None, &Some(log.at(F3, 0)))
+    );
+    let (args3, _) = arguments(
+        &log.root,
+        p3.at.as_ref().unwrap(),
+        &read_start(&c3).who.parent,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(args3, vec!["sh", "-x"]);
+
+    // Advance into F4, then expire two oldest files at once (F2 and F3, d = 2).
+    let dash = exec(7, 404, 9420, "/bin/dash").args(&["dash", "-v"]);
+    log.add(F4, &lines(&[dash]));
+    read(&mut kept, &dir, &log.at(F4, 0));
+
+    std::fs::remove_file(dir.join(F2)).unwrap();
+    std::fs::remove_file(dir.join(F3)).unwrap();
+    let d1 = exec(8, 413, 9422, "/usr/bin/git").by(402, 9403);
+    let d2 = exec(9, 414, 9424, "/usr/bin/git").by(403, 9405);
+    let d3 = exec(10, 415, 9426, "/usr/bin/git").by(404, 9420);
+    log.add(F4, &lines(&[d1, d2, d3.clone()]));
+    let q1 = read(&mut kept, &dir, &log.at(F4, 1));
+    let q2 = read(&mut kept, &dir, &log.at(F4, 2));
+    let q3 = read(&mut kept, &dir, &log.at(F4, 3));
+    assert_eq!(
+        (q1.found, program(&q1), q1.cause, &q1.at),
+        (
+            Found::OwnStart,
+            Some("/bin/bash"),
+            Some(Cause::LineGone),
+            &None
+        )
+    );
+    assert_eq!(
+        (q2.found, program(&q2), q2.cause, &q2.at),
+        (
+            Found::OwnStart,
+            Some("/bin/sh"),
+            Some(Cause::LineGone),
+            &None
+        )
+    );
+    assert_eq!(
+        (q3.found, program(&q3), q3.cause, &q3.at),
+        (
+            Found::OwnStart,
+            Some("/bin/dash"),
+            None,
+            &Some(log.at(F4, 0))
+        )
+    );
+    let (args4, _) = arguments(
+        &log.root,
+        q3.at.as_ref().unwrap(),
+        &read_start(&d3).who.parent,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(args4, vec!["dash", "-v"]);
+
+    // A pending two-step sequence in F2 survives an older front file F1 (> `rules.window()`
+    // earlier) leaving the log, evicts any unswept pending entry started in F1, and completes on
+    // step 2 in F2 without resetting `walk.state`. Meanwhile, dropping a front file whose events
+    // are still within `rules.window()` (or lack a clock) in the same collector run resets
+    // `walk.state`, while dropping one from an earlier run never does.
+    let seq_rule: &'static str = Box::leak(
+        crate::sequences::tests::rule_file("rot", &["a", "b"], &["process.pid"], "9s")
+            .into_boxed_str(),
+    );
+    let rules: &'static crate::sigma::Rules = Box::leak(Box::new(crate::sigma::Rules::load_as(
+        &crate::sigma::ELASTIC,
+        &[("rot.yml", seq_rule)],
+    )));
+    let window = rules.window().unwrap();
+    let at_time = |s: S, ts: &str| s.line().replace("2026-10-04T00:00:02.000002Z", ts);
+    let seq_log = Log::new("parents-front-expiry-seq");
+    let store = store_of(&seq_log, "store");
+    // Step 1 in F1 at t = 2 s, and step 1 for another pid in F2 at t = 15 s (between `window` =
+    // 10 s and `2 * window` = 20 s, so F1's pending entry is not yet swept before F1 leaves).
+    seq_log.add(
+        F1,
+        &[at_time(
+            exec(1, 501, 9501, "/usr/bin/true").args(&["true", "a", "x"]),
+            "2026-10-04T00:00:02.000000Z",
+        )],
+    );
+    seq_log.add(
+        F2,
+        &[at_time(
+            exec(2, 502, 9503, "/usr/bin/true").args(&["true", "a", "x"]),
+            "2026-10-04T00:00:15.000000Z",
+        )],
+    );
+    let conn = crate::store::open_or_make(&store).unwrap();
+    let mut reader = events::Reader::load(&conn, &seq_log.root)
+        .unwrap()
+        .with_rules(rules);
+    drop(conn);
+    evaluator_reads(&mut reader, &store);
+
+    // Check exact `window` boundary on `holds` right after F1 leaves: <= `window` or `None` clock
+    // in the same run resets (`None`), > `window` keeps continuity (`Some(1)`).
+    std::fs::remove_file(seq_log.dir().join(F1)).unwrap();
+    let f1_clock = reader.parents().files[0].clock.unwrap();
+    let (listed, _) = events::list(&seq_log.dir()).unwrap();
+    let f2_end =
+        seq_log.at(F2, 0).offset + std::fs::read(seq_log.dir().join(F2)).unwrap().len() as u64;
+    assert_eq!(
+        reader
+            .parents()
+            .holds(&listed, 0, f2_end, Some(window), None),
+        None
+    );
+    assert_eq!(
+        reader
+            .parents()
+            .holds(&listed, 0, f2_end, Some(window), Some(f1_clock + window)),
+        None
+    );
+    assert_eq!(
+        reader.parents().holds(
+            &listed,
+            0,
+            f2_end,
+            Some(window),
+            Some(f1_clock + window + 1)
+        ),
+        Some(1)
+    );
+
+    seq_log.add(
+        F2,
+        &[at_time(
+            exec(3, 502, 9505, "/usr/bin/true").args(&["true", "b", "x"]),
+            "2026-10-04T00:00:17.000000Z",
+        )],
+    );
+    reader.relist(NOW, u64::MAX, |_, _| {});
+    evaluator_reads(&mut reader, &store);
+    let seq_name = rules.rules[0].meta.as_ref().unwrap().name.clone();
+    assert!(
+        recorded(&store).contains_key(&(F2.into(), seq_log.at(F2, 1).offset as i64, seq_name)),
+        "pending sequence in F2 must survive old F1 expiring from the front"
+    );
+
+    // Also verify `place` directly evicts an unswept expired pending sequence in `[window, 2*window]`
+    // when F1 expires: t=0 sets `swept=0`, pid 701 at t=9s stays unswept (`f1_clock=9s`), t=11s
+    // sweeps with cutoff 1s (keeping 9s and setting `swept=11s`), and pid 702 at t=19.5s leaves
+    // both pending (`19.5s - 11s <= 10s`) while `19.5s - 9s > 10s`.
+    let evict_log = Log::new("parents-front-expiry-evict");
+    evict_log.add(
+        F1,
+        &[
+            at_time(
+                exec(1, 700, 9700, "/usr/bin/true"),
+                "2026-10-04T00:00:00.000000Z",
+            ),
+            at_time(
+                exec(2, 701, 9701, "/usr/bin/true").args(&["true", "a", "x"]),
+                "2026-10-04T00:00:09.000000Z",
+            ),
+        ],
+    );
+    evict_log.add(
+        F2,
+        &[
+            at_time(
+                exec(3, 700, 9702, "/usr/bin/true"),
+                "2026-10-04T00:00:11.000000Z",
+            ),
+            at_time(
+                exec(4, 702, 9703, "/usr/bin/true").args(&["true", "a", "x"]),
+                "2026-10-04T00:00:19.500000Z",
+            ),
+        ],
+    );
+    let mut evict_state = crate::sequences::State::default();
+    let mut evict_table = Table::default();
+    let (evict_files, _) = events::list(&evict_log.dir()).unwrap();
+    let f2_len = evict_files[1].len;
+    let mut walk = events::Walk::for_test(&mut evict_state, rules, &evict_log.root);
+    evict_table
+        .place(&evict_files, 1, f2_len, &mut walk)
+        .unwrap();
+    assert_eq!(
+        evict_state.held().0,
+        2,
+        "both pids pending before F1 expires"
+    );
+    std::fs::remove_file(evict_log.dir().join(F1)).unwrap();
+    let (evict_files, _) = events::list(&evict_log.dir()).unwrap();
+    let mut walk = events::Walk::for_test(&mut evict_state, rules, &evict_log.root);
+    evict_table
+        .place(&evict_files, 0, f2_len, &mut walk)
+        .unwrap();
+    assert_eq!(
+        evict_state.held().0,
+        1,
+        "F1's expired pending entry must be evicted while F2's stays"
+    );
+
+    // Across a collector run boundary (F2 in run 1, RUN2 in run 2), expiring F2 keeps continuity
+    // even when the sequence clock has not moved past `window`.
+    seq_log.add(
+        RUN2,
+        &[at_time(
+            exec(1, 601, 9601, "/usr/bin/true"),
+            "2026-10-04T00:00:17.000000Z",
+        )],
+    );
+    evaluator_reads(&mut reader, &store);
+    std::fs::remove_file(seq_log.dir().join(F2)).unwrap();
+    let f2_clock = reader.parents().files[0].clock.unwrap();
+    let (listed, _) = events::list(&seq_log.dir()).unwrap();
+    let run2_len = std::fs::metadata(seq_log.dir().join(RUN2)).unwrap().len();
+    assert_eq!(
+        reader
+            .parents()
+            .holds(&listed, 0, run2_len, Some(window), Some(f2_clock)),
+        Some(1)
+    );
+}
+
+/// Any change other than oldest files leaving the front — middle deletion, insertion, inode
+/// replacement, growth or truncation of a surviving file, going backwards, or losing every file
+/// the table read — still resets both the table and `walk.state`.
+#[test]
+fn non_front_log_changes_still_reset_the_table_and_sequences() {
+    const F3: &str = "exec-20261004T000000-20261004T020000.jsonl";
+    const F4: &str = "exec-20261004T000000-20261004T030000.jsonl";
+
+    let setup = |tag: &str| {
+        let log = Log::new(tag);
+        log.add(F1, &lines(&[zsh(1)]));
+        log.add(F2, &lines(&[exec(2, 402, 9403, "/bin/bash")]));
+        log.add(F3, &lines(&[exec(3, 403, 9405, "/bin/sh")]));
+        let mut table = Table::default();
+        for a in log.lines() {
+            read(&mut table, &log.dir(), &a);
+        }
+        (log, table)
+    };
+
+    let check_resets = |table: &mut Table, dir: &std::path::Path, file: &str, from: u64| {
+        let (files, _) = events::list(dir).unwrap();
+        let k = files.iter().position(|f| f.name == file).unwrap();
+        assert_eq!(table.holds(&files, k, from, None, None), None);
+        let mut state = crate::sequences::State::default();
+        let sample = zsh(1).line();
+        state.begin(1, 1, &crate::sequences::facts(sample.as_bytes()));
+        assert!(state.clock().is_some());
+        let mut walk = events::Walk::idle(&mut state);
+        table.place(&files, k, from, &mut walk).unwrap();
+        assert_eq!(walk.state.clock(), None, "walk.state must be reset");
+    };
+
+    // Middle file deleted.
+    let (log, mut table) = setup("parents-reset-middle");
+    std::fs::remove_file(log.dir().join(F2)).unwrap();
+    log.add(F3, &lines(&[exec(4, 404, 9407, "/usr/bin/true")]));
+    check_resets(&mut table, &log.dir(), F3, log.at(F3, 1).offset);
+
+    // File inserted between F1 and F3.
+    let log = Log::new("parents-reset-insert");
+    log.add(F1, &lines(&[zsh(1)]));
+    log.add(F3, &lines(&[exec(2, 403, 9405, "/bin/sh")]));
+    let mut table = Table::default();
+    for a in log.lines() {
+        read(&mut table, &log.dir(), &a);
+    }
+    log.add(F2, &lines(&[exec(3, 402, 9403, "/bin/bash")]));
+    log.add(F3, &lines(&[exec(4, 404, 9407, "/usr/bin/true")]));
+    check_resets(&mut table, &log.dir(), F3, log.at(F3, 1).offset);
+
+    // Front file expired, surviving front file replaced with a new inode of the same length.
+    let (log, mut table) = setup("parents-reset-inode");
+    std::fs::remove_file(log.dir().join(F1)).unwrap();
+    let f2_bytes = std::fs::read(log.dir().join(F2)).unwrap();
+    let tmp = log.dir().join("tmp-replace");
+    std::fs::write(&tmp, &f2_bytes).unwrap();
+    std::fs::rename(&tmp, log.dir().join(F2)).unwrap();
+    log.add(F3, &lines(&[exec(4, 404, 9407, "/usr/bin/true")]));
+    check_resets(&mut table, &log.dir(), F3, log.at(F3, 1).offset);
+
+    // Front file expired, surviving earlier file grown.
+    let (log, mut table) = setup("parents-reset-grow");
+    std::fs::remove_file(log.dir().join(F1)).unwrap();
+    log.add(F2, &lines(&[exec(4, 404, 9407, "/usr/bin/true")]));
+    log.add(F3, &lines(&[exec(5, 405, 9409, "/usr/bin/true")]));
+    check_resets(&mut table, &log.dir(), F3, log.at(F3, 1).offset);
+
+    // Front file expired, standing file truncated while advancing to F4.
+    let (log, mut table) = setup("parents-reset-trunc");
+    std::fs::remove_file(log.dir().join(F1)).unwrap();
+    std::fs::write(log.dir().join(F3), "").unwrap();
+    log.add(F4, &lines(&[exec(4, 404, 9407, "/usr/bin/true")]));
+    check_resets(&mut table, &log.dir(), F4, 0);
+
+    // Front file expired, place moved backwards in surviving files.
+    let (log, mut table) = setup("parents-reset-back");
+    std::fs::remove_file(log.dir().join(F1)).unwrap();
+    check_resets(&mut table, &log.dir(), F3, 0);
+
+    // Every file the table read is gone (no anchor remains).
+    let (log, mut table) = setup("parents-reset-all");
+    for f in [F1, F2, F3] {
+        std::fs::remove_file(log.dir().join(f)).unwrap();
+    }
+    log.add(F4, &lines(&[exec(4, 404, 9407, "/usr/bin/true")]));
+    check_resets(&mut table, &log.dir(), F4, 0);
+}
+
+/// A segment cut — either a new run of the collector or sequence numbering starting over — clears
+/// interned program paths alongside process entries so paths never leak across restarts.
+#[test]
+fn a_segment_cut_clears_interned_paths_alongside_entries() {
+    let log = Log::new("parents-cut-paths");
+    let old_prog = "/opt/old/only-in-segment-1";
+    let mid_prog = "/opt/mid/only-in-segment-2";
+    let new_prog = "/opt/new/only-in-segment-3";
+    log.add(
+        F1,
+        &lines(&[exec(1, 401, 9401, old_prog), exec(2, 402, 9403, "/bin/zsh")]),
+    );
+    log.add(
+        RUN2,
+        &lines(&[
+            exec(1, 501, 9501, "/bin/zsh"),
+            exec(2, 502, 9503, mid_prog).by(501, 9501),
+            // Sequence number drops back to 1 within the same run: another segment cut.
+            exec(1, 601, 9601, "/bin/zsh"),
+            exec(2, 602, 9603, new_prog).by(601, 9601),
+        ]),
+    );
+
+    let dir = log.dir();
+    let mut table = Table::default();
+    read(&mut table, &dir, &log.at(F1, 0));
+    read(&mut table, &dir, &log.at(F1, 1));
+    assert!(table.path_of.contains_key(old_prog));
+
+    // Cut by new collector run (RUN2).
+    read(&mut table, &dir, &log.at(RUN2, 0));
+    let p = read(&mut table, &dir, &log.at(RUN2, 1));
+    assert_eq!((p.found, program(&p)), (Found::OwnStart, Some("/bin/zsh")));
+    assert!(!table.path_of.contains_key(old_prog));
+    assert!(!table.paths.iter().any(|p| p.as_ref() == old_prog));
+    assert_eq!(table.paths.len(), table.path_of.len());
+
+    // Cut by sequence numbering restarting within RUN2.
+    read(&mut table, &dir, &log.at(RUN2, 2));
+    let p = read(&mut table, &dir, &log.at(RUN2, 3));
+    assert_eq!((p.found, program(&p)), (Found::OwnStart, Some("/bin/zsh")));
+    assert!(!table.path_of.contains_key(mid_prog));
+    assert!(!table.paths.iter().any(|p| p.as_ref() == mid_prog));
+    assert!(table.path_of.contains_key(new_prog));
+    assert_eq!(table.paths.len(), table.path_of.len());
 }

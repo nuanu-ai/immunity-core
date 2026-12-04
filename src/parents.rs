@@ -33,8 +33,11 @@
 //! `Table::place`, to the place just before the first line it reads in a file. The watcher's
 //! evaluator keeps its reader, and so its table, between reads; a full check's reader builds it
 //! only when it has a line to read; a reader that takes a frontier another reader moved brings it
-//! there the same way. So the parent of a line depends only on the log files present and the
-//! line's place. Rotation can turn a known parent into one not found, never into another.
+//! there the same way. When oldest log files leave the front of the log while the remaining files
+//! the table read stay intact in order, the table drops those front files and keeps its memory of
+//! processes and the sequence state without re-reading the log; an entry whose own start was in a
+//! dropped file keeps its program and start time and reports `Cause::LineGone` for its arguments.
+//! Rotation can turn a known parent or its arguments into not found or gone, never into another.
 //!
 //! A segment is the lines of one run of the collector's filter, named by its files, with unbroken
 //! numbering of program starts. A run of the filter starting again, a number at or below the last
@@ -214,8 +217,9 @@ struct Entry {
     version: i64,
     /// Its program, by its index in `Table::paths`.
     program: u32,
-    /// Its own `exec` line: the index of its file in `Table::files`, and the line's offset.
-    file: u32,
+    /// Its own `exec` line: the 1-based index of its file in `Table::files`, `None` once that
+    /// file has left the front of the log, and the line's offset.
+    file: Option<std::num::NonZeroU32>,
     offset: u64,
     /// The image it had when it was forked, by its index in `Table::paths`, and the pid version
     /// the fork drew, when known.
@@ -242,6 +246,9 @@ struct Consumed {
     to: u64,
     /// The file's length when the table last read in it.
     len: u64,
+    /// The sequence matcher's clock (`sequences::State::clock`) when the table last read in this
+    /// file, if sequence rules were active.
+    clock: Option<i64>,
 }
 
 /// The pid version below which, and at which, a fork may have been followed by an `exec` of the
@@ -298,11 +305,13 @@ fn keyed(bytes: &[u8]) -> bool {
 
 impl Table {
     /// Brings the table to the place just before `from` in `files[k]`, reading into it every line
-    /// between where it stands and there. When what it read is no longer the start of the log as
-    /// listed, as after a file it read was deleted, replaced or written to again, or when the
-    /// place is before where it stands, it is built again from the oldest line kept, so it equals
-    /// a table built from nothing. `files` are listed in the order of the log, each read through
-    /// the handle the look opened (`events::LogFile::file`).
+    /// between where it stands and there. When oldest files it read have left the front of `files`
+    /// while the remaining files it read still begin `files` intact in order, those front files
+    /// are dropped (`expire`) without re-reading the remaining log or resetting `walk.state`. When
+    /// any other file it read was deleted, inserted, reordered, replaced or written to again, when
+    /// all files it read are gone, or when the place is before where it stands, it is built again
+    /// from the oldest line kept, so it equals a table built from nothing. `files` are listed in
+    /// the order of the log, each read through the handle the look opened (`events::LogFile::file`).
     /// The state of the sequences stands where the table stands (`walk`): it is built again with
     /// it and moved by the same lines.
     pub(crate) fn place(
@@ -312,9 +321,12 @@ impl Table {
         from: u64,
         walk: &mut crate::events::Walk,
     ) -> std::io::Result<()> {
-        if !self.holds(files, k, from) {
-            *self = Table::default();
-            walk.state.reset();
+        match self.holds(files, k, from, walk.window, walk.state.clock()) {
+            Some(d) => self.expire(d, walk),
+            None => {
+                *self = Table::default();
+                walk.state.reset();
+            }
         }
         let start = self.files.len().saturating_sub(1);
         for (i, f) in files.iter().enumerate().take(k + 1).skip(start) {
@@ -323,6 +335,26 @@ impl Table {
             crate::events::scan(f, resume.unwrap_or(0), upto, self, walk)?;
         }
         Ok(())
+    }
+
+    /// Drops the `d` oldest files that have left the front of the log, shifting surviving entries'
+    /// file indices, clearing the file of entries whose own start was in a dropped file, and
+    /// evicting expired pending sequences.
+    fn expire(&mut self, d: usize, walk: &mut crate::events::Walk) {
+        if d == 0 {
+            return;
+        }
+        if let Some(w) = walk.window {
+            walk.state.evict(w);
+        }
+        self.files.drain(..d);
+        let d = d as u32;
+        for e in self.entries.values_mut() {
+            e.file = e
+                .file
+                .and_then(|f| f.get().checked_sub(d))
+                .and_then(std::num::NonZeroU32::new);
+        }
     }
 
     /// The index of the program path `p` in `paths`, kept there once.
@@ -337,37 +369,61 @@ impl Table {
         i
     }
 
-    /// Whether the place, `from` in `files[k]`, is not before where the table stands, and what it
-    /// read is still the start of the log as the look listed it: `files` holds each file it read at
-    /// its place in the order, by its name and inode, as long as it was for one it read whole and
-    /// at least as long as it read for the one it stands in, its length now from its handle. A file
-    /// deleted, replaced or written to again before the listing fails it; one deleted or replaced
+    /// Whether the place, `from` in `files[k]`, is not before where the table stands, and the
+    /// files the table read still begin `files`, up to `d` oldest files that have left the front
+    /// of the log (`Some(d)`, `0 <= d < self.files.len()`, or `Some(0)` for an empty table):
+    /// `files` holds each surviving file it read at its place in the order, by its name and inode,
+    /// as long as it was for one it read whole and at least as long as it read for the one it
+    /// stands in, its length now from its handle. Any other file deleted, inserted, reordered,
+    /// replaced or written to again before the listing fails it (`None`); one deleted or replaced
     /// since is still read through the handle, as the look saw it. The file of the place is judged
     /// by its inode alone: the reader took the place within its length.
-    fn holds(&self, files: &[LogFile], k: usize, from: u64) -> bool {
+    fn holds(
+        &self,
+        files: &[LogFile],
+        k: usize,
+        from: u64,
+        window: Option<i64>,
+        clock: Option<i64>,
+    ) -> Option<usize> {
         let Some(last) = self.files.last() else {
-            return true;
+            return Some(0);
         };
-        let m = self.files.len();
-        let ahead = k + 1 > m || (k + 1 == m && from >= last.to);
+        let first = files.first()?;
+        let d = self.files.iter().position(|c| c.name == first.name)?;
+        if d > 0
+            && let Some(window) = window
+        {
+            let dropped = &self.files[d - 1];
+            if dropped.key.run == last.key.run
+                && clock
+                    .zip(dropped.clock)
+                    .is_none_or(|(now, at)| now.saturating_sub(at) <= window)
+            {
+                return None;
+            }
+        }
+        let kept = self.files.len() - d;
+        let ahead = k + 1 > kept || (k + 1 == kept && from >= last.to);
         // One that could not be opened is as long as the listing found it.
         let len = |f: &LogFile| {
             f.handle()
                 .and_then(|h| h.metadata())
                 .map_or(f.len, |m| m.len())
         };
-        ahead
-            && self.files.iter().enumerate().all(|(i, c)| {
+        let same = ahead
+            && self.files[d..].iter().enumerate().all(|(i, c)| {
                 files.get(i).is_some_and(|f| {
                     f.name == c.name
                         && f.inode == c.inode
-                        && match (i == k, i + 1 == m) {
+                        && match (i == k, i + 1 == kept) {
                             (true, _) => true,
                             (false, true) => len(f) >= c.to,
                             (false, false) => len(f) == c.len,
                         }
                 })
-            })
+            });
+        same.then_some(d)
     }
 
     /// The table starts reading the log file `name`, of inode `inode`, or reads on in it.
@@ -381,15 +437,17 @@ impl Table {
             inode,
             to: 0,
             len: 0,
+            clock: None,
         });
     }
 
     /// The table has read the file it stands in up to `to`, and it was `len` long, or longer when
-    /// it read past that.
-    pub(crate) fn reached(&mut self, to: u64, len: u64) {
+    /// it read past that, leaving the sequence matcher's clock at `clock`.
+    pub(crate) fn reached(&mut self, to: u64, len: u64, clock: Option<i64>) {
         if let Some(c) = self.files.last_mut() {
             c.to = to;
             c.len = len.max(to);
+            c.clock = clock;
         }
     }
 
@@ -427,8 +485,7 @@ impl Table {
     }
 
     fn feed(&mut self, offset: u64, seq: u64, s: &ProcessStart) -> Resolved {
-        let file = self.files.len().saturating_sub(1);
-        let run = self.files.get(file).map(|c| c.key.run);
+        let run = self.files.last().map(|c| c.key.run);
         let first = self.last_seq.is_none();
         // A new run of the filter, or a number at or below the last, is a restart of the
         // collector or a boot, which cannot be told apart: a new segment, and nothing read before
@@ -437,6 +494,8 @@ impl Table {
         let mut why = None;
         if cut {
             self.entries.clear();
+            self.paths.clear();
+            self.path_of.clear();
             self.top = None;
             why = Some(match first {
                 true => Cause::ParentStartNotInLog,
@@ -489,7 +548,7 @@ impl Table {
                 let entry = Entry {
                     version,
                     program,
-                    file: file as u32,
+                    file: std::num::NonZeroU32::new(self.files.len() as u32),
                     offset,
                     fork,
                     started: (s.who.started.as_deref())
@@ -570,16 +629,19 @@ impl Table {
             .zip(version)
             .and_then(|(p, v)| self.entries.get(&p).filter(|e| e.version == v));
         if let Some(e) = joined {
-            let c = &self.files[e.file as usize];
-            return Parent {
-                found: Found::OwnStart,
-                program: Some(self.paths[e.program as usize].clone()),
-                cause: None,
-                at: Some(LinePlace {
+            let at = e.file.map(|f| {
+                let c = &self.files[f.get() as usize - 1];
+                LinePlace {
                     file: c.name.clone(),
                     inode: c.inode,
                     offset: e.offset,
-                }),
+                }
+            });
+            return Parent {
+                found: Found::OwnStart,
+                program: Some(self.paths[e.program as usize].clone()),
+                cause: at.is_none().then_some(Cause::LineGone),
+                at,
                 args: None,
             };
         }
