@@ -38,7 +38,7 @@ use crate::happens::{Drawn, drawn, off_words, watched};
 use crate::secrets::Name;
 use crate::view::{Answers, Out, counted, esc};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::fmt::Write;
 use std::sync::OnceLock;
@@ -115,8 +115,6 @@ pub(crate) enum State {
     Matched,
     /// A rule watching now names it, and nothing else of the above.
     Watched,
-    /// No rule watching now names it.
-    NotWatched,
 }
 
 impl State {
@@ -128,7 +126,6 @@ impl State {
             State::Look => "look",
             State::Matched => "hit",
             State::Watched => "watched",
-            State::NotWatched => "not",
         }
     }
 
@@ -139,7 +136,6 @@ impl State {
             State::Look => "to look at",
             State::Matched => "matched this week",
             State::Watched => "watched",
-            State::NotWatched => "not watched",
         }
     }
 }
@@ -163,13 +159,13 @@ impl Known {
         self.published + self.core > 0
     }
 
-    pub(crate) fn state(&self) -> State {
+    pub(crate) fn state(&self) -> Option<State> {
         match self.finding {
-            Some(true) => State::Now,
-            Some(false) => State::Look,
-            None if self.matches > 0 => State::Matched,
-            None if self.watched() => State::Watched,
-            None => State::NotWatched,
+            Some(true) => Some(State::Now),
+            Some(false) => Some(State::Look),
+            None if self.matches > 0 => Some(State::Matched),
+            None if self.watched() => Some(State::Watched),
+            None => None,
         }
     }
 }
@@ -196,26 +192,36 @@ pub(crate) fn known<'a>(
 ) -> BTreeMap<&'a str, Known> {
     let mut out: BTreeMap<&str, Known> = BTreeMap::new();
     let tags = |d: &'a Drawn| d.rule.techniques_text.iter().map(|t| parent(t));
+    let mut rule_techs: HashMap<&str, Vec<&str>> = HashMap::new();
     for d in rules {
         for t in tags(d).collect::<BTreeSet<&str>>() {
             let k = out.entry(t).or_default();
             k.published += usize::from(d.watching);
             k.matches += d.week;
+            rule_techs.entry(d.rule.name.as_str()).or_default().push(t);
         }
     }
-    for t in core.iter().filter_map(|c| c.technique.as_deref()) {
-        out.entry(parent(t)).or_default().core += 1;
+    for c in core {
+        if let Some(t) = c.technique.as_deref() {
+            let t = parent(t);
+            out.entry(t).or_default().core += 1;
+            rule_techs.entry(c.id.as_str()).or_default().push(t);
+        }
     }
     for o in open {
-        let mut named: BTreeSet<&str> = o.technique.as_deref().map(parent).into_iter().collect();
-        if let Some(rule) = o.rule {
-            named.extend(rules.iter().filter(|d| d.rule.name == rule).flat_map(tags));
-            let of_core = core.iter().filter(|c| c.id == rule);
-            named.extend(of_core.filter_map(|c| c.technique.as_deref()).map(parent));
-        }
-        for t in named {
+        let mut mark = |t: &'a str| {
             let k = out.entry(t).or_default();
             k.finding = Some(k.finding == Some(true) || o.urgent);
+        };
+        if let Some(t) = o.technique.as_deref() {
+            mark(parent(t));
+        }
+        if let Some(rule) = o.rule
+            && let Some(techs) = rule_techs.get(rule)
+        {
+            for &t in techs {
+                mark(t);
+            }
         }
     }
     out
@@ -228,13 +234,12 @@ pub(crate) fn grid<'a>(
     attack: &'a Attack,
     known: &BTreeMap<&str, Known>,
 ) -> Vec<(&'a Tactic, Vec<(&'a str, State)>)> {
-    let none = Known::default();
     (attack.tactics.iter())
         .filter_map(|t| {
             let mut squares: Vec<(&str, State)> = (t.techniques.iter())
                 .filter_map(|tech| {
-                    let s = known.get(tech.as_str()).unwrap_or(&none).state();
-                    (s != State::NotWatched).then_some((tech.as_str(), s))
+                    let s = known.get(tech.as_str()).and_then(Known::state)?;
+                    Some((tech.as_str(), s))
                 })
                 .collect();
             if squares.is_empty() {
@@ -262,13 +267,20 @@ fn open<'a>(a: &'a Answers) -> Result<Vec<Open<'a>>, Box<dyn Error>> {
 
 /// The section, from the status, the answer of `immunity rules` and the findings.
 pub(crate) fn section(out: &mut String, r: &v1::Status, a: &Answers) -> Result<(), Box<dyn Error>> {
-    let mut rules_now = r.rules.clone().unwrap_or_default();
     // No published rule watches while the status does not say the rules watch program starts.
     let live = watched(r).is_some();
-    if !live {
-        rules_now.watching = Some(false);
-    }
-    let rules = drawn(&a.rules, &rules_now);
+    let owned_rules;
+    let rules_now = match (live, r.rules.as_ref()) {
+        (true, Some(rn)) => rn,
+        _ => {
+            owned_rules = v1::RulesNow {
+                watching: if live { None } else { Some(false) },
+                ..r.rules.clone().unwrap_or_default()
+            };
+            &owned_rules
+        }
+    };
+    let rules = drawn(&a.rules, rules_now);
     let core = a.rules.catalogue.as_ref().map_or(&[][..], |c| &c.rules);
     let open = open(a)?;
     let known = known(&rules, core, &open);
@@ -371,7 +383,7 @@ fn said(s: State, k: &Known) -> String {
             s.word(),
             counted(k.matches as i64, "match", "matches")
         ),
-        State::Watched | State::NotWatched => s.word().to_string(),
+        State::Watched => s.word().to_string(),
     }
 }
 

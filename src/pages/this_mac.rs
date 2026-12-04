@@ -17,7 +17,7 @@ use crate::findings::{self, This};
 use crate::secrets::{Name, Said};
 use crate::view::{self, Out, cell, counted, esc, when};
 use crate::{autorun, integrity, watched};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 /// What each kind of watched thing is, in a line.
@@ -101,6 +101,10 @@ struct Mac<'a> {
     this: Option<This>,
     /// The facts of the answer by subject, each as the store names it.
     facts: BTreeMap<String, Vec<&'a v1::Fact>>,
+    /// The first coverage entry in `m.coverage` for each `(reader, scope_text, kind)`.
+    coverage_by_key: HashMap<(&'a str, &'a str, &'a str), &'a v1::Coverage>,
+    /// The first content coverage entry in `m.coverage` for each `scope_text`.
+    content_coverage: HashMap<&'a str, &'a v1::Coverage>,
     /// When the latest full check began: a reading before it speaks for no list.
     latest_run: Option<i64>,
     /// That check's id, as `Coverage.run_id` names runs.
@@ -108,6 +112,42 @@ struct Mac<'a> {
     /// Whether projects were looked for everywhere but where this version does not enter, and
     /// why not when a reading failed (`covered::projects_found`, as the status gives it).
     found: Option<&'a v1::ProjectsFound>,
+}
+
+impl<'a> Mac<'a> {
+    fn new(
+        m: &'a v1::Known,
+        this: Option<This>,
+        latest_run: Option<i64>,
+        latest_run_id: Option<&'a str>,
+        found: Option<&'a v1::ProjectsFound>,
+    ) -> Mac<'a> {
+        let mut facts: BTreeMap<String, Vec<&'a v1::Fact>> = BTreeMap::new();
+        for f in &m.facts {
+            facts.entry(f.subject_text.clone()).or_default().push(f);
+        }
+        let mut coverage_by_key: HashMap<(&'a str, &'a str, &'a str), &'a v1::Coverage> =
+            HashMap::new();
+        let mut content_coverage: HashMap<&'a str, &'a v1::Coverage> = HashMap::new();
+        for c in &m.coverage {
+            coverage_by_key
+                .entry((c.reader.as_str(), c.scope_text.as_str(), c.kind.as_str()))
+                .or_insert(c);
+            if c.kind == watched::CONTENT {
+                content_coverage.entry(c.scope_text.as_str()).or_insert(c);
+            }
+        }
+        Mac {
+            m,
+            this,
+            facts,
+            coverage_by_key,
+            content_coverage,
+            latest_run,
+            latest_run_id,
+            found,
+        }
+    }
 }
 
 impl Mac<'_> {
@@ -193,7 +233,8 @@ fn latest_of(c: &v1::Coverage) -> Latest {
 /// things of that kind, the ways code runs by itself and the projects. Without an answer of
 /// `immunity machine` about this Mac it says so, and no list is drawn.
 pub fn page(r: &v1::Status, m: Option<&v1::Known>, now: i64) -> String {
-    let mac = r.this_mac.clone().unwrap_or_default();
+    let empty_mac = v1::ThisMac::default();
+    let mac = r.this_mac.as_ref().unwrap_or(&empty_mac);
     let this = (mac.id_text.as_deref()).map(|id| This {
         id: contract::unescape(id),
         name: mac.name_text.as_deref().map(contract::unescape),
@@ -223,18 +264,7 @@ pub fn page(r: &v1::Status, m: Option<&v1::Known>, now: i64) -> String {
     match m {
         None => out.push_str(NO_ANSWER),
         Some(m) => {
-            let mut facts: BTreeMap<String, Vec<&v1::Fact>> = BTreeMap::new();
-            for f in &m.facts {
-                facts.entry(f.subject_text.clone()).or_default().push(f);
-            }
-            let s = Mac {
-                m,
-                this,
-                facts,
-                latest_run,
-                latest_run_id: check.map(|c| c.id.as_str()),
-                found,
-            };
+            let s = Mac::new(m, this, latest_run, check.map(|c| c.id.as_str()), found);
             let _ = kinds(&mut out, &s, r, now);
             let _ = also(&mut out, &s, now);
             let _ = ways(&mut out, &s);
@@ -247,7 +277,8 @@ pub fn page(r: &v1::Status, m: Option<&v1::Known>, now: i64) -> String {
 
 /// One section per kind of watched thing, then the running programs.
 fn kinds(out: &mut String, s: &Mac, r: &v1::Status, now: i64) -> Out {
-    let mac = r.this_mac.clone().unwrap_or_default();
+    let empty_mac = v1::ThisMac::default();
+    let mac = r.this_mac.as_ref().unwrap_or(&empty_mac);
     // The count of a kind, as the table of what is read above gives it.
     let count_of =
         |what: &str| (mac.watched.iter().find(|w| w.what == what)).map_or(0, |w| w.count);
@@ -464,12 +495,12 @@ fn content_now(s: &Mac, id_text: &str) -> Option<String> {
     let placed = (s.values(id_text, "watched_as").into_iter())
         .flat_map(|f| f.assertions.iter())
         .filter_map(|a| {
-            (s.m.coverage.iter())
-                .find(|c| c.reader == a.reader && c.scope_text == a.scope_text && c.kind == a.kind)
+            s.coverage_by_key
+                .get(&(a.reader.as_str(), a.scope_text.as_str(), a.kind.as_str()))
+                .copied()
         })
         .max_by_key(|c| c.observed_at);
-    let content =
-        (s.m.coverage.iter()).find(|c| c.kind == watched::CONTENT && c.scope_text == id_text);
+    let content = s.content_coverage.get(id_text).copied();
     let full = v1::Completeness::Full as i32;
     let not_read = |why: String| format!("{}: {why}", esc(watched::NOT_READ_NOW));
     let read = match (placed, content) {
@@ -725,14 +756,7 @@ mod tests {
 
     /// What the page reads of an answer, with nothing else known.
     fn mac<'a>(m: &'a v1::Known, found: Option<&'a v1::ProjectsFound>) -> Mac<'a> {
-        Mac {
-            m,
-            this: None,
-            facts: BTreeMap::new(),
-            latest_run: None,
-            latest_run_id: None,
-            found,
-        }
+        Mac::new(m, None, None, None, found)
     }
 
     #[test]
@@ -1250,5 +1274,55 @@ mod tests {
             "{ways}"
         );
         assert!(!page.contains(&token), "{page}");
+    }
+
+    #[test]
+    fn content_now_uses_indexed_coverage_for_placed_and_content_readings() {
+        let file = format!("file:{MAC}/.zshrc");
+        let known = |content_complete: v1::Completeness, reason: Option<&str>| v1::Known {
+            facts: vec![v1::Fact {
+                subject_text: file.clone(),
+                predicate: "watched_as".to_string(),
+                object_text: watched::PROFILE.to_string(),
+                assertions: vec![v1::Assertion {
+                    reader: watched::READER.to_string(),
+                    scope_text: MAC.to_string(),
+                    kind: watched::PROFILE_KIND.to_string(),
+                    observed_at: NOW - 60,
+                    run_id: "run-2".to_string(),
+                    ..Default::default()
+                }],
+            }],
+            coverage: vec![
+                v1::Coverage {
+                    reader: watched::READER.to_string(),
+                    scope_text: MAC.to_string(),
+                    kind: watched::PROFILE_KIND.to_string(),
+                    completeness: v1::Completeness::Full as i32,
+                    observed_at: Some(NOW - 60),
+                    run_id: Some("run-2".to_string()),
+                    ..Default::default()
+                },
+                v1::Coverage {
+                    reader: watched::READER.to_string(),
+                    scope_text: file.clone(),
+                    kind: watched::CONTENT.to_string(),
+                    completeness: content_complete as i32,
+                    reason_text: reason.map(str::to_string),
+                    observed_at: Some(NOW - 60),
+                    run_id: Some("run-2".to_string()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let full = known(v1::Completeness::Full, None);
+        assert_eq!(content_now(&mac(&full, None), &file), None);
+        let denied = known(v1::Completeness::None, Some("Permission denied"));
+        let msg = content_now(&mac(&denied, None), &file).unwrap();
+        assert!(
+            msg.contains(watched::NOT_READ_NOW) && msg.contains("Permission denied"),
+            "{msg}"
+        );
     }
 }

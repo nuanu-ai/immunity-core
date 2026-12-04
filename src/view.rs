@@ -90,7 +90,11 @@ pub fn pages(
         Some(id) => (answers.machine)(id, true)?,
         None => None,
     };
-    let vulnerabilities = answers.vulnerabilities.clone().unwrap_or_default();
+    let empty_vulnerabilities = crate::contract::v1::Vulnerabilities::default();
+    let vulnerabilities = answers
+        .vulnerabilities
+        .as_ref()
+        .unwrap_or(&empty_vulnerabilities);
     let detail = |name: &str| format!("{DETAILS}/{name}.html");
     let mut pages = vec![
         (
@@ -108,7 +112,7 @@ pub fn pages(
         (detail(crate::pages::TECHNICAL), crate::pages::technical()),
         (
             detail(crate::pages::VULNERABILITIES),
-            crate::pages::vulnerabilities::page(&vulnerabilities, result, now),
+            crate::pages::vulnerabilities::page(vulnerabilities, result, now),
         ),
         (
             detail(crate::pages::THREAT_DATA),
@@ -1395,5 +1399,26 @@ mod tests {
         let ours = r#"{"pages": ["view/stale.html"]}"#;
         super::remove_stale(&other, ours.as_bytes(), &written);
         assert!(shared.join("foreign.html").is_file() && !shared.join("stale.html").exists());
+    }
+
+    #[test]
+    fn event_pages_returns_only_the_summary_and_the_rules_page() {
+        let now = 1_900_000_000;
+        let pages = super::event_pages(
+            &crate::contract::v1::Status::default(),
+            &super::Answers::none(),
+            now,
+        )
+        .unwrap();
+        let names: Vec<&str> = pages.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                super::SUMMARY,
+                &format!("{}/{}.html", super::DETAILS, crate::pages::RULES)
+            ]
+        );
+        assert!(pages[0].1.contains("<body class=\"summary\">"));
+        assert!(pages[1].1.contains("Published rules"));
     }
 }

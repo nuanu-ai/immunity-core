@@ -18,6 +18,8 @@ pub struct Latest {
     pub cause: Option<String>,
     pub at: i64,
     pub last_full: Option<i64>,
+    /// The run that took it.
+    pub run: String,
     /// What it did not read (`store::unread_of`); none on a full reading.
     pub unread: Vec<crate::store::Unread>,
 }
@@ -27,6 +29,24 @@ pub struct Latest {
 /// Readings that are not full come first. Readings inside a container or checkout that
 /// is gone no longer count and are left out. `immunity status` counts coverage from this too.
 pub fn latest_coverage(conn: &Connection) -> rusqlite::Result<Vec<Latest>> {
+    read(
+        conn,
+        Some(&format!(
+            "WHERE NOT {}",
+            crate::store::gone_entity("c.scope")
+        )),
+        "c.completeness = 'full', c.completeness, c.reader, c.scope, c.kind",
+    )
+}
+
+/// The latest reading of every reader, scope and kind, including readings of entities now gone,
+/// ordered by scope, reader and kind, with what each did not read.
+pub(crate) fn latest_all(conn: &Connection) -> rusqlite::Result<Vec<Latest>> {
+    read(conn, None, "c.scope, c.reader, c.kind")
+}
+
+fn read(conn: &Connection, filter: Option<&str>, order: &str) -> rusqlite::Result<Vec<Latest>> {
+    let filter = filter.unwrap_or_default();
     let mut latest: Vec<Latest> = conn
         .prepare(&format!(
             "{latest}
@@ -34,12 +54,11 @@ pub fn latest_coverage(conn: &Connection) -> rusqlite::Result<Vec<Latest>> {
                 (SELECT MAX(f.observed_at) FROM coverage f
                  WHERE f.reader = c.reader AND f.scope = c.scope AND f.kind = c.kind
                    AND f.completeness = 'full'),
-                c.cause, c.id
+                c.cause, c.id, c.run_id
          FROM latest c
-         WHERE NOT {gone}
-         ORDER BY c.completeness = 'full', c.completeness, c.reader, c.scope, c.kind",
+         {filter}
+         ORDER BY {order}",
             latest = crate::store::LATEST,
-            gone = crate::store::gone_entity("c.scope")
         ))?
         .query_map([], |r| {
             Ok(Latest {
@@ -52,6 +71,7 @@ pub fn latest_coverage(conn: &Connection) -> rusqlite::Result<Vec<Latest>> {
                 last_full: r.get(6)?,
                 cause: r.get(7)?,
                 id: r.get(8)?,
+                run: r.get(9)?,
                 unread: Vec::new(),
             })
         })?

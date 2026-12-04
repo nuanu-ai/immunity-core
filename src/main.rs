@@ -1592,17 +1592,26 @@ fn write_view(store: &Path, if_stale: bool) -> Result<Vec<PathBuf>, Box<dyn Erro
         // `immunity status`, `immunity findings` with each finding a page opens as `immunity
         // finding` gives it, and `immunity rules` of the event level the status rests on.
         let (state, result) = status_read(tx, store, now)?;
-        let found = findings::all(tx, now)?;
+        let prepared = finding_answer::Prepared::new(tx, &state.found, now)?;
+        let finding_refs = known::all_finding_refs(&state.found);
         let level = state.event_level.as_ref();
         // Where every page is written, `immunity vulnerabilities --all` too: a page lists every row.
         let all = !matches!(current, Current::Events(_));
         let answers = view::Answers {
-            findings: finding_answer::list_of(tx, &found, now)?,
-            finding: Box::new(|id| Ok(finding_answer::of(tx, &found, id, now)?)),
+            findings: finding_answer::list_of(tx, &state.found, now)?,
+            finding: Box::new(|id| Ok(prepared.of(tx, id)?)),
             rules: rules_answer(level, result.store_id.clone(), true, now),
             statements: owner::statements(tx, now)?,
             machine: Box::new(|id, files_anywhere| {
-                Ok(machine::answer(tx, Some(id), &home_folder, files_anywhere, now)?.ok())
+                Ok(machine::answer_with_refs(
+                    tx,
+                    Some(id),
+                    &home_folder,
+                    files_anywhere,
+                    Some(&finding_refs),
+                    now,
+                )?
+                .ok())
             }),
             vulnerabilities: all
                 .then(|| vulnerabilities::list(Some(tx), true, now))

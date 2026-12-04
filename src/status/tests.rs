@@ -299,3 +299,98 @@ fn a_feed_is_said_matched_when_some_kind_of_lockfile_of_its_ecosystem_is_read() 
         [("crates.io", true), ("npm", true), ("PyPI", true)]
     );
 }
+
+#[test]
+fn state_and_message_derive_needs_answered_and_evidence_from_one_findings_load() {
+    let dir = crate::common::Scratch::new("status-one-load");
+    let store = dir.join("store.db");
+    let mut conn = store::open_or_make(&store).unwrap();
+    let now = 1_900_000_000;
+    let tx = conn.transaction().unwrap();
+    let comp = "component:checkout:machine:mac/dev/app/npm/left-pad";
+    for id in [
+        "machine:mac",
+        "file:machine:mac/.zshrc",
+        "file:machine:mac/.bashrc",
+        "file:machine:mac/.zprofile",
+        comp,
+    ] {
+        store::put_entity(&tx, id).unwrap();
+    }
+    tx.execute(
+        "INSERT INTO finding (id, rule, about, occurrence, state, change, first_seen_at,
+             first_seen_run, last_seen_at, last_seen_run, answered_at, via)
+         VALUES ('f-open', 'watched.shell-profile', 'file:machine:mac/.zshrc', 1, 'open', 'changed', ?1, 'run-1', ?1, 'run-1', NULL, NULL),
+                ('f-pkg', 'lockfiles.vulnerable', ?2, 1, 'open', NULL, ?1, 'run-1', ?1, 'run-1', NULL, NULL),
+                ('f-ans-b', 'watched.shell-profile', 'file:machine:mac/.bashrc', 1, 'seen', 'changed', ?1, 'run-1', ?1, 'run-1', ?1, 'command'),
+                ('f-ans-a', 'watched.shell-profile', 'file:machine:mac/.zprofile', 1, 'seen', 'changed', ?1, 'run-1', ?1, 'run-1', ?1, 'agent')",
+        rusqlite::params![now, comp],
+    )
+    .unwrap();
+    let entries = serde_json::json!([{
+        "affected": true,
+        "version": "1.2.3",
+        "at": "package-lock.json:10",
+        "from": "registry"
+    }])
+    .to_string();
+    tx.execute(
+        "INSERT INTO advisory (source, id, modified, kind, summary, severity, cvss, aliases,
+             cwe_ids, first_run, first_seen_at, written_run, written_at)
+         VALUES ('osv-npm', 'GHSA-1', '2026-01-01', 'vulnerability', 'invented', 'HIGH',
+                 '[]', '[]', '[]', 'run-1', ?1, 'run-1', ?1)",
+        rusqlite::params![now],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO vulnerability_answer (checkout, ecosystem, package, source, advisory,
+             modified, answer, reason, detail, entries, fixed, read_at, since_run, since_at,
+             run_id, at)
+         VALUES ('checkout:machine:mac/dev/app', 'npm', 'left-pad', 'osv-npm', 'GHSA-1',
+                 '2026-01-01', 'affected', '', '', ?1, '[\"1.2.4\"]', ?2, 'run-1', ?2, 'run-1', ?2)",
+        rusqlite::params![entries, now],
+    )
+    .unwrap();
+    store::journal_note(&tx, now, "run-1", "run_finished", "").unwrap();
+    tx.commit().unwrap();
+
+    let st = state(&conn, &dir, now).unwrap();
+    let open_ids: Vec<&str> = st.needs.items.iter().map(|i| i.id.as_str()).collect();
+    let expected_open: Vec<String> = findings::needs(&conn, now)
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|i| i.id)
+        .collect();
+    assert_eq!(open_ids, expected_open);
+    let answered_ids: Vec<&str> = st.answered.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(answered_ids, ["f-ans-a", "f-ans-b"]);
+    let expected_answered: Vec<String> = findings::answered(&conn, now)
+        .unwrap()
+        .into_iter()
+        .map(|i| i.id)
+        .collect();
+    assert_eq!(answered_ids, expected_answered);
+
+    let msg = message(Some(&conn), Some(&st), false, &store, now).unwrap();
+    let look = msg.needs_a_look.as_ref().unwrap();
+    assert_eq!(look.total, 2);
+    let pkg = look
+        .items
+        .iter()
+        .find(|f| {
+            f.finding
+                .as_ref()
+                .and_then(|l| l.finding.as_ref())
+                .map(|r| r.id.as_str())
+                == Some("f-pkg")
+        })
+        .unwrap();
+    assert!(matches!(
+        pkg.evidence.as_ref().and_then(|e| e.body.as_ref()),
+        Some(crate::contract::v1::evidence::Body::VulnerablePackage(p))
+            if p.package_text.as_deref() == Some("left-pad")
+    ));
+    let outside = msg.answered_outside_app.as_ref().unwrap();
+    assert_eq!(outside.total, 2);
+}

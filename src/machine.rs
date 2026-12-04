@@ -116,6 +116,18 @@ pub fn answer(
     files_anywhere: bool,
     now: i64,
 ) -> rusqlite::Result<Result<v1::Known, Refused>> {
+    answer_with_refs(conn, asked_text, home, files_anywhere, None, now)
+}
+
+/// As `answer`, reusing pre-sorted finding references (`known::all_finding_refs`) when given.
+pub(crate) fn answer_with_refs(
+    conn: &Connection,
+    asked_text: Option<&str>,
+    home: &Path,
+    files_anywhere: bool,
+    preloaded_refs: Option<&[(String, v1::FindingRef)]>,
+    now: i64,
+) -> rusqlite::Result<Result<v1::Known, Refused>> {
     let this = covered::this_machine(conn)?;
     let asked = asked_text.map(contract::unescape);
     // The machine asked for, and every id the resolver found to be the same machine.
@@ -166,7 +178,7 @@ pub fn answer(
         inside: &[],
         files_anywhere,
     };
-    let mut known = known::known_of(conn, &q, home, now)?;
+    let mut known = known::known_of_with_refs(conn, &q, home, preloaded_refs, now)?;
     if let Some(id) = &id {
         // Without it a server known only by its name would be answered with every reading
         // full, and nothing on it read: false calm.
