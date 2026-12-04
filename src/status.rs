@@ -673,6 +673,8 @@ pub struct State {
     pub needs: findings::Needs,
     /// The findings whose answer is in force now, the latest answer first.
     pub answered: Vec<findings::Item>,
+    /// Every finding at `now`, read once with `needs` and `answered` for `message` and `view`.
+    pub(crate) found: Vec<findings::Found>,
     /// The owner's statements that stand: machines set aside as retired or not theirs.
     pub standing: Vec<crate::owner::Standing>,
     /// Is this Mac watched, and how.
@@ -699,7 +701,11 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
         let (kind, n): (String, i64) = row?;
         files.insert(kind, n);
     }
-    let (coverage, problems, needs) = looked(conn, now)?;
+    let coverage = crate::covered::latest_coverage(conn)?;
+    let problems = problems(conn, &coverage)?;
+    let found = findings::all(conn, now)?;
+    let needs = needs_of(&found);
+    let answered = answered_of(&found);
     // Watched live while a watcher runs and its latest reading, sample and look at what to
     // watch did not fail, by one reading of its lock file. A failed reading of the event level
     // stands for program starts alone, which are then not claimed as seen.
@@ -761,7 +767,8 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
         files,
         presence_only: watched::presence_only_by_kind(conn)?,
         needs,
-        answered: findings::answered(conn, now)?,
+        answered,
+        found,
         standing: crate::owner::standing(conn)?,
         this_mac,
         not_covered,
@@ -769,13 +776,30 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
     })
 }
 
-/// The latest readings, their problems and what needs a look at `now`: what `needs_a_look`
-/// serves.
-fn looked(conn: &Connection, now: i64) -> Res<(Vec<Latest>, Problems, findings::Needs)> {
-    let coverage = crate::covered::latest_coverage(conn)?;
-    let problems = problems(conn, &coverage)?;
-    let needs = findings::needs(conn, now)?;
-    Ok((coverage, problems, needs))
+/// The open findings, in the order of `findings::needs`, from already-read findings.
+fn needs_of(found: &[findings::Found]) -> findings::Needs {
+    let mut items: Vec<findings::Item> = found
+        .iter()
+        .filter(|f| f.state == "open")
+        .map(findings::item)
+        .collect();
+    findings::order(&mut items);
+    findings::Needs { items }
+}
+
+/// Every finding whose answer is in force now, the latest answer first, as `findings::answered`.
+fn answered_of(found: &[findings::Found]) -> Vec<findings::Item> {
+    let _ = findings::answered;
+    let mut items: Vec<findings::Item> = found
+        .iter()
+        .filter(|f| f.in_force)
+        .map(findings::item)
+        .collect();
+    items.sort_by(|a, b| {
+        let at = |i: &findings::Item| i.answer.as_ref().map(|a| a.at);
+        at(b).cmp(&at(a)).then_with(|| a.id.cmp(&b.id))
+    });
+    items
 }
 
 /// What needs a look at `now`, as `immunity status --json` counts it; `immunity watch` gives its total
@@ -878,7 +902,7 @@ pub fn message(
     path: &Path,
     now: i64,
 ) -> Res<crate::contract::v1::Status> {
-    use crate::contract::{v1, value_of};
+    use crate::contract::v1;
     use crate::known::whole;
     // The state's one reading of the watcher's lock file; without a store, a reading of its own.
     let watcher = match state {
@@ -918,8 +942,9 @@ pub fn message(
             None => Vec::new(),
         },
     });
+    let mut not_computed = Vec::new();
     let mut absent = |section: &str, reason: &str| {
-        out.not_computed.push(v1::NotComputed {
+        not_computed.push(v1::NotComputed {
             section: section.to_string(),
             reason: reason.to_string(),
         });
@@ -928,18 +953,12 @@ pub fn message(
         for section in SECTIONS {
             absent(section, crate::store::NO_STORE_REASON);
         }
+        out.not_computed = not_computed;
         out.this_mac = Some(this_mac_message(
             &crate::covered::ThisMac::unchecked(false),
             now,
         ));
         return Ok(crate::headline::headed(out));
-    };
-    let mut not_computed = Vec::new();
-    let mut absent = |section: &str, reason: &str| {
-        not_computed.push(v1::NotComputed {
-            section: section.to_string(),
-            reason: reason.to_string(),
-        });
     };
     out.store_id = Some(crate::store::id(conn)?);
     // Of the same state of the store as what needs a look: the caller reads `state` and this in
@@ -1070,10 +1089,12 @@ pub fn message(
         out.coverage = Some(coverage_message(&st.problems));
     }
     // Every finding, so that a finding named from another (a verdict's) is given by reference.
-    let found = findings::all(conn, now)?;
+    let found = &st.found;
     let items: Vec<findings::Item> = found.iter().map(findings::item).collect();
     let refs = crate::finding_answer::refs(&items);
     let packages = crate::finding_answer::packages(conn)?;
+    let by_id: HashMap<&str, &findings::Found> = found.iter().map(|f| (f.id.as_str(), f)).collect();
+    let catalogue_current = std::cell::Cell::new(None);
     let store_id = out.store_id.clone();
     let all = &st.needs.items;
     // The cut is taken per source, in the one order, urgent first: up to `NEEDS_SHOWN` of
@@ -1092,7 +1113,18 @@ pub fn message(
     }
     let mut shown = Vec::new();
     for i in kept {
-        let f = found.iter().find(|f| f.id == i.id);
+        let f = by_id.get(i.id.as_str()).copied();
+        let evidence = match f {
+            Some(f) => {
+                let pkgs = f
+                    .rule
+                    .starts_with("lockfiles.")
+                    .then_some((&packages, &catalogue_current));
+                crate::finding_answer::evidence_with(conn, f, None, pkgs, now)?
+                    .map(|body| v1::Evidence { body: Some(body) })
+            }
+            None => None,
+        };
         shown.push(v1::LookFinding {
             finding: Some(crate::finding_answer::listed(
                 i,
@@ -1105,11 +1137,7 @@ pub fn message(
             value_text: i.value.as_deref().map(whole),
             technique_text: i.technique.map(whole),
             change: i.change.as_deref().map(crate::finding_answer::change_of),
-            evidence: match f {
-                Some(f) => crate::finding_answer::evidence(conn, f, now)?
-                    .map(|body| v1::Evidence { body: Some(body) }),
-                None => None,
-            },
+            evidence,
         });
     }
     out.needs_a_look = Some(v1::NeedsALook {
@@ -1135,7 +1163,6 @@ pub fn message(
     });
     out.statements_outside_app = Some(crate::owner::outside_app(&st.standing, NEEDS_SHOWN));
     out.not_computed = not_computed;
-    let _ = value_of::<v1::Level>;
     Ok(crate::headline::headed(out))
 }
 
@@ -1603,8 +1630,6 @@ pub struct Group {
     pub kind: String,
     pub reason: Option<String>,
     pub scopes: Vec<String>,
-    /// When the latest of its readings was taken.
-    pub latest: i64,
 }
 
 /// A machine whose latest sweep visit failed or did not complete.
@@ -1695,12 +1720,10 @@ pub fn problems(conn: &Connection, latest: &[Latest]) -> rusqlite::Result<Proble
                 kind: r.kind.clone(),
                 reason: r.reason.clone(),
                 scopes: Vec::new(),
-                latest: r.at,
             });
             p.groups.len() - 1
         });
         p.groups[i].scopes.push(r.scope.clone());
-        p.groups[i].latest = p.groups[i].latest.max(r.at);
     }
     let rank = |c: &str| CLASSES.iter().position(|x| *x == c);
     p.groups.sort_by(|a, b| {

@@ -284,6 +284,18 @@ pub fn known_of(
     home: &Path,
     now: i64,
 ) -> rusqlite::Result<v1::Known> {
+    known_of_with_refs(conn, q, home, None, now)
+}
+
+/// As `known_of`, reusing pre-sorted finding references (`all_finding_refs`) when given so a
+/// caller answering for several machines does not re-read `findings::all` for each.
+pub(crate) fn known_of_with_refs(
+    conn: &Connection,
+    q: &Question,
+    home: &Path,
+    preloaded_refs: Option<&[(String, v1::FindingRef)]>,
+    now: i64,
+) -> rusqlite::Result<v1::Known> {
     let mut known = v1::Known {
         format: FORMAT,
         question: q.question as i32,
@@ -403,7 +415,9 @@ pub fn known_of(
             || q.machine
                 .is_some_and(|machine| q.places.iter().any(|rel| at_place(at, machine, rel)))
     };
-    known.findings = finding_refs(conn, now, |about| held_by(about, &mut links, &theirs))?;
+    known.findings = finding_refs(conn, preloaded_refs, now, |about| {
+        held_by(about, &mut links, &theirs)
+    })?;
     Ok(known)
 }
 
@@ -817,61 +831,11 @@ fn reading_keys<'a>(
 }
 
 /// The latest reading of a reader, scope and kind, as the store keeps it.
-pub(crate) struct Reading {
-    id: i64,
-    pub reader: String,
-    pub scope: String,
-    pub kind: String,
-    pub completeness: String,
-    reason: Option<String>,
-    cause: Option<String>,
-    pub at: i64,
-    /// When it was last read in full.
-    last_full: Option<i64>,
-    /// The run that took it.
-    run: String,
-    /// What it did not read (`store::unread_of`); none on a full reading.
-    unread: Vec<store::Unread>,
-}
+pub(crate) type Reading = crate::covered::Latest;
 
 /// The latest reading of every reader, scope and kind, with what each did not read.
 pub(crate) fn latest(conn: &Connection) -> rusqlite::Result<Vec<Reading>> {
-    let mut latest: Vec<Reading> = conn
-        .prepare(&format!(
-            "{latest}
-         SELECT id, reader, scope, kind, completeness, reason, cause, observed_at,
-                (SELECT MAX(f.observed_at) FROM coverage f
-                 WHERE f.reader = c.reader AND f.scope = c.scope AND f.kind = c.kind
-                   AND f.completeness = 'full'),
-                run_id
-         FROM latest c
-         ORDER BY scope, reader, kind",
-            latest = store::LATEST
-        ))?
-        .query_map([], |r| {
-            Ok(Reading {
-                id: r.get(0)?,
-                reader: r.get(1)?,
-                scope: r.get(2)?,
-                kind: r.get(3)?,
-                completeness: r.get(4)?,
-                reason: r.get(5)?,
-                cause: r.get(6)?,
-                at: r.get(7)?,
-                last_full: r.get(8)?,
-                run: r.get(9)?,
-                unread: Vec::new(),
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut not_full: Vec<&mut Reading> = (latest.iter_mut())
-        .filter(|r| r.completeness != "full")
-        .collect();
-    let ids: Vec<i64> = not_full.iter().map(|r| r.id).collect();
-    for (r, rows) in not_full.iter_mut().zip(store::unread_of(conn, &ids)?) {
-        r.unread = rows;
-    }
-    Ok(latest)
+    crate::covered::latest_all(conn)
 }
 
 /// A reading as the contract gives it, with what it names as having no reader. A reading that
@@ -906,12 +870,33 @@ pub(crate) fn coverage(conn: &Connection, r: Reading) -> rusqlite::Result<v1::Co
     })
 }
 
+/// Every finding in `findings::order`, paired with its raw `about` entity id, so a caller that
+/// already read `findings::all` can reuse it across several `known_of_with_refs` calls.
+pub(crate) fn all_finding_refs(found: &[findings::Found]) -> Vec<(String, v1::FindingRef)> {
+    let mut items: Vec<findings::Item> = found.iter().map(findings::item).collect();
+    findings::order(&mut items);
+    items
+        .iter()
+        .map(|i| (i.about.clone(), finding_ref(i)))
+        .collect()
+}
+
 /// The findings about what `about` takes, in every state, the most severe first.
 fn finding_refs(
     conn: &Connection,
+    preloaded_refs: Option<&[(String, v1::FindingRef)]>,
     now: i64,
     mut about: impl FnMut(&str) -> rusqlite::Result<bool>,
 ) -> rusqlite::Result<Vec<v1::FindingRef>> {
+    if let Some(refs) = preloaded_refs {
+        let mut out = Vec::new();
+        for (raw_about, r) in refs {
+            if about(raw_about)? {
+                out.push(r.clone());
+            }
+        }
+        return Ok(out);
+    }
     let mut items: Vec<findings::Item> = Vec::new();
     for f in findings::all(conn, now)? {
         if about(&f.about)? {
@@ -1180,5 +1165,60 @@ mod tests {
         )
         .unwrap();
         assert_eq!(presence(&[]), v1::Presence::Gone);
+    }
+
+    #[test]
+    fn known_of_with_refs_matches_known_of_and_filters_to_the_asked_machine() {
+        let dir = crate::common::Scratch::new("known-with-refs");
+        let mut conn = store::open_or_make(&dir.join("store.db")).unwrap();
+        let now = 1_900_000_000;
+        let tx = conn.transaction().unwrap();
+        for id in [
+            "machine:mac",
+            "machine:other",
+            "file:machine:mac/.zshrc",
+            "file:machine:mac/.ssh/config",
+            "file:machine:other/.zshrc",
+        ] {
+            store::put_entity(&tx, id).unwrap();
+        }
+        tx.execute(
+            "INSERT INTO finding (id, rule, about, occurrence, state, change, first_seen_at,
+                 first_seen_run, last_seen_at, last_seen_run)
+             VALUES ('f-low', 'watched.shell-profile', 'file:machine:mac/.zshrc', 1, 'open', 'changed', ?1, 'run-1', ?1, 'run-1'),
+                    ('f-high', 'watched.ssh-config', 'file:machine:mac/.ssh/config', 1, 'open', 'changed', ?1, 'run-1', ?1, 'run-1'),
+                    ('f-other', 'watched.shell-profile', 'file:machine:other/.zshrc', 1, 'open', 'changed', ?1, 'run-1', ?1, 'run-1')",
+            [now],
+        )
+        .unwrap();
+        store::journal_note(&tx, now, "run-1", "run_finished", "").unwrap();
+        tx.commit().unwrap();
+
+        let home = Path::new("/Users/example");
+        let q = Question {
+            question: v1::Question::Machine,
+            asked: "machine:mac",
+            id: Some("machine:mac"),
+            also: &[],
+            folder: None,
+            place: None,
+            unread: None,
+            machine: Some("machine:mac"),
+            found_by: &[],
+            inside: &[],
+            places: &[],
+            files_anywhere: false,
+        };
+        let baseline = known_of(&conn, &q, home, now).unwrap();
+        assert_eq!(baseline.findings.len(), 2);
+        assert!(baseline.latest_run_at.is_some());
+        assert!(baseline.store_id.is_some());
+
+        let found = findings::all(&conn, now).unwrap();
+        let refs = all_finding_refs(&found);
+        assert_eq!(refs.len(), 3);
+        let preloaded = known_of_with_refs(&conn, &q, home, Some(&refs), now).unwrap();
+        assert_eq!(preloaded.findings, baseline.findings);
+        assert!(preloaded.findings.iter().all(|f| f.id != "f-other"));
     }
 }

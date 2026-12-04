@@ -14,6 +14,7 @@ use crate::contract::{unescape, v1};
 use crate::secrets::{Name, Said};
 use crate::view::{FOOT, MachineOf, Out, badge, esc, thead, when, when_age};
 use crate::{servers, tailnet};
+use std::collections::HashMap;
 use std::error::Error;
 use std::fmt::Write;
 
@@ -383,16 +384,28 @@ fn block(
         }
         out.push_str("</p>\n");
     }
-    let facts = |subject: &str, predicate: &str| -> Vec<String> {
-        (k.facts.iter())
-            .filter(|f| f.subject_text == subject && f.predicate == predicate)
-            .map(|f| f.object_text.clone())
-            .collect()
+    let mut facts_by: HashMap<&str, HashMap<&str, Vec<String>>> = HashMap::new();
+    for f in &k.facts {
+        facts_by
+            .entry(f.subject_text.as_str())
+            .or_default()
+            .entry(f.predicate.as_str())
+            .or_default()
+            .push(f.object_text.clone());
+    }
+    let facts = |subject: &str, predicate: &str| {
+        facts_by
+            .get(subject)
+            .and_then(|by_pred| by_pred.get(predicate))
+            .map_or(&[][..], Vec::as_slice)
     };
     let system: Vec<String> = SYSTEM
         .iter()
         .filter_map(|(predicate, label)| {
-            let values: Vec<String> = own.iter().flat_map(|id| facts(id, predicate)).collect();
+            let values: Vec<String> = own
+                .iter()
+                .flat_map(|id| facts(id, predicate).iter().cloned())
+                .collect();
             (!values.is_empty()).then(|| format!("{label} {}", names(&values)))
         })
         .collect();
@@ -448,8 +461,8 @@ fn block(
                 "<tr><td>{}</td><td class=\"nowrap\">{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td></tr>",
                 Name::given(name).html(),
                 Name::given(ecosystem).html(),
-                names(&facts(id, "has_version")),
-                names(&facts(id, "built_from"))
+                names(facts(id, "has_version")),
+                names(facts(id, "built_from"))
             )?;
         }
         out.push_str("</tbody></table></div>\n");
@@ -464,7 +477,7 @@ fn block(
                 };
                 let mut item = Name::given(name).html();
                 for image in facts(id, "runs_image") {
-                    item.push_str(&format!(" · {}", Name::given(&image).html()));
+                    item.push_str(&format!(" · {}", Name::given(image).html()));
                 }
                 format!("<li>{item}</li>\n")
             })

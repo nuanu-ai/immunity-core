@@ -34,7 +34,8 @@ fn label_words(label: &str) -> &'static str {
 /// cut where it is printed, and each matched feed of vulnerability data that is not current.
 /// `None` when nothing is short.
 fn gap(v: &v1::Vulnerabilities, t: &v1::VulnerabilityTotals) -> Option<String> {
-    let unread = v.unread.clone().unwrap_or_default();
+    let empty_unread = v1::UnreadPlaces::default();
+    let unread = v.unread.as_ref().unwrap_or(&empty_unread);
     let mut said: Vec<String> = (unread.items.iter())
         .map(|p| {
             let why = (p.why_text.as_deref()).map_or(esc("not read in full"), said);
@@ -84,16 +85,17 @@ fn body(out: &mut String, v: &v1::Vulnerabilities, r: &v1::Status) -> Out {
         esc(VULNERABILITIES_SAY),
         esc(&v.declared_note)
     )?;
-    let t = v.totals.clone().unwrap_or_default();
+    let empty_totals = v1::VulnerabilityTotals::default();
+    let t = v.totals.as_ref().unwrap_or(&empty_totals);
     // Of the projects found, while not all were. Which folders this version does not enter is
     // a limit of the version, which the commands say; a search that failed is said here.
     let (found, scope) = Found::of(t.projects_found.as_ref());
     let scope = scope.filter(|_| found == Found::LookedAt);
-    let matched = crate::text::Matched::of(&t);
+    let matched = crate::text::Matched::of(t);
     // "None" only when every project was compared and the totals hold no record; else the
     // status's own sentence, by count.
     let all = v.totals.is_some() && matched.all_compared();
-    match gap(v, &t) {
+    match gap(v, t) {
         Some(said) => writeln!(out, "<p class=\"muted\">{said}</p>")?,
         None if all && t.affected_records == 0 => {
             let none = match found {
@@ -115,7 +117,8 @@ fn body(out: &mut String, v: &v1::Vulnerabilities, r: &v1::Status) -> Out {
     if let Some(line) = scope {
         writeln!(out, "<p class=\"muted\">{}</p>", esc(&line))?;
     }
-    let affected = v.affected.clone().unwrap_or_default();
+    let empty_affected = v1::AffectedPackages::default();
+    let affected = v.affected.as_ref().unwrap_or(&empty_affected);
     // One row a record, in the answer's order, the malicious and those used in attacks first:
     // every package and project it affects is in its row. The row says the record once, so
     // entries share it only where all it says of the record is the same: two feeds can hold
@@ -164,7 +167,8 @@ fn body(out: &mut String, v: &v1::Vulnerabilities, r: &v1::Status) -> Out {
 /// attacks is `PackageRecord.exploited` alone: used when any of its answers says so, not known
 /// when any says nothing, else not listed.
 fn record_row(out: &mut String, of: &[&v1::AffectedPackage]) -> Out {
-    let record = of[0].record.clone().unwrap_or_default();
+    let empty_record = v1::PackageRecord::default();
+    let record = of[0].record.as_ref().unwrap_or(&empty_record);
     // The packages, each once, with every release of it the record affects.
     let mut packages: Vec<(&str, Vec<String>)> = Vec::new();
     for a in of {
@@ -288,13 +292,15 @@ pub fn threat_data(r: &v1::Status, now: i64) -> String {
 }
 
 fn threats(out: &mut String, r: &v1::Status, now: i64) -> Out {
-    let fresh = (r.vulnerabilities.as_ref()).map_or(Vec::new(), |v| v.feeds.clone());
-    let held = |source: &str| -> v1::FeedState {
+    let fresh = r.vulnerabilities.as_ref().map_or(&[][..], |v| &v.feeds[..]);
+    let empty_feed = v1::FeedState::default();
+    let held = |source: &str| -> &v1::FeedState {
         (r.vulnerability_data.as_ref())
-            .and_then(|d| d.feeds.iter().find(|f| f.source == source).cloned())
-            .unwrap_or_default()
+            .and_then(|d| d.feeds.iter().find(|f| f.source == source))
+            .unwrap_or(&empty_feed)
     };
-    let t = r.threats.clone().unwrap_or_default();
+    let empty_threats = v1::Threats::default();
+    let t = r.threats.as_ref().unwrap_or(&empty_threats);
     let current = crate::vulnerabilities::catalogue_current_at(t.read_at, now);
     // The scale: only counts the program has, and none where a source was never read.
     let read: Vec<(&str, i64)> = (fresh.iter().filter(|f| f.read_at.is_some()))
@@ -389,7 +395,7 @@ fn threats(out: &mut String, r: &v1::Status, now: i64) -> Out {
     }
     out.push_str("</section>\n");
 
-    for f in &fresh {
+    for f in fresh {
         let source = f.source.as_str();
         let eco = f.ecosystem.as_str();
         let h = held(source);
@@ -740,5 +746,78 @@ mod tests {
             !old.contains(" · current</p>") && old.contains("Not current"),
             "{old}"
         );
+    }
+
+    #[test]
+    fn a_failed_project_search_says_why_and_each_feed_shows_its_own_record_count() {
+        // A search that failed (`Found::LookedAt`) prints its reason on the page; a folder not
+        // entered (`Found::Found`, cause NotGiven) does not repeat its limit sentence here.
+        let with_projects_found = |cause: v1::Cause, why: &str| {
+            let mut t = totals(0);
+            t.projects_found = Some(v1::ProjectsFound {
+                all: false,
+                cause: cause as i32,
+                why: Some(why.to_string()),
+                ..Default::default()
+            });
+            drawn(&v1::Vulnerabilities {
+                totals: Some(t),
+                ..Default::default()
+            })
+        };
+        let failed = with_projects_found(v1::Cause::Failed, "search walk failed");
+        assert!(failed.contains("search walk failed"), "{failed}");
+        let not_entered = with_projects_found(v1::Cause::NotGiven, "guarded folder not entered");
+        assert!(
+            !not_entered.contains("guarded folder not entered"),
+            "{not_entered}"
+        );
+
+        // Each vulnerability feed on the threat data page takes its own record count by source.
+        let r = v1::Status {
+            vulnerabilities: Some(v1::VulnerabilityTotals {
+                feeds: vec![
+                    v1::FeedFreshness {
+                        source: "osv-npm".to_string(),
+                        ecosystem: "npm".to_string(),
+                        read_at: Some(NOW - 60),
+                        current: true,
+                        ..Default::default()
+                    },
+                    v1::FeedFreshness {
+                        source: "osv-pypi".to_string(),
+                        ecosystem: "PyPI".to_string(),
+                        read_at: Some(NOW - 60),
+                        current: true,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+            vulnerability_data: Some(v1::VulnerabilityData {
+                matched: true,
+                feeds: vec![
+                    v1::FeedState {
+                        source: "osv-npm".to_string(),
+                        ecosystem: "npm".to_string(),
+                        records: Some(11),
+                        ..Default::default()
+                    },
+                    v1::FeedState {
+                        source: "osv-pypi".to_string(),
+                        ecosystem: "PyPI".to_string(),
+                        records: Some(29),
+                        ..Default::default()
+                    },
+                ],
+            }),
+            ..Default::default()
+        };
+        let page = threat_data(&r, NOW);
+        let npm = &page[page.find("<section id=\"osv-npm\">").unwrap()
+            ..page.find("<section id=\"osv-pypi\">").unwrap()];
+        let pypi = &page[page.find("<section id=\"osv-pypi\">").unwrap()..];
+        assert!(npm.contains("<strong>11</strong> records"), "{npm}");
+        assert!(pypi.contains("<strong>29</strong> records"), "{pypi}");
     }
 }

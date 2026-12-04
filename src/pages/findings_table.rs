@@ -15,6 +15,7 @@ use super::{COPY, capital};
 use crate::contract::v1;
 use crate::secrets::{Name, Said};
 use crate::view::{self, Answers, counted, esc};
+use std::collections::HashMap;
 use std::error::Error;
 use std::fmt::Write;
 
@@ -157,7 +158,7 @@ impl FindingRow<'_> {
 }
 
 /// The rule a finding of `verdict.suspicious` is about, by the finding's id.
-type Subject<'s> = dyn Fn(&str) -> Result<Option<String>, Box<dyn Error>> + 's;
+type Subject<'s> = dyn FnMut(&str) -> Result<Option<String>, Box<dyn Error>> + 's;
 
 /// The rows, open first in the list's order, then the answered, the latest answer first. A
 /// finding of `verdict.suspicious` is drawn in the row of the core's finding of the rule its
@@ -166,23 +167,28 @@ type Subject<'s> = dyn Fn(&str) -> Result<Option<String>, Box<dyn Error>> + 's;
 /// that rule for a finding of `verdict.suspicious`.
 fn finding_rows<'a>(
     all: &[Listed<'a>],
-    subject: &Subject,
+    subject: &mut Subject,
 ) -> Result<Vec<FindingRow<'a>>, Box<dyn Error>> {
     let verdict = |f: &Listed| f.r.rule.as_deref() == Some(crate::verdict::RULE);
+    // First non-verdict finding per `(rule, about_text)`: never a finding of the response layer
+    // as the core's, or one about the verdict rule would pair with itself and be folded out of sight.
+    let mut core_index: HashMap<(&str, &str), usize> = HashMap::new();
+    for (n, core) in all.iter().enumerate() {
+        if !verdict(core)
+            && let Some(rule) = core.r.rule.as_deref()
+        {
+            core_index
+                .entry((rule, core.r.about_text.as_str()))
+                .or_insert(n);
+        }
+    }
     let mut nested = std::collections::BTreeSet::new();
     let mut under: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
     for (k, own) in all.iter().enumerate().filter(|(_, f)| verdict(f)) {
         let Some(rule) = subject(&own.r.id)? else {
             continue;
         };
-        // Never a finding of the response layer as the core's: one about the verdict rule would
-        // otherwise pair with itself and be folded out of sight.
-        let partner = all.iter().position(|core| {
-            !verdict(core)
-                && core.r.rule.as_deref() == Some(rule.as_str())
-                && core.r.about_text == own.r.about_text
-        });
-        if let Some(n) = partner {
+        if let Some(&n) = core_index.get(&(rule.as_str(), own.r.about_text.as_str())) {
             nested.insert(k);
             under.entry(n).or_default().push(k);
         }
@@ -231,14 +237,24 @@ pub(super) fn table(out: &mut String, a: &Answers, now: i64) -> Result<(), Box<d
             false => at(y).cmp(&at(x)).then_with(|| x.r.id.cmp(&y.r.id)),
         })
     });
-    let subject = |id: &str| -> Result<Option<String>, Box<dyn Error>> {
+    let mut fetched: HashMap<String, Option<v1::Finding>> = HashMap::new();
+    let mut subject = |id: &str| -> Result<Option<String>, Box<dyn Error>> {
         use v1::evidence::Body;
-        Ok((a.finding)(id)?.and_then(|f| match f.evidence?.body? {
-            Body::VerdictGiven(v) => Some(v.rule),
-            _ => None,
-        }))
+        let whole = match fetched.get(id) {
+            Some(cached) => cached.as_ref(),
+            None => {
+                let loaded = (a.finding)(id)?;
+                fetched.entry(id.to_string()).or_insert(loaded).as_ref()
+            }
+        };
+        Ok(
+            whole.and_then(|f| match f.evidence.as_ref()?.body.as_ref()? {
+                Body::VerdictGiven(v) => Some(v.rule.clone()),
+                _ => None,
+            }),
+        )
     };
-    let rows = finding_rows(&listed, &subject)?;
+    let rows = finding_rows(&listed, &mut subject)?;
     let open = listed.iter().filter(|f| f.open).count();
     let answered = listed.len() - open;
     writeln!(
@@ -283,7 +299,7 @@ pub(super) fn table(out: &mut String, a: &Answers, now: i64) -> Result<(), Box<d
             "<p class=\"fg {class}\"><span>{group}</span><span class=\"gn\">{held}</span></p>"
         )?;
         for row in &tier[..cut] {
-            finding_row(out, a, row, now)?;
+            finding_row(out, a, &mut fetched, row, now)?;
         }
     }
     // What is not drawn, in findings as the tabs count them.
@@ -406,13 +422,20 @@ fn happened(l: &v1::ListedFinding) -> String {
 fn finding_row(
     out: &mut String,
     a: &Answers,
+    fetched: &mut HashMap<String, Option<v1::Finding>>,
     row: &FindingRow,
     now: i64,
 ) -> Result<(), Box<dyn Error>> {
     let i = row.item;
     let members = row.members();
+    let mut load = |id: &str| -> Result<Option<v1::Finding>, Box<dyn Error>> {
+        match fetched.remove(id) {
+            Some(cached) => Ok(cached),
+            None => (a.finding)(id),
+        }
+    };
     let wholes = (members.iter())
-        .map(|m| (a.finding)(&m.r.id))
+        .map(|m| load(&m.r.id))
         .collect::<Result<Vec<_>, _>>()?;
     let kind = happened(i.l);
     // In how many places: projects for a package, files for a folder that holds several.
@@ -489,7 +512,7 @@ fn finding_row(
             "<div class=\"also\" id=\"{}\">\n<p class=\"wsh2\">The response layer's own finding about it</p>",
             c.anchor()
         )?;
-        let whole = (a.finding)(&c.r.id)?;
+        let whole = load(&c.r.id)?;
         finding_body(out, *c, whole.as_ref(), now)?;
         out.push_str("</div>\n");
     }
@@ -975,7 +998,8 @@ fn evidence(
             }
         }
         Some(Body::PublishedRuleMatched(p)) => {
-            let rule = p.rule.clone().unwrap_or_default();
+            let empty_rule = Default::default();
+            let rule = p.rule.as_ref().unwrap_or(&empty_rule);
             if let Some(n) = p.matches {
                 facts.push(("Matched", word(&counted(n as i64, "time", "times"))));
             }
@@ -1017,8 +1041,9 @@ fn evidence(
         None => {}
     }
     if let Some(v) = &f.verdicts {
+        let empty_verdict = v1::Verdict::default();
         for listed in &v.listed {
-            let verdict = listed.verdict.clone().unwrap_or_default();
+            let verdict = listed.verdict.as_ref().unwrap_or(&empty_verdict);
             let mut said = capital(&crate::text::word::<v1::VerdictKind>(verdict.kind));
             if let Some(c) = verdict.confidence {
                 let _ = write!(said, ", how sure: {}", crate::text::word::<v1::Level>(c));
