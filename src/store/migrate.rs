@@ -35,9 +35,19 @@ pub const PUBLISHED: &[(u32, &str)] = &[
     ),
 ];
 
+/// From format 11 (release 0.4.0) to format 12: keeps the responsible process's program beside
+/// each row of the record (`rule_line`) and each start in a finding's evidence (`rule_evidence`).
+/// A new column means not known, so carried rows hold NULL.
+fn to_12(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE rule_line ADD COLUMN responsible_program TEXT;
+         ALTER TABLE rule_evidence ADD COLUMN responsible_program TEXT;",
+    )
+}
+
 /// The step from each format to the next, by the format it starts from: one for every format
 /// from the oldest on `PUBLISHED` to the one before this build's.
-pub(super) const STEPS: &[(u32, Step)] = &[];
+pub(super) const STEPS: &[(u32, Step)] = &[(11, to_12)];
 
 /// The run id of the journal entry `migrated`.
 const JOURNAL_RUN: &str = "migration";

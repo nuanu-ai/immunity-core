@@ -315,17 +315,19 @@ fn answered(
             Err(why) => return Ok(Err(Failure::Log(why))),
         };
         let mut given = event.as_deref().map(self::event);
-        if let (Some(Evidence::Start(s)), Some(p)) = (event.as_deref(), &row.parent)
-            && let Some(v1::Event {
-                body: Some(v1::event::Body::ProgramStart(start)),
-            }) = &mut given
+        if let Some(v1::Event {
+            body: Some(v1::event::Body::ProgramStart(start)),
+        }) = &mut given
         {
-            match parent_seen(&args.system_root, p, &s.who.parent) {
-                Ok((seen, len)) => {
-                    bytes += len;
-                    start.parent_seen = Some(seen);
+            start.responsible_program_text = row.responsible.as_deref().map(whole);
+            if let (Some(Evidence::Start(s)), Some(p)) = (event.as_deref(), &row.parent) {
+                match parent_seen(&args.system_root, p, &s.who.parent) {
+                    Ok((seen, len)) => {
+                        bytes += len;
+                        start.parent_seen = Some(seen);
+                    }
+                    Err(why) => return Ok(Err(Failure::Log(why))),
                 }
-                Err(why) => return Ok(Err(Failure::Log(why))),
             }
         }
         let loaded = rules.by_name(&row.rule);
@@ -372,7 +374,7 @@ fn answered(
                 event,
             });
         }
-        match row.not_judged {
+        match &row.not_judged {
             None => answer.matches.push(v1::RuleMatch {
                 verdicts,
                 position,
@@ -383,16 +385,22 @@ fn answered(
                 steps,
             }),
             // A start the rule could not judge raised nothing: its findings are its verdicts'.
-            Some(_) => answer.not_judged.push(v1::NotJudged {
-                position,
-                rule: Some(rule),
-                event: given,
-                reason: v1::NotJudgedReason::ParentNotKnown as i32,
-                cause: (row.parent.as_ref().and_then(|p| p.cause))
-                    .map(|c| value_of::<v1::ParentCause>(c.word())),
-                findings,
-                verdicts,
-            }),
+            Some(why) => {
+                let reason = value_of::<v1::NotJudgedReason>(why);
+                let cause = (reason == v1::NotJudgedReason::ParentNotKnown as i32)
+                    .then(|| row.parent.as_ref().and_then(|p| p.cause))
+                    .flatten()
+                    .map(|c| value_of::<v1::ParentCause>(c.word()));
+                answer.not_judged.push(v1::NotJudged {
+                    position,
+                    rule: Some(rule),
+                    event: given,
+                    reason,
+                    cause,
+                    findings,
+                    verdicts,
+                });
+            }
         }
         last = row.seq;
     }
@@ -480,7 +488,7 @@ fn answered(
     };
     answer
         .unevaluated
-        .extend(parent_not_known(rules, &not_judged));
+        .extend(not_judged_unevaluated(rules, &not_judged));
     answer.evaluated = Some(evaluated);
     answer.continue_after = Place::of(&id, last, &totals).map(|p| p.to_string());
     Ok(Ok(answer))
@@ -690,6 +698,7 @@ pub fn event_cut(e: &Evidence, args: &Args) -> v1::Event {
                     let args = Args::stored(p.args.as_deref().unwrap_or_default());
                     seen(p, &args)
                 }),
+                responsible_program_text: s.responsible_program.as_deref().map(whole),
             }),
             Evidence::File(f) => Body::FileEvent(v1::FileEvent {
                 happened_at,
@@ -914,28 +923,47 @@ fn listed(l: &Loaded, why: v1::UnevaluatedReason) -> v1::Unevaluated {
 }
 
 /// The rules that could not judge program starts after the caller's place, by the count of rows
-/// of each (`events::not_judged_after`), in the order they are shipped, then any this build does
-/// not ship, by name, as the record names them.
-fn parent_not_known(rules: &Rules, counts: &BTreeMap<String, i64>) -> Vec<v1::Unevaluated> {
-    let why = v1::UnevaluatedReason::ParentNotKnown;
+/// of each rule and reason (`events::not_judged_after`), in the order they are shipped, then any
+/// this build does not ship, by name, as the record names them. A rule can appear once for each
+/// reason.
+fn not_judged_unevaluated(
+    rules: &Rules,
+    counts: &BTreeMap<(String, String), i64>,
+) -> Vec<v1::Unevaluated> {
+    let reasons = [
+        (
+            events::PARENT_NOT_KNOWN,
+            v1::UnevaluatedReason::ParentNotKnown,
+        ),
+        (
+            events::EFFECTIVE_PARENT_NOT_KNOWN,
+            v1::UnevaluatedReason::EffectiveParentNotKnown,
+        ),
+    ];
     let starts = |c: &i64| Some(c.max(&0).unsigned_abs());
-    let shipped = rules.rules.iter().filter_map(|l| {
-        let c = counts.get(&l.meta.as_ref()?.name)?;
-        Some(v1::Unevaluated {
-            starts: starts(c),
-            ..listed(l, why)
-        })
-    });
-    let other = (counts
-        .iter()
-        .filter(|(name, _)| rules.by_name(name).is_none()))
-    .map(|(name, c)| v1::Unevaluated {
-        name: Some(name.clone()),
-        reason: why as i32,
-        starts: starts(c),
-        ..Default::default()
-    });
-    shipped.chain(other).collect()
+    let mut out = Vec::new();
+    for l in &rules.rules {
+        let Some(meta) = &l.meta else { continue };
+        for (word, why) in reasons {
+            if let Some(c) = counts.get(&(meta.name.clone(), word.to_string())) {
+                out.push(v1::Unevaluated {
+                    starts: starts(c),
+                    ..listed(l, why)
+                });
+            }
+        }
+    }
+    for ((name, word), c) in counts {
+        if rules.by_name(name).is_none() {
+            out.push(v1::Unevaluated {
+                name: Some(name.clone()),
+                reason: value_of::<v1::UnevaluatedReason>(word),
+                starts: starts(c),
+                ..Default::default()
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]

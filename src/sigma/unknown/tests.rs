@@ -699,6 +699,78 @@ fn every_shipped_rule_that_reads_the_parent_s_arguments_is_marked_so_and_no_othe
 }
 
 #[test]
+fn every_shipped_rule_that_reads_the_effective_parent_is_marked_so_and_no_other() {
+    let shipped = Rules::shipped();
+    let m = shipped.message(None);
+    let marks: BTreeMap<String, bool> = (m.evaluated.iter().chain(&m.in_part))
+        .map(|r| {
+            (
+                r.rule.as_ref().unwrap().name.clone(),
+                r.reads_effective_parent,
+            )
+        })
+        .collect();
+    let reads = |text: &str| {
+        let named = |l: &str| {
+            FIELDS
+                .iter()
+                .filter(|(_, g)| *g == EFFECTIVE_PARENT)
+                .any(|(f, _)| {
+                    ["\"", "\"immunity.folded."].iter().any(|p| {
+                        l.contains(&format!("{p}{f}\"")) || l.contains(&format!("{p}{f}|"))
+                    })
+                })
+        };
+        (text.split("\ndetection:\n").skip(1)).any(|detection| {
+            detection
+                .lines()
+                .take_while(|l| l.starts_with("  "))
+                .any(named)
+        })
+    };
+    let mut read = BTreeMap::new();
+    for l in shipped.rules.iter().filter(|l| !l.not_taken()) {
+        let text = l.source.files.iter().find(|(f, _)| *f == l.file).unwrap().1;
+        let name = l.meta.as_ref().unwrap().name.clone();
+        assert_eq!(marks[&name], reads(text), "{name}");
+        if reads(text) {
+            *read.entry(l.source.name).or_insert(0) += 1;
+        }
+    }
+    assert_eq!(
+        read,
+        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 19)])
+    );
+}
+
+#[test]
+fn not_judged_cause_is_parent_when_a_parent_field_the_rule_reads_is_unknown_and_effective_parent_otherwise()
+ {
+    assert_eq!(why(EFFECTIVE_PARENT, 0), Why::EffectiveParentNotKnown);
+    assert_eq!(
+        why(EFFECTIVE_PARENT, EFFECTIVE_PARENT),
+        Why::EffectiveParentNotKnown
+    );
+    assert_eq!(
+        why(EFFECTIVE_PARENT, PROGRAM | ARGS),
+        Why::EffectiveParentNotKnown
+    );
+    assert_eq!(why(ARGS, ARGS), Why::ParentNotKnown);
+    assert_eq!(why(PROGRAM, PROGRAM), Why::ParentNotKnown);
+    assert_eq!(
+        why(PROGRAM | EFFECTIVE_PARENT, PROGRAM),
+        Why::ParentNotKnown
+    );
+    assert_eq!(why(ARGS | EFFECTIVE_PARENT, ARGS), Why::ParentNotKnown);
+    assert_eq!(
+        why(PROGRAM | ARGS | EFFECTIVE_PARENT, EFFECTIVE_PARENT),
+        Why::EffectiveParentNotKnown
+    );
+    // A rule that does not read the effective parent never gets `effective_parent_not_known`.
+    assert_eq!(why(0, 0), Why::ParentNotKnown);
+}
+
+#[test]
 fn no_shipped_rule_compares_fields_with_fieldref_which_open_of_does_not_read() {
     // `Open::of` tells which of the parent's fields a rule reads by the keys of its detection,
     // and a value under the modifier `fieldref` names a field too, which `sigma-rust` 0.7.0

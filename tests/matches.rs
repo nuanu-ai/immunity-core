@@ -1301,6 +1301,7 @@ fn a_match_says_which_finding_it_went_to_as_the_core_recorded_it_with_the_person
                 "parent": null,
                 "script_text": null,
                 "responsible": null,
+                "responsible_program_text": null,
                 "process_group_id": null,
                 "cuts": [],
                 // A line an earlier collector wrote names no parent's pid version.

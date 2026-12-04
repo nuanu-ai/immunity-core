@@ -119,6 +119,11 @@ message ShippedRule {
   // own start is in the log: it judges a start only there. Elsewhere a start it could match is not
   // judged, and `immunity matches` gives it in `not_judged`. Since 1.43.0.
   bool reads_parent_args = 16;
+  // It reads Elastic's effective parent (`process.Ext.effective_parent.executable` or `.name`),
+  // which the log does not give. macOS's responsible process stands in for it and never produces
+  // no match: a start it could match where the responsible process is not found or is excluded is
+  // not judged, and `immunity matches` gives it in `not_judged`. Since 1.48.0.
+  bool reads_effective_parent = 17;
 }
 
 message NeverMatches {
@@ -272,6 +277,12 @@ message Replay {
   optional uint64 matches_total = 12;
   // The most severe first, then by count; the rules of a set that states no level after them.
   repeated ReplayMatch matched = 13;
+  // How many rows were not judged in the log read, one for each start and rule. Absent unless
+  // `outcome` is `read`. Since 1.48.0.
+  optional uint64 not_judged_total = 14;
+  // The rules that could not judge some program start, in the same order as `matched`. Since
+  // 1.48.0.
+  repeated ReplayNotJudged not_judged = 15;
 }
 
 // `UNSPECIFIED`, or a value the reader does not know, is read as a replay that did not happen.
@@ -286,4 +297,12 @@ message ReplayMatch {
   Rule rule = 1;
   string status = 2;
   uint64 matches = 3;
+}
+
+// One rule that could not judge some program starts in the log replayed. Since 1.48.0.
+message ReplayNotJudged {
+  Rule rule = 1;
+  string status = 2;
+  // How many program starts it could not judge.
+  uint64 starts = 3;
 }

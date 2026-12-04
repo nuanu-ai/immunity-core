@@ -102,7 +102,7 @@ fn replayed(root: &Path, rules: &'static Rules) -> Vec<String> {
                 &j.at.file,
                 j.at.offset,
                 &j.meta.name,
-                j.not_judged,
+                j.not_judged.is_some(),
                 &steps.join(" "),
             )
         })

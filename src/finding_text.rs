@@ -26,8 +26,8 @@ use crate::{findings, view};
 const LABEL: usize = 11;
 /// The labels of the evidence: "First read" and "About rule" are the widest.
 const EVIDENCE_LABEL: usize = 10;
-/// The labels of an event's fields and of a verdict's: "Started by" is the widest.
-const EVENT_LABEL: usize = 10;
+/// The labels of an event's fields and of a verdict's: "Responsible" is the widest.
+const EVENT_LABEL: usize = 11;
 /// The fewest columns a value is given beside its label. On a terminal narrower than that, the
 /// label is on a line of its own and the value under it.
 const BESIDE: usize = 24;
@@ -452,6 +452,9 @@ fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str) -> Vec<St
             }
             if let Some(by) = &p.instigator {
                 out.extend(from("Started by", &by.executable_text));
+            }
+            if let Some(responsible) = &p.responsible_program_text {
+                out.extend(from("Responsible", responsible));
             }
             if let Some(signed) = process.and_then(signer) {
                 out.extend(f("Signer", &signed));
@@ -2690,12 +2693,27 @@ mod tests {
         // A program start: who signed it, its process and its parent.
         let published = with(bodies("odd").remove(5).1);
         for said in [
-            "      Signer       \"com.example.odd\", team \"TEAModd\"\n",
-            "      Process      pid 4242, user 501, parent pid 1\n",
-            "      Script       /Users/example/odd.sh\n",
+            "      Signer        \"com.example.odd\", team \"TEAModd\"\n",
+            "      Process       pid 4242, user 501, parent pid 1\n",
+            "      Script        /Users/example/odd.sh\n",
         ] {
             assert!(published.contains(said), "{said}\n{published}");
         }
+        assert!(!published.contains("      Responsible "), "{published}");
+        let mut with_responsible = bodies("odd").remove(5).1;
+        if let Body::PublishedRuleMatched(p) = &mut with_responsible
+            && let Some(v1::event::Body::ProgramStart(start)) = &mut p.events[0].body
+        {
+            start.responsible_program_text =
+                Some("/Applications/Example.app/Contents/MacOS/Example".to_string());
+        }
+        let with_responsible = with(with_responsible);
+        assert!(
+            with_responsible.contains(
+                "      Started by    /opt/odd/bin/tool\n      Responsible   /Applications/Example.app/Contents/MacOS/Example\n"
+            ),
+            "{with_responsible}"
+        );
         assert_eq!(
             signer(&v1::Process {
                 platform_binary: Some(true),
@@ -2886,7 +2904,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("      Process      pids 5000, 5001, user 501\n"),
+            text.contains("      Process       pids 5000, 5001, user 501\n"),
             "{text}"
         );
         assert!(
@@ -2899,7 +2917,7 @@ mod tests {
         );
         assert!(
             text.contains(
-                "      Process      pids 4000, 4001, 4002, 4003, 4004, user 501, parent pids 3000, 3001, 3002, 3003, 3004\n"
+                "      Process       pids 4000, 4001, 4002, 4003, 4004, user 501, parent pids 3000, 3001, 3002, 3003, 3004\n"
             ),
             "{text}"
         );

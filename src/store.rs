@@ -12,12 +12,12 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The store's format. This build reads only what a build of format 11 wrote, with every table
+/// The store's format. This build reads only what a build of format 12 wrote, with every table
 /// and column this build reads, text from a source kept cut, in the store's form (see `secrets`),
 /// and every match of every rule kept by the place of its line (`events::SCHEMA`, `rule_line`). A
 /// store of an older format a release carried is migrated to it in place (`migrate`); a store of
 /// any other format is refused and left as it is.
-pub const FORMAT_VERSION: &str = "11";
+pub const FORMAT_VERSION: &str = "12";
 
 pub(crate) mod migrate;
 
@@ -935,7 +935,7 @@ pub fn read<T>(path: &Path, f: impl FnOnce(&Connection) -> Res<T>) -> Result<T, 
 }
 
 /// `read` under `plan`.
-pub(crate) fn read_with<T>(
+fn read_with<T>(
     path: &Path,
     plan: &migrate::Plan,
     f: impl FnOnce(&Connection) -> Res<T>,
@@ -1406,7 +1406,7 @@ pub fn lock_run_waiting(path: &Path, wait: Duration) -> Result<Option<File>, Out
 }
 
 /// `lock_run_waiting` under `plan`.
-pub(crate) fn lock_run_waiting_with(
+fn lock_run_waiting_with(
     path: &Path,
     wait: Duration,
     plan: &migrate::Plan,
@@ -2505,9 +2505,9 @@ pub(crate) mod tests {
                 START_OVER,
             ),
             (
-                "12",
+                "13",
                 Code::NewerFormat,
-                "is from a newer format (12)",
+                "is from a newer format (13)",
                 "Use the version of Immunity Core that made it",
             ),
             (

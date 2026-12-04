@@ -1141,10 +1141,21 @@ impl Loaded {
         }
     }
 
+    /// What fields of a program start's parent and effective parent the rule reads (`unknown`).
+    pub fn reads(&self) -> unknown::Unknown {
+        self.open.reads
+    }
+
     /// Reads the arguments of a program start's parent: it judges a start only where the
     /// parent's own start is in the log, and is not judged elsewhere where it could match.
     pub fn reads_parent_args(&self) -> bool {
         self.open.reads & unknown::ARGS != 0
+    }
+
+    /// Reads Elastic's effective parent (`process.Ext.effective_parent.executable` or `.name`),
+    /// stood in for by macOS's responsible process.
+    pub fn reads_effective_parent(&self) -> bool {
+        self.open.reads & unknown::EFFECTIVE_PARENT != 0
     }
 
     /// What it answers of `event`, which does not know `unknown` of its parent and effective
@@ -1509,6 +1520,7 @@ impl Rules {
                 description_text: (l.meta.as_ref().and_then(|m| m.description.as_deref()))
                     .map(|d| whole(&d.split_whitespace().collect::<Vec<_>>().join(" "))),
                 reads_parent_args: l.reads_parent_args(),
+                reads_effective_parent: l.reads_effective_parent(),
                 ..Default::default()
             };
             match &l.placement {
@@ -3365,7 +3377,7 @@ mod tests {
             panic!("the log is read");
         };
         (matched.order.iter())
-            .filter(|j| j.meta.name == rule && !j.not_judged)
+            .filter(|j| j.meta.name == rule && j.not_judged.is_none())
             .map(|j| {
                 let mut places: Vec<usize> = j.steps.iter().map(|p| at[&p.offset]).collect();
                 places.push(at[&j.at.offset]);

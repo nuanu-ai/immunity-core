@@ -22,12 +22,14 @@
 // log again from a place of its own and evaluated it.
 //
 // Not judged. A rule that reads a field of a program start's parent that is not known for that
-// start, as the parent's arguments where its own start is not in the log, answers with three
-// values: a match only when it matches whatever the field holds, no match only when it matches for
-// no value, and otherwise not judged. A start a rule could not judge is a row of the record beside
-// the matches, given in `not_judged` in the same order and by the same place, never in `matches`:
-// it raised nothing and is counted as no match anywhere. A reader built before 1.43.0 does not
-// read that list, and never takes one for a match. Since 1.43.0.
+// start, as the parent's arguments where its own start is not in the log, or that reads Elastic's
+// effective parent, which the log does not give and macOS's responsible process stands in for,
+// answers with three values: a match only when it matches whatever the field holds, no match only
+// when it matches for no value, and otherwise not judged. A start a rule could not judge is a row
+// of the record beside the matches, given in `not_judged` in the same order and by the same place,
+// never in `matches`: it raised nothing and is counted as no match anywhere. A reader built before
+// 1.43.0 does not read that list, and never takes one for a match. Since 1.43.0;
+// `effective_parent_not_known` since 1.48.0.
 //
 // When an answer is quiet. An answer with no matches says that nothing matched only when all of
 // these hold:
@@ -42,8 +44,9 @@
 // - no rule the reader cares about is in `unevaluated`. A rule there `in_part` is evaluated, and
 //   a match of it is a match; that it did not match says nothing of the alternatives that need
 //   the fields in its `fields_text`. A rule that could not judge a start after `after` is there
-//   with `parent_not_known` and the number of such starts in `starts`, and `evaluated.not_judged`
-//   counts them, so an answer with a start not judged is never quiet.
+//   with `parent_not_known` or `effective_parent_not_known` and the number of such starts in
+//   `starts`, and `evaluated.not_judged` counts them, so an answer with a start not judged is
+//   never quiet.
 // Otherwise the answer says what the core did not see, and the reader does not take it for calm.
 // A reader built before 1.41.0, which looks for the counts in the field `stretch`, finds none:
 // for it, `collector.state` is `running` only when the answer is quiet by the conditions above
@@ -118,18 +121,21 @@ message Matches {
   repeated NotJudged not_judged = 12;
 }
 
-// A program start a rule could not judge: it could match, and what it reads of the start's parent
-// is not known. Named by its `position` and its rule's `name`, as a match is, and a verdict about
+// A program start a rule could not judge: it could match, and either a field of the start's parent
+// it reads is not known, or the responsible process standing in for Elastic's effective parent did
+// not settle it. Named by its `position` and its rule's `name`, as a match is, and a verdict about
 // it is taken as about a match. Since 1.43.0.
 message NotJudged {
   string position = 1;
   Rule rule = 2;
   // The start on the line, read again from the log, with the parent the evaluator found in
-  // `parent_seen`. Absent when the line could not be read again; `Evaluated.gone` then says so.
+  // `parent_seen` and the responsible process's program in `responsible_program_text`. Absent when
+  // the line could not be read again; `Evaluated.gone` then says so.
   Event event = 3;
   // Why it was not judged.
   NotJudgedReason reason = 4;
-  // Why what the rule reads of the parent is not known, as the record kept it: the parent's cause.
+  // For `parent_not_known`, why what the rule reads of the parent is not known, as the record kept
+  // it: the parent's cause. Absent for `effective_parent_not_known`, where the parent is not why.
   optional ParentCause cause = 5;
   // The `verdict.suspicious` finding of the latest `suspicious` verdict about it, as for a match.
   repeated FindingRef findings = 6;
@@ -144,6 +150,10 @@ enum NotJudgedReason {
   // A field of the parent the rule reads is not known for this start, and what it reads of the
   // rest does not settle it.
   NOT_JUDGED_REASON_PARENT_NOT_KNOWN = 1;
+  // The rule reads Elastic's effective parent, which the log does not give; macOS's responsible
+  // process stands in for it and did not settle the rule, because it was not found or because the
+  // rule excludes it. Since 1.48.0.
+  NOT_JUDGED_REASON_EFFECTIVE_PARENT_NOT_KNOWN = 2;
 }
 
 // How far the evaluator has read the log, whether it is reading it now, and what the lines it
@@ -439,8 +449,9 @@ message Unevaluated {
   // too.
   string source = 9;
   string set = 10;
-  // For `parent_not_known`, how many program starts after `after` it could not judge. Since
-  // 1.43.0.
+  // For `parent_not_known` and `effective_parent_not_known`, how many program starts after `after`
+  // it could not judge for that reason. A rule can appear once for each reason. Since 1.43.0;
+  // `effective_parent_not_known` since 1.48.0.
   optional uint64 starts = 11;
 }
 
@@ -485,4 +496,8 @@ enum UnevaluatedReason {
   // It could not judge program starts after `after`, as many as `starts` says, because a field of
   // their parent it reads is not known: they are in `Matches.not_judged`. Since 1.43.0.
   UNEVALUATED_REASON_PARENT_NOT_KNOWN = 15;
+  // It could not judge program starts after `after`, as many as `starts` says, because it reads
+  // Elastic's effective parent and macOS's responsible process did not settle it: they are in
+  // `Matches.not_judged`. Since 1.48.0.
+  UNEVALUATED_REASON_EFFECTIVE_PARENT_NOT_KNOWN = 16;
 }
