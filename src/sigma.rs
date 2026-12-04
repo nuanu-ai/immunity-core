@@ -22,7 +22,8 @@
 
 use serde_json::{Value as Json, json};
 use serde_norway::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Where SigmaHQ's rules come from, and the commit they were copied at.
 pub const SOURCE: &str = "https://github.com/SigmaHQ/sigma";
@@ -354,6 +355,13 @@ impl Kind {
             Kind::File => FILE_CATEGORY,
         }
     }
+
+    fn index(self) -> usize {
+        match self {
+            Kind::Process => 0,
+            Kind::File => 1,
+        }
+    }
 }
 
 /// Sigma's names for what a program start gives, and how each is taken from it, and the same
@@ -628,6 +636,9 @@ struct Layout {
     numbers: Vec<bool>,
     /// Where a file event's fields begin.
     file_at: usize,
+    /// For each field in `names`, the index of its base field when it is a folded companion, or
+    /// `None` when it is a base field.
+    folded_of: Vec<Option<usize>>,
     /// Which of a parent's fields each field is, a folded copy as its field (`unknown::group`).
     parent: Vec<Unknown>,
     /// Which texts the rules of this schema need in each field, numbered.
@@ -635,34 +646,64 @@ struct Layout {
     /// Those texts searched for once per event; `None` asks every rule. Built at the first
     /// event, so that an answer that evaluates nothing never builds them.
     texts: std::sync::OnceLock<Option<Texts>>,
+    /// Evaluated rules and steps of this layout, partitioned by `Kind` (`[Process, File]`),
+    /// stored by their place in `Rules::rules` then `Rules::steps`, in ascending order.
+    by_kind: [Vec<usize>; 2],
+    /// Where the steps (`i >= rules.len()`) start in each `by_kind[k]`.
+    steps_at: [usize; 2],
+}
+
+/// Lazily extracted base fields of one event form in a `Layout`.
+struct Form<'a> {
+    subject: Subject<'a>,
+    file_name: &'a str,
+    base: Vec<Option<Option<String>>>,
+}
+
+impl Form<'_> {
+    fn get(&mut self, layout: &Layout, base_idx: usize) -> Option<&str> {
+        let offset = match self.subject {
+            Subject::Start(_) => base_idx,
+            Subject::File(_) => base_idx - layout.file_at,
+        };
+        self.base[offset]
+            .get_or_insert_with(|| match self.subject {
+                Subject::Start(s) => (layout.schema.process[offset].1)(s),
+                Subject::File(f) => (layout.schema.file[offset].1)(f, self.file_name),
+            })
+            .as_deref()
+    }
 }
 
 impl Layout {
     fn new(schema: &'static Schema) -> Layout {
         let mut names = Vec::new();
         let mut numbers = Vec::new();
+        let mut folded_of = Vec::new();
         let mut kind = |base: Vec<&str>| {
-            let texts: Vec<&str> = base
-                .iter()
-                .filter(|n| !schema.numbers.contains(n))
-                .copied()
-                .collect();
-            for n in &base {
-                names.push(n.to_string());
-                numbers.push(schema.numbers.contains(n));
+            let start = names.len();
+            let mut texts = Vec::new();
+            for (j, n) in base.iter().enumerate() {
+                let is_num = schema.numbers.contains(n);
+                names.push((*n).to_string());
+                numbers.push(is_num);
+                folded_of.push(None);
+                if !is_num {
+                    texts.push((start + j, *n));
+                }
             }
-            for n in schema
-                .folded
-                .into_iter()
-                .flat_map(|p| texts.iter().map(move |n| (p, n)))
-            {
-                names.push(format!("{}{}", n.0, n.1));
-                numbers.push(false);
+            if let Some(p) = schema.folded {
+                for (base_idx, n) in texts {
+                    names.push(format!("{p}{n}"));
+                    numbers.push(false);
+                    folded_of.push(Some(base_idx));
+                }
             }
             names.len()
         };
         let file_at = kind(schema.process.iter().map(|(n, _)| *n).collect());
         kind(schema.file.iter().map(|(n, _)| *n).collect());
+        assert!(names.len() <= 64, "layout exceeds 64-field bitmask");
         let parent = (names.iter().enumerate())
             .map(|(i, n)| match i < file_at {
                 true => unknown::group(schema, n),
@@ -674,16 +715,83 @@ impl Layout {
             names,
             numbers,
             file_at,
+            folded_of,
             parent,
             wanted: Wanted::new(),
             texts: std::sync::OnceLock::new(),
+            by_kind: [Vec::new(), Vec::new()],
+            steps_at: [0; 2],
         }
     }
 
     fn texts(&self) -> Option<&Texts> {
         self.texts
-            .get_or_init(|| Texts::new(&self.wanted, self.names.len()))
+            .get_or_init(|| Texts::new(&self.wanted, self.names.len(), self.file_at))
             .as_ref()
+    }
+
+    fn candidates(&self, kind: Kind, steps_only: bool) -> &[usize] {
+        let k = kind.index();
+        if steps_only {
+            &self.by_kind[k][self.steps_at[k]..]
+        } else {
+            &self.by_kind[k]
+        }
+    }
+
+    fn eval_start<'a>(&self, start: &'a ProcessStart) -> Form<'a> {
+        Form {
+            subject: Subject::Start(start),
+            file_name: "",
+            base: vec![None; self.schema.process.len()],
+        }
+    }
+
+    fn eval_forms<'a>(&self, subject: Subject<'a>) -> Vec<Form<'a>> {
+        match subject {
+            Subject::Start(s) => vec![self.eval_start(s)],
+            Subject::File(f) => {
+                let names = if self.schema.links {
+                    f.names()
+                } else {
+                    vec![f.path.as_str()]
+                };
+                names
+                    .into_iter()
+                    .map(|file_name| Form {
+                        subject,
+                        file_name,
+                        base: vec![None; self.schema.file.len()],
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    /// The evaluator's event for one form, inserting only the fields of `kind` present in
+    /// `needed`: base fields are extracted lazily and folded companions are folded on demand.
+    fn event_for(&self, kind: Kind, form: &mut Form, needed: u64) -> sigma_rust::Event {
+        let mut event = sigma_rust::Event::new();
+        for i in self.range(kind) {
+            if needed & (1u64 << i) == 0 {
+                continue;
+            }
+            let base_idx = self.folded_of[i].unwrap_or(i);
+            let Some(value) = form.get(self, base_idx) else {
+                continue;
+            };
+            let name = self.names[i].as_str();
+            if self.folded_of[i].is_some() {
+                event.insert(name, fold(value));
+            } else if self.numbers[i]
+                && let Ok(n) = value.parse::<i64>()
+            {
+                event.insert(name, n);
+            } else {
+                event.insert(name, value.to_string());
+            }
+        }
+        event
     }
 
     /// Where the fields of `kind` stand among the values.
@@ -712,6 +820,7 @@ impl Layout {
     /// The values of every field, `names` long, the other kind's absent. A file event gives one
     /// set of values for each name its file has where the schema says so: a rule matches the
     /// event when it matches any of them.
+    #[cfg(test)]
     fn forms(&self, subject: Subject) -> Vec<Vec<Option<String>>> {
         let schema = self.schema;
         let with_folded = |base: Vec<Option<String>>, numbers: &[bool]| -> Vec<Option<String>> {
@@ -756,6 +865,7 @@ impl Layout {
 
     /// The evaluator's event for one set of values of a kind: a field the event does not give
     /// stays absent, and an absent field matches nothing. A number is given as one.
+    #[cfg(test)]
     fn event(&self, kind: Kind, values: &[Option<String>]) -> sigma_rust::Event {
         let mut event = sigma_rust::Event::new();
         for i in self.range(kind) {
@@ -1086,6 +1196,8 @@ pub struct Loaded {
     layout: usize,
     /// What an event must hold for the rule to be able to match it.
     need: Need,
+    /// Bitmask of layout field indices named in the rule's detection.
+    fields: u64,
     /// What of `crate::events::KEEPS` the fields it reads need its collector to have kept, and
     /// those fields: it is not asked about a line whose collector did not keep them.
     pub needs: crate::events::Keeps,
@@ -1109,6 +1221,7 @@ impl Loaded {
     }
 
     /// Evaluated, wholly or in part, over events of this kind.
+    #[cfg(test)]
     fn asked_of(&self, kind: Kind) -> bool {
         self.kind == Some(kind) && !matches!(self.placement, Placement::NotEvaluated(_))
     }
@@ -1121,6 +1234,7 @@ impl Loaded {
 
     /// Asked about an event of `kind` whose collector kept `kept`. A sequence rule never is: its
     /// steps are.
+    #[cfg(test)]
     fn asked_about(&self, kind: Kind, kept: crate::events::Keeps) -> bool {
         self.asked_of(kind) && self.needs & !kept == 0 && self.sequence.is_none()
     }
@@ -1212,8 +1326,8 @@ pub struct Rules {
     pub steps: Vec<Loaded>,
     /// One for each schema the rules use, in the order first used.
     layouts: Vec<Layout>,
-    /// Whether any rule reads the arguments of a program start's parent, found at first use.
-    parent_args: std::sync::OnceLock<bool>,
+    /// Whether any rule or step reads the arguments of a program start's parent.
+    has_parent_args: bool,
     /// The sequence rules, by their place among `rules`.
     sequences: Vec<usize>,
 }
@@ -1301,39 +1415,119 @@ impl Rules {
     /// is the one `judge_each` gives by asking every rule of its kind. A rule that reads nothing
     /// the event does not know is asked once; one that does is asked by its bounds (`unknown`).
     pub fn judge<'e>(&self, subject: impl Into<Subject<'e>>) -> Judgement<'_> {
-        self.judged_from(subject.into(), 0)
+        self.judged_from(subject.into(), false)
     }
 
     /// What the steps of the sequence rules answer of this event, the rules not asked: what a
     /// reader that builds the sequences' state at a place asks of the lines before it.
     pub fn judge_steps<'e>(&self, subject: impl Into<Subject<'e>>) -> Judgement<'_> {
-        self.judged_from(subject.into(), self.rules.len())
+        self.judged_from(subject.into(), true)
     }
 
-    /// `judge`, asking only the rules and steps from place `from` of `rules` then `steps`.
-    fn judged_from(&self, subject: Subject, from: usize) -> Judgement<'_> {
-        let (kind, unknown) = (subject.kind(), subject.unknown());
-        let mut answers = vec![Answer::No; self.rules.len() + self.steps.len()];
-        let all = self.rules.iter().chain(&self.steps);
+    /// Like `judge`, for a program start whose parent's arguments may still be read from its own
+    /// line (`unknown::readable`): runs the prefilter once, calls `load_parent_args` only when
+    /// an asked rule reads them, and re-runs the prefilter only when it did.
+    pub fn judge_start<E>(
+        &self,
+        start: &mut ProcessStart,
+        load_parent_args: impl FnOnce(&mut ProcessStart) -> Result<(), E>,
+    ) -> Result<Judgement<'_>, E> {
+        self.judge_start_from(start, false, load_parent_args)
+    }
+
+    /// Like `judge_steps`, loading the parent's arguments only when an asked step reads them.
+    pub fn judge_steps_start<E>(
+        &self,
+        start: &mut ProcessStart,
+        load_parent_args: impl FnOnce(&mut ProcessStart) -> Result<(), E>,
+    ) -> Result<Judgement<'_>, E> {
+        self.judge_start_from(start, true, load_parent_args)
+    }
+
+    fn judge_start_from<E>(
+        &self,
+        start: &mut ProcessStart,
+        steps_only: bool,
+        load_parent_args: impl FnOnce(&mut ProcessStart) -> Result<(), E>,
+    ) -> Result<Judgement<'_>, E> {
+        if !self.has_parent_args || !unknown::readable(start) {
+            return Ok(self.judged_from(Subject::Start(start), steps_only));
+        }
+        let unknown = unknown::of(start);
+        let mut prepared = Vec::with_capacity(self.layouts.len());
+        let mut need_args = false;
         for (n, layout) in self.layouts.iter().enumerate() {
-            // A schema no rule asked from `from` uses gives no event: the steps alone use one.
-            if !all.clone().skip(from).any(|l| l.layout == n) {
+            if layout.candidates(Kind::Process, steps_only).is_empty() {
                 continue;
             }
-            for values in layout.forms(subject) {
-                let asked = self.asked(n, kind, subject.kept(), &values, unknown.possible, from);
-                if asked.is_empty() {
-                    continue;
-                }
-                let mut event = layout.event(kind, &values);
-                for i in asked {
-                    if answers[i] != Answer::Match {
-                        answers[i] = answers[i].max(self.loaded(i).answer(&mut event, unknown));
-                    }
+            let mut form = layout.eval_start(start);
+            let asked = self.asked(
+                n,
+                Kind::Process,
+                start.kept,
+                &mut form,
+                unknown.possible,
+                steps_only,
+            );
+            if !asked.is_empty() {
+                need_args |= asked.iter().any(|&i| self.loaded(i).reads_parent_args());
+                prepared.push((n, form, asked));
+            }
+        }
+        if need_args {
+            load_parent_args(start)?;
+            return Ok(self.judged_from(Subject::Start(start), steps_only));
+        }
+        let mut answers = vec![Answer::No; self.rules.len() + self.steps.len()];
+        for (n, mut form, asked) in prepared {
+            self.evaluate_asked(n, Kind::Process, &mut form, &asked, unknown, &mut answers);
+        }
+        Ok(self.judged(Kind::Process, &answers))
+    }
+
+    /// `judge`, asking either every evaluated rule and step (`!steps_only`) or steps alone.
+    fn judged_from(&self, subject: Subject, steps_only: bool) -> Judgement<'_> {
+        let (kind, unknown) = (subject.kind(), subject.unknown());
+        let mut answers = vec![Answer::No; self.rules.len() + self.steps.len()];
+        for (n, layout) in self.layouts.iter().enumerate() {
+            // A schema no rule asked uses gives no event: the steps alone use one.
+            if layout.candidates(kind, steps_only).is_empty() {
+                continue;
+            }
+            for mut form in layout.eval_forms(subject) {
+                let asked = self.asked(
+                    n,
+                    kind,
+                    subject.kept(),
+                    &mut form,
+                    unknown.possible,
+                    steps_only,
+                );
+                if !asked.is_empty() {
+                    self.evaluate_asked(n, kind, &mut form, &asked, unknown, &mut answers);
                 }
             }
         }
         self.judged(kind, &answers)
+    }
+
+    fn evaluate_asked(
+        &self,
+        n: usize,
+        kind: Kind,
+        form: &mut Form,
+        asked: &[usize],
+        unknown: Sides,
+        answers: &mut [Answer],
+    ) {
+        let layout = &self.layouts[n];
+        let needed = asked.iter().fold(0u64, |m, &i| m | self.loaded(i).fields);
+        let mut event = layout.event_for(kind, form, needed);
+        for &i in asked {
+            if answers[i] != Answer::Match {
+                answers[i] = answers[i].max(self.loaded(i).answer(&mut event, unknown));
+            }
+        }
     }
 
     /// A rule, or past the rules a step, by its place among `rules` then `steps`.
@@ -1391,48 +1585,52 @@ impl Rules {
         j
     }
 
-    /// The rules to ask about an event of `kind` with these values of layout `n`, as
-    /// `Layout::forms` gives them, which does not know `unknown` of its parent, by their place:
-    /// those of its schema and kind evaluated, wholly or in part, whose need the values hold.
-    /// A step is asked as a rule is, by its place after the rules, and from `from` on only.
+    /// The rules to ask about an event of `kind` with this form of layout `n`, which does not
+    /// know `unknown` of its parent, by their place: those of its schema and kind evaluated,
+    /// wholly or in part, whose need the values hold. A step is asked as a rule is, by its place
+    /// after the rules, and steps alone when `steps_only`.
     fn asked(
         &self,
         n: usize,
         kind: Kind,
         kept: crate::events::Keeps,
-        values: &[Option<String>],
+        form: &mut Form,
         unknown: Unknown,
-        from: usize,
+        steps_only: bool,
     ) -> Vec<usize> {
         let layout = &self.layouts[n];
-        let held = layout
-            .texts()
-            .map(|t| t.held(values, |f| layout.parent[f] & unknown != 0));
-        (self.rules.iter().chain(&self.steps))
-            .enumerate()
-            .skip(from)
-            .filter(|(_, l)| l.layout == n && l.asked_about(kind, kept))
-            .filter(|(_, l)| held.as_ref().is_none_or(|h| l.need.holds(h)))
-            .map(|(i, _)| i)
+        let candidates = layout.candidates(kind, steps_only);
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let held = layout.texts().map(|t| t.held(layout, kind, form, unknown));
+        candidates
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let l = self.loaded(i);
+                l.needs & !kept == 0 && held.as_ref().is_none_or(|h| l.need.holds(h))
+            })
             .collect()
     }
 
     /// Whether the arguments of the parent of this start are to be read from its own line before
     /// it is judged: they can be, and a rule it asks with them not known reads them. Never for a
     /// set in which no rule reads them, so a start costs nothing more there.
+    #[cfg(test)]
     pub fn wants_parent_args(&self, s: &ProcessStart) -> bool {
-        let any = || (self.rules.iter().chain(&self.steps)).any(Loaded::reads_parent_args);
-        if !*self.parent_args.get_or_init(any) || !unknown::readable(s) {
+        if !self.has_parent_args || !unknown::readable(s) {
             return false;
         }
-        let subject = Subject::Start(s);
         let possible = unknown::of(s).possible;
         self.layouts.iter().enumerate().any(|(n, layout)| {
-            layout.forms(subject).iter().any(|values| {
-                self.asked(n, Kind::Process, s.kept, values, possible, 0)
-                    .into_iter()
-                    .any(|i| self.loaded(i).reads_parent_args())
-            })
+            if layout.candidates(Kind::Process, false).is_empty() {
+                return false;
+            }
+            let mut form = layout.eval_start(s);
+            self.asked(n, Kind::Process, s.kept, &mut form, possible, false)
+                .into_iter()
+                .any(|i| self.loaded(i).reads_parent_args())
         })
     }
 
@@ -1776,7 +1974,57 @@ impl Loading {
         self.rules.push(loaded);
     }
 
-    fn done(self) -> Rules {
+    fn done(mut self) -> Rules {
+        let rules_len = self.rules.len();
+        for (i, l) in self.rules.iter().chain(&self.steps).enumerate() {
+            if l.sequence.is_some() || matches!(l.placement, Placement::NotEvaluated(_)) {
+                continue;
+            }
+            if let Some(kind) = l.kind {
+                self.layouts[l.layout].by_kind[kind.index()].push(i);
+            }
+        }
+        for layout in &mut self.layouts {
+            for k in 0..2 {
+                layout.steps_at[k] = layout.by_kind[k].partition_point(|&i| i < rules_len);
+            }
+            let mut used = vec![false; layout.wanted.len()];
+            for &i in layout.by_kind[0].iter().chain(&layout.by_kind[1]) {
+                let l = match i.checked_sub(rules_len) {
+                    Some(step) => &self.steps[step],
+                    None => &self.rules[i],
+                };
+                l.need.mark_used(&mut used);
+            }
+            let mut map = vec![0; used.len()];
+            let mut next = 0;
+            for (old, &is_used) in used.iter().enumerate() {
+                if is_used {
+                    map[old] = next;
+                    next += 1;
+                }
+            }
+            layout.wanted.retain(|_, id| {
+                if used[*id] {
+                    *id = map[*id];
+                    true
+                } else {
+                    false
+                }
+            });
+            for &i in layout.by_kind[0].iter().chain(&layout.by_kind[1]) {
+                let l = match i.checked_sub(rules_len) {
+                    Some(step) => &mut self.steps[step],
+                    None => &mut self.rules[i],
+                };
+                l.need.remap(&map);
+            }
+        }
+        let has_parent_args = self
+            .rules
+            .iter()
+            .chain(&self.steps)
+            .any(Loaded::reads_parent_args);
         let sequences = (self.rules.iter().enumerate())
             .filter(|(_, l)| l.sequence.is_some())
             .map(|(i, _)| i)
@@ -1785,7 +2033,7 @@ impl Loading {
             rules: self.rules,
             steps: self.steps,
             layouts: self.layouts,
-            parent_args: std::sync::OnceLock::new(),
+            has_parent_args,
             sequences,
         }
     }
@@ -1817,6 +2065,7 @@ impl Loaded {
             rule: None,
             layout,
             need: Need::Any,
+            fields: 0,
             needs: 0,
             needs_fields: Vec::new(),
             open: unknown::Open::default(),
@@ -1919,11 +2168,13 @@ fn built(
 ) -> Loaded {
     let kind = Kind::of(yaml["logsource"]["category"].as_str().unwrap_or_default());
     let (needs, needs_fields) = kind.map_or((0, Vec::new()), |k| kept_needs(yaml, source, k));
+    let fields = kind.map_or(0, |k| detection_fields(yaml, layout, k));
     Loaded {
         placement: place(yaml, layout, left),
         kind,
         rule: Some(rule),
         need: kind.map_or(Need::Any, |kind| need(yaml, layout, kind, texts)),
+        fields,
         needs,
         needs_fields,
         open: unknown::Open::of(yaml, source.schema, text),
@@ -2119,32 +2370,58 @@ fn sequence(
     (loaded, steps)
 }
 
-/// What of `crate::events::KEEPS` a rule about events of `kind` needs its collector to have
-/// kept, from every field its detection names, a folded copy as its field, and those fields.
-fn kept_needs(yaml: &Value, source: &Source, kind: Kind) -> (crate::events::Keeps, Vec<String>) {
-    let schema = source.schema;
-    let mut fields = BTreeSet::new();
-    let mut needs = 0;
+/// The detection keys in `yaml["detection"]`, with their modifiers.
+fn detection_keys(yaml: &Value) -> Vec<&str> {
+    let mut keys = Vec::new();
     for (_, selection) in yaml["detection"].as_mapping().into_iter().flatten() {
         let maps: Vec<&serde_norway::Mapping> = match selection {
             Value::Mapping(m) => vec![m],
             Value::Sequence(items) => items.iter().filter_map(Value::as_mapping).collect(),
             _ => Vec::new(),
         };
-        for name in maps
-            .into_iter()
-            .flat_map(|m| m.keys().filter_map(Value::as_str))
-            .filter_map(|k| k.split('|').next())
-        {
-            let base = schema
-                .folded
-                .and_then(|p| name.strip_prefix(p))
-                .unwrap_or(name);
-            let keep = keeps(schema, kind, base);
-            if keep != 0 {
-                needs |= keep;
-                fields.insert(base.to_string());
-            }
+        keys.extend(
+            maps.into_iter()
+                .flat_map(|m| m.keys().filter_map(Value::as_str)),
+        );
+    }
+    keys
+}
+
+/// Bitmask of layout field indices of `kind` named in `yaml["detection"]` (all fields if any key
+/// compares another field via `fieldref`).
+fn detection_fields(yaml: &Value, layout: &Layout, kind: Kind) -> u64 {
+    let mut mask = 0u64;
+    for key in detection_keys(yaml) {
+        let mut parts = key.split('|');
+        let Some(name) = parts.next() else { continue };
+        if parts.any(|m| m == "fieldref") {
+            return u64::MAX;
+        }
+        if let Some(i) = layout.field(kind, name) {
+            mask |= 1u64 << i;
+        }
+    }
+    mask
+}
+
+/// What of `crate::events::KEEPS` a rule about events of `kind` needs its collector to have
+/// kept, from every field its detection names, a folded copy as its field, and those fields.
+fn kept_needs(yaml: &Value, source: &Source, kind: Kind) -> (crate::events::Keeps, Vec<String>) {
+    let schema = source.schema;
+    let mut fields = BTreeSet::new();
+    let mut needs = 0;
+    for name in detection_keys(yaml)
+        .into_iter()
+        .filter_map(|k| k.split('|').next())
+    {
+        let base = schema
+            .folded
+            .and_then(|p| name.strip_prefix(p))
+            .unwrap_or(name);
+        let keep = keeps(schema, kind, base);
+        if keep != 0 {
+            needs |= keep;
+            fields.insert(base.to_string());
         }
     }
     (needs, fields.into_iter().collect())
@@ -2215,6 +2492,7 @@ enum Place {
     Within,
     Start,
     End,
+    Exact,
 }
 
 /// The texts the rules need, each numbered: in which field, where, and the text folded.
@@ -2241,6 +2519,30 @@ impl Need {
             Need::Holds(i) => held[*i],
             Need::All(all) => all.iter().all(|n| n.holds(held)),
             Need::OneOf(any) => any.iter().any(|n| n.holds(held)),
+        }
+    }
+
+    fn mark_used(&self, used: &mut [bool]) {
+        match self {
+            Need::Any | Need::Never => {}
+            Need::Holds(i) => used[*i] = true,
+            Need::All(parts) | Need::OneOf(parts) => {
+                for p in parts {
+                    p.mark_used(used);
+                }
+            }
+        }
+    }
+
+    fn remap(&mut self, map: &[usize]) {
+        match self {
+            Need::Any | Need::Never => {}
+            Need::Holds(i) => *i = map[*i],
+            Need::All(parts) | Need::OneOf(parts) => {
+                for p in parts {
+                    p.remap(map);
+                }
+            }
         }
     }
 }
@@ -2285,6 +2587,15 @@ fn fold(s: &str) -> String {
         s.to_ascii_lowercase()
     } else {
         s.chars().flat_map(char::to_lowercase).collect()
+    }
+}
+
+/// `fold`, borrowing when `s` is already lowercase ASCII.
+fn fold_cow(s: &str) -> Cow<'_, str> {
+    if s.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(fold(s))
     }
 }
 
@@ -2374,7 +2685,6 @@ fn field_need(key: &str, value: &Value, layout: &Layout, kind: Kind, texts: &mut
 /// that is empty needs nothing.
 fn text_need(field: usize, value: &str, start: bool, end: bool, texts: &mut Wanted) -> Need {
     let runs: Vec<&str> = value.split(['*', '?', '\\']).collect();
-    let longest = runs.iter().max_by_key(|run| run.chars().count());
     let mut wanted = |place: Place, run: Option<&&str>| match run {
         Some(run) if !run.is_empty() => {
             let next = texts.len();
@@ -2382,6 +2692,10 @@ fn text_need(field: usize, value: &str, start: bool, end: bool, texts: &mut Want
         }
         _ => Need::Any,
     };
+    if start && end && runs.len() == 1 {
+        return wanted(Place::Exact, runs.first());
+    }
+    let longest = runs.iter().max_by_key(|run| run.chars().count());
     all(vec![
         wanted(Place::Within, longest),
         if start {
@@ -2569,22 +2883,27 @@ fn glob(pattern: &str, name: &str) -> bool {
 }
 
 /// The texts the rules need, per field: one automaton that finds every text wanted within the
-/// field in one pass, and the texts wanted at its start or end, each with its number.
+/// field in one pass, a map for exact whole-field matches, and the texts wanted at its start or
+/// end, each with its number.
 struct Texts {
     count: usize,
     fields: Vec<FieldTexts>,
+    /// Field indices with at least one wanted text, partitioned by `Kind` (`[Process, File]`).
+    active: [Vec<usize>; 2],
 }
 
 struct FieldTexts {
     within: Option<(aho_corasick::AhoCorasick, Vec<usize>)>,
+    exact: HashMap<String, usize>,
     ends: Vec<(Place, String, usize)>,
 }
 
 impl Texts {
-    /// For `count` fields; `None` when an automaton cannot be built, and then every rule is
-    /// asked.
-    fn new(texts: &Wanted, count: usize) -> Option<Texts> {
-        let mut fields = Vec::new();
+    /// For `count` fields (`file_at` where file fields start); `None` when an automaton cannot be
+    /// built, and then every rule is asked.
+    fn new(texts: &Wanted, count: usize, file_at: usize) -> Option<Texts> {
+        let mut fields = Vec::with_capacity(count);
+        let mut active = [Vec::new(), Vec::new()];
         for field in 0..count {
             let mine = || texts.iter().filter(move |((f, _, _), _)| *f == field);
             let (needles, ids): (Vec<&String>, Vec<usize>) = mine()
@@ -2602,38 +2921,56 @@ impl Texts {
                     .ok()?;
                 Some((automaton, ids))
             };
-            let ends = mine()
-                .filter(|((_, place, _), _)| *place != Place::Within)
+            let exact: HashMap<String, usize> = mine()
+                .filter(|((_, place, _), _)| *place == Place::Exact)
+                .map(|((_, _, text), id)| (text.clone(), *id))
+                .collect();
+            let ends: Vec<(Place, String, usize)> = mine()
+                .filter(|((_, place, _), _)| matches!(place, Place::Start | Place::End))
                 .map(|((_, place, text), id)| (*place, text.clone(), *id))
                 .collect();
-            fields.push(FieldTexts { within, ends });
+            if within.is_some() || !exact.is_empty() || !ends.is_empty() {
+                active[usize::from(field >= file_at)].push(field);
+            }
+            fields.push(FieldTexts {
+                within,
+                exact,
+                ends,
+            });
         }
         Some(Texts {
             count: texts.len(),
             fields,
+            active,
         })
     }
 
-    /// Which texts the values of a start hold where they must, by their numbers. Every
+    /// Which texts the values of an event of `kind` hold where they must, by their numbers. Every
     /// occurrence of every text within is reported, those inside another included, so a text
-    /// is missed only if it is not there. A field `unknown` names is not known: it may hold
-    /// any text, so every text wanted of it is held.
-    fn held(&self, values: &[Option<String>], unknown: impl Fn(usize) -> bool) -> Vec<bool> {
+    /// is missed only if it is not there. A field whose parent group is in `unknown` is not
+    /// known: it may hold any text, so every text wanted of it is held.
+    fn held(&self, layout: &Layout, kind: Kind, form: &mut Form, unknown: Unknown) -> Vec<bool> {
         let mut held = vec![false; self.count];
-        for (f, (value, field)) in values.iter().zip(&self.fields).enumerate() {
-            if unknown(f) {
+        for &f in &self.active[kind.index()] {
+            let field = &self.fields[f];
+            if layout.parent[f] & unknown != 0 {
                 let within = field.within.iter().flat_map(|(_, ids)| ids);
-                for id in within.chain(field.ends.iter().map(|(_, _, id)| id)) {
+                let ends = field.ends.iter().map(|(_, _, id)| id);
+                for id in within.chain(ends).chain(field.exact.values()) {
                     held[*id] = true;
                 }
                 continue;
             }
-            let Some(value) = value else {
+            let base_idx = layout.folded_of[f].unwrap_or(f);
+            let Some(value) = form.get(layout, base_idx) else {
                 continue;
             };
-            let folded = fold(value);
+            let folded = fold_cow(value);
+            if let Some(&id) = field.exact.get(folded.as_ref()) {
+                held[id] = true;
+            }
             if let Some((automaton, ids)) = &field.within {
-                for m in automaton.find_overlapping_iter(folded.as_str()) {
+                for m in automaton.find_overlapping_iter(folded.as_ref()) {
                     held[ids[m.pattern().as_usize()]] = true;
                 }
             }
@@ -2964,14 +3301,14 @@ mod tests {
     fn asked_of<'a>(rules: &'a Rules, s: &ProcessStart) -> Vec<&'a str> {
         let mut files = Vec::new();
         for (n, layout) in rules.layouts.iter().enumerate() {
-            for values in layout.forms(Subject::Start(s)) {
+            for mut form in layout.eval_forms(Subject::Start(s)) {
                 let asked = rules.asked(
                     n,
                     Kind::Process,
                     s.kept,
-                    &values,
+                    &mut form,
                     unknown::of(s).possible,
-                    0,
+                    false,
                 );
                 files.extend(asked.into_iter().map(|i| rules.loaded(i).file));
             }
@@ -6253,5 +6590,167 @@ mod tests {
             .collect();
         one(with(RULE, Some(&no_level)), "not read as a rule of events");
         one(with("notes.txt", Some("x")), "notes.txt: neither");
+    }
+
+    /// Negated selections' needles are pruned from the prefilter, fields with no live needle are
+    /// absent from `Texts::active`, and exact-literal patterns are indexed in `FieldTexts::exact`
+    /// rather than scanned as prefix/suffix/within needles.
+    #[test]
+    fn dead_needles_are_pruned_and_exact_literals_use_exact_lookup() {
+        let rules = Rules::load(&[(
+            "invented/pruned.yml",
+            invented(
+                "    selection_a:\n        Image: '/usr/bin/curl'\n    \
+                 selection_b:\n        CommandLine|contains: 'ignored_negated'\n    \
+                 condition: selection_a and not selection_b\n",
+            ),
+        )]);
+        let layout = &rules.layouts[0];
+        let texts = layout.texts().unwrap();
+        let image = layout.field(Kind::Process, "Image").unwrap();
+        let cmd = layout.field(Kind::Process, "CommandLine").unwrap();
+        // Only the exact literal for Image survives; CommandLine's negated needle is pruned.
+        assert_eq!(texts.count, 1);
+        assert_eq!(texts.active[Kind::Process.index()], vec![image]);
+        assert!(!texts.active[Kind::Process.index()].contains(&cmd));
+        assert!(texts.fields[image].exact.contains_key("/usr/bin/curl"));
+        assert!(texts.fields[image].within.is_none());
+        assert!(texts.fields[image].ends.is_empty());
+        assert!(texts.fields[cmd].within.is_none());
+
+        let hit = start("/usr/bin/CURL", &["curl", "x"], "/bin/zsh");
+        assert_eq!(rules.evaluate(&hit).len(), 1);
+        let longer = start("/usr/bin/curl2", &["curl2", "x"], "/bin/zsh");
+        assert!(asked_of(&rules, &longer).is_empty());
+        let prefixed = start("/opt/usr/bin/curl", &["curl", "x"], "/bin/zsh");
+        assert!(asked_of(&rules, &prefixed).is_empty());
+    }
+
+    /// `Layout::event_for` inserts only the fields in the requested bitmask, so asking a small
+    /// set of rules never pays to populate unrelated fields of the schema.
+    #[test]
+    fn event_for_populates_only_the_requested_fields() {
+        let rules = Rules::load_as(
+            &ELASTIC,
+            &[
+                (
+                    "by_name.yml",
+                    translated(
+                        "  s1: {\"process.name\": [\"curl\"]}\n  condition: s1\n",
+                        CATEGORY,
+                        "",
+                    ),
+                ),
+                (
+                    "by_exec.yml",
+                    translated(
+                        "  s1: {\"process.executable\": [\"/usr/bin/curl\"]}\n  condition: s1\n",
+                        CATEGORY,
+                        "",
+                    ),
+                ),
+            ],
+        );
+        let layout = &rules.layouts[0];
+        let name_idx = layout.field(Kind::Process, "process.name").unwrap();
+        let s = start("/usr/bin/curl", &["curl", "-s"], "/bin/zsh");
+        let mut form = layout.eval_start(&s);
+        let event = layout.event_for(Kind::Process, &mut form, 1u64 << name_idx);
+        assert!(rules.rules[0].rule.as_ref().unwrap().is_match(&event));
+        assert!(!rules.rules[1].rule.as_ref().unwrap().is_match(&event));
+
+        // A `fieldref` modifier populates all fields so the referenced target operand is present.
+        let fieldref = Rules::load(&[(
+            "invented/fieldref.yml",
+            invented("    sel:\n        Image|fieldref: CommandLine\n    condition: sel\n"),
+        )]);
+        let same = start("/tmp/demo", &["/tmp/demo"], "/bin/zsh");
+        assert_eq!(fieldref.judge(&same).matched.len(), 1);
+    }
+
+    /// `Rules::judge_start` runs the prefilter once and invokes the parent-argument loader only
+    /// when the parent's own start is readable and an asked rule reads parent arguments.
+    #[test]
+    fn judge_start_loads_parent_args_only_when_readable_and_needed() {
+        let elastic = Rules::load_as(
+            &ELASTIC,
+            &[(
+                "parent_args.yml",
+                translated(
+                    "  s1: {\"process.name\": [\"curl\"]}\n  \
+                     s2: {\"process.parent.command_line|contains\": [\"secret\"]}\n  \
+                     condition: s1 and not s2\n",
+                    CATEGORY,
+                    "",
+                ),
+            )],
+        );
+        let make_readable = |image: &str| {
+            let mut s = start(image, &["x"], "/bin/zsh");
+            let p = s.parent_seen.as_deref_mut().unwrap();
+            p.found = crate::parents::Found::OwnStart;
+            p.cause = None;
+            p.args = None;
+            p.at = Some(crate::parents::LinePlace {
+                file: "f".into(),
+                inode: 7,
+                offset: 0,
+            });
+            s
+        };
+        // 1. Readable and asked rule reads parent args -> loader runs and loaded args exclude it.
+        let mut s = make_readable("/usr/bin/curl");
+        let mut calls = 0;
+        let judged = elastic
+            .judge_start(&mut s, |s| -> Result<(), ()> {
+                calls += 1;
+                s.parent_seen.as_deref_mut().unwrap().args =
+                    Some(vec!["zsh".into(), "secret".into()]);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(calls, 1);
+        assert!(judged.matched.is_empty());
+        assert!(judged.not_judged.is_empty());
+
+        // 2. Readable, but no asked rule reads parent args -> loader is not called.
+        let mut ls = make_readable("/bin/ls");
+        let mut calls = 0;
+        let judged = elastic
+            .judge_start(&mut ls, |_| -> Result<(), ()> {
+                calls += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(calls, 0);
+        assert!(judged.matched.is_empty());
+
+        // 3. Not readable (`AtFork`), even when rule matches prefilter -> loader is not called.
+        let mut at_fork = start("/usr/bin/curl", &["curl"], "/bin/zsh");
+        let mut calls = 0;
+        let judged = elastic
+            .judge_start(&mut at_fork, |_| -> Result<(), ()> {
+                calls += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(calls, 0);
+        assert_eq!(judged.not_judged.len(), 1);
+
+        // 4. Rule set without any parent-args rule -> loader is not called even when readable.
+        let sigma_only = Rules::load(&[(
+            "invented/curl.yml",
+            invented("    sel:\n        Image|endswith: '/curl'\n    condition: sel\n"),
+        )]);
+        let mut s = make_readable("/usr/bin/curl");
+        let mut calls = 0;
+        let judged = sigma_only
+            .judge_start(&mut s, |_| -> Result<(), ()> {
+                calls += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(calls, 0);
+        assert_eq!(judged.matched.len(), 1);
     }
 }

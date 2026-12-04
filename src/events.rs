@@ -3093,25 +3093,12 @@ impl Into<'_> {
         let hash = line_hash(line);
         (self.batch.matched).add(&judged, taken, self.rules, (subject, &at, &hash));
     }
-
-    fn parent_args(&self, s: &mut ProcessStart, wanted: bool) -> std::io::Result<()> {
-        read_parent_args(self.root, self.rules, s, wanted)
-    }
 }
 
 /// Reads the arguments of the parent of `s` again from its own line under `root`
-/// (`parents::read_args`): when `wanted`, or when a rule or step of `rules` asked about `s` reads
-/// them (`Rules::wants_parent_args`). Nothing of them is kept past the line's judgement but in a
-/// finding's evidence, cut.
-fn read_parent_args(
-    root: &Path,
-    rules: &Rules,
-    s: &mut ProcessStart,
-    wanted: bool,
-) -> std::io::Result<()> {
-    if !wanted && !rules.wants_parent_args(s) {
-        return Ok(());
-    }
+/// (`parents::read_args`). Nothing of them is kept past the line's judgement but in a finding's
+/// evidence, cut.
+fn load_parent_args(root: &Path, s: &mut ProcessStart) -> std::io::Result<()> {
     let token = s.who.parent.clone();
     if let Some(p) = s.parent_seen.as_deref_mut() {
         crate::parents::read_args(root, p, &token).map_err(std::io::Error::other)?;
@@ -3210,8 +3197,10 @@ impl<'a> Walk<'a> {
                 let resolved = table.start(offset, bytes, seq, &start);
                 start.parent_seen = Some(Box::new(resolved.parent));
                 start.responsible_program = resolved.responsible;
-                read_parent_args(self.root, rules, &mut start, false)?;
-                let steps = rules.judge_steps(&*start).steps;
+                let root = self.root;
+                let steps = rules
+                    .judge_steps_start(&mut start, |s| load_parent_args(root, s))?
+                    .steps;
                 state.steps(
                     w,
                     rules,
@@ -3339,7 +3328,11 @@ fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, S
                 into.batch.parents.count(resolved.parent.found);
                 start.parent_seen = Some(Box::new(resolved.parent));
                 start.responsible_program = resolved.responsible;
-                into.parent_args(&mut start, false).map_err(Stop::Io)?;
+                let root = into.root;
+                let judged = into
+                    .rules
+                    .judge_start(&mut start, |s| load_parent_args(root, s))
+                    .map_err(Stop::Io)?;
                 let t = &mut into.batch.tally;
                 let counts = (&mut t.lost, &mut t.unknown_gaps);
                 count_seq(seq, into.last_seq, counts, into.pending);
@@ -3347,13 +3340,12 @@ fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, S
                 into.batch.version = v.or(into.batch.version);
                 let kind = crate::sigma::Kind::Process;
                 into.keeps(kind, start.kept, filled_start(&start), &start.timestamp);
-                let judged = into.rules.judge(&*start);
                 // A finding's evidence keeps the parent's arguments, which no rule may have read: of
                 // a start that matched a rule that raises, or that may complete a sequence that does.
                 let raises = judged.matched.iter().any(|m| m.meta.raises())
                     || into.rules.may_complete_raising(&judged.steps);
                 if raises && crate::sigma::unknown::readable(&start) {
-                    into.parent_args(&mut start, true).map_err(Stop::Io)?;
+                    load_parent_args(into.root, &mut start).map_err(Stop::Io)?;
                 }
                 into.add(
                     judged,
@@ -5111,17 +5103,30 @@ pub fn instant(text: &str) -> Option<(i64, u32)> {
             digits.parse::<u32>().ok()? * 10u32.pow(9 - digits.len() as u32)
         }
     };
-    let c = std::ffi::CString::new(whole).ok()?;
-    // SAFETY: `tm` is a plain C structure that strptime fills; both strings end in NUL and
-    // outlive the calls; strptime returns NULL or a pointer into `c`.
+    let key: [u8; 19] = whole.as_bytes().try_into().ok()?;
+    thread_local! {
+        static LAST: std::cell::Cell<Option<([u8; 19], i64)>> =
+            const { std::cell::Cell::new(None) };
+    }
+    if let Some((prev, secs)) = LAST.get()
+        && prev == key
+    {
+        return Some((secs, nanos));
+    }
+    let mut buf = [0u8; 20];
+    buf[..19].copy_from_slice(&key);
+    // SAFETY: `tm` is a plain C structure that strptime fills; `buf` ends in NUL at index 19 and
+    // outlives the calls; strptime returns NULL or a pointer into `buf`.
     let secs = unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
-        let end = libc::strptime(c.as_ptr(), c"%Y-%m-%dT%H:%M:%S".as_ptr(), &mut tm);
-        if end.is_null() || *end != 0 {
+        let start = buf.as_ptr().cast::<libc::c_char>();
+        let end = libc::strptime(start, c"%Y-%m-%dT%H:%M:%S".as_ptr(), &mut tm);
+        if end.cast_const() != start.add(19) {
             return None;
         }
         libc::timegm(&mut tm)
     };
+    LAST.set(Some((key, secs)));
     Some((secs, nanos))
 }
 
@@ -6213,6 +6218,7 @@ mod tests {
             "2026-10-04T00:00:02",
             "2026-10-04 00:00:02Z",
             "2026-10-04T00:00:2xZ",
+            "2026-10-04T00:00:2\0Z",
             "2026-13-04T00:00:02Z",
             "",
         ] {

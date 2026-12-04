@@ -646,20 +646,39 @@ impl State {
             let schema = rules.rules[r].source.schema;
             let mut done = None;
             for k in (0..seq.steps.len()).rev().filter(|k| matched(*k)) {
-                let key = match key(&seq.keys[k], schema, subject, named) {
-                    Keyed::Key(key) => key,
-                    Keyed::Absent => continue,
+                let mut key_of = |fields: &[Field]| match key(fields, schema, subject, named) {
+                    Keyed::Key(key) => Some(key),
+                    Keyed::Absent => None,
                     Keyed::NotKnown => {
                         not_judged = true;
-                        continue;
+                        None
                     }
                 };
-                let (places, first) = match k {
-                    0 => (Vec::new(), now),
-                    _ => match self.pending.remove(&(r, k - 1, key.clone())) {
-                        Some(p) if now - p.first <= seq.maxspan => (p.places, p.first),
-                        _ => continue,
+                let (places, first, key) = match k {
+                    0 => match key_of(&seq.keys[0]) {
+                        Some(key) => (Vec::new(), now, key),
+                        None => continue,
                     },
+                    _ => {
+                        // With nothing pending anywhere, a later step cannot advance a sequence.
+                        // A key made only of `Given` and `Host` fields can never be `NotKnown`,
+                        // so skipping `key()` avoids hashing values (e.g. `process.executable`)
+                        // on every event that matches an always-matching later step.
+                        if self.pending.is_empty()
+                            && seq.keys[k]
+                                .iter()
+                                .all(|f| matches!(f, Field::Given(_) | Field::Host))
+                        {
+                            continue;
+                        }
+                        let Some(key) = key_of(&seq.keys[k]) else {
+                            continue;
+                        };
+                        match self.pending.remove(&(r, k - 1, key.clone())) {
+                            Some(p) if now - p.first <= seq.maxspan => (p.places, p.first, key),
+                            _ => continue,
+                        }
+                    }
                 };
                 if k + 1 == seq.steps.len() {
                     done = Some(places);
@@ -694,3 +713,58 @@ impl State {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+
+    /// A later step (`k > 0`) whose derived key is not known still reports `not_judged` and opens
+    /// a shadow even when no sequence is pending anywhere, while a later step keyed only by
+    /// `Given` or `Host` fields skips hashing when nothing is pending.
+    #[test]
+    fn a_later_step_with_an_unknown_derived_key_still_opens_a_shadow_when_nothing_is_pending() {
+        let rules = tests::invented(&[tests::rule_file(
+            "later-unknown",
+            &["a", "b"],
+            &["process.parent.entity_id"],
+            "9s",
+        )]);
+        let window = rules.window().unwrap();
+        let mut state = State::default();
+        let line0 = tests::start(1, 0, &[], "k").line();
+        state.begin(window, 1, &facts(line0.as_bytes()));
+        let line1 = tests::start(2, 20_000, &[], "k").line();
+        state.begin(window, 1, &facts(line1.as_bytes()));
+        assert!(!state.shadowed());
+        assert_eq!(state.held().0, 0);
+        // Step 1 ("b") matches with a parent token that lacks its pidversion: `Keyed::NotKnown`.
+        let versionless = tests::start(3, 20_001, &["b"], "k").line().replace(
+            r#""parent_audit_token":{"pid":401,"pidversion":9401}"#,
+            r#""parent_audit_token":{"pid":401}"#,
+        );
+        state.begin(window, 1, &facts(versionless.as_bytes()));
+        let crate::events::Line::Exec { start, .. } =
+            crate::events::line(versionless.as_bytes()).unwrap()
+        else {
+            panic!("exec")
+        };
+        let steps = rules.judge(&*start).steps;
+        let mut place = || Place {
+            file: "f".into(),
+            inode: 1,
+            offset: 0,
+            line: "h".into(),
+        };
+        let taken = state.steps(
+            window,
+            rules,
+            &steps,
+            Subject::Start(&start),
+            None,
+            &mut place,
+        );
+        assert_eq!(taken.completed, Vec::new());
+        assert_eq!(taken.not_judged, vec![0]);
+        assert!(state.shadowed());
+    }
+}
