@@ -3302,6 +3302,7 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
                 "parent": null,
                 "script_text": null,
                 "responsible": null,
+                "responsible_program_text": null,
                 "process_group_id": null,
                 "cuts": [],
                 // A finding keeps the parent the rule judged by: here none, since an earlier

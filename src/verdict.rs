@@ -1007,11 +1007,14 @@ fn checked_match(
         // A start is kept with the parent the record kept with the match, its arguments read
         // again from its own line, as `immunity matches` gives them.
         Ok(AtLine::Event(mut event, _)) => {
-            if let (events::Evidence::Start(s), Some(mut p)) = (event.as_mut(), row.parent) {
-                let token = s.who.parent.clone();
-                let read = crate::parents::read_args(&args.system_root, &mut p, &token);
-                read.map_err(|why| Refusal::of("log_unreadable", UNREADABLE, why, 1))?;
-                s.parent_seen = Some(Box::new(p));
+            if let events::Evidence::Start(s) = event.as_mut() {
+                if let Some(mut p) = row.parent {
+                    let token = s.who.parent.clone();
+                    let read = crate::parents::read_args(&args.system_root, &mut p, &token);
+                    read.map_err(|why| Refusal::of("log_unreadable", UNREADABLE, why, 1))?;
+                    s.parent_seen = Some(Box::new(p));
+                }
+                s.responsible_program = row.responsible;
             }
             Ok(Line::Read(event))
         }

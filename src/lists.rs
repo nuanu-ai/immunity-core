@@ -568,17 +568,48 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
         out.extend(screen.labelled(2, label, "Parents", &said, PLAIN, None, 0));
     }
     let parent_not_known = v1::UnevaluatedReason::ParentNotKnown as i32;
+    let effective_not_known = v1::UnevaluatedReason::EffectiveParentNotKnown as i32;
     if s.not_judged > 0 {
-        let rules = m
+        let by_parent: Vec<&v1::Unevaluated> = m
             .unevaluated
             .iter()
-            .filter(|u| u.reason == parent_not_known);
-        let said = format!(
-            "{} by {}: a field of the parent they read is not known",
-            count(s.not_judged, "program start", "program starts"),
-            count(rules.count() as u64, "rule", "rules")
-        );
-        out.extend(screen.labelled(2, label, "Undecided", &said, YELLOW, None, 0));
+            .filter(|u| u.reason == parent_not_known)
+            .collect();
+        let by_effective: Vec<&v1::Unevaluated> = m
+            .unevaluated
+            .iter()
+            .filter(|u| u.reason == effective_not_known)
+            .collect();
+        let mut parts = Vec::new();
+        if !by_parent.is_empty() {
+            let starts = match by_effective.is_empty() {
+                true => s.not_judged,
+                false => by_parent.iter().filter_map(|u| u.starts).sum(),
+            };
+            parts.push(format!(
+                "{} by {}: a field of the parent they read is not known",
+                count(starts, "program start", "program starts"),
+                count(by_parent.len() as u64, "rule", "rules")
+            ));
+        }
+        if !by_effective.is_empty() {
+            let starts = match by_parent.is_empty() {
+                true => s.not_judged,
+                false => by_effective.iter().filter_map(|u| u.starts).sum(),
+            };
+            parts.push(format!(
+                "{} by {}: the responsible process standing in for the effective parent did not settle it",
+                count(starts, "program start", "program starts"),
+                count(by_effective.len() as u64, "rule", "rules")
+            ));
+        }
+        if parts.is_empty() {
+            parts.push(format!(
+                "{} for a reason this version does not name",
+                count(s.not_judged, "program start", "program starts")
+            ));
+        }
+        out.extend(screen.labelled(2, label, "Undecided", &parts.join("; "), YELLOW, None, 0));
     }
     if let Some(said) = &shadow {
         out.extend(screen.labelled(2, label, "Sequences", said, YELLOW, None, 0));
@@ -599,7 +630,7 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
     let parts: Vec<(&str, Style)> = parts.iter().map(|(t, s)| (t.as_str(), *s)).collect();
     out.extend(screen.labelled_parts(2, label, "Collector", &parts, None, 0));
     let unevaluated: Vec<&v1::Unevaluated> = (m.unevaluated.iter())
-        .filter(|u| u.reason != parent_not_known)
+        .filter(|u| u.reason != parent_not_known && u.reason != effective_not_known)
         .collect();
     if !unevaluated.is_empty() {
         let in_part = unevaluated
@@ -866,16 +897,23 @@ fn drill_said(m: &v1::Rules) -> Option<String> {
 }
 
 /// A rule's state in the full list, its style, and why: in full; in part, with what never
-/// matches; or not evaluated, with the reason. A rule that reads the parent's arguments says that
-/// it judges a start only where the parent's own start is in the log.
+/// matches; or not evaluated, with the reason. A rule that reads the parent's arguments or
+/// Elastic's effective parent says so.
 fn state_said(r: &v1::ShippedRule, part: Part) -> (&'static str, Style, String) {
     let (state, style, said) = state_of(r, part);
-    if !r.reads_parent_args {
-        return (state, style, said);
+    let mut notes: Vec<&str> = Vec::new();
+    if !said.is_empty() {
+        notes.push(&said);
     }
-    let limit = "it judges a program start only where its parent's own start is in the log";
-    let said = [said.as_str(), limit].into_iter().filter(|s| !s.is_empty());
-    (state, style, said.collect::<Vec<_>>().join("; "))
+    if r.reads_parent_args {
+        notes.push("it judges a program start only where its parent's own start is in the log");
+    }
+    if r.reads_effective_parent {
+        notes.push(
+            "it reads the effective parent through the responsible process and never answers no match by it",
+        );
+    }
+    (state, style, notes.join("; "))
 }
 
 fn state_of(r: &v1::ShippedRule, part: Part) -> (&'static str, Style, String) {
@@ -1128,13 +1166,20 @@ pub fn replay(m: &v1::Replay, screen: &Screen) -> String {
         return joined(&out);
     }
     let total = m.matches_total.unwrap_or_default();
-    let answer = match total {
+    let not_judged = m.not_judged_total.unwrap_or_default();
+    let mut answer = match total {
         0 => "The rules matched nothing in the event log on disk".to_string(),
         n => format!(
             "The rules matched {} in the event log on disk",
             count(n, "time", "times")
         ),
     };
+    if not_judged > 0 {
+        answer.push_str(&format!(
+            "; {} could not be judged",
+            count(not_judged, "start", "starts")
+        ));
+    }
     out.extend(screen.headline(&answer, BOLD, None));
     if !m.matched.is_empty() {
         out.push(String::new());
@@ -1161,6 +1206,39 @@ pub fn replay(m: &v1::Replay, screen: &Screen) -> String {
                 Column::right(Cut::Never),
             ],
             Some(&["Level", "Rule", "Matches"]),
+            &rows,
+        ));
+    }
+    if !m.not_judged.is_empty() {
+        out.push(String::new());
+        out.push(screen.paint(BOLD, "Not judged"));
+        let none = v1::Rule::default();
+        let among: Vec<&v1::Rule> = m
+            .not_judged
+            .iter()
+            .filter_map(|h| h.rule.as_ref())
+            .collect();
+        let rows: Vec<Vec<Cell>> = m
+            .not_judged
+            .iter()
+            .map(|h| {
+                let rule = h.rule.as_ref().unwrap_or(&none);
+                let (_, word, style) = rule_level(rule.level);
+                vec![
+                    Cell::new(word, style),
+                    Cell::plain(title(screen, rule, &among)),
+                    Cell::new(grouped(h.starts), BOLD),
+                ]
+            })
+            .collect();
+        out.extend(screen.table(
+            2,
+            &[
+                Column::new(Cut::Never),
+                Column::new(Cut::End),
+                Column::right(Cut::Never),
+            ],
+            Some(&["Level", "Rule", "Starts"]),
             &rows,
         ));
     }
@@ -2831,17 +2909,101 @@ mod tests {
             undecided(&m, 7),
             Some(format!("7 program starts by 1 rule{said}"))
         );
+        // Effective parent not known alone: plain words of its own, never the parent's words, and
+        // never leaked into the "Not judged" line.
+        let effective = v1::UnevaluatedReason::EffectiveParentNotKnown as i32;
+        let eff_said =
+            ": the responsible process standing in for the effective parent did not settle it";
+        m.unevaluated = vec![v1::Unevaluated {
+            reason: effective,
+            starts: Some(2),
+            ..Default::default()
+        }];
+        let mut only_eff = m.clone();
+        only_eff.evaluated.as_mut().unwrap().not_judged = 2;
+        let rendered = matches(&only_eff, false, &Screen::pipe());
+        assert_eq!(
+            line_of(&rendered, "Undecided"),
+            Some(format!("2 program starts by 1 rule{eff_said}"))
+        );
+        assert!(!rendered.contains(said), "{rendered}");
+        assert_eq!(line_of(&rendered, "Not judged"), None);
+        // Both causes together: each named apart with its own start and rule counts.
+        m.unevaluated = vec![
+            v1::Unevaluated {
+                reason: parent,
+                starts: Some(3),
+                ..Default::default()
+            },
+            v1::Unevaluated {
+                reason: effective,
+                starts: Some(2),
+                ..Default::default()
+            },
+            v1::Unevaluated {
+                reason: effective,
+                starts: Some(1),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            undecided(&m, 6),
+            Some(format!(
+                "3 program starts by 1 rule{said}; 3 program starts by 2 rules{eff_said}"
+            ))
+        );
+        // An unknown reason from a newer version still says starts were not judged.
+        m.unevaluated.clear();
+        assert_eq!(
+            undecided(&m, 1),
+            Some("1 program start for a reason this version does not name".to_string())
+        );
     }
 
     #[test]
-    fn the_full_list_says_a_rule_that_reads_the_parent_s_arguments_judges_only_where_its_start_is_in_the_log()
-     {
+    fn the_full_list_says_a_rule_that_reads_the_parent_s_arguments_or_effective_parent() {
         let mut m = rules_of("odd");
-        let limit = "it judges a program start only where its parent's own start is in the log";
-        assert!(!rules(&m, true, &Screen::pipe()).contains(limit));
+        let args = "it judges a program start only where its parent's own start is in the log";
+        let eff = "it reads the effective parent through the responsible process and never answers no match by it";
+        let plain = rules(&m, true, &Screen::pipe());
+        assert!(!plain.contains(args) && !plain.contains(eff));
         m.evaluated[0].reads_parent_args = true;
+        m.evaluated[0].reads_effective_parent = true;
         let text = rules(&m, true, &Screen::pipe());
-        assert_eq!(text.matches(limit).count(), 1, "{text}");
+        assert_eq!(text.matches(args).count(), 1, "{text}");
+        assert_eq!(text.matches(eff).count(), 1, "{text}");
+    }
+
+    #[test]
+    fn replay_text_says_when_starts_were_not_judged_and_names_their_rules() {
+        let m = v1::Replay {
+            outcome: v1::ReplayOutcome::Read as i32,
+            program_starts: Some(4),
+            file_events: Some(0),
+            matches_total: Some(0),
+            not_judged_total: Some(1),
+            not_judged: vec![v1::ReplayNotJudged {
+                rule: Some(v1::Rule {
+                    name: "elastic:invented".into(),
+                    title_text: "Invented Stand-In Rule".into(),
+                    level: v1::Level::High as i32,
+                    ..Default::default()
+                }),
+                status: "test".into(),
+                starts: 1,
+            }],
+            ..Default::default()
+        };
+        let text = replay(&m, &Screen::pipe());
+        assert!(
+            text.contains(
+                "The rules matched nothing in the event log on disk; 1 start could not be judged"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("Not judged\n"), "{text}");
+        assert!(text.contains("Invented Stand-In Rule"), "{text}");
+        assert!(text.contains("Starts"), "{text}");
     }
 
     #[test]

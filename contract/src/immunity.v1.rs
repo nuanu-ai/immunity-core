@@ -430,6 +430,15 @@ pub struct ProgramStart {
     /// kept with the match; absent in evidence kept before 1.43.0. Since 1.43.0.
     #[prost(message, optional, tag = "13")]
     pub parent_seen: ::core::option::Option<ParentSeen>,
+    /// The program of the process `responsible` names, the path of its executable, as the core's
+    /// evaluator found it when it read this line. The rules read it as
+    /// `process.Ext.effective_parent.executable` and `process.Ext.effective_parent.name`, a stand-in
+    /// for Elastic's effective parent; the two are not shown to be the same. Absent when the
+    /// responsible process was not found, and in rows and evidence kept before 1.48.0. In a finding's
+    /// evidence it is the program the rule judged the start by; in a `verdict.suspicious` finding's
+    /// evidence it is the program the record kept with the match. Since 1.48.0.
+    #[prost(string, optional, tag = "14")]
+    pub responsible_program_text: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// The parent of a program start: the process `ProgramStart.parent` names, Elastic's
 /// `process.parent`. Not `ProgramStart.instigator`, the image the same process ran before its
@@ -1348,8 +1357,9 @@ pub struct Matches {
     #[prost(message, repeated, tag = "12")]
     pub not_judged: ::prost::alloc::vec::Vec<NotJudged>,
 }
-/// A program start a rule could not judge: it could match, and what it reads of the start's parent
-/// is not known. Named by its `position` and its rule's `name`, as a match is, and a verdict about
+/// A program start a rule could not judge: it could match, and either a field of the start's parent
+/// it reads is not known, or the responsible process standing in for Elastic's effective parent did
+/// not settle it. Named by its `position` and its rule's `name`, as a match is, and a verdict about
 /// it is taken as about a match. Since 1.43.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -1360,7 +1370,8 @@ pub struct NotJudged {
     #[prost(message, optional, tag = "2")]
     pub rule: ::core::option::Option<Rule>,
     /// The start on the line, read again from the log, with the parent the evaluator found in
-    /// `parent_seen`. Absent when the line could not be read again; `Evaluated.gone` then says so.
+    /// `parent_seen` and the responsible process's program in `responsible_program_text`. Absent when
+    /// the line could not be read again; `Evaluated.gone` then says so.
     #[prost(message, optional, tag = "3")]
     pub event: ::core::option::Option<Event>,
     /// Why it was not judged.
@@ -1370,7 +1381,8 @@ pub struct NotJudged {
         deserialize_with = "crate::enum_from_name::<NotJudgedReason, _>"
     )]
     pub reason: i32,
-    /// Why what the rule reads of the parent is not known, as the record kept it: the parent's cause.
+    /// For `parent_not_known`, why what the rule reads of the parent is not known, as the record kept
+    /// it: the parent's cause. Absent for `effective_parent_not_known`, where the parent is not why.
     #[prost(enumeration = "ParentCause", optional, tag = "5")]
     #[serde(
         serialize_with = "crate::optional_enum_name::<ParentCause, _>",
@@ -1703,8 +1715,9 @@ pub struct Unevaluated {
     pub source: ::prost::alloc::string::String,
     #[prost(string, tag = "10")]
     pub set: ::prost::alloc::string::String,
-    /// For `parent_not_known`, how many program starts after `after` it could not judge. Since
-    /// 1.43.0.
+    /// For `parent_not_known` and `effective_parent_not_known`, how many program starts after `after`
+    /// it could not judge for that reason. A rule can appear once for each reason. Since 1.43.0;
+    /// `effective_parent_not_known` since 1.48.0.
     #[prost(uint64, optional, tag = "11")]
     pub starts: ::core::option::Option<u64>,
 }
@@ -1720,6 +1733,11 @@ pub enum NotJudgedReason {
     /// rest does not settle it.
     #[serde(rename = "parent_not_known")]
     ParentNotKnown = 1,
+    /// The rule reads Elastic's effective parent, which the log does not give; macOS's responsible
+    /// process stands in for it and did not settle the rule, because it was not found or because the
+    /// rule excludes it. Since 1.48.0.
+    #[serde(rename = "effective_parent_not_known")]
+    EffectiveParentNotKnown = 2,
 }
 impl NotJudgedReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -1730,6 +1748,9 @@ impl NotJudgedReason {
         match self {
             Self::Unspecified => "NOT_JUDGED_REASON_UNSPECIFIED",
             Self::ParentNotKnown => "NOT_JUDGED_REASON_PARENT_NOT_KNOWN",
+            Self::EffectiveParentNotKnown => {
+                "NOT_JUDGED_REASON_EFFECTIVE_PARENT_NOT_KNOWN"
+            }
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1737,6 +1758,9 @@ impl NotJudgedReason {
         match value {
             "NOT_JUDGED_REASON_UNSPECIFIED" => Some(Self::Unspecified),
             "NOT_JUDGED_REASON_PARENT_NOT_KNOWN" => Some(Self::ParentNotKnown),
+            "NOT_JUDGED_REASON_EFFECTIVE_PARENT_NOT_KNOWN" => {
+                Some(Self::EffectiveParentNotKnown)
+            }
             _ => None,
         }
     }
@@ -2009,6 +2033,11 @@ pub enum UnevaluatedReason {
     /// their parent it reads is not known: they are in `Matches.not_judged`. Since 1.43.0.
     #[serde(rename = "parent_not_known")]
     ParentNotKnown = 15,
+    /// It could not judge program starts after `after`, as many as `starts` says, because it reads
+    /// Elastic's effective parent and macOS's responsible process did not settle it: they are in
+    /// `Matches.not_judged`. Since 1.48.0.
+    #[serde(rename = "effective_parent_not_known")]
+    EffectiveParentNotKnown = 16,
 }
 impl UnevaluatedReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2033,6 +2062,9 @@ impl UnevaluatedReason {
             Self::Unsupported => "UNEVALUATED_REASON_UNSUPPORTED",
             Self::Function => "UNEVALUATED_REASON_FUNCTION",
             Self::ParentNotKnown => "UNEVALUATED_REASON_PARENT_NOT_KNOWN",
+            Self::EffectiveParentNotKnown => {
+                "UNEVALUATED_REASON_EFFECTIVE_PARENT_NOT_KNOWN"
+            }
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2054,6 +2086,9 @@ impl UnevaluatedReason {
             "UNEVALUATED_REASON_UNSUPPORTED" => Some(Self::Unsupported),
             "UNEVALUATED_REASON_FUNCTION" => Some(Self::Function),
             "UNEVALUATED_REASON_PARENT_NOT_KNOWN" => Some(Self::ParentNotKnown),
+            "UNEVALUATED_REASON_EFFECTIVE_PARENT_NOT_KNOWN" => {
+                Some(Self::EffectiveParentNotKnown)
+            }
             _ => None,
         }
     }
@@ -5774,6 +5809,12 @@ pub struct ShippedRule {
     /// judged, and `immunity matches` gives it in `not_judged`. Since 1.43.0.
     #[prost(bool, tag = "16")]
     pub reads_parent_args: bool,
+    /// It reads Elastic's effective parent (`process.Ext.effective_parent.executable` or `.name`),
+    /// which the log does not give. macOS's responsible process stands in for it and never produces
+    /// no match: a start it could match where the responsible process is not found or is excluded is
+    /// not judged, and `immunity matches` gives it in `not_judged`. Since 1.48.0.
+    #[prost(bool, tag = "17")]
+    pub reads_effective_parent: bool,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -6044,6 +6085,14 @@ pub struct Replay {
     /// The most severe first, then by count; the rules of a set that states no level after them.
     #[prost(message, repeated, tag = "13")]
     pub matched: ::prost::alloc::vec::Vec<ReplayMatch>,
+    /// How many rows were not judged in the log read, one for each start and rule. Absent unless
+    /// `outcome` is `read`. Since 1.48.0.
+    #[prost(uint64, optional, tag = "14")]
+    pub not_judged_total: ::core::option::Option<u64>,
+    /// The rules that could not judge some program start, in the same order as `matched`. Since
+    /// 1.48.0.
+    #[prost(message, repeated, tag = "15")]
+    pub not_judged: ::prost::alloc::vec::Vec<ReplayNotJudged>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -6055,6 +6104,19 @@ pub struct ReplayMatch {
     pub status: ::prost::alloc::string::String,
     #[prost(uint64, tag = "3")]
     pub matches: u64,
+}
+/// One rule that could not judge some program starts in the log replayed. Since 1.48.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ReplayNotJudged {
+    #[prost(message, optional, tag = "1")]
+    pub rule: ::core::option::Option<Rule>,
+    #[prost(string, tag = "2")]
+    pub status: ::prost::alloc::string::String,
+    /// How many program starts it could not judge.
+    #[prost(uint64, tag = "3")]
+    pub starts: u64,
 }
 /// `UNSPECIFIED`, or a value the reader does not know, is read as a replay that did not happen.
 #[derive(serde::Serialize, serde::Deserialize)]

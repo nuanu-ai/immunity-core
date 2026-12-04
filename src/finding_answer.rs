@@ -586,7 +586,7 @@ fn rule_events(
             "SELECT timestamp, executable, args, parent_executable, working_directory, pid,
                     parent_pid, user_id, signing_id, team_id, platform_binary, who,
                     parent_found, parent_program, parent_cause, parent_args,
-                    IFNULL(occurrence, rowid), step
+                    responsible_program, IFNULL(occurrence, rowid), step
              FROM rule_evidence WHERE finding = ?1",
         )?
         .query_map([finding], |r| {
@@ -605,6 +605,7 @@ fn rule_events(
                 at: None,
                 args: parent_args.and_then(|a| serde_json::from_str(&a).ok()),
             });
+            let responsible: Option<String> = r.get(16)?;
             let start = Evidence::Start(ProcessStart {
                 timestamp: r.get(0)?,
                 executable: r.get(1)?,
@@ -618,9 +619,10 @@ fn rule_events(
                 platform_binary: r.get(10)?,
                 who: Box::new(json(r, 11)?),
                 parent_seen: parent.map(Box::new),
+                responsible_program: responsible.map(Into::into),
                 ..ProcessStart::default()
             });
-            Ok((r.get(16)?, r.get(17)?, start, Args::stored(&args)))
+            Ok((r.get(17)?, r.get(18)?, start, Args::stored(&args)))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let files = conn

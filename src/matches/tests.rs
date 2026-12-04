@@ -1191,32 +1191,61 @@ fn a_start_not_judged_keeps_the_collector_from_running_for_a_reader_that_reads_o
 #[test]
 fn every_rule_that_could_not_judge_a_start_is_named_with_its_starts_shipped_or_not() {
     // A rule the record names that this build no longer ships is named all the same, by the
-    // name the record keeps, so an answer with a start not judged is never quiet.
+    // name the record keeps, so an answer with a start not judged is never quiet. A rule not
+    // judged for both reasons is named once for each with its own count.
     let screensaver = "elastic:48d7f54d-c29e-4430-93a9-9db6b5892270";
     let counts = BTreeMap::from([
-        (screensaver.to_string(), 3),
-        ("elastic:gone".to_string(), 2),
+        (
+            (
+                screensaver.to_string(),
+                events::PARENT_NOT_KNOWN.to_string(),
+            ),
+            3,
+        ),
+        (
+            (
+                screensaver.to_string(),
+                events::EFFECTIVE_PARENT_NOT_KNOWN.to_string(),
+            ),
+            4,
+        ),
+        (
+            (
+                "elastic:gone".to_string(),
+                events::PARENT_NOT_KNOWN.to_string(),
+            ),
+            2,
+        ),
     ]);
-    let why = v1::UnevaluatedReason::ParentNotKnown as i32;
+    let parent = v1::UnevaluatedReason::ParentNotKnown as i32;
+    let effective = v1::UnevaluatedReason::EffectiveParentNotKnown as i32;
     let shipped = v1::Unevaluated {
         file: "macos/persistence_screensaver_engine_unexpected_child_process.yml".into(),
         name: Some(screensaver.into()),
         id_text: Some("48d7f54d-c29e-4430-93a9-9db6b5892270".into()),
         title_text: Some("Unexpected Child Process of macOS Screensaver Engine".into()),
         level: Some(v1::Level::Medium as i32),
-        reason: why,
+        reason: parent,
         source: "elastic".into(),
         set: "Elastic's detection rules".into(),
         starts: Some(3),
         ..Default::default()
     };
+    let shipped_effective = v1::Unevaluated {
+        reason: effective,
+        starts: Some(4),
+        ..shipped.clone()
+    };
     let gone = v1::Unevaluated {
         name: Some("elastic:gone".into()),
-        reason: why,
+        reason: parent,
         starts: Some(2),
         ..Default::default()
     };
-    assert_eq!(parent_not_known(Rules::shipped(), &counts), [shipped, gone]);
+    assert_eq!(
+        not_judged_unevaluated(Rules::shipped(), &counts),
+        [shipped, shipped_effective, gone]
+    );
 }
 
 #[test]

@@ -34,8 +34,11 @@ pub(super) enum Difference {
 }
 
 /// Each difference a step from format 11 to this build's format is allowed to make to the
-/// fixture's tables, columns and values. Empty while this build's format is 11.
-const FORMAT_11_ALLOWED: &[Difference] = &[];
+/// fixture's tables, columns and values.
+const FORMAT_11_ALLOWED: &[Difference] = &[
+    Difference::AddColumn("rule_line", "responsible_program", |_| Value::Null),
+    Difference::AddColumn("rule_evidence", "responsible_program", |_| Value::Null),
+];
 
 fn sort_rows(rows: &mut [Row]) {
     rows.sort_by_cached_key(|row| format!("{row:?}"));
@@ -241,7 +244,10 @@ fn the_fixture_of_format_11_loads_into_a_store_this_build_opens_and_lists_the_fi
     loaded(FORMAT_11, &path);
     let conn = open(&path).unwrap();
     let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
-    let beside: serde_json::Value = serde_json::from_str(FORMAT_11_FINDINGS).unwrap();
+    let mut beside: serde_json::Value = serde_json::from_str(FORMAT_11_FINDINGS).unwrap();
+    // Opening migrated format 11 to format 12, which appended the one `migrated` journal entry.
+    let seq = beside["journal_seq"].as_i64().unwrap();
+    beside["journal_seq"] = serde_json::json!(seq + 1);
     assert_eq!(serde_json::to_value(&listed).unwrap(), beside);
 }
 
@@ -268,7 +274,7 @@ fn what_the_release_showed_as_needing_a_look_this_build_shows_after_migrating() 
     let dir = crate::common::Scratch::new("format-11-migrated");
     let path = dir.join("store.db");
     loaded(FORMAT_11, &path);
-    drop(opened(&path, &super::migration::plan_12(super::migration::TO_12)).unwrap());
+    drop(open(&path).unwrap());
     let conn = Connection::open(&path).unwrap();
     let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
     let after = serde_json::to_value(&listed).unwrap();

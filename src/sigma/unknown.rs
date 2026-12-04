@@ -139,6 +139,35 @@ pub enum Answer {
     Match,
 }
 
+/// Why a rule could not judge a program start: a field of the parent that it reads is not known
+/// for the start, or the stand-in for Elastic's effective parent did not settle it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Why {
+    ParentNotKnown,
+    EffectiveParentNotKnown,
+}
+
+impl Why {
+    /// The store's word for it, which is also the contract's (`NotJudgedReason`).
+    pub fn word(self) -> &'static str {
+        match self {
+            Why::ParentNotKnown => crate::events::PARENT_NOT_KNOWN,
+            Why::EffectiveParentNotKnown => crate::events::EFFECTIVE_PARENT_NOT_KNOWN,
+        }
+    }
+}
+
+/// Why a rule reading `reads` could not judge a start whose unknown bits on the sure side are
+/// `sure`: `ParentNotKnown` when the rule reads a field of the parent (`PROGRAM` or `ARGS`) that
+/// the start does not know, or does not read the effective parent; otherwise
+/// `EffectiveParentNotKnown`.
+pub fn why(reads: Unknown, sure: Unknown) -> Why {
+    match reads & EFFECTIVE_PARENT != 0 && reads & sure & (PROGRAM | ARGS) == 0 {
+        true => Why::EffectiveParentNotKnown,
+        false => Why::ParentNotKnown,
+    }
+}
+
 /// A rule's lower and upper rules for one set of fields not known: one pair for each way of
 /// taking the selections that stand on both sides of `not`.
 pub(super) struct Bounds {

@@ -1215,6 +1215,7 @@
                   },
                   "process_group_id": null,
                   "responsible": null,
+                  "responsible_program_text": null,
                   "script_text": null,
                   "working_directory_text": "/Users/example/dev/site"
                 }
@@ -1271,6 +1272,7 @@
                   },
                   "process_group_id": null,
                   "responsible": null,
+                  "responsible_program_text": null,
                   "script_text": null,
                   "working_directory_text": "/Users/example/dev/site"
                 }

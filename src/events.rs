@@ -430,7 +430,8 @@ CREATE TABLE rule_evidence (
     parent_cause      TEXT,           -- why its arguments are not known, a word of `parents::Cause`
     parent_args       TEXT,           -- its arguments, cut, a JSON array of strings, when known
     occurrence        INTEGER,        -- a sequence's completion, its row of the record; NULL for one event
-    step              INTEGER         -- and the step, from 0, the last included; NULL for one event
+    step              INTEGER,        -- and the step, from 0, the last included; NULL for one event
+    responsible_program TEXT          -- the stand-in the rule judged the start by, when found
 );
 -- File events: whether the collector installed here is established to record them, why not,
 -- and the latest sequence number of each kind read, NULL before any.
@@ -465,7 +466,8 @@ CREATE TABLE rule_line (
     parent_file    TEXT,     -- for own_start, its own line: the log file's name,
     parent_inode   INTEGER,  -- its inode
     parent_offset  INTEGER,  -- and where the line begins
-    not_judged     TEXT,     -- NULL for a match; why the rule could not judge it: parent_not_known
+    not_judged     TEXT,     -- NULL for a match; why the rule could not judge it: parent_not_known or effective_parent_not_known
+    responsible_program TEXT, -- the responsible process's program, when found; NULL for a file event
     UNIQUE (file, offset, rule)
 );
 -- The earlier events of a sequence a row of the record completed (`sequences`), which is at its
@@ -1322,16 +1324,17 @@ pub struct Matched {
 }
 
 /// One match, as the record keeps it: where its line is, the line's hash, the rule, and for a
-/// program start the parent the reader found.
+/// program start the parent and responsible process the reader found.
 #[derive(Clone, Debug)]
 pub struct Judged {
     pub at: LineAt,
     pub line: String,
     pub meta: &'static Meta,
     pub parent: Option<crate::parents::Parent>,
-    /// The rule could not judge the line (`PARENT_NOT_KNOWN`): kept beside the matches, and
-    /// never counted or raised as one.
-    pub not_judged: bool,
+    pub responsible: Option<Arc<str>>,
+    /// Why the rule could not judge the line (`unknown::Why`): kept beside the matches, and
+    /// never counted or raised as one; `None` for a match.
+    pub not_judged: Option<crate::sigma::unknown::Why>,
     /// For a sequence the line completed, where its earlier events are, oldest first (`rule_step`).
     pub steps: Vec<crate::sequences::Place>,
 }
@@ -1388,18 +1391,38 @@ impl Matched {
         rules: &'static Rules,
         (subject, at, line): (Subject, &LineAt, &str),
     ) {
-        let parent = match subject {
-            Subject::Start(s) => s.parent_seen.as_deref().cloned(),
-            Subject::File(_) => None,
+        let (parent, responsible, sure) = match subject {
+            Subject::Start(s) => (
+                s.parent_seen.as_deref().cloned(),
+                s.responsible_program.clone(),
+                Some(crate::sigma::unknown::of(s).sure),
+            ),
+            Subject::File(_) => (None, None, None),
         };
-        let single = (judged.matched.iter().map(|m| (m.meta, false, Vec::new())))
-            .chain(judged.not_judged.iter().map(|m| (m.meta, true, Vec::new())));
+        let why = |reads| match sure {
+            Some(sure) => crate::sigma::unknown::why(reads, sure),
+            None => crate::sigma::unknown::Why::ParentNotKnown,
+        };
+        let single = (judged.matched.iter().map(|m| (m.meta, None, Vec::new()))).chain(
+            judged.not_judged.iter().map(|m| {
+                let reads = rules
+                    .by_name(&m.meta.name)
+                    .expect("judged rule is in rules")
+                    .reads();
+                (m.meta, Some(why(reads)), Vec::new())
+            }),
+        );
         let sequences = (taken.completed.into_iter())
-            .map(|(r, steps)| (r, false, steps))
-            .chain(taken.not_judged.into_iter().map(|r| (r, true, Vec::new())))
+            .map(|(r, steps)| (r, None, steps))
+            .chain(
+                taken
+                    .not_judged
+                    .into_iter()
+                    .map(|r| (r, Some(why(rules.rules[r].reads())), Vec::new())),
+            )
             .filter_map(|(r, nj, steps)| Some((rules.rules[r].meta.as_ref()?, nj, steps)));
         for (meta, not_judged, steps) in single.chain(sequences) {
-            let hits = (!not_judged).then(|| self.hits(meta));
+            let hits = not_judged.is_none().then(|| self.hits(meta));
             if let Some(hits) = hits.filter(|_| meta.raises()) {
                 hits.kept(Occurrence {
                     event: match subject {
@@ -1415,6 +1438,7 @@ impl Matched {
                 line: line.to_string(),
                 meta,
                 parent: parent.clone(),
+                responsible: responsible.clone(),
                 not_judged,
                 steps,
             });
@@ -4224,8 +4248,9 @@ fn record(
     // refuses: the write fails rather than count it again.
     let mut row = tx.prepare(
         "INSERT INTO rule_line (file, offset, line, rule, finding, parent_found, parent_program,
-             parent_cause, parent_file, parent_inode, parent_offset, not_judged)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             parent_cause, parent_file, parent_inode, parent_offset, not_judged,
+             responsible_program)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )?;
     for j in &matched.order {
         let Some(file) = files.get(&j.at.file) else {
@@ -4233,7 +4258,9 @@ fn record(
             return Err(rusqlite::Error::ToSqlConversionFailure(why.into()));
         };
         // A rule that could not judge the line raised nothing by it.
-        let finding = went.get(j.meta.name.as_str()).filter(|_| !j.not_judged);
+        let finding = went
+            .get(j.meta.name.as_str())
+            .filter(|_| j.not_judged.is_none());
         let p = j.parent.as_ref();
         let own = p.and_then(|p| p.at.as_ref());
         row.execute(params![
@@ -4248,7 +4275,8 @@ fn record(
             own.map(|o| o.file.as_str()),
             own.map(|o| o.inode as i64),
             own.map(|o| o.offset as i64),
-            j.not_judged.then_some(PARENT_NOT_KNOWN),
+            j.not_judged.map(crate::sigma::unknown::Why::word),
+            j.responsible.as_deref(),
         ])?;
         let seq = tx.last_insert_rowid();
         if !j.steps.is_empty() {
@@ -4389,9 +4417,10 @@ fn keep_event(
                 "INSERT INTO rule_evidence (finding, read_at, timestamp, executable, args,
                          parent_executable, working_directory, pid, parent_pid, user_id,
                          signing_id, team_id, platform_binary, who, parent_found,
-                         parent_program, parent_cause, parent_args, occurrence, step)
+                         parent_program, parent_cause, parent_args, occurrence, step,
+                         responsible_program)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                         ?16, ?17, ?18, ?19, ?20)",
+                         ?16, ?17, ?18, ?19, ?20, ?21)",
                 params![
                     finding,
                     now,
@@ -4416,6 +4445,7 @@ fn keep_event(
                         .map(|a| json!(crate::secrets::Args::raw(a).store()).to_string()),
                     occurrence,
                     step,
+                    s.responsible_program.as_deref(),
                 ],
             )
         }
@@ -4757,7 +4787,9 @@ pub struct Recorded {
     pub rule: String,
     pub finding: Option<String>,
     pub parent: Option<crate::parents::Parent>,
-    /// Why the rule could not judge the line, `PARENT_NOT_KNOWN`; `None` for a match.
+    pub responsible: Option<Arc<str>>,
+    /// Why the rule could not judge the line (`PARENT_NOT_KNOWN` or
+    /// `EFFECTIVE_PARENT_NOT_KNOWN`); `None` for a match.
     pub not_judged: Option<String>,
 }
 
@@ -4784,10 +4816,13 @@ pub fn steps_of(conn: &Connection, seq: i64) -> rusqlite::Result<Vec<(LineAt, u6
 /// Why a rule could not judge a program start: a field of its parent it reads is not known, and
 /// what it reads of the rest does not settle it (`crate::sigma::unknown`).
 pub const PARENT_NOT_KNOWN: &str = "parent_not_known";
+/// Why a rule could not judge a program start: it reads Elastic's effective parent, and macOS's
+/// responsible process standing in for it did not settle the rule (`crate::sigma::unknown`).
+pub const EFFECTIVE_PARENT_NOT_KNOWN: &str = "effective_parent_not_known";
 
 const RECORDED: &str = "SELECT r.seq, f.name, f.id, r.offset, f.inode, r.line, r.rule, r.finding,
          r.parent_found, r.parent_program, r.parent_cause, r.parent_file, r.parent_inode,
-         r.parent_offset, r.not_judged
+         r.parent_offset, r.not_judged, r.responsible_program
      FROM rule_line r JOIN event_file f ON f.id = r.file";
 
 fn recorded_row(r: &rusqlite::Row) -> rusqlite::Result<Recorded> {
@@ -4823,6 +4858,7 @@ fn recorded_row(r: &rusqlite::Row) -> rusqlite::Result<Recorded> {
         rule: r.get(6)?,
         finding: r.get(7)?,
         parent,
+        responsible: r.get::<_, Option<String>>(15)?.map(Arc::from),
         not_judged: r.get(14)?,
     })
 }
@@ -4843,13 +4879,17 @@ pub fn recorded_after(
 }
 
 /// How many rows of the record after the number `after` each rule could not judge, by the rule's
-/// name: a count of rows, so over any stretch, and a row that went with its file is not counted.
-pub fn not_judged_after(conn: &Connection, after: i64) -> rusqlite::Result<BTreeMap<String, i64>> {
+/// name and reason (`rule_line.not_judged`): a count of rows, so over any stretch, and a row that
+/// went with its file is not counted.
+pub fn not_judged_after(
+    conn: &Connection,
+    after: i64,
+) -> rusqlite::Result<BTreeMap<(String, String), i64>> {
     conn.prepare(
-        "SELECT rule, COUNT(*) FROM rule_line WHERE seq > ?1 AND not_judged IS NOT NULL
-         GROUP BY rule",
+        "SELECT rule, not_judged, COUNT(*) FROM rule_line WHERE seq > ?1 AND not_judged IS NOT NULL
+         GROUP BY rule, not_judged",
     )?
-    .query_map([after], |r| Ok((r.get(0)?, r.get(1)?)))?
+    .query_map([after], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
     .collect()
 }
 

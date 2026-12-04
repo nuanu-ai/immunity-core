@@ -1132,14 +1132,32 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
         } => {
             // From the most severe down, then by count; the rules of a set that states no level
             // after them as a group of their own, by count, never ranked among the levels.
-            let mut hits: Vec<&events::Hits> = matched.rules.values().collect();
-            hits.sort_by(|a, b| {
-                (a.meta.level.is_none(), std::cmp::Reverse(a.meta.level))
-                    .cmp(&(b.meta.level.is_none(), std::cmp::Reverse(b.meta.level)))
-                    .then_with(|| b.count.cmp(&a.count))
-                    .then_with(|| a.meta.id.cmp(&b.meta.id))
-            });
+            let order = |meta: &'static sigma::Meta, count: u64| {
+                (
+                    meta.level.is_none(),
+                    std::cmp::Reverse(meta.level),
+                    std::cmp::Reverse(count),
+                    meta.id.as_str(),
+                )
+            };
             let n = |x: i64| x.max(0) as u64;
+            let mut hits: Vec<&events::Hits> = matched.rules.values().collect();
+            hits.sort_by_key(|h| order(h.meta, n(h.count)));
+            let mut undecided: BTreeMap<&'static str, (&'static sigma::Meta, u64)> =
+                BTreeMap::new();
+            for j in matched.order.iter().filter(|j| j.not_judged.is_some()) {
+                undecided
+                    .entry(j.meta.name.as_str())
+                    .or_insert((j.meta, 0))
+                    .1 += 1;
+            }
+            let mut undecided: Vec<(&'static sigma::Meta, u64)> = undecided.into_values().collect();
+            undecided.sort_by_key(|(meta, c)| order(meta, *c));
+            let file_of = |meta: &sigma::Meta| {
+                sigma::Rules::shipped()
+                    .by_name(&meta.name)
+                    .map_or("", |l| l.file)
+            };
             m.outcome = v1::ReplayOutcome::Read as i32;
             m.program_starts = Some(n(tally.starts));
             m.unreadable_lines = Some(n(tally.unreadable));
@@ -1152,14 +1170,18 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
             m.matched = hits
                 .iter()
                 .map(|h| v1::ReplayMatch {
-                    rule: Some(matches::rule(
-                        sigma::Rules::shipped()
-                            .by_id(&h.meta.id)
-                            .map_or("", |l| l.file),
-                        h.meta,
-                    )),
+                    rule: Some(matches::rule(file_of(h.meta), h.meta)),
                     status: h.meta.status.as_str().to_string(),
                     matches: n(h.count),
+                })
+                .collect();
+            m.not_judged_total = Some(undecided.iter().map(|(_, c)| *c).sum());
+            m.not_judged = undecided
+                .iter()
+                .map(|(meta, starts)| v1::ReplayNotJudged {
+                    rule: Some(matches::rule(file_of(meta), meta)),
+                    status: meta.status.as_str().to_string(),
+                    starts: *starts,
                 })
                 .collect();
         }
@@ -1786,16 +1808,11 @@ struct Survey {
 const NO_WORD: &str = "No store was found, so no statement about a server was applied.";
 
 /// The owner's statements that stand, from the store; `None` when there is no store.
-fn owner_word(
-    store: &Path,
-    plan: &store::migrate::Plan,
-) -> Result<Option<Vec<owner::Standing>>, Box<dyn Error>> {
+fn owner_word(store: &Path) -> Result<Option<Vec<owner::Standing>>, Box<dyn Error>> {
     if !store.is_file() {
         return Ok(None);
     }
-    Ok(Some(store::read_with(store, plan, |c| {
-        Ok(owner::standing(c)?)
-    })?))
+    Ok(Some(store::read(store, |c| Ok(owner::standing(c)?))?))
 }
 
 /// Whether the tailnet's name for a system is one the server check cannot read at all.
@@ -1805,9 +1822,9 @@ fn device(platform: Option<&str>) -> bool {
 
 /// Finds the servers this machine knows from local files and the owner's word. Never writes
 /// and never runs ssh.
-fn survey(args: &ServersArgs, plan: &store::migrate::Plan) -> Result<Survey, Box<dyn Error>> {
+fn survey(args: &ServersArgs) -> Result<Survey, Box<dyn Error>> {
     let dir = home(&args.store).join("sweep");
-    let word = owner_word(&args.store, plan)?;
+    let word = owner_word(&args.store)?;
     let stored = word.is_some();
     let standing = word.unwrap_or_default();
     let traces = [
@@ -2388,17 +2405,10 @@ const SWEEP_HELD: &str = "another check or command holds the store";
 /// about the script on disk. The lock is on the store's folder, which is made first, as writing
 /// the script would make it.
 fn write_sweep(args: &ServersArgs) -> Result<(Survey, bool), Box<dyn Error>> {
-    write_sweep_with(args, &store::migrate::this())
-}
-
-fn write_sweep_with(
-    args: &ServersArgs,
-    plan: &store::migrate::Plan,
-) -> Result<(Survey, bool), Box<dyn Error>> {
     let folder = home(&args.store);
     std::fs::create_dir_all(&folder)?;
-    let lock = store::lock_run_waiting_with(&args.store, store::LOCK_WAIT, plan)?;
-    let s = survey(args, plan)?;
+    let lock = store::lock_run_waiting(&args.store, store::LOCK_WAIT)?;
+    let s = survey(args)?;
     if lock.is_some() {
         sweep::write(&s.dir, &s.machines)?;
     }
@@ -6422,8 +6432,7 @@ mod tests {
             home: home_dir,
             tailscale: Some(dir.join("no-tailscale")),
         };
-        let plan = store::tests::migration::plan_12(store::tests::migration::TO_12);
-        let (s, written) = write_sweep_with(&args, &plan).unwrap();
+        let (s, written) = write_sweep(&args).unwrap();
         assert!(written);
         assert!(s.stored);
         assert_eq!(store::tests::migration::format_of(&path), "12");

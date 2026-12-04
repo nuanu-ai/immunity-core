@@ -151,6 +151,14 @@ message ProgramStart {
   // as they were kept, cut; in a `verdict.suspicious` finding's evidence the parent the record
   // kept with the match; absent in evidence kept before 1.43.0. Since 1.43.0.
   ParentSeen parent_seen = 13;
+  // The program of the process `responsible` names, the path of its executable, as the core's
+  // evaluator found it when it read this line. The rules read it as
+  // `process.Ext.effective_parent.executable` and `process.Ext.effective_parent.name`, a stand-in
+  // for Elastic's effective parent; the two are not shown to be the same. Absent when the
+  // responsible process was not found, and in rows and evidence kept before 1.48.0. In a finding's
+  // evidence it is the program the rule judged the start by; in a `verdict.suspicious` finding's
+  // evidence it is the program the record kept with the match. Since 1.48.0.
+  optional string responsible_program_text = 14;
 }
 
 // The parent of a program start: the process `ProgramStart.parent` names, Elastic's
