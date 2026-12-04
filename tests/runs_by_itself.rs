@@ -9,7 +9,6 @@ use prost::Message;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const TASKS_KIND: &str = "editor tasks set to run when a checkout's folder is opened";
 const PNPM_KIND: &str =
@@ -59,18 +58,11 @@ const LOCK: &str = r#"{
 }
 "#;
 
-struct Estate(PathBuf);
+struct Estate(common::Scratch);
 
 impl Estate {
     fn new(tag: &str) -> Estate {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "immunity-runs-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let path = common::Scratch::new(&format!("runs-{tag}"));
         for dir in ["home", "system", "empty"] {
             std::fs::create_dir_all(path.join(dir)).unwrap();
         }
@@ -135,14 +127,21 @@ impl Estate {
         self.command_as("mac", root, sessions)
     }
 
+    /// The binary with a clean environment, this home folder and this estate as working folder.
+    fn immunity(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_immunity"));
+        cmd.env_clear()
+            .env("HOME", self.home())
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(&*self.0);
+        cmd
+    }
+
     /// The command of a run on a machine named `machine`, not started.
     fn command_as(&self, machine: &str, root: Option<&Path>, sessions: &Path) -> Command {
         let empty = self.0.join("empty");
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_immunity"));
-        cmd.env("HOME", self.home())
-            .env("PATH", "/usr/bin:/bin")
-            .current_dir(&self.0)
-            .args(["run", "--machine-name", machine, "--store"])
+        let mut cmd = self.immunity();
+        cmd.args(["run", "--machine-name", machine, "--store"])
             .arg(self.store())
             .arg("--system-root")
             .arg(self.0.join("system"))
@@ -217,7 +216,8 @@ impl Estate {
 
     /// `immunity <args> --json --store <this store>`, as the contract's message.
     fn contract(&self, args: &[&str]) -> serde_json::Value {
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        let out = self
+            .immunity()
             .args(args)
             .args(["--json", "--store"])
             .arg(self.store())
@@ -233,7 +233,8 @@ impl Estate {
 
     /// `immunity status --json`'s result.
     fn status(&self) -> serde_json::Value {
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        let out = self
+            .immunity()
             .args(["status", "--json", "--store"])
             .arg(self.store())
             .output()
@@ -250,7 +251,8 @@ impl Estate {
 
     /// One page `immunity view` makes, by its file name.
     fn page(&self, name: &str) -> String {
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        let out = self
+            .immunity()
             .args(["view", "--no-open", "--store"])
             .arg(self.store())
             .output()
@@ -336,7 +338,8 @@ impl Estate {
             .iter()
             .filter(|f| f["finding"]["state"] == "open");
         for f in open {
-            let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+            let out = self
+                .immunity()
                 .args([
                     "finding",
                     f["finding"]["id"].as_str().unwrap(),
@@ -349,12 +352,6 @@ impl Estate {
             assert!(out.status.success());
         }
         assert!(self.rules().is_empty());
-    }
-}
-
-impl Drop for Estate {
-    fn drop(&mut self) {
-        common::remove(&self.0);
     }
 }
 
@@ -537,7 +534,8 @@ fn a_way_not_read_with_two_names_is_named_as_two_names_in_the_report_and_the_sta
     );
     assert_eq!(u["count"], 3);
     let text = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        let out = e
+            .immunity()
             .args(args)
             .arg("--store")
             .arg(e.store())
@@ -621,7 +619,8 @@ fn a_reading_that_was_not_read_is_said_once_with_its_reason() {
     let shop = e.checkout("dev/shop");
     put(&shop.join(".npmrc"), "ignore-scripts=false\n");
     e.run();
-    let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+    let out = e
+        .immunity()
         .args(["project", "checkout:machine:mac/dev/shop", "--store"])
         .arg(e.store())
         .output()
@@ -2480,21 +2479,8 @@ fn a_project_file_that_could_not_be_read_on_the_first_day_is_told_once_when_it_r
 }
 
 /// Takes every permission off a folder and gives them back when dropped.
-struct Locked(PathBuf);
-
-impl Locked {
-    fn new(path: PathBuf) -> Locked {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        Locked(path)
-    }
-}
-
-impl Drop for Locked {
-    fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-    }
+fn locked(path: PathBuf) -> common::Mode {
+    common::Mode::with_restore(path, 0o000, 0o755)
 }
 
 #[test]
@@ -2514,7 +2500,7 @@ fn a_watched_place_that_could_not_be_read_on_the_first_day_is_said_and_told_once
         "<plist><dict/></plist>\n",
     );
     {
-        let _locked = Locked::new(agents.clone());
+        let _locked = locked(agents.clone());
         let report = e.run();
         assert!(
             e.coverage(AUTOSTART_KIND)
@@ -2558,7 +2544,7 @@ fn a_reading_that_read_nothing_is_still_the_baseline_of_the_places_it_found_empt
         "<plist><dict/></plist>\n",
     );
     {
-        let _locked = Locked::new(agents.clone());
+        let _locked = locked(agents.clone());
         e.run();
         assert!(
             e.coverage(AUTOSTART_KIND)
@@ -3550,37 +3536,53 @@ fn git_hooks_respect_path_permissions_and_read_regular_targets_with_a_cap() {
 #[test]
 fn git_hooks_in_a_checkout_explicitly_given_to_the_reader_cannot_expand_that_permission() {
     let e = Estate::new("git-hooks-given-checkout");
-    let tree = e.checkout("Documents/given/tree");
+    let tree_rel = e.checkout("Documents/given/tree-rel");
+    let tree_link = e.checkout("Documents/given/tree-link");
     let root = e.home().join("Documents/given");
     let outside = e.home().join("Documents/other");
-    let config = tree.join(".git/config");
-    put(&tree.join("tools/pre-commit"), "# own hook\n");
+    put(&tree_rel.join("tools/pre-commit"), "# own hook\n");
+    put(&tree_link.join("tools/pre-commit"), "# own hook\n");
     put(&outside.join("pre-push"), "# outside the given folder\n");
-    put(&config, "[core]\n hooksPath = tools\n");
+    put(
+        &tree_rel.join(".git/config"),
+        "[core]\n hooksPath = tools\n",
+    );
+    put(
+        &tree_link.join(".git/config"),
+        "[core]\n hooksPath = tools\n",
+    );
     e.run_in(&root);
     let paths = || {
-        e.rows("SELECT subject FROM assertion WHERE predicate = 'watched_as' AND object = 'git hook' AND layer = 'live'")
+        e.rows("SELECT subject FROM assertion WHERE predicate = 'watched_as' AND object = 'git hook' AND layer = 'live' ORDER BY subject")
     };
-    let coverage = || {
-        e.rows("SELECT completeness, reason FROM coverage WHERE scope = 'checkout:machine:mac/Documents/given/tree' AND reader = 'watched-places' ORDER BY id DESC LIMIT 1")
+    let coverage = |name: &str| {
+        e.rows(&format!(
+            "SELECT completeness, reason FROM coverage WHERE scope = 'checkout:machine:mac/Documents/given/{name}' AND reader = 'watched-places' ORDER BY id DESC LIMIT 1"
+        ))
     };
-    assert_eq!(
-        paths(),
-        ["file:machine:mac/Documents/given/tree/tools/pre-commit"]
+    let want = [
+        "file:machine:mac/Documents/given/tree-link/tools/pre-commit",
+        "file:machine:mac/Documents/given/tree-rel/tools/pre-commit",
+    ];
+    assert_eq!(paths(), want);
+    assert_eq!(coverage("tree-rel"), ["full|"]);
+    assert_eq!(coverage("tree-link"), ["full|"]);
+    link(outside.to_str().unwrap(), &tree_link.join("linked"));
+    put(
+        &tree_rel.join(".git/config"),
+        "[core]\n hooksPath = ../../other\n",
     );
-    assert_eq!(coverage(), ["full|"]);
-    link(outside.to_str().unwrap(), &tree.join("linked"));
-    for path in ["../../other", "linked"] {
-        put(&config, &format!("[core]\n hooksPath = {path}\n"));
-        e.run_in(&root);
-        assert_eq!(
-            paths(),
-            ["file:machine:mac/Documents/given/tree/tools/pre-commit"]
-        );
-        let coverage = coverage();
+    put(
+        &tree_link.join(".git/config"),
+        "[core]\n hooksPath = linked\n",
+    );
+    e.run_in(&root);
+    assert_eq!(paths(), want);
+    for name in ["tree-rel", "tree-link"] {
+        let c = coverage(name);
         assert!(
-            coverage[0].starts_with("partial|") && coverage[0].contains("~/Documents"),
-            "{coverage:?}"
+            c[0].starts_with("partial|") && c[0].contains("~/Documents"),
+            "{name}: {c:?}"
         );
     }
 }
@@ -3637,9 +3639,17 @@ fn live_hooks(e: &Estate) -> Vec<String> {
     e.rows("SELECT subject FROM assertion WHERE predicate = 'watched_as' AND object = 'git hook' AND layer = 'live' ORDER BY subject")
 }
 
+/// The latest reading of the hooks of checkout `rel`, as completeness and reason.
+fn hooks_reading(e: &Estate, rel: &str) -> String {
+    e.rows(&format!(
+        "SELECT completeness, reason FROM coverage WHERE scope = 'checkout:machine:mac/{rel}' AND reader = 'watched-places' ORDER BY id DESC LIMIT 1"
+    ))
+    .concat()
+}
+
 /// The latest reading of the hooks of the checkout `dev/tree`, as completeness and reason.
 fn tree_hooks_reading(e: &Estate) -> String {
-    e.rows("SELECT completeness, reason FROM coverage WHERE scope = 'checkout:machine:mac/dev/tree' AND reader = 'watched-places' ORDER BY id DESC LIMIT 1").concat()
+    hooks_reading(e, "dev/tree")
 }
 
 #[test]
@@ -3647,21 +3657,8 @@ fn a_hook_planted_in_dot_git_hooks_is_found_whatever_git_configuration_says() {
     // `.git/hooks` is read as it always was; the folder the configuration names is only read
     // besides. A folder padded with entries is read whole, and an untold folder is no finding.
     let e = Estate::new("git-hooks-always");
-    let tree = e.checkout("dev/tree");
-    let config = tree.join(".git/config");
-    for n in 0..300 {
-        put(&tree.join(format!(".git/hooks/pad-{n}")), "# padding\n");
-    }
-    put(&tree.join(".git/more.conf"), "[core]\n hooksPath = tools\n");
-    put(
-        &tree.join(".git/config.worktree"),
-        "[core]\n sparseCheckout = true\n",
-    );
-    // Git looks in `/` for an empty value, never in the working tree.
-    put(&tree.join("pre-commit"), "# not a hook\n");
-    e.full();
     let big = format!("[core]\n hooksPath = tools\n{}", "#".repeat(1024 * 1024));
-    let cases = [
+    let cases: [(&str, &str, &str); 9] = [
         (
             "[core]\n hooksPath = \":(optional)tools\"\n",
             "partial|",
@@ -3697,36 +3694,66 @@ fn a_hook_planted_in_dot_git_hooks_is_found_whatever_git_configuration_says() {
             "could not parse",
         ),
     ];
+    let trees: Vec<(String, PathBuf)> = (0..cases.len())
+        .map(|n| {
+            let rel = format!("dev/case-{n}");
+            let tree = e.checkout(&rel);
+            put(&tree.join(".git/more.conf"), "[core]\n hooksPath = tools\n");
+            put(
+                &tree.join(".git/config.worktree"),
+                "[core]\n sparseCheckout = true\n",
+            );
+            // Git looks in `/` for an empty value, never in the working tree.
+            put(&tree.join("pre-commit"), "# not a hook\n");
+            (rel, tree)
+        })
+        .collect();
+    for n in 0..300 {
+        put(
+            &trees[0].1.join(format!(".git/hooks/pad-{n}")),
+            "# padding\n",
+        );
+    }
+    let common_rel = "dev/case-common";
+    let common_tree = e.checkout(common_rel);
+    e.full();
+
     let mut planted = Vec::new();
-    for (n, (local, completeness, why)) in cases.into_iter().enumerate() {
-        put(&config, local);
-        put(&tree.join(format!(".git/hooks/planted-{n}")), "#!/bin/sh\n");
+    for ((rel, tree), (local, _, _)) in trees.iter().zip(cases.iter()) {
+        put(&tree.join(".git/config"), local);
+        put(&tree.join(".git/hooks/planted"), "#!/bin/sh\n");
         planted.push(pair(
             "watched.git-hook",
-            &format!("~/dev/tree/.git/hooks/planted-{n}"),
+            &format!("~/{rel}/.git/hooks/planted"),
         ));
-        e.full();
-        let reading = tree_hooks_reading(&e);
-        assert!(
-            reading.starts_with(completeness) && reading.contains(why),
-            "{reading}"
-        );
-        assert_eq!(e.found(), planted);
     }
-    put(&config, "[core]\n hooksPath = tools\n");
-    put(&tree.join(".git/commondir"), "..\n");
-    put(&tree.join(".git/hooks/planted-last"), "#!/bin/sh\n");
+    put(
+        &common_tree.join(".git/config"),
+        "[core]\n hooksPath = tools\n",
+    );
+    put(&common_tree.join(".git/commondir"), "..\n");
+    put(&common_tree.join(".git/hooks/planted"), "#!/bin/sh\n");
     planted.push(pair(
         "watched.git-hook",
-        "~/dev/tree/.git/hooks/planted-last",
+        &format!("~/{common_rel}/.git/hooks/planted"),
     ));
+    planted.sort();
     e.full();
-    assert!(tree_hooks_reading(&e).contains("separate common directory"));
+
+    for ((rel, _), (_, completeness, why)) in trees.iter().zip(cases.iter()) {
+        let reading = hooks_reading(&e, rel);
+        assert!(
+            reading.starts_with(completeness) && reading.contains(why),
+            "{rel}: {reading}"
+        );
+    }
+    assert!(hooks_reading(&e, common_rel).contains("separate common directory"));
     assert_eq!(e.found(), planted);
+
     // What leaves `.git/hooks` is gone while the folder stays untold.
-    std::fs::remove_file(tree.join(".git/hooks/pad-0")).unwrap();
+    std::fs::remove_file(trees[0].1.join(".git/hooks/pad-0")).unwrap();
     e.full();
-    assert!(!live_hooks(&e).contains(&"file:machine:mac/dev/tree/.git/hooks/pad-0".to_string()));
+    assert!(!live_hooks(&e).contains(&"file:machine:mac/dev/case-0/.git/hooks/pad-0".to_string()));
 }
 
 #[test]
@@ -3863,45 +3890,58 @@ fn git_hooks_say_why_an_include_leaves_the_folder_untold_and_an_include_if_namin
 #[test]
 fn git_hooks_folder_is_untold_only_when_a_moved_working_tree_moves_a_relative_path() {
     let e = Estate::new("git-hooks-moved");
-    let tree = e.checkout("dev/tree");
     let shared = e.home().join("shared");
     put(&shared.join("pre-push"), "# absolute\n");
-    for (local, completeness) in [
-        ("[core]\n bare = false\n hooksPath = tools\n", "full|"),
-        ("[core]\n bare = true\n hooksPath = tools\n", "partial|"),
+    let abs = format!(
+        "[core]\n worktree = ../elsewhere\n hooksPath = {}\n",
+        shared.display()
+    );
+    let cases = [
         (
-            "[core]\n worktree = ../elsewhere\n hooksPath = tools\n",
+            "dev/bare-false",
+            "[core]\n bare = false\n hooksPath = tools\n",
+            None,
+            "full|",
+        ),
+        (
+            "dev/bare-true",
+            "[core]\n bare = true\n hooksPath = tools\n",
+            None,
             "partial|",
         ),
         (
-            &format!(
-                "[core]\n worktree = ../elsewhere\n hooksPath = {}\n",
-                shared.display()
-            ),
-            "full|",
+            "dev/wt-rel",
+            "[core]\n worktree = ../elsewhere\n hooksPath = tools\n",
+            None,
+            "partial|",
         ),
-    ] {
+        ("dev/wt-abs", abs.as_str(), None, "full|"),
+        // `config.worktree` moves the working tree as `config` does.
+        (
+            "dev/wt-cfg",
+            "[core]\n repositoryformatversion = 1\n[extensions]\n worktreeConfig\n",
+            Some("[core]\n bare = true\n hooksPath = tools\n"),
+            "partial|",
+        ),
+    ];
+    for (rel, local, wt, _) in cases {
+        let tree = e.checkout(rel);
         put(&tree.join(".git/config"), local);
-        e.full();
-        let reading = tree_hooks_reading(&e);
+        if let Some(wt) = wt {
+            put(&tree.join(".git/config.worktree"), wt);
+        }
+    }
+    e.full();
+    for (rel, local, _, completeness) in cases {
+        let reading = hooks_reading(&e, rel);
         assert!(reading.starts_with(completeness), "{local}: {reading}");
         assert_eq!(
             completeness == "partial|",
-            reading.contains("core.worktree or core.bare")
+            reading.contains("core.worktree or core.bare"),
+            "{rel}: {reading}"
         );
     }
     assert_eq!(live_hooks(&e), ["file:machine:mac/shared/pre-push"]);
-    // `config.worktree` moves the working tree as `config` does.
-    put(
-        &tree.join(".git/config"),
-        "[core]\n repositoryformatversion = 1\n[extensions]\n worktreeConfig\n",
-    );
-    put(
-        &tree.join(".git/config.worktree"),
-        "[core]\n bare = true\n hooksPath = tools\n",
-    );
-    e.full();
-    assert!(tree_hooks_reading(&e).contains("core.worktree or core.bare"));
 }
 
 #[test]
@@ -3964,48 +4004,56 @@ fn git_hooks_read_config_worktree_only_where_git_reads_it() {
     // Git takes `extensions.worktreeConfig` only beside a format version, and reads its words;
     // a value Git reads by its own number rules leaves the folder untold.
     let e = Estate::new("git-hooks-worktree-config");
-    let tree = e.checkout("dev/tree");
-    put(&tree.join("evil/pre-commit"), "# evil\n");
-    put(&tree.join("decoy/pre-commit"), "# decoy\n");
-    put(
-        &tree.join(".git/config.worktree"),
-        "[core]\n hooksPath = decoy\n",
-    );
     let odd = "partial|the folder Git's configuration names for hooks could not be told: core.bare, extensions.worktreeConfig or core.repositoryformatversion has a value this reader does not read";
-    for (layout, read) in [
-        ("[extensions]\n worktreeConfig = true\n", "evil"),
+    let cases = [
+        ("dev/c0", "[extensions]\n worktreeConfig = true\n", "evil"),
         (
+            "dev/c1",
             "[core]\n repositoryformatversion = 0\n[extensions]\n worktreeConfig = true\n",
             "decoy",
         ),
         (
+            "dev/c2",
             "[core]\n repositoryformatversion = 1\n[extensions]\n worktreeConfig = off\n",
             "evil",
         ),
         (
+            "dev/c3",
             "[core]\n repositoryformatversion = 1\n[extensions]\n worktreeConfig = 00\n",
             "",
         ),
         (
+            "dev/c4",
             "[core]\n repositoryformatversion = 2\n[extensions]\n worktreeConfig = true\n",
             "",
         ),
-        ("[core]\n bare = 0x0\n", ""),
-    ] {
+        ("dev/c5", "[core]\n bare = 0x0\n", ""),
+    ];
+    for (rel, layout, _) in cases {
+        let tree = e.checkout(rel);
+        put(&tree.join("evil/pre-commit"), "# evil\n");
+        put(&tree.join("decoy/pre-commit"), "# decoy\n");
+        put(
+            &tree.join(".git/config.worktree"),
+            "[core]\n hooksPath = decoy\n",
+        );
         put(
             &tree.join(".git/config"),
             &format!("[core]\n hooksPath = evil\n{layout}"),
         );
-        e.full();
-        let reading = tree_hooks_reading(&e);
+    }
+    e.full();
+    let mut expected_hooks = Vec::new();
+    for (rel, layout, read) in cases {
+        let reading = hooks_reading(&e, rel);
         if read.is_empty() {
             assert_eq!(reading, odd, "{layout}");
         } else {
             assert_eq!(reading, "full|", "{layout}");
-            let hook = format!("file:machine:mac/dev/tree/{read}/pre-commit");
-            assert_eq!(live_hooks(&e), [hook], "{layout}");
+            expected_hooks.push(format!("file:machine:mac/{rel}/{read}/pre-commit"));
         }
     }
+    assert_eq!(live_hooks(&e), expected_hooks);
 }
 
 #[test]
@@ -4070,30 +4118,27 @@ fn git_hooks_includes_that_fan_out_stop_at_a_budget_and_leave_the_folder_untold(
 
 #[test]
 fn git_hooks_say_that_git_s_own_folder_or_a_configuration_file_could_not_be_read() {
-    use std::os::unix::fs::PermissionsExt;
     let e = Estate::new("git-hooks-unreadable");
-    let tree = e.checkout("dev/tree");
-    let config = tree.join(".git/config");
+    let bad_cfg = e.checkout("dev/bad-cfg");
+    let config = bad_cfg.join(".git/config");
     put(&config, "[core]\n hooksPath = tools\n");
-    let mode = |path: &Path, mode| {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
-    };
-    mode(&config, 0o000);
-    e.full();
-    let reading = tree_hooks_reading(&e);
+    let bad_git = e.checkout("dev/bad-git");
+    put(&bad_git.join(".git/config"), "[core]\n hooksPath = tools\n");
+    {
+        let _cfg_lock = common::Mode::set(&config, 0o000);
+        let _git_lock = common::Mode::set(bad_git.join(".git"), 0o000);
+        e.full();
+    }
+    let reading = hooks_reading(&e, "dev/bad-cfg");
     assert!(
         reading.ends_with(
             "a Git configuration file could not be read: Permission denied (os error 13)"
         ),
         "{reading}"
     );
-    mode(&config, 0o644);
-    mode(&tree.join(".git"), 0o000);
-    e.full();
-    let reading = tree_hooks_reading(&e);
-    mode(&tree.join(".git"), 0o755);
+    let reading = hooks_reading(&e, "dev/bad-git");
     assert!(
-        reading.starts_with("none|could not be read: dev/tree/.git/hooks (")
+        reading.starts_with("none|could not be read: dev/bad-git/.git/hooks (")
             && reading.ends_with("could not be told: could not read .git"),
         "{reading}"
     );
@@ -6033,7 +6078,7 @@ fn a_folder_that_could_not_be_listed_on_the_first_day_is_told_once_when_it_can_b
     let old = e.checkout("archive/old");
     package(&old, "\"postinstall\": \"node setup.js\"");
     {
-        let _l = Locked::new(e.home().join("archive"));
+        let _l = locked(e.home().join("archive"));
         e.run();
     }
     assert!(e.rules().is_empty(), "{:?}", e.findings(false));
@@ -6275,7 +6320,8 @@ fn a_place_that_could_not_be_read_is_never_told_as_a_change_that_was_seen() {
         "reason_text": "invented: a reason",
         "case_text": "case-1",
     });
-    let mut child = Command::new(env!("CARGO_BIN_EXE_immunity"))
+    let mut child = e
+        .immunity()
         .args(["verdict", "--json", "--store"])
         .arg(e.store())
         .arg("--system-root")
@@ -6332,7 +6378,7 @@ fn what_is_removed_from_a_place_read_in_full_is_gone_while_another_place_of_its_
     let blog = e.checkout("dev/blog");
     package(&blog, "\"postinstall\": \"node setup.js\"");
     e.run();
-    let _locked = Locked::new(agents.clone());
+    let _locked = locked(agents.clone());
     let blog_file = blog.join("package.json");
     {
         use std::os::unix::fs::PermissionsExt;
@@ -6391,8 +6437,8 @@ fn after_the_first_check_nothing_present_and_unrecorded_is_ever_silent() {
     put(&hidden.join(".git/HEAD"), "ref: refs/heads/main\n");
     package(&hidden, "\"preinstall\": \"node x.js\"");
     {
-        let _a = Locked::new(e.home().join("archive"));
-        let _b = Locked::new(agents.clone());
+        let _a = locked(e.home().join("archive"));
+        let _b = locked(agents.clone());
         e.run();
     }
     let after = e.last_entry();
@@ -6712,7 +6758,8 @@ fn each_check_with_first_readings_raises_its_own_item_whatever_was_answered_abou
         ),
         "{page}"
     );
-    let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+    let out = e
+        .immunity()
         .args(["finding", &first, "--store"])
         .arg(e.store())
         .output()
@@ -6727,7 +6774,8 @@ fn each_check_with_first_readings_raises_its_own_item_whatever_was_answered_abou
     assert!(text.contains("\n  1 project on \"mac\"   "), "{text}");
     // The list's row says it too, beside the short title; what needs a look counts the rule.
     let said = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        let out = e
+            .immunity()
             .args(args)
             .arg("--store")
             .arg(e.store())
@@ -6748,7 +6796,8 @@ fn each_check_with_first_readings_raises_its_own_item_whatever_was_answered_abou
         status.contains("Places read for the first time"),
         "{status}"
     );
-    let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+    let out = e
+        .immunity()
         .args([
             "finding",
             &first,
@@ -6784,7 +6833,7 @@ fn each_check_with_first_readings_raises_its_own_item_whatever_was_answered_abou
     put(&other.join(".git/hooks/pre-push"), "#!/bin/sh\n");
     // In a later second than the check before, so that the two items are listed in the order
     // they came: the store keeps whole seconds, and a quick build runs both in one.
-    common::next_second();
+    common::step_back(&e.store(), 10);
     let printed = e.run_in(&e.home().join(".config"));
     assert!(printed.contains("1 new in this run"), "{printed}");
     assert_eq!(
@@ -6814,27 +6863,13 @@ fn login_window(home: &Path, entries: &str) -> PathBuf {
     path
 }
 
-/// Paths whose permissions are taken away while it lives, and given back, as given, when it
-/// is dropped, whatever the test did.
-struct Closed(Vec<(PathBuf, u32)>);
-
-impl Closed {
-    fn new(paths: &[(&Path, u32)]) -> Closed {
-        use std::os::unix::fs::PermissionsExt;
-        for (path, _) in paths {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        }
-        Closed(paths.iter().map(|(p, m)| (p.to_path_buf(), *m)).collect())
-    }
-}
-
-impl Drop for Closed {
-    fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt;
-        for (path, mode) in &self.0 {
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(*mode));
-        }
-    }
+/// Paths whose permissions are taken away while the returned guards live, and given back, as
+/// given, when dropped, whatever the test did.
+fn closed(paths: &[(&Path, u32)]) -> Vec<common::Mode> {
+    paths
+        .iter()
+        .map(|(path, mode)| common::Mode::with_restore(*path, 0o000, *mode))
+        .collect()
 }
 
 /// The subjects the journal says were removed from the places of persistence.
@@ -6868,7 +6903,7 @@ fn losing_sight_of_a_login_hook_a_pam_file_or_the_plugins_folder_read_before_rai
     e.run();
     assert!(e.rules().is_empty(), "{:?}", e.findings(false));
     {
-        let _closed = Closed::new(&[(&prefs, 0o644), (&pam, 0o644), (&plugins, 0o755)]);
+        let _closed = closed(&[(&prefs, 0o644), (&pam, 0o644), (&plugins, 0o755)]);
         e.run();
     }
     assert_eq!(
@@ -6978,7 +7013,7 @@ fn a_kind_of_place_read_in_part_with_nothing_found_never_says_there_is_none() {
     let plugins = e.0.join("system/Library/Security/SecurityAgentPlugins");
     std::fs::create_dir_all(&plugins).unwrap();
     {
-        let _closed = Closed::new(&[(&plugins, 0o755)]);
+        let _closed = closed(&[(&plugins, 0o755)]);
         e.run();
     }
     for kind in [LOGIN_HOOK_KIND, AUTH_KIND] {
@@ -7220,7 +7255,8 @@ fn rows_naming(pages: &[String], name: &str) -> Vec<String> {
 
 /// Every page `immunity view` writes.
 fn all_pages(e: &Estate) -> Vec<String> {
-    let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+    let out = e
+        .immunity()
         .args(["view", "--no-open", "--store"])
         .arg(e.store())
         .output()
@@ -7254,7 +7290,7 @@ fn an_entry_the_last_check_did_not_read_is_never_said_unchanged_and_shows_that_r
     }
     put(&e.home().join(PREFS), "\u{0}\u{1} not a property list");
     {
-        let _closed = Closed::new(&[(&pam, 0o644)]);
+        let _closed = closed(&[(&pam, 0o644)]);
         e.run();
     }
     let pages = all_pages(&e);
@@ -7575,7 +7611,7 @@ fn a_hash_in_a_checkout_or_selected_key_is_kept_as_part_of_its_own_name() {
     assert_eq!(e.found(), [pair("autorun.agent-start", place)]);
     e.seen();
     {
-        let _closed = Closed::new(&[(&path, 0o644)]);
+        let _closed = closed(&[(&path, 0o644)]);
         e.run();
         assert_eq!(
             e.found(),
@@ -7610,7 +7646,7 @@ fn a_pam_file_whose_name_holds_a_hash_sign_is_a_unit_of_its_own() {
     e.run();
     std::fs::remove_file(pam.join("login")).unwrap();
     {
-        let _closed = Closed::new(&[(&pam.join("login#2"), 0o644)]);
+        let _closed = closed(&[(&pam.join("login#2"), 0o644)]);
         e.run();
     }
     assert_eq!(removed(&e), ["file:machine:mac//etc/pam.d/login"]);
@@ -7659,7 +7695,8 @@ fn a_plugin_watched_only_for_presence_is_said_so_in_status_and_in_its_finding() 
         "{kind}"
     );
     let text = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        let out = e
+            .immunity()
             .args(args)
             .arg("--store")
             .arg(e.store())
@@ -7671,7 +7708,8 @@ fn a_plugin_watched_only_for_presence_is_said_so_in_status_and_in_its_finding() 
     let presence = |id: &str, expected: bool| {
         let json = e.contract(&["finding", id]);
         assert_eq!(json["evidence"]["place_changed"]["presence_only"], expected);
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        let out = e
+            .immunity()
             .args(["finding", id, "--proto", "--store"])
             .arg(e.store())
             .output()
@@ -8805,8 +8843,8 @@ fn a_program_a_startup_item_runs_whose_hash_is_on_the_list_is_matched() {
 /// `immunity status` for a person and as JSON, with the estate's home folder as `HOME`.
 fn said(e: &Estate) -> (String, serde_json::Value) {
     let out = |form: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-            .env("HOME", e.home())
+        let out = e
+            .immunity()
             .arg("status")
             .args(form)
             .arg("--store")

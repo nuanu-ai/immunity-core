@@ -8,22 +8,12 @@ mod common;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-struct Dir(PathBuf);
+struct Dir(common::Scratch);
 
 impl Dir {
     fn new(tag: &str) -> Dir {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "immunity-proc-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Dir(path)
+        Dir(common::Scratch::new(&format!("proc-{tag}")))
     }
 
     fn store(&self) -> PathBuf {
@@ -31,16 +21,11 @@ impl Dir {
     }
 }
 
-impl Drop for Dir {
-    fn drop(&mut self) {
-        common::remove(&self.0);
-    }
-}
-
 fn immunity(dir: &Dir, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_immunity"))
-        .env("HOME", &dir.0)
-        .current_dir(&dir.0)
+        .env_clear()
+        .env("HOME", &*dir.0)
+        .current_dir(&*dir.0)
         .args(args)
         .arg("--store")
         .arg(dir.store())
@@ -233,7 +218,10 @@ fn a_detached_interpreter_given_code_is_a_finding_once_two_samples_a_minute_apar
 fn an_interpreter_inside_a_folder_macos_asks_permission_for_is_not_looked_at_and_that_is_said() {
     // The watcher samples every 30 seconds. Looking up who signed an executable in Documents
     // would make macOS ask the owner, again and again; the sample names what it left alone.
-    let dir = Dir::new("guarded-exe");
+    // Keep HOME through macOS's `/var` symlink so `inside` and its canonical `real` path differ.
+    let path = std::env::temp_dir().join(common::unique("proc-guarded-exe"));
+    let dir = Dir(common::Scratch::at(path));
+    std::fs::create_dir_all(&*dir.0).unwrap();
     let inside = dir.0.join("Documents/bin/zsh");
     let outside = dir.0.join("tools/zsh");
     for exe in [&inside, &outside] {
@@ -756,8 +744,10 @@ fn run(dir: &Dir) {
     std::fs::write(dir.0.join("brew.json"), r#"{"formulae": [], "casks": []}"#).unwrap();
     std::fs::create_dir_all(dir.0.join("home")).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-        .env("HOME", &dir.0)
-        .current_dir(&dir.0)
+        .env_clear()
+        .env("HOME", &*dir.0)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(&*dir.0)
         .args(["run", "--machine-name", "mac", "--store"])
         .arg(dir.store())
         .arg("--brew-input")

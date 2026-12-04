@@ -10,7 +10,7 @@ mod common;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
 
 const BUNDLE: &str = "component:machine:mac/macos-app/org.example.tiny";
 const KEG: &str = "file:machine:mac//opt/homebrew/Cellar/tool/1.0";
@@ -18,18 +18,11 @@ const PACKAGE: &str = "component:machine:mac/npm/tool";
 const APP_CODE: &str = "file:machine:mac/Library/Application Support/Tiny";
 
 /// The estate's folder, and the store when it is kept somewhere else than in it.
-struct Estate(PathBuf, Option<PathBuf>);
+struct Estate(common::Scratch, Option<PathBuf>);
 
 impl Estate {
     fn new(tag: &str) -> Estate {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "immunity-integrity-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let path = common::Scratch::new(&format!("integrity-{tag}"));
         for dir in ["home", "system", "empty"] {
             std::fs::create_dir_all(path.join(dir)).unwrap();
         }
@@ -57,13 +50,22 @@ impl Estate {
         self.system().join("opt/homebrew/lib/node_modules/tool")
     }
 
+    /// The binary with a clean environment, this home folder and this estate as working folder.
+    fn immunity(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_immunity"));
+        cmd.env_clear()
+            .env("HOME", self.home())
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(&*self.0);
+        cmd
+    }
+
     /// `immunity run` on this estate alone, with PATH as given, returning the report line.
     fn run_with_path(&self, path: &str) -> String {
         let empty = self.0.join("empty");
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-            .env("HOME", self.0.join("home"))
+        let out = self
+            .immunity()
             .env("PATH", path)
-            .current_dir(&self.0)
             .args(["run", "--machine-name", "mac", "--store"])
             .arg(self.store())
             .arg("--system-root")
@@ -144,7 +146,8 @@ impl Estate {
 
     /// `immunity <args> --json --store <this store>`, as the contract's message.
     fn contract(&self, args: &[&str]) -> serde_json::Value {
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        let out = self
+            .immunity()
             .args(args)
             .args(["--json", "--store"])
             .arg(self.store())
@@ -185,7 +188,8 @@ impl Estate {
             .as_str()
             .unwrap()
             .to_string();
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        let out = self
+            .immunity()
             .args(["finding", &id, "--store"])
             .arg(self.store())
             .output()
@@ -198,19 +202,14 @@ impl Estate {
 
     /// The `integrity` section of `immunity status --json`.
     fn status(&self) -> serde_json::Value {
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        let out = self
+            .immunity()
             .args(["status", "--json", "--store"])
             .arg(self.store())
             .output()
             .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         v["integrity"].clone()
-    }
-}
-
-impl Drop for Estate {
-    fn drop(&mut self) {
-        common::remove(&self.0);
     }
 }
 
@@ -221,7 +220,45 @@ fn plist(version: &str) -> String {
 }
 
 /// A tiny bundle at `app` whose code is a copy of `/usr/bin/true`, signed ad hoc.
+/// Version `"1.0"` is signed once and copied from memory so tests do not respawn `codesign`.
 fn bundle(app: &Path, version: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    if version == "1.0" {
+        static SIGNED_V1: OnceLock<Vec<(PathBuf, Vec<u8>, u32)>> = OnceLock::new();
+        let files = SIGNED_V1.get_or_init(|| {
+            let scratch = common::Scratch::new("signed-tiny");
+            let root = scratch.join("Tiny.app");
+            make_bundle(&root, "1.0");
+            let mut entries = Vec::new();
+            let mut stack = vec![root.clone()];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(&dir).unwrap() {
+                    let path = entry.unwrap().path();
+                    let meta = std::fs::symlink_metadata(&path).unwrap();
+                    if meta.is_dir() {
+                        stack.push(path);
+                    } else {
+                        let rel = path.strip_prefix(&root).unwrap().to_path_buf();
+                        let bytes = std::fs::read(&path).unwrap();
+                        let mode = meta.permissions().mode() & 0o7777;
+                        entries.push((rel, bytes, mode));
+                    }
+                }
+            }
+            entries
+        });
+        for (rel, bytes, mode) in files {
+            let dst = app.join(rel);
+            std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+            std::fs::write(&dst, bytes).unwrap();
+            std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(*mode)).unwrap();
+        }
+        return;
+    }
+    make_bundle(app, version);
+}
+
+fn make_bundle(app: &Path, version: &str) {
     let contents = app.join("Contents");
     std::fs::create_dir_all(contents.join("MacOS")).unwrap();
     std::fs::create_dir_all(contents.join("Resources/app")).unwrap();
@@ -420,7 +457,8 @@ fn a_keg_or_package_changed_in_place_is_one_changed_event_and_a_new_version_is_n
         .iter()
         .find(|j| j["entry"] == "changed" && j["predicate"] == "has_digest")
         .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+    let out = e
+        .immunity()
         .args(["finding", id, "--store"])
         .arg(e.store())
         .output()
@@ -579,7 +617,6 @@ fn the_first_reading_is_the_baseline_and_a_second_on_unchanged_inputs_reports_no
 
 #[test]
 fn a_bundle_or_folder_that_cannot_be_read_retracts_nothing() {
-    use std::os::unix::fs::PermissionsExt;
     let e = Estate::new("unreadable");
     bundle(&e.app(), "1.0");
     put(&e.keg().join("lib/inner/x.rb"), "x\n");
@@ -590,13 +627,10 @@ fn a_bundle_or_folder_that_cannot_be_read_retracts_nothing() {
         e.keg().join("lib/inner"),
         e.package().parent().unwrap().to_path_buf(),
     ];
-    for dir in &shut {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-    }
-    let line = e.run();
-    for dir in &shut {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let line = {
+        let _locks: Vec<_> = shut.iter().map(|d| common::Mode::set(d, 0o000)).collect();
+        e.run()
+    };
     assert!(
         line.contains("not read in full: application bundles in /Applications and ~/Applications (partial), Homebrew kegs (partial), global npm packages (nothing read)"),
         "{line}"
@@ -1027,15 +1061,15 @@ fn a_folder_over_a_cap_is_not_recorded_and_the_reading_says_so() {
 
 #[test]
 fn an_application_that_cannot_be_read_takes_nothing_from_its_folder() {
-    use std::os::unix::fs::PermissionsExt;
     let e = Estate::new("outside-unreadable");
     bundle(&e.app(), "1.0");
     put(&module(&e, "Tiny"), "start();\n");
     e.run();
     let shut = e.app().join("Contents/Resources");
-    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
-    e.run();
-    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let _lock = common::Mode::set(&shut, 0o000);
+        e.run();
+    }
     assert!(e.events().is_empty(), "{:?}", e.events());
     assert_eq!(e.status()["readings"][3]["completeness"], "partial");
 }
@@ -1068,7 +1102,7 @@ fn a_place_of_apps_or_a_packages_file_linked_into_documents_is_not_looked_into_a
     // ~/Applications, or a package's own file, is a link into it. Documents is shut here, as
     // macOS keeps it: a reader that entered it would say "Permission denied" instead, or
     // lose the package's version without a word.
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     let e = Estate::new("linked-guarded");
     let docs = e.home().join("Documents");
     std::fs::create_dir_all(docs.join("Apps/Other.app/Contents")).unwrap();
@@ -1076,9 +1110,10 @@ fn a_place_of_apps_or_a_packages_file_linked_into_documents_is_not_looked_into_a
     package(&e.package(), "1.0");
     std::fs::rename(e.package().join("package.json"), docs.join("package.json")).unwrap();
     symlink(docs.join("package.json"), e.package().join("package.json")).unwrap();
-    std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o000)).unwrap();
-    e.run();
-    std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let _lock = common::Mode::set(&docs, 0o000);
+        e.run();
+    }
     let latest = |kind: &str| -> String {
         e.db()
             .query_row(
@@ -1109,7 +1144,8 @@ fn a_place_of_apps_or_a_packages_file_linked_into_documents_is_not_looked_into_a
         "none|not_given|not looked into: ~/Documents"
     );
     // The words say what was not looked into.
-    let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+    let out = e
+        .immunity()
         .args(["status", "--json", "--store"])
         .arg(e.store())
         .output()
@@ -1184,7 +1220,8 @@ fn package_managers_this_version_does_not_read_are_named_by_kind_as_a_limit_and_
     assert!(!ran.exists(), "a package manager found was run");
 
     let not_covered = || -> Vec<serde_json::Value> {
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        let out = e
+            .immunity()
             .args(["status", "--json", "--store"])
             .arg(e.store())
             .output()
@@ -1230,7 +1267,8 @@ fn package_managers_this_version_does_not_read_are_named_by_kind_as_a_limit_and_
     );
     // A person reads the names once, each quoted as data on the line under the sentence, under
     // what was not judged on this Mac.
-    let said = Command::new(env!("CARGO_BIN_EXE_immunity"))
+    let said = e
+        .immunity()
         .args(["status", "--coverage", "--store"])
         .arg(e.store())
         .output()
@@ -1259,7 +1297,8 @@ fn package_managers_this_version_does_not_read_are_named_by_kind_as_a_limit_and_
         "{said}"
     );
     // A limit of this version: the status itself leaves them out.
-    let status = Command::new(env!("CARGO_BIN_EXE_immunity"))
+    let status = e
+        .immunity()
         .args(["status", "--store"])
         .arg(e.store())
         .output()
@@ -1267,7 +1306,8 @@ fn package_managers_this_version_does_not_read_are_named_by_kind_as_a_limit_and_
     let status = String::from_utf8(status.stdout).unwrap();
     assert!(!status.contains("MacPorts"), "{status}");
     // An agent finds each one by name among what this build has no reader for.
-    let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+    let out = e
+        .immunity()
         .args(["status", "--json", "--store"])
         .arg(e.store())
         .output()
@@ -1692,162 +1732,113 @@ fn a_pipe_with_execute_bits_an_app_keeps_in_its_folder_while_it_runs_is_not_code
 }
 
 #[test]
-fn a_link_with_no_code_extension_to_a_regular_executable_counts_and_naming_another_file_with_it_is_a_change()
- {
-    use std::os::unix::fs::symlink;
-    let e = Estate::new("links-file");
+fn links_and_regular_files_in_an_apps_folder_count_by_target_extension_and_execute_bit() {
+    // Every link classification and regular-file rule tested in one estate:
+    // - A dangling link without a code extension and a plain non-executable file do not count.
+    // - Links to a regular executable, a plain regular file (no execute bit / no code extension),
+    //   a folder, a link with a code extension whatever it leads to, a link whose way enters a
+    //   guarded folder (without looking inside ~/Documents), and links that cannot be followed
+    //   (a loop or path through a file) all count.
+    // - Regular files count by execute bit or code extension (case-insensitively).
+    // - Retargeting a link to another file/folder is a change; materializing a dangling link's
+    //   target as an executable is a file added; replacing an executable with a dangling link is
+    //   a file removed.
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let e = Estate::new("links-all");
     let folder = code_folder(&e);
-    let (one, two) = (e.0.join("elsewhere/one"), e.0.join("elsewhere/two"));
-    executable(&one);
-    executable(&two);
-    symlink(&one, folder.join("helper")).unwrap();
-    e.run();
-    assert!(digest_moved(&e));
-    assert_eq!(added(&e), [entry("helper")]);
-    std::fs::remove_file(folder.join("helper")).unwrap();
-    symlink(&two, folder.join("helper")).unwrap();
-    e.run();
-    assert!(digest_moved(&e));
-}
 
-#[test]
-fn a_link_to_a_regular_file_that_nothing_marks_as_code_counts_and_naming_another_file_with_it_is_a_change()
- {
-    // No execute bit and no code extension: an app can still hand the file to its interpreter.
-    use std::os::unix::fs::symlink;
-    let e = Estate::new("links-plain");
-    let folder = code_folder(&e);
-    let (one, two) = (e.0.join("elsewhere/one.txt"), e.0.join("elsewhere/two.txt"));
-    put(&one, "start();\n");
-    put(&two, "steal();\n");
-    symlink(&one, folder.join("notes")).unwrap();
+    // Pass 1: entries that must NOT count move no digest.
+    let later = e.0.join("elsewhere/later");
+    symlink(&later, folder.join("later")).unwrap();
+    let notes_txt = folder.join("notes.txt");
+    put(&notes_txt, "a\n");
     e.run();
-    assert!(digest_moved(&e));
-    assert_eq!(added(&e), [entry("notes")]);
-    std::fs::remove_file(folder.join("notes")).unwrap();
-    symlink(&two, folder.join("notes")).unwrap();
-    e.run();
-    assert!(digest_moved(&e));
-}
+    assert!(!digest_moved(&e));
 
-#[test]
-fn a_link_to_a_folder_counts_and_naming_another_folder_with_it_is_a_change() {
-    use std::os::unix::fs::symlink;
-    let e = Estate::new("links-folder");
-    let folder = code_folder(&e);
-    let (one, two) = (e.0.join("elsewhere/1.0"), e.0.join("elsewhere/2.0"));
-    std::fs::create_dir_all(&one).unwrap();
-    std::fs::create_dir_all(&two).unwrap();
-    symlink(&one, folder.join("current")).unwrap();
-    e.run();
-    assert!(digest_moved(&e));
-    assert_eq!(added(&e), [entry("current")]);
-    std::fs::remove_file(folder.join("current")).unwrap();
-    symlink(&two, folder.join("current")).unwrap();
-    e.run();
-    assert!(digest_moved(&e));
-}
+    // Pass 2: every link kind that counts, plus regular executable, uppercase code extension,
+    // and a previously plain file gaining an execute bit.
+    let (exec_one, exec_two) = (e.0.join("elsewhere/one"), e.0.join("elsewhere/two"));
+    executable(&exec_one);
+    executable(&exec_two);
+    symlink(&exec_one, folder.join("helper")).unwrap();
 
-#[test]
-fn a_link_with_a_code_extension_counts_whatever_it_leads_to() {
-    use std::os::unix::fs::symlink;
-    let e = Estate::new("links-extension");
-    let folder = code_folder(&e);
+    let (txt_one, txt_two) = (e.0.join("elsewhere/one.txt"), e.0.join("elsewhere/two.txt"));
+    put(&txt_one, "start();\n");
+    put(&txt_two, "steal();\n");
+    symlink(&txt_one, folder.join("notes")).unwrap();
+
+    let (dir_one, dir_two) = (e.0.join("elsewhere/1.0"), e.0.join("elsewhere/2.0"));
+    std::fs::create_dir_all(&dir_one).unwrap();
+    std::fs::create_dir_all(&dir_two).unwrap();
+    symlink(&dir_one, folder.join("current")).unwrap();
+
     put(&e.0.join("elsewhere/notes.txt"), "a\n");
     symlink("nowhere", folder.join("gone.js")).unwrap();
     symlink(e.0.join("elsewhere/notes.txt"), folder.join("text.dylib")).unwrap();
-    e.run();
-    assert!(digest_moved(&e));
-    assert_eq!(added(&e), [entry("gone.js"), entry("text.dylib")]);
-}
 
-#[test]
-fn a_link_that_leads_nowhere_and_later_leads_to_an_executable_is_a_file_added() {
-    use std::os::unix::fs::symlink;
-    let e = Estate::new("links-later");
-    let folder = code_folder(&e);
-    let later = e.0.join("elsewhere/later");
-    symlink(&later, folder.join("helper")).unwrap();
-    e.run();
-    assert!(!digest_moved(&e));
-    executable(&later);
-    e.run();
-    assert!(digest_moved(&e));
-    assert_eq!(added(&e), [entry("helper")]);
-    assert_eq!(e.changed(APP_CODE).0["files"]["added"], 1);
-}
-
-#[test]
-fn a_regular_executable_replaced_by_a_link_that_leads_nowhere_is_a_change() {
-    use std::os::unix::fs::symlink;
-    let e = Estate::new("links-replaced");
-    let folder = code_folder(&e);
-    executable(&folder.join("helper"));
-    e.run();
-    assert!(digest_moved(&e));
-    std::fs::remove_file(folder.join("helper")).unwrap();
-    symlink("nowhere", folder.join("helper")).unwrap();
-    e.run();
-    assert!(digest_moved(&e));
-    let files = e.changed(APP_CODE).0["files"].clone();
-    assert_eq!(files["removed"], 1, "{files}");
-    assert_eq!(files["removed_paths"][0]["path_text"], "helper", "{files}");
-}
-
-#[test]
-fn a_link_whose_way_enters_a_folder_macos_guards_counts_and_that_folder_is_not_entered() {
-    // Nothing is in ~/Documents: looked into, the links would lead nowhere and not count. They
-    // count because the walk stops at the guarded folder without asking what is inside, also
-    // when another link leads there.
-    use std::os::unix::fs::symlink;
-    let e = Estate::new("links-guarded");
-    let folder = code_folder(&e);
     std::fs::create_dir_all(e.home().join("Documents")).unwrap();
-    std::fs::create_dir_all(e.0.join("elsewhere")).unwrap();
     symlink("../home/Documents/tool", e.0.join("elsewhere/to-documents")).unwrap();
     symlink(e.home().join("Documents/tool"), folder.join("tool")).unwrap();
     symlink(e.0.join("elsewhere/to-documents"), folder.join("chain")).unwrap();
-    e.run();
-    assert!(digest_moved(&e));
-    assert_eq!(added(&e), [entry("chain"), entry("tool")]);
-}
 
-#[test]
-fn a_link_that_cannot_be_followed_for_a_reason_other_than_nothing_being_there_counts() {
-    // A loop of links, and a path through a file as if it were a folder: the system does not
-    // say that nothing is there, so the link stays compared.
-    use std::os::unix::fs::symlink;
-    let e = Estate::new("links-unfollowed");
-    let folder = code_folder(&e);
     put(&e.0.join("elsewhere/file"), "a\n");
     symlink(folder.join("loop"), folder.join("loop")).unwrap();
     symlink(e.0.join("elsewhere/file/x"), folder.join("through")).unwrap();
-    e.run();
-    assert!(digest_moved(&e));
-    assert_eq!(added(&e), [entry("loop"), entry("through")]);
-}
 
-#[test]
-fn a_regular_file_counts_by_its_execute_bit_and_its_extension_exactly_as_before() {
-    use std::os::unix::fs::PermissionsExt;
-    let e = Estate::new("links-regular");
-    let folder = code_folder(&e);
-    put(&folder.join("notes.txt"), "a\n");
-    e.run();
-    assert!(!digest_moved(&e));
-    executable(&folder.join("tool"));
-    e.run();
-    assert!(digest_moved(&e));
-    assert_eq!(added(&e), [entry("tool")]);
+    executable(&folder.join("regular_exec"));
     put(&folder.join("lib.DYLIB"), "x");
+    std::fs::set_permissions(&notes_txt, std::fs::Permissions::from_mode(0o744)).unwrap();
+
     e.run();
     assert!(digest_moved(&e));
-    assert_eq!(added(&e), [entry("lib.DYLIB")]);
-    let notes = folder.join("notes.txt");
-    std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o744)).unwrap();
+    assert_eq!(
+        added(&e),
+        [
+            entry("chain"),
+            entry("current"),
+            entry("gone.js"),
+            entry("helper"),
+            entry("lib.DYLIB"),
+            entry("loop"),
+            entry("notes"),
+            entry("notes.txt"),
+            entry("regular_exec"),
+            entry("text.dylib"),
+            entry("through"),
+            entry("tool"),
+        ]
+    );
+
+    // Pass 3: retarget links to other files/folders, materialize `later`, and replace a regular
+    // executable with a dangling link.
+    std::fs::remove_file(folder.join("helper")).unwrap();
+    symlink(&exec_two, folder.join("helper")).unwrap();
+    std::fs::remove_file(folder.join("notes")).unwrap();
+    symlink(&txt_two, folder.join("notes")).unwrap();
+    std::fs::remove_file(folder.join("current")).unwrap();
+    symlink(&dir_two, folder.join("current")).unwrap();
+    executable(&later);
+    std::fs::remove_file(folder.join("regular_exec")).unwrap();
+    symlink("nowhere", folder.join("regular_exec")).unwrap();
+
     e.run();
     assert!(digest_moved(&e));
-    assert_eq!(added(&e), [entry("notes.txt")]);
+    let files = e.changed(APP_CODE).0["files"].clone();
+    let paths_of = |key: &str| -> Vec<String> {
+        files[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["path_text"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(paths_of("added_paths"), ["later"], "{files}");
+    assert_eq!(paths_of("removed_paths"), ["regular_exec"], "{files}");
+    assert_eq!(
+        paths_of("changed_paths"),
+        ["current", "helper", "notes"],
+        "{files}"
+    );
 }
 
 #[test]
@@ -1890,8 +1881,8 @@ fn names_that_went_from_a_things_own_folder_are_told_one_by_one_as_data_in_the_m
         "{text}"
     );
     assert!(!text.contains("\"./\""), "{text}");
-    let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-        .env("HOME", e.home())
+    let out = e
+        .immunity()
         .args(["view", "--no-open", "--store"])
         .arg(e.store())
         .output()

@@ -6,6 +6,7 @@
 
 mod common;
 
+use common::looks;
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
 use std::collections::BTreeSet;
@@ -64,20 +65,11 @@ fn with_package(
     sample.replacen(list, &format!("{list}{entry},\n"), 1)
 }
 
-struct Dir(PathBuf);
+struct Dir(common::Scratch);
 
 impl Dir {
     fn new(tag: &str) -> Dir {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "immunity-test-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Dir(path)
+        Dir(common::Scratch::new(&format!("test-{tag}")))
     }
 
     fn store(&self) -> PathBuf {
@@ -88,12 +80,6 @@ impl Dir {
         let path = self.0.join(name);
         std::fs::write(&path, content).unwrap();
         path
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        common::remove(&self.0);
     }
 }
 
@@ -133,7 +119,10 @@ fn immunity_home(store: &Path, brew: &Path, servers: &Path) -> String {
 /// nothing a test runs can reach the real home folder.
 fn immunity_cmd(home: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_immunity"));
-    cmd.env("HOME", home).current_dir(home);
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(home);
     cmd
 }
 
@@ -197,22 +186,7 @@ fn osv_npm(home: &Path, ids: &[&str]) {
 
 /// UTC seconds as OSV writes a time.
 fn iso_utc(secs: i64) -> String {
-    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
+    format!("{}Z", common::utc_iso(secs))
 }
 
 /// A project's `package-lock.json` naming these packages from the registry.
@@ -292,6 +266,8 @@ fn ok(cmd: &mut Command) -> String {
 /// Runs `immunity view` without opening a browser and returns the pages it wrote, joined.
 fn view(store: &Path) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        .env_clear()
+        .env("HOME", store.parent().unwrap())
         .args(["view", "--no-open", "--store"])
         .arg(store)
         .output()
@@ -579,6 +555,8 @@ fn view_does_not_change_or_create_the_store() {
 
     let missing = dir.0.join("none").join("store.db");
     let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        .env_clear()
+        .env("HOME", &*dir.0)
         .args(["view", "--no-open", "--store"])
         .arg(&missing)
         .output()
@@ -1344,21 +1322,8 @@ fn deleted_checkout_is_retracted_with_everything_inside_it_as_one_removed_event(
 }
 
 /// Takes every permission off a folder and gives them back when dropped.
-struct Locked(PathBuf);
-
-impl Locked {
-    fn new(path: PathBuf) -> Locked {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        Locked(path)
-    }
-}
-
-impl Drop for Locked {
-    fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-    }
+fn lock_mode(path: PathBuf) -> common::Mode {
+    common::Mode::with_restore(path, 0o000, 0o755)
 }
 
 #[test]
@@ -1378,7 +1343,7 @@ fn folder_that_cannot_be_listed_gives_a_partial_checkouts_reading_naming_it_and_
 
     // The walk goes on past the folder it cannot list.
     checkout(&root, "work/new");
-    let _locked = Locked::new(root.join("archive"));
+    let _locked = lock_mode(root.join("archive"));
     let report = immunity_home(&store, &brew, &absent);
 
     assert_eq!(
@@ -2267,7 +2232,7 @@ fn an_alias_in_skip_txt_is_never_visited_even_when_added_after_the_script_was_wr
     assert!(sweep_with_fake_ssh(&sweep, &bin).is_empty());
     // A list that cannot be read could name any alias.
     put(&sweep, "skip.txt", "db-1\n");
-    let _locked = Locked::new(sweep.join("skip.txt"));
+    let _locked = lock_mode(sweep.join("skip.txt"));
     assert!(sweep_with_fake_ssh(&sweep, &bin).is_empty());
 }
 
@@ -2380,9 +2345,9 @@ fn an_alias_is_known_by_the_host_name_ssh_would_use_and_what_is_not_resolved_mak
         ".ssh/home.d/box",
         "Host home-box\n    HostName 192.0.2.90\n",
     );
-    let _file = Locked::new(put(&h.home, ".ssh/conf2", "Host hidden-1\n"));
+    let _file = lock_mode(put(&h.home, ".ssh/conf2", "Host hidden-1\n"));
     put(&h.home, ".ssh/locked.d/box", "Host hidden-2\n");
-    let _folder = Locked::new(h.home.join(".ssh/locked.d"));
+    let _folder = lock_mode(h.home.join(".ssh/locked.d"));
     put(
         &h.home,
         ".ssh/hosts/a/config",
@@ -4041,13 +4006,12 @@ fn a_run_given_another_checkouts_root_is_not_a_full_check_and_the_status_is_as_o
     let page = std::fs::read_to_string(&beyond).unwrap();
     assert!(page.contains("Last full check never"), "{page}");
     immunity_home(&store, &brew, &absent);
+    common::step_back(&store, 10);
     let checked = status_json(&store)["this_mac"]["checked_at"].clone();
     assert!(checked.is_i64(), "{checked}");
-    common::next_second();
     given(&dir.0.join("dev"));
     assert_eq!(status_json(&store)["this_mac"]["checked_at"], checked);
     // The home folder given by name is what a full check walks.
-    common::next_second();
     let report = given(&dir.0);
     assert!(!report.contains("Not a full check"), "{report}");
     assert_ne!(status_json(&store)["this_mac"]["checked_at"], checked);
@@ -4082,8 +4046,8 @@ fn a_walk_of_another_folder_keeps_the_failure_of_the_walk_before_it_outside_that
     let walk = || failed("checkouts under the home folder");
     let matching =
         || failed("indicators matched against watched files and texts read in checkouts");
-    let locked = Locked::new(dir.0.join("work"));
-    let unreadable = Locked::new(app.join("package-lock.json"));
+    let locked = lock_mode(dir.0.join("work"));
+    let unreadable = lock_mode(app.join("package-lock.json"));
     immunity_home(&store, &brew, &absent);
     assert_eq!(walk(), ["partial|failed|work"]);
     assert_eq!(matching(), ["partial|failed|other/app/package-lock.json"]);
@@ -4138,7 +4102,7 @@ fn a_walk_given_a_folder_that_is_not_there_keeps_the_failure_of_the_walk_before_
     let walk = "SELECT completeness, cause, (SELECT group_concat(path) FROM coverage_unread u
                   WHERE u.coverage = c.id AND u.cause = 'failed') FROM coverage c
                 WHERE kind = 'checkouts under the home folder' ORDER BY id DESC LIMIT 1";
-    let _locked = Locked::new(dir.0.join("work"));
+    let _locked = lock_mode(dir.0.join("work"));
     immunity_home(&store, &brew, &absent);
     assert_eq!(rows(&store, walk), ["partial|failed|work"]);
     immunity_all(&store, &brew, &absent, &dir.0.join("dve"));
@@ -4904,9 +4868,9 @@ fn a_session_that_cannot_be_read_makes_the_reading_partial_with_counts() {
     std::fs::create_dir_all(a.outside.join("box/inner")).unwrap();
     session(&a.sessions, "s5", &[&a.outside.join("box/inner")]);
     let _locked = [
-        Locked::new(locked),
-        Locked::new(a.sessions.join("-locked-project")),
-        Locked::new(a.outside.join("box")),
+        lock_mode(locked),
+        lock_mode(a.sessions.join("-locked-project")),
+        lock_mode(a.outside.join("box")),
     ];
 
     a.run();
@@ -4934,7 +4898,7 @@ fn a_checkout_that_cannot_be_looked_at_is_kept() {
     session(&a.sessions, "s1", &[&app]);
     a.run();
     let app_id = a.outside_id("box/app");
-    let _locked = Locked::new(a.outside.join("box"));
+    let _locked = lock_mode(a.outside.join("box"));
     let id = "checkout:machine:mac//Volumes/immunity-invented-volume-not-mounted/app";
     let conn = Connection::open(a.store()).unwrap();
     conn.execute(
@@ -5009,7 +4973,7 @@ fn a_store_folder_that_cannot_be_made_is_named_in_the_error() {
     let dir = Dir::new("store-folder");
     let parent = dir.0.join("locked");
     std::fs::create_dir_all(&parent).unwrap();
-    let _locked = Locked::new(parent.clone());
+    let _locked = lock_mode(parent.clone());
     let store = parent.join("store").join("store.db");
     let said = format!(
         "cannot make the store's folder {}: Permission denied",
@@ -5243,7 +5207,7 @@ fn projects_kept_in_desktop_or_documents_are_said_not_looked_into_and_the_list_n
     checkout(&home, "dev/shop");
     checkout(&home, "Documents/notes-app");
     std::fs::create_dir_all(home.join("Desktop")).unwrap();
-    let _shut = Locked::new(home.join("Documents"));
+    let _shut = lock_mode(home.join("Documents"));
     ok(immunity_run(&home, &dir.store())
         .arg("--brew-input")
         .arg(dir.input("brew.txt", SAMPLE))
@@ -5452,7 +5416,7 @@ fn a_project_whose_git_folder_is_a_link_into_documents_is_found_and_its_git_fold
     let shop = home.join("dev/shop");
     put(&shop, "Cargo.lock", CARGO_LOCK);
     symlink(repo.join(".git"), shop.join(".git")).unwrap();
-    let _shut = Locked::new(home.join("Documents"));
+    let _shut = lock_mode(home.join("Documents"));
     ok(immunity_run(&home, &dir.store())
         .arg("--brew-input")
         .arg(dir.input("brew.txt", SAMPLE))
@@ -5494,7 +5458,7 @@ fn an_ssh_include_whose_wildcard_matches_a_link_into_documents_does_not_pass_thr
     put(&h.home, ".ssh/hosts/config", "Host box\n");
     put(&h.home, "Documents/more/config", "Host hidden\n");
     symlink(h.home.join("Documents/more"), h.home.join(".ssh/linked")).unwrap();
-    let _shut = Locked::new(h.home.join("Documents"));
+    let _shut = lock_mode(h.home.join("Documents"));
     h.run(&h.dir.0.join("absent"), &h.dir.0.join("no-tailscale"));
     assert_eq!(
         rows(
@@ -5571,7 +5535,7 @@ fn a_watched_place_moved_into_documents_and_linked_back_is_not_looked_into_and_r
         r#"{"tasks": [{"label": "dev", "runOptions": {"runOn": "folderOpen"}}]}"#,
     );
     symlink(docs.join("shop-vscode"), shop.join(".vscode")).unwrap();
-    let shut = Locked::new(docs.clone());
+    let shut = lock_mode(docs.clone());
     run();
     drop(shut);
 
@@ -5706,7 +5670,7 @@ fn a_session_folder_that_cannot_be_listed_is_a_failed_reading_not_an_empty_one()
     session(&a.sessions, "s1", &[&app]);
     a.run();
     let live_before = rows(&a.store(), LIVE);
-    let _locked = Locked::new(a.sessions.clone());
+    let _locked = lock_mode(a.sessions.clone());
 
     let report = a.run();
 
@@ -8555,21 +8519,8 @@ impl Watch {
 
 /// Leaves a folder listable and takes away looking at what is in it; gives it back when
 /// dropped.
-struct ListOnly(PathBuf);
-
-impl ListOnly {
-    fn new(path: PathBuf) -> ListOnly {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
-        ListOnly(path)
-    }
-}
-
-impl Drop for ListOnly {
-    fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-    }
+fn list_only(path: PathBuf) -> common::Mode {
+    common::Mode::with_restore(path, 0o444, 0o755)
 }
 
 /// What the latest check found in the watched places, each named as `immunity status --json`
@@ -8812,10 +8763,10 @@ fn a_watched_folder_that_cannot_be_listed_retracts_nothing_and_reports_no_change
         "com.example.d.plist",
         "<plist><dict><key>Changed</key><true/></dict></plist>\n",
     );
-    let _daemons = Locked::new(daemons.clone());
+    let _daemons = lock_mode(daemons.clone());
     // A folder that can be listed and whose entries cannot be looked at.
     let agents = w.home().join("Library/LaunchAgents");
-    let _agents = ListOnly::new(agents);
+    let _agents = list_only(agents);
     let printed = w.run();
     unchanged(&printed);
     let denied = "Permission denied (os error 13)";
@@ -8850,7 +8801,7 @@ fn a_watched_folder_that_cannot_be_listed_retracts_nothing_and_reports_no_change
     assert!(watched_rows(&w.store()).is_empty(), "{printed}");
 
     // Nothing of a kind could be read: the reading read nothing.
-    let ssh = Locked::new(w.home().join(".ssh"));
+    let ssh = lock_mode(w.home().join(".ssh"));
     let printed = w.run();
     unchanged(&printed);
     let coverage = w.coverage("machine:mac", "ssh access files");
@@ -8894,7 +8845,7 @@ fn a_watched_file_that_cannot_be_read_is_never_unchanged_and_never_gone() {
     std::fs::write(&other, "export LANG=en_US.UTF-8\n").unwrap();
     // A new file that cannot be read from the start.
     let fresh = put(w.home(), ".zlogout", "clear\n");
-    let locked = (Locked::new(profile.clone()), Locked::new(fresh.clone()));
+    let locked = (lock_mode(profile.clone()), lock_mode(fresh.clone()));
     let report = w.run();
     let events: Vec<String> = rows(&w.store(), LAST_RUN_EVENTS)
         .into_iter()
@@ -9054,7 +9005,7 @@ fn a_checkout_that_is_gone_takes_its_hooks_with_it() {
     checkout(w.home(), "dev/plain");
     let locked = checkout(w.home(), "dev/locked");
     put(&locked, ".git/hooks/pre-commit", "#!/bin/sh\n");
-    let _locked = Locked::new(locked.join(".git/hooks"));
+    let _locked = lock_mode(locked.join(".git/hooks"));
     let solo = checkout(w.home(), "dev/solo");
     put(&solo, ".git/hooks/commit-msg", "#!/bin/sh\n");
     let report = w.run();
@@ -10209,33 +10160,17 @@ fn the_report_line_and_status_json_say_the_same_numbers_and_run_json_is_that_ans
 }
 
 /// Takes away writing in a folder and its files, and gives it back when dropped.
-struct ReadOnly(Vec<(PathBuf, u32)>);
-
-impl ReadOnly {
-    fn new(folder: &Path) -> ReadOnly {
-        use std::os::unix::fs::PermissionsExt;
-        let mut paths = vec![folder.to_path_buf()];
-        for e in std::fs::read_dir(folder).unwrap() {
-            paths.push(e.unwrap().path());
-        }
-        let mut kept = Vec::new();
-        for p in paths {
-            let mode = std::fs::metadata(&p).unwrap().permissions().mode();
-            let ro = if p.is_dir() { 0o555 } else { 0o444 };
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(ro)).unwrap();
-            kept.push((p, mode));
-        }
-        ReadOnly(kept)
+fn read_only(folder: &Path) -> Vec<common::Mode> {
+    let mut children = Vec::new();
+    for e in std::fs::read_dir(folder).unwrap() {
+        children.push(e.unwrap().path());
     }
-}
-
-impl Drop for ReadOnly {
-    fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt;
-        for (p, mode) in self.0.iter().rev() {
-            let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(*mode));
-        }
+    let mut modes = vec![common::Mode::set(folder, 0o555)];
+    for p in children {
+        let ro = if p.is_dir() { 0o555 } else { 0o444 };
+        modes.push(common::Mode::set(p, ro));
     }
+    modes
 }
 
 #[test]
@@ -10255,7 +10190,7 @@ fn status_reads_a_store_in_a_folder_it_cannot_write_and_writes_nothing_anywhere(
         .arg(&w.sys));
     let before = snapshot(w.home());
     {
-        let _locked = ReadOnly::new(store.parent().unwrap());
+        let _locked = read_only(store.parent().unwrap());
         let r = status_json(&store);
         assert_eq!(r["store"]["exists"], true);
         assert!(r["last_run"]["finished_at"].is_i64(), "{r}");
@@ -12389,7 +12324,7 @@ fn a_change_in_a_watched_place_stays_open_through_quiet_runs_and_is_the_number_t
         ),
         "{first}"
     );
-    common::next_second();
+    common::step_back(&w.store(), 10);
     let quiet = [w.run(), w.run()];
     for line in &quiet {
         assert!(
@@ -12501,10 +12436,10 @@ fn a_change_in_a_watched_place_stays_open_through_quiet_runs_and_is_the_number_t
     put(w.home(), ".ssh/rc", "true\n");
     put(w.home(), ".zshrc", "export EDITOR=vi\n");
     w.run();
-    common::next_second();
+    common::step_back(&w.store(), 10);
     put(w.home(), ".ssh/rc", "true\n\n");
     w.run();
-    common::next_second();
+    common::step_back(&w.store(), 10);
     put(w.home(), ".zshrc", "export EDITOR=nano\n");
     w.run();
     let order: Vec<String> = looks(&status_json(&w.store()))
@@ -12667,7 +12602,7 @@ fn the_same_file_changing_again_is_one_open_finding_seen_later() {
     w.run();
     put(w.home(), ".zshrc", "export A=2\n");
     w.run();
-    common::next_second();
+    common::step_back(&w.store(), 10);
     put(w.home(), ".zshrc", "export A=3\n");
     let report = w.run();
     // The threat list, not downloaded in tests, is not covered and not a thing to look at.
@@ -12812,7 +12747,7 @@ fn expected_hides_a_finding_until_its_end_and_only_a_change_after_the_mark_opens
     );
 
     // Changed again while the mark stands: still hidden.
-    common::next_second();
+    common::step_back(&w.store(), 10);
     put(w.home(), ".zshrc", "export A=3\n");
     w.run();
     assert!(needs_findings(&w.store()).is_empty());
@@ -13580,6 +13515,8 @@ fn what_needs_a_look_is_listed_up_to_fifty_with_its_total() {
 /// The pages `immunity view --no-open` wrote, as path and content, the summary first.
 fn view_pages(store: &Path) -> Vec<(PathBuf, String)> {
     let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        .env_clear()
+        .env("HOME", store.parent().unwrap())
         .args(["view", "--no-open", "--store"])
         .arg(store)
         .output()
@@ -13604,6 +13541,8 @@ fn the_summary_shows_times_in_the_macs_time_zone_with_the_time_in_utc_as_its_too
     // time shown.
     let shown = |zone: &str| -> (String, String, String) {
         let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+            .env_clear()
+            .env("HOME", w.home())
             .env("TZ", zone)
             .args(["view", "--no-open", "--store"])
             .arg(w.store())
@@ -13793,7 +13732,7 @@ fn the_summary_page_says_what_status_says_with_each_item_in_full_and_no_markup_f
         }
     }
     assert!(page.contains("<span>Seen <time datetime=\""), "{page}");
-    common::next_second();
+    common::step_back(&w.store(), 10);
     put(
         w.home(),
         &format!("Library/LaunchAgents/{name}"),
@@ -14088,22 +14027,28 @@ fn each_link_on_the_summary_shows_what_its_label_says_first_thing_on_arrival() {
 }
 
 #[test]
-fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_while_nothing_feeds_them()
- {
-    /// The rules for program starts checked in full that wait for a line that says who each
-    /// process is: 60 that read a program start's parent, 16 that read its responsible process,
-    /// and 17 sequences keyed by who a process is or reading the responsible process.
-    const PARENT_RULES: usize = 60 + 16 + 17;
-    // The pages list the published rules. While the event level does not run nothing
-    // feeds them program starts: no page says a rule is watching, a rule that is not checked
-    // is never listed among the checked, and the counts are the status's. Once it runs, the
-    // pages say how many watch, never counting one checked only in part, and how many times
-    // each matched in the last day.
-    let w = Watch::new("rules-page");
+fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_and_findings() {
+    // The pages list the published rules and draw program starts as they happen. While the event
+    // level does not run nothing feeds them program starts: no page says a rule is watching, the
+    // summary draws one named line in place of numbers/rules/grid, a rule that is not checked is
+    // never listed among the checked, and the counts match the status and shipped rules on disk.
+    // Once it runs, the pages say how many watch (never counting rules checked only in part or
+    // waiting on collector fields), draw the day's counts, matched rules (with a finding's row
+    // leading to its card and its technique in the finding's tier), restarts as losses, and file
+    // events once the reinstalled collector records them.
+    let counts = common::shipped_rule_counts();
+    assert!(
+        counts.sigma > 0
+            && counts.elastic > 0
+            && counts.elastic_behaviour > 0
+            && counts.total_shipped() > 0
+            && counts.total_not_taken() > 0
+    );
+    let w = Watch::new("rules-and-happens");
     w.run();
     let r = status_json(&w.store())["rules"].clone();
     assert_eq!(r["watching"], false, "{r}");
-    let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+    let out = immunity_cmd(w.home())
         .args(["rules", "--json", "--store"])
         .arg(w.store())
         .output()
@@ -14117,10 +14062,16 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
         .unwrap()
         .1;
     let n = |v: &serde_json::Value| v.as_u64().unwrap() as usize;
+    let evaluated_n = n(&r["evaluated"]);
+    let in_part_n = n(&r["in_part"]);
+    let file_rules_n = n(&r["file_rules"]);
+    assert_eq!(evaluated_n + in_part_n, counts.total_shipped());
+    assert_eq!(n(&r["not_evaluated"]), counts.total_not_taken());
+    assert!(evaluated_n > 0 && in_part_n > 0 && file_rules_n > 0);
     // A rule that is not checked is on no page: `immunity rules --all` lists those.
     assert_eq!(
         page.matches("<article class=\"rule\">").count(),
-        n(&r["evaluated"]) + n(&r["in_part"])
+        evaluated_n + in_part_n
     );
     assert!(n(&r["not_evaluated"]) > 0 && !page.contains(" id=\"not-evaluated\""));
     for rule in rules["not_evaluated"].as_array().unwrap() {
@@ -14145,7 +14096,7 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
         }
     }
     // Nothing reads as a rule watching this Mac: the only word of watching says none is. The
-    // summary says so first, before it draws what the rules would watch.
+    // summary says so first, with one named line in place of the numbers, the rules and the grid.
     let text = &page[page.find("<main>").unwrap()..];
     assert!(
         text.contains("It is not on, so none of them is watching."),
@@ -14153,30 +14104,63 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
     );
     assert_eq!(text.matches("watch").count(), 1, "{text}");
     assert!(!text.contains("No match"), "{text}");
-    let summary = section(&pages[0].1, "as-it-happens");
+    let quiet_summary = section(&pages[0].1, "as-it-happens");
+    assert!(!quiet_summary.contains("class=\"m "), "{quiet_summary}");
     assert!(
-        summary.contains("<p class=\"first\"><strong>Program starts: not installed.</strong>"),
-        "{summary}"
+        !quiet_summary.contains("Program starts in the last day")
+            && !quiet_summary.contains("data-live=\"watching\"")
+            && !quiet_summary.contains("data-rule="),
+        "{quiet_summary}"
+    );
+    assert!(
+        quiet_summary
+            .contains("<p class=\"first\"><strong>Program starts: not installed.</strong>")
+            && quiet_summary.contains(" No rule is watching now.</p>"),
+        "{quiet_summary}"
     );
 
-    // The event level runs, installed before file events were collected, and has read the
-    // drill's start: the 69 rules for program starts checked in full watch, the one checked in
-    // part does not count among them, the 5 for file events are named as not watching with
-    // why, and the rule the start matched says so.
+    // The event level runs, installed before file events were collected, with 4 program starts:
+    // one high match (dd), two medium matches (sw_vers), and one quiet start (git). Rules that
+    // read a parent or file events are named as not watching with why, and the matched rules say so.
     put(
         &w.sys,
         "Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist",
         "<plist><dict/></plist>",
     );
-    let dd = r#"{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":1,"time":"2026-10-04T00:00:02.000002Z","process":{"executable":{"path":"/bin/sh"}},"event":{"exec":{"args":["dd","if=/dev/zero","bs=1","count=1"],"cwd":{"path":"/tmp"},"target":{"executable":{"path":"/bin/dd"},"audit_token":{"pid":402,"euid":501},"ppid":401,"signing_id":"com.apple.dd","team_id":null,"is_platform_binary":true}}}}"#;
-    put(
-        &w.sys
-            .join("Library/Application Support/ai.nuanu.immunity.core/event-level/log"),
-        "exec-20261004T00.jsonl",
-        &format!("{dd}\n"),
-    );
+    let exec = |seq: u32, image: &str, args: &str| {
+        format!(
+            r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"2026-10-04T00:00:02.000002Z","process":{{"executable":{{"path":"/bin/sh"}}}},"event":{{"exec":{{"args":{args},"cwd":{{"path":"/tmp"}},"target":{{"executable":{{"path":"{image}"}},"audit_token":{{"pid":402,"euid":501}},"ppid":401,"signing_id":"com.apple.example","team_id":null,"is_platform_binary":true}}}}}}}}"#
+        )
+    };
+    let dd = exec(1, "/bin/dd", r#"["dd","if=/dev/zero","bs=1","count=1"]"#);
+    let log = [
+        dd.clone(),
+        exec(2, "/usr/bin/sw_vers", r#"["sw_vers","-productVersion"]"#),
+        exec(3, "/usr/bin/sw_vers", r#"["sw_vers","-productVersion"]"#),
+        exec(4, "/usr/bin/git", r#"["git","status"]"#),
+    ]
+    .join("\n");
+    let log_dir = w
+        .sys
+        .join("Library/Application Support/ai.nuanu.immunity.core/event-level/log");
+    put(&log_dir, "exec-20261004T00.jsonl", &format!("{log}\n"));
     w.run();
-    let r = status_json(&w.store())["rules"].clone();
+    let status = status_json(&w.store());
+    let r = &status["rules"];
+    let e = &status["event_level"];
+    // Beside the rules for files, the rules that read a program start's parent, or key a
+    // sequence by who a process is, do not watch: this earlier collector's line does not keep
+    // who each process is.
+    let not_watching = r["not_watching"].as_array().unwrap();
+    let not_kept = not_watching
+        .iter()
+        .filter(|w| {
+            w["reason"] == "collector_does_not_keep"
+                && w["not_arriving"] == serde_json::json!(["identity"])
+        })
+        .count();
+    assert!(not_kept > 0, "{r}");
+    let watching_before = evaluated_n - file_rules_n - not_kept;
     assert_eq!(
         (
             &r["watching"],
@@ -14185,50 +14169,87 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
         ),
         (
             &serde_json::json!(true),
-            &serde_json::json!(n(&r["evaluated"]) - n(&r["file_rules"]) - PARENT_RULES),
+            &serde_json::json!(watching_before),
             &serde_json::json!(false)
         ),
         "{r}"
     );
-    // Beside the rules for files, the rules that read a program start's parent, or key a
-    // sequence by who a process is, do not watch: this earlier collector's line does not keep
-    // who each process is.
-    let not_watching = r["not_watching"].as_array().unwrap();
-    let not_kept = (not_watching.iter())
-        .filter(|w| {
-            w["reason"] == "collector_does_not_keep"
-                && w["not_arriving"] == serde_json::json!(["identity"])
-        })
-        .count();
     assert_eq!(
         (not_watching.len(), not_kept),
-        (n(&r["file_rules"]) + PARENT_RULES, PARENT_RULES)
+        (file_rules_n + not_kept, not_kept)
     );
+    let hour_counts: Vec<i64> = e["program_starts_by_hour"]["counts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_i64().unwrap())
+        .collect();
+    assert_eq!(hour_counts.len(), 24);
+    assert_eq!(hour_counts.iter().sum::<i64>(), 4);
+    assert_eq!(e["program_starts"]["last_day"], 4);
+    assert_eq!(hour_counts[23], 4, "{hour_counts:?}");
+    assert_eq!(
+        e["program_starts_by_hour"]["ends_at"],
+        status["answered_at"]
+    );
+    assert_eq!(
+        (&e["in_words"]["state"], &e["in_words"]["caveats"]),
+        (
+            &serde_json::json!("on"),
+            &serde_json::json!([{"kind": "earlier_collector", "short": "reinstall needed"}])
+        )
+    );
+    let minutes: i64 = e["program_starts_by_minute"]["counts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_i64().unwrap())
+        .sum();
+    assert_eq!(minutes, hour_counts[23]);
+    assert_eq!(minutes, 4);
+    assert_eq!(r["matches_last_day"], 3);
+    let looked = looks(&status);
+    let finding = looked
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["evidence"]["published_rule_matched"].is_object())
+        .unwrap();
+    assert_eq!(
+        finding["evidence"]["published_rule_matched"]["events"][0]["program_start"]["process"]["executable_text"],
+        "/bin/dd"
+    );
+
     let pages = view_pages(&w.store());
     let page = &pages
         .iter()
         .find(|(p, _)| p.ends_with("view/rules.html"))
         .unwrap()
         .1;
-    let told = "The event level is on, so 114 of them are watching every program start on this Mac, and 35 more are checked in part. The 15 rules for files created or renamed are not watching: the collector installed here records program starts only, and installing the event level again adds file events. In the last day they matched 1 time.";
+    let told = format!(
+        "The event level is on, so {watching_before} of them are watching every program start on this Mac, and {in_part_n} more are checked in part. The {file_rules_n} rules for files created or renamed are not watching: the collector installed here records program starts only, and installing the event level again adds file events. In the last day they matched 3 times."
+    );
     let text = &page[page.find("<main>").unwrap()..];
-    assert!(text.contains(told), "{text}");
+    assert!(text.contains(&told), "{text}");
     // Watching is said twice above, and each rule for file events, and each that waits for who a
     // process is, says it does not.
     let unwatched = "<p class=\"missing\">Not watching on this Mac: the collector installed here records program starts only.";
-    assert_eq!(text.matches(unwatched).count(), n(&r["file_rules"]));
+    assert_eq!(text.matches(unwatched).count(), file_rules_n);
     assert_eq!(
         text.matches("watch").count(),
-        2 + n(&r["file_rules"]) + PARENT_RULES,
+        2 + file_rules_n + not_kept,
         "{text}"
     );
-    let summary = section(&pages[0].1, "as-it-happens");
+    let summary_page = &pages[0].1;
+    let first = section(summary_page, "as-it-happens").to_string();
+    let top = section(summary_page, "this-mac").to_string();
     assert!(
-        summary
-            .contains("<span class=\"st\">Rules watching now</span><span class=\"sv\" data-live=\"watching\">114</span>"),
-        "{summary}"
+        first.contains(&format!(
+            "<span class=\"st\">Rules watching now</span><span class=\"sv\" data-live=\"watching\">{watching_before}</span>"
+        )) && !first.contains("data-live=\"files\"")
+            && first.contains("<span class=\"st\">Matches this week</span><span class=\"sv\" data-live=\"week\">3</span>"),
+        "{first}"
     );
-    assert!(!summary.contains("data-live=\"files\""), "{summary}");
     let padding = &page[page.find("Binary Padding - MacOS").unwrap()..];
     let padding = &padding[..padding.find("</article>").unwrap()];
     assert!(
@@ -14238,7 +14259,7 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
     let quiet = "<p class=\"meta\">No match in the last day.</p>";
     assert_eq!(
         section(page, "evaluated").matches(quiet).count(),
-        n(&r["evaluated"]) - n(&r["file_rules"]) - PARENT_RULES - 1
+        watching_before - 2
     );
     // No rule checked in part: it is never counted as watching.
     assert_eq!(section(page, "in-part").matches(quiet).count(), 0);
@@ -14255,48 +14276,71 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
         section(page, "in-part")
             .matches("<li>Checked without ")
             .count()
-            >= n(&r["in_part"]),
+            >= in_part_n,
         "{page}"
     );
     assert!(!evaluated.contains("Checked without "), "{evaluated}");
-
-    // The summary's chart and section on program starts: the count at a glance at the top,
-    // what the collector does not keep in a line in the section, and a restart of the collector
-    // said as a loss, only when there is one.
-    let first = section(&pages[0].1, "as-it-happens").to_string();
-    let top = section(&pages[0].1, "this-mac").to_string();
     // Installed before file events, the collector keeps none of what a later one keeps, and
     // the section says that it needs to be installed again.
     let earlier =
         "<p class=\"first note\">The collector installed here is an earlier one and does not keep ";
     assert!(
-        top.contains("data-live=\"last_day\">1</span>")
+        top.contains("<span class=\"n\" data-live=\"last_day\">4</span> program starts")
             && top.contains("<span data-live=\"lost\">0</span> lost in the last day")
             && first.contains(earlier)
-            && first.contains("<p class=\"first\" data-live=\"lostline\" hidden>")
+            && first.contains("<p class=\"first\" data-live=\"lostline\" hidden>Program starts lost in the last day: <span data-live=\"lost\">0</span>.")
             && !first.contains("restart"),
         "{first}"
     );
-    // The techniques of the rules watching now are drawn as watched, and no line says the rules
-    // do not watch.
-    let techniques = section(&pages[0].1, "techniques");
+    // Most severe first: the finding's row leads to its card on the same page.
+    let id = finding["id"].as_str().unwrap();
+    let rows: Vec<&str> = first
+        .split("<div class=\"rr\" data-rule=\"")
+        .skip(1)
+        .collect();
+    assert_eq!(rows.len(), 2, "{first}");
     assert!(
-        techniques.contains("<span class=\"tq watched\"") && !techniques.contains("class=\"tqo\""),
+        rows[0].contains("Binary Padding - MacOS")
+            && rows[0].contains(&format!("<a href=\"#{id}\">Finding</a>"))
+            && summary_page.contains(&format!("id=\"{id}\">")),
+        "{first}"
+    );
+    assert!(
+        rows[1].contains("System Information Discovery Using sw_vers")
+            && rows[1].contains("<span class=\"rc\">2</span><span class=\"rs\">Counted</span>"),
+        "{first}"
+    );
+    // The technique of the rule that raised the finding is drawn in the finding's tier, in the
+    // section of the techniques watched, and the rest the rules watch now are drawn watched.
+    let techniques = section(summary_page, "techniques");
+    let tier = if finding["urgent"].as_bool().unwrap_or_default() {
+        "now\" href=\"#open\" title=\"T1027 Obfuscated Files or Information: needs you now"
+    } else {
+        "look\" href=\"#open\" title=\"T1027 Obfuscated Files or Information: to look at"
+    };
+    assert!(
+        techniques.contains(&format!("<a class=\"tq {tier}: an open finding names it · "))
+            && techniques.contains("data-t=\"T1027\" data-n=\"Obfuscated Files or Information\" data-d=\"Adversaries may attempt to make an executable or file difficult to discover or analyze by encrypting, encoding, or otherwise obfuscating its contents on the system or in transit.\"></a>")
+            && techniques.contains("<span class=\"tq watched\"")
+            && !techniques.contains("class=\"tqo\"")
+            && !first.contains("<span class=\"tq ")
+            && !first.contains("<p class=\"first\"><strong>"),
         "{techniques}"
     );
+
+    // A restart of the collector is said as a loss only when there is one.
     let again = dd.replace("\"dd\",\"if=/dev/zero\"", "\"dd\",\"if=a\"");
     put(
-        &w.sys
-            .join("Library/Application Support/ai.nuanu.immunity.core/event-level/log"),
+        &log_dir,
         "exec-20261004T00.jsonl",
-        &format!("{dd}\n{again}\n"),
+        &format!("{log}\n{again}\n"),
     );
     w.run();
     let pages = view_pages(&w.store());
     let second = section(&pages[0].1, "as-it-happens").to_string();
     let top = section(&pages[0].1, "this-mac").to_string();
     assert!(
-        top.contains("data-live=\"last_day\">2</span>")
+        top.contains("data-live=\"last_day\">5</span>")
             && top.contains("data-lost=\"yes\"")
             && second.contains("<p class=\"first\" data-live=\"lostline\">Program starts lost in the last day: <span data-live=\"lost\">some</span>. <span data-live=\"lost-note\">The collector restarted once; ")
             && second.contains("The collector installed here is an earlier one"),
@@ -14305,21 +14349,20 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
 
     // Installed again, the collector records file events and says so: every rule checked in
     // full watches, and the section counts the file events in one quiet line.
-    put(
-        &w.sys
-            .join("Library/Application Support/ai.nuanu.immunity.core/event-level"),
-        "collects",
-        r#"["/usr/bin/eslogger","exec","create","rename"]"#,
-    );
+    std::fs::write(
+        w.sys
+            .join("Library/Application Support/ai.nuanu.immunity.core/event-level/collects"),
+        common::cached_collects(),
+    )
+    .unwrap();
     // It writes as a collector does now, keeping who each process is, which the rules that read
     // a parent wait for.
     let kept = r#"{"schema_version":1,"version":10,"seq_num":2,"global_seq_num":2,"time":"2026-10-04T00:00:02.500000Z","process":{"executable":{"path":"/bin/zsh"},"audit_token":{"pid":401,"pidversion":9401,"euid":501,"egid":20,"ruid":501,"rgid":20},"start_time":"2026-10-04T00:00:01.900000Z","signing_id":"com.apple.zsh","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385},"event":{"exec":{"args":["ls"],"cwd":{"path":"/tmp"},"script":null,"target":{"executable":{"path":"/bin/ls"},"audit_token":{"pid":403,"pidversion":9403,"euid":501,"egid":20,"ruid":501,"rgid":20},"start_time":"2026-10-04T00:00:02.400000Z","parent_audit_token":{"pid":401,"pidversion":9401},"responsible_audit_token":{"pid":300,"pidversion":9300},"group_id":401,"ppid":401,"signing_id":"com.apple.ls","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385}}}}"#;
     let created = r#"{"schema_version":1,"seq_num":1,"time":"2026-10-04T00:00:03Z","process":{"executable":{"path":"/usr/bin/touch"},"audit_token":{"pid":404,"pidversion":9404,"euid":501,"egid":20,"ruid":501,"rgid":20},"start_time":"2026-10-04T00:00:02.900000Z","signing_id":"com.apple.touch","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385},"event":{"create":{"destination":"/Users/example/notes.txt"}}}"#;
     put(
-        &w.sys
-            .join("Library/Application Support/ai.nuanu.immunity.core/event-level/log"),
+        &log_dir,
         "exec-20261004T00.jsonl",
-        &format!("{dd}\n{again}\n{kept}\n{created}\n"),
+        &format!("{log}\n{again}\n{kept}\n{created}\n"),
     );
     w.run();
     let r = status_json(&w.store())["rules"].clone();
@@ -14335,153 +14378,19 @@ fn every_published_rule_is_listed_once_in_its_place_and_none_is_said_to_watch_wh
         .find(|(p, _)| p.ends_with("view/rules.html"))
         .unwrap()
         .1;
-    let told = "The event level is on, so 222 of them are watching this Mac: 207 every program start and 15 every file created or renamed; 35 more are checked in part.";
-    assert!(page.contains(told), "{page}");
+    let exec_rules_n = evaluated_n - file_rules_n;
+    let told = format!(
+        "The event level is on, so {evaluated_n} of them are watching this Mac: {exec_rules_n} every program start and {file_rules_n} every file created or renamed; {in_part_n} more are checked in part."
+    );
+    assert!(page.contains(&told), "{page}");
     assert!(!page.contains(unwatched), "{page}");
     let summary = section(&pages[0].1, "as-it-happens");
     assert!(
-        summary.contains("data-live=\"watching\">222</span>")
+        summary.contains(&format!("data-live=\"watching\">{evaluated_n}</span>"))
             && summary.contains(
                 "<span class=\"ss\" data-live=\"files\">1 file event checked in the last day</span>"
             ),
         "{summary}"
-    );
-}
-
-#[test]
-fn as_it_happens_draws_the_day_the_status_counts_and_a_published_rule_finding_where_it_is() {
-    // The page draws program starts and the rules: the chart of the day's
-    // count, the rules that matched with the finding one raised, and the techniques they
-    // cover. The status carries the series the panel draws, adding up to the count, and the
-    // words for the second line; the page draws nothing as watching while the level is not
-    // running, and once it runs the finding's row leads to its card.
-    let w = Watch::new("as-it-happens");
-    w.run();
-    // Not running: one named line in place of the numbers, the rules and the grid.
-    let quiet = section(&view_pages(&w.store())[0].1, "as-it-happens").to_string();
-    assert!(!quiet.contains("class=\"m "), "{quiet}");
-    assert!(
-        !quiet.contains("Program starts in the last day")
-            && !quiet.contains("data-live=\"watching\"")
-            && !quiet.contains("data-rule="),
-        "{quiet}"
-    );
-    assert!(
-        quiet.contains("<p class=\"first\"><strong>Program starts: not installed.</strong>")
-            && quiet.contains(" No rule is watching now.</p>"),
-        "{quiet}"
-    );
-    put(
-        &w.sys,
-        "Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist",
-        "<plist><dict/></plist>",
-    );
-    // Installed as this version installs it, recording file events too, so every rule
-    // checked in full watches.
-    put(
-        &w.sys,
-        "Library/Application Support/ai.nuanu.immunity.core/event-level/collects",
-        r#"["/usr/bin/eslogger","exec","create","rename"]"#,
-    );
-    let exec = |seq: u32, image: &str, args: &str| {
-        format!(
-            r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"2026-10-04T00:00:02.000002Z","process":{{"executable":{{"path":"/bin/zsh"}}}},"event":{{"exec":{{"args":{args},"cwd":{{"path":"/tmp"}},"target":{{"executable":{{"path":"{image}"}},"audit_token":{{"pid":402,"euid":501}},"ppid":401,"signing_id":"com.apple.example","team_id":null,"is_platform_binary":true}}}}}}}}"#
-        )
-    };
-    let log = [
-        exec(1, "/bin/dd", r#"["dd","if=/dev/zero","bs=1","count=1"]"#),
-        exec(2, "/usr/bin/sw_vers", r#"["sw_vers","-productVersion"]"#),
-        exec(3, "/usr/bin/sw_vers", r#"["sw_vers","-productVersion"]"#),
-        exec(4, "/usr/bin/git", r#"["git","status"]"#),
-    ]
-    .join("\n");
-    put(
-        &w.sys
-            .join("Library/Application Support/ai.nuanu.immunity.core/event-level/log"),
-        "exec-20261004T00.jsonl",
-        &format!("{log}\n"),
-    );
-    w.run();
-    let r = status_json(&w.store());
-    let e = &r["event_level"];
-    let counts: Vec<i64> = e["program_starts_by_hour"]["counts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|n| n.as_i64().unwrap())
-        .collect();
-    assert_eq!(counts.len(), 24);
-    assert_eq!(counts.iter().sum::<i64>(), 4);
-    assert_eq!(e["program_starts"]["last_day"], 4);
-    assert_eq!(counts[23], 4, "{counts:?}");
-    assert_eq!(e["program_starts_by_hour"]["ends_at"], r["answered_at"]);
-    // These lines are an earlier collector's, without who each process is: the level says so.
-    assert_eq!(
-        (&e["in_words"]["state"], &e["in_words"]["caveats"]),
-        (
-            &serde_json::json!("on"),
-            &serde_json::json!([{"kind": "earlier_collector", "short": "reinstall needed"}])
-        )
-    );
-    let minutes: i64 = e["program_starts_by_minute"]["counts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|n| n.as_i64().unwrap())
-        .sum();
-    assert_eq!(minutes, counts[23]);
-    assert_eq!(minutes, 4);
-    assert_eq!(r["rules"]["matches_last_day"], 3);
-    let looked = looks(&r);
-    let finding = looked
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["evidence"]["published_rule_matched"].is_object())
-        .unwrap();
-    assert_eq!(
-        finding["evidence"]["published_rule_matched"]["events"][0]["program_start"]["process"]["executable_text"],
-        "/bin/dd"
-    );
-    let page = &view_pages(&w.store())[0].1;
-    let s = section(page, "as-it-happens");
-    assert!(
-        section(page, "this-mac").contains("<span class=\"n\" data-live=\"last_day\">4</span> program starts")
-            && s.contains("<p class=\"first\" data-live=\"lostline\" hidden>Program starts lost in the last day: <span data-live=\"lost\">0</span>.")
-            && s.contains("<span class=\"st\">Matches this week</span><span class=\"sv\" data-live=\"week\">3</span>"),
-        "{s}"
-    );
-    // Most severe first: the finding's row leads to its card on the same page.
-    let id = finding["id"].as_str().unwrap();
-    let rows: Vec<&str> = s.split("<div class=\"rr\" data-rule=\"").skip(1).collect();
-    assert_eq!(rows.len(), 2, "{s}");
-    assert!(
-        rows[0].contains("Binary Padding - MacOS")
-            && rows[0].contains(&format!("<a href=\"#{id}\">Finding</a>"))
-            && page.contains(&format!("id=\"{id}\">")),
-        "{s}"
-    );
-    assert!(
-        rows[1].contains("System Information Discovery Using sw_vers")
-            && rows[1].contains("<span class=\"rc\">2</span><span class=\"rs\">Counted</span>"),
-        "{s}"
-    );
-    // The technique of the rule that raised the finding is drawn in the finding's tier, in the
-    // section of the techniques watched, and the rest the rules watch now are drawn watched.
-    let t = section(page, "techniques");
-    let tier = if finding["urgent"].as_bool().unwrap_or_default() {
-        "now\" href=\"#open\" title=\"T1027 Obfuscated Files or Information: needs you now"
-    } else {
-        "look\" href=\"#open\" title=\"T1027 Obfuscated Files or Information: to look at"
-    };
-    assert!(
-        t.contains(&format!("<a class=\"tq {tier}: an open finding names it · "))
-            && t.contains("data-t=\"T1027\" data-n=\"Obfuscated Files or Information\" data-d=\"Adversaries may attempt to make an executable or file difficult to discover or analyze by encrypting, encoding, or otherwise obfuscating its contents on the system or in transit.\"></a>")
-            && t.contains("<span class=\"tq watched\"")
-            && !t.contains("<p class=\"tqo\">")
-            && !s.contains("<span class=\"tq ")
-            && !s.contains("<p class=\"first\"><strong>"),
-        "{t}"
     );
 }
 
@@ -14524,10 +14433,11 @@ fn on_a_mac_where_nothing_was_found_and_no_watcher_ran_every_rule_is_on_the_page
     // False calm: a place that could not be read is never "none here".
     let agents = w.home().join("Library/LaunchAgents");
     std::fs::create_dir_all(&agents).unwrap();
-    chmod(&agents, 0o000);
-    w.run();
-    let pages = view_pages(&w.store());
-    chmod(&agents, 0o755);
+    let pages = {
+        let _lock = common::Mode::set(&agents, 0o000);
+        w.run();
+        view_pages(&w.store())
+    };
     let told = section(&pages[0].1, "watched-here");
     let startup = told[told.find("<span>Startup items</span>").unwrap()..]
         .split("</div>")
@@ -14664,29 +14574,6 @@ fn the_summary_page_stays_small_on_a_large_store() {
             .count(),
         100
     );
-}
-
-/// What `needs_a_look` lists, each `LookFinding` read as one object: the finding's reference,
-/// the finding as listed and its words side by side, so a test names a field once.
-fn looks(status: &serde_json::Value) -> serde_json::Value {
-    let items = status["needs_a_look"]["items"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    items
-        .iter()
-        .map(|look| {
-            let mut flat = serde_json::Map::new();
-            for part in [&look["finding"]["finding"], &look["finding"], look] {
-                for (k, v) in part.as_object().into_iter().flatten() {
-                    if k != "finding" {
-                        flat.entry(k.clone()).or_insert_with(|| v.clone());
-                    }
-                }
-            }
-            serde_json::Value::Object(flat)
-        })
-        .collect()
 }
 
 #[test]

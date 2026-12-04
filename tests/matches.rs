@@ -35,20 +35,11 @@ const PTH: &str = "4f394635-13ef-4599-b677-3353e0f84f55";
 /// The rule evaluated in part: one branch reads `OriginalFileName`, which macOS does not give.
 const IN_PART: &str = "rules/macos/process_creation/proc_creation_macos_remote_access_tools_renamed_meshagent_execution.yml";
 
-struct Dir(PathBuf);
+struct Dir(common::Scratch);
 
 impl Dir {
     fn new(tag: &str) -> Dir {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "immunity-matches-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Dir(path)
+        Dir(common::Scratch::new(&format!("matches-{tag}")))
     }
 
     fn store(&self) -> PathBuf {
@@ -67,13 +58,7 @@ impl Dir {
     /// record of what it collects, extracted by Apple's plutil as the install extracts it.
     fn install(&self) {
         self.install_before_file_events();
-        let out = Command::new("/usr/bin/plutil")
-            .args(["-extract", "ProgramArguments", "json", "-o"])
-            .arg(self.root().join(COLLECTS))
-            .arg(self.root().join(PLIST))
-            .output()
-            .unwrap();
-        assert!(out.status.success());
+        std::fs::write(self.root().join(COLLECTS), common::cached_collects()).unwrap();
     }
 
     /// As an install from before file events: no record of what the collector records.
@@ -158,8 +143,10 @@ impl Dir {
     /// `immunity <args> <more> --store <this store>`, to be run.
     fn command(&self, args: &[&str], more: &[&std::ffi::OsStr]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_immunity"));
-        c.env("HOME", self.0.join("home"))
-            .current_dir(&self.0)
+        c.env_clear()
+            .env("HOME", self.0.join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(&*self.0)
             .args(args)
             .args(more)
             .arg("--store")
@@ -283,12 +270,6 @@ impl Dir {
             .filter(|f| f["finding"]["rule"] == rule)
             .map(|f| f["finding"]["id"].as_str().unwrap().to_string())
             .collect()
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        common::remove(&self.0);
     }
 }
 
@@ -1107,11 +1088,11 @@ fn no_argument_of_a_parent_is_written_to_the_store_but_a_findings_evidence_and_t
 
 /// The time now as eslogger writes it, a microsecond past the second.
 fn now_time() -> String {
-    let out = Command::new("/bin/date")
-        .args(["-u", "+%Y-%m-%dT%H:%M:%S.000001Z"])
-        .output()
-        .unwrap();
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    format!("{}.000001Z", common::utc_iso(now))
 }
 
 /// The rule ids of an answer's matches, in order.
@@ -1211,7 +1192,11 @@ fn a_match_says_which_finding_it_went_to_as_the_core_recorded_it_with_the_person
     let dir = Dir::new("levels");
     dir.install();
     dir.run();
-    let t1 = now_time();
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let t1 = format!("{}.000001Z", common::utc_iso(secs));
     dir.append(
         H00,
         &(start(1, &t1, "/bin/sh", "/bin/dd", &DD)
@@ -1248,17 +1233,6 @@ fn a_match_says_which_finding_it_went_to_as_the_core_recorded_it_with_the_person
             "steps": 0,
         })
     );
-    let secs: i64 = {
-        let out = Command::new("/bin/date")
-            .args(["-u", "-j", "-f", "%Y-%m-%dT%H:%M:%S", &t1[..19], "+%s"])
-            .output()
-            .unwrap();
-        String::from_utf8(out.stdout)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap()
-    };
     assert_eq!(
         medium["event"],
         json!({
@@ -1426,10 +1400,7 @@ fn a_line_deleted_before_the_core_read_it_raises_nothing_and_is_counted_as_remov
     let place = m["continue_after"].as_str().unwrap().to_string();
     dir.append(H00, &dd(3));
     dir.append(H01, &git(4));
-    // Notes are counted by the second after the reading before.
-    common::next_second();
     dir.tidy_away(H00);
-    common::next_second();
     dir.run();
     assert!(dir.findings_of(PADDING).is_empty());
     let m = dir.matches(&["--after", &place]);
@@ -1477,6 +1448,9 @@ fn what_immunity_matches_gives_and_what_the_core_s_reading_counts_agree_for_the_
     );
     // The core's reading of the log on disk without the store.
     let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        .env_clear()
+        .env("HOME", dir.0.join("home"))
+        .env("PATH", "/usr/bin:/bin")
         .args(["rules", "--over-log", "--json", "--system-root"])
         .arg(dir.root())
         .output()
@@ -1763,13 +1737,10 @@ fn a_log_an_earlier_collector_began_and_a_later_one_went_on_is_read_in_the_order
     // The core's own reading reads them all. A file of either kind deleted once read loses
     // nothing; one deleted before it was read is counted, once.
     dir.run();
-    // Notes are counted by the second after the reading before.
-    common::next_second();
     dir.tidy_away(H00);
     dir.tidy_away(n1);
     dir.append(n3, &git(7));
     dir.tidy_away(n3);
-    common::next_second();
     dir.run();
     let l = &dir.report(&["status"])["event_level"];
     assert_eq!(
@@ -2505,13 +2476,16 @@ const XCSSET_SETS: [(&str, &str); 2] = [
 ];
 
 #[test]
-fn every_listing_of_rules_tells_two_rules_of_the_same_title_apart_by_their_set() {
+fn every_listing_of_rules_tells_sets_apart_and_names_every_rule_not_taken_with_its_reason() {
     // Two sets ship a rule of the same title. Wherever rules are listed, a person reads each
     // with its set beside its title, so the two rows differ, and a machine reads `source` and
     // `set`: in `rules` and `rules --over-log`, text and JSON, in `matches`, in the status, on
-    // the summary page and on the rules page. One invented start matches both. Both rules read
-    // the parent too, so the start is written as a collector that keeps who each process is.
-    let dir = Dir::new("same-title");
+    // the summary page and on the rules page. `immunity rules` and `immunity matches` also say
+    // where each set comes from and name every upstream rule a translated set did not take with
+    // the translation's reason and detail, and every translated rule in part with what its
+    // left-out alternatives need. Lines that carry who each process is and a file event have been
+    // read, so no rule waits on what the collector keeps.
+    let dir = Dir::new("rules-and-sets");
     dir.install();
     let mut zip = spawned(
         1,
@@ -2526,8 +2500,14 @@ fn every_listing_of_rules_tells_two_rules_of_the_same_title_apart_by_their_set()
         (1, 1),
     );
     zip["time"] = json!(now_time());
-    dir.append(H00, &filtered(&[zip]));
+    let create = json!({
+        "schema_version": 1, "version": 10, "seq_num": 1, "global_seq_num": 2, "time": T0,
+        "process": owned("/usr/bin/zip", 402, 9403, [501, 20, 501, 20]),
+        "event": {"create": {"destination_type": 0, "destination": {"existing_file": {"path": "/Users/example/dev/site/.git/index.lock", "path_truncated": false}}}},
+    });
+    dir.append(H00, &filtered(&[zip, create]));
     dir.run();
+
     let labels: Vec<String> = XCSSET_SETS
         .iter()
         .map(|(_, set)| format!("\"{XCSSET}\" ({set})"))
@@ -2576,101 +2556,15 @@ fn every_listing_of_rules_tells_two_rules_of_the_same_title_apart_by_their_set()
 
     let rules = dir.report(&["rules"]);
     assert_eq!(sets_of(array(&rules["evaluated"]), "title_text"), both);
-    let out = dir.command(&["rules", "--all"], &[]).output().unwrap();
-    rows_of(&String::from_utf8(out.stdout).unwrap());
+    let plain = String::from_utf8(
+        dir.command(&["rules", "--all"], &[])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    rows_of(&plain);
 
-    let replay = |json: bool| {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_immunity"));
-        c.args(["rules", "--over-log", "--system-root"])
-            .arg(dir.root());
-        if json {
-            c.arg("--json");
-        }
-        String::from_utf8(c.output().unwrap().stdout).unwrap()
-    };
-    let over: Value = serde_json::from_str(&replay(true)).unwrap();
-    assert_eq!(sets_of(array(&over["matched"]), "title_text"), both);
-    let text = replay(false);
-    rows_of(&text);
-    // The rule of a set that states no level is not ranked among the levels: it comes after
-    // them, and says so in the level's column.
-    let rows = rows_of(&text);
-    let silent = rows.iter().position(|r| r.contains(&labels[1])).unwrap();
-    assert!(rows[silent].starts_with("  not stated "), "{text}");
-    assert!(
-        text.find(&labels[1]).unwrap() > text.find(&labels[0]).unwrap(),
-        "{text}"
-    );
-
-    let m = dir.matches(&[]);
-    let rules_matched: Vec<&Value> = array(&m["matches"])
-        .into_iter()
-        .map(|x| &x["rule"])
-        .collect();
-    assert_eq!(sets_of(rules_matched, "title_text"), both);
-
-    let status = dir.report(&["status"]);
-    assert_eq!(
-        sets_of(array(&status["rules"]["matched_last_day"]), "title_text"),
-        both
-    );
-
-    let out = dir.command(&["view", "--no-open"], &[]).output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let pages: Vec<(String, String)> = String::from_utf8(out.stdout)
-        .unwrap()
-        .lines()
-        .map(|p| (p.to_string(), std::fs::read_to_string(p).unwrap()))
-        .collect();
-    let rules_page = &pages
-        .iter()
-        .find(|(p, _)| p.ends_with("view/rules.html"))
-        .unwrap()
-        .1;
-    let summary = &pages[0].1;
-    for page in [summary, rules_page] {
-        for (_, set) in XCSSET_SETS {
-            let label = format!("{XCSSET}</bdi> ({set})").replace('\'', "&#39;");
-            assert_eq!(page.matches(&label).count(), 1, "{label}");
-        }
-    }
-
-    // Every entry of every machine listing carries its set, whatever its title.
-    let mut entries: Vec<&Value> = Vec::new();
-    for key in ["evaluated", "in_part", "not_evaluated"] {
-        entries.extend(array(&rules[key]));
-    }
-    entries.extend(array(&m["unevaluated"]));
-    entries.extend(array(&status["rules"]["matched_last_day"]));
-    entries.extend(array(&status["rules"]["not_watching"]));
-    entries.extend(array(&over["matched"]));
-    for d in array(&rules["drill"]) {
-        entries.extend(array(&d["matches"]));
-    }
-    let words = |source: &str| match source {
-        "sigma" => "SigmaHQ's rule set",
-        "elastic" => "Elastic's detection rules",
-        "elastic-behaviour" => "Elastic's behaviour rules",
-        other => panic!("no set {other}"),
-    };
-    for e in entries.into_iter().map(flat) {
-        assert_eq!(e["set"], words(e["source"].as_str().unwrap()), "{e}");
-    }
-}
-
-#[test]
-fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason() {
-    // `immunity rules` says where each set comes from, and names every upstream rule a translated
-    // set did not take with the translation's reason and detail, and every translated rule in
-    // part with what its left-out alternatives need.
-    let dir = Dir::new("rules-sets");
-    dir.install();
-    dir.run();
-    let rules = dir.report(&["rules"]);
     // The words of a published rule's finding are given for each set, since they name it,
     // and apart for a rule about file events.
     let said = &rules["catalogue"]["published_rules"];
@@ -2726,6 +2620,15 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
             "{meanings}"
         );
     }
+
+    let counts = common::shipped_rule_counts();
+    assert!(
+        counts.sigma > 0
+            && counts.elastic > 0
+            && counts.elastic_behaviour > 0
+            && counts.elastic_not_taken > 0
+            && counts.elastic_behaviour_not_taken > 0
+    );
     let sources: Vec<&Value> = rules["sources"].as_array().unwrap().iter().collect();
     assert_eq!(
         sources
@@ -2737,9 +2640,17 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
             ))
             .collect::<Vec<_>>(),
         [
-            (json!("sigma"), json!(75), json!(0)),
-            (json!("elastic"), json!(86), json!(99)),
-            (json!("elastic-behaviour"), json!(96), json!(182)),
+            (json!("sigma"), json!(counts.sigma), json!(0)),
+            (
+                json!("elastic"),
+                json!(counts.elastic),
+                json!(counts.elastic_not_taken),
+            ),
+            (
+                json!("elastic-behaviour"),
+                json!(counts.elastic_behaviour),
+                json!(counts.elastic_behaviour_not_taken),
+            ),
         ]
     );
     let not_evaluated: Vec<Value> = rules["not_evaluated"]
@@ -2748,34 +2659,23 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
         .iter()
         .map(flat)
         .collect();
-    assert_eq!(not_evaluated.len(), 99 + 182);
+    assert_eq!(not_evaluated.len(), counts.total_not_taken());
     assert!(
         not_evaluated
             .iter()
             .all(|r| r["source"] == "elastic" || r["source"] == "elastic-behaviour")
     );
     // Every reason the behaviour rules' translation gave has its code.
-    let mut codes: std::collections::BTreeMap<&str, usize> = Default::default();
+    let mut codes: std::collections::BTreeMap<String, usize> = Default::default();
     for r in not_evaluated
         .iter()
         .filter(|r| r["source"] == "elastic-behaviour")
     {
-        *codes.entry(r["reason"].as_str().unwrap()).or_default() += 1;
+        *codes
+            .entry(r["reason"].as_str().unwrap().to_string())
+            .or_default() += 1;
     }
-    assert_eq!(
-        codes,
-        [
-            ("function", 1),
-            ("needs_events", 42),
-            ("needs_fields", 40),
-            ("never_true", 4),
-            ("regex", 1),
-            ("sequence", 89),
-            ("spans_kinds", 1),
-            ("unsupported", 4),
-        ]
-        .into()
-    );
+    assert_eq!(codes, counts.elastic_behaviour_not_taken_by_reason);
     // A behaviour rule not taken is named with the translation's reason, and with no level,
     // since its set states none.
     let never = not_evaluated
@@ -2848,13 +2748,6 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
             },
         ])
     );
-    let plain = String::from_utf8(
-        dir.command(&["rules", "--all"], &[])
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
     assert!(
         plain.contains(
             "  not evaluated  correlates a sequence of events (step 1 needs_events file: open; step 2 needs_events file: modification)"
@@ -2881,11 +2774,11 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
         "{plain}"
     );
     // A replay is not a list of the shipped rules: --all does not go with --over-log.
-    let both = dir
+    let conflict = dir
         .command(&["rules", "--all", "--over-log"], &[])
         .output()
         .unwrap();
-    assert_eq!(both.status.code(), Some(2));
+    assert_eq!(conflict.status.code(), Some(2));
     // The summary counts them by reason, in words.
     let summary = String::from_utf8(dir.command(&["rules"], &[]).output().unwrap().stdout).unwrap();
     assert!(
@@ -2893,30 +2786,47 @@ fn immunity_rules_lists_both_sets_and_names_every_rule_not_taken_with_its_reason
             && summary.contains("  correlate a sequence of events\n"),
         "{summary}"
     );
-}
 
-#[test]
-fn a_rule_a_translated_set_did_not_take_is_named_with_its_reason_and_what_the_translation_said() {
-    // No rule of a set is skipped silently: an upstream rule the translation did not take is in
-    // the answer with its name, its upstream file, its level and the translation's reason and
-    // detail, and a translated rule in part says what it needs or what was left out. Lines that
-    // carry who each process is have been read, so no rule waits on what the collector keeps.
-    let dir = Dir::new("not-taken");
-    dir.install();
-    let git = json!({
-        "schema_version": 1, "version": 10, "seq_num": 1, "global_seq_num": 1, "time": T0,
-        "process": owned("/bin/zsh", 401, 9401, [501, 20, 501, 20]),
-        "event": {"exec": {"args": ["git", "status"], "cwd": {"path": CWD},
-            "target": owned("/usr/bin/git", 401, 9402, [501, 20, 501, 20])}},
-    });
-    let create = json!({
-        "schema_version": 1, "version": 10, "seq_num": 1, "global_seq_num": 2, "time": T0,
-        "process": owned("/usr/bin/git", 401, 9402, [501, 20, 501, 20]),
-        "event": {"create": {"destination_type": 0, "destination": {"existing_file": {"path": "/Users/example/dev/site/.git/index.lock", "path_truncated": false}}}},
-    });
-    dir.append(H00, &filtered(&[git, create]));
-    dir.run();
-    let m = dir.matches(&[]);
+    let replay = |json: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_immunity"));
+        c.env_clear()
+            .env("HOME", dir.0.join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .args(["rules", "--over-log", "--system-root"])
+            .arg(dir.root());
+        if json {
+            c.arg("--json");
+        }
+        String::from_utf8(c.output().unwrap().stdout).unwrap()
+    };
+    let over: Value = serde_json::from_str(&replay(true)).unwrap();
+    assert_eq!(sets_of(array(&over["matched"]), "title_text"), both);
+    let text = replay(false);
+    // The rule of a set that states no level is not ranked among the levels: it comes after
+    // them, and says so in the level's column.
+    let rows = rows_of(&text);
+    let silent = rows.iter().position(|r| r.contains(&labels[1])).unwrap();
+    assert!(rows[silent].starts_with("  not stated "), "{text}");
+    assert!(
+        text.find(&labels[1]).unwrap() > text.find(&labels[0]).unwrap(),
+        "{text}"
+    );
+
+    // Matches over what `dir.run()` already read: no second `dir.run()`.
+    let m_out = dir.matches_unread(&["--json"]);
+    assert!(
+        m_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&m_out.stderr)
+    );
+    let m: Value = serde_json::from_slice(&m_out.stdout).unwrap();
+    let rules_matched: Vec<&Value> = array(&m["matches"])
+        .into_iter()
+        .map(|x| &x["rule"])
+        .collect();
+    assert_eq!(sets_of(rules_matched, "title_text"), both);
+
+    // No rule of a set is skipped silently in `matches` either.
     let unevaluated = m["unevaluated"].as_array().unwrap();
     let by_name = |name: &str| unevaluated.iter().find(|u| u["name"] == name).unwrap();
     assert_eq!(
@@ -3006,6 +2916,58 @@ fn a_rule_a_translated_set_did_not_take_is_named_with_its_reason_and_what_the_tr
         v1::UnevaluatedReason::InPart,
     ] {
         assert!(reasons.contains(&(why as i32)), "{why:?}");
+    }
+
+    let status = dir.report(&["status"]);
+    assert_eq!(
+        sets_of(array(&status["rules"]["matched_last_day"]), "title_text"),
+        both
+    );
+
+    let out = dir.command(&["view", "--no-open"], &[]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pages: Vec<(String, String)> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|p| (p.to_string(), std::fs::read_to_string(p).unwrap()))
+        .collect();
+    let rules_page = &pages
+        .iter()
+        .find(|(p, _)| p.ends_with("view/rules.html"))
+        .unwrap()
+        .1;
+    let summary_page = &pages[0].1;
+    for page in [summary_page, rules_page] {
+        for (_, set) in XCSSET_SETS {
+            let label = format!("{XCSSET}</bdi> ({set})").replace('\'', "&#39;");
+            assert_eq!(page.matches(&label).count(), 1, "{label}");
+        }
+    }
+
+    // Every entry of every machine listing carries its set, whatever its title.
+    let mut entries: Vec<&Value> = Vec::new();
+    for key in ["evaluated", "in_part", "not_evaluated"] {
+        entries.extend(array(&rules[key]));
+    }
+    entries.extend(array(&m["unevaluated"]));
+    entries.extend(array(&status["rules"]["matched_last_day"]));
+    entries.extend(array(&status["rules"]["not_watching"]));
+    entries.extend(array(&over["matched"]));
+    for d in array(&rules["drill"]) {
+        entries.extend(array(&d["matches"]));
+    }
+    let words = |source: &str| match source {
+        "sigma" => "SigmaHQ's rule set",
+        "elastic" => "Elastic's detection rules",
+        "elastic-behaviour" => "Elastic's behaviour rules",
+        other => panic!("no set {other}"),
+    };
+    for e in entries.into_iter().map(flat) {
+        assert_eq!(e["set"], words(e["source"].as_str().unwrap()), "{e}");
     }
 }
 

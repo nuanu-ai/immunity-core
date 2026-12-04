@@ -24,6 +24,7 @@
 
 mod common;
 
+use common::looks;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -86,16 +87,11 @@ const CATALOGUE: &str = r#"{
   }]
 }"#;
 
-struct Estate(PathBuf);
+struct Estate(common::Scratch);
 
 impl Estate {
     fn new() -> Estate {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("immunity-incident-{}-{nanos}", std::process::id()));
+        let root = common::Scratch::new("incident");
         for dir in ["home", "system", "empty"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -121,9 +117,10 @@ impl Estate {
     fn run(&self) {
         let empty = self.0.join("empty");
         let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+            .env_clear()
             .env("HOME", self.home())
             .env("PATH", "/usr/bin:/bin")
-            .current_dir(&self.0)
+            .current_dir(&*self.0)
             .args(["run", "--machine-name", "mac", "--store"])
             .arg(self.store())
             .arg("--system-root")
@@ -157,6 +154,7 @@ impl Estate {
                                           "connections": connections });
         std::fs::write(&input, reading.to_string()).unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+            .env_clear()
             .env("HOME", self.home())
             .args(["sample", "--json", "--store"])
             .arg(self.store())
@@ -174,6 +172,8 @@ impl Estate {
     /// What `immunity status --json` answers.
     fn status(&self) -> serde_json::Value {
         let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+            .env_clear()
+            .env("HOME", self.home())
             .args(["status", "--json", "--store"])
             .arg(self.store())
             .output()
@@ -207,12 +207,6 @@ impl Estate {
                 (s("what"), s("what_text"))
             })
             .collect()
-    }
-}
-
-impl Drop for Estate {
-    fn drop(&mut self) {
-        common::remove(&self.0);
     }
 }
 
@@ -536,6 +530,8 @@ fn the_incident_of_7_october_is_reported_step_by_step() {
 
     // The summary page names every one, with where it is.
     let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        .env_clear()
+        .env("HOME", e.home())
         .args(["view", "--no-open", "--store"])
         .arg(e.store())
         .output()
@@ -553,27 +549,4 @@ fn the_incident_of_7_october_is_reported_step_by_step() {
         assert!(page.contains(&format!("id=\"{id}\"")), "{id}");
         assert!(page.contains(place), "{place}");
     }
-}
-
-/// What `needs_a_look` lists, each `LookFinding` read as one object: the finding's reference,
-/// the finding as listed and its words side by side, so a test names a field once.
-fn looks(status: &serde_json::Value) -> serde_json::Value {
-    let items = status["needs_a_look"]["items"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    items
-        .iter()
-        .map(|look| {
-            let mut flat = serde_json::Map::new();
-            for part in [&look["finding"]["finding"], &look["finding"], look] {
-                for (k, v) in part.as_object().into_iter().flatten() {
-                    if k != "finding" {
-                        flat.entry(k.clone()).or_insert_with(|| v.clone());
-                    }
-                }
-            }
-            serde_json::Value::Object(flat)
-        })
-        .collect()
 }
