@@ -1175,6 +1175,38 @@ impl Reason {
     }
 }
 
+/// A rule's compiled evaluator: compiled upfront when loading ad-hoc test rules, or on first
+/// evaluation for shipped rules so commands that only read metadata compile no expressions.
+enum Compiled {
+    None,
+    Eager(sigma_rust::Rule),
+    Lazy {
+        yaml: &'static str,
+        rule: std::sync::OnceLock<Option<sigma_rust::Rule>>,
+    },
+}
+
+impl Compiled {
+    fn as_ref(&self) -> Option<&sigma_rust::Rule> {
+        match self {
+            Compiled::None => None,
+            Compiled::Eager(r) => Some(r),
+            Compiled::Lazy { yaml, rule } => rule
+                .get_or_init(|| serde_norway::from_str(yaml).ok())
+                .as_ref(),
+        }
+    }
+
+    #[cfg(test)]
+    fn is_compiled(&self) -> bool {
+        match self {
+            Compiled::None => false,
+            Compiled::Eager(_) => true,
+            Compiled::Lazy { rule, .. } => rule.get().is_some(),
+        }
+    }
+}
+
 /// One shipped rule, read once, or one upstream rule its set names as not taken.
 pub struct Loaded {
     /// Its path under its source's folder; for an upstream rule not taken, the upstream file's
@@ -1191,7 +1223,7 @@ pub struct Loaded {
     pub kind: Option<Kind>,
     /// For an upstream rule not taken, what the translation said of it, as it said it.
     pub detail: Option<&'static str>,
-    rule: Option<sigma_rust::Rule>,
+    rule: Compiled,
     /// Which of `Rules::layouts` its events are given in: its source's schema.
     layout: usize,
     /// What an event must hold for the rule to be able to match it.
@@ -1275,7 +1307,7 @@ impl Loaded {
     /// What it answers of `event`, which does not know `unknown` of its parent and effective
     /// parent.
     fn answer(&self, event: &mut sigma_rust::Event, unknown: Sides) -> Answer {
-        match &self.rule {
+        match self.rule.as_ref() {
             Some(r) => self.open.answer(r, event, unknown, self.source.schema),
             None => Answer::No,
         }
@@ -1338,15 +1370,20 @@ static SHIPPED_RULES: std::sync::OnceLock<Rules> = std::sync::OnceLock::new();
 pub type MatchedByRule<'a> = (&'a BTreeMap<String, i64>, &'a BTreeMap<String, i64>);
 
 impl Rules {
-    /// Every shipped rule of every set, parsed once per process, not at each reading: the
-    /// watcher reads program starts every thirty seconds for as long as it runs.
+    /// Every shipped rule of every set, loaded once per process. `Rules::of` reads metadata,
+    /// placement and prefilter needs from YAML upfront and compiles each rule's evaluator
+    /// (`sigma_rust::Rule`, with its regular expressions) on first evaluation after its
+    /// prefilter matches.
     pub fn shipped() -> &'static Rules {
         SHIPPED_RULES.get_or_init(|| Rules::of(&SOURCES))
     }
 
     /// Every rule of these sets: their files, then the upstream rules they did not take.
     pub fn of(sources: &[&'static Source]) -> Rules {
-        let mut loading = Loading::default();
+        let mut loading = Loading {
+            lazy: true,
+            ..Default::default()
+        };
         for source in sources {
             for (file, text) in source.files {
                 loading.add(source, file, text);
@@ -1361,12 +1398,16 @@ impl Rules {
     /// Every shipped rule, and these files as rules of `source`'s set after them.
     #[cfg(test)]
     pub fn shipped_and(source: &'static Source, files: &[(&'static str, &'static str)]) -> Rules {
-        let mut loading = Loading::default();
+        let mut loading = Loading {
+            lazy: true,
+            ..Default::default()
+        };
         for set in SOURCES {
             for (file, text) in set.files {
                 loading.add(set, file, text);
             }
         }
+        loading.lazy = false;
         for (file, text) in files {
             loading.add(source, file, text);
         }
@@ -1886,6 +1927,7 @@ struct Loading {
     rules: Vec<Loaded>,
     steps: Vec<Loaded>,
     layouts: Vec<Layout>,
+    lazy: bool,
 }
 
 impl Loading {
@@ -1916,12 +1958,29 @@ impl Loading {
             Some((last, firsts)) if !firsts.is_empty() => {
                 let at = self.steps.len();
                 let layout = &self.layouts[n];
-                let (loaded, steps) =
-                    sequence(source, file, firsts, last, n, layout, &mut wanted, at);
+                let (loaded, steps) = sequence(
+                    source,
+                    file,
+                    firsts,
+                    last,
+                    n,
+                    layout,
+                    &mut wanted,
+                    at,
+                    self.lazy,
+                );
                 self.steps.extend(steps);
                 loaded
             }
-            _ => load(source, file, text, n, &self.layouts[n], &mut wanted),
+            _ => load(
+                source,
+                file,
+                text,
+                n,
+                &self.layouts[n],
+                &mut wanted,
+                self.lazy,
+            ),
         };
         self.layouts[n].wanted = wanted;
         self.rules.push(loaded);
@@ -2062,7 +2121,7 @@ impl Loaded {
             placement: Placement::Evaluated,
             kind: None,
             detail: None,
-            rule: None,
+            rule: Compiled::None,
             layout,
             need: Need::Any,
             fields: 0,
@@ -2097,9 +2156,10 @@ fn not_taken_reason(code: &str, detail: &str) -> Result<Reason, String> {
     })
 }
 
-/// Reads one rule. The YAML is parsed once; the evaluator builds its rule from it, and the
-/// level, status and shape of the detection, which the evaluator keeps to itself, are read
-/// from it to place the rule.
+/// Reads one rule. Metadata, placement and prefilter needs are read from the YAML upfront.
+/// When `lazy` is true, the evaluator's `sigma_rust::Rule` (with its regular expressions) is
+/// compiled on first evaluation after the prefilter matches; otherwise it is compiled here so
+/// malformed rules fail with the evaluator's reason.
 fn load(
     source: &'static Source,
     file: &'static str,
@@ -2107,12 +2167,19 @@ fn load(
     n: usize,
     layout: &Layout,
     texts: &mut Wanted,
+    lazy: bool,
 ) -> Loaded {
     let read = (|| -> Result<Loaded, String> {
         let yaml: Value = serde_norway::from_str(text).map_err(|e| e.to_string())?;
         shape(&yaml, source, Doc::Rule)?;
-        let rule = <sigma_rust::Rule as serde::Deserialize>::deserialize(&yaml)
-            .map_err(|e| e.to_string())?;
+        let rule = if lazy {
+            None
+        } else {
+            Some(
+                <sigma_rust::Rule as serde::Deserialize>::deserialize(&yaml)
+                    .map_err(|e| e.to_string())?,
+            )
+        };
         let meta = meta(&yaml, source, 0)?;
         let left = left_of(&yaml, source)?;
         Ok(Loaded {
@@ -2160,7 +2227,7 @@ fn built(
     file: &'static str,
     text: &'static str,
     yaml: &Value,
-    rule: sigma_rust::Rule,
+    rule: Option<sigma_rust::Rule>,
     n: usize,
     layout: &Layout,
     texts: &mut Wanted,
@@ -2169,10 +2236,22 @@ fn built(
     let kind = Kind::of(yaml["logsource"]["category"].as_str().unwrap_or_default());
     let (needs, needs_fields) = kind.map_or((0, Vec::new()), |k| kept_needs(yaml, source, k));
     let fields = kind.map_or(0, |k| detection_fields(yaml, layout, k));
+    let placement = place(yaml, layout, left);
+    let rule = if matches!(placement, Placement::NotEvaluated(_)) {
+        Compiled::None
+    } else {
+        match rule {
+            Some(r) => Compiled::Eager(r),
+            None => Compiled::Lazy {
+                yaml: text,
+                rule: std::sync::OnceLock::new(),
+            },
+        }
+    };
     Loaded {
-        placement: place(yaml, layout, left),
+        placement,
         kind,
-        rule: Some(rule),
+        rule,
         need: kind.map_or(Need::Any, |kind| need(yaml, layout, kind, texts)),
         fields,
         needs,
@@ -2253,6 +2332,7 @@ fn sequence(
     layout: &Layout,
     texts: &mut Wanted,
     at: usize,
+    lazy: bool,
 ) -> (Loaded, Vec<Loaded>) {
     let not_read = |reason| (Loaded::not_read(file, source, n, reason), Vec::new());
     let parse = |text: &str| serde_norway::from_str::<Value>(text).map_err(|e| e.to_string());
@@ -2291,8 +2371,14 @@ fn sequence(
             if steps.iter().any(|(s, _, _)| *s == id) {
                 return Err(format!("two steps have the id {id}"));
             }
-            let rule = <sigma_rust::Rule as serde::Deserialize>::deserialize(&yaml)
-                .map_err(|e| format!("the step {id}: {e}"))?;
+            let rule = if lazy {
+                None
+            } else {
+                Some(
+                    <sigma_rust::Rule as serde::Deserialize>::deserialize(&yaml)
+                        .map_err(|e| format!("the step {id}: {e}"))?,
+                )
+            };
             let keys = step_keys(&yaml, source)?;
             let left = left_of(&yaml, source)?;
             let step = built(source, file, text, &yaml, rule, n, layout, texts, left);
@@ -5245,6 +5331,7 @@ mod tests {
             rules.rules[0].placement,
             Placement::NotEvaluated(Reason::NeedsFields(vec!["User".into()]))
         );
+        assert!(rules.rules[0].rule.as_ref().is_none());
         assert_eq!(
             rules.rules[1].placement,
             Placement::InPart(vec![Branch {
@@ -5303,6 +5390,18 @@ mod tests {
                 "severe.yml",
                 leak(format!("{HEAD}status: test\nlevel: severe\n{TAIL}{PLAIN}")),
             ),
+            (
+                "step.yml",
+                leak(format!(
+                    "title: Step A\nid: step-a\nstatus: test\n{TAIL}\
+                     detection:\n    selection:\n        Image: '/x'\n    condition: selection and other\n\
+                     ---\n\
+                     title: Step B\nid: step-b\nstatus: test\n{TAIL}{PLAIN}\
+                     ---\n\
+                     {HEAD}status: test\nlevel: low\n\
+                     correlation:\n    type: temporal_ordered\n    rules:\n        - step-a\n        - step-b\n    timespan: 5s\n"
+                )),
+            ),
         ]);
         let said: Vec<String> = rules
             .rules
@@ -5317,6 +5416,11 @@ mod tests {
         assert_eq!(said[2], "the rule has no level");
         assert_eq!(said[3], "the rule has no status");
         assert!(said[4].contains("unknown variant `severe`"), "{}", said[4]);
+        assert!(
+            said[5].contains("the step step-a") && said[5].contains("other"),
+            "{}",
+            said[5]
+        );
         let x = start("/x", &["x"], "/bin/zsh");
         assert!(rules.evaluate(&x).is_empty());
     }
@@ -6786,5 +6890,71 @@ mod tests {
         let middle_miss = format!("a{}c*a", "*a".repeat(60));
         assert!(!glob(&tail_miss, &text));
         assert!(!glob(&middle_miss, &text));
+    }
+
+    /// Because shipped rules compile their evaluator lazily, this test verifies that every
+    /// shipped rule and sequence step parses into a `sigma_rust::Rule`, and that non-evaluated
+    /// entries and sequence heads hold no evaluator.
+    #[test]
+    fn every_shipped_rule_and_step_compiles_for_the_evaluator() {
+        let rules = Rules::shipped();
+        let mut evaluable = 0;
+        for l in rules.rules.iter().chain(&rules.steps) {
+            if !matches!(l.placement, Placement::NotEvaluated(_)) && l.sequence.is_none() {
+                assert!(
+                    l.rule.as_ref().is_some(),
+                    "{}: shipped rule failed to compile for the evaluator",
+                    l.file
+                );
+                evaluable += 1;
+            } else {
+                assert!(l.rule.as_ref().is_none(), "{}", l.file);
+            }
+        }
+        assert!(evaluable > 200, "{evaluable}");
+        for (file, text) in SOURCES.iter().flat_map(|s| s.files) {
+            let docs: Vec<&str> = text
+                .split("\n---\n")
+                .filter(|d| !d.trim().is_empty())
+                .collect();
+            let rule_docs = if docs.len() > 1 {
+                &docs[..docs.len() - 1]
+            } else {
+                &docs[..]
+            };
+            for doc in rule_docs {
+                serde_norway::from_str::<sigma_rust::Rule>(doc)
+                    .unwrap_or_else(|e| panic!("{file}: {e}"));
+            }
+        }
+    }
+
+    /// Reading rule metadata compiles no `sigma_rust::Rule` evaluators and builds no prefilter
+    /// automata. Evaluating one quiet start compiles only the rules whose prefilter matched it.
+    #[test]
+    fn shipped_rules_compile_no_evaluator_until_asked() {
+        let rules = Rules::of(&SOURCES);
+        let _ = rules.groups();
+        let _ = rules.sources_said();
+        assert!(rules.evaluated(Kind::Process) > 0);
+        assert!(rules.evaluated(Kind::File) > 0);
+        assert!(rules.by_name(&format!("sigma:{BINARY_PADDING}")).is_some());
+
+        let compiled = || {
+            rules
+                .rules
+                .iter()
+                .chain(&rules.steps)
+                .filter(|l| l.rule.is_compiled())
+                .count()
+        };
+        assert_eq!(compiled(), 0);
+        assert!(rules.layouts.iter().all(|l| l.texts.get().is_none()));
+
+        let quiet = start("/usr/bin/true", &["true"], "/bin/zsh");
+        let _ = rules.judge(&quiet);
+        let asked = asked_of(&rules, &quiet).len();
+        assert_eq!(compiled(), asked);
+        assert!(asked < 25, "expected narrow subset, got {asked}");
     }
 }
