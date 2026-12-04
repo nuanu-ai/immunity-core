@@ -4861,13 +4861,28 @@ fn read_integrity(run: &mut Run, args: &Args) -> Result<Vec<findings::Observed>,
         system: &args.system_root,
         store: &args.store,
     };
-    let kinds = integrity::read(run.tx, &roots, &machine)?;
+    let mut kinds = integrity::read(run.tx, &roots, &machine)?;
     let (raw, lines) = integrity::raw(&kinds);
     let raw_file = run.keep_raw(integrity::READER, integrity::RAW, raw.as_bytes())?;
-    let things = kinds
-        .iter()
-        .flat_map(|k| k.things.iter().map(|t| (k.kind, t)));
-    let mut changed = keep_lists(run, things);
+    let moved = keep_lists(
+        run,
+        kinds.iter_mut().enumerate().flat_map(|(ki, k)| {
+            let kind = k.kind;
+            k.things
+                .iter_mut()
+                .enumerate()
+                .map(move |(ti, t)| ((ki, ti), kind, t))
+        }),
+    );
+    let mut changed: Vec<integrity::Ask> = moved
+        .into_iter()
+        .map(|((ki, ti), since, changes)| integrity::Ask {
+            kind: kinds[ki].kind,
+            thing: &kinds[ki].things[ti],
+            since,
+            changes,
+        })
+        .collect();
     integrity::ask(&roots, &kinds, &mut changed);
     keep_changes(run, &changed);
     for (k, lines) in kinds.iter().zip(&lines) {
@@ -4901,41 +4916,78 @@ fn read_integrity(run: &mut Run, args: &Args) -> Result<Vec<findings::Observed>,
     Ok(integrity::observed(run.tx, &run_id)?)
 }
 
+/// Each integrity subject's unique live `has_digest` value in `conn`; a subject with more than
+/// one live row, left by a partial reading, maps to `None` and is not trusted.
+fn live_digests(conn: &rusqlite::Connection) -> HashMap<String, Option<String>> {
+    let mut out: HashMap<String, Option<String>> = HashMap::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT subject, object FROM assertion
+         WHERE layer = 'live' AND reader = ?1 AND predicate = 'has_digest'",
+    ) else {
+        return out;
+    };
+    let Ok(rows) = stmt.query_map([integrity::READER], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    }) else {
+        return out;
+    };
+    for row in rows.flatten() {
+        out.entry(row.0)
+            .and_modify(|v| *v = None)
+            .or_insert(Some(row.1));
+    }
+    out
+}
+
 /// Keeps each thing's list of files, of its kind, as a raw copy of its own, written again only
 /// when it moved, and returns what changed for each that moved from a list kept before, with
 /// when the reading before began (`integrity::since`), asked before its list is replaced. Only
-/// the latest list is kept. These copies are optional: a thing whose list cannot be kept is
-/// skipped, and nothing here fails or holds up the reading.
+/// the latest list is kept. Each thing's list is dropped as soon as it is handled, before the
+/// event log is opened. These copies are optional: a thing whose list cannot be kept is skipped,
+/// and nothing here fails or holds up the reading.
 fn keep_lists<'a>(
     run: &Run,
-    things: impl Iterator<Item = (&'static str, &'a integrity::Thing)>,
-) -> Vec<integrity::Ask<'a>> {
+    things: impl Iterator<Item = ((usize, usize), &'static str, &'a mut integrity::Thing)>,
+) -> Vec<((usize, usize), Option<i64>, integrity::Changes)> {
+    let live = live_digests(run.tx);
     let mut changed = Vec::new();
-    for (kind, t) in things {
-        let Some(list) = &t.list else { continue };
+    for (at, kind, t) in things {
+        let Some(list) = t.list.take() else { continue };
         let input = integrity::list_input(&t.subject);
         let Ok(kept) = store::last_raw(run.tx, integrity::READER, &input) else {
             continue;
         };
-        let before = kept
+        let file = kept
             .as_deref()
-            .and_then(|path| integrity::kept_file(run.home, path, &input))
-            .and_then(|file| open::read(&file, open::Reach::Own, integrity::LIST_CAP).ok());
-        // Most lists do not move between checks: this spares `keep_raw` reading each again.
-        if before.as_ref() == Some(list) {
+            .and_then(|path| integrity::kept_file(run.home, path, &input));
+        let digest = t
+            .facts
+            .iter()
+            .find(|(p, _)| *p == "has_digest")
+            .map(|(_, o)| o.as_str());
+        // Most lists do not move between checks: when the store's live digest matches and the
+        // kept copy is a readable regular file of the same length within the cap, leave it as
+        // it is without reading its bytes off disk.
+        if live
+            .get(&t.subject)
+            .and_then(Option::as_deref)
+            .is_some_and(|d| Some(d) == digest)
+            && file.as_ref().is_some_and(|f| {
+                open::open(f, open::Reach::Own, integrity::LIST_CAP)
+                    .is_ok_and(|(_, m)| m.len() == list.len() as u64)
+            })
+        {
             continue;
         }
+        let before = file
+            .as_deref()
+            .and_then(|f| open::read(f, open::Reach::Own, integrity::LIST_CAP).ok());
         let since = integrity::since(run.tx, kind, &input, run.run_id)
             .ok()
             .flatten();
-        replace_raw(run, &input, kept, list);
-        if let Some(changes) = before.and_then(|b| integrity::compare(&b, list)) {
-            changed.push(integrity::Ask {
-                kind,
-                thing: t,
-                since,
-                changes,
-            });
+        replace_raw(run, &input, kept, &list);
+        if let Some(changes) = before.and_then(|b| integrity::compare(&b, &list)) {
+            changed.push((at, since, changes));
         }
     }
     changed
@@ -6625,13 +6677,16 @@ mod tests {
             how: String::new(),
             list: Some(b"/bin/tool\x001.5\n".to_vec()),
         };
-        let (blocked, next) = (thing("file:machine:mac//a"), thing("file:machine:mac//b"));
+        let (mut blocked, mut next) = (thing("file:machine:mac//a"), thing("file:machine:mac//b"));
         // A folder where the first list's file goes: it cannot be written.
         let input = |t: &integrity::Thing| integrity::list_input(&t.subject);
         std::fs::create_dir_all(dir.join("raw/run-1").join(input(&blocked))).unwrap();
 
         let kind = integrity::KEGS;
-        keep_lists(&run, [(kind, &blocked), (kind, &next)].into_iter());
+        keep_lists(
+            &run,
+            [((0, 0), kind, &mut blocked), ((0, 1), kind, &mut next)].into_iter(),
+        );
 
         let kept = |t| store::last_raw(&tx, integrity::READER, &input(t)).unwrap();
         assert_eq!(kept(&blocked), None);
@@ -6709,5 +6764,125 @@ mod tests {
         written["until"] = "later".into();
         std::fs::write(&made, written.to_string()).unwrap();
         assert!(!current(now_secs() + 60));
+    }
+
+    #[test]
+    fn integrity_keep_lists_skips_unchanged_kept_copy_and_drops_lists() {
+        let dir = crate::common::Scratch::new("integrity-keep-lists");
+        let path = dir.join("store.db");
+        let mut conn = store::open_or_make(&path).unwrap();
+        let subject = "file:machine:mac//opt/homebrew/Cellar/tool/1.0";
+        conn.execute(
+            "INSERT INTO entity (id, type) VALUES ('machine:mac', 'machine'), (?1, 'file')",
+            [subject],
+        )
+        .unwrap();
+        let list = b"/bin/tool\x00100.5\n".to_vec();
+        let digest = format!("stat:{}", sha256::hex(&list));
+        let input = integrity::list_input(subject);
+        let old_rel = format!("raw/run-1/{input}");
+        let old_file = dir.join(&old_rel);
+        std::fs::create_dir_all(old_file.parent().unwrap()).unwrap();
+
+        let make_thing = |bytes: &[u8], d: &str| integrity::Thing {
+            subject: subject.to_string(),
+            shown: "/opt/homebrew/Cellar/tool/1.0".to_string(),
+            folder: dir.join("keg"),
+            facts: vec![
+                ("located_on", "machine:mac".to_string()),
+                ("has_digest", d.to_string()),
+            ],
+            how: String::new(),
+            list: Some(bytes.to_vec()),
+        };
+
+        let seed = |conn: &mut rusqlite::Connection, digests: &[&str], on_disk: Option<&[u8]>| {
+            conn.execute("DELETE FROM assertion", []).unwrap();
+            conn.execute("DELETE FROM raw_input", []).unwrap();
+            for d in digests {
+                conn.execute(
+                    "INSERT INTO assertion (layer, subject, predicate, object, basis, reader,
+                       scope, kind, run_id, observed_at, source_ref)
+                     VALUES ('live', ?1, 'has_digest', ?2, 'observed', ?3, 'machine:mac', ?4,
+                       'run-1', 1, 'raw/run-1/integrity.txt:1')",
+                    rusqlite::params![subject, d, integrity::READER, integrity::KEGS],
+                )
+                .unwrap();
+            }
+            let _ = std::fs::remove_file(&old_file);
+            if let Some(bytes) = on_disk {
+                std::fs::write(&old_file, bytes).unwrap();
+            }
+            let tx = conn.transaction().unwrap();
+            store::set_raw(&tx, integrity::READER, &input, &old_rel, "run-1").unwrap();
+            tx.commit().unwrap();
+        };
+
+        let run_once = |conn: &mut rusqlite::Connection, thing: &mut integrity::Thing| {
+            let tx = conn.transaction().unwrap();
+            let run = Run {
+                tx: &tx,
+                home: &dir,
+                run_id: "run-2",
+                at: 2,
+                machine: "machine:mac",
+                notes: Vec::new(),
+                readers: 0,
+                settle: Settle::default(),
+            };
+            let moved = keep_lists(&run, [((0, 0), integrity::KEGS, thing)].into_iter());
+            let now = store::last_raw(&tx, integrity::READER, &input).unwrap();
+            tx.commit().unwrap();
+            (moved, now)
+        };
+
+        // Steady state: matching unique live digest and same-length regular file leaves the kept
+        // copy unread (sentinel bytes remain untouched) and drops `Thing.list`.
+        let sentinel = vec![b'X'; list.len()];
+        seed(&mut conn, &[&digest], Some(&sentinel));
+        let mut thing = make_thing(&list, &digest);
+        let (moved, now) = run_once(&mut conn, &mut thing);
+        assert!(moved.is_empty());
+        assert!(thing.list.is_none());
+        assert_eq!(now.as_deref(), Some(old_rel.as_str()));
+        assert_eq!(std::fs::read(&old_file).unwrap(), sentinel);
+
+        // Shorter, longer, or missing kept file, or duplicate live digest: falls through and
+        // replaces the kept copy.
+        for (digests, on_disk) in [
+            (vec![digest.as_str()], Some(&sentinel[..list.len() - 1])),
+            (
+                vec![digest.as_str()],
+                Some(&[sentinel.as_slice(), b"X"].concat()[..]),
+            ),
+            (vec![digest.as_str()], None),
+            (
+                vec![digest.as_str(), digest.as_str()],
+                Some(sentinel.as_slice()),
+            ),
+        ] {
+            seed(&mut conn, &digests, on_disk);
+            let mut thing = make_thing(&list, &digest);
+            let (moved, now) = run_once(&mut conn, &mut thing);
+            assert!(moved.is_empty());
+            assert!(thing.list.is_none());
+            let expected = format!("raw/run-2/{input}");
+            assert_eq!(now.as_deref(), Some(expected.as_str()));
+            assert_eq!(std::fs::read(dir.join(&expected)).unwrap(), list);
+        }
+
+        // Changed digest with the exact same list byte length: reads before, replaces copy,
+        // and reports the change.
+        let new_list = b"/bin/tool\x00100.6\n".to_vec();
+        assert_eq!(new_list.len(), list.len());
+        let new_digest = format!("stat:{}", sha256::hex(&new_list));
+        seed(&mut conn, &[&digest], Some(&list));
+        let mut thing = make_thing(&new_list, &new_digest);
+        let (moved, now) = run_once(&mut conn, &mut thing);
+        assert_eq!(moved.len(), 1);
+        assert!(thing.list.is_none());
+        let expected = format!("raw/run-2/{input}");
+        assert_eq!(now.as_deref(), Some(expected.as_str()));
+        assert_eq!(std::fs::read(dir.join(&expected)).unwrap(), new_list);
     }
 }
