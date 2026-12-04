@@ -20,7 +20,6 @@
 //!
 //! Nothing is stored and nothing is printed here.
 
-use serde_json::{Value as Json, json};
 use serde_norway::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1295,28 +1294,6 @@ pub struct Judgement<'a> {
 pub struct Match<'a> {
     pub file: &'static str,
     pub meta: &'a Meta,
-    pub kind: Kind,
-}
-
-impl Match<'_> {
-    /// What a message made from this match carries, the rule's authors included as the
-    /// Detection Rule License asks.
-    pub fn json(&self) -> Json {
-        let m = self.meta;
-        json!({
-            "name": m.name,
-            "source": m.source.name,
-            "set": m.source.set,
-            "file": self.file,
-            "events": self.kind.category(),
-            "id_text": crate::status::text(&m.id),
-            "title_text": crate::status::text(&m.title),
-            "level": m.level_name(),
-            "status": m.status.as_str(),
-            "techniques": m.techniques,
-            "author_text": m.author.as_deref().map(crate::status::text),
-        })
-    }
 }
 
 pub struct Rules {
@@ -1482,7 +1459,7 @@ impl Rules {
         for (n, mut form, asked) in prepared {
             self.evaluate_asked(n, Kind::Process, &mut form, &asked, unknown, &mut answers);
         }
-        Ok(self.judged(Kind::Process, &answers))
+        Ok(self.judged(&answers))
     }
 
     /// `judge`, asking either every evaluated rule and step (`!steps_only`) or steps alone.
@@ -1508,7 +1485,7 @@ impl Rules {
                 }
             }
         }
-        self.judged(kind, &answers)
+        self.judged(&answers)
     }
 
     fn evaluate_asked(
@@ -1562,7 +1539,7 @@ impl Rules {
     }
 
     /// The rules by what they answered, in the order they are shipped, and the steps.
-    fn judged(&self, kind: Kind, answers: &[Answer]) -> Judgement<'_> {
+    fn judged(&self, answers: &[Answer]) -> Judgement<'_> {
         let mut j = Judgement {
             matched: Vec::new(),
             not_judged: Vec::new(),
@@ -1575,11 +1552,7 @@ impl Rules {
                 Answer::No => continue,
             };
             if let Some(meta) = &l.meta {
-                list.push(Match {
-                    file: l.file,
-                    meta,
-                    kind,
-                });
+                list.push(Match { file: l.file, meta });
             }
         }
         j
@@ -1657,7 +1630,7 @@ impl Rules {
                 }
             }
         }
-        self.judged(kind, &answers)
+        self.judged(&answers)
     }
 
     /// The rules evaluated in full over events of `kind`.
@@ -3251,6 +3224,7 @@ mod tests {
     use super::testing::record_of;
     use super::*;
     use crate::contract::v1;
+    use serde_json::{Value as Json, json};
 
     pub(super) fn start(image: &str, args: &[&str], parent: &str) -> ProcessStart {
         parented(ProcessStart {
@@ -5184,6 +5158,7 @@ mod tests {
             ("invented/network.yml", rule("network_connection")),
         ]);
         assert_eq!(rules.rules[0].kind, Some(Kind::File));
+        assert_eq!(rules.rules[0].kind.map(Kind::category), Some("file_event"));
         assert_eq!(rules.rules[1].kind, Some(Kind::Process));
         assert_eq!(
             rules.rules[2].placement,
@@ -5203,9 +5178,6 @@ mod tests {
         };
         assert_eq!(asked(Subject::Start(&curl)), ["invented/process.yml"]);
         assert_eq!(asked(Subject::File(&wrote)), ["invented/file.yml"]);
-        let m = rules.evaluate(&wrote);
-        assert_eq!(m[0].kind, Kind::File);
-        assert_eq!(m[0].json()["events"], "file_event");
         let shipped = Rules::shipped();
         assert!(!fires(shipped, AMOS_FILES, &curl));
         assert!(fires(shipped, AMOS_FILES, &wrote));
@@ -5505,7 +5477,7 @@ mod tests {
         let curl = start("/usr/bin/curl", &["curl"], "/bin/zsh");
         let matched = none.evaluate(&curl);
         assert_eq!(matched.len(), 1);
-        assert_eq!(matched[0].json()["level"], Json::Null);
+        assert_eq!(matched[0].meta.level_name(), None);
         assert_eq!(
             none.message(None).evaluated[0].rule.as_ref().unwrap().level,
             v1::Level::NotStated as i32

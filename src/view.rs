@@ -452,7 +452,7 @@ pub(crate) fn badge(out: &mut String, completeness: &str, note: Option<&str>) ->
 }
 
 pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
+    counted(i64::try_from(n).unwrap_or(i64::MAX), one, many)
 }
 
 const HEAD: &str = r#"<!doctype html>

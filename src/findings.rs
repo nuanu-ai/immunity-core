@@ -1140,9 +1140,6 @@ pub struct Found {
     /// What it is about, in the program's words, where no name from the Mac says it: for the
     /// item of places read for the first time, those places counted by kind.
     pub thing: Option<String>,
-    /// For a published rule's finding, the rule, its count and its evidence, as
-    /// `events::finding_detail` gives them.
-    pub detail: Option<Value>,
     /// For a finding of a sample, a match of indicators by a connection or a detached script,
     /// what the latest entry `sampled` it rests on keeps of the process (`processes::sampled`).
     pub sampled: Option<Value>,
@@ -1276,7 +1273,6 @@ pub fn all(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Found>> {
             via: r.get(14)?,
             superseded: r.get(15)?,
             in_force: false,
-            detail: None,
             sampled: None,
             verdicts: None,
             unread_at: r.get(16)?,
@@ -1350,15 +1346,6 @@ pub fn all(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Found>> {
                     Some(file) if file != address => format!("{file} OR {address}"),
                     _ => address.to_string(),
                 });
-            }
-            // A published rule's finding carries the rule and the events it matched.
-            if let Some(l) = published(&f.rule)
-                && let Some(meta) = &l.meta
-                && let Some(kind) = l.kind
-            {
-                f.detail = Some(crate::events::finding_detail(
-                    conn, &f.id, l.file, meta, kind,
-                )?);
             }
             Ok(f)
         })
@@ -2143,7 +2130,8 @@ fn published_kind_and_words(
 
 /// A finding of a published rule as an item: how bad is the rule's level, how sure follows its
 /// status (`sigma::Status::confidence`), and its first ATT&CK technique stands as the item's;
-/// every technique, the authors and the evidence are in `detail`. `None` for a rule whose set
+/// every technique, the authors and the evidence are read for `v1::PublishedRuleMatched`
+/// (`finding_answer`). `None` for a rule whose set
 /// states no level: this build raises no finding of one, and such a finding is shown as one of a
 /// rule this build does not have (`kept_item`), never with an empty severity.
 fn published_item(f: &Found, l: &'static crate::sigma::Loaded) -> Option<Item> {
@@ -2615,7 +2603,6 @@ mod tests {
             place: "invented".into(),
             became: None,
             thing: None,
-            detail: None,
             sampled: None,
             verdicts: None,
             unread_at: None,
@@ -2664,7 +2651,6 @@ mod tests {
             place: "invented".into(),
             became: None,
             thing: None,
-            detail: None,
             sampled: None,
             verdicts: None,
             unread_at: None,
@@ -2707,7 +2693,6 @@ mod tests {
             place: "invented".into(),
             became: None,
             thing: None,
-            detail: None,
             sampled: None,
             verdicts: Some(crate::verdict::Summary {
                 levels: Some((3, 2)),
@@ -2764,7 +2749,6 @@ mod tests {
             place: "invented".into(),
             became: None,
             thing: None,
-            detail: None,
             sampled: None,
             verdicts: None,
             unread_at: unread_only.then_some(86_400),

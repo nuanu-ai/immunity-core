@@ -873,17 +873,10 @@ fn evidence(
                 ));
             }
             if p.change == v1::Change::NotRead as i32 {
-                let latest = f.rests_on.last().map(|b| b.run_id.as_str());
-                let why = f
-                    .rests_on
-                    .iter()
-                    .rev()
-                    .take_while(|b| Some(b.run_id.as_str()) == latest)
-                    .find(|b| b.entry == "not_read")
-                    .and_then(|b| b.new_value_text.as_deref());
                 facts.push((
                     "Why",
-                    why.map_or(word("the store gives no reason"), said_data),
+                    crate::finding_text::unread(f)
+                        .map_or(word("the store gives no reason"), said_data),
                 ));
             }
             let runs = p.runs.iter().map(|t| ("Runs", t));
