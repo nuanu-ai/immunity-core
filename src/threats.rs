@@ -452,35 +452,34 @@ pub fn record(tx: &Transaction, run_id: &str, at: i64, entries: &[Entry]) -> rus
         .prepare("SELECT id, name FROM threat WHERE source = ?1 AND gone_at IS NULL")?
         .query_map([SOURCE], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    let mut upsert = tx.prepare(
+        "INSERT INTO threat (source, id, vendor, product, name, date_added, first_run,
+                             first_seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT (source, id) DO UPDATE SET
+             vendor = excluded.vendor, product = excluded.product, name = excluded.name,
+             date_added = excluded.date_added, gone_at = NULL, gone_run = NULL",
+    )?;
     for e in entries {
-        tx.execute(
-            "INSERT INTO threat (source, id, vendor, product, name, date_added, first_run,
-                                 first_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT (source, id) DO UPDATE SET
-                 vendor = excluded.vendor, product = excluded.product, name = excluded.name,
-                 date_added = excluded.date_added, gone_at = NULL, gone_run = NULL",
-            params![
-                SOURCE,
-                e.id,
-                e.vendor,
-                e.product,
-                e.name,
-                e.date_added,
-                run_id,
-                at
-            ],
-        )?;
+        upsert.execute(params![
+            SOURCE,
+            e.id,
+            e.vendor,
+            e.product,
+            e.name,
+            e.date_added,
+            run_id,
+            at
+        ])?;
         if !first && !present.contains_key(&e.id) {
             store::journal_threat(tx, at, run_id, "threat_added", SOURCE, Some(&e.id), &e.name)?;
         }
     }
     let ids: BTreeSet<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+    let mut mark_gone =
+        tx.prepare("UPDATE threat SET gone_at = ?1, gone_run = ?2 WHERE source = ?3 AND id = ?4")?;
     for (id, name) in present.iter().filter(|(id, _)| !ids.contains(id.as_str())) {
-        tx.execute(
-            "UPDATE threat SET gone_at = ?1, gone_run = ?2 WHERE source = ?3 AND id = ?4",
-            params![at, run_id, SOURCE, id],
-        )?;
+        mark_gone.execute(params![at, run_id, SOURCE, id])?;
         store::journal_threat(tx, at, run_id, "threat_gone", SOURCE, Some(id), name)?;
     }
     if first {
@@ -707,5 +706,57 @@ mod tests {
         }
         assert_eq!(valid_etag(&"a".repeat(256)).map(|e| e.len()), Some(256));
         assert_eq!(valid_etag(&"a".repeat(257)), None);
+    }
+
+    #[test]
+    fn recording_the_catalogue_tracks_new_entries_and_entries_that_left() {
+        let dir = crate::common::Scratch::new("threats-record");
+        let mut conn = store::open_or_make(&dir.join("store.db")).unwrap();
+        let entry = |id: &str, name: &str| Entry {
+            id: id.to_string(),
+            vendor: "Examplesoft".to_string(),
+            product: "Tool".to_string(),
+            name: name.to_string(),
+            date_added: "2026-01-01".to_string(),
+        };
+        let tx = conn.transaction().unwrap();
+        record(
+            &tx,
+            "r1",
+            100,
+            &[entry("CVE-2099-0001", "A"), entry("CVE-2099-0002", "B")],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(held(&conn).unwrap(), 2);
+
+        let tx = conn.transaction().unwrap();
+        record(
+            &tx,
+            "r2",
+            200,
+            &[entry("CVE-2099-0002", "B"), entry("CVE-2099-0003", "C")],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(held(&conn).unwrap(), 2);
+        let events: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT entry, subject FROM journal WHERE reader = ?1 ORDER BY seq")
+            .unwrap()
+            .query_map([SOURCE], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            events,
+            vec![
+                ("threats_first_read".to_string(), None),
+                (
+                    "threat_added".to_string(),
+                    Some("CVE-2099-0003".to_string())
+                ),
+                ("threat_gone".to_string(), Some("CVE-2099-0001".to_string())),
+            ]
+        );
     }
 }

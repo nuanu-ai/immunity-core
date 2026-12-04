@@ -851,6 +851,8 @@ fn opened(path: &Path, plan: &migrate::Plan) -> Res<Connection> {
     let page: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
     let pages: i64 = conn.query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))?;
     conn.pragma_update(None, "journal_size_limit", page * pages)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.file_control(Some(rusqlite::MAIN_DB), FileControl::PersistWal(&mut 1))?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
     seed(&conn)?;
@@ -1023,7 +1025,7 @@ fn read_only(path: &Path, plan: &migrate::Plan, begin: bool) -> Result<Connectio
         }
         Ok(conn)
     };
-    checked(path, plan, open).map_err(|e| {
+    let conn = checked(path, plan, open).map_err(|e| {
         let refused = Outcome::from(e);
         let gone = beside(path).into_iter().find(|f| !f.exists());
         match gone.filter(|_| matches!(refused.code, Code::NotWritable | Code::CannotOpen)) {
@@ -1039,7 +1041,12 @@ fn read_only(path: &Path, plan: &migrate::Plan, begin: bool) -> Result<Connectio
             ),
             None => refused,
         }
-    })
+    })?;
+    conn.pragma_update(None, "cache_size", -65536)
+        .map_err(|e| crate::outcome::of(&e))?;
+    conn.pragma_update(None, "temp_store", "MEMORY")
+        .map_err(|e| crate::outcome::of(&e))?;
+    Ok(conn)
 }
 
 /// The refusal of a path that holds no store, as every command gives it: the same words wherever
@@ -3346,5 +3353,29 @@ pub(crate) mod tests {
             let held = crate::open::tests::within(move || held(&path).is_err());
             assert_eq!(held, Some(true));
         }
+    }
+
+    #[test]
+    fn connections_keep_temp_tables_in_memory_writers_use_wal_normal_sync_and_readers_size_their_cache()
+     {
+        let dir = crate::common::Scratch::new("store-pragmas");
+        let path = dir.join("store.db");
+        let w = open_or_make(&path).unwrap();
+        let pragma = |c: &Connection, p: &str| c.query_row(p, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(pragma(&w, "PRAGMA temp_store"), 2);
+        assert_eq!(pragma(&w, "PRAGMA synchronous"), 1);
+        drop(w);
+        let r = open_read_only(&path).unwrap();
+        assert_eq!(pragma(&r, "PRAGMA cache_size"), -65536);
+        assert_eq!(pragma(&r, "PRAGMA temp_store"), 2);
+        drop(r);
+        let (cache, temp) = read(&path, |c| {
+            Ok((
+                pragma(c, "PRAGMA cache_size"),
+                pragma(c, "PRAGMA temp_store"),
+            ))
+        })
+        .unwrap();
+        assert_eq!((cache, temp), (-65536, 2));
     }
 }
