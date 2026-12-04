@@ -10,6 +10,7 @@
 //! Text from the Mac or a source in a row is printed through `secrets::Name` and
 //! `secrets::Said`.
 
+use super::masthead::GLYPH_FOLDER_GONE;
 use super::{COPY, capital};
 use crate::contract::v1;
 use crate::secrets::{Name, Said};
@@ -19,6 +20,8 @@ use std::fmt::Write;
 
 /// At most this many things that need a look are shown in full, so the summary stays small.
 const ITEMS_SHOWN: usize = 100;
+/// What the inline tag of a deleted project carries in its `title` and `aria-label`.
+const PROJECT_GONE_LABEL: &str = "The project's folder is no longer on this Mac";
 
 /// A finding as the table takes it: as the list gives it, its reference, and whether it is open,
 /// else answered with its answer in force. Any other finding, cleared or no longer hidden by an
@@ -429,16 +432,14 @@ fn finding_row(
     } else {
         ""
     };
-    let gone = if members
+    let gone = members
         .iter()
-        .all(|m| crate::finding_text::project_gone(m.l.no_longer_found))
-    {
-        format!(
-            "<span>{}</span>",
-            esc(&capital(crate::finding_text::PROJECT_GONE))
-        )
-    } else {
-        String::new()
+        .all(|m| crate::finding_text::project_gone(m.l.no_longer_found));
+    let gone_tag = match gone {
+        true => format!(
+            " <span class=\"fgone\" title=\"{PROJECT_GONE_LABEL}\" aria-label=\"{PROJECT_GONE_LABEL}\">{GLYPH_FOLDER_GONE}deleted</span>"
+        ),
+        false => String::new(),
     };
     let verdict = verdict_word(i.l).map_or(String::new(), |w| {
         format!("<span class=\"fv\"><span class=\"src\">Response layer: </span>{w}</span>")
@@ -455,7 +456,7 @@ fn finding_row(
             esc(crate::finding_text::given_by(a.via))
         )
     });
-    let under = format!("{same_check}{gone}{verdict}{}", answer.unwrap_or_default());
+    let under = format!("{same_check}{verdict}{}", answer.unwrap_or_default());
     let under = match under.is_empty() {
         true => under,
         false => format!("<span class=\"fl\">{under}</span>"),
@@ -463,10 +464,11 @@ fn finding_row(
     let last = (members.iter().map(|m| m.l.last_seen_at).max()).unwrap_or(i.l.last_seen_at);
     writeln!(
         out,
-        "<details class=\"fr{}{}{}{}\" id=\"{}\">\n<summary><span class=\"fk\">{} <span class=\"fw\">{thing}</span>{under}</span><span class=\"fc\">{places}</span><span class=\"fs\">{}</span><span class=\"fch\" aria-hidden=\"true\"></span></summary>\n<div class=\"fx\">",
+        "<details class=\"fr{}{}{}{}{}\" id=\"{}\">\n<summary><span class=\"fk\">{} <span class=\"fw\">{thing}</span>{gone_tag}{under}</span><span class=\"fc\">{places}</span><span class=\"fs\">{}</span><span class=\"fch\" aria-hidden=\"true\"></span></summary>\n<div class=\"fx\">",
         if row.open() { " open" } else { "" },
         if row.answered() { " answered" } else { "" },
         if row.urgent() { " urgent" } else { "" },
+        if gone { " gone" } else { "" },
         // The mark of the response layer's word, the word's own colour (`.fr.suspicious .fv`).
         match verdict_word(i.l) {
             Some("Suspicious") => " suspicious",

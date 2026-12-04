@@ -585,39 +585,24 @@ fn a_finding_whose_project_is_there_never_says_it_is_gone_and_text_says_it_only_
     let gone_line = line_for("dev/gone");
     let here_line = line_for("dev/here");
     let shell_line = line_for(".zshrc");
-    assert!(
-        gone_line.contains("project no longer on this Mac"),
-        "{gone_line}"
-    );
-    assert!(
-        !here_line.contains("project no longer on this Mac"),
-        "{here_line}"
-    );
-    assert!(
-        !shell_line.contains("project no longer on this Mac"),
-        "{shell_line}"
-    );
+    assert!(gone_line.contains("project deleted"), "{gone_line}");
+    assert!(!here_line.contains("project deleted"), "{here_line}");
+    assert!(!shell_line.contains("project deleted"), "{shell_line}");
 
     let gone_text = e.text(&["finding", gone_f["finding"]["id"].as_str().unwrap()]);
     assert!(gone_text.contains("~/dev/gone"), "{gone_text}");
     assert!(
-        gone_text.contains("project no longer on this Mac, since "),
+        gone_text.contains("\n                deleted, since "),
         "{gone_text}"
     );
 
     let here_text = e.text(&["finding", here_f["finding"]["id"].as_str().unwrap()]);
     assert!(here_text.contains("~/dev/here"), "{here_text}");
-    assert!(
-        !here_text.contains("project no longer on this Mac"),
-        "{here_text}"
-    );
+    assert!(!here_text.contains("deleted"), "{here_text}");
 
     let shell_text = e.text(&["finding", shell_f["finding"]["id"].as_str().unwrap()]);
     assert!(!shell_text.contains("\n  Project"), "{shell_text}");
-    assert!(
-        !shell_text.contains("project no longer on this Mac"),
-        "{shell_text}"
-    );
+    assert!(!shell_text.contains("deleted"), "{shell_text}");
 }
 
 #[test]
@@ -737,13 +722,7 @@ fn deleting_an_inner_checkout_named_as_the_ecosystem_does_not_say_the_outer_pack
     );
 
     let list_text = e.text(&["findings"]);
-    assert!(
-        !list_text.contains("project no longer on this Mac"),
-        "{list_text}"
-    );
+    assert!(!list_text.contains("project deleted"), "{list_text}");
     let whole_text = e.text(&["finding", id]);
-    assert!(
-        !whole_text.contains("project no longer on this Mac"),
-        "{whole_text}"
-    );
+    assert!(!whole_text.contains("deleted"), "{whole_text}");
 }

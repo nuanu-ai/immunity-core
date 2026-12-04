@@ -2138,7 +2138,7 @@ pub fn findings(f: &v1::Findings, all: bool, screen: &Screen) -> String {
             .iter()
             .any(|l| crate::finding_text::project_gone(l.no_longer_found));
         // One table for every line, so the columns line up down the page.
-        let rows: Vec<Vec<Cell>> = lines_of
+        let mut rows: Vec<Vec<Cell>> = lines_of
             .iter()
             .flatten()
             .map(|line| {
@@ -2177,11 +2177,41 @@ pub fn findings(f: &v1::Findings, all: bool, screen: &Screen) -> String {
         if with_change {
             columns_of.push(Column::new(Cut::Never));
         }
+        let where_col = columns_of.len();
         columns_of.push(Column::new(Cut::Middle).giving(1));
         if with_gone {
-            columns_of.push(Column::new(Cut::End));
+            columns_of.push(Column::new(Cut::Never));
         }
         columns_of.push(Column::new(Cut::Never));
+        // Show "project deleted" whole or not at all, never cut: drop its column when keeping it
+        // whole would leave the path fewer than `NARROWEST` columns.
+        if with_gone && let Some(width) = screen.fits() {
+            let max = |col: usize| {
+                rows.iter()
+                    .map(|r| screen::columns(&view::shown(&r[col].text)))
+                    .max()
+                    .unwrap_or(0)
+            };
+            let needed: usize = 4
+                + (0..columns_of.len())
+                    .map(|i| {
+                        let w = max(i);
+                        if i == where_col {
+                            w.min(screen::NARROWEST)
+                        } else {
+                            w
+                        }
+                    })
+                    .sum::<usize>()
+                + 2 * (columns_of.len() - 1);
+            if needed > width {
+                let gone_col = where_col + 1;
+                for row in &mut rows {
+                    row.remove(gone_col);
+                }
+                columns_of.remove(gone_col);
+            }
+        }
         let mut lines = screen.table(4, &columns_of, None, &rows).into_iter();
         let mut last_level: Option<String> = None;
         for (g, folded) in groups.iter().zip(&lines_of) {
@@ -4767,23 +4797,21 @@ pub(crate) mod tests {
                 .unwrap_or_else(|| panic!("no line with {needle}:\n{pipe}"))
         };
         assert!(
-            line("dev/old/package.json").contains("project no longer on this Mac"),
+            line("dev/old/package.json").contains("project deleted"),
+            "{pipe}"
+        );
+        assert!(line("2 files").contains("project deleted"), "{pipe}");
+        assert!(
+            !line("dev/keep/package.json").contains("project deleted"),
             "{pipe}"
         );
         assert!(
-            line("2 files").contains("project no longer on this Mac"),
+            !line("dev/keep/package-lock.json").contains("project deleted"),
             "{pipe}"
         );
-        assert!(
-            !line("dev/keep/package.json").contains("project no longer on this Mac"),
-            "{pipe}"
-        );
-        assert!(
-            !line("dev/keep/package-lock.json").contains("project no longer on this Mac"),
-            "{pipe}"
-        );
-        // On a terminal, every line stays within the screen width.
-        for width in [60, 80, 120] {
+        // On a terminal, every line stays within the screen width, and `project deleted` is told
+        // whole when it fits (50 columns here) or left out completely when narrower, never cut.
+        for width in [40, 49, 50, 60, 80, 120] {
             let text = findings(&list, false, &Screen::terminal(width, false));
             for l in text.lines() {
                 assert!(
@@ -4791,6 +4819,29 @@ pub(crate) mod tests {
                     "width {width}, got {}: {l:?}",
                     screen::columns(l)
                 );
+            }
+            assert!(!text.contains("project…"), "width {width}:\n{text}");
+            if width >= 50 {
+                let row = |needle: &str| {
+                    text.lines()
+                        .find(|l| l.contains(needle))
+                        .unwrap_or_else(|| panic!("width {width}, no {needle}:\n{text}"))
+                };
+                assert!(
+                    row("f0000000001").contains("project deleted"),
+                    "width {width}:\n{text}"
+                );
+                assert!(
+                    row("2 files").contains("project deleted"),
+                    "width {width}:\n{text}"
+                );
+                assert!(
+                    !row("f0000000004").contains("project deleted"),
+                    "width {width}:\n{text}"
+                );
+            } else {
+                assert!(!text.contains("project deleted"), "width {width}:\n{text}");
+                assert!(text.contains("f0000000001"), "width {width}:\n{text}");
             }
         }
         // When no finding is from a gone project, the gone text never appears.
@@ -4800,10 +4851,7 @@ pub(crate) mod tests {
             findings: vec![present],
             ..Default::default()
         };
-        assert!(
-            !findings(&only_present, false, &Screen::pipe())
-                .contains("project no longer on this Mac")
-        );
+        assert!(!findings(&only_present, false, &Screen::pipe()).contains("project deleted"));
     }
 
     /// The JSON of the status above, as this build gives it and gave it before its text changed.

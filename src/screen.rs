@@ -488,7 +488,7 @@ impl Cell {
 }
 
 /// The fewest columns a column that may be cut is cut to while another can still give.
-const NARROWEST: usize = 8;
+pub(crate) const NARROWEST: usize = 8;
 
 /// A cell cut to `width` as its column cuts, its kept start whole while it leaves a few columns
 /// for the rest.

@@ -996,7 +996,7 @@ fn without_the_script_each_tab_shows_its_findings_by_the_classes_of_its_rows_and
 }
 
 #[test]
-fn a_row_of_a_gone_project_says_so_in_its_quiet_line_without_changing_counts() {
+fn a_row_of_a_gone_project_shows_a_deleted_tag_with_its_label_and_keeps_counts_unchanged() {
     let file_finding =
         |id: &str, project: &str, why: Option<v1::NoLongerFound>| v1::ListedFinding {
             finding: Some(v1::FindingRef {
@@ -1020,7 +1020,8 @@ fn a_row_of_a_gone_project_says_so_in_its_quiet_line_without_changing_counts() {
     let present_file = file_finding("f-here", "dev/keep", None);
     let other_why_file = file_finding("f-other", "dev/keep", Some(v1::NoLongerFound::NotDeclared));
 
-    // A folded git-hook group whose project is gone carries both quiet spans.
+    // A folded git-hook group whose project is gone puts the deleted tag once after the folder
+    // and keeps only "Seen changed in the same check" on the quiet line under it.
     let hook = |id: &str, name: &str| v1::ListedFinding {
         finding: Some(v1::FindingRef {
             id: id.to_string(),
@@ -1041,8 +1042,8 @@ fn a_row_of_a_gone_project_says_so_in_its_quiet_line_without_changing_counts() {
         ..Default::default()
     };
 
-    // A folded package row with one gone project and one present project does not say the
-    // project is gone; a folded package row where both projects are gone does.
+    // A folded package row with one gone project and one present project does not carry the
+    // deleted tag; a folded package row where both projects are gone does.
     let mut mixed_a = package("p-mix-a", "dev/old");
     mixed_a.no_longer_found = Some(v1::NoLongerFound::ProjectGone as i32);
     let mixed_b = package("p-mix-b", "dev/keep");
@@ -1077,44 +1078,67 @@ fn a_row_of_a_gone_project_says_so_in_its_quiet_line_without_changing_counts() {
         let at = page
             .find(&format!(" id=\"{anchor}\""))
             .unwrap_or_else(|| panic!("no row {anchor} in {page}"));
+        let start = page[..at].rfind("<details").unwrap();
         let end = page[at..].find("</details>").unwrap() + at;
-        &page[at..end]
+        &page[start..end]
     };
 
-    assert!(
-        row_of("f-gone")
-            .contains("<span class=\"fl\"><span>Project no longer on this Mac</span></span>"),
-        "{}",
-        row_of("f-gone")
+    let tag = format!(
+        " <span class=\"fgone\" title=\"{PROJECT_GONE_LABEL}\" aria-label=\"{PROJECT_GONE_LABEL}\">{GLYPH_FOLDER_GONE}deleted</span>"
     );
     assert!(
-        row_of("h1").contains(
-            "<span class=\"fl\"><span>Seen changed in the same check</span><span>Project no longer on this Mac</span></span>"
-        ),
-        "{}",
-        row_of("h1")
+        !page.contains("Project no longer on this Mac"),
+        "old prose left in page:\n{page}"
+    );
+
+    let gone_row = row_of("f-gone");
+    assert!(
+        gone_row.starts_with("<details class=\"fr open gone\""),
+        "{gone_row}"
     );
     assert!(
-        !row_of("f-here").contains("Project no longer on this Mac"),
-        "{}",
-        row_of("f-here")
+        gone_row.contains(&format!("</span>{tag}</span><span class=\"fc\">")),
+        "{gone_row}"
     );
+    assert!(!gone_row.contains("<span class=\"fl\">"), "{gone_row}");
+
+    let hook_row = row_of("h1");
     assert!(
-        !row_of("f-other").contains("Project no longer on this Mac"),
-        "{}",
-        row_of("f-other")
+        hook_row.starts_with("<details class=\"fr open gone\""),
+        "{hook_row}"
     );
+    assert_eq!(hook_row.matches(&tag).count(), 1, "{hook_row}");
     assert!(
-        !row_of("p-mix-a").contains("Project no longer on this Mac"),
-        "{}",
-        row_of("p-mix-a")
+        hook_row.contains(&format!(
+            "</span>{tag}<span class=\"fl\"><span>Seen changed in the same check</span></span></span>"
+        )),
+        "{hook_row}"
     );
+
+    for anchor in ["f-here", "f-other", "p-mix-a"] {
+        let r = row_of(anchor);
+        assert!(!r.contains(" gone\""), "{anchor}: {r}");
+        assert!(!r.contains("fgone"), "{anchor}: {r}");
+        assert!(!r.contains(GLYPH_FOLDER_GONE), "{anchor}: {r}");
+    }
+
+    let both_row = row_of("p-both-a");
     assert!(
-        row_of("p-both-a")
-            .contains("<span class=\"fl\"><span>Project no longer on this Mac</span></span>"),
-        "{}",
-        row_of("p-both-a")
+        both_row.starts_with("<details class=\"fr open urgent gone\""),
+        "{both_row}"
     );
+    assert_eq!(both_row.matches(&tag).count(), 1, "{both_row}");
+    assert!(!both_row.contains("<span class=\"fl\">"), "{both_row}");
+
     // All 9 open findings are still counted in the Open tab.
     assert!(page.contains("Open <span class=\"tn\">9</span>"), "{page}");
+
+    let style = view::head("");
+    for rule in [
+        ".findings .fr.gone .fw, .findings .fr.gone .fw .v { color: var(--t3); }",
+        "white-space: nowrap;",
+        "background: var(--fill); color: var(--t2);",
+    ] {
+        assert!(style.contains(rule), "{rule}");
+    }
 }

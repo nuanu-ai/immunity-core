@@ -242,9 +242,8 @@ fn second_line(s: &Screen, f: &v1::Finding) -> Vec<String> {
     out
 }
 
-/// What a finding of a project that is no longer on this Mac says in lists, in `immunity finding
-/// <id>` and on the summary page.
-pub const PROJECT_GONE: &str = "project no longer on this Mac";
+/// What a finding of a project that is no longer on this Mac says in lists.
+pub const PROJECT_GONE: &str = "project deleted";
 
 /// Whether a finding's `no_longer_found` field says its project is no longer on this Mac.
 pub fn project_gone(why: Option<i32>) -> bool {
@@ -270,7 +269,7 @@ fn project_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
             2,
             LABEL,
             label,
-            &[(PROJECT_GONE, PLAIN), (&since, PLAIN)],
+            &[("deleted", PLAIN), (&since, PLAIN)],
         ));
     }
     out
@@ -3057,21 +3056,21 @@ mod tests {
             ..Default::default()
         };
 
-        // Present project: named once, never said gone.
+        // Present project: named once, never said deleted.
         let mut present = base();
         present.project_text = Some("checkout:machine:mac/dev/shop".to_string());
         let text = finding(&present, &Screen::pipe());
         assert!(text.contains("\n  Project       ~/dev/shop\n"), "{text}");
-        assert!(!text.contains(PROJECT_GONE), "{text}");
+        assert!(!text.contains("deleted"), "{text}");
 
-        // Gone project with time: names project, then gone with when on the next line.
+        // Gone project with time: names project, then deleted with when on the next line.
         let gone_at = NOW - 1200;
         let mut gone = present.clone();
         gone.no_longer_found = Some(v1::NoLongerFound::ProjectGone as i32);
         gone.no_longer_found_at = Some(gone_at);
         let text = finding(&gone, &Screen::pipe());
         let expected_since = format!(
-            "  Project       ~/dev/shop\n                {PROJECT_GONE}, since {}\n",
+            "  Project       ~/dev/shop\n                deleted, since {}\n",
             Screen::pipe().time(gone_at, NOW)
         );
         assert!(text.contains(&expected_since), "{text}");
@@ -3081,9 +3080,7 @@ mod tests {
         gone_no_time.no_longer_found_at = None;
         let text = finding(&gone_no_time, &Screen::pipe());
         assert!(
-            text.contains(&format!(
-                "  Project       ~/dev/shop\n                {PROJECT_GONE}\n"
-            )),
+            text.contains("  Project       ~/dev/shop\n                deleted\n"),
             "{text}"
         );
         assert!(!text.contains(", since"), "{text}");
@@ -3092,22 +3089,19 @@ mod tests {
         let mut gone_no_name = gone.clone();
         gone_no_name.project_text = None;
         let text = finding(&gone_no_name, &Screen::pipe());
-        assert!(
-            text.contains(&format!("  Project       {PROJECT_GONE}, since ")),
-            "{text}"
-        );
+        assert!(text.contains("  Project       deleted, since "), "{text}");
 
         // Another NoLongerFound cause is not treated as project gone.
         let mut other_why = present.clone();
         other_why.no_longer_found = Some(v1::NoLongerFound::NotDeclared as i32);
         let text = finding(&other_why, &Screen::pipe());
         assert!(text.contains("\n  Project       ~/dev/shop\n"), "{text}");
-        assert!(!text.contains(PROJECT_GONE), "{text}");
+        assert!(!text.contains("deleted"), "{text}");
 
         // Neither project nor gone: no `Project` line.
         let text = finding(&base(), &Screen::pipe());
         assert!(!text.contains("\n  Project"), "{text}");
-        assert!(!text.contains(PROJECT_GONE), "{text}");
+        assert!(!text.contains("deleted"), "{text}");
 
         // Source text in `project_text` is escaped and stays within width on a terminal.
         let mut odd = gone;
