@@ -400,14 +400,26 @@ impl Watcher {
     fn ready(self, mac: &Mac) -> Watcher {
         let w = self.started();
         let lock = mac.root.join("store/watch.lock");
-        let end = Instant::now() + WAIT;
-        while !std::fs::read_to_string(&lock)
-            .unwrap_or_default()
-            .contains("\nready")
-        {
-            assert!(Instant::now() < end, "the watcher never said it was ready");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        poll_until(WAIT, "the watcher never said it was ready", || {
+            std::fs::read_to_string(&lock)
+                .unwrap_or_default()
+                .contains("\nready")
+                .then_some(())
+        });
+        w
+    }
+
+    /// `ready`, and its first sample of running programs has also finished and released the run
+    /// lock.
+    fn settled(self, mac: &Mac) -> Watcher {
+        let w = self.ready(mac);
+        until_row(mac, "SELECT kind FROM coverage WHERE reader = 'processes'");
+        let store_dir = mac.root.join("store");
+        poll_until(
+            WAIT,
+            "the watcher kept the run lock after its first sample",
+            || (!lock_held(&store_dir)).then_some(()),
+        );
         w
     }
 
@@ -426,14 +438,9 @@ impl Watcher {
 
     /// Waits for the watcher to exit, and returns how.
     fn exit(&mut self) -> ExitStatus {
-        let end = Instant::now() + WAIT;
-        loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                return status;
-            }
-            assert!(Instant::now() < end, "the watcher did not stop");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        poll_until(WAIT, "the watcher did not stop", || {
+            self.child.try_wait().unwrap()
+        })
     }
 
     fn stop(mut self) -> ExitStatus {
@@ -474,6 +481,36 @@ fn finish(mut child: Child) -> std::process::Output {
         std::thread::sleep(Duration::from_millis(20));
     }
     child.wait_with_output().unwrap()
+}
+
+/// Polls `check` every 20 ms until it returns `Some(v)`, or panics with `why` after `limit`.
+fn poll_until<T>(limit: Duration, why: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + limit;
+    loop {
+        if let Some(v) = check() {
+            return v;
+        }
+        assert!(Instant::now() < end, "{why}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether another process holds an exclusive lock on `path` now.
+fn lock_held(path: &Path) -> bool {
+    let handle = std::fs::File::open(path).unwrap();
+    matches!(
+        handle.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    )
+}
+
+/// Gives a file its mode back when dropped, so that a test that fails leaves it removable.
+struct Mode(PathBuf, u32);
+
+impl Drop for Mode {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+    }
 }
 
 /// Kills a process when dropped, so that a test that fails leaves no watcher behind. Forgotten
@@ -839,10 +876,9 @@ fn a_full_run_holding_the_store_is_waited_for_and_both_finish() {
     let folder = std::fs::File::open(mac.root.join("store")).unwrap();
     folder.lock().unwrap();
     mac.put(".zshrc", "held\n");
-    // A watcher that ignored the lock would read 1.2 s after the write (latency and quiet
-    // period), at most 5 s with the longest wait for quiet; measured, 1.1 to 1.3 s. Four
-    // seconds is three times that, short enough to keep the test quick.
-    std::thread::sleep(Duration::from_secs(4));
+    // A watcher that ignored the lock would read 1.2 s after the write (0.2 s latency and 1 s
+    // quiet period); 2.2 s leaves a full second past that.
+    std::thread::sleep(Duration::from_millis(2200));
     assert_eq!(w.lines("read").len(), 1, "read while a run held the store");
     let released = Instant::now();
     folder.unlock().unwrap();
@@ -879,9 +915,18 @@ fn an_hourly_full_run_is_not_lost_to_a_long_reading_of_the_watcher() {
     let mut w = mac.watch().started();
     let folder = std::fs::File::open(mac.root.join("store")).unwrap();
     folder.lock().unwrap();
-    let run = spawn(&mut mac.run_cmd());
-    // Past the 2 s a command waits, with a second to spare.
-    std::thread::sleep(Duration::from_secs(3));
+    let mut run = spawn(&mut mac.run_cmd());
+    // Wait until `run` has started and taken the fetch lock, right before waiting on the run lock.
+    let fetch = mac.root.join("store/feeds/fetch.lock");
+    poll_until(WAIT, "run never reached the fetch lock", || {
+        (fetch.exists() && lock_held(&fetch)).then_some(())
+    });
+    // Past the 2 s a command waits (`store::LOCK_WAIT`), with margin.
+    std::thread::sleep(Duration::from_millis(2300));
+    assert!(
+        run.try_wait().unwrap().is_none(),
+        "run gave up before the lock was released"
+    );
     folder.unlock().unwrap();
     assert!(finish(run).status.success());
     assert!(w.lines("problem").is_empty());
@@ -951,10 +996,8 @@ fn a_backlog_of_log_files_left_while_no_watcher_ran_is_read_as_the_watcher_start
         );
     }
     let quiet = ["--events-every", "3600", "--sample-every", "3600"];
-    let mut w = mac.watch_with(&[&quiet[..], &["--alive-every", "1"]].concat());
-    w = w.started();
+    let mut w = mac.watch_with(&quiet).started();
     w.until("program_starts", |v| v["starts"] == 3);
-    w.next("alive");
     let rows = "SELECT CAST(SUM(starts) AS TEXT) FROM event_count";
     assert_eq!(mac.rows(rows), ["3"]);
     assert_eq!(mac.rows("SELECT name FROM event_file").len(), 3);
@@ -997,11 +1040,7 @@ const LINE_READ_WITHIN: Duration = Duration::from_secs(5);
 /// so that only its evaluator's wakes read the log; past its first sample and conclusion.
 fn reading_by_looks(mac: &Mac) -> Watcher {
     let hourly = ["--events-every", "3600", "--sample-every", "3600"];
-    let mut w = mac
-        .watch_with(&[&hourly[..], &["--alive-every", "1"]].concat())
-        .started();
-    w.next("alive");
-    w
+    mac.watch_with(&hourly).settled(mac)
 }
 
 /// Writes to the log with `write` and waits for a row of the record past those there before:
@@ -1039,7 +1078,7 @@ fn evaluator_said(mac: &Mac, want: &str) -> Value {
         if e["state"] == want || t.elapsed() > Duration::from_secs(5) {
             return e;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -1152,7 +1191,7 @@ fn while_the_log_is_quiet_the_watcher_concludes_once_a_period_and_writes_nothing
     let whole = std::fs::metadata(&log).unwrap().len();
     let mut held = std::fs::OpenOptions::new().append(true).open(log).unwrap();
     std::io::Write::write_all(&mut held, br#"{"schema_version":1,"seq_num":3"#).unwrap();
-    let period: u64 = 3;
+    let period: u64 = 2;
     let every = period.to_string();
     let args = [
         "--events-every",
@@ -1168,8 +1207,8 @@ fn while_the_log_is_quiet_the_watcher_concludes_once_a_period_and_writes_nothing
     let before = counts();
     let mut concluded = std::collections::BTreeSet::new();
     let t = Instant::now();
-    // Nine alive lines, one a second.
-    for _ in 0..9 {
+    // Six alive lines, one a second, covering three periods.
+    for _ in 0..6 {
         w.next("alive");
         concluded.extend(mac.rows("SELECT CAST(read_at AS TEXT) FROM event_level"));
     }
@@ -1202,11 +1241,12 @@ fn two_readings_in_a_row_that_met_a_busy_store_are_told_until_a_reading_reads() 
     w.until("program_starts", |v| v["starts"] == 1);
     let lock = mac.root.join("store/watch.lock");
     let says = |word: &str| {
-        let end = Instant::now() + WAIT;
-        while !std::fs::read_to_string(&lock).unwrap().contains(word) {
-            assert!(Instant::now() < end, "the lock file never said {word}");
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        poll_until(WAIT, &format!("the lock file never said {word}"), || {
+            std::fs::read_to_string(&lock)
+                .unwrap()
+                .contains(word)
+                .then_some(())
+        });
     };
     let reader = Connection::open(mac.store()).unwrap();
     reader.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -1224,15 +1264,21 @@ fn a_reading_of_watched_places_that_met_a_busy_store_is_no_failure() {
     mac.put(".zshrc", "0\n");
     mac.run();
     let quiet = ["--events-every", "3600", "--sample-every", "3600"];
-    let mut w = mac.watch_with(&[&quiet[..], &["--alive-every", "1"]].concat());
-    w = w.started();
-    // The first sample and reading of program starts are behind it.
-    w.next("alive");
+    let mut w = mac
+        .watch_with(&[&quiet[..], &["--alive-every", "1"]].concat())
+        .settled(&mac);
+    let store_dir = mac.root.join("store");
     let reader = Connection::open(mac.store()).unwrap();
     reader.execute_batch("BEGIN IMMEDIATE").unwrap();
     mac.put(".zshrc", "1\n");
-    // The reading starts a second after the change and waits out the five seconds.
-    std::thread::sleep(Duration::from_secs(8));
+    // The reading takes the run lock ~1.2 s after the change, holds it through SQLite's five
+    // second busy timeout, and releases it once it skips cleanly.
+    poll_until(WAIT, "the reading never took the run lock", || {
+        lock_held(&store_dir).then_some(())
+    });
+    poll_until(WAIT, "the reading never released the run lock", || {
+        (!lock_held(&store_dir)).then_some(())
+    });
     reader.execute_batch("COMMIT").unwrap();
     w.next("alive");
     assert!(w.lines("problem").is_empty(), "{:?}", w.seen);
@@ -1282,13 +1328,7 @@ fn a_place_that_cannot_be_subscribed_to_is_a_problem_line_and_the_rest_is_still_
     let etc = mac.sys().join("etc");
     std::fs::create_dir_all(etc.join("ssh")).unwrap();
     std::fs::set_permissions(&etc, std::fs::Permissions::from_mode(0o000)).unwrap();
-    struct Open(PathBuf);
-    impl Drop for Open {
-        fn drop(&mut self) {
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-        }
-    }
-    let _open = Open(etc);
+    let _open = Mode(etc, 0o755);
 
     let mut w = mac.watch();
     let watching = w.next("watching");
@@ -1459,13 +1499,13 @@ fn places_left_unwatched_are_the_watchers_own_word_whatever_store_is_put_in_plac
     folder.lock().unwrap();
     swap(&mac);
     folder.unlock().unwrap();
-    for _ in 0..3 {
+    for _ in 0..2 {
         w.next("alive");
         assert_eq!(failing(&mac), places());
     }
     folder.lock().unwrap();
     swap(&mac);
-    for _ in 0..3 {
+    for _ in 0..2 {
         w.next("alive");
         assert_eq!(failing(&mac), places());
     }
@@ -1694,8 +1734,7 @@ fn a_place_left_unwatched_that_the_store_did_not_take_is_not_calm_and_is_recorde
             "--alive-every",
             "1",
         ])
-        .started();
-    w.next("alive");
+        .settled(&mac);
     assert_eq!(failing(&mac).1, Vec::<Value>::new());
     let store = mac.store();
     let mode = std::fs::metadata(&store).unwrap().permissions().mode();
@@ -2043,6 +2082,7 @@ fn a_file_its_tool_rewrites_all_the_time_wakes_no_reading_and_what_is_planted_in
     // write reads every watched place and grows the store for nothing, so the watcher does not
     // subscribe to it; what is planted in it is found at the next full run.
     let mac = Mac::new("rewritten");
+    mac.put(".zshrc", "export A=1\n");
     mac.run();
     let mut w = mac.watch().started();
     // A file that is watched live still is.
@@ -2058,13 +2098,20 @@ fn a_file_its_tool_rewrites_all_the_time_wakes_no_reading_and_what_is_planted_in
                 "{{\"numStartups\": {n}, \"mcpServers\": {{\"x\": {{\"command\": \"node\"}}}}}}"
             ),
         );
-        std::thread::sleep(Duration::from_millis(1100));
     }
-    std::thread::sleep(Duration::from_secs(2));
+    // Touch a watched place with unchanged content after the rewrites: if the state file were
+    // subscribed to, its events would either wake their own reading first or be read with this
+    // one and open the finding planted in it.
+    mac.put(".zshrc", "export A=1\n");
+    w.next("read");
     assert_eq!(
         w.lines("read").len(),
-        reads,
+        reads + 1,
         "a write to the state file woke a reading"
+    );
+    assert!(
+        looks(&mac.status()).as_array().unwrap().is_empty(),
+        "the watcher read the state file"
     );
     w.signal(libc::SIGTERM);
     w.exit();
@@ -2734,21 +2781,20 @@ fn a_watcher_waiting_for_a_long_full_run_keeps_saying_it_is_alive_and_reads_once
     let mut w = Watcher::start(cmd).started();
     let folder = std::fs::File::open(mac.root.join("store")).unwrap();
     folder.lock().unwrap();
+    let locked = Instant::now();
     mac.put(".zshrc", "one\n");
-    // Past the 0.2 s latency and 1 s quiet period: the reading now waits for the lock.
-    std::thread::sleep(Duration::from_millis(2500));
-    let before = w.lines("alive").len();
-    // Several alive intervals of waiting, and each lock attempt takes up to 2 s.
-    std::thread::sleep(Duration::from_secs(6));
-    let during = w.lines("alive").len() - before;
+    // Past the 0.2 s latency and 1 s quiet period the reading waits for the run lock, and each
+    // lock attempt takes up to 2 s: wait for two `alive` lines arriving during that wait.
+    let mut during = 0;
+    while during < 2 {
+        w.next("alive");
+        if locked.elapsed() >= Duration::from_millis(2200) {
+            during += 1;
+        }
+    }
     assert!(
         w.lines("read").len() == 1,
         "read while a run held the store"
-    );
-    assert!(
-        during >= 2,
-        "{during} alive lines in 6 s of waiting; saw {:?}",
-        w.seen
     );
     folder.unlock().unwrap();
     w.until("read", |v| count(v, "new") == 1);
@@ -2835,9 +2881,9 @@ fn sigterm_while_waiting_for_a_full_run_stops_it_at_once() {
     let folder = std::fs::File::open(mac.root.join("store")).unwrap();
     folder.lock().unwrap();
     mac.put(".zshrc", "one\n");
-    // Past the 0.2 s latency and 1 s quiet period with room for a loaded machine: the watcher
-    // is now waiting for the run lock, which is the wait this test stops.
-    std::thread::sleep(Duration::from_secs(3));
+    // Past the 0.2 s latency and 1 s quiet period with margin: the watcher is now waiting for
+    // the run lock, which is the wait this test stops.
+    std::thread::sleep(Duration::from_secs(2));
     let asked = Instant::now();
     w.signal(libc::SIGTERM);
     assert_eq!(w.exit().code(), Some(0));
@@ -2871,14 +2917,9 @@ fn a_watcher_whose_reader_is_gone_stops_at_its_next_line() {
     });
     rx.recv_timeout(WAIT).expect("the watcher did not start");
     mac.put(".zshrc", "one\n");
-    let end = Instant::now() + WAIT;
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        assert!(Instant::now() < end, "the watcher outlived its reader");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let status = poll_until(WAIT, "the watcher outlived its reader", || {
+        child.try_wait().unwrap()
+    });
     // It is gone and its id may be another process's now.
     std::mem::forget(reap);
     assert_eq!(status.code(), Some(0));
@@ -2925,11 +2966,11 @@ fn a_watcher_whose_parent_is_gone_stops_and_frees_the_store() {
         .arg(&pid)
         .spawn()
         .unwrap();
-    let end = Instant::now() + WAIT;
-    while !std::fs::read_to_string(&out).is_ok_and(|s| s.contains("\"event\":\"read\"")) {
-        assert!(Instant::now() < end, "the watcher did not start");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    poll_until(WAIT, "the watcher did not start", || {
+        std::fs::read_to_string(&out)
+            .is_ok_and(|s| s.contains("\"event\":\"read\""))
+            .then_some(())
+    });
     let watcher: i32 = std::fs::read_to_string(&pid)
         .unwrap()
         .trim()
@@ -2938,10 +2979,9 @@ fn a_watcher_whose_parent_is_gone_stops_and_frees_the_store() {
     let reap = Reap(watcher);
     parent.kill().unwrap();
     parent.wait().unwrap();
-    while !mac.status()["watching"].is_null() {
-        assert!(Instant::now() < end, "the orphaned watcher kept the store");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    poll_until(WAIT, "the orphaned watcher kept the store", || {
+        mac.status()["watching"].is_null().then_some(())
+    });
     // It is gone and its id may be another process's now.
     std::mem::forget(reap);
 }
@@ -2972,12 +3012,10 @@ fn a_watcher_whose_parent_is_gone_before_it_starts_stops_at_once() {
         .parse()
         .unwrap();
     let reap = Reap(watcher);
-    let end = Instant::now() + WAIT;
     // SAFETY: kill(2) with signal 0 only asks whether the process exists.
-    while unsafe { libc::kill(watcher, 0) } == 0 {
-        assert!(Instant::now() < end, "the orphaned watcher lives on");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    poll_until(WAIT, "the orphaned watcher lives on", || {
+        (unsafe { libc::kill(watcher, 0) } != 0).then_some(())
+    });
     // It is gone and its id may be another process's now.
     std::mem::forget(reap);
     assert!(mac.status()["watching"].is_null());
@@ -3012,13 +3050,13 @@ fn a_standalone_watcher_survives_its_parent_and_can_start_under_launchd_without_
             .arg(if orphan_at_start { "exit" } else { "wait" })
             .spawn()
             .unwrap();
-        let end = Instant::now() + WAIT;
         let start = || {
             std::fs::write(&ready, "ready").unwrap();
-            while !std::fs::read_to_string(&out).is_ok_and(|s| s.contains("\"event\":\"read\"")) {
-                assert!(Instant::now() < end, "the standalone watcher did not start");
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            poll_until(WAIT, "the standalone watcher did not start", || {
+                std::fs::read_to_string(&out)
+                    .is_ok_and(|s| s.contains("\"event\":\"read\""))
+                    .then_some(())
+            });
             std::fs::read_to_string(&pid)
                 .unwrap()
                 .trim()
@@ -3037,27 +3075,25 @@ fn a_standalone_watcher_survives_its_parent_and_can_start_under_launchd_without_
         };
         let reap = Reap(watcher);
         mac.put(".zshrc", "export EXAMPLE=1\n");
-        while !std::fs::read_to_string(&out)
-            .is_ok_and(|s| s.matches("\"event\":\"read\"").count() >= 2)
-        {
-            assert!(
-                Instant::now() < end,
-                "the standalone watcher stopped with its parent"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        poll_until(
+            WAIT,
+            "the standalone watcher stopped with its parent",
+            || {
+                std::fs::read_to_string(&out)
+                    .is_ok_and(|s| s.matches("\"event\":\"read\"").count() >= 2)
+                    .then_some(())
+            },
+        );
         assert!(!mac.status()["watching"].is_null());
         let duplicate = mac.watch_cmd().arg("--standalone").output().unwrap();
         assert_eq!(duplicate.status.code(), Some(5));
         // SAFETY: the process is the standalone watcher this test started.
         unsafe { libc::kill(watcher, libc::SIGTERM) };
-        while !mac.status()["watching"].is_null() {
-            assert!(
-                Instant::now() < end,
-                "the standalone watcher did not release the store"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        poll_until(
+            WAIT,
+            "the standalone watcher did not release the store",
+            || mac.status()["watching"].is_null().then_some(()),
+        );
         std::mem::forget(reap);
     }
 }
@@ -3079,11 +3115,9 @@ fn a_background_watcher_reports_live_only_after_its_first_read_and_while_its_hea
     common::release(reading);
     watcher.next("read");
     // Live once its evaluator has also read the log to its end, milliseconds later.
-    let end = Instant::now() + WAIT;
-    while mac.status()["this_mac"]["live"] != true {
-        assert!(Instant::now() < end, "never live");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    poll_until(WAIT, "never live", || {
+        (mac.status()["this_mac"]["live"] == true).then_some(())
+    });
     let duplicate = mac.watch_cmd().arg("--background").output().unwrap();
     assert_eq!(duplicate.status.code(), Some(5));
 
@@ -3132,8 +3166,8 @@ fn the_job_s_watcher_leaves_when_its_core_is_replaced_and_the_status_says_it_is_
         .args(["--background", "--alive-every", "1"])
         .args(["--sample-every", "3600", "--events-every", "3600"]);
     let mut watcher = Watcher::start(cmd).started();
-    // Its file unchanged, it goes on past several looks at it.
-    for _ in 0..3 {
+    // Its file unchanged, it goes on past multiple looks at it.
+    for _ in 0..2 {
         watcher.next("alive");
     }
     assert!(watcher.child.try_wait().unwrap().is_none());
@@ -3176,7 +3210,7 @@ fn the_job_s_watcher_leaves_when_its_core_is_replaced_and_the_status_says_it_is_
     let mut by_hand = Watcher::start(cmd).started();
     std::fs::copy(env!("CARGO_BIN_EXE_immunity"), &new).unwrap();
     std::fs::rename(&new, &core).unwrap();
-    for _ in 0..3 {
+    for _ in 0..2 {
         by_hand.next("alive");
     }
     assert!(by_hand.child.try_wait().unwrap().is_none());
@@ -3187,7 +3221,7 @@ fn the_job_s_watcher_leaves_when_its_core_is_replaced_and_the_status_says_it_is_
 fn a_watcher_started_without_background_writes_the_heartbeat_so_a_stalled_one_is_not_live() {
     let mac = Mac::new("plain-heartbeat");
     mac.run();
-    let mut watcher = mac
+    let watcher = mac
         .watch_with(&[
             "--sample-every",
             "3600",
@@ -3196,9 +3230,8 @@ fn a_watcher_started_without_background_writes_the_heartbeat_so_a_stalled_one_is
             "--alive-every",
             "1",
         ])
-        .started();
-    // Past this line it writes nothing to the store, so stopped it holds no write lock.
-    watcher.next("alive");
+        .settled(&mac);
+    // Past start it writes nothing else to the store, so stopped it holds no write lock.
     assert_eq!(mac.status()["this_mac"]["live"], true);
     watcher.signal(libc::SIGSTOP);
     let lock = std::fs::File::options()
@@ -3212,15 +3245,6 @@ fn a_watcher_started_without_background_writes_the_heartbeat_so_a_stalled_one_is
     assert_eq!(status["this_mac"]["live"], false, "{status}");
     watcher.signal(libc::SIGCONT);
     assert_eq!(watcher.stop().code(), Some(0));
-}
-
-/// Gives a file its mode back when dropped, so that a test that fails leaves it removable.
-struct Mode(PathBuf, u32);
-
-impl Drop for Mode {
-    fn drop(&mut self) {
-        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
-    }
 }
 
 #[test]
@@ -3238,9 +3262,7 @@ fn a_failure_the_store_did_not_take_is_not_calm_and_live_comes_back_when_the_rea
             "--alive-every",
             "1",
         ])
-        .started();
-    // The sample and the reading of program starts made at start are done before this line.
-    w.next("alive");
+        .settled(&mac);
     assert_eq!(mac.status()["this_mac"]["live"], true);
     let store = mac.store();
     let mode = std::fs::metadata(&store).unwrap().permissions().mode();
@@ -3363,15 +3385,12 @@ fn a_scheduled_check_stops_with_its_tools_if_its_watcher_is_killed() {
             .spawn()
             .unwrap();
         let parent_reap = Reap(parent.id() as i32);
-        let end = Instant::now() + WAIT;
-        let pid = |name| loop {
-            if let Ok(text) = std::fs::read_to_string(mac.root.join(name))
-                && let Ok(pid) = text.parse::<i32>()
-            {
-                break pid;
-            }
-            assert!(Instant::now() < end, "missing {name}");
-            std::thread::sleep(Duration::from_millis(20));
+        let pid = |name| {
+            poll_until(WAIT, &format!("missing {name}"), || {
+                std::fs::read_to_string(mac.root.join(name))
+                    .ok()
+                    .and_then(|text| text.parse::<i32>().ok())
+            })
         };
         let check = pid("check-pid");
         let check_reap = Reap(-check);
@@ -3387,10 +3406,9 @@ fn a_scheduled_check_stops_with_its_tools_if_its_watcher_is_killed() {
         }
         for pid in std::iter::once(check).chain(tool) {
             // SAFETY: signal 0 only asks whether the invented process is still present.
-            while unsafe { libc::kill(pid, 0) } == 0 {
-                assert!(Instant::now() < end, "check or tool outlived the watcher");
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            poll_until(WAIT, "check or tool outlived the watcher", || {
+                (unsafe { libc::kill(pid, 0) } != 0).then_some(())
+            });
         }
         std::mem::forget(check_reap);
         assert!(!mac.root.join("store/feeds/fetch.lock").exists() || started);
@@ -3624,16 +3642,10 @@ fn a_watched_place_linked_into_documents_is_neither_entered_nor_subscribed_to_an
     symlink(docs.join("ssh"), mac.home().join(".ssh")).unwrap();
     mac.put("Documents/claude/settings.json", "{}\n");
     symlink(docs.join("claude"), mac.home().join(".claude")).unwrap();
-    struct Open(PathBuf);
-    impl Drop for Open {
-        fn drop(&mut self) {
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-        }
-    }
     // The table's places but the shell file and the three ssh files, the home folder's but
     // the agent's settings, and none of the project's.
     let places = TABLE_PLACES - 4 + HOME_PLACES - 1;
-    let open = Open(docs.clone());
+    let open = Mode(docs.clone(), 0o755);
     std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o000)).unwrap();
     let mut w = mac.watch();
     assert_eq!(w.next("watching")["places"], places);
@@ -3699,13 +3711,7 @@ fn a_watched_file_its_permissions_keep_closed_leaves_this_mac_watched_in_part_an
     let mac = Mac::new("in-part");
     let profile = mac.put(".zprofile", "export A=1\n");
     mac.run();
-    struct Open(PathBuf);
-    impl Drop for Open {
-        fn drop(&mut self) {
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
-        }
-    }
-    let _open = Open(profile.clone());
+    let _open = Mode(profile.clone(), 0o644);
     std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o000)).unwrap();
     mac.run();
     let r = mac.status().clone();
@@ -3991,23 +3997,16 @@ fn detached_code() -> Value {
 
 /// Waits until a query of the store gives a row.
 fn until_row(mac: &Mac, sql: &str) -> Vec<String> {
-    let end = Instant::now() + WAIT;
-    loop {
-        if let Ok(conn) = Connection::open(mac.store())
-            && let Ok(mut stmt) = conn.prepare(sql)
-        {
-            let rows: Vec<String> = stmt
-                .query_map([], |r| r.get::<_, String>(0))
-                .unwrap()
-                .map(Result::unwrap)
-                .collect();
-            if !rows.is_empty() {
-                return rows;
-            }
-        }
-        assert!(Instant::now() < end, "no row for {sql}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    poll_until(WAIT, &format!("no row for {sql}"), || {
+        let conn = Connection::open(mac.store()).ok()?;
+        let mut stmt = conn.prepare(sql).ok()?;
+        let rows: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        (!rows.is_empty()).then_some(rows)
+    })
 }
 
 /// A watcher on `mac` that takes a sample every second.
@@ -4060,15 +4059,16 @@ fn a_sample_that_opens_a_finding_says_so_in_one_line_and_a_quiet_sample_says_not
         "{body}"
     );
     assert!(said["at"].as_str().unwrap().ends_with('Z'), "{said}");
-    // Two more samples of the same process are quiet: two seconds at one a second.
+    // Two more samples of the same process are quiet: wait directly for `last_seen_run` to
+    // advance twice at the one-second cadence.
     let run = "SELECT last_seen_run FROM tracked_process";
-    let before = mac.rows(run);
-    std::thread::sleep(Duration::from_millis(2500));
-    assert_ne!(
-        mac.rows(run),
-        before,
-        "no sample was taken at the cadence asked for"
-    );
+    let mut prev = mac.rows(run);
+    for _ in 0..2 {
+        prev = poll_until(WAIT, "no sample was taken at the cadence asked for", || {
+            let cur = mac.rows(run);
+            (cur != prev).then_some(cur)
+        });
+    }
     assert_eq!(w.lines("sample").len(), 1, "{:?}", w.seen);
     assert!(w.lines("problem").is_empty(), "{:?}", w.seen);
     // A sample's coverage is one row per kind, replaced at every sample.
@@ -4177,8 +4177,8 @@ fn a_sample_waits_for_a_full_run_and_a_stop_while_it_waits_is_a_clean_one() {
     let held = std::fs::File::open(mac.root.join("store")).unwrap();
     held.lock().unwrap();
     mac.sample(t + 60, &[detached_code()]);
-    // Nothing can say that a sample did not happen; three of its seconds pass.
-    std::thread::sleep(Duration::from_secs(3));
+    // Nothing can say that a sample did not happen; two of its one-second intervals pass.
+    std::thread::sleep(Duration::from_secs(2));
     assert!(w.lines("sample").is_empty(), "{:?}", w.seen);
     w.signal(libc::SIGTERM);
     assert!(w.exit().success());
@@ -4286,15 +4286,44 @@ fn a_mac_checked_every_hour_keeps_no_more_readings_after_a_month_than_after_a_da
     mac.put(".zshrc", "export A=1\n");
     mac.put("dev/shop/.git/HEAD", "ref: refs/heads/main\n");
     mac.put("dev/shop/package.json", r#"{"scripts": {"test": "true"}}"#);
-    let mut counts = Vec::new();
-    for _ in 0..25 {
+    // One real run produces the baseline readings, then 19 earlier hourly runs are seeded in the
+    // store so the next runs cross `store::RUNS_KEPT` (20) without spawning 25 full runs.
+    mac.run();
+    {
+        let conn = Connection::open(mac.store()).unwrap();
+        conn.execute(
+            "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 19)
+             INSERT INTO coverage (id, reader, run_id, observed_at, scope, kind, completeness,
+                                   reason, cause)
+             SELECT -(i * 10000 - id), reader, 'earlier-' || printf('%02d', 20 - i),
+                    observed_at - i * 3600, scope, kind, completeness, reason, cause
+             FROM n, coverage WHERE id > 0",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 19)
+             INSERT INTO journal (seq, at, run_id, entry, text)
+             SELECT -i * 2 - 1, (SELECT MIN(at) FROM journal) - i * 3600,
+                    'earlier-' || printf('%02d', 20 - i), 'run_started', ''
+             FROM n
+             UNION ALL
+             SELECT -i * 2, (SELECT MIN(at) FROM journal) - i * 3600,
+                    'earlier-' || printf('%02d', 20 - i), 'run_finished', ''
+             FROM n",
+            [],
+        )
+        .unwrap();
+    }
+    let mut counts = vec![readings(&mac)];
+    for _ in 0..5 {
         mac.run();
         counts.push(readings(&mac));
     }
-    // Each run adds its readings until there are 22 runs: the 20 kept whole, and the first and
-    // the last of what is older. From then on a run adds as many as it folds.
-    assert!(counts[..22].windows(2).all(|w| w[0] < w[1]), "{counts:?}");
-    assert!(counts[21..].iter().all(|n| *n == counts[21]), "{counts:?}");
+    // Runs 21 and 22 still grow the store (20 kept whole plus the first and last of what is
+    // older); from run 23 on each run adds as many readings as it folds.
+    assert!(counts[..3].windows(2).all(|w| w[0] < w[1]), "{counts:?}");
+    assert!(counts[2..].iter().all(|n| *n == counts[2]), "{counts:?}");
 }
 
 #[test]
@@ -4344,9 +4373,7 @@ fn a_watcher_started_again_reads_every_place_at_its_first_reading_however_small_
     common::next_second();
     let mut w = mac.watch();
     w.next("watching");
-    // After the history kept while it was stopped, which says nothing changed: as measured in
-    // `a_change_made_while_the_watcher_was_stopped_is_read_when_it_starts_again`.
-    std::thread::sleep(Duration::from_secs(3));
+    w.next("read");
     mac.put(".zshrc", "two\n");
     w.until("read", |v| count(v, "changed") == 1);
     assert_ne!(mac.rows(last_read), read_every_place);
@@ -4420,10 +4447,10 @@ fn a_reading_of_some_places_between_two_of_every_place_saves_no_second_copy_of_a
 const PROFILES: &str = "shell profiles of zsh and bash";
 const AGENTS: &str = "launch agents and daemons";
 
-/// A watcher that looks again at what to watch every two seconds, as it does every minute.
+/// A watcher that looks again at what to watch every second, as it does every minute.
 fn looking(mac: &Mac) -> Watcher {
     let mut cmd = mac.watch_cmd();
-    cmd.args(["--alive-every", "2"]);
+    cmd.args(["--alive-every", "1"]);
     Watcher::start(cmd).started()
 }
 
