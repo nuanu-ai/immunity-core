@@ -35,8 +35,9 @@
 //! only when it has a line to read; a reader that takes a frontier another reader moved brings it
 //! there the same way. When oldest log files leave the front of the log while the remaining files
 //! the table read stay intact in order, the table drops those front files and keeps its memory of
-//! processes and the sequence state without re-reading the log; an entry whose own start was in a
-//! dropped file keeps its program and start time and reports `Cause::LineGone` for its arguments.
+//! processes and the sequence state without re-reading the log, and lets go of the program paths
+//! no entry names any more; an entry whose own start was in a dropped file keeps its program and
+//! start time and reports `Cause::LineGone` for its arguments.
 //! Rotation can turn a known parent or its arguments into not found or gone, never into another.
 //!
 //! A segment is the lines of one run of the collector's filter, named by its files, with unbroken
@@ -276,7 +277,9 @@ impl Default for Mark {
 #[derive(Clone, Debug, Default)]
 pub struct Table {
     entries: HashMap<i64, Entry>,
-    /// Every program path the entries name, each once: a log names a few thousand.
+    /// Every program path the entries name, each once, and the paths read since the oldest file
+    /// last left the log, which `expire` lets go of when no entry names them: at most the paths
+    /// of the lines the log holds and two per entry, one entry per pid, so a few thousand.
     paths: Vec<Arc<str>>,
     path_of: HashMap<Arc<str>, u32>,
     files: Vec<Consumed>,
@@ -339,7 +342,9 @@ impl Table {
 
     /// Drops the `d` oldest files that have left the front of the log, shifting surviving entries'
     /// file indices, clearing the file of entries whose own start was in a dropped file, and
-    /// evicting expired pending sequences.
+    /// evicting expired pending sequences. Then lets go of every program path no entry names, as
+    /// its program or its image at fork (`compact`), so the paths a table kept for weeks holds stay
+    /// as few as those of its entries and of the log.
     fn expire(&mut self, d: usize, walk: &mut crate::events::Walk) {
         if d == 0 {
             return;
@@ -355,6 +360,34 @@ impl Table {
                 .and_then(|f| f.get().checked_sub(d))
                 .and_then(std::num::NonZeroU32::new);
         }
+        self.compact();
+    }
+
+    /// Keeps in `paths` only the paths an entry names, in the order they were first read, so a
+    /// compaction that drops nothing leaves the table as it was; rewrites every entry's indices to
+    /// them and builds `path_of` again.
+    fn compact(&mut self) {
+        const UNNAMED: u32 = u32::MAX;
+        let mut to = vec![UNNAMED; self.paths.len()];
+        for e in self.entries.values() {
+            to[e.program as usize] = 0;
+            if let Some((image, _)) = e.fork {
+                to[image as usize] = 0;
+            }
+        }
+        for (i, p) in std::mem::take(&mut self.paths).into_iter().enumerate() {
+            if to[i] != UNNAMED {
+                to[i] = self.paths.len() as u32;
+                self.paths.push(p);
+            }
+        }
+        for e in self.entries.values_mut() {
+            e.program = to[e.program as usize];
+            if let Some((image, _)) = &mut e.fork {
+                *image = to[*image as usize];
+            }
+        }
+        self.path_of = (self.paths.iter().cloned()).zip(0..).collect();
     }
 
     /// The index of the program path `p` in `paths`, kept there once.
