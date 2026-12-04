@@ -35,7 +35,6 @@
 
 use crate::baseline::Unit;
 use crate::codesign;
-use crate::guarded::Guard;
 use crate::look::{Look, NOT_HERE, Said};
 use crate::store::{Gap, Statement};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -200,16 +199,13 @@ impl Kind {
 /// Reads every kind of thing. `conn` holds the last verdicts, carried forward for bundles that
 /// did not move; `machine` is this machine's id.
 pub fn read(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Vec<Kind>> {
-    let [home, real_home] = crate::watched::homes(roots.home);
-    let homes = [home.as_path(), real_home.as_path()];
-    let guard = Guard::new(&homes);
-    let bundles = bundles(conn, roots, machine, &guard)?;
+    let bundles = bundles(conn, roots, machine)?;
     let held = held_folders(conn, machine)?;
-    let app_support = app_support(roots, machine, &bundles, &held, &guard);
+    let app_support = app_support(roots, machine, &bundles, &held);
     Ok(vec![
         bundles,
-        kegs(roots, machine, &guard),
-        npm(roots, machine, &guard),
+        kegs(roots, machine),
+        npm(roots, machine),
         app_support,
     ])
 }
@@ -222,11 +218,16 @@ enum Walked {
 }
 
 /// Whether a folder name under Application Support is one applications fill by themselves.
-fn is_not_code_dir(name: &[u8]) -> bool {
-    name.windows(5).any(|w| w.eq_ignore_ascii_case(b"cache"))
-        || NOT_CODE
-            .iter()
-            .any(|s| name.eq_ignore_ascii_case(s.as_bytes()))
+fn is_not_code_dir(name: &std::ffi::OsStr) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_ascii() {
+        return bytes.windows(5).any(|w| w.eq_ignore_ascii_case(b"cache"))
+            || NOT_CODE
+                .iter()
+                .any(|s| bytes.eq_ignore_ascii_case(s.as_bytes()));
+    }
+    let text = name.to_string_lossy().to_lowercase();
+    text.contains("cache") || NOT_CODE.contains(&text.as_str())
 }
 
 /// The records of every code file under `dir`, by path and change time, as `walk` makes them,
@@ -237,7 +238,7 @@ fn walk_code(
     depth: usize,
     out: &mut Vec<u8>,
     files: &mut usize,
-    guard: &Guard,
+    homes: &[&Path],
 ) -> std::io::Result<Walked> {
     let mut names = std::fs::read_dir(&*dir)?
         .map(|e| e.map(|e| e.file_name()))
@@ -249,18 +250,18 @@ fn walk_code(
         let m = std::fs::symlink_metadata(&*dir)?;
         let bytes = name.as_bytes();
         if m.is_dir() {
-            if !is_not_code_dir(bytes) {
+            if !is_not_code_dir(&name) {
                 if depth == MAX_DEPTH {
                     return Ok(Walked::Capped(format!("deeper than {MAX_DEPTH} folders")));
                 }
                 rel.push(b'/');
                 rel.extend_from_slice(bytes);
-                if let Walked::Capped(cap) = walk_code(dir, rel, depth + 1, out, files, guard)? {
+                if let Walked::Capped(cap) = walk_code(dir, rel, depth + 1, out, files, homes)? {
                     return Ok(Walked::Capped(cap));
                 }
                 rel.truncate(base);
             }
-        } else if is_code(dir, &m, bytes, guard) {
+        } else if is_code(dir, &m, bytes, homes) {
             *files += 1;
             if *files > MAX_FILES {
                 return Ok(Walked::Capped(format!("more than {MAX_FILES} code files")));
@@ -274,7 +275,7 @@ fn walk_code(
 
 /// Whether an entry under a folder of code that is not a folder is code: by a code extension,
 /// whatever it is; a regular file by its execute bit; a symbolic link by what it leads to.
-fn is_code(path: &Path, m: &std::fs::Metadata, name: &[u8], guard: &Guard) -> bool {
+fn is_code(path: &Path, m: &std::fs::Metadata, name: &[u8], homes: &[&Path]) -> bool {
     if let Some(dot) = name.iter().rposition(|&b| b == b'.')
         && CODE
             .iter()
@@ -283,7 +284,7 @@ fn is_code(path: &Path, m: &std::fs::Metadata, name: &[u8], guard: &Guard) -> bo
         return true;
     }
     if m.file_type().is_symlink() {
-        return leads_to_code(path, guard);
+        return leads_to_code(path, homes);
     }
     // A socket or a pipe an app keeps while it runs has execute bits too, and cannot be run.
     m.is_file() && m.mode() & 0o111 != 0
@@ -300,9 +301,9 @@ fn is_code(path: &Path, m: &std::fs::Metadata, name: &[u8], guard: &Guard) -> bo
 /// reason but nothing being there, counts. Anything the second look does not name, or cannot
 /// make, stays compared: a link swapped in after `real` answered among them. Nothing it leads to
 /// is opened.
-fn leads_to_code(link: &Path, guard: &Guard) -> bool {
+fn leads_to_code(link: &Path, homes: &[&Path]) -> bool {
     use std::os::unix::fs::FileTypeExt;
-    let to = match guard.real(link) {
+    let to = match crate::guarded::real(link, homes) {
         crate::guarded::Real::At(to) => to,
         crate::guarded::Real::Guarded(_) => return true,
         crate::guarded::Real::Failed(e) => return e.kind() != ErrorKind::NotFound,
@@ -345,7 +346,6 @@ fn app_support(
     machine: &str,
     bundles: &Kind,
     held: &BTreeMap<String, Held>,
-    guard: &Guard,
 ) -> Kind {
     let mut kind = Kind::new(APP_SUPPORT, APP_SUPPORT_CANNOT);
     // Each name of an application not signed by Apple, by its key, with its version.
@@ -370,7 +370,7 @@ fn app_support(
         );
     }
     let base = roots.home.join(APP_SUPPORT_PLACE);
-    if !reachable(&base, APP_SUPPORT_PLACE, roots, guard, &mut kind) {
+    if !reachable(&base, APP_SUPPORT_PLACE, roots, &mut kind) {
         return kind;
     }
     let entries = match list(&base) {
@@ -382,6 +382,7 @@ fn app_support(
         Some(Ok(entries)) => entries,
     };
     let own = roots.store.parent().map(same_place);
+    let [home, real_home] = crate::watched::homes(roots.home);
     kind.listed(APP_SUPPORT_PLACE);
     let (mut matched, mut files, mut kept) = (0, 0, Vec::new());
     for entry in entries {
@@ -427,13 +428,14 @@ fn app_support(
             matched += 1;
         }
         let (mut records, mut count) = (Vec::new(), 0);
+        let homes: [&Path; 2] = [&home, &real_home];
         match walk_code(
             &mut path,
             &mut Vec::new(),
             0,
             &mut records,
             &mut count,
-            guard,
+            &homes,
         ) {
             Err(e) => kind.refused(shown, &e),
             Ok(Walked::Capped(cap)) => kind.not_recorded(shown, Said::OverCap, cap),
@@ -623,8 +625,9 @@ fn walk(dir: &mut PathBuf, rel: &mut Vec<u8>, out: &mut impl Write) -> std::io::
 /// Whether a place this reader starts at may be looked into: not when it leads into a folder
 /// macOS asks permission for, through a link or as it is, which `kind` then says. Inside a
 /// place no link is followed.
-fn reachable(dir: &Path, shown: &str, roots: &Roots, guard: &Guard, kind: &mut Kind) -> bool {
-    match guard.real(dir) {
+fn reachable(dir: &Path, shown: &str, roots: &Roots, kind: &mut Kind) -> bool {
+    let homes = crate::watched::homes(roots.home);
+    match crate::guarded::real(dir, &[&homes[0], &homes[1]]) {
         crate::guarded::Real::Guarded(g) => {
             kind.look.not_into(Unit::whole(shown), g, roots.home);
             false
@@ -771,7 +774,7 @@ pub fn keg_of(rel: &str) -> Option<(&str, &str)> {
 }
 
 /// The bundles of both places, with the places that could not be listed.
-fn find_bundles(roots: &Roots, guard: &Guard, kind: &mut Kind) -> Vec<Found> {
+fn find_bundles(roots: &Roots, kind: &mut Kind) -> Vec<Found> {
     let [system, home] = BUNDLE_PLACES;
     let places = [
         (roots.system.join(&system[1..]), system.to_string()),
@@ -779,7 +782,7 @@ fn find_bundles(roots: &Roots, guard: &Guard, kind: &mut Kind) -> Vec<Found> {
     ];
     let mut found = Vec::new();
     for (dir, shown) in places {
-        if !reachable(&dir, &shown, roots, guard, kind) {
+        if !reachable(&dir, &shown, roots, kind) {
             continue;
         }
         let names = match list(&dir) {
@@ -896,14 +899,9 @@ fn examine_all(prepared: &[Prepared]) -> Vec<(Option<String>, Option<String>)> {
     results.into_inner().unwrap_or_else(|e| e.into_inner())
 }
 
-fn bundles(
-    conn: &Connection,
-    roots: &Roots,
-    machine: &str,
-    guard: &Guard,
-) -> rusqlite::Result<Kind> {
+fn bundles(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<Kind> {
     let mut kind = Kind::new(BUNDLES, BUNDLES_CANNOT);
-    let found = find_bundles(roots, guard, &mut kind);
+    let found = find_bundles(roots, &mut kind);
     let mut names = BTreeSet::new();
     let mut prepared = Vec::new();
     for f in found {
@@ -1004,10 +1002,10 @@ fn prefixes(roots: &Roots, under: &str) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-fn kegs(roots: &Roots, machine: &str, guard: &Guard) -> Kind {
+fn kegs(roots: &Roots, machine: &str) -> Kind {
     let mut kind = Kind::new(KEGS, KEGS_CANNOT);
     for (cellar, shown) in prefixes(roots, CELLAR) {
-        if !reachable(&cellar, &shown, roots, guard, &mut kind) {
+        if !reachable(&cellar, &shown, roots, &mut kind) {
             continue;
         }
         let names = match list(&cellar) {
@@ -1066,11 +1064,12 @@ fn package_version(file: &Path) -> Option<String> {
     v.get("version")?.as_str().map(str::to_string)
 }
 
-fn npm(roots: &Roots, machine: &str, guard: &Guard) -> Kind {
+fn npm(roots: &Roots, machine: &str) -> Kind {
     let mut kind = Kind::new(NPM, NPM_CANNOT);
+    let homes = crate::watched::homes(roots.home);
     let mut names = BTreeSet::new();
     for (root, shown) in prefixes(roots, NODE_MODULES) {
-        if !reachable(&root, &shown, roots, guard, &mut kind) {
+        if !reachable(&root, &shown, roots, &mut kind) {
             continue;
         }
         let entries = match list(&root) {
@@ -1126,7 +1125,7 @@ fn npm(roots: &Roots, machine: &str, guard: &Guard) -> Kind {
             // Its `package.json`, or a folder above it, may be a link: made real, so that the
             // open, which passes no link, reads what the listing above read, and not followed
             // into a guarded folder. A version lost to a link would read as an update.
-            match guard.real(&path.join("package.json")) {
+            match crate::guarded::real(&path.join("package.json"), &[&homes[0], &homes[1]]) {
                 crate::guarded::Real::At(file) => {
                     facts.extend(package_version(&file).map(|v| ("has_version", v)));
                 }
@@ -1482,10 +1481,7 @@ mod tests {
             system: &system,
             store: &store,
         };
-        let [h, real_h] = crate::watched::homes(&home);
-        let homes = [h.as_path(), real_h.as_path()];
-        let guard = super::Guard::new(&homes);
-        let kind = super::bundles(&conn, &roots, "machine:mac", &guard).unwrap();
+        let kind = super::bundles(&conn, &roots, "machine:mac").unwrap();
         mode(&places, 0o755);
         mode(&info, 0o644);
         let errno: Vec<(String, Option<i32>)> = (kind.look.not_read())
@@ -1534,10 +1530,7 @@ mod tests {
                 system: &system,
                 store: &store,
             };
-            let [h, real_h] = crate::watched::homes(&home);
-            let homes = [h.as_path(), real_h.as_path()];
-            let guard = super::Guard::new(&homes);
-            let kind = super::bundles(&conn, &roots, "machine:mac", &guard).unwrap();
+            let kind = super::bundles(&conn, &roots, "machine:mac").unwrap();
             let read = kind.things.iter().map(|t| {
                 let version = t.facts.iter().find(|(p, _)| *p == "has_version");
                 (t.subject.clone(), version.map(|(_, v)| v.clone()))
@@ -1760,20 +1753,21 @@ mod tests {
         let dir = crate::common::Scratch::new("integrity-walk-code");
         std::fs::create_dir_all(dir.join("Code Cache")).unwrap();
         std::fs::create_dir_all(dir.join("Service Worker")).unwrap();
+        std::fs::create_dir_all(dir.join("Service Wor\u{212a}er")).unwrap();
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("Code Cache/a.js"), "x").unwrap();
         std::fs::write(dir.join("Service Worker/b.js"), "x").unwrap();
+        std::fs::write(dir.join("Service Wor\u{212a}er/d.js"), "x").unwrap();
         std::fs::write(dir.join("sub/c.JS"), "x").unwrap();
         std::fs::write(dir.join("sub/notes.txt"), "x").unwrap();
 
         let [h, real_h] = crate::watched::homes(&dir);
         let homes = [h.as_path(), real_h.as_path()];
-        let guard = super::Guard::new(&homes);
 
         let (mut out, mut files) = (Vec::new(), 0);
         let mut root = dir.to_path_buf();
         let walked =
-            super::walk_code(&mut root, &mut Vec::new(), 0, &mut out, &mut files, &guard).unwrap();
+            super::walk_code(&mut root, &mut Vec::new(), 0, &mut out, &mut files, &homes).unwrap();
         assert!(matches!(walked, super::Walked::Done));
         assert_eq!(root, *dir);
         assert_eq!(files, 1);
@@ -1787,7 +1781,7 @@ mod tests {
             0,
             &mut out,
             &mut at_cap,
-            &guard,
+            &homes,
         )
         .unwrap();
         assert!(matches!(walked, super::Walked::Done));
@@ -1800,7 +1794,7 @@ mod tests {
             0,
             &mut Vec::new(),
             &mut over,
-            &guard,
+            &homes,
         )
         .unwrap();
         assert!(matches!(walked, super::Walked::Capped(_)));
@@ -1812,7 +1806,7 @@ mod tests {
             super::MAX_DEPTH - 1,
             &mut Vec::new(),
             &mut 0,
-            &guard,
+            &homes,
         )
         .unwrap();
         assert!(matches!(walked, super::Walked::Done));
@@ -1823,7 +1817,7 @@ mod tests {
             super::MAX_DEPTH,
             &mut Vec::new(),
             &mut 0,
-            &guard,
+            &homes,
         )
         .unwrap();
         assert!(matches!(walked, super::Walked::Capped(_)));

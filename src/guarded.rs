@@ -18,7 +18,6 @@
 
 use crate::baseline::Unit;
 use crate::store::{Cause, Gap, NotRead};
-use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Component, Components, Path, PathBuf};
@@ -151,48 +150,22 @@ pub struct Stopped {
 /// walk it made, never by another one.
 pub fn real_to(path: &Path, homes: &[&Path]) -> (Real, Stopped) {
     let mut stopped = Stopped::default();
-    (
-        walk(path, homes, &[], &mut stopped, &OnceCell::new()),
-        stopped,
-    )
+    (walk(path, homes, &[], &mut stopped), stopped)
 }
 
 /// A folder's device and inode: what every spelling of it shares.
 type Id = (u64, u64);
-
-/// The identities of `/Volumes` and every guarded folder under `homes`.
-type Identities = (Option<Id>, Vec<(Id, PathBuf, PathBuf)>);
 
 fn id(meta: &std::fs::Metadata) -> Id {
     use std::os::unix::fs::MetadataExt;
     (meta.dev(), meta.ino())
 }
 
-/// The guarded folders' identities for one pass under fixed `homes`, looked up at most once so
-/// repeated calls to `real` in the same pass do not `lstat` the same folders again.
-pub struct Guard<'a> {
-    homes: &'a [&'a Path],
-    ids: OnceCell<Identities>,
-}
-
-impl<'a> Guard<'a> {
-    pub fn new(homes: &'a [&'a Path]) -> Guard<'a> {
-        Guard {
-            homes,
-            ids: OnceCell::new(),
-        }
-    }
-
-    pub fn real(&self, path: &Path) -> Real {
-        walk(path, self.homes, &[], &mut Stopped::default(), &self.ids)
-    }
-}
-
 /// The guarded folders by identity, each with its name under the first of `homes` and its path
 /// under the home it was found in, the last of `homes` first; and `/Volumes`. The volume folds
 /// names that a comparison of ASCII case does not (`Deſktop` is `~/Desktop`), so another
 /// spelling is told by identity. Looking at a folder is not entering it.
-fn identities(homes: &[&Path]) -> Identities {
+fn identities(homes: &[&Path]) -> (Option<Id>, Vec<(Id, PathBuf, PathBuf)>) {
     let meta = |p: &Path| std::fs::symlink_metadata(p).ok().filter(|m| m.is_dir());
     let mut in_home = Vec::new();
     let mut seen: Vec<&Path> = Vec::new();
@@ -213,22 +186,10 @@ fn identities(homes: &[&Path]) -> Identities {
 /// Like `real`, with the given checkout allowed under both its supplied and resolved names.
 /// Its guarded ancestors may be traversed to reach it.
 pub fn real_in(path: &Path, homes: &[&Path], given: &[&Path]) -> Real {
-    walk(
-        path,
-        homes,
-        given,
-        &mut Stopped::default(),
-        &OnceCell::new(),
-    )
+    walk(path, homes, given, &mut Stopped::default())
 }
 
-fn walk(
-    path: &Path,
-    homes: &[&Path],
-    given: &[&Path],
-    stopped: &mut Stopped,
-    ids: &OnceCell<Identities>,
-) -> Real {
+fn walk(path: &Path, homes: &[&Path], given: &[&Path], stopped: &mut Stopped) -> Real {
     let exempt = |p: &Path, on_the_way: bool| {
         given
             .iter()
@@ -261,6 +222,7 @@ fn walk(
     let mut done = PathBuf::from("/");
     // The identity of `done`, while it is known; and the guarded folders', asked once.
     let mut done_id: Option<Id> = None;
+    let mut ids = None;
     let mut links = 0;
     // SAFETY: geteuid has no preconditions and cannot fail.
     let us = unsafe { libc::geteuid() };
@@ -280,7 +242,7 @@ fn walk(
         }
         // A folder directly under /Volumes is told by its parent before it is looked at:
         // looking at a mount point can wait on a server.
-        let (volumes, in_home) = ids.get_or_init(|| identities(homes));
+        let (volumes, in_home) = ids.get_or_insert_with(|| identities(homes));
         let parent = done_id.or_else(|| std::fs::symlink_metadata(&done).ok().map(|m| id(&m)));
         let volume =
             (parent.is_some() && parent == *volumes).then(|| Path::new(VOLUMES).join(&part));
@@ -517,40 +479,11 @@ mod tests {
     }
 
     #[test]
-    fn a_guard_looks_up_guarded_folders_once_per_pass_and_skips_duplicate_homes() {
-        use std::os::unix::fs::symlink;
-        let dir = crate::common::Scratch::new("guarded-pass");
+    fn identities_skips_duplicate_homes() {
+        let dir = crate::common::Scratch::new("guarded-homes");
         let home = std::fs::canonicalize(&*dir).unwrap();
         std::fs::create_dir_all(home.join("Documents")).unwrap();
-        std::fs::create_dir_all(home.join("dev/shop")).unwrap();
-        symlink(home.join("dev"), home.join("work")).unwrap();
-
         let homes = [home.as_path(), home.as_path()];
-        let guard = Guard::new(&homes);
-        // Matched by name before any stat: identities stay uninitialized.
-        assert!(matches!(
-            guard.real(&home.join("Documents/a")),
-            Real::Guarded(g) if g == home.join("Documents")
-        ));
-        assert!(guard.ids.get().is_none());
-        // First traversal initializes once, deduplicating equal entries in `homes`.
-        assert!(matches!(
-            guard.real(&home.join("work/shop")),
-            Real::At(p) if p == home.join("dev/shop")
-        ));
-        assert_eq!(guard.ids.get().unwrap().1.len(), 1);
-        // A second guarded folder added later is unseen by this pass, and seen by a fresh Guard.
-        std::fs::create_dir_all(home.join("Desktop")).unwrap();
-        assert!(matches!(
-            guard.real(&home.join("dev/shop")),
-            Real::At(p) if p == home.join("dev/shop")
-        ));
-        assert_eq!(guard.ids.get().unwrap().1.len(), 1);
-        let fresh = Guard::new(&homes);
-        assert!(matches!(
-            fresh.real(&home.join("dev/shop")),
-            Real::At(p) if p == home.join("dev/shop")
-        ));
-        assert_eq!(fresh.ids.get().unwrap().1.len(), 2);
+        assert_eq!(identities(&homes).1.len(), 1);
     }
 }
