@@ -5605,7 +5605,7 @@ fn match_dependencies(run: &Run) -> Result<usize, Box<dyn Error>> {
         let held: BTreeSet<&str> = rules.iter().map(|(c, _)| c.as_str()).collect();
         let mut stmt = run.tx.prepare(
             "SELECT subject, seq FROM journal
-             WHERE entry IN ('added', 'changed') AND predicate = 'has_version'",
+             WHERE +entry IN ('added', 'changed') AND predicate = 'has_version'",
         )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
