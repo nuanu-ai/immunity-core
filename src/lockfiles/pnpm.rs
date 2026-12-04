@@ -1,6 +1,8 @@
 //! The reader of `pnpm-lock.yaml`, in the formats 5.x, 6.0 and 9.0.
 
-use super::{At, Dep, NPM_REGISTRY, Parsed, Source, npm_name, registry_tarball, version_shape};
+use super::{
+    At, Dep, NPM_REGISTRY, Parsed, Source, field_text, npm_name, registry_tarball, version_shape,
+};
 
 /// The shapes of `pnpm-lock.yaml` read here, as pnpm's own specification describes them: the
 /// documents `lockfile/5.md`, `5.2.md`, `6.0.md`, `9.0.md` and `dependency-path.md` of
@@ -126,14 +128,8 @@ fn pnpm_document(
 /// or a registry address that is not the file of the entry's name and version
 /// (`registry_tarball`).
 fn pnpm_package(format: PnpmFormat, key: &str, entry: &serde_norway::Value) -> Option<Dep> {
-    fn text<'a>(v: &'a serde_norway::Value, field: &str) -> Option<Option<&'a str>> {
-        match v.get(field) {
-            None => Some(None),
-            Some(v) => v.as_str().map(Some),
-        }
-    }
     let (key_name, key_version) = pnpm_key(format, key);
-    let name = match (text(entry, "name")?, key_name) {
+    let name = match (field_text(entry, "name")?, key_name) {
         (Some(field), Some(key)) if field != key => return None,
         (Some(name), _) | (None, Some(name)) => name,
         (None, None) => return None,
@@ -141,7 +137,7 @@ fn pnpm_package(format: PnpmFormat, key: &str, entry: &serde_norway::Value) -> O
     if !npm_name(name) {
         return None;
     }
-    let version = match (text(entry, "version")?, key_version) {
+    let version = match (field_text(entry, "version")?, key_version) {
         (Some(""), _) => return None,
         (Some(field), Some(key)) if field != key => return None,
         (Some(version), _) | (None, Some(version)) => version,
@@ -154,7 +150,10 @@ fn pnpm_package(format: PnpmFormat, key: &str, entry: &serde_norway::Value) -> O
     } else {
         Source::Registry
     };
-    let source = match (text(resolution, "type")?, text(resolution, "tarball")?) {
+    let source = match (
+        field_text(resolution, "type")?,
+        field_text(resolution, "tarball")?,
+    ) {
         (Some("git"), _) => Source::Git,
         (Some("directory"), _) => Source::Path,
         // A binary, a runtime or a custom resolver's: not the public registry.

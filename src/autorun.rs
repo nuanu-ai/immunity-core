@@ -40,13 +40,12 @@
 //!   canonical value there; a `*` in a segment stands for any run of characters in a key. The
 //!   text of a script or command is never kept: an entry names the file and the key, and holds
 //!   the checksum.
-//! - `Lines`: the lines that start with a prefix.
 //! - `Present`: not read; whether it is there is named and counted.
 //!
 //! What `Select` reads is what the tool reads, or it does not guess. Strict JSON: npm, Yarn,
 //! pnpm and Claude Code read it with `JSON.parse`, which keeps the last of two equal keys; Bun's
-//! own parser may keep the first. serde_json keeps the last; Foundation's strict reader keeps
-//! the first (`json5::first_of_equal_keys`). JSON with comments (VS Code, its dev containers
+//! own parser may keep the first. `serde_json` enforces RFC 8259 syntax and `jsonc::read_strict`
+//! sees every equal key. JSON with comments (VS Code, its dev containers
 //! and its forks; Gemini CLI, comments only): `jsonc.rs` sees every equal key. A file is read by
 //! key only when no equal key leaves a doubt at a selected key, it has no byte order mark,
 //! which the tools treat differently, and it is in the row's format. Otherwise it falls back to
@@ -136,10 +135,6 @@ pub enum Part {
     Bytes,
     /// JSON pointers into a file of this format; a `*` in a segment is any run of characters.
     Select(Format, &'static [&'static str]),
-    /// The lines that start with this prefix. No row of this version uses it yet; a test
-    /// reads a row of it.
-    #[allow(dead_code)]
-    Lines(&'static str),
     Present,
 }
 
@@ -1418,15 +1413,6 @@ fn look(p: &Point, path: &Path, shown: &str, out: &mut Looked, homes: &[&Path], 
             Ok(false) => {}
         },
         Bytes => found.push((shown, whole(&bytes))),
-        Lines(prefix) => {
-            let lines: Vec<&[u8]> = bytes
-                .split(|b| *b == b'\n')
-                .filter(|l| l.starts_with(prefix.as_bytes()))
-                .collect();
-            if !lines.is_empty() {
-                found.push((shown, value(&lines.join(&b'\n'))));
-            }
-        }
         Select(format, keys) => match select(&bytes, format, keys) {
             Selected::Values(values) => {
                 for (pointer, hash, list) in values {
@@ -1541,28 +1527,23 @@ pub fn select(bytes: &[u8], format: Format, keys: &[&str]) -> Selected {
     if bytes.starts_with(b"\xEF\xBB\xBF") {
         return Selected::Whole(BOM.to_string());
     }
-    if format != Strict {
-        return match crate::jsonc::read(bytes, format == CommentsAndCommas) {
-            Err(e) => Selected::Whole(format!("not JSON with comments as its tool reads it: {e}")),
-            Ok(r) => pick(r.value.as_ref(), r.first.as_ref(), keys, |pointer| {
-                r.doubts.iter().any(|d| related(d, pointer))
-            }),
-        };
+    let read = match format {
+        Strict => {
+            if let Err(e) = serde_json::from_slice::<Value>(bytes) {
+                return Selected::Whole(format!("not strict JSON: {e}"));
+            }
+            crate::jsonc::read_strict(bytes)
+                .map_err(|why| format!("not read alike by a second reader: {why}"))
+        }
+        Comments | CommentsAndCommas => crate::jsonc::read(bytes, format == CommentsAndCommas)
+            .map_err(|e| format!("not JSON with comments as its tool reads it: {e}")),
+    };
+    match read {
+        Err(why) => Selected::Whole(why),
+        Ok(r) => pick(r.value.as_ref(), r.first.as_ref(), keys, |pointer| {
+            r.doubts.iter().any(|d| related(d, pointer))
+        }),
     }
-    let last: Value = match serde_json::from_slice(bytes) {
-        Ok(v) => v,
-        Err(e) => return Selected::Whole(format!("not strict JSON: {e}")),
-    };
-    let first: Value = match crate::json5::first_of_equal_keys(bytes)
-        .map_err(|e| e.to_string())
-        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
-    {
-        Ok(v) => v,
-        Err(why) => return Selected::Whole(format!("not read alike by a second reader: {why}")),
-    };
-    pick(Some(&last), Some(&first), keys, |pointer| {
-        last.pointer(pointer) != first.pointer(pointer)
-    })
 }
 
 /// The parts at `keys` of the value a reader that keeps the last of two equal keys sees,
@@ -2138,11 +2119,21 @@ mod tests {
             Selected::Values(vec![])
         );
         assert_eq!(select(b"[1, 2]", Strict, keys), Selected::Values(vec![]));
+        for top in [&b"1"[..], b"\"a\"", b"null"] {
+            assert_eq!(select(top, Strict, keys), Selected::Values(vec![]));
+        }
         assert_eq!(
             select(br#"{"scripts": {"install": 3}}"#, Strict, keys),
             Selected::Values(vec![("/scripts/install".to_string(), hash("3"), false)])
         );
-        for not_json in [&b""[..], b"{\"scripts\": {,}}", b"\x00\xff"] {
+        for not_json in [
+            &b""[..],
+            b"{\"scripts\": {,}}",
+            b"\x00\xff",
+            b"{\"scripts\": {\"prepare\": \"a\"},}",
+            b"{\"scripts\": {\"prepare\": \"a\"}} // comment",
+            b"{\"scripts\": {\"prepare\": \"a\nb\"}}",
+        ] {
             assert!(
                 matches!(select(not_json, Strict, keys), Selected::Whole(w) if w.starts_with("not strict JSON")),
             );
@@ -2177,6 +2168,7 @@ mod tests {
         for file in [
             &br#"{"scripts": {"prepare": "husky", "prepare": "node x.js"}}"#[..],
             br#"{"scripts": {"prepare": "node x.js", "prepare": "husky"}}"#,
+            br#"{"scripts": {"prepare": "husky", "prepare": "node x.js", "prepare": "husky"}}"#,
             br#"{"scripts": {"prepare": "husky"}, "scripts": {"prepare": "node x.js"}}"#,
         ] {
             assert_eq!(
@@ -2498,7 +2490,7 @@ mod tests {
 
     #[test]
     fn a_row_of_each_extraction_reads_its_part_and_derives_its_kind_from_the_table() {
-        // A hypothetical row of each extraction this version does not use in the table yet.
+        // A hypothetical row of an extraction this version does not use in the table yet.
         let dir = crate::common::Scratch::at(
             crate::common::temp().join(format!("immunity-autorun-row-{}", std::process::id())),
         );
@@ -2516,21 +2508,8 @@ mod tests {
                 "",
             )
         };
-        let lines = Point {
-            part: Lines("import"),
-            ..row(
-                &["hook.pth"],
-                Present,
-                InterpreterStart,
-                "Python",
-                Never,
-                (EVENT, "high", "low"),
-                "",
-            )
-        };
         let at = [(dir.0.as_path(), "dev/a")];
         let b = look_all(&bytes, at.iter().copied(), &dir);
-        let l = look_all(&lines, at.iter().copied(), &dir);
         let _ = std::fs::remove_dir_all(&dir);
         let content = |x: &Looked| {
             x.look
@@ -2544,13 +2523,6 @@ mod tests {
             [(
                 "dev/a/hook.pth".to_string(),
                 Some(hash("# x\nimport a\nimport b\n"))
-            )]
-        );
-        assert_eq!(
-            content(&l),
-            [(
-                "dev/a/hook.pth".to_string(),
-                Some(format!("value {}", hash("import a\nimport b")))
             )]
         );
         assert_eq!(

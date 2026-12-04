@@ -1,6 +1,7 @@
 //! What ties an entry of a Python lockfile to PyPI's own package of a name and a version.
 
-use super::{At, Dep, Parsed, Source};
+use super::Parsed;
+pub(super) use super::Told;
 use std::sync::OnceLock;
 
 /// The addresses of PyPI's simple index.
@@ -333,62 +334,13 @@ mod tests {
     }
 }
 
-/// What one entry of a Python lockfile in TOML is: its name, its version and its source; `None`
-/// when the lockfile does not tell its package.
-pub(super) type Told = Option<(String, Option<String>, Source)>;
-
-/// What the Python lockfiles in TOML share: the file is parsed whole by the `toml` crate, `head`
-/// checks the format's version and gives the key of the array of entries, and each entry is a
-/// table with a string `name`, at whose line it is recorded. `head` gives `Err` with what the
-/// reading is instead: a kind with no reader, or failed. `entry` tells from a table and its
-/// name what the entry is (`Told`), and gives `None` when the tool would refuse it, which fails
-/// the reading. An entry not told is keyed `L<line of its name>`. A file that is not TOML, an
-/// array of entries that is not an array of tables, and an entry with no string `name` fail too;
-/// no array is no entry.
+/// Python TOML lockfiles (`super::toml_lock` with ecosystem `"PyPI"`).
 pub(super) fn toml_lock(
     text: &str,
     head: impl Fn(&toml::de::DeTable) -> Result<&'static str, Parsed>,
     entry: impl Fn(&toml::de::DeTable, &str) -> Option<Told>,
 ) -> Parsed {
-    use toml::de::{DeTable, DeValue};
-    let Ok(lock) = DeTable::parse(text) else {
-        return Parsed::Failed;
-    };
-    let lock = lock.get_ref();
-    let key = match head(lock) {
-        Ok(key) => key,
-        Err(parsed) => return parsed,
-    };
-    let packages = match lock.get(key).map(|p| p.get_ref()) {
-        None => &[][..],
-        Some(DeValue::Array(packages)) => &packages[..],
-        Some(_) => return Parsed::Failed,
-    };
-    // Where each line break is, to tell the line of a name from its offset.
-    let breaks: Vec<usize> = text.match_indices('\n').map(|(i, _)| i).collect();
-    let (mut out, mut unknown) = (Vec::new(), Vec::new());
-    for package in packages {
-        let Some(package) = package.get_ref().as_table() else {
-            return Parsed::Failed;
-        };
-        let Some((at, Some(name))) =
-            (package.get_key_value("name")).map(|(k, v)| (k.span().start, v.get_ref().as_str()))
-        else {
-            return Parsed::Failed;
-        };
-        let line = breaks.partition_point(|&b| b < at) + 1;
-        match entry(package, name) {
-            None => return Parsed::Failed,
-            Some(Some((name, version, source))) => out.push(Dep {
-                at: At::Line(line),
-                name,
-                version,
-                source,
-            }),
-            Some(None) => unknown.push(format!("L{line}")),
-        }
-    }
-    Parsed::Deps("PyPI", out, unknown)
+    super::toml_lock(text, "PyPI", head, entry)
 }
 
 /// A format's version written as a string: `Ok` when `known` takes it, the kind `<kind> version

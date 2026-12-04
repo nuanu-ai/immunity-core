@@ -834,6 +834,128 @@ const GIT: [&str; 5] = ["git+", "git://", "github:", "gitlab:", "bitbucket:"];
 /// How the address of a tarball on the web begins, in the lockfiles of Yarn and Bun: another
 /// registry's, or no registry's.
 const WEB: [&str; 2] = ["https://", "http://"];
+/// The keys that make an entry a version-control requirement, in PDM's `VCS_SCHEMA` and
+/// pipenv's `VCS_LIST`.
+const VCS: [&str; 4] = ["git", "hg", "svn", "bzr"];
+
+/// A mapping from string keys to values of a parsed lockfile (`serde_json::Value`,
+/// `serde_norway::Value`, `toml::de::DeTable`, or Yarn 1's `[yarn1::Entry]`).
+trait Fields {
+    type Value;
+    fn field(&self, key: &str) -> Option<&Self::Value>;
+    fn as_text(v: &Self::Value) -> Option<&str>;
+}
+
+impl Fields for serde_json::Value {
+    type Value = Self;
+    fn field(&self, key: &str) -> Option<&Self> {
+        self.get(key)
+    }
+    fn as_text(v: &Self) -> Option<&str> {
+        v.as_str()
+    }
+}
+
+impl Fields for serde_norway::Value {
+    type Value = Self;
+    fn field(&self, key: &str) -> Option<&Self> {
+        self.get(key)
+    }
+    fn as_text(v: &Self) -> Option<&str> {
+        v.as_str()
+    }
+}
+
+impl<'de> Fields for toml::de::DeTable<'de> {
+    type Value = toml::Spanned<toml::de::DeValue<'de>>;
+    fn field(&self, key: &str) -> Option<&Self::Value> {
+        self.get(key)
+    }
+    fn as_text(v: &Self::Value) -> Option<&str> {
+        v.get_ref().as_str()
+    }
+}
+
+impl Fields for [crate::yarn1::Entry] {
+    type Value = crate::yarn1::Entry;
+    fn field(&self, key: &str) -> Option<&Self::Value> {
+        self.iter().find(|f| f.keys.iter().any(|k| k == key))
+    }
+    fn as_text(v: &Self::Value) -> Option<&str> {
+        match &v.value {
+            crate::yarn1::Value::Text(t) => Some(t.as_str()),
+            _ => None,
+        }
+    }
+}
+
+/// Tri-state string field lookup: `Some(Some(s))` when `key` is a string, `Some(None)` when
+/// absent, and `None` when present with another type.
+fn field_text<'a, M: Fields + ?Sized>(map: &'a M, key: &str) -> Option<Option<&'a str>> {
+    match map.field(key) {
+        None => Some(None),
+        Some(v) => M::as_text(v).map(Some),
+    }
+}
+
+/// What one entry of a TOML lockfile is: its name, its version and its source; `None` when the
+/// lockfile does not tell its package.
+type Told = Option<(String, Option<String>, Source)>;
+
+/// What TOML lockfiles share: the file is parsed whole by the `toml` crate, `head` checks the
+/// format's header and gives the key of the array of entries, and each entry is a table with a
+/// string `name`, at whose line it is recorded. `head` gives `Err` with what the reading is
+/// instead: a kind with no reader, or failed. `entry` tells from a table and its name what the
+/// entry is (`Told`), and gives `None` when the tool would refuse it, which fails the reading.
+/// An entry not told is keyed `L<line of its name>`. A file that is not TOML, an array of
+/// entries that is not an array of tables, and an entry with no string `name` fail too; no
+/// array is no entry.
+fn toml_lock(
+    text: &str,
+    ecosystem: &'static str,
+    head: impl Fn(&toml::de::DeTable) -> Result<&'static str, Parsed>,
+    entry: impl Fn(&toml::de::DeTable, &str) -> Option<Told>,
+) -> Parsed {
+    use toml::de::{DeTable, DeValue};
+    let Ok(lock) = DeTable::parse(text) else {
+        return Parsed::Failed;
+    };
+    let lock = lock.get_ref();
+    let key = match head(lock) {
+        Ok(key) => key,
+        Err(parsed) => return parsed,
+    };
+    let packages = match lock.get(key).map(|p| p.get_ref()) {
+        None => &[][..],
+        Some(DeValue::Array(packages)) => &packages[..],
+        Some(_) => return Parsed::Failed,
+    };
+    // Where each line break is, to tell the line of a name from its offset.
+    let breaks: Vec<usize> = text.match_indices('\n').map(|(i, _)| i).collect();
+    let (mut out, mut unknown) = (Vec::new(), Vec::new());
+    for package in packages {
+        let Some(package) = package.get_ref().as_table() else {
+            return Parsed::Failed;
+        };
+        let Some((at, Some(name))) =
+            (package.get_key_value("name")).map(|(k, v)| (k.span().start, v.get_ref().as_str()))
+        else {
+            return Parsed::Failed;
+        };
+        let line = breaks.partition_point(|&b| b < at) + 1;
+        match entry(package, name) {
+            None => return Parsed::Failed,
+            Some(Some((name, version, source))) => out.push(Dep {
+                at: At::Line(line),
+                name,
+                version,
+                source,
+            }),
+            Some(None) => unknown.push(format!("L{line}")),
+        }
+    }
+    Parsed::Deps(ecosystem, out, unknown)
+}
 
 /// Whether `path`, the part of an address after `NPM_REGISTRY`, is the registry's file of the
 /// package `name` at `version`: exactly `<name>/-/<unscoped name>-<version>.tgz`, the unscoped

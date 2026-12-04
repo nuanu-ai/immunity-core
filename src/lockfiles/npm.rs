@@ -1,6 +1,6 @@
 //! The reader of `package-lock.json` and `npm-shrinkwrap.json`.
 
-use super::{At, Dep, GIT, NPM_REGISTRY, Parsed, Source, npm_name, registry_tarball};
+use super::{At, Dep, GIT, NPM_REGISTRY, Parsed, Source, field_text, npm_name, registry_tarball};
 
 /// `package-lock.json` or `npm-shrinkwrap.json`, the `kind`, lockfile versions 2 and 3: the
 /// `packages` map. The root entry and workspace folders are the project itself and are skipped.
@@ -39,13 +39,9 @@ fn npm_entry(
     entry: &serde_json::Value,
     packages: &serde_json::Map<String, serde_json::Value>,
 ) -> Option<Dep> {
-    let text = |field: &str| match entry.get(field) {
-        None => Some(None),
-        Some(v) => v.as_str().map(Some),
-    };
     // An alias is installed under its own name and records the package in `name`.
-    let name = text("name")?.unwrap_or(installed_as);
-    let resolved = text("resolved")?;
+    let name = field_text(entry, "name")?.unwrap_or(installed_as);
+    let resolved = field_text(entry, "resolved")?;
     if !npm_name(name) {
         return None;
     }
@@ -63,7 +59,7 @@ fn npm_entry(
         // whatever it is, it is not the public registry.
         Some(_) => Source::OtherRegistry,
     };
-    let version = match text("version")? {
+    let version = match field_text(entry, "version")? {
         Some("") => return None,
         Some(v) => Some(v.to_string()),
         // A link points at a folder of the project, whose entry carries the version if any.

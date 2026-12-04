@@ -1,13 +1,10 @@
 //! The reader of `Pipfile.lock`.
 
 use super::pypi::{PYPI_INDEX, canonical_version, pypi_name};
-use super::{At, Dep, Parsed, Source};
+use super::{At, Dep, Parsed, Source, VCS};
 use serde_json::{Map, Value};
 
 pub(super) const READ: Option<super::Reader> = Some(pipfile);
-
-/// The keys of a version control system in an entry (pipenv's `VCS_LIST`).
-const VCS: [&str; 4] = ["git", "hg", "svn", "bzr"];
 
 /// `Pipfile.lock` of `_meta.pipfile-spec` 6, read as pipenv reads it: JSON, after a UTF-8 byte
 /// order mark is dropped (`utils/lockfile.py`, `Lockfile.load`, encoding `utf-8-sig`). Python's

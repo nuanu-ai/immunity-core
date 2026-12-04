@@ -37,7 +37,6 @@ mod headline;
 mod icu;
 mod indicators;
 mod integrity;
-mod json5;
 mod jsonc;
 mod known;
 mod known_hosts;
@@ -121,7 +120,6 @@ enum Cmd {
     Watch(watch::WatchArgs),
     Sample(SampleArgs),
     Vulnerabilities(VulnerabilityArgs),
-    Vulnerability(VulnerabilityArgs),
     Rules(RulesArgs),
     Project(project::ProjectArgs),
     Program(program::ProgramArgs),
@@ -614,7 +612,7 @@ fn parse_args(
                     id: None,
                     all,
                 })),
-                ("vulnerability", [id]) => Ok(Cmd::Vulnerability(VulnerabilityArgs {
+                ("vulnerability", [id]) => Ok(Cmd::Vulnerabilities(VulnerabilityArgs {
                     store,
                     form,
                     id: Some(id.clone()),
@@ -884,7 +882,7 @@ fn main() -> ExitCode {
     };
     let result = match cmd {
         Cmd::Run(args) => return run_cmd(&args),
-        Cmd::Status(args) => return status_cmd("status", &args.store, args.form, args.coverage),
+        Cmd::Status(args) => return status_cmd(&args.store, args.form, args.coverage),
         Cmd::Watch(args) => return watch::watch(&args),
         Cmd::Servers(args) => servers_cmd(&args),
         Cmd::View(args) => view(&args),
@@ -892,9 +890,7 @@ fn main() -> ExitCode {
         Cmd::Findings(args) => return findings_cmd(&args),
         Cmd::Finding(args) => return finding_cmd(&args),
         Cmd::Sample(args) => return sample_cmd(&args),
-        Cmd::Vulnerabilities(args) | Cmd::Vulnerability(args) => {
-            return vulnerabilities_cmd(&args);
-        }
+        Cmd::Vulnerabilities(args) => return vulnerabilities_cmd(&args),
         Cmd::Rules(args) => return rules_cmd(&args),
         Cmd::Project(args) => return project::project_cmd(&args),
         Cmd::Program(args) => return program::program_cmd(&args),
@@ -1256,16 +1252,15 @@ fn status_read(
     Ok((st, m))
 }
 
-/// `immunity status`, and `immunity run` once its check finished: the contract's `Status` in the
-/// form asked.
-fn status_cmd(op: &str, store: &Path, form: answer::Form, coverage: bool) -> ExitCode {
+/// `immunity status`: the contract's `Status` in the form asked.
+fn status_cmd(store: &Path, form: answer::Form, coverage: bool) -> ExitCode {
     match status_answer(store, now_secs()) {
-        Ok(m) => answer::print(op, form, &m, |m| {
+        Ok(m) => answer::print("status", form, &m, |m| {
             overview::status(m, &screen::Screen::of_stdout(), coverage)
         }),
         Err(o) => {
-            let error = o.error(op, "immunity status --json --store <file>");
-            answer::fail(op, form, error, o.exit())
+            let error = o.error("status", "immunity status --json --store <file>");
+            answer::fail("status", form, error, o.exit())
         }
     }
 }
@@ -1279,15 +1274,25 @@ fn run_cmd(args: &Args) -> ExitCode {
     let done = run(args);
     drop(running);
     match done {
-        Ok(_) => match status_answer(&args.store, now_secs()) {
-            Ok(m) => answer::print("run", args.form, &m, |m| {
-                after_run::run(m, &screen::Screen::of_stdout())
-            }),
-            Err(o) => {
-                let (error, exit) = unread(&o);
-                answer::fail("run", args.form, error, exit)
+        Ok(mut conn) => {
+            let read = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
+                .map_err(Outcome::from)
+                .and_then(|tx| {
+                    status_read(&tx, &args.store, now_secs())
+                        .map(|(_, m)| m)
+                        .map_err(Outcome::from)
+                });
+            match read {
+                Ok(m) => answer::print("run", args.form, &m, |m| {
+                    after_run::run(m, &screen::Screen::of_stdout())
+                }),
+                Err(o) => {
+                    let (error, exit) = unread(&o);
+                    answer::fail("run", args.form, error, exit)
+                }
             }
-        },
+        }
         Err(e) => {
             let (error, exit) = not_run(&*e);
             answer::fail("run", args.form, error, exit)
@@ -1533,11 +1538,7 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
                     _ => Next::Read,
                 }),
             ),
-            _ => (
-                "finding_closed",
-                "immunity findings lists the open findings",
-                Next::Read,
-            ),
+            findings::Refused::With(_, _) => unreachable!(),
         };
         let error = answer::error(code, &message, example, detail.unwrap_or_default());
         let next = usage::finding_next(&args.typed, next);
@@ -2492,9 +2493,8 @@ fn take_store(store: &Path, wait: std::time::Duration) -> Result<std::fs::File, 
     Ok(store::lock_run_waiting(store, wait)?.ok_or(Outcome::new(Code::RunLockHeld, ""))?)
 }
 
-/// Runs every reader and returns the report line, and the watched places that changed or
-/// could not be read, as change, kind, path and why.
-fn run(args: &Args) -> Result<(String, Rows), Box<dyn Error>> {
+/// Runs every reader and returns the open connection after committing and releasing the locks.
+fn run(args: &Args) -> Result<rusqlite::Connection, Box<dyn Error>> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let at = now.as_secs() as i64;
     let run_id = format!("{}-{:09}", now.as_secs(), now.subsec_nanos());
@@ -2642,7 +2642,7 @@ fn run(args: &Args) -> Result<(String, Rows), Box<dyn Error>> {
     // The readings no page or answer asks for one by one any more are folded, under the run
     // lock still held; what the run did is committed, whatever comes of that.
     store::tidy(&conn);
-    Ok((line, watched))
+    Ok(conn)
 }
 
 /// What a run was told not to read of what a full check reads, `None` for a full check
@@ -2829,7 +2829,6 @@ impl Run<'_> {
             lifecycle::retract_inside(tx, &reading(of), subject)?;
         }
         let (mut rows, mut seen, mut gone) = (Rows::new(), Vec::new(), BTreeSet::new());
-        let prefix = format!("file:{}/", self.machine);
         for (of, e) in &settle.departures {
             let r = reading(of);
             let still = lifecycle::placed(tx, &e.subject, Some(r.kind))?;
@@ -2842,16 +2841,10 @@ impl Run<'_> {
             let file = e.subject.clone();
             seen.push(findings::Observed {
                 change: "gone",
-                place: place.clone(),
+                place,
                 file,
             });
-            let path = e.subject.strip_prefix(&prefix).unwrap_or(&e.subject);
-            rows.push(vec![
-                "gone".to_string(),
-                place,
-                path.to_string(),
-                String::new(),
-            ]);
+            rows.push(["gone"]);
         }
         Ok((rows, seen))
     }
@@ -3110,17 +3103,6 @@ fn trace_failed(kind: &str, reason: &str) -> String {
 /// What the run's line says of a source that could not be read: the reason cut on its own.
 fn not_read_note(what: &str, reason: &str) -> String {
     format!("{what} could not be read: {}.", secrets::said(reason))
-}
-
-/// A row of the watched places read for a place not read: why is what the reader's source said,
-/// cut here, where it is put beside the core's words (`prefix`).
-fn not_read_row(watched_as: &str, path: &str, prefix: &str, why: &str) -> Vec<String> {
-    vec![
-        "not read".to_string(),
-        watched_as.to_string(),
-        path.to_string(),
-        format!("{prefix}{}", secrets::said(why)),
-    ]
 }
 
 /// What the run's line says of folders that could not be listed: their names, never cut, each
@@ -3929,8 +3911,8 @@ struct Applied<'a> {
     compared: &'a str,
 }
 
-/// Rows of a table as the run prints it after the report line.
-type Rows = Vec<Vec<String>>;
+/// Watched-place change tags counted by the watcher (`"new"`, `"changed"`, `"gone"`).
+type Rows = Vec<[&'static str; 1]>;
 
 /// One reading of which entries a kind of place holds in one scope.
 struct Placed {
@@ -4271,9 +4253,6 @@ fn read_watched(
             baseline::judged_unread(tx, watched::READER, kind, unit, &run_id)?;
         }
         let (completeness, reason, gap) = read.coverage(&look);
-        for (item, why) in &read.rows {
-            rows.push(not_read_row(targets::TARGET, item, "", why));
-        }
         placed.push(Placed {
             scope: machine.clone(),
             watched_as: targets::TARGET,
@@ -4328,8 +4307,8 @@ fn read_watched(
         .map(|e| (&e.unit, e))
         .collect();
     let first_check = !baseline::checked_before(run.tx, &run_id)?;
-    // What was read for the first time, by the place that holds it and what it is watched as.
-    let mut first_reads: BTreeMap<(String, &'static str), usize> = BTreeMap::new();
+    // What was read for the first time, by the place that holds it.
+    let mut first_reads: BTreeMap<String, usize> = BTreeMap::new();
     let known = match known {
         Some(known) => known,
         None if placed.iter().any(|p| p.told().is_some()) => baseline::past_checkouts(run.tx)?,
@@ -4360,8 +4339,6 @@ fn read_watched(
         // rule tells; before, what is named is read for the first time.
         let targets_read = tg.is_some()
             && store::read_before(tx, watched::READER, &machine, targets::KIND, &run_id)?;
-        let prefix = format!("file:{machine}/");
-        let path_of = |id: &str| id.strip_prefix(&prefix).unwrap_or(id).to_string();
         let hooks = p
             .checkouts
             .first()
@@ -4495,29 +4472,25 @@ fn read_watched(
             let elsewhere = run.placed_at_start(&reading, &e.subject)?;
             match (verdict, e.kind, e.predicate.as_str()) {
                 (Verdict::Change, "added", "watched_as") => {
-                    let path = path_of(&e.subject);
                     let Some(unit) = units.get(&e.subject).copied() else {
                         continue;
                     };
-                    let same = siblings.same_as(unit, &read);
-                    let why = match &same {
+                    match siblings.same_as(unit, &read) {
                         Some((checkout, there)) => {
                             let content = read.get(unit).and_then(|e| e.content.literal());
-                            let ids = (format!("checkout:{machine}/{checkout}"), file_id(there));
+                            let ids = (format!("checkout:{machine}/{checkout}"), file_id(&there));
                             worktrees::journal(
                                 run.tx, &reading, &e.subject, content, &ids.0, &ids.1,
                             )?;
-                            format!("the same as in {}", known::whole(checkout))
                         }
-                        None if elsewhere => watched::HOOK_ALREADY_WATCHED.to_string(),
+                        None if elsewhere => {}
                         None => {
                             // As it is watched now: a key apart from its row is of its own kind
                             // (`autorun::Apart`).
                             observe("new", e.new.as_deref().unwrap_or_default(), &e.subject);
-                            String::new()
                         }
-                    };
-                    rows.push(vec!["new".to_string(), p.watched_as.to_string(), path, why]);
+                    }
+                    rows.push(["new"]);
                     // A hook watched elsewhere keeps its content compared: it is not new here.
                     if !elsewhere {
                         new.insert(e.subject);
@@ -4535,7 +4508,7 @@ fn read_watched(
                         worktrees::journal(run.tx, &reading, &e.subject, content, &ids.0, &ids.1)?;
                         continue;
                     }
-                    *first_reads.entry((group(unit), p.watched_as)).or_default() += 1;
+                    *first_reads.entry(group(unit)).or_default() += 1;
                 }
                 _ => {}
             }
@@ -4569,7 +4542,7 @@ fn read_watched(
                     observe(findings::NOT_READ, p.watched_as, &id);
                 }
                 Verdict::FirstRead => {
-                    *first_reads.entry((group(unit), p.watched_as)).or_default() += 1;
+                    *first_reads.entry(group(unit)).or_default() += 1;
                 }
                 Verdict::Baseline => {}
             }
@@ -4583,13 +4556,6 @@ fn read_watched(
         if let Some(c) = p.told() {
             let (reader, kind) = (watched::READER, &p.kind);
             baseline::found_absent_within(tx, reader, kind, &machine, &known, c, &run_id)?;
-        }
-        for u in p.look.not_read() {
-            let how = match u.cause {
-                Cause::NotGiven => guarded::NOT_LOOKED_INTO,
-                _ => "",
-            };
-            rows.push(not_read_row(p.watched_as, &u.unit.to_string(), how, &u.why));
         }
 
         for (e, line) in p.look.entries.iter().zip(mine) {
@@ -4655,9 +4621,7 @@ fn read_watched(
                 },
             )?;
             if events.iter().any(|(_, v)| *v == Verdict::FirstRead) && entry.is_none() {
-                *first_reads
-                    .entry((group(&e.unit), e.watched_as))
-                    .or_default() += 1;
+                *first_reads.entry(group(&e.unit)).or_default() += 1;
             }
             // A change of where the file leads is told by its row's own kind, also on an entry
             // new in this run; a change of what the entry holds, by the entry's
@@ -4680,13 +4644,7 @@ fn read_watched(
                 }
             }
             if !changed.is_empty() && !new.contains(&id) {
-                let why = if quiet { targets::PUBLISHER } else { "" };
-                rows.push(vec![
-                    "changed".to_string(),
-                    e.watched_as.to_string(),
-                    e.unit.to_string(),
-                    why.to_string(),
-                ]);
+                rows.push(["changed"]);
             }
             let content_unit = Unit::whole(&id);
             if completeness == "full" {
@@ -4703,9 +4661,6 @@ fn read_watched(
                 lost_sight(run.tx, &reading, &id, reason.unwrap_or_default())?;
                 observe(findings::NOT_READ, e.watched_as, &id);
             }
-            if let Some(why) = reason {
-                rows.push(not_read_row(e.watched_as, &e.unit.to_string(), "", why));
-            }
         }
         baseline::record(
             run.tx,
@@ -4717,23 +4672,10 @@ fn read_watched(
             p.look.seen_units(),
         )?;
     }
-    // One line per place read for the first time, and one journal entry for each, which the
-    // finding that tells them rests on.
-    let mut per_place: BTreeMap<&str, usize> = BTreeMap::new();
-    for ((place, watched_as), n) in &first_reads {
-        *per_place.entry(place.as_str()).or_default() += n;
-        rows.push(vec![
-            "first read".to_string(),
-            watched_as.to_string(),
-            place.clone(),
-            format!(
-                "{} kept as the baseline",
-                things(*n as i64, "thing", "things")
-            ),
-        ]);
-    }
-    for (place, n) in per_place {
-        let id = if rels.iter().any(|r| r == place) {
+    // One journal entry per place read for the first time, which the finding that tells them
+    // rests on.
+    for (place, n) in first_reads {
+        let id = if rels.iter().any(|r| r == &place) {
             format!("checkout:{machine}/{place}")
         } else {
             format!("file:{machine}/{place}")
@@ -6567,29 +6509,6 @@ mod tests {
     }
 
     #[test]
-    fn a_row_s_why_is_cut_where_it_is_put_beside_the_core_s_words() {
-        // A row's why is cut where it is put beside the core's words (`read_watched`), so a mark
-        // the core made stays its own and a source's backslash stays written as a source's.
-        let token = format!(
-            "{}{}",
-            ["gh", "p_"].concat(),
-            "Q7mZ2xK9pL4vR8nT3wY6bH1cJ5dF0gS2aE7u"
-        );
-        let row = not_read_row(
-            "shell profile",
-            "/Users/example/.zshrc",
-            guarded::NOT_LOOKED_INTO,
-            &format!("?t={token} a\\cut{{x 1}}"),
-        );
-        let why = format!(
-            "{}?t={} a\\u{{5c}}cut{{x 1}}",
-            guarded::NOT_LOOKED_INTO,
-            secrets::mark("gitleaks:github-pat", 40)
-        );
-        assert_eq!(row[3], why);
-    }
-
-    #[test]
     fn what_a_download_said_is_cut_in_the_run_s_line_and_the_core_s_words_around_it_stay() {
         // The catalogue's and a feed's reason is what curl or a parser said: a token in a URL is
         // cut, a mark it wrote stays its text, a password's value is cut, and the sentence
@@ -6884,5 +6803,132 @@ mod tests {
         let expected = format!("raw/run-2/{input}");
         assert_eq!(now.as_deref(), Some(expected.as_str()));
         assert_eq!(std::fs::read(dir.join(&expected)).unwrap(), new_list);
+    }
+
+    #[test]
+    fn read_watched_counts_first_reads_and_reports_changed_only_for_existing_changed_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = common::Scratch::new("main-read-watched");
+        let home = dir.join("home");
+        let sys = dir.join("sys");
+        let agents = home.join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::create_dir_all(&sys).unwrap();
+        let store_path = dir.join("store.db");
+        let mut conn = store::open_or_make(&store_path).unwrap();
+        let tx = conn.transaction().unwrap();
+        store::put_entity(&tx, "machine:mac").unwrap();
+        // Mark a prior check so new places are judged FirstRead rather than Baseline.
+        store::put_coverage(
+            &tx,
+            &Reading {
+                reader: checkouts::READER,
+                scope: "machine:mac",
+                kind: checkouts::KIND,
+                run_id: "run-0",
+                at: 1,
+                observed_at: 1,
+            },
+            "full",
+            None,
+            &Gap::default(),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let args = Args {
+            store: store_path.clone(),
+            machine: "mac".into(),
+            brew: None,
+            brew_input: None,
+            servers_input: None,
+            home: home.clone(),
+            checkouts_root: None,
+            sessions_root: None,
+            tailscale: None,
+            threats_input: None,
+            osv_crates_input: None,
+            osv_npm_input: None,
+            osv_pypi_input: None,
+            curl: None,
+            system_root: sys,
+            indicators: None,
+            form: answer::Form::Text,
+        };
+        let kind_of = |path: &str| {
+            autorun::places()
+                .find(|(p, _)| p.paths.contains(&path))
+                .unwrap()
+                .1
+                .1
+                .to_string()
+        };
+        let only = BTreeSet::from([
+            ("machine:mac".to_string(), kind_of(".zshrc")),
+            ("machine:mac".to_string(), kind_of("Library/LaunchAgents")),
+        ]);
+        let pass = |conn: &mut rusqlite::Connection, run_id: &str, at: i64| {
+            let tx = conn.transaction().unwrap();
+            let mut run = Run {
+                tx: &tx,
+                home: &dir,
+                run_id,
+                at,
+                machine: "machine:mac",
+                notes: Vec::new(),
+                readers: 0,
+                settle: Settle::default(),
+            };
+            let mut parsed = git_hooks::Parsed::default();
+            let (rows, _) =
+                read_watched(&mut run, &args, &[], Some(&only), None, &mut parsed).unwrap();
+            let first_reads: Vec<(String, String)> = tx
+                .prepare(
+                    "SELECT subject, new_value FROM journal
+                     WHERE run_id = ?1 AND entry = 'place_first_read' ORDER BY subject",
+                )
+                .unwrap()
+                .query_map([run_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            tx.commit().unwrap();
+            (rows, first_reads)
+        };
+
+        // Run 1: closed `LaunchAgents` folder (unread first-read) and unreadable `.zshrc`
+        // (watched_as recorded, content unread).
+        let zshrc = home.join(".zshrc");
+        std::fs::write(&zshrc, "echo 1\n").unwrap();
+        std::fs::set_permissions(&zshrc, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&agents, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let (_, fr1) = pass(&mut conn, "run-1", 10);
+        std::fs::set_permissions(&zshrc, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&agents, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            fr1.iter()
+                .any(|(s, n)| s.ends_with("/Library/LaunchAgents") && n == "1"),
+            "{fr1:?}"
+        );
+
+        // Run 2: `.zshrc` becomes readable (content first-read on a known entry, not reported as
+        // changed).
+        let (rows2, fr2) = pass(&mut conn, "run-2", 20);
+        assert!(
+            fr2.iter().any(|(s, n)| s.ends_with("/.zshrc") && n == "1"),
+            "{fr2:?}"
+        );
+        assert!(!rows2.contains(&["changed"]), "{rows2:?}");
+
+        // Run 3: unchanged files report no change; a brand-new `.zprofile` is only "new".
+        std::fs::write(home.join(".zprofile"), "echo p\n").unwrap();
+        let (rows3, _) = pass(&mut conn, "run-3", 30);
+        assert!(rows3.contains(&["new"]), "{rows3:?}");
+        assert!(!rows3.contains(&["changed"]), "{rows3:?}");
+
+        // Run 4: modifying an existing watched file reports "changed".
+        std::fs::write(&zshrc, "echo 2\n").unwrap();
+        let (rows4, _) = pass(&mut conn, "run-4", 40);
+        assert!(rows4.contains(&["changed"]), "{rows4:?}");
     }
 }

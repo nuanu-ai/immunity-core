@@ -50,9 +50,6 @@ const NOTES: [&str; 2] = [ELSEWHERE, ABSENT];
 pub const AT_CHECKS: &str = "programs are read at each check and not between checks";
 /// Why a target was read once more and then not read.
 pub const MOVED: &str = "it changed while it was read, twice";
-/// What a change by the same publisher is told as.
-pub const PUBLISHER: &str =
-    "an update by its publisher: the same identifier and team, verified at both readings";
 
 /// What a target's content reading says of it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -92,8 +89,6 @@ pub struct Targets {
     after: BTreeMap<Unit, Signature>,
     /// What was not read or not judged, by why.
     counts: BTreeMap<&'static str, usize>,
-    /// Rows for the run: the item, and why its target was not read.
-    pub rows: Vec<(String, &'static str)>,
     /// The items whose program was told, and those read whose program could not be: each item
     /// stands for what it runs (`fault.rs`).
     pub told: Vec<Unit>,
@@ -332,7 +327,6 @@ pub fn read(
         };
         if let Some(why) = not_read {
             t.count(why);
-            t.rows.push((e.unit.to_string(), why));
         }
         // A file an argument names is counted, never read, as is one in a guarded folder.
         for a in arguments.iter().filter(|a| plain(a)) {

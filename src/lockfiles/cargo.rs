@@ -1,6 +1,6 @@
 //! The reader of `Cargo.lock`.
 
-use super::{At, Dep, Parsed, Source};
+use super::{Parsed, Source, field_text, toml_lock};
 
 /// crates.io's index, in both forms Cargo writes it.
 const CRATES_IO: [&str; 2] = [
@@ -16,48 +16,21 @@ const CRATES_IO: [&str; 2] = [
 /// array of tables, and an entry whose name or version is missing or not a string, or whose
 /// source is not a string, fail the reading: an entry is never skipped.
 pub(super) fn cargo(text: &str) -> Parsed {
-    use toml::de::{DeTable, DeValue};
-    let Ok(lock) = DeTable::parse(text) else {
-        return Parsed::Failed;
-    };
-    let packages = match lock.get_ref().get("package").map(|p| p.get_ref()) {
-        None => &[][..],
-        Some(DeValue::Array(packages)) => &packages[..],
-        Some(_) => return Parsed::Failed,
-    };
-    // Where each line break is, to tell the line of a name from its offset.
-    let breaks: Vec<usize> = text.match_indices('\n').map(|(i, _)| i).collect();
-    let mut out = Vec::new();
-    for package in packages {
-        let DeValue::Table(package) = package.get_ref() else {
-            return Parsed::Failed;
-        };
-        // A key's offset and its value as a string; `None` inside for a value of another type.
-        let string = |key: &str| {
-            package
-                .get_key_value(key)
-                .map(|(k, v)| (k.span().start, v.get_ref().as_str()))
-        };
-        let (Some((at, Some(name))), Some((_, Some(version)))) =
-            (string("name"), string("version"))
-        else {
-            return Parsed::Failed;
-        };
-        let source = match string("source") {
-            None => Source::Path,
-            Some((_, None)) => return Parsed::Failed,
-            Some((_, Some(s))) if CRATES_IO.contains(&s) => Source::Registry,
-            Some((_, Some(s))) if s.starts_with("git+") => Source::Git,
-            Some(_) => Source::OtherRegistry,
-        };
-        out.push(Dep {
-            at: At::Line(breaks.partition_point(|&b| b < at) + 1),
-            name: name.to_string(),
-            version: Some(version.to_string()),
-            source,
-        });
-    }
-    Parsed::Deps("crates.io", out, Vec::new())
+    toml_lock(
+        text,
+        "crates.io",
+        |_| Ok("package"),
+        |package, name| {
+            let version = field_text(package, "version")??;
+            let source = match field_text(package, "source")? {
+                None => Source::Path,
+                Some(s) if CRATES_IO.contains(&s) => Source::Registry,
+                Some(s) if s.starts_with("git+") => Source::Git,
+                Some(_) => Source::OtherRegistry,
+            };
+            Some(Some((name.to_string(), Some(version.to_string()), source)))
+        },
+    )
 }
 
 #[cfg(test)]
