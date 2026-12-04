@@ -61,7 +61,7 @@ impl Hasher {
         let mut digest = [0u8; 32];
         // SAFETY: `digest` is valid for the 32 bytes the call writes.
         unsafe { CC_SHA256_Final(digest.as_mut_ptr(), &mut self.0) };
-        digest.iter().map(|b| format!("{b:02x}")).collect()
+        hex_bytes(&digest)
     }
 }
 
@@ -77,6 +77,17 @@ impl std::io::Write for Hasher {
     }
 }
 
+/// Lowercase hex encoding of `bytes`, two ASCII digits per byte.
+pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = vec![0u8; bytes.len() * 2];
+    for (&b, pair) in bytes.iter().zip(out.as_chunks_mut::<2>().0) {
+        pair[0] = DIGITS[usize::from(b >> 4)];
+        pair[1] = DIGITS[usize::from(b & 0x0f)];
+    }
+    String::from_utf8(out).expect("hex digits are ASCII")
+}
+
 /// The hash of `data` as 64 lowercase hex digits.
 pub fn hex(data: &[u8]) -> String {
     // The system call takes a 32-bit length. Every input here is read under a size cap far
@@ -85,7 +96,7 @@ pub fn hex(data: &[u8]) -> String {
     let mut digest = [0u8; 32];
     // SAFETY: `data` is valid for `len` bytes and `digest` for the 32 bytes the call writes.
     unsafe { CC_SHA256(data.as_ptr().cast(), len, digest.as_mut_ptr()) };
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    hex_bytes(&digest)
 }
 
 #[cfg(test)]

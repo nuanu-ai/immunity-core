@@ -598,9 +598,9 @@ fn cut_exempting(set: Option<&Set>, args: Vec<Vec<Piece>>, exempt: bool) -> Vec<
         .collect();
     // The line the patterns read: the arguments joined by single spaces, as `CommandLine` is,
     // with each mark written out. A span is cut only where it covers text.
-    let mut line = String::new();
-    let mut texts: Vec<Placed> = Vec::new();
-    let mut bounds = Vec::new();
+    let mut line = String::with_capacity(length);
+    let mut texts: Vec<Placed> = Vec::with_capacity(args.len());
+    let mut bounds = Vec::with_capacity(args.len());
     let mut marks = Vec::new();
     for (argument, pieces) in args.iter().enumerate() {
         if argument > 0 {
@@ -635,35 +635,42 @@ fn cut_exempting(set: Option<&Set>, args: Vec<Vec<Piece>>, exempt: bool) -> Vec<
     // An exemption, a mark or a kind in a list of cuts, covers only its own bytes: the patterns
     // read every other byte as they would with it inert, a boundary and nothing at all, and the
     // cuts of both readings are taken. Its own text is never read.
-    let mut spans = Vec::new();
-    let mut spaced = line.clone().into_bytes();
-    let mut gone = String::with_capacity(line.len());
-    let mut at = Vec::with_capacity(line.len() + 1);
-    let mut from = 0;
-    for &(s, e) in &marks {
-        spaced[s..e].fill(b' ');
-        gone.push_str(&line[from..s]);
-        at.extend(from..s);
-        from = e;
-    }
-    gone.push_str(&line[from..]);
-    at.extend(from..=line.len());
-    let spaced = String::from_utf8(spaced).expect("only ASCII bytes were replaced");
     // A pattern that does not compile cuts nothing, so a line it would read is withheld whole.
-    let Some(found) = set.spans(&spaced, &words, |i| i, Some(&marks)) else {
-        return whole(&args, NO_PATTERNS);
-    };
-    spans.extend(found);
-    if !marks.is_empty() {
-        let Some(found) = set.spans(&gone, &words, |i| at[i], None) else {
+    let mut spans = if marks.is_empty() {
+        let Some(found) = set.spans(&line, &words, |i| i, Some(&marks)) else {
             return whole(&args, NO_PATTERNS);
         };
-        spans.extend(found);
-    }
+        found
+    } else {
+        let mut spaced = line.clone().into_bytes();
+        let mut gone = String::with_capacity(line.len());
+        let mut at = Vec::with_capacity(line.len());
+        let mut from = 0;
+        for &(s, e) in &marks {
+            spaced[s..e].fill(b' ');
+            gone.push_str(&line[from..s]);
+            at.extend(from..s);
+            from = e;
+        }
+        gone.push_str(&line[from..]);
+        at.extend(from..=line.len());
+        let spaced = String::from_utf8(spaced).expect("only ASCII bytes were replaced");
+        let Some(mut found) = set.spans(&spaced, &words, |i| i, Some(&marks)) else {
+            return whole(&args, NO_PATTERNS);
+        };
+        let Some(without) = set.spans(&gone, &words, |i| at[i], None) else {
+            return whole(&args, NO_PATTERNS);
+        };
+        found.extend(without);
+        found
+    };
     spans.extend(set.flag_values(&words));
     // A value that is a mark, with only quotes and punctuation around it, is already cut; one
     // with anything else beside it in its word is cut as it is.
     spans.retain(|&(s, e, _)| !already_cut(&line, &marks, s, e));
+    if spans.is_empty() {
+        return args;
+    }
     // Overlapping spans are one cut, of the kind of the one that begins first; of two that begin
     // together, the one found first.
     spans.sort_by_key(|s| s.0);
@@ -676,7 +683,7 @@ fn cut_exempting(set: Option<&Set>, args: Vec<Vec<Piece>>, exempt: bool) -> Vec<
     }
     // Each span cut out of each piece of text it covers, so a cut never crosses an argument or
     // a mark.
-    let mut out: Vec<Vec<Piece>> = args.clone();
+    let mut out = args;
     for t in texts.iter().rev() {
         let mut pieces = Vec::new();
         let mut at = t.start;
@@ -780,11 +787,11 @@ fn plain_name(name: &str) -> String {
 
 impl Word {
     fn matches(&self, name: &str) -> bool {
-        let parts: Vec<&str> = self.0.split('*').collect();
-        if parts.len() == 1 {
+        let mut parts = self.0.split('*');
+        let first = parts.next().expect("split yields at least one part");
+        let Some(last) = parts.next_back() else {
             return name == self.0 || name.rsplit('_').next() == Some(self.0.as_str());
-        }
-        let (first, last) = (parts[0], parts[parts.len() - 1]);
+        };
         if !name.starts_with(first)
             || !name.ends_with(last)
             || name.len() < first.len() + last.len()
@@ -792,7 +799,7 @@ impl Word {
             return false;
         }
         let mut rest = &name[first.len()..name.len() - last.len()];
-        for part in &parts[1..parts.len() - 1] {
+        for part in parts {
             match rest.find(part) {
                 Some(at) => rest = &rest[at + part.len()..],
                 None => return false,
