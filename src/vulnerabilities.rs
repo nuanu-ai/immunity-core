@@ -190,6 +190,7 @@ pub enum Release {
     Pep440(pep440_rs::Version),
 }
 
+#[cfg(test)]
 impl Release {
     /// `judge` in the release's own scheme.
     pub fn judge(&self, ranges: &Value, versions: &Value) -> Verdict {
@@ -258,143 +259,216 @@ pub enum Verdict {
     Unknown(&'static str, String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum EventKind {
+    Fixed,
+    Introduced,
+    LastAffected,
+}
+
+struct ParsedRange<R> {
+    events: Vec<(EventKind, Bound<R>)>,
+    limits: Vec<Option<R>>,
+    has_fix: bool,
+}
+
+/// One affected entry of a record, parsed and sorted once under its ecosystem's scheme so
+/// matching evaluates many lockfile entries without re-parsing or re-sorting.
+struct ParsedAffect<R> {
+    listed: Vec<R>,
+    ranges: Vec<ParsedRange<R>>,
+    empty: bool,
+    uncomparable: Option<String>,
+}
+
+impl<R: Scheme> ParsedAffect<R> {
+    fn parse(ranges: &Value, versions: &Value) -> Self {
+        let version = |s: &str| R::read(s).filter(|x| !x.local());
+        let mut uncomparable: Option<String> = None;
+        let mut listed: Vec<R> = Vec::new();
+        let mut has_listed = false;
+        for s in versions
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            has_listed = true;
+            match version(s) {
+                Some(x) => listed.push(x),
+                None => {
+                    uncomparable.get_or_insert(format!("the record lists the release {s}"));
+                }
+            }
+        }
+        let raw_ranges = ranges.as_array().map_or(&[][..], Vec::as_slice);
+        let empty = raw_ranges.is_empty() && !has_listed;
+        let mut parsed_ranges: Vec<ParsedRange<R>> = Vec::with_capacity(raw_ranges.len());
+        for range in raw_ranges {
+            let kind = range["type"].as_str().unwrap_or_default();
+            if !R::KINDS.contains(&kind) {
+                // OSV's `versions` enumerates what a range of commits covers, so with releases
+                // listed such a range says no more. A range of any other kind may hold the release.
+                if kind != "GIT" || !has_listed {
+                    uncomparable.get_or_insert(format!("the record gives a range of kind {kind}"));
+                }
+                continue;
+            }
+            let mut events: Vec<(EventKind, Bound<R>)> = Vec::new();
+            let mut limits: Vec<Option<R>> = Vec::new();
+            let mut bad = None;
+            for e in range["events"].as_array().into_iter().flatten() {
+                let Some((key, value)) = e
+                    .as_object()
+                    .and_then(|o| o.iter().next())
+                    .and_then(|(k, v)| v.as_str().map(|v| (k.as_str(), v)))
+                else {
+                    bad = Some("an event out of shape".to_string());
+                    continue;
+                };
+                match (key, value) {
+                    ("introduced", "0") => events.push((EventKind::Introduced, Bound::Zero)),
+                    ("limit", "*") => limits.push(None),
+                    (key, value) => match version(value) {
+                        Some(x) if key == "limit" => limits.push(Some(x)),
+                        Some(x) => events.push((
+                            match key {
+                                "introduced" => EventKind::Introduced,
+                                "fixed" => EventKind::Fixed,
+                                _ => EventKind::LastAffected,
+                            },
+                            Bound::At(x),
+                        )),
+                        None => bad = Some(format!("the record's range has {key} {value}")),
+                    },
+                }
+            }
+            if let Some(why) = bad {
+                uncomparable.get_or_insert(why);
+                continue;
+            }
+            // At one version, a `fixed` ends the interval before an `introduced` begins the next,
+            // and a `last_affected`, which ends its interval after its version, comes last. An
+            // `introduced` and a `fixed` at one version so read as affected from there on: loud.
+            events.sort_by(|a, b| Bound::order(&a.1, &b.1).then(a.0.cmp(&b.0)));
+            let has_fix = events.iter().any(|(k, _)| *k == EventKind::Fixed);
+            parsed_ranges.push(ParsedRange {
+                events,
+                limits,
+                has_fix,
+            });
+        }
+        Self {
+            listed,
+            ranges: parsed_ranges,
+            empty,
+            uncomparable,
+        }
+    }
+
+    fn eval(&self, v: &R) -> Verdict {
+        if v.local() {
+            return Verdict::Unknown(
+                NOT_FROM_REGISTRY,
+                "a release with a local label is not one the registry serves".to_string(),
+            );
+        }
+        if self.listed.iter().any(|x| compare(x, v) == Ordering::Equal) {
+            return Verdict::Affected;
+        }
+        if self.empty {
+            return Verdict::Unknown(
+                NOT_COMPARABLE,
+                "the record names no range and no release".to_string(),
+            );
+        }
+        let mut uncovered: Option<&'static str> = None;
+        let mut fixed = false;
+        for range in &self.ranges {
+            let mut vulnerable = false;
+            let mut off_by_fix = false;
+            for (key, bound) in &range.events {
+                let c = bound.cmp_to(v);
+                match *key {
+                    EventKind::Introduced if c != Ordering::Greater => vulnerable = true,
+                    EventKind::Fixed if c != Ordering::Greater => {
+                        vulnerable = false;
+                        off_by_fix = true;
+                    }
+                    EventKind::LastAffected if c == Ordering::Less => {
+                        vulnerable = false;
+                        off_by_fix = false;
+                    }
+                    _ => {}
+                }
+            }
+            let before_limits = range.limits.is_empty()
+                || range
+                    .limits
+                    .iter()
+                    .any(|l| l.as_ref().is_none_or(|l| compare(v, l) == Ordering::Less));
+            if vulnerable && before_limits {
+                return Verdict::Affected;
+            }
+            fixed |= off_by_fix;
+            // Past the last release named as affected, with no fix anywhere in the range: the
+            // record does not say whether this release is affected.
+            let above_last = range
+                .events
+                .iter()
+                .any(|(k, b)| *k == EventKind::LastAffected && b.cmp_to(v) == Ordering::Less);
+            let after_start = range
+                .events
+                .iter()
+                .any(|(k, b)| *k == EventKind::Introduced && b.cmp_to(v) != Ordering::Greater);
+            if !range.has_fix && above_last && after_start {
+                uncovered.get_or_insert(
+                    "the release is above the last one the record names as affected, and no fix is named",
+                );
+            }
+        }
+        if let Some(why) = &self.uncomparable {
+            return Verdict::Unknown(NOT_COMPARABLE, why.clone());
+        }
+        if let Some(why) = uncovered {
+            return Verdict::Unknown(NOT_COVERED, why.to_string());
+        }
+        Verdict::NotAffected { fixed }
+    }
+}
+
+enum PreparedAffect {
+    SemVer(ParsedAffect<semver::Version>),
+    Pep440(ParsedAffect<pep440_rs::Version>),
+}
+
+impl PreparedAffect {
+    fn parse(eco: &str, ranges: &Value, versions: &Value) -> Option<Self> {
+        match eco {
+            "npm" | "crates.io" => Some(Self::SemVer(ParsedAffect::parse(ranges, versions))),
+            "PyPI" => Some(Self::Pep440(ParsedAffect::parse(ranges, versions))),
+            _ => None,
+        }
+    }
+
+    fn eval(&self, release: &Release) -> Verdict {
+        match (self, release) {
+            (Self::SemVer(a), Release::SemVer(v)) => a.eval(v),
+            (Self::Pep440(a), Release::Pep440(v)) => a.eval(v),
+            _ => unreachable!("release and advisory share an ecosystem"),
+        }
+    }
+}
+
 /// The OSV schema's `IsVulnerable` for one release and one affected entry of a record:
 /// `ranges` and `versions` as `advisory_affects` keeps them. A range of a kind the release's
 /// scheme orders is walked over its sorted events, each read by that scheme; a range of commits,
 /// or of a kind not known, cannot be compared here. A release with a local label is not one the
 /// registry serves, and a record's version with one cannot be compared: PyPI takes no local
 /// version, and the order and the specifiers disagree about them.
+#[cfg(test)]
 pub fn judge<R: Scheme>(v: &R, ranges: &Value, versions: &Value) -> Verdict {
-    if v.local() {
-        return Verdict::Unknown(
-            NOT_FROM_REGISTRY,
-            "a release with a local label is not one the registry serves".to_string(),
-        );
-    }
-    let version = |s: &str| R::read(s).filter(|x| !x.local());
-    let mut uncomparable: Option<String> = None;
-    let mut uncovered: Option<String> = None;
-    let mut fixed = false;
-    let listed: Vec<&str> = versions
-        .as_array()
-        .map(|l| l.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    for s in &listed {
-        match version(s) {
-            Some(x) if compare(&x, v) == Ordering::Equal => return Verdict::Affected,
-            Some(_) => {}
-            None => {
-                uncomparable.get_or_insert(format!("the record lists the release {s}"));
-            }
-        }
-    }
-    let ranges = ranges.as_array().cloned().unwrap_or_default();
-    if ranges.is_empty() && listed.is_empty() {
-        return Verdict::Unknown(
-            NOT_COMPARABLE,
-            "the record names no range and no release".to_string(),
-        );
-    }
-    for range in &ranges {
-        let kind = range["type"].as_str().unwrap_or_default();
-        if !R::KINDS.contains(&kind) {
-            // OSV's `versions` enumerates what a range of commits covers, so with releases
-            // listed such a range says no more. A range of any other kind may hold the release.
-            if kind != "GIT" || listed.is_empty() {
-                uncomparable.get_or_insert(format!("the record gives a range of kind {kind}"));
-            }
-            continue;
-        }
-        let mut events: Vec<(&str, Bound<R>)> = Vec::new();
-        let mut limits: Vec<Option<R>> = Vec::new();
-        let mut bad = None;
-        for e in range["events"].as_array().into_iter().flatten() {
-            let Some((key, value)) = e
-                .as_object()
-                .and_then(|o| o.iter().next())
-                .and_then(|(k, v)| v.as_str().map(|v| (k.as_str(), v)))
-            else {
-                bad = Some("an event out of shape".to_string());
-                continue;
-            };
-            match (key, value) {
-                ("introduced", "0") => events.push(("introduced", Bound::Zero)),
-                ("limit", "*") => limits.push(None),
-                (key, value) => match version(value) {
-                    Some(x) if key == "limit" => limits.push(Some(x)),
-                    Some(x) => events.push((
-                        match key {
-                            "introduced" => "introduced",
-                            "fixed" => "fixed",
-                            _ => "last_affected",
-                        },
-                        Bound::At(x),
-                    )),
-                    None => bad = Some(format!("the record's range has {key} {value}")),
-                },
-            }
-        }
-        if let Some(why) = bad {
-            uncomparable.get_or_insert(why);
-            continue;
-        }
-        // At one version, a `fixed` ends the interval before an `introduced` begins the next,
-        // and a `last_affected`, which ends its interval after its version, comes last. An
-        // `introduced` and a `fixed` at one version so read as affected from there on: loud.
-        let at = |key: &str| match key {
-            "fixed" => 0,
-            "introduced" => 1,
-            _ => 2,
-        };
-        events.sort_by(|a, b| Bound::order(&a.1, &b.1).then(at(a.0).cmp(&at(b.0))));
-        let mut vulnerable = false;
-        let mut off_by_fix = false;
-        for (key, bound) in &events {
-            let c = bound.cmp_to(v);
-            match *key {
-                "introduced" if c != Ordering::Greater => vulnerable = true,
-                "fixed" if c != Ordering::Greater => {
-                    vulnerable = false;
-                    off_by_fix = true;
-                }
-                "last_affected" if c == Ordering::Less => {
-                    vulnerable = false;
-                    off_by_fix = false;
-                }
-                _ => {}
-            }
-        }
-        let before_limits = limits.is_empty()
-            || limits
-                .iter()
-                .any(|l| l.as_ref().is_none_or(|l| compare(v, l) == Ordering::Less));
-        if vulnerable && before_limits {
-            return Verdict::Affected;
-        }
-        fixed |= off_by_fix;
-        // Past the last release named as affected, with no fix anywhere in the range: the
-        // record does not say whether this release is affected.
-        let has_fix = events.iter().any(|(k, _)| *k == "fixed");
-        let above_last = events
-            .iter()
-            .any(|(k, b)| *k == "last_affected" && b.cmp_to(v) == Ordering::Less);
-        let after_start = events
-            .iter()
-            .any(|(k, b)| *k == "introduced" && b.cmp_to(v) != Ordering::Greater);
-        if !has_fix && above_last && after_start {
-            uncovered.get_or_insert(
-                "the release is above the last one the record names as affected, and no fix is named"
-                    .to_string(),
-            );
-        }
-    }
-    if let Some(why) = uncomparable {
-        return Verdict::Unknown(NOT_COMPARABLE, why);
-    }
-    if let Some(why) = uncovered {
-        return Verdict::Unknown(NOT_COVERED, why);
-    }
-    Verdict::NotAffected { fixed }
+    ParsedAffect::parse(ranges, versions).eval(v)
 }
 
 /// The releases a record names as fixing it, for one affected entry.
@@ -717,13 +791,14 @@ struct Computed {
     reading: Option<(i64, i64)>,
 }
 
-/// One advisory's rows for a package.
+/// One advisory's rows for a package, parsed once for the ecosystem.
 struct Named {
     source: &'static str,
     advisory: String,
     modified: String,
     kind: String,
-    affects: Vec<(Value, Value)>,
+    affects: Vec<PreparedAffect>,
+    fixed: Vec<String>,
 }
 
 /// What a run's matching found, for the findings.
@@ -866,25 +941,43 @@ pub fn match_all(tx: &Transaction, run_id: &str, at: i64) -> rusqlite::Result<Ma
                     };
                     let ranges = serde_json::from_str(&ranges).unwrap_or(Value::Null);
                     let versions = serde_json::from_str(&versions).unwrap_or(Value::Null);
+                    let affect = PreparedAffect::parse(eco, &ranges, &versions);
+                    let fixed = fixes(&ranges);
                     match named.last_mut() {
                         Some(n) if n.source == source && n.advisory == advisory => {
-                            n.affects.push((ranges, versions));
+                            n.affects.extend(affect);
+                            n.fixed.extend(fixed);
                         }
                         _ => named.push(Named {
                             source,
                             advisory,
                             modified,
                             kind,
-                            affects: vec![(ranges, versions)],
+                            affects: affect.into_iter().collect(),
+                            fixed,
                         }),
                     }
                 }
                 cache.insert(key.clone(), named);
             }
+            let advisories = &cache[&key];
+            if advisories.is_empty() {
+                continue;
+            }
+            let parsed_entries = parse_entries(eco, entries);
             let place = places.get(&(checkout.clone(), *eco));
             let feed = fresh_of(eco);
-            for n in &cache[&key] {
-                computed.push(answer_one(checkout, eco, package, entries, n, place, feed));
+            for n in advisories {
+                computed.push(answer_one(
+                    checkout,
+                    eco,
+                    package,
+                    entries,
+                    &parsed_entries,
+                    n,
+                    place,
+                    feed,
+                ));
             }
         }
     }
@@ -947,12 +1040,26 @@ pub fn match_all(tx: &Transaction, run_id: &str, at: i64) -> rusqlite::Result<Ma
     })
 }
 
+/// Parses each lockfile entry's release once for `eco`, before evaluating advisories against it.
+fn parse_entries(eco: &str, entries: &[Entry]) -> Vec<Option<Result<Release, String>>> {
+    entries
+        .iter()
+        .map(|e| {
+            matches!(e.source, Source::Registry | Source::UnrecordedIndex)
+                .then(|| e.version.as_deref().map(|v| version(eco, v)))
+                .flatten()
+        })
+        .collect()
+}
+
 /// The answer for one advisory and one package in one checkout.
+#[allow(clippy::too_many_arguments)]
 fn answer_one(
     checkout: &str,
     eco: &'static str,
     package: &str,
     entries: &[Entry],
+    parsed_entries: &[Option<Result<Release, String>>],
     n: &Named,
     place: Option<&(&'static str, Option<String>)>,
     feed: Option<&Fresh>,
@@ -962,52 +1069,57 @@ fn answer_one(
     let mut untold = Vec::new();
     let mut any_affected = false;
     let mut all_fixed = true;
-    for e in entries {
+    for (e, parsed) in entries.iter().zip(parsed_entries) {
         let compared = matches!(e.source, Source::Registry | Source::UnrecordedIndex);
-        let verdict = match (compared, e.version.as_deref()) {
-            (false, _) => Verdict::Unknown(
+        let verdict = match (compared, e.version.as_deref(), parsed) {
+            (false, _, _) => Verdict::Unknown(
                 NOT_FROM_REGISTRY,
                 format!("{package} comes from {} at {}", e.source.said(), e.at),
             ),
-            (true, None) => Verdict::Unknown(
+            (true, None, _) => Verdict::Unknown(
                 NOT_COMPARABLE,
                 format!("the lockfile gives no version at {}", e.at),
             ),
-            (true, Some(v)) => match version(eco, v) {
-                Err(why) => {
-                    Verdict::Unknown(NOT_COMPARABLE, format!("the release {v} at {} {why}", e.at))
-                }
-                Ok(parsed) => {
-                    let verdicts: Vec<Verdict> = n
-                        .affects
-                        .iter()
-                        .map(|(ranges, versions)| parsed.judge(ranges, versions))
-                        .collect();
-                    if verdicts.contains(&Verdict::Affected) {
-                        Verdict::Affected
-                    } else if let Some(Verdict::Unknown(r, d)) =
-                        verdicts.iter().find(|v| matches!(v, Verdict::Unknown(..)))
-                    {
-                        Verdict::Unknown(r, format!("{d}, for {v} at {}", e.at))
-                    } else if e.source == Source::UnrecordedIndex {
-                        // Outside the record, but it may not be the registry's release.
-                        Verdict::Unknown(
-                            INDEX_NOT_RECORDED,
-                            format!(
-                                "the lockfile does not record which index {package} {v} comes \
-                                 from, at {}",
-                                e.at
-                            ),
-                        )
-                    } else {
-                        Verdict::NotAffected {
-                            fixed: verdicts
-                                .iter()
-                                .all(|v| matches!(v, Verdict::NotAffected { fixed: true })),
+            (true, Some(v), Some(Err(why))) => {
+                Verdict::Unknown(NOT_COMPARABLE, format!("the release {v} at {} {why}", e.at))
+            }
+            (true, Some(v), Some(Ok(parsed))) => {
+                let mut affected = false;
+                let mut unknown: Option<(&'static str, String)> = None;
+                let mut all_entry_fixed = true;
+                for a in &n.affects {
+                    match a.eval(parsed) {
+                        Verdict::Affected => {
+                            affected = true;
+                            break;
                         }
+                        Verdict::Unknown(r, d) => {
+                            unknown.get_or_insert((r, d));
+                        }
+                        Verdict::NotAffected { fixed } => all_entry_fixed &= fixed,
                     }
                 }
-            },
+                if affected {
+                    Verdict::Affected
+                } else if let Some((r, d)) = unknown {
+                    Verdict::Unknown(r, format!("{d}, for {v} at {}", e.at))
+                } else if e.source == Source::UnrecordedIndex {
+                    // Outside the record, but it may not be the registry's release.
+                    Verdict::Unknown(
+                        INDEX_NOT_RECORDED,
+                        format!(
+                            "the lockfile does not record which index {package} {v} comes \
+                             from, at {}",
+                            e.at
+                        ),
+                    )
+                } else {
+                    Verdict::NotAffected {
+                        fixed: all_entry_fixed,
+                    }
+                }
+            }
+            (true, Some(_), None) => unreachable!("compared entry with version is parsed"),
         };
         let affected = verdict == Verdict::Affected;
         any_affected |= affected;
@@ -1039,7 +1151,6 @@ fn answer_one(
             format!("the {eco} data is not current: {why}"),
         ));
     }
-    let fixed: Vec<String> = n.affects.iter().flat_map(|(r, _)| fixes(r)).collect();
     let (answer, reason, detail) = if any_affected {
         (
             "affected",
@@ -1077,7 +1188,7 @@ fn answer_one(
         detail,
         entries: Value::Array(shown),
         untold,
-        fixed: json!(fixed),
+        fixed: json!(n.fixed),
         reading: feed.and_then(|f| f.reading),
     }
 }
@@ -1171,6 +1282,11 @@ fn write_answers(
     Ok(())
 }
 
+/// A JSON string borrowed from the input when unescaped, allocated only when escaped.
+#[derive(serde::Deserialize)]
+#[serde(transparent)]
+struct BorrowedStr<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+
 /// Links records to the catalogue's exploited CVEs through their own ids and aliases, and through
 /// the aliases of a record they name, as a RustSec record names a GitHub one. An id held by
 /// several sources names the aliases of every copy. A record with no alias and an id off the
@@ -1184,38 +1300,51 @@ fn link_catalogue(tx: &Transaction) -> rusqlite::Result<()> {
     if catalogue.is_empty() {
         return Ok(());
     }
-    let records: Vec<(String, String, Vec<String>)> = tx
+    let records: Vec<(String, String, String)> = tx
         .prepare(
             "SELECT source, id, aliases FROM advisory
              WHERE gone_at IS NULL AND withdrawn IS NULL
                AND (aliases != '[]' OR id IN (SELECT id FROM threat WHERE gone_at IS NULL))",
         )?
-        .query_map([], |r| {
-            let aliases: String = r.get(2)?;
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                serde_json::from_str(&aliases).unwrap_or_default(),
-            ))
-        })?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut by_id: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    let mut all_aliases: Vec<std::borrow::Cow<'_, str>> = Vec::with_capacity(records.len());
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(records.len());
+    // Only ids that directly alias an exploited CVE can contribute one through a one-hop link.
+    let mut by_id_cves: HashMap<&str, BTreeSet<&str>> = HashMap::new();
     for (_, id, aliases) in &records {
-        (by_id.entry(id).or_default()).extend(aliases.iter().map(String::as_str));
+        let start = all_aliases.len();
+        if let Ok(parsed) = serde_json::from_str::<Vec<BorrowedStr<'_>>>(aliases) {
+            all_aliases.extend(parsed.into_iter().map(|s| s.0));
+        }
+        let end = all_aliases.len();
+        spans.push((start, end));
+        for a in &all_aliases[start..end] {
+            if let Some(cve) = catalogue.get(a.as_ref()) {
+                by_id_cves
+                    .entry(id.as_str())
+                    .or_default()
+                    .insert(cve.as_str());
+            }
+        }
     }
     let mut put = tx.prepare(
         "INSERT OR IGNORE INTO vulnerability_linked (cve, source, advisory) VALUES (?1, ?2, ?3)",
     )?;
-    for (source, id, aliases) in &records {
-        let mut names: BTreeSet<&str> = aliases.iter().map(String::as_str).collect();
-        for a in aliases {
-            if let Some(more) = by_id.get(a.as_str()) {
-                names.extend(more);
-            }
+    for ((source, id, _), &(start, end)) in records.iter().zip(&spans) {
+        if catalogue.contains(id.as_str()) {
+            put.execute(params![id, source, id])?;
         }
-        names.insert(id);
-        for cve in names.into_iter().filter(|n| catalogue.contains(*n)) {
-            put.execute(params![cve, source, id])?;
+        for a in &all_aliases[start..end] {
+            let alias = a.as_ref();
+            if catalogue.contains(alias) {
+                put.execute(params![alias, source, id])?;
+            }
+            if let Some(more) = by_id_cves.get(alias) {
+                for &cve in more {
+                    put.execute(params![cve, source, id])?;
+                }
+            }
         }
     }
     Ok(())
@@ -3024,12 +3153,16 @@ mod tests {
 
     #[test]
     fn an_entry_whose_index_is_not_recorded_is_affected_as_the_registrys_and_never_not_affected() {
+        let ranges: Value = serde_json::from_str(LEFT_PAD_RANGES).unwrap();
         let n = Named {
             source: "osv-npm",
             advisory: LEFT_PAD.to_string(),
             modified: String::new(),
             kind: "vulnerability".to_string(),
-            affects: vec![(serde_json::from_str(LEFT_PAD_RANGES).unwrap(), json!([]))],
+            affects: PreparedAffect::parse("npm", &ranges, &json!([]))
+                .into_iter()
+                .collect(),
+            fixed: fixes(&ranges),
         };
         let entry = |source, release: &str| Entry {
             component: String::new(),
@@ -3039,7 +3172,17 @@ mod tests {
         };
         let answer = |entries: &[Entry], place: &'static str| {
             let place = (place, None);
-            let c = answer_one("shop", "npm", "left-pad", entries, &n, Some(&place), None);
+            let parsed = parse_entries("npm", entries);
+            let c = answer_one(
+                "shop",
+                "npm",
+                "left-pad",
+                entries,
+                &parsed,
+                &n,
+                Some(&place),
+                None,
+            );
             format!("{} {}", c.answer, c.reason)
         };
         // The registry's entry, and the same entry with its index not recorded.
@@ -3930,6 +4073,11 @@ mod tests {
             judge(&v("1.5.0"), &last, &json!([])),
             Verdict::Unknown(NOT_COVERED, _)
         ));
+        let before_start = r(json!([{"last_affected": "1.4.0"}, {"introduced": "2.0.0"}]));
+        assert_eq!(
+            judge(&v("1.5.0"), &before_start, &json!([])),
+            Verdict::NotAffected { fixed: false }
+        );
         let limited = r(json!([{"introduced": "0"}, {"limit": "2.0.0"}]));
         assert_eq!(judge(&v("1.9.9"), &limited, &json!([])), Verdict::Affected);
         assert_eq!(
@@ -3960,5 +4108,164 @@ mod tests {
             judge(&v("1.0.0"), &json!([]), &json!(["v1.0.0"])),
             Verdict::Unknown(NOT_COMPARABLE, _)
         ));
+    }
+
+    #[test]
+    fn catalogue_linking_follows_own_ids_direct_aliases_and_one_hop_aliases_across_sources() {
+        let dir = crate::common::Scratch::new("link-catalogue");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        for cve in ["CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0003"] {
+            tx.execute(
+                "INSERT INTO threat (source, id, vendor, product, name, date_added, first_run,
+                                     first_seen_at)
+                 VALUES ('cisa-kev', ?1, 'V', 'P', 'N', '2026-01-01', 'r1', 1)",
+                [cve],
+            )
+            .unwrap();
+        }
+        let add = |source: &str, id: &str, aliases: &str| {
+            tx.execute(
+                "INSERT INTO advisory (source, id, modified, withdrawn, kind, summary, severity,
+                                       cvss, aliases, cwe_ids, first_run, first_seen_at,
+                                       written_run, written_at)
+                 VALUES (?1, ?2, '2026-01-01T00:00:00Z', NULL, 'vulnerability', NULL, NULL,
+                         '[]', ?3, '[]', 'r1', 1, 'r1', 1)",
+                params![source, id, aliases],
+            )
+            .unwrap();
+        };
+        // Direct own-id match with no aliases.
+        add("osv-npm", "CVE-2099-0001", "[]");
+        // Shared id across two sources, each holding a different CVE alias.
+        add("osv-npm", "GHSA-aaaa-bbbb-cccc", r#"["CVE-2099-0002"]"#);
+        add("osv-pypi", "GHSA-aaaa-bbbb-cccc", r#"["CVE-2099-0003"]"#);
+        // One-hop link from RustSec through the shared GHSA id gets both CVEs.
+        add(
+            "osv-crates.io",
+            "RUSTSEC-2099-0001",
+            r#"["GHSA-aaaa-bbbb-cccc"]"#,
+        );
+        // Unrelated record with aliases off the catalogue.
+        add("osv-npm", "GHSA-0000-0000-0000", r#"["CVE-1999-9999"]"#);
+        link_catalogue(&tx).unwrap();
+        let linked: Vec<(String, String, String)> = tx
+            .prepare(
+                "SELECT cve, source, advisory FROM vulnerability_linked
+                 ORDER BY cve, source, advisory",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            linked,
+            vec![
+                (
+                    "CVE-2099-0001".to_string(),
+                    "osv-npm".to_string(),
+                    "CVE-2099-0001".to_string()
+                ),
+                (
+                    "CVE-2099-0002".to_string(),
+                    "osv-crates.io".to_string(),
+                    "RUSTSEC-2099-0001".to_string()
+                ),
+                (
+                    "CVE-2099-0002".to_string(),
+                    "osv-npm".to_string(),
+                    "GHSA-aaaa-bbbb-cccc".to_string()
+                ),
+                (
+                    "CVE-2099-0003".to_string(),
+                    "osv-crates.io".to_string(),
+                    "RUSTSEC-2099-0001".to_string()
+                ),
+                (
+                    "CVE-2099-0003".to_string(),
+                    "osv-pypi".to_string(),
+                    "GHSA-aaaa-bbbb-cccc".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn matching_merges_multiple_affected_rows_of_one_pypi_advisory_under_pep440() {
+        let dir = crate::common::Scratch::new("pypi-multi-affect");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let scope = "checkout:mac/app";
+        let comp = format!("component:{scope}/PyPI/demo");
+        for id in [scope, &comp] {
+            crate::store::put_entity(&tx, id).unwrap();
+        }
+        for (subject, predicate, object) in [
+            (scope, crate::lockfiles::HAS_LOCKFILE, "uv.lock"),
+            (&comp, "part_of", scope),
+            (&comp, "has_version", "2.1"),
+        ] {
+            tx.execute(
+                "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                        source_ref, basis, observed_at, run_id)
+                 VALUES ('live', ?1, ?2, ?3, ?4, ?5, ?6, 'uv.lock#demo', ?7, ?8, 'r1')",
+                params![
+                    subject,
+                    predicate,
+                    object,
+                    crate::lockfiles::READER,
+                    scope,
+                    crate::lockfiles::KIND,
+                    crate::lockfiles::BASIS,
+                    NOW
+                ],
+            )
+            .unwrap();
+        }
+        tx.execute(
+            "INSERT INTO coverage (reader, run_id, observed_at, scope, kind, completeness)
+             VALUES (?1, 'r1', ?2, ?3, ?4, 'full')",
+            params![crate::lockfiles::READER, NOW, scope, crate::lockfiles::KIND],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO feed_reading (source, run_id, at, outcome)
+             VALUES ('osv-pypi', 'r1', ?1, 'read')",
+            [NOW],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO advisory (source, id, modified, kind, cvss, aliases, cwe_ids,
+                                   first_run, first_seen_at, written_run, written_at)
+             VALUES ('osv-pypi', 'GHSA-pypi-0001', ?1, 'vulnerability', '[]', '[]', '[]',
+                     'r1', ?2, 'r1', ?2)",
+            params![crate::view::iso(NOW - 3600), NOW],
+        )
+        .unwrap();
+        // First row affects 2.1, second row does not: merged into one answer, affected wins
+        // and fixes from both rows are kept.
+        for ranges in [
+            r#"[{"type":"ECOSYSTEM","events":[{"introduced":"2.0"},{"fixed":"2.3"}]}]"#,
+            r#"[{"type":"ECOSYSTEM","events":[{"introduced":"1.0"},{"fixed":"1.2"}]}]"#,
+        ] {
+            tx.execute(
+                "INSERT INTO advisory_affects (source, advisory, ecosystem, name, normalized,
+                                               ranges, versions)
+                 VALUES ('osv-pypi', 'GHSA-pypi-0001', 'PyPI', 'demo', 'demo', ?1, '[]')",
+                [ranges],
+            )
+            .unwrap();
+        }
+        match_all(&tx, "r1", NOW).unwrap();
+        let (answer, fixed): (String, String) = tx
+            .query_row(
+                "SELECT answer, fixed FROM vulnerability_answer WHERE advisory = 'GHSA-pypi-0001'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(answer, "affected");
+        assert_eq!(fixed, r#"["2.3","1.2"]"#);
     }
 }

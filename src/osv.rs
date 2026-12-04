@@ -20,8 +20,8 @@ use crate::sha256;
 use crate::threats::{self, Answer};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -610,7 +610,7 @@ pub fn record(
             })?;
             Ok(())
         }
-        Ok((counts, lines)) => {
+        Ok((counts, buf, spans)) => {
             let keep = home.join(kept(feed));
             if downloaded || reread {
                 std::fs::rename(&path, &keep)?;
@@ -622,7 +622,11 @@ pub fn record(
             // What was read, one line per record, in place of the one before.
             let lines_at = home.join(kept_lines(feed));
             let part = lines_at.with_extension("txt.part");
-            std::fs::write(&part, &lines)?;
+            let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
+            for (start, end) in spans {
+                out.write_all(&buf[start..end])?;
+            }
+            out.flush()?;
             std::fs::rename(&part, &lines_at)?;
             let text = json!({
                 "first": counts.first,
@@ -708,7 +712,7 @@ impl From<String> for Stop {
 /// Reads every record of an archive into the advisories, inside a savepoint of the run's
 /// transaction, so that a reading that fails halfway writes nothing. Returns what it changed
 /// and the lines of what it read; a reason when the feed failed.
-type Ingested = (Counts, Vec<u8>);
+type Ingested = (Counts, Vec<u8>, Vec<(usize, usize)>);
 
 fn ingest(
     tx: &Transaction,
@@ -741,6 +745,7 @@ struct Held {
     modified: String,
     withdrawn: bool,
     gone: bool,
+    seen: bool,
 }
 
 fn write_all(
@@ -752,7 +757,7 @@ fn write_all(
     stream_cap: u64,
     record_cap: usize,
 ) -> Result<Ingested, Stop> {
-    let held: HashMap<String, Held> = tx
+    let mut held: HashMap<String, Held> = tx
         .prepare(
             "SELECT id, modified, withdrawn IS NOT NULL, gone_at IS NOT NULL FROM advisory
              WHERE source = ?1",
@@ -764,6 +769,7 @@ fn write_all(
                     modified: r.get(1)?,
                     withdrawn: r.get(2)?,
                     gone: r.get(3)?,
+                    seen: false,
                 },
             ))
         })?
@@ -772,13 +778,18 @@ fn write_all(
         first: held.is_empty(),
         ..Counts::default()
     };
-    let mut lines: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(held.len());
     let mut writer = Writer::new(tx)?;
     let records = each_record(archive, stream_cap, record_cap, |text, record| {
         let sha = sha256::hex(text);
-        lines.push(format!("{}\t{}\t{sha}\n", record.id, record.modified));
-        let before = held.get(&record.id);
+        let start = buf.len();
+        let _ = writeln!(&mut buf, "{}\t{}\t{sha}", record.id, record.modified);
+        spans.push((start, buf.len()));
+        let before = held.get_mut(&record.id).map(|h| {
+            h.seen = true;
+            &*h
+        });
         let write = match before {
             None => {
                 counts.new += 1;
@@ -800,22 +811,22 @@ fn write_all(
         if write {
             put_advisory(&mut writer, run_id, at, feed, &record, before.is_some())?;
         }
-        seen.insert(record.id);
         Ok(())
     })?;
     let mut gone = tx
         .prepare("UPDATE advisory SET gone_at = ?1, gone_run = ?2 WHERE source = ?3 AND id = ?4")?;
-    for (id, _) in held.iter().filter(|(id, h)| !h.gone && !seen.contains(*id)) {
+    for (id, _) in held.iter().filter(|(_, h)| !h.gone && !h.seen) {
         gone.execute(params![at, run_id, feed.source, id])?;
         counts.gone += 1;
     }
+    drop(held);
     counts.records = records;
     if counts.first {
         // The first reading is the baseline: nothing in it is news.
         counts.new = 0;
     }
-    lines.sort();
-    Ok((counts, lines.concat().into_bytes()))
+    spans.sort_unstable_by(|&(a0, a1), &(b0, b1)| buf[a0..a1].cmp(&buf[b0..b1]));
+    Ok((counts, buf, spans))
 }
 
 /// The statements that write advisories, prepared once for a reading.
@@ -984,9 +995,8 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b":_.-".contains(&b))
 }
 
-/// The ids the archive's own listing names: every entry must be `<id>.json` at the top
-/// level, once.
-fn listed_ids(archive: &Path) -> Result<HashSet<String>, String> {
+/// The archive's own listing, under `LISTING_CAP` bytes.
+fn listing(archive: &Path) -> Result<Vec<u8>, String> {
     let mut child = bsdtar(&["-t"], archive)
         .spawn()
         .map_err(|e| format!("cannot run {BSDTAR}: {e}"))?;
@@ -1006,23 +1016,7 @@ fn listed_ids(archive: &Path) -> Result<HashSet<String>, String> {
         ));
     }
     finished(&mut child, said)?;
-    let listing = String::from_utf8_lossy(&listing);
-    let mut ids = HashSet::new();
-    for name in listing.split_terminator('\n') {
-        let Some(id) = name.strip_suffix(".json").filter(|id| valid_id(id)) else {
-            return Err(format!(
-                "an entry of the archive is not a record: {}",
-                cut(name)
-            ));
-        };
-        if !ids.insert(id.to_string()) {
-            return Err(format!("the archive holds {id}.json more than once"));
-        }
-    }
-    if ids.is_empty() {
-        return Err("the archive holds no records".to_string());
-    }
-    Ok(ids)
+    Ok(listing)
 }
 
 /// Calls `each` with every record of the archive, its text and its parsed form, one record in
@@ -1035,27 +1029,40 @@ pub fn each_record(
     record_cap: usize,
     mut each: impl FnMut(&[u8], Record) -> Result<(), Stop>,
 ) -> Result<usize, Stop> {
-    let ids = listed_ids(archive)?;
+    let raw = listing(archive)?;
+    let text = String::from_utf8_lossy(&raw);
+    let mut ids: HashMap<&str, bool> = HashMap::new();
+    for name in text.split_terminator('\n') {
+        let Some(id) = name.strip_suffix(".json").filter(|id| valid_id(id)) else {
+            return Err(Stop::Feed(format!(
+                "an entry of the archive is not a record: {}",
+                cut(name)
+            )));
+        };
+        if ids.insert(id, false).is_some() {
+            return Err(Stop::Feed(format!(
+                "the archive holds {id}.json more than once"
+            )));
+        }
+    }
+    if ids.is_empty() {
+        return Err(Stop::Feed("the archive holds no records".to_string()));
+    }
     let mut child = bsdtar(&["-x", "-O"], archive)
         .spawn()
         .map_err(|e| format!("cannot run {BSDTAR}: {e}"))?;
     let said = stderr_of(&mut child);
     let stdout = child.stdout.take().expect("stdout is piped");
-    let mut seen = HashSet::new();
+    let mut seen = 0usize;
     let streamed = stream(stdout, stream_cap, record_cap, |text, value| {
         let record = parse(&value).map_err(Stop::Feed)?;
-        if !ids.contains(&record.id) {
-            return Err(Stop::Feed(format!(
-                "record {} is not the record its entry names",
-                record.id
-            )));
+        let Some(hit) = ids.get_mut(record.id.as_str()) else {
+            return Err(format!("record {} is not the record its entry names", record.id).into());
+        };
+        if std::mem::replace(hit, true) {
+            return Err(format!("record {} is in the archive more than once", record.id).into());
         }
-        if !seen.insert(record.id.clone()) {
-            return Err(Stop::Feed(format!(
-                "record {} is in the archive more than once",
-                record.id
-            )));
-        }
+        seen += 1;
         each(text, record)
     });
     if streamed.is_err() {
@@ -1064,14 +1071,14 @@ pub fn each_record(
     let ended = finished(&mut child, said);
     streamed?;
     ended?;
-    let missing = ids.len() - seen.len();
+    let missing = ids.len() - seen;
     if missing > 0 {
         return Err(Stop::Feed(format!(
             "{missing} of the archive's {} entries hold no record",
             ids.len()
         )));
     }
-    Ok(seen.len())
+    Ok(seen)
 }
 
 /// Splits a stream of JSON values written one after another into values, one at a time, each
