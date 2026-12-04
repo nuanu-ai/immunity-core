@@ -802,21 +802,8 @@ pub const ECS_FIELDS: [(&str, Take); 17] = [
 /// renamed since is given its new name. None for an id that is no account's, and for one that
 /// is no user id at all, which is never taken for another by wrapping.
 fn user_name(uid: i64) -> Option<String> {
-    let uid = u32::try_from(uid).ok()?;
-    thread_local! {
-        static CACHE: std::cell::RefCell<std::collections::HashMap<u32, Option<String>>> =
-            std::cell::RefCell::new(std::collections::HashMap::new());
-    }
-    CACHE.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry(uid)
-            .or_insert_with(|| {
-                crate::service::user_database(uid, |e| e.pw_name)
-                    .and_then(|n| String::from_utf8(n).ok())
-            })
-            .clone()
-    })
+    let name = crate::service::user_database(u32::try_from(uid).ok()?, |e| e.pw_name)?;
+    String::from_utf8(name).ok()
 }
 
 /// One file created or renamed, as the published rules for file events read it and as a
@@ -3059,20 +3046,12 @@ impl Into<'_> {
         }
     }
 
-    /// Takes in which of `KEEPS` one event of `kind`, at `timestamp` (already parsed to `second`
-    /// when `sequences::facts` read it), holds the key of (`kept`) and a value under (`filled`):
-    /// into what arrives, when this file speaks of it, and into what the judged lines lacked.
-    fn keeps(
-        &mut self,
-        kind: crate::sigma::Kind,
-        kept: Keeps,
-        filled: Keeps,
-        second: Option<i64>,
-        timestamp: &str,
-    ) {
+    /// Takes in which of `KEEPS` one event of `kind`, at `timestamp`, holds the key of (`kept`)
+    /// and a value under (`filled`): into what arrives, when this file speaks of it, and into what
+    /// the judged lines lacked.
+    fn keeps(&mut self, kind: crate::sigma::Kind, kept: Keeps, filled: Keeps, timestamp: &str) {
         if let Some(arrivals) = self.arrivals.as_deref_mut() {
-            let at = second.unwrap_or_else(|| second_of(timestamp, self.now));
-            arrivals.line(kind, kept, filled, at);
+            arrivals.line(kind, kept, filled, second_of(timestamp, self.now));
         }
         self.batch.lacked.line(kind, kept, filled);
     }
@@ -3336,11 +3315,9 @@ fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, S
         at += n as u64;
         into.batch.bytes += n as u64;
         let bytes = &buf[..n - 1];
-        let time_secs = into.window.and_then(|w| {
-            let facts = crate::sequences::facts(bytes);
-            into.seq.begin(w, into.run, &facts);
-            facts.time.map(|ms| ms.div_euclid(1_000))
-        });
+        if let Some(w) = into.window {
+            into.seq.begin(w, into.run, &crate::sequences::facts(bytes));
+        }
         match line(bytes).map_err(Stop::Schema)? {
             Line::Exec {
                 seq,
@@ -3362,13 +3339,7 @@ fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, S
                 t.starts += 1;
                 into.batch.version = v.or(into.batch.version);
                 let kind = crate::sigma::Kind::Process;
-                into.keeps(
-                    kind,
-                    start.kept,
-                    filled_start(&start),
-                    time_secs,
-                    &start.timestamp,
-                );
+                into.keeps(kind, start.kept, filled_start(&start), &start.timestamp);
                 // A finding's evidence keeps the parent's arguments, which no rule may have read: of
                 // a start that matched a rule that raises, or that may complete a sequence that does.
                 let raises = judged.matched.iter().any(|m| m.meta.raises())
@@ -3394,7 +3365,7 @@ fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, S
                     Some(e) => {
                         t.files += 1;
                         let kind = crate::sigma::Kind::File;
-                        into.keeps(kind, e.kept, filled_file(&e), time_secs, &e.timestamp);
+                        into.keeps(kind, e.kept, filled_file(&e), &e.timestamp);
                         let judged = into.rules.judge(&*e);
                         into.add(judged, Subject::File(&e), begins, bytes, None)
                     }

@@ -2370,28 +2370,33 @@ fn sequence(
     (loaded, steps)
 }
 
-/// The field names named in `yaml["detection"]`, without their modifiers.
-fn detection_field_names(yaml: &Value) -> Vec<&str> {
-    let mut names = Vec::new();
+/// The detection keys in `yaml["detection"]`, with their modifiers.
+fn detection_keys(yaml: &Value) -> Vec<&str> {
+    let mut keys = Vec::new();
     for (_, selection) in yaml["detection"].as_mapping().into_iter().flatten() {
         let maps: Vec<&serde_norway::Mapping> = match selection {
             Value::Mapping(m) => vec![m],
             Value::Sequence(items) => items.iter().filter_map(Value::as_mapping).collect(),
             _ => Vec::new(),
         };
-        names.extend(
+        keys.extend(
             maps.into_iter()
-                .flat_map(|m| m.keys().filter_map(Value::as_str))
-                .filter_map(|k| k.split('|').next()),
+                .flat_map(|m| m.keys().filter_map(Value::as_str)),
         );
     }
-    names
+    keys
 }
 
-/// Bitmask of layout field indices of `kind` named in `yaml["detection"]`.
+/// Bitmask of layout field indices of `kind` named in `yaml["detection"]` (all fields if any key
+/// compares another field via `fieldref`).
 fn detection_fields(yaml: &Value, layout: &Layout, kind: Kind) -> u64 {
     let mut mask = 0u64;
-    for name in detection_field_names(yaml) {
+    for key in detection_keys(yaml) {
+        let mut parts = key.split('|');
+        let Some(name) = parts.next() else { continue };
+        if parts.any(|m| m == "fieldref") {
+            return u64::MAX;
+        }
         if let Some(i) = layout.field(kind, name) {
             mask |= 1u64 << i;
         }
@@ -2405,7 +2410,10 @@ fn kept_needs(yaml: &Value, source: &Source, kind: Kind) -> (crate::events::Keep
     let schema = source.schema;
     let mut fields = BTreeSet::new();
     let mut needs = 0;
-    for name in detection_field_names(yaml) {
+    for name in detection_keys(yaml)
+        .into_iter()
+        .filter_map(|k| k.split('|').next())
+    {
         let base = schema
             .folded
             .and_then(|p| name.strip_prefix(p))
@@ -6650,6 +6658,14 @@ mod tests {
         let event = layout.event_for(Kind::Process, &mut form, 1u64 << name_idx);
         assert!(rules.rules[0].rule.as_ref().unwrap().is_match(&event));
         assert!(!rules.rules[1].rule.as_ref().unwrap().is_match(&event));
+
+        // A `fieldref` modifier populates all fields so the referenced target operand is present.
+        let fieldref = Rules::load(&[(
+            "invented/fieldref.yml",
+            invented("    sel:\n        Image|fieldref: CommandLine\n    condition: sel\n"),
+        )]);
+        let same = start("/tmp/demo", &["/tmp/demo"], "/bin/zsh");
+        assert_eq!(fieldref.judge(&same).matched.len(), 1);
     }
 
     /// `Rules::judge_start` runs the prefilter once and invokes the parent-argument loader only
