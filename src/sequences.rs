@@ -590,6 +590,12 @@ impl State {
         if self.swept.is_some_and(|s| c - s <= window) {
             return;
         }
+        self.evict(window);
+    }
+
+    /// Drops every pending sequence whose first event is more than `window` before the clock.
+    pub fn evict(&mut self, window: i64) {
+        let Some(c) = self.clock else { return };
         self.pending.retain(|_, p| p.first >= c - window);
         self.swept = Some(c);
     }

@@ -3130,7 +3130,7 @@ pub(crate) struct Walk<'a> {
     root: &'a Path,
     /// The longest `maxspan` and τ (`Rules::window`); `None` without a sequence rule, and then
     /// nothing of the sequences is done.
-    window: Option<i64>,
+    pub(crate) window: Option<i64>,
     /// The time from which the steps of a line are asked; `None` for every line.
     from: Option<i64>,
 }
@@ -3144,6 +3144,21 @@ impl<'a> Walk<'a> {
             rules: Rules::shipped(),
             root: Path::new("/"),
             window: None,
+            from: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        state: &'a mut crate::sequences::State,
+        rules: &'static Rules,
+        root: &'a Path,
+    ) -> Walk<'a> {
+        Walk {
+            state,
+            rules,
+            root,
+            window: rules.window(),
             from: None,
         }
     }
@@ -3445,7 +3460,7 @@ fn read_file(
     }
     // The memory of processes stands where this reading left the file, as a scan of it would.
     if into.place.is_none() {
-        into.parents.reached(to, meta.len());
+        into.parents.reached(to, meta.len(), into.seq.clock());
     }
     head.truncate(to.min(HEAD as u64) as usize);
     Ok(FileRead {
@@ -3496,7 +3511,7 @@ pub(crate) fn scan(
         at = meta.len();
         walk.lost_line();
     }
-    table.reached(at, meta.len());
+    table.reached(at, meta.len(), walk.state.clock());
     Ok(())
 }
 

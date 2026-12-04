@@ -450,6 +450,11 @@ pub fn connections_to<'a>(all: &'a [Connection], addresses: &[IpAddr]) -> Vec<&'
 /// A file by its path, device, inode, size, and modification and change times.
 type FileKey = (String, u64, u64, u64, i64, i64, i64, i64);
 
+/// The most entries `Signers` keeps in memory at once. A Mac runs a few hundred distinct
+/// executables at once; keeping an order of magnitude more spares re-verifying steady binaries
+/// while preventing unbounded growth from ephemeral binaries and upgrades over weeks of uptime.
+const MAX_CACHED: usize = 8_192;
+
 /// Who signed an executable, looked up once per file: the key is the path with the file's
 /// device, inode, size and times, so a file replaced in place is looked up again. A lookup
 /// costs about one to two milliseconds; only tracked processes are looked up.
@@ -472,15 +477,18 @@ impl Signers {
             m.ctime(),
             m.ctime_nsec(),
         );
-        self.known
-            .entry(key)
-            .or_insert_with(|| {
-                self.looked_up += 1;
-                codesign::Code::at(Path::new(path))
-                    .ok()
-                    .and_then(|c| c.signer())
-            })
-            .clone()
+        if let Some(signer) = self.known.get(&key) {
+            return signer.clone();
+        }
+        if self.known.len() >= MAX_CACHED {
+            self.known.clear();
+        }
+        self.looked_up += 1;
+        let signer = codesign::Code::at(Path::new(path))
+            .ok()
+            .and_then(|c| c.signer());
+        self.known.insert(key, signer.clone());
+        signer
     }
 }
 

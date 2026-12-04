@@ -304,6 +304,46 @@ fn a_signer_is_looked_up_once_per_file_and_again_when_the_file_is_replaced() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn the_signers_cache_is_bounded_and_clears_on_a_miss_at_capacity() {
+    let dir = std::env::temp_dir().join(format!("immunity-signers-bound-{}", std::process::id()));
+    let _removed = crate::common::Scratch::at(dir.clone());
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    std::fs::write(&a, "a").unwrap();
+    std::fs::write(&b, "b").unwrap();
+    let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
+
+    let fill = |s: &mut Signers, n: usize| {
+        s.known.clear();
+        for i in 0..n {
+            s.known
+                .insert((format!("/fake/{i}"), 0, i as u64, 0, 0, 0, 0, 0), None);
+        }
+    };
+
+    let mut s = Signers::default();
+    fill(&mut s, MAX_CACHED - 1);
+    // One slot left: inserting `a` fills the cache without clearing it.
+    s.of(a);
+    assert_eq!((s.known.len(), s.looked_up), (MAX_CACHED, 1));
+    // A hit at capacity does not clear the cache.
+    s.of(a);
+    assert_eq!((s.known.len(), s.looked_up), (MAX_CACHED, 1));
+    // A miss at capacity clears before inserting the new entry.
+    s.of(b);
+    assert_eq!((s.known.len(), s.looked_up), (1, 2));
+    s.of(b);
+    assert_eq!((s.known.len(), s.looked_up), (1, 2));
+    // `a` was evicted by the clear and is looked up again.
+    s.of(a);
+    assert_eq!((s.known.len(), s.looked_up), (2, 3));
+    // Above capacity clears as well.
+    fill(&mut s, MAX_CACHED + 1);
+    s.of(a);
+    assert_eq!((s.known.len(), s.looked_up), (1, 4));
+}
+
 /// The real reading, on this test process and a child it starts.
 ///
 /// The tests here start their children by `posix_spawn`, never by `fork`: in a test binary
