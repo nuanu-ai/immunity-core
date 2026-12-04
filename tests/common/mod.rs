@@ -7,8 +7,10 @@
 //! and would leave it, and the folders above it, behind.
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A new folder `immunity-<tag>-<pid>-<nanos>` under the temporary folder, removed when dropped.
@@ -45,6 +47,12 @@ impl std::ops::Deref for Scratch {
 impl AsRef<Path> for Scratch {
     fn as_ref(&self) -> &Path {
         &self.0
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for Scratch {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
     }
 }
 
@@ -160,4 +168,191 @@ pub fn rewrite_journal(store: &Path, sql: &str) {
     for (_, made) in &triggers {
         conn.execute_batch(made).unwrap();
     }
+}
+
+/// Moves every stored timestamp in `store` back by `secs` seconds so a following run falls in a
+/// strictly later second without waiting on the wall clock.
+pub fn step_back(store: &Path, secs: i64) {
+    rewrite_journal(
+        store,
+        &format!(
+            "UPDATE journal SET at = at - {secs};
+             UPDATE coverage SET observed_at = observed_at - {secs};
+             UPDATE assertion SET observed_at = observed_at - {secs},
+                                  retracted_at = CASE WHEN retracted_at IS NOT NULL THEN retracted_at - {secs} END;
+             UPDATE finding SET first_seen_at = first_seen_at - {secs},
+                                last_seen_at = last_seen_at - {secs},
+                                answered_at = CASE WHEN answered_at IS NOT NULL THEN answered_at - {secs} END,
+                                until_at = CASE WHEN until_at IS NOT NULL THEN until_at - {secs} END;"
+        ),
+    );
+}
+
+/// What `needs_a_look` lists, each `LookFinding` read as one object: the finding's reference,
+/// the finding as listed and its words side by side, so a test names a field once.
+pub fn looks(status: &serde_json::Value) -> serde_json::Value {
+    let items = status["needs_a_look"]["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    items
+        .iter()
+        .map(|look| {
+            let mut flat = serde_json::Map::new();
+            for part in [&look["finding"]["finding"], &look["finding"], look] {
+                for (k, v) in part.as_object().into_iter().flatten() {
+                    if k != "finding" {
+                        flat.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+            }
+            serde_json::Value::Object(flat)
+        })
+        .collect()
+}
+
+/// Formats UTC seconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SS` via `libc::gmtime_r`.
+pub fn utc_iso(secs: i64) -> String {
+    let t = secs as libc::time_t;
+    let mut tm = std::mem::MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: `t` and `tm` are valid pointers; `gmtime_r` initializes `tm` on non-null return.
+    let ptr = unsafe { libc::gmtime_r(&t, tm.as_mut_ptr()) };
+    assert!(!ptr.is_null(), "gmtime_r failed for {secs}");
+    // SAFETY: `gmtime_r` returned non-null, so `tm` is initialized.
+    let tm = unsafe { tm.assume_init() };
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec,
+    )
+}
+
+/// `ProgramArguments` JSON extracted once from the shipped eslogger launch daemon property list
+/// by Apple's `plutil`, matching what the installer writes to `event-level/collects`.
+pub fn cached_collects() -> &'static [u8] {
+    static COLLECTS: OnceLock<Vec<u8>> = OnceLock::new();
+    COLLECTS.get_or_init(|| {
+        let plist = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scripts/event-level/ai.nuanu.immunity.core.eslogger.plist");
+        let out = std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", "ProgramArguments", "json", "-o", "-"])
+            .arg(&plist)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "plutil failed on {}: {}",
+            plist.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    })
+}
+
+/// Changes a path's POSIX mode and restores `self.1` when dropped, even if a test panics.
+pub struct Mode(pub PathBuf, pub u32);
+
+impl Mode {
+    /// Sets `path` to `mode` and restores its previous mode when dropped.
+    pub fn set(path: impl Into<PathBuf>, mode: u32) -> Mode {
+        let path = path.into();
+        let prev = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        Mode(path, prev)
+    }
+
+    /// Sets `path` to `mode` and restores `restore` when dropped.
+    pub fn with_restore(path: impl Into<PathBuf>, mode: u32, restore: u32) -> Mode {
+        let path = path.into();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        Mode(path, restore)
+    }
+}
+
+impl Drop for Mode {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+    }
+}
+
+/// Counts of the rule sets shipped on disk under `rules/`, computed once from the repository's
+/// YAML files and `not-taken.tsv` manifests so upstream refreshes do not break hardcoded literals.
+pub struct ShippedRuleCounts {
+    pub sigma: usize,
+    pub elastic: usize,
+    pub elastic_not_taken: usize,
+    pub elastic_behaviour: usize,
+    pub elastic_behaviour_not_taken: usize,
+    pub elastic_behaviour_not_taken_by_reason: BTreeMap<String, usize>,
+    pub immunity: usize,
+}
+
+impl ShippedRuleCounts {
+    pub fn total_shipped(&self) -> usize {
+        self.sigma + self.elastic + self.elastic_behaviour + self.immunity
+    }
+
+    pub fn total_not_taken(&self) -> usize {
+        self.elastic_not_taken + self.elastic_behaviour_not_taken
+    }
+}
+
+/// Counts the shipped rule files and `not-taken.tsv` entries under `rules/` once per test binary.
+pub fn shipped_rule_counts() -> &'static ShippedRuleCounts {
+    static COUNTS: OnceLock<ShippedRuleCounts> = OnceLock::new();
+    COUNTS.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("rules");
+        let (elastic_not_taken, _) = count_not_taken(&root.join("elastic/not-taken.tsv"));
+        let (elastic_behaviour_not_taken, elastic_behaviour_not_taken_by_reason) =
+            count_not_taken(&root.join("elastic-behaviour/not-taken.tsv"));
+        ShippedRuleCounts {
+            sigma: count_yaml_files(&root.join("sigma")),
+            elastic: count_yaml_files(&root.join("elastic")),
+            elastic_not_taken,
+            elastic_behaviour: count_yaml_files(&root.join("elastic-behaviour")),
+            elastic_behaviour_not_taken,
+            elastic_behaviour_not_taken_by_reason,
+            immunity: count_yaml_files(&root.join("immunity")),
+        }
+    })
+}
+
+fn count_yaml_files(dir: &Path) -> usize {
+    let mut count = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e == "yml" || e == "yaml")
+            {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn count_not_taken(path: &Path) -> (usize, BTreeMap<String, usize>) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut total = 0;
+    let mut by_reason = BTreeMap::new();
+    for line in text.lines().skip(1) {
+        if line.is_empty() {
+            continue;
+        }
+        total += 1;
+        if let Some(reason) = line.split('\t').nth(4) {
+            *by_reason.entry(reason.to_string()).or_insert(0) += 1;
+        }
+    }
+    (total, by_reason)
 }

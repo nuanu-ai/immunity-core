@@ -11,26 +11,17 @@ use prost::Message;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// An invented estate: a home folder, a system root, Homebrew's answer and the sweep's files.
-struct Estate(PathBuf);
+struct Estate(common::Scratch);
 
 impl Estate {
     fn new(tag: &str) -> Estate {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "immunity-questions-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let path = common::Scratch::new(&format!("questions-{tag}"));
         for dir in ["home", "system", "servers"] {
             std::fs::create_dir_all(path.join(dir)).unwrap();
         }
-        // Made real, as the readers make the home folder real: the temporary folder is a link.
-        let e = Estate(std::fs::canonicalize(path).unwrap());
+        let e = Estate(path);
         e.put("brew.json", r#"{"formulae": [], "casks": []}"#);
         e
     }
@@ -110,7 +101,10 @@ impl Estate {
     /// The binary with this home folder as the home and the estate as the working folder.
     fn immunity(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_immunity"));
-        cmd.env("HOME", self.home()).current_dir(&self.0);
+        cmd.env_clear()
+            .env("HOME", self.home())
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(&*self.0);
         cmd
     }
 
@@ -181,12 +175,6 @@ impl Estate {
     fn json(&self, question: &str, what: Option<&str>) -> Value {
         let out = self.ask(question, what, &["--json"]);
         serde_json::from_slice(&out.stdout).unwrap()
-    }
-}
-
-impl Drop for Estate {
-    fn drop(&mut self) {
-        common::remove(&self.0);
     }
 }
 
@@ -1570,16 +1558,16 @@ fn a_machines_parts_are_one_level_and_a_project_on_it_is_a_part_without_its_own_
 /// place that could not be read is tied to it by no reading, only by its id; both are its.
 #[test]
 fn every_finding_about_something_on_a_machine_is_in_its_answer_at_any_depth() {
-    use std::os::unix::fs::PermissionsExt;
     let e = Estate::new("machine-depth");
     e.checkout("dev/shop");
     let plugins = e.0.join("system/Library/Security/SecurityAgentPlugins");
     std::fs::create_dir_all(&plugins).unwrap();
     e.run();
     e.put("home/dev/shop/.git/hooks/pre-commit", "#!/bin/sh\nexit 0\n");
-    std::fs::set_permissions(&plugins, std::fs::Permissions::from_mode(0o000)).unwrap();
-    e.run();
-    std::fs::set_permissions(&plugins, std::fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let _lock = common::Mode::set(&plugins, 0o000);
+        e.run();
+    }
 
     let listed = e.json("findings", None);
     let mut all: Vec<String> = listed["findings"]
@@ -1951,13 +1939,8 @@ fn a_machine_the_owner_set_aside_says_it_is_no_longer_checked() {
         .unwrap();
     // The day the statement was made, as the list of statements gives its time.
     let made = owner(&[]);
-    let at = made["statements"][0]["at"].as_i64().unwrap().to_string();
-    let day = std::process::Command::new("/bin/date")
-        .args(["-u", "-r", &at, "+%Y-%m-%d"])
-        .output()
-        .unwrap()
-        .stdout;
-    let day = String::from_utf8(day).unwrap().trim().to_string();
+    let at = made["statements"][0]["at"].as_i64().unwrap();
+    let day = common::utc_iso(at)[..10].to_string();
     assert_eq!(
         (
             aside.reader.as_str(),
@@ -2208,7 +2191,6 @@ fn a_file_inside_a_program_is_never_answered_with_every_reading_full() {
 /// is gone too and that reading is full again, the application is gone.
 #[test]
 fn a_program_is_gone_only_when_every_reading_that_owns_one_of_its_units_was_full() {
-    use std::os::unix::fs::PermissionsExt;
     let e = Estate::new("program-presence");
     e.app("Editor.app", "org.example.editor", "3.0");
     e.app("Other.app", "org.example.other", "1.0");
@@ -2224,9 +2206,10 @@ fn a_program_is_gone_only_when_every_reading_that_owns_one_of_its_units_was_full
     std::fs::remove_dir_all(e.0.join("system/Applications/Editor.app")).unwrap();
     // Another folder of code cannot be read: the reading of applications' code is partial.
     let shut = e.home().join("Library/Application Support/Other");
-    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
-    e.run();
-    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let _lock = common::Mode::set(&shut, 0o000);
+        e.run();
+    }
     let editor = "component:machine:mac/macos-app/org.example.editor";
     let code = "code kept by applications not signed by Apple under ~/Library/Application Support";
     for what in [
@@ -2249,9 +2232,10 @@ fn a_program_is_gone_only_when_every_reading_that_owns_one_of_its_units_was_full
     e.run();
     assert_eq!(e.program(editor).presence(), v1::Presence::Gone);
     // Gone, and then a reading that owns its folder of code is partial again: it cannot be told.
-    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
-    e.run();
-    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let _lock = common::Mode::set(&shut, 0o000);
+        e.run();
+    }
     let k = e.program(editor);
     assert_eq!(k.presence(), v1::Presence::Unknown);
     assert!(

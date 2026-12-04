@@ -11,29 +11,21 @@ use immunity_contract::v1;
 use prost::Message;
 use serde_json::{Value, json};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// An invented estate: a home folder, a system root and a store beside them.
-struct Estate(PathBuf);
+struct Estate(common::Scratch);
 
 impl Estate {
     fn new(tag: &str) -> Estate {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "immunity-forms-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let root = common::Scratch::new(&format!("forms-{tag}"));
         for dir in ["home", "system", "empty"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
         std::fs::write(root.join("brew.json"), r#"{"formulae": [], "casks": []}"#).unwrap();
-        Estate(std::fs::canonicalize(root).unwrap())
+        Estate(root)
     }
 
     fn home(&self) -> PathBuf {
@@ -58,9 +50,10 @@ impl Estate {
 
     fn raw_command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_immunity"));
-        c.env("HOME", self.home())
+        c.env_clear()
+            .env("HOME", self.home())
             .env("PATH", "/usr/bin:/bin")
-            .current_dir(&self.0)
+            .current_dir(&*self.0)
             .args(args);
         c
     }
@@ -97,9 +90,10 @@ impl Estate {
     fn run(&self) {
         let (empty, none) = (self.0.join("empty"), self.0.join("none"));
         let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+            .env_clear()
             .env("HOME", self.home())
             .env("PATH", "/usr/bin:/bin")
-            .current_dir(&self.0)
+            .current_dir(&*self.0)
             .args(["run", "--machine-name", "mac", "--store"])
             .arg(self.store())
             .arg("--system-root")
@@ -145,12 +139,6 @@ impl Estate {
             .unwrap()
             .query_row("SELECT COUNT(*) FROM verdict", [], |r| r.get(0))
             .unwrap_or(0)
-    }
-}
-
-impl Drop for Estate {
-    fn drop(&mut self) {
-        common::remove(&self.0);
     }
 }
 
@@ -452,9 +440,10 @@ fn a_watched_place_the_core_could_not_read_shows_why() {
     e.put(".zshrc", "export INVENTED=1\n");
     e.run();
     let profile = e.home().join(".zshrc");
-    std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o000)).unwrap();
-    e.run();
-    std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o600)).unwrap();
+    {
+        let _lock = common::Mode::set(&profile, 0o000);
+        e.run();
+    }
     let answer = e.json(&["findings"]);
     let id = answer["findings"]
         .as_array()

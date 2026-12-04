@@ -14,24 +14,13 @@ use prost::Message;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// An invented home folder, which also holds the store.
-struct Home(PathBuf);
+struct Home(common::Scratch);
 
 impl Home {
     fn new(tag: &str) -> Home {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "immunity-project-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        // Made real, as the readers make the home folder real: the temporary folder is a link.
-        Home(std::fs::canonicalize(path).unwrap())
+        Home(common::Scratch::new(&format!("project-{tag}")))
     }
 
     fn path(&self) -> &Path {
@@ -60,7 +49,10 @@ impl Home {
     /// The binary with this home folder as the home and the working folder.
     fn immunity(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_immunity"));
-        cmd.env("HOME", &self.0).current_dir(&self.0);
+        cmd.env_clear()
+            .env("HOME", &*self.0)
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(&*self.0);
         cmd
     }
 
@@ -129,12 +121,6 @@ impl Home {
             String::from_utf8_lossy(&out.stderr)
         );
         serde_json::from_slice(&out.stdout).unwrap()
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        common::remove(&self.0);
     }
 }
 

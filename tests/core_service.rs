@@ -468,7 +468,7 @@ fn one_login_job_runs_the_installed_copy_and_removal_keeps_the_store_and_collect
 #[test]
 fn the_core_s_help_is_the_usage_on_stdout_with_exit_0() {
     for arg in ["--help", "-h", "help"] {
-        let out = Command::new(CORE).arg(arg).output().unwrap();
+        let out = Command::new(CORE).env_clear().arg(arg).output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         assert_eq!(out.status.code(), Some(0), "{arg}");
         assert!(said.contains("immunity on"), "{arg}: {said}");
@@ -1321,14 +1321,8 @@ fn the_status_tells_a_job_installed_and_not_running_from_one_not_installed() {
 
 /// UTC seconds as the text for a person writes them in a pipe.
 fn utc(at: i64) -> String {
-    let out = Command::new("/bin/date")
-        .args(["-u", "-r", &at.to_string(), "+%Y-%m-%d %H:%M UTC"])
-        .output()
-        .unwrap();
-    String::from_utf8(out.stdout)
-        .unwrap()
-        .trim_end()
-        .to_string()
+    let iso = common::utc_iso(at);
+    format!("{} {} UTC", &iso[..10], &iso[11..16])
 }
 
 /// The entries `on` and `off` wrote in the store's journal, in order, each with every column but
