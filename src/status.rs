@@ -1094,7 +1094,7 @@ pub fn message(
     let refs = crate::finding_answer::refs(&items);
     let packages = crate::finding_answer::packages(conn)?;
     let by_id: HashMap<&str, &findings::Found> = found.iter().map(|f| (f.id.as_str(), f)).collect();
-    let mut catalogue_current: Option<bool> = None;
+    let catalogue_current = std::cell::Cell::new(None);
     let store_id = out.store_id.clone();
     let all = &st.needs.items;
     // The cut is taken per source, in the one order, urgent first: up to `NEEDS_SHOWN` of
@@ -1116,19 +1116,10 @@ pub fn message(
         let f = by_id.get(i.id.as_str()).copied();
         let evidence = match f {
             Some(f) => {
-                let pkgs = if f.rule.starts_with("lockfiles.") {
-                    let current = match catalogue_current {
-                        Some(c) => c,
-                        None => {
-                            let c = crate::vulnerabilities::catalogue_current(conn, now)?;
-                            catalogue_current = Some(c);
-                            c
-                        }
-                    };
-                    Some((&packages, current))
-                } else {
-                    None
-                };
+                let pkgs = f
+                    .rule
+                    .starts_with("lockfiles.")
+                    .then_some((&packages, &catalogue_current));
                 crate::finding_answer::evidence_with(conn, f, None, pkgs, now)?
                     .map(|body| v1::Evidence { body: Some(body) })
             }

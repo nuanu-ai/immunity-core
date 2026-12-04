@@ -15,7 +15,7 @@ use crate::known::{self, Refused, whole};
 use crate::secrets::Args;
 use crate::{matches, sigma, status, store, targets, verdict, vulnerabilities, watched};
 use rusqlite::{Connection, OptionalExtension};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The version of the contract this build prints.
@@ -50,16 +50,16 @@ pub fn list_of(conn: &Connection, found: &[Found], now: i64) -> rusqlite::Result
 }
 
 /// Pre-indexed state for building whole findings from one snapshot of `found` across a view
-/// pass, so `techniques` and `findings_table` share indexed lookups, preloaded package answers
-/// and built findings without repeating queries.
+/// pass, so `techniques` and `findings_table` share indexed lookups and preloaded package answers
+/// without retaining whole finding payloads in memory.
 pub(crate) struct Prepared<'a> {
     found: &'a [Found],
     by_id: HashMap<&'a str, usize>,
     store_id: String,
     journal_seq: i64,
     now: i64,
-    packages: RefCell<Option<(Packages, bool)>>,
-    built: RefCell<HashMap<String, v1::Finding>>,
+    packages: RefCell<Option<Packages>>,
+    catalogue_current: Cell<Option<bool>>,
 }
 
 impl<'a> Prepared<'a> {
@@ -76,16 +76,13 @@ impl<'a> Prepared<'a> {
             journal_seq: findings::journal_seq(conn)?,
             now,
             packages: RefCell::new(None),
-            built: RefCell::new(HashMap::new()),
+            catalogue_current: Cell::new(None),
         })
     }
 
     /// One finding whole, as `one` gives it, out of `found`: the page of what needs a look shows
     /// each finding's evidence by this same path. `None` when `found` has no finding with this id.
     pub(crate) fn of(&self, conn: &Connection, id: &str) -> rusqlite::Result<Option<v1::Finding>> {
-        if let Some(hit) = self.built.borrow().get(id) {
-            return Ok(Some(hit.clone()));
-        }
         let Some(&idx) = self.by_id.get(id) else {
             return Ok(None);
         };
@@ -93,12 +90,9 @@ impl<'a> Prepared<'a> {
         let lookup = |wanted: &str| self.by_id.get(wanted).map(|&n| &self.found[n]);
         let built = if f.rule.starts_with("lockfiles.") {
             let mut pkgs = self.packages.borrow_mut();
-            let (p, current) = match pkgs.as_ref() {
+            let p = match pkgs.as_ref() {
                 Some(cached) => cached,
-                None => pkgs.insert((
-                    packages(conn)?,
-                    vulnerabilities::catalogue_current(conn, self.now)?,
-                )),
+                None => pkgs.insert(packages(conn)?),
             };
             of_resolved(
                 conn,
@@ -106,7 +100,7 @@ impl<'a> Prepared<'a> {
                 self.store_id.clone(),
                 self.journal_seq,
                 &lookup,
-                Some((p, *current)),
+                Some((p, &self.catalogue_current)),
                 self.now,
             )?
         } else {
@@ -120,9 +114,6 @@ impl<'a> Prepared<'a> {
                 self.now,
             )?
         };
-        self.built
-            .borrow_mut()
-            .insert(id.to_string(), built.clone());
         Ok(Some(built))
     }
 }
@@ -184,7 +175,7 @@ fn of_resolved<'a>(
     store_id: String,
     journal_seq: i64,
     lookup: &impl Fn(&str) -> Option<&'a Found>,
-    pkgs: Option<(&Packages, bool)>,
+    pkgs: Option<(&Packages, &Cell<Option<bool>>)>,
     now: i64,
 ) -> rusqlite::Result<v1::Finding> {
     let i = findings::item(f);
@@ -331,21 +322,26 @@ impl Packages {
     }
 
     /// Vulnerable-package evidence for a `lockfiles.*` finding from this preloaded index.
-    fn evidence_of(&self, id: &str, about: &str, current: bool) -> v1::VulnerablePackage {
-        match self.kept.get(id) {
+    fn evidence_of(
+        &self,
+        id: &str,
+        about: &str,
+        current: impl FnOnce() -> rusqlite::Result<bool>,
+    ) -> rusqlite::Result<v1::VulnerablePackage> {
+        Ok(match self.kept.get(id) {
             Some(k) => v1::VulnerablePackage {
                 no_longer_found: Some(value_of::<v1::NoLongerFound>(&k.why)),
                 no_longer_found_at: Some(k.at),
-                ..package_of(&k.was, about, current)
+                ..package_of(&k.was, about, current)?
             },
             None => {
                 let (plain, _) = crate::lockfiles::split_name(about);
                 match self.by_component.get(plain) {
-                    Some(list) => package_of(list, about, current),
+                    Some(list) => package_of(list, about, current)?,
                     None => v1::VulnerablePackage::default(),
                 }
             }
-        }
+        })
     }
 
     fn in_list(
@@ -441,7 +437,7 @@ pub(crate) fn evidence_with(
     conn: &Connection,
     f: &Found,
     basis: Option<&[findings::Basis]>,
-    pkgs: Option<(&Packages, bool)>,
+    pkgs: Option<(&Packages, &Cell<Option<bool>>)>,
     now: i64,
 ) -> rusqlite::Result<Option<v1::evidence::Body>> {
     use v1::evidence::Body;
@@ -503,22 +499,31 @@ pub(crate) fn evidence_with(
             Some("processes") => Body::DetachedProcess(process(
                 f.sampled.as_ref().unwrap_or(&serde_json::Value::Null),
             )),
-            Some("lockfiles") => Body::VulnerablePackage(match pkgs {
-                Some((packages, current)) => packages.evidence_of(&f.id, &f.about, current),
-                None => match vulnerabilities::kept(conn)?.remove(&f.id) {
-                    // What it was about when it was cleared or its package left, and why.
-                    Some(k) => v1::VulnerablePackage {
-                        no_longer_found: Some(value_of::<v1::NoLongerFound>(&k.why)),
-                        no_longer_found_at: Some(k.at),
-                        ..package_of(
-                            &k.was,
-                            &f.about,
-                            vulnerabilities::catalogue_current(conn, now)?,
-                        )
+            Some("lockfiles") => {
+                let current_of = || match pkgs {
+                    Some((_, cached)) => match cached.get() {
+                        Some(c) => Ok(c),
+                        None => {
+                            let c = vulnerabilities::catalogue_current(conn, now)?;
+                            cached.set(Some(c));
+                            Ok(c)
+                        }
                     },
-                    None => package(conn, &f.about, now)?,
-                },
-            }),
+                    None => vulnerabilities::catalogue_current(conn, now),
+                };
+                Body::VulnerablePackage(match pkgs {
+                    Some((packages, _)) => packages.evidence_of(&f.id, &f.about, current_of)?,
+                    None => match vulnerabilities::kept(conn)?.remove(&f.id) {
+                        // What it was about when it was cleared or its package left, and why.
+                        Some(k) => v1::VulnerablePackage {
+                            no_longer_found: Some(value_of::<v1::NoLongerFound>(&k.why)),
+                            no_longer_found_at: Some(k.at),
+                            ..package_of(&k.was, &f.about, current_of)?
+                        },
+                        None => package(conn, &f.about, now)?,
+                    },
+                })
+            }
             _ => return Ok(None),
         },
     ))
@@ -862,17 +867,18 @@ pub fn package(
     now: i64,
 ) -> rusqlite::Result<v1::VulnerablePackage> {
     let list = vulnerabilities::affecting(conn)?;
-    let current = vulnerabilities::catalogue_current(conn, now)?;
-    Ok(package_of(&list, about, current))
+    package_of(&list, about, || {
+        vulnerabilities::catalogue_current(conn, now)
+    })
 }
 
-/// The same from the answers in `list`, with `current` whether the catalogue of exploited
-/// vulnerabilities is current at `now`.
+/// The same from the answers in `list`, asking `current` whether the catalogue of exploited
+/// vulnerabilities is current at `now` only when at least one record affects `about`.
 fn package_of(
     list: &[vulnerabilities::Affecting],
     about: &str,
-    current: bool,
-) -> v1::VulnerablePackage {
+    current: impl FnOnce() -> rusqlite::Result<bool>,
+) -> rusqlite::Result<v1::VulnerablePackage> {
     let mut out = v1::VulnerablePackage::default();
     let mut releases: BTreeSet<(String, String)> = BTreeSet::new();
     let mut mine: Vec<&vulnerabilities::Affecting> = Vec::new();
@@ -884,7 +890,7 @@ fn package_of(
         }
     }
     let Some(first) = mine.first() else {
-        return out;
+        return Ok(out);
     };
     out.project_text = Some(whole(&first.checkout));
     out.ecosystem = Some(first.ecosystem.clone());
@@ -897,6 +903,7 @@ fn package_of(
             at_text: whole(&vulnerabilities::at_shown(line)),
         })
         .collect();
+    let current = current()?;
     for a in &mine {
         out.records.push(v1::PackageRecord {
             id_text: whole(&a.advisory),
@@ -908,7 +915,7 @@ fn package_of(
             fixed_text: a.fixed.iter().map(|s| whole(s)).collect(),
         });
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1027,8 +1034,9 @@ mod tests {
         let file = "file:machine:mac/.zshrc";
         let comp = "component:checkout:machine:mac/dev/app/npm/left-pad";
         let kept_comp = "component:checkout:machine:mac/dev/app/npm/old-pad";
+        let empty_comp = "component:checkout:machine:mac/dev/app/npm/none-pad";
         let proc_id = "file:machine:mac/tmp/script.sh";
-        for id in ["machine:mac", file, comp, kept_comp, proc_id] {
+        for id in ["machine:mac", file, comp, kept_comp, empty_comp, proc_id] {
             put_entity(&tx, id).unwrap();
         }
         // Two occurrences of a watched-file finding so `earlier` resolves the first.
@@ -1040,8 +1048,9 @@ mod tests {
                     ('f-vrd', 'verdict.suspicious:watched.shell-profile', ?1, 1, 'open', NULL, ?4, ?3, ?4, ?3, NULL, NULL),
                     ('f-pkg', 'lockfiles.vulnerable', ?5, 1, 'open', NULL, ?4, ?3, ?4, ?3, NULL, NULL),
                     ('f-kept', 'lockfiles.vulnerable', ?6, 1, 'cleared', 'gone', ?4, ?3, ?4, ?3, NULL, NULL),
-                    ('f-proc', 'processes.detached', ?7, 1, 'open', NULL, ?4, ?3, ?4, ?3, NULL, NULL)",
-            rusqlite::params![file, now - 60, run, now, comp, kept_comp, proc_id],
+                    ('f-empty-pkg', 'lockfiles.vulnerable', ?7, 1, 'open', NULL, ?4, ?3, ?4, ?3, NULL, NULL),
+                    ('f-proc', 'processes.detached', ?8, 1, 'open', NULL, ?4, ?3, ?4, ?3, NULL, NULL)",
+            rusqlite::params![file, now - 60, run, now, comp, kept_comp, empty_comp, proc_id],
         )
         .unwrap();
         // A verdict on `f-cur` that raised `f-vrd`, so `refs_for` resolves `f-vrd`.
@@ -1208,15 +1217,26 @@ mod tests {
             Some("left-pad")
         );
 
-        // `Prepared` indexes lookups, lazily loads packages on the first `lockfiles.*` finding,
-        // and caches built findings across repeated calls.
+        // `Prepared` indexes lookups and lazily loads packages and catalogue freshness on
+        // `lockfiles.*` findings without retaining whole finding payloads.
         let prepared = super::Prepared::new(&conn, &found, now).unwrap();
         assert_eq!(prepared.of(&conn, "missing").unwrap(), None);
         assert!(prepared.packages.borrow().is_none());
+        assert_eq!(prepared.catalogue_current.get(), None);
         let first_cur = prepared.of(&conn, "f-cur").unwrap().unwrap();
         assert_eq!(first_cur, uncached[0].1);
         assert!(prepared.packages.borrow().is_none());
-        assert!(prepared.built.borrow().contains_key("f-cur"));
+        assert_eq!(prepared.catalogue_current.get(), None);
+        // Empty package evidence loads `packages` without querying `catalogue_current`.
+        let empty_pkg = prepared.of(&conn, "f-empty-pkg").unwrap().unwrap();
+        assert_eq!(
+            empty_pkg,
+            super::one(&conn, "f-empty-pkg", &[], false, now)
+                .unwrap()
+                .unwrap()
+        );
+        assert!(prepared.packages.borrow().is_some());
+        assert_eq!(prepared.catalogue_current.get(), None);
         for (id, expected) in &uncached {
             let first = prepared.of(&conn, id).unwrap().unwrap();
             let second = prepared.of(&conn, id).unwrap().unwrap();
@@ -1224,9 +1244,7 @@ mod tests {
             assert_eq!(&second, expected, "{id}");
         }
         assert!(prepared.packages.borrow().is_some());
-        assert!(prepared.built.borrow().contains_key("f-pkg"));
-        assert!(prepared.built.borrow().contains_key("f-kept"));
-        assert!(prepared.built.borrow().contains_key("f-proc"));
+        assert!(prepared.catalogue_current.get().is_some());
         let _ = Via::Command;
     }
 }
