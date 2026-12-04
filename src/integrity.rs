@@ -40,7 +40,7 @@ use crate::store::{Gap, Statement};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -217,56 +217,70 @@ enum Walked {
     Capped(String),
 }
 
+/// Whether a folder name under Application Support is one applications fill by themselves.
+fn is_not_code_dir(name: &std::ffi::OsStr) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_ascii() {
+        return bytes.windows(5).any(|w| w.eq_ignore_ascii_case(b"cache"))
+            || NOT_CODE
+                .iter()
+                .any(|s| bytes.eq_ignore_ascii_case(s.as_bytes()));
+    }
+    let text = name.to_string_lossy().to_lowercase();
+    text.contains("cache") || NOT_CODE.contains(&text.as_str())
+}
+
 /// The records of every code file under `dir`, by path and change time, as `walk` makes them,
 /// within the caps. A symbolic link is recorded as itself and never walked into (`is_code`).
 fn walk_code(
-    dir: &Path,
-    rel: &[u8],
+    dir: &mut PathBuf,
+    rel: &mut Vec<u8>,
     depth: usize,
     out: &mut Vec<u8>,
     files: &mut usize,
     homes: &[&Path],
 ) -> std::io::Result<Walked> {
-    let mut names = std::fs::read_dir(dir)?
+    let mut names = std::fs::read_dir(&*dir)?
         .map(|e| e.map(|e| e.file_name()))
         .collect::<std::io::Result<Vec<OsString>>>()?;
     names.sort();
+    let base = rel.len();
     for name in names {
-        let path = dir.join(&name);
-        let m = std::fs::symlink_metadata(&path)?;
-        let text = name.to_string_lossy().to_lowercase();
-        let mut here = rel.to_vec();
-        here.push(b'/');
-        here.extend_from_slice(name.as_bytes());
+        dir.push(&name);
+        let m = std::fs::symlink_metadata(&*dir)?;
+        let bytes = name.as_bytes();
         if m.is_dir() {
-            if text.contains("cache") || NOT_CODE.contains(&text.as_str()) {
-                continue;
+            if !is_not_code_dir(&name) {
+                if depth == MAX_DEPTH {
+                    return Ok(Walked::Capped(format!("deeper than {MAX_DEPTH} folders")));
+                }
+                rel.push(b'/');
+                rel.extend_from_slice(bytes);
+                if let Walked::Capped(cap) = walk_code(dir, rel, depth + 1, out, files, homes)? {
+                    return Ok(Walked::Capped(cap));
+                }
+                rel.truncate(base);
             }
-            if depth == MAX_DEPTH {
-                return Ok(Walked::Capped(format!("deeper than {MAX_DEPTH} folders")));
+        } else if is_code(dir, &m, bytes, homes) {
+            *files += 1;
+            if *files > MAX_FILES {
+                return Ok(Walked::Capped(format!("more than {MAX_FILES} code files")));
             }
-            if let Walked::Capped(cap) = walk_code(&path, &here, depth + 1, out, files, homes)? {
-                return Ok(Walked::Capped(cap));
-            }
-            continue;
+            write_record(out, rel, bytes, m.ctime(), m.ctime_nsec())?;
         }
-        if !is_code(&path, &m, &text, homes) {
-            continue;
-        }
-        *files += 1;
-        if *files > MAX_FILES {
-            return Ok(Walked::Capped(format!("more than {MAX_FILES} code files")));
-        }
-        out.extend_from_slice(&here);
-        out.extend_from_slice(format!("\0{}.{}\n", m.ctime(), m.ctime_nsec()).as_bytes());
+        dir.pop();
     }
     Ok(Walked::Done)
 }
 
 /// Whether an entry under a folder of code that is not a folder is code: by a code extension,
 /// whatever it is; a regular file by its execute bit; a symbolic link by what it leads to.
-fn is_code(path: &Path, m: &std::fs::Metadata, name: &str, homes: &[&Path]) -> bool {
-    if CODE.contains(&name.rsplit_once('.').map_or("", |(_, e)| e)) {
+fn is_code(path: &Path, m: &std::fs::Metadata, name: &[u8], homes: &[&Path]) -> bool {
+    if let Some(dot) = name.iter().rposition(|&b| b == b'.')
+        && CODE
+            .iter()
+            .any(|c| name[dot + 1..].eq_ignore_ascii_case(c.as_bytes()))
+    {
         return true;
     }
     if m.file_type().is_symlink() {
@@ -380,7 +394,7 @@ fn app_support(
             (None, Some(h)) => (h.versions.clone(), true),
             (None, None) => continue,
         };
-        let path = base.join(&entry);
+        let mut path = base.join(&entry);
         // A folder held before that is now a link or a file is there and is not opened: never
         // taken for a folder that went. One the system would not let be looked at may be a
         // folder: what it said is kept, with its number. Asked before anything that follows a
@@ -415,7 +429,14 @@ fn app_support(
         }
         let (mut records, mut count) = (Vec::new(), 0);
         let homes: [&Path; 2] = [&home, &real_home];
-        match walk_code(&path, b"", 0, &mut records, &mut count, &homes) {
+        match walk_code(
+            &mut path,
+            &mut Vec::new(),
+            0,
+            &mut records,
+            &mut count,
+            &homes,
+        ) {
             Err(e) => kind.refused(shown, &e),
             Ok(Walked::Capped(cap)) => kind.not_recorded(shown, Said::OverCap, cap),
             // No application read now matches it and no code is left in it: nothing to hold.
@@ -542,14 +563,19 @@ pub fn raw(kinds: &[Kind]) -> (String, Vec<Vec<usize>>) {
 
 /// The digest of a tree: every entry but folders, in order of path, by metadata alone.
 fn digest(root: &Path) -> std::io::Result<String> {
-    listing(root).map(|records| stat(&records))
+    let mut out = std::io::BufWriter::new(crate::sha256::Hasher::new());
+    walk(&mut root.to_path_buf(), &mut Vec::new(), &mut out)?;
+    let hasher = out
+        .into_inner()
+        .map_err(std::io::IntoInnerError::into_error)?;
+    Ok(format!("stat:{}", hasher.hex()))
 }
 
 /// The list a tree's digest is made over: for each entry but folders, in order of path, its path
 /// from the tree, a NUL, its change time and a newline.
 fn listing(root: &Path) -> std::io::Result<Vec<u8>> {
     let mut records = Vec::new();
-    walk(root, b"", &mut records)?;
+    walk(&mut root.to_path_buf(), &mut Vec::new(), &mut records)?;
     Ok(records)
 }
 
@@ -558,25 +584,40 @@ fn stat(records: &[u8]) -> String {
     format!("stat:{}", crate::sha256::hex(records))
 }
 
-fn walk(dir: &Path, rel: &[u8], out: &mut Vec<u8>) -> std::io::Result<()> {
-    let mut names = std::fs::read_dir(dir)?
+/// Writes one entry's record: `<rel>/<name>\0<ctime>.<nsec>\n`, without heap allocation.
+fn write_record(
+    out: &mut impl Write,
+    rel: &[u8],
+    name: &[u8],
+    ctime: i64,
+    nsec: i64,
+) -> std::io::Result<()> {
+    out.write_all(rel)?;
+    out.write_all(b"/")?;
+    out.write_all(name)?;
+    writeln!(out, "\0{ctime}.{nsec}")
+}
+
+fn walk(dir: &mut PathBuf, rel: &mut Vec<u8>, out: &mut impl Write) -> std::io::Result<()> {
+    let mut names = std::fs::read_dir(&*dir)?
         .map(|e| e.map(|e| e.file_name()))
         .collect::<std::io::Result<Vec<OsString>>>()?;
     names.sort();
+    let base = rel.len();
     for name in names {
-        let path = dir.join(&name);
-        let m = std::fs::symlink_metadata(&path)?;
-        let mut here = rel.to_vec();
-        here.push(b'/');
-        here.extend_from_slice(name.as_bytes());
+        dir.push(&name);
+        let m = std::fs::symlink_metadata(&*dir)?;
         if m.is_dir() {
             if !SKIPPED.iter().any(|s| name == *s) {
-                walk(&path, &here, out)?;
+                rel.push(b'/');
+                rel.extend_from_slice(name.as_bytes());
+                walk(dir, rel, out)?;
+                rel.truncate(base);
             }
-            continue;
+        } else {
+            write_record(out, rel, name.as_bytes(), m.ctime(), m.ctime_nsec())?;
         }
-        out.extend_from_slice(&here);
-        out.extend_from_slice(format!("\0{}.{}\n", m.ctime(), m.ctime_nsec()).as_bytes());
+        dir.pop();
     }
     Ok(())
 }
@@ -1663,5 +1704,122 @@ mod tests {
         assert_eq!(v(Some("2.1"), None).as_deref(), Some("2.1"));
         assert_eq!(v(None, Some("2104")).as_deref(), Some("2104"));
         assert_eq!(v(None, None), None);
+    }
+
+    #[test]
+    fn a_streamed_digest_matches_the_listed_bytes_and_formats_any_change_time() {
+        let mut buf = Vec::new();
+        for (rel, name, ctime, nsec) in [
+            (&b""[..], &b"top"[..], 0i64, 0i64),
+            (&b"/a/b"[..], &b"file.js"[..], -1, 999_999_999),
+            (&b"/x"[..], &b"min"[..], i64::MIN, i64::MAX),
+        ] {
+            buf.clear();
+            super::write_record(&mut buf, rel, name, ctime, nsec).unwrap();
+            let mut want = rel.to_vec();
+            want.push(b'/');
+            want.extend_from_slice(name);
+            want.extend_from_slice(format!("\0{ctime}.{nsec}\n").as_bytes());
+            assert_eq!(buf, want);
+        }
+
+        let dir = crate::common::Scratch::new("integrity-stream");
+        std::fs::create_dir_all(dir.join("sub/deep")).unwrap();
+        std::fs::create_dir_all(dir.join("sub/__pycache__")).unwrap();
+        std::fs::write(dir.join("root.txt"), "a").unwrap();
+        std::fs::write(dir.join("sub/a.js"), "b").unwrap();
+        std::fs::write(dir.join("sub/deep/c.js"), "c").unwrap();
+        std::fs::write(dir.join("sub/__pycache__/skip.pyc"), "x").unwrap();
+        std::os::unix::fs::symlink("a.js", dir.join("sub/link")).unwrap();
+        let list = super::listing(&dir).unwrap();
+        assert_eq!(super::digest(&dir).unwrap(), super::stat(&list));
+        assert!(
+            list.windows(b"/root.txt\0".len())
+                .any(|w| w == b"/root.txt\0")
+        );
+        assert!(
+            list.windows(b"/sub/deep/c.js\0".len())
+                .any(|w| w == b"/sub/deep/c.js\0")
+        );
+        assert!(
+            !list
+                .windows(b"__pycache__".len())
+                .any(|w| w == b"__pycache__")
+        );
+    }
+
+    #[test]
+    fn walk_code_skips_noise_matches_ascii_case_and_enforces_exact_caps() {
+        let dir = crate::common::Scratch::new("integrity-walk-code");
+        std::fs::create_dir_all(dir.join("Code Cache")).unwrap();
+        std::fs::create_dir_all(dir.join("Service Worker")).unwrap();
+        std::fs::create_dir_all(dir.join("Service Wor\u{212a}er")).unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("Code Cache/a.js"), "x").unwrap();
+        std::fs::write(dir.join("Service Worker/b.js"), "x").unwrap();
+        std::fs::write(dir.join("Service Wor\u{212a}er/d.js"), "x").unwrap();
+        std::fs::write(dir.join("sub/c.JS"), "x").unwrap();
+        std::fs::write(dir.join("sub/notes.txt"), "x").unwrap();
+
+        let [h, real_h] = crate::watched::homes(&dir);
+        let homes = [h.as_path(), real_h.as_path()];
+
+        let (mut out, mut files) = (Vec::new(), 0);
+        let mut root = dir.to_path_buf();
+        let walked =
+            super::walk_code(&mut root, &mut Vec::new(), 0, &mut out, &mut files, &homes).unwrap();
+        assert!(matches!(walked, super::Walked::Done));
+        assert_eq!(root, *dir);
+        assert_eq!(files, 1);
+        assert!(out.starts_with(b"/sub/c.JS\0"));
+
+        // Exact file cap: `MAX_FILES` is allowed; one more is capped.
+        let (mut out, mut at_cap) = (Vec::new(), super::MAX_FILES - 1);
+        let walked = super::walk_code(
+            &mut dir.to_path_buf(),
+            &mut Vec::new(),
+            0,
+            &mut out,
+            &mut at_cap,
+            &homes,
+        )
+        .unwrap();
+        assert!(matches!(walked, super::Walked::Done));
+        assert_eq!(at_cap, super::MAX_FILES);
+
+        let mut over = super::MAX_FILES;
+        let walked = super::walk_code(
+            &mut dir.to_path_buf(),
+            &mut Vec::new(),
+            0,
+            &mut Vec::new(),
+            &mut over,
+            &homes,
+        )
+        .unwrap();
+        assert!(matches!(walked, super::Walked::Capped(_)));
+
+        // Exact depth cap: `MAX_DEPTH - 1` enters `sub`, `MAX_DEPTH` caps on `sub`.
+        let walked = super::walk_code(
+            &mut dir.to_path_buf(),
+            &mut Vec::new(),
+            super::MAX_DEPTH - 1,
+            &mut Vec::new(),
+            &mut 0,
+            &homes,
+        )
+        .unwrap();
+        assert!(matches!(walked, super::Walked::Done));
+
+        let walked = super::walk_code(
+            &mut dir.to_path_buf(),
+            &mut Vec::new(),
+            super::MAX_DEPTH,
+            &mut Vec::new(),
+            &mut 0,
+            &homes,
+        )
+        .unwrap();
+        assert!(matches!(walked, super::Walked::Capped(_)));
     }
 }

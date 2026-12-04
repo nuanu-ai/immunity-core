@@ -168,7 +168,12 @@ fn id(meta: &std::fs::Metadata) -> Id {
 fn identities(homes: &[&Path]) -> (Option<Id>, Vec<(Id, PathBuf, PathBuf)>) {
     let meta = |p: &Path| std::fs::symlink_metadata(p).ok().filter(|m| m.is_dir());
     let mut in_home = Vec::new();
-    for h in homes.iter().rev() {
+    let mut seen: Vec<&Path> = Vec::new();
+    for &h in homes.iter().rev() {
+        if seen.contains(&h) {
+            continue;
+        }
+        seen.push(h);
         for g in IN_HOME {
             if let Some(m) = meta(&h.join(g)) {
                 in_home.push((id(&m), homes[0].join(g), h.join(g)));
@@ -471,5 +476,14 @@ mod tests {
 
         std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn identities_skips_duplicate_homes() {
+        let dir = crate::common::Scratch::new("guarded-homes");
+        let home = std::fs::canonicalize(&*dir).unwrap();
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        let homes = [home.as_path(), home.as_path()];
+        assert_eq!(identities(&homes).1.len(), 1);
     }
 }
