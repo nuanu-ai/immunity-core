@@ -8,6 +8,7 @@ use prost::Message;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 
 /// An invented home folder, system root, sessions folder and store.
 struct Estate(common::Scratch);
@@ -156,41 +157,90 @@ impl Estate {
     }
 }
 
+/// Moves stored UTC-second timestamps back by 2 seconds so the next run falls in a later second.
+fn step_back(store: &Path) {
+    common::rewrite_journal(
+        store,
+        "BEGIN;
+         UPDATE assertion SET
+             observed_at = CASE WHEN observed_at >= 1000000000 THEN observed_at - 2 ELSE observed_at END,
+             retracted_at = CASE WHEN retracted_at >= 1000000000 THEN retracted_at - 2 ELSE retracted_at END;
+         UPDATE coverage SET observed_at = observed_at - 2 WHERE observed_at >= 1000000000;
+         UPDATE journal SET at = at - 2 WHERE at >= 1000000000;
+         UPDATE owner_statement SET
+             made_at = CASE WHEN made_at >= 1000000000 THEN made_at - 2 ELSE made_at END,
+             withdrawn_at = CASE WHEN withdrawn_at >= 1000000000 THEN withdrawn_at - 2 ELSE withdrawn_at END;
+         UPDATE threat SET
+             first_seen_at = CASE WHEN first_seen_at >= 1000000000 THEN first_seen_at - 2 ELSE first_seen_at END,
+             gone_at = CASE WHEN gone_at >= 1000000000 THEN gone_at - 2 ELSE gone_at END;
+         UPDATE feed_reading SET at = at - 2 WHERE at >= 1000000000;
+         UPDATE advisory SET
+             first_seen_at = CASE WHEN first_seen_at >= 1000000000 THEN first_seen_at - 2 ELSE first_seen_at END,
+             written_at = CASE WHEN written_at >= 1000000000 THEN written_at - 2 ELSE written_at END,
+             gone_at = CASE WHEN gone_at >= 1000000000 THEN gone_at - 2 ELSE gone_at END;
+         UPDATE unit_read SET at = at - 2 WHERE at >= 1000000000;
+         UPDATE finding SET
+             first_seen_at = CASE WHEN first_seen_at >= 1000000000 THEN first_seen_at - 2 ELSE first_seen_at END,
+             last_seen_at = CASE WHEN last_seen_at >= 1000000000 THEN last_seen_at - 2 ELSE last_seen_at END,
+             answered_at = CASE WHEN answered_at >= 1000000000 THEN answered_at - 2 ELSE answered_at END,
+             until_at = CASE WHEN until_at >= 1000000000 THEN until_at - 2 ELSE until_at END;
+         UPDATE vulnerability_answer SET
+             read_at = CASE WHEN read_at >= 1000000000 THEN read_at - 2 ELSE read_at END,
+             since_at = CASE WHEN since_at >= 1000000000 THEN since_at - 2 ELSE since_at END,
+             at = CASE WHEN at >= 1000000000 THEN at - 2 ELSE at END;
+         UPDATE vulnerability_answer_past SET
+             read_at = CASE WHEN read_at >= 1000000000 THEN read_at - 2 ELSE read_at END,
+             since_at = CASE WHEN since_at >= 1000000000 THEN since_at - 2 ELSE since_at END,
+             at = CASE WHEN at >= 1000000000 THEN at - 2 ELSE at END,
+             until_at = CASE WHEN until_at >= 1000000000 THEN until_at - 2 ELSE until_at END;
+         UPDATE vulnerability_place SET
+             read_at = CASE WHEN read_at >= 1000000000 THEN read_at - 2 ELSE read_at END,
+             at = CASE WHEN at >= 1000000000 THEN at - 2 ELSE at END;
+         UPDATE verdict SET at = at - 2 WHERE at >= 1000000000;
+         COMMIT;",
+    );
+}
+
 /// An invented OSV npm archive naming one malicious release (`example-pkg` 1.0.0).
 fn malicious_npm_zip(dir: &Path) -> PathBuf {
-    let record = json!({
-        "schema_version": "1.7.3",
-        "id": "MAL-2026-90001",
-        "published": "2026-10-01T00:00:00Z",
-        "modified": "2026-10-01T00:00:00Z",
-        "summary": "Invented malicious package example-pkg",
-        "affected": [{
-            "package": {
-                "name": "example-pkg",
-                "ecosystem": "npm"
-            },
-            "versions": ["1.0.0"]
-        }]
-    });
-    let src = dir.join("npm-zip-src");
-    let _ = std::fs::remove_dir_all(&src);
-    std::fs::create_dir_all(&src).unwrap();
-    std::fs::write(
-        src.join("MAL-2026-90001.json"),
-        serde_json::to_vec(&record).unwrap(),
-    )
-    .unwrap();
-    let out = dir.join("npm.zip");
-    let _ = std::fs::remove_file(&out);
-    let status = Command::new("/usr/bin/bsdtar")
-        .args(["-c", "--format", "zip", "-f"])
-        .arg(&out)
-        .arg("-C")
-        .arg(&src)
-        .arg("MAL-2026-90001.json")
-        .status()
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    let bytes = BYTES.get_or_init(|| {
+        let scratch = common::Scratch::new("project-findings-npm-zip");
+        let record = json!({
+            "schema_version": "1.7.3",
+            "id": "MAL-2026-90001",
+            "published": "2026-10-01T00:00:00Z",
+            "modified": "2026-10-01T00:00:00Z",
+            "summary": "Invented malicious package example-pkg",
+            "affected": [{
+                "package": {
+                    "name": "example-pkg",
+                    "ecosystem": "npm"
+                },
+                "versions": ["1.0.0"]
+            }]
+        });
+        let src = scratch.join("npm-zip-src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("MAL-2026-90001.json"),
+            serde_json::to_vec(&record).unwrap(),
+        )
         .unwrap();
-    assert!(status.success());
+        let zip = scratch.join("npm.zip");
+        let status = Command::new("/usr/bin/bsdtar")
+            .args(["-c", "--format", "zip", "-f"])
+            .arg(&zip)
+            .arg("-C")
+            .arg(&src)
+            .arg("MAL-2026-90001.json")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::read(&zip).unwrap()
+    });
+    let out = dir.join("npm.zip");
+    std::fs::write(&out, bytes).unwrap();
     out
 }
 
@@ -233,7 +283,7 @@ fn a_hook_a_package_install_script_and_a_lockfile_package_in_one_checkout_name_t
     e.put(&profile, "export INVENTED=1\n");
     e.run(Some(&npm));
 
-    common::next_second();
+    step_back(&e.store());
     let shop = e.home().join("dev/shop");
     e.put(&shop.join(".git/HEAD"), "ref: refs/heads/main\n");
     e.put(
@@ -317,7 +367,7 @@ fn a_file_in_a_checkout_inside_another_checkout_names_the_inner_one() {
     let e = Estate::new("nested");
     e.run(None);
 
-    common::next_second();
+    step_back(&e.store());
     let outer = e.home().join("dev/outer");
     let inner = outer.join("sub");
     e.put(&outer.join(".git/HEAD"), "ref: refs/heads/main\n");
@@ -381,7 +431,7 @@ fn after_a_checkout_is_deleted_and_a_full_check_runs_its_open_findings_stay_open
     let npm = malicious_npm_zip(&e.0);
     e.run(Some(&npm));
 
-    common::next_second();
+    step_back(&e.store());
     let shop = e.home().join("dev/shop");
     e.put(&shop.join(".git/HEAD"), "ref: refs/heads/main\n");
     e.put(
@@ -409,7 +459,7 @@ fn after_a_checkout_is_deleted_and_a_full_check_runs_its_open_findings_stay_open
         before_whole.push((id, item.clone(), whole));
     }
 
-    common::next_second();
+    step_back(&e.store());
     std::fs::remove_dir_all(&shop).unwrap();
     e.run(Some(&npm));
 
@@ -493,11 +543,11 @@ fn a_project_deleted_and_made_again_is_not_said_to_be_gone() {
         e.put(&shop.join("package.json"), postinstall_package_json());
     };
 
-    common::next_second();
+    step_back(&e.store());
     make_shop();
     e.run(None);
 
-    common::next_second();
+    step_back(&e.store());
     std::fs::remove_dir_all(&shop).unwrap();
     e.run(None);
     let gone = e.json(&["findings"]);
@@ -506,7 +556,7 @@ fn a_project_deleted_and_made_again_is_not_said_to_be_gone() {
         assert_eq!(f["no_longer_found"], "project_gone", "{f:#}");
     }
 
-    common::next_second();
+    step_back(&e.store());
     make_shop();
     e.run(None);
     let back = e.json(&["findings"]);
@@ -543,7 +593,7 @@ fn a_finding_whose_project_is_there_never_says_it_is_gone_and_text_says_it_only_
     e.put(&profile, "export INVENTED=1\n");
     e.run(None);
 
-    common::next_second();
+    step_back(&e.store());
     let gone_dir = e.home().join("dev/gone");
     let here_dir = e.home().join("dev/here");
     for dir in [&gone_dir, &here_dir] {
@@ -553,7 +603,7 @@ fn a_finding_whose_project_is_there_never_says_it_is_gone_and_text_says_it_only_
     e.put(&profile, "export INVENTED=2\n");
     e.run(None);
 
-    common::next_second();
+    step_back(&e.store());
     std::fs::remove_dir_all(&gone_dir).unwrap();
     e.run(None);
 
@@ -612,7 +662,7 @@ fn a_package_of_an_outer_checkout_names_the_outer_checkout_when_an_inner_checkou
     let npm = malicious_npm_zip(&e.0);
     e.run(Some(&npm));
 
-    common::next_second();
+    step_back(&e.store());
     let outer = e.home().join("dev/shop");
     let inner = outer.join("npm");
     e.put(&outer.join(".git/HEAD"), "ref: refs/heads/main\n");
@@ -668,7 +718,7 @@ fn deleting_an_inner_checkout_named_as_the_ecosystem_does_not_say_the_outer_pack
     let npm = malicious_npm_zip(&e.0);
     e.run(Some(&npm));
 
-    common::next_second();
+    step_back(&e.store());
     let outer = e.home().join("dev/shop");
     let inner = outer.join("npm");
     e.put(&outer.join(".git/HEAD"), "ref: refs/heads/main\n");
@@ -683,7 +733,7 @@ fn deleting_an_inner_checkout_named_as_the_ecosystem_does_not_say_the_outer_pack
     let inner_before = e.json(&["project", "checkout:machine:mac/dev/shop/npm"]);
     assert_eq!(inner_before["presence"], "held", "{inner_before:#}");
 
-    common::next_second();
+    step_back(&e.store());
     std::fs::remove_dir_all(&inner).unwrap();
     e.run(Some(&npm));
 

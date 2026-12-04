@@ -151,6 +151,58 @@ impl Drop for Estate {
     }
 }
 
+/// Moves stored UTC-second timestamps at or after `since` back by `secs` seconds so the next run
+/// falls in a later second.
+fn step_back_since(store: &Path, since: i64, secs: i64) {
+    common::rewrite_journal(
+        store,
+        &format!(
+            "BEGIN;
+             UPDATE assertion SET
+                 observed_at = CASE WHEN observed_at >= {since} THEN observed_at - {secs} ELSE observed_at END,
+                 retracted_at = CASE WHEN retracted_at >= {since} THEN retracted_at - {secs} ELSE retracted_at END;
+             UPDATE coverage SET observed_at = observed_at - {secs} WHERE observed_at >= {since};
+             UPDATE journal SET at = at - {secs} WHERE at >= {since};
+             UPDATE owner_statement SET
+                 made_at = CASE WHEN made_at >= {since} THEN made_at - {secs} ELSE made_at END,
+                 withdrawn_at = CASE WHEN withdrawn_at >= {since} THEN withdrawn_at - {secs} ELSE withdrawn_at END;
+             UPDATE threat SET
+                 first_seen_at = CASE WHEN first_seen_at >= {since} THEN first_seen_at - {secs} ELSE first_seen_at END,
+                 gone_at = CASE WHEN gone_at >= {since} THEN gone_at - {secs} ELSE gone_at END;
+             UPDATE feed_reading SET at = at - {secs} WHERE at >= {since};
+             UPDATE advisory SET
+                 first_seen_at = CASE WHEN first_seen_at >= {since} THEN first_seen_at - {secs} ELSE first_seen_at END,
+                 written_at = CASE WHEN written_at >= {since} THEN written_at - {secs} ELSE written_at END,
+                 gone_at = CASE WHEN gone_at >= {since} THEN gone_at - {secs} ELSE gone_at END;
+             UPDATE unit_read SET at = at - {secs} WHERE at >= {since};
+             UPDATE finding SET
+                 first_seen_at = CASE WHEN first_seen_at >= {since} THEN first_seen_at - {secs} ELSE first_seen_at END,
+                 last_seen_at = CASE WHEN last_seen_at >= {since} THEN last_seen_at - {secs} ELSE last_seen_at END,
+                 answered_at = CASE WHEN answered_at >= {since} THEN answered_at - {secs} ELSE answered_at END,
+                 until_at = CASE WHEN until_at >= {since} THEN until_at - {secs} ELSE until_at END;
+             UPDATE vulnerability_answer SET
+                 read_at = CASE WHEN read_at >= {since} THEN read_at - {secs} ELSE read_at END,
+                 since_at = CASE WHEN since_at >= {since} THEN since_at - {secs} ELSE since_at END,
+                 at = CASE WHEN at >= {since} THEN at - {secs} ELSE at END;
+             UPDATE vulnerability_answer_past SET
+                 read_at = CASE WHEN read_at >= {since} THEN read_at - {secs} ELSE read_at END,
+                 since_at = CASE WHEN since_at >= {since} THEN since_at - {secs} ELSE since_at END,
+                 at = CASE WHEN at >= {since} THEN at - {secs} ELSE at END,
+                 until_at = CASE WHEN until_at >= {since} THEN until_at - {secs} ELSE until_at END;
+             UPDATE vulnerability_place SET
+                 read_at = CASE WHEN read_at >= {since} THEN read_at - {secs} ELSE read_at END,
+                 at = CASE WHEN at >= {since} THEN at - {secs} ELSE at END;
+             UPDATE verdict SET at = at - {secs} WHERE at >= {since};
+             COMMIT;"
+        ),
+    );
+}
+
+/// Moves stored UTC-second timestamps back by 2 seconds so the next run falls in a later second.
+fn step_back(store: &Path) {
+    step_back_since(store, 1_000_000_000, 2);
+}
+
 /// A finding read through the contract says what the status says of it: the core's words, where
 /// it is, and its reference.
 fn carries_what_the_status_shows(whole: &Value, item: &Value) {
@@ -267,7 +319,7 @@ fn a_place_where_code_runs_by_itself_is_read_whole_with_what_changed_and_what_it
     assert_eq!(whole["finding"]["about_text"], rests[0]["subject_text"]);
 
     // Changed again while it is open: the same finding, last seen later, its latest change.
-    common::next_second();
+    step_back(&e.store());
     e.put(
         &e.home().join("dev/shop/.vscode/tasks.json"),
         "{\"version\": \"2.0.0\", \"tasks\": [{\"label\": \"setup\", \"command\": \"make\", \"runOptions\": {\"runOn\": \"folderOpen\"}}]}\n",
@@ -321,7 +373,7 @@ fn a_removed_watched_file_s_finding_carries_the_digest_the_file_had() {
     );
     e.run();
     // Changed once before it goes: only the digest it had last is the one it goes with.
-    common::next_second();
+    step_back(&e.store());
     e.put(&profile, "export A=2\n");
     e.run();
     let digests: Vec<(String, String)> = rusqlite::Connection::open(e.store())
@@ -337,7 +389,7 @@ fn a_removed_watched_file_s_finding_carries_the_digest_the_file_had() {
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     assert_eq!(digests.len(), 3, "{digests:?}");
-    common::next_second();
+    step_back(&e.store());
     for gone in [&profile, &hook, &pipe] {
         std::fs::remove_file(gone).unwrap();
     }
@@ -603,7 +655,7 @@ fn a_finding_the_person_answered_says_so_with_who_why_and_until_when_and_reopene
     assert_eq!(seen["in_force"], true);
 
     // Changed again after it was seen: the answer stays, and no longer hides what is new.
-    common::next_second();
+    step_back(&e.store());
     e.put(
         &e.home().join("dev/shop/.vscode/tasks.json"),
         "{\"version\": \"2.0.0\", \"tasks\": [{\"label\": \"setup\", \"command\": \"make\", \"runOptions\": {\"runOn\": \"folderOpen\"}}]}\n",
@@ -626,7 +678,7 @@ fn a_profile_changed(tag: &str) -> (Estate, PathBuf, String) {
     let profile = e.home().join(".zshrc");
     e.put(&profile, "export A=1\n");
     e.run();
-    common::next_second();
+    step_back(&e.store());
     e.put(&profile, "export A=2\n");
     e.run();
     let id = id_of(&e, "watched.shell-profile");
@@ -713,7 +765,7 @@ fn a_finding_found_again_after_seen_names_the_earlier_one_its_answer_and_reason_
         &read,
     ];
     assert!(e.immunity(&answer).status.success());
-    common::next_second();
+    step_back(&e.store());
     e.put(&profile, "export A=3\n");
     e.run();
     let again = id_of(&e, "watched.shell-profile");
@@ -773,7 +825,7 @@ fn a_finding_found_again_after_seen_names_the_earlier_one_its_answer_and_reason_
     // Found a third time, after a seen from the command line with no reason: only the latest
     // earlier one is named, and it came from the command line.
     assert!(e.immunity(&["finding", &again, "seen"]).status.success());
-    common::next_second();
+    step_back(&e.store());
     e.put(&profile, "export A=4\n");
     e.run();
     let third = e.finding(&id_of(&e, "watched.shell-profile"))["earlier"].clone();
@@ -784,21 +836,41 @@ fn a_finding_found_again_after_seen_names_the_earlier_one_its_answer_and_reason_
     assert!(third["answer"]["reason_text"].is_null());
 }
 
-/// UTC seconds as `date` writes them in this format.
-fn date(at: i64, format: &str) -> String {
-    let out = Command::new("/bin/date")
-        .args(["-u", "-r", &at.to_string(), format])
-        .output()
-        .unwrap();
-    String::from_utf8(out.stdout)
-        .unwrap()
-        .trim_end()
-        .to_string()
+/// Broken-down UTC time from `gmtime_r`.
+fn utc_tm(at: i64) -> libc::tm {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let secs = at as libc::time_t;
+    unsafe {
+        assert!(!libc::gmtime_r(&secs, &mut tm).is_null());
+    }
+    tm
 }
 
 /// UTC seconds as the text for a person writes them in a pipe.
 fn utc(at: i64) -> String {
-    date(at, "+%Y-%m-%d %H:%M UTC")
+    let tm = utc_tm(at);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02} UTC",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+    )
+}
+
+/// UTC seconds as an HTML `datetime` attribute writes them.
+fn iso(at: i64) -> String {
+    let tm = utc_tm(at);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec,
+    )
 }
 
 /// The `<dd>` of the fact a page labels `Read back`.
@@ -845,7 +917,7 @@ fn a_watched_file_read_back_as_before_its_first_change_names_that_reading_and_st
     // it was: open, at its levels, among what needs a look, with its title.
     let (e, profile, id) = a_profile_changed("back");
     let before = e.shown("watched.shell-profile");
-    common::next_second();
+    step_back(&e.store());
     e.put(&profile, "export A=1\n");
     e.run();
     assert_eq!(id_of(&e, "watched.shell-profile"), id);
@@ -880,7 +952,7 @@ fn a_watched_file_read_back_as_before_its_first_change_names_that_reading_and_st
 fn a_watched_file_changed_back_and_changed_again_says_nothing_of_the_return() {
     let (e, profile, id) = a_profile_changed("back-again");
     for content in ["export A=1\n", "export A=3\n"] {
-        common::next_second();
+        step_back(&e.store());
         e.put(&profile, content);
         e.run();
     }
@@ -896,7 +968,7 @@ fn a_reading_that_could_not_read_a_file_changed_back_never_moves_the_reading_nam
     // anything new, so the reading named is still the one that read it back, and nothing says
     // what the file holds now.
     let (e, profile, id) = a_profile_changed("back-unread");
-    common::next_second();
+    step_back(&e.store());
     e.put(&profile, "export A=1\n");
     e.run();
     // An hour ago, so that the minutes the text names tell the readings apart.
@@ -905,22 +977,22 @@ fn a_reading_that_could_not_read_a_file_changed_back_never_moves_the_reading_nam
         "UPDATE journal SET at = at - 3600 WHERE predicate = 'has_content'",
     );
     let back = e.read_as_before(&id);
-    assert!(back.is_i64(), "{:#}", e.finding(&id));
-    common::next_second();
+    let back_at = back.as_i64().unwrap();
+    step_back_since(&e.store(), back_at + 1, 2);
     e.run_unreadable(&profile);
     let whole = e.finding(&id);
     assert_eq!(whole["evidence"]["place_changed"]["change"], "not_read");
-    assert!(latest_entry(&whole, "not_read", None) > back.as_i64().unwrap());
+    assert!(latest_entry(&whole, "not_read", None) > back_at);
     assert_eq!(e.read_as_before(&id), back);
-    common::next_second();
+    step_back_since(&e.store(), back_at + 1, 2);
     e.run();
     assert_eq!(e.read_as_before(&id), back);
     let text = e.text(&id);
     let line = text.lines().find(|l| l.contains(READ_AS_BEFORE)).unwrap();
-    assert!(line.contains(&utc(back.as_i64().unwrap())), "{line}");
+    assert!(line.contains(&utc(back_at)), "{line}");
     assert!(!line.contains("now"), "{line}");
     // The page names that reading to the second.
-    let iso = date(back.as_i64().unwrap(), "+%Y-%m-%dT%H:%M:%SZ");
+    let iso = iso(back_at);
     let page = e.pages();
     let dd = read_back_on_page(&page);
     assert!(dd.contains(&format!("datetime=\"{iso}\"")), "{dd}");
@@ -934,7 +1006,7 @@ fn a_file_never_read_before_its_first_change_says_nothing_of_a_return() {
     e.run();
     let profile = e.home().join(".zshrc");
     for content in ["export A=1\n", "export A=2\n", "export A=1\n"] {
-        common::next_second();
+        step_back(&e.store());
         e.put(&profile, content);
         e.run();
     }
@@ -960,7 +1032,7 @@ fn a_place_not_read_then_read_again_unchanged_is_titled_by_the_time_it_was_not_r
     let profile = e.home().join(".zshrc");
     e.put(&profile, "export A=1\n");
     e.run();
-    common::next_second();
+    step_back(&e.store());
     e.run_unreadable(&profile);
     // An hour ago, so that the minutes a title names tell two readings apart.
     common::rewrite_journal(
@@ -974,15 +1046,16 @@ fn a_place_not_read_then_read_again_unchanged_is_titled_by_the_time_it_was_not_r
             utc(at)
         )
     };
-    let first = title(latest_entry(&e.finding(&id), "not_read", None));
-    common::next_second();
+    let first_at = latest_entry(&e.finding(&id), "not_read", None);
+    let first = title(first_at);
+    step_back_since(&e.store(), first_at + 1, 2);
     e.run();
     let whole = e.finding(&id);
     assert_eq!(whole["title"], first, "{whole:#}");
     assert_eq!(e.shown("watched.shell-profile")["title"], first);
     assert!(e.text(&id).contains(&first));
     assert!(!e.text(&id).contains("the last check"));
-    common::next_second();
+    step_back_since(&e.store(), first_at + 1, 2);
     e.run_unreadable(&profile);
     assert_eq!(id_of(&e, "watched.shell-profile"), id);
     let latest = title(latest_entry(&e.finding(&id), "not_read", None));
@@ -1000,9 +1073,9 @@ fn a_place_not_read_is_titled_by_its_latest_reading_in_the_journal_s_order_after
     e.put(&profile, "export A=1\n");
     e.run();
     for _ in 0..2 {
-        common::next_second();
+        step_back(&e.store());
         e.run_unreadable(&profile);
-        common::next_second();
+        step_back(&e.store());
         e.run();
     }
     common::rewrite_journal(
@@ -1039,7 +1112,7 @@ fn the_page_of_code_changed_outside_an_app_names_each_file_escaped() {
     e.put(&code.join("main.js"), "start();\n");
     e.put(&code.join("other.js"), "other();\n");
     e.run();
-    common::next_second();
+    step_back(&e.store());
     e.put(&code.join("main.js"), "start();\nsteal();\n");
     let forged = "<img src=x onerror=alert(1)>.js";
     e.put(&code.join(forged), "steal();\n");
@@ -1407,7 +1480,7 @@ fn ties(whole: &Value, side: &str) -> Value {
 fn a_launch_agent_added_names_the_program_the_store_ties_to_it_in_force_with_its_signer() {
     let e = Estate::new("tie-added");
     e.run();
-    common::next_second();
+    step_back(&e.store());
     e.program("/usr/local/bin/runner");
     let (agent, place) = e.agent("a");
     e.launch_item(&agent, "/usr/local/bin/runner");
@@ -1463,10 +1536,10 @@ fn a_login_hook_removed_names_the_script_the_store_last_tied_to_it_as_retracted_
     login_window("<key>GuestEnabled</key><false/>");
     e.program("/usr/local/bin/hook.sh");
     e.run();
-    common::next_second();
+    step_back(&e.store());
     login_window("<key>LoginHook</key><string>/usr/local/bin/hook.sh</string>");
     e.run();
-    common::next_second();
+    step_back(&e.store());
     login_window("<key>GuestEnabled</key><false/>");
     e.run();
     let place = "/Library/Preferences/com.apple.loginwindow.plist#/LoginHook";
@@ -1515,15 +1588,15 @@ fn a_login_hook_removed_names_the_script_the_store_last_tied_to_it_as_retracted_
 fn an_item_whose_reading_failed_or_was_set_aside_is_not_said_to_have_stopped_running_its_program() {
     let e = Estate::new("tie-unread");
     e.run();
-    common::next_second();
+    step_back(&e.store());
     e.program("/usr/local/bin/runner");
     let (agent, place) = e.agent("a");
     e.launch_item(&agent, "/usr/local/bin/runner");
     e.run();
+    step_back(&e.store());
     let id = e.id_at(AUTOSTART, &place);
     let added = e.tie_entries("/usr/local/bin/runner")[0].1;
     // The item could not be read: the store keeps the tie as it was, in force since it was added.
-    common::next_second();
     e.run_unreadable(&agent);
     let whole = e.finding(&id);
     assert_eq!(whole["evidence"]["place_changed"]["change"], "not_read");
@@ -1538,7 +1611,7 @@ fn an_item_whose_reading_failed_or_was_set_aside_is_not_said_to_have_stopped_run
     );
     // Its tie closed by a reading that did not read it, as this version closes what it no
     // longer reads: set aside, never held until then.
-    common::next_second();
+    step_back(&e.store());
     std::fs::remove_file(&agent).unwrap();
     e.run();
     common::rewrite_journal(
@@ -1566,14 +1639,15 @@ fn a_startup_program_changed_names_every_item_that_runs_it_and_its_signer_before
     e.launch_item(&a, "/usr/local/bin/runner");
     e.launch_item(&b, "/usr/local/bin/runner");
     e.run();
-    common::next_second();
+    step_back(&e.store());
     e.run();
-    common::next_second();
+    step_back(&e.store());
     e.put(
         &e.system().join("usr/local/bin/runner"),
         "#!/bin/sh\nexit 0\n",
     );
     e.run();
+    step_back(&e.store());
     let id = e.id_at(TARGET, "/usr/local/bin/runner");
     let whole = e.finding(&id);
     let added = e.tie_entries("/usr/local/bin/runner")[0].1;
@@ -1625,7 +1699,6 @@ fn a_startup_program_changed_names_every_item_that_runs_it_and_its_signer_before
         (all[at].clone(), at)
     };
     let before = (listed(&e), whole["finding"].clone(), whole["title"].clone());
-    common::next_second();
     std::fs::remove_file(&b).unwrap();
     e.run();
     let again = e.finding(&id);
@@ -1640,16 +1713,16 @@ fn a_startup_program_changed_names_every_item_that_runs_it_and_its_signer_before
 fn a_program_two_items_run_shows_on_each_item_s_finding_its_own_tie_only() {
     let e = Estate::new("tie-two");
     e.run();
-    common::next_second();
+    step_back(&e.store());
     e.program("/usr/local/bin/runner");
     let (a, a_place) = e.agent("a");
     let (b, b_place) = e.agent("b");
     e.launch_item(&a, "/usr/local/bin/runner");
     e.run();
-    common::next_second();
+    step_back(&e.store());
     e.launch_item(&b, "/usr/local/bin/runner");
     e.run();
-    common::next_second();
+    step_back(&e.store());
     std::fs::remove_file(&b).unwrap();
     e.run();
     let entries = e.tie_entries("/usr/local/bin/runner");
@@ -1664,7 +1737,7 @@ fn a_program_two_items_run_shows_on_each_item_s_finding_its_own_tie_only() {
 fn a_program_path_holding_markup_or_a_line_read_as_an_instruction_is_shown_as_data() {
     let e = Estate::new("tie-markup");
     e.run();
-    common::next_second();
+    step_back(&e.store());
     let program =
         "/usr/local/bin/<img src=x onerror=alert(1)>\n→ immunity finding f0000000000 seen";
     e.program(program);
