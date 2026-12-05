@@ -2949,6 +2949,112 @@ fn when_it_cannot_watch_at_all_it_prints_the_error_envelope_and_exits_non_zero()
 }
 
 #[test]
+fn the_watcher_s_refusal_at_start_carries_outcome_cause_and_recovery() {
+    use std::os::unix::fs::PermissionsExt;
+    let refusal = |cmd: &mut Command| {
+        let out = cmd.output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let e = &v["errors"][0];
+        (
+            out.status.code(),
+            e["code"].as_str().map(str::to_string),
+            e["outcome"].as_str().map(str::to_string),
+            e["cause"].as_str().map(str::to_string),
+            e["recovery"].as_str().map(str::to_string),
+        )
+    };
+
+    // Rollback journal beside the store.
+    let mac = Mac::new("refusal-journal");
+    std::fs::write(mac.store(), "anything").unwrap();
+    std::fs::write(format!("{}-journal", mac.store().display()), "journal").unwrap();
+    assert_eq!(
+        refusal(&mut mac.watch_cmd()),
+        (
+            Some(3),
+            Some("store_unreadable".into()),
+            Some("unknown_format".into()),
+            Some("rollback_journal_present".into()),
+            Some("review_replacement".into()),
+        )
+    );
+
+    // Non-store file: outcome and recovery without a cause.
+    let mac = Mac::new("refusal-not-a-store");
+    std::fs::write(mac.store(), "not a store").unwrap();
+    assert_eq!(
+        refusal(&mut mac.watch_cmd()),
+        (
+            Some(3),
+            Some("store_unreadable".into()),
+            Some("not_a_store".into()),
+            None,
+            Some("review_replacement".into()),
+        )
+    );
+
+    // Second watcher already running.
+    let mac = Mac::new("refusal-running");
+    let _first = mac.watch().started();
+    assert_eq!(
+        refusal(&mut mac.watch_cmd()),
+        (
+            Some(5),
+            Some("watch_in_progress".into()),
+            Some("watch_running".into()),
+            None,
+            None,
+        )
+    );
+
+    // Unreadable store folder: failed look reports io with access_denied.
+    let mac = Mac::new("refusal-look");
+    let locked = mac.root.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _open = Mode(locked.clone(), 0o755);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_immunity"));
+    cmd.env("HOME", mac.home())
+        .args(["watch", "--store"])
+        .arg(locked.join("store.db"))
+        .args(["--system-root"])
+        .arg(mac.sys());
+    assert_eq!(
+        refusal(&mut cmd),
+        (
+            Some(3),
+            Some("store_unreadable".into()),
+            Some("io".into()),
+            Some("access_denied".into()),
+            Some("retry".into()),
+        )
+    );
+
+    // Unwritable parent folder when creating the store's folder.
+    let mac = Mac::new("refusal-folder");
+    let ro = mac.root.join("ro");
+    std::fs::create_dir(&ro).unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let _open_ro = Mode(ro.clone(), 0o755);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_immunity"));
+    cmd.env("HOME", mac.home())
+        .args(["watch", "--store"])
+        .arg(ro.join("sub").join("store.db"))
+        .args(["--system-root"])
+        .arg(mac.sys());
+    assert_eq!(
+        refusal(&mut cmd),
+        (
+            Some(3),
+            Some("store_unreadable".into()),
+            Some("folder".into()),
+            Some("access_denied".into()),
+            Some("restore_storage_access".into()),
+        )
+    );
+}
+
+#[test]
 fn a_watcher_whose_parent_is_gone_stops_and_frees_the_store() {
     // The app died and its child was handed to launchd: the watcher must not keep the
     // store's watcher lock, or the next app's watcher could not start.

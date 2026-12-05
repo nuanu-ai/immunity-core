@@ -190,42 +190,42 @@ fn a_failure_has_the_documented_json_and_protobuf_fields() {
         (
             &["findings"],
             &none,
-            r#"{"operation":"findings","ok":false,"errors":[{"code":"store_unreadable","message":"the store cannot be read; nothing was changed","example":"immunity status --json --store <file>","detail_text":"there is no store at <dir>/none.db; `immunity run` makes it","ids_text":[],"outcome":"no_store"}]}"#,
+            r#"{"operation":"findings","ok":false,"errors":[{"code":"store_unreadable","message":"there is no store at the path; nothing was changed","example":"immunity status --json --store <file>","detail_text":"there is no store at <dir>/none.db; `immunity run` makes it","ids_text":[],"outcome":"no_store","cause":null,"recovery":null}]}"#,
         ),
         (
             &["status"],
             &older,
-            r#"{"operation":"status","ok":false,"errors":[{"code":"store_unreadable","message":"the store cannot be read; nothing was changed","example":"immunity status --json --store <file>","detail_text":"the store at <dir>/older.db is from an older format (5); this version uses format 12 and does not migrate a store of format 5. Nothing was changed. Move the old store aside with its -wal and -shm files or pass another --store; the next run starts a store from the beginning.","ids_text":[],"outcome":"older_format"}]}"#,
+            r#"{"operation":"status","ok":false,"errors":[{"code":"store_unreadable","message":"the store is of an older format this build does not read; nothing was changed","example":"immunity status --json --store <file>","detail_text":"the store at <dir>/older.db is from an older format (5); this version uses format 12 and does not migrate a store of format 5. Nothing was changed. Move the old store aside with its -wal and -shm files or pass another --store; the next run starts a store from the beginning.","ids_text":[],"outcome":"older_format","cause":null,"recovery":"review_replacement"}]}"#,
         ),
         (
             &["findings", "--frob"],
             &none,
-            r#"{"operation":"findings","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity findings --json","detail_text":"unexpected argument: --frob","ids_text":[],"outcome":null}]}"#,
+            r#"{"operation":"findings","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity findings --json","detail_text":"unexpected argument: --frob","ids_text":[],"outcome":null,"cause":null,"recovery":null}]}"#,
         ),
         (
             &["project", "dev/shop", "dev/cli"],
             &none,
-            r#"{"operation":"project","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity project ~/<folder> --json","detail_text":"immunity project takes a path on this Mac, absolute, beginning with ~/ or relative to the folder it is started in, or an id as the store names it: a project's, beginning with checkout:, or a file's, beginning with file:. A word is an id when what comes before its first colon is a type of id the store knows; anything else is a path","ids_text":[],"outcome":null}]}"#,
+            r#"{"operation":"project","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity project ~/<folder> --json","detail_text":"immunity project takes a path on this Mac, absolute, beginning with ~/ or relative to the folder it is started in, or an id as the store names it: a project's, beginning with checkout:, or a file's, beginning with file:. A word is an id when what comes before its first colon is a type of id the store knows; anything else is a path","ids_text":[],"outcome":null,"cause":null,"recovery":null}]}"#,
         ),
         (
             &["vulnerability"],
             &none,
-            r#"{"operation":"vulnerability","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity vulnerability CVE-2023-4863 --json","detail_text":"immunity vulnerability takes one record id or CVE id, as in: immunity vulnerability CVE-2023-4863","ids_text":[],"outcome":null}]}"#,
+            r#"{"operation":"vulnerability","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity vulnerability CVE-2023-4863 --json","detail_text":"immunity vulnerability takes one record id or CVE id, as in: immunity vulnerability CVE-2023-4863","ids_text":[],"outcome":null,"cause":null,"recovery":null}]}"#,
         ),
         (
             &["owner"],
             &none,
-            r#"{"operation":"owner","ok":false,"errors":[{"code":"no_store","message":"there is no store at the path given; `immunity run` makes it","example":"immunity run --json","detail_text":"<dir>/none.db","ids_text":[],"outcome":"no_store"}]}"#,
+            r#"{"operation":"owner","ok":false,"errors":[{"code":"no_store","message":"there is no store at the path given; `immunity run` makes it","example":"immunity run --json","detail_text":"<dir>/none.db","ids_text":[],"outcome":"no_store","cause":null,"recovery":null}]}"#,
         ),
         (
             &["matches", "--limit", "0"],
             &none,
-            r#"{"operation":"matches","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity matches --json","detail_text":"--limit takes a whole number of at least 1","ids_text":[],"outcome":null}]}"#,
+            r#"{"operation":"matches","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity matches --json","detail_text":"--limit takes a whole number of at least 1","ids_text":[],"outcome":null,"cause":null,"recovery":null}]}"#,
         ),
         (
             &["finding", "f0123456789", "expected"],
             &none,
-            r#"{"operation":"finding","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity finding f0123456789 seen --json","detail_text":"expected needs a reason: --reason <text>","ids_text":[],"outcome":null}]}"#,
+            r#"{"operation":"finding","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity finding f0123456789 seen --json","detail_text":"expected needs a reason: --reason <text>","ids_text":[],"outcome":null,"cause":null,"recovery":null}]}"#,
         ),
     ];
     for (args, store, line) in pinned {
@@ -455,4 +455,125 @@ fn an_argument_made_to_look_like_immunity_s_own_words_cannot_forge_a_line() {
             "{said:?}"
         );
     }
+}
+
+#[test]
+fn a_failure_whose_outcome_has_no_cause_has_none_in_json_and_in_protobuf() {
+    let e = Estate::new("no-cause");
+    let cases = [
+        (
+            &["status"][..],
+            e.older(),
+            Some("older_format"),
+            Some("review_replacement"),
+        ),
+        (&["findings"][..], e.none(), Some("no_store"), None),
+        (&["findings", "--frob"][..], e.none(), None, None),
+    ];
+    for (args, store, outcome, recovery) in cases {
+        let mut json_args = args.to_vec();
+        json_args.push("--json");
+        let out = e.on(&store, &json_args);
+        let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let err = &parsed["errors"][0];
+        assert_eq!(err["outcome"].as_str(), outcome, "{args:?}: {parsed}");
+        assert!(err["cause"].is_null(), "{args:?}: {parsed}");
+        assert_eq!(err["recovery"].as_str(), recovery, "{args:?}: {parsed}");
+
+        let mut proto_args = args.to_vec();
+        proto_args.push("--proto");
+        let bin = e.on(&store, &proto_args);
+        let decoded = v1::Failure::decode(bin.stdout.as_slice()).unwrap();
+        let err = &decoded.errors[0];
+        assert_eq!(err.outcome.as_deref(), outcome, "{args:?}");
+        assert_eq!(err.cause, None, "{args:?}");
+        assert_eq!(err.recovery.as_deref(), recovery, "{args:?}");
+    }
+}
+
+#[test]
+fn the_text_for_newer_format_says_to_use_a_newer_build_and_names_no_moving_aside() {
+    let e = Estate::new("newer");
+    let newer = e.dir().join("newer.db");
+    rusqlite::Connection::open(&newer)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO meta VALUES ('format_version', '999');",
+        )
+        .unwrap();
+    for args in [
+        &["status"][..],
+        &["findings"][..],
+        &["view", "--no-open"][..],
+    ] {
+        let out = e.on(&newer, args);
+        assert_eq!(out.status.code(), Some(3), "{args:?}");
+        let said = one_error(&out, &format!("{args:?}"));
+        assert!(
+            said.contains("this store was made by a newer build of Immunity Core"),
+            "{args:?}: {said}"
+        );
+        assert!(
+            said.contains("Use a newer build of Immunity Core"),
+            "{args:?}: {said}"
+        );
+        assert!(
+            !said.to_lowercase().contains("move") && !said.to_lowercase().contains("aside"),
+            "{args:?}: {said}"
+        );
+    }
+    let out = e.on(&newer, &["status", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let err = &parsed["errors"][0];
+    assert_eq!(err["outcome"], "newer_format");
+    assert!(err["cause"].is_null());
+    assert_eq!(err["recovery"], "use_compatible_build");
+    let detail = err["detail_text"].as_str().unwrap();
+    assert!(
+        !detail.to_lowercase().contains("move") && !detail.to_lowercase().contains("aside"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn a_store_path_that_cannot_be_looked_at_fails_status_as_io_and_not_as_no_store() {
+    use std::os::unix::fs::PermissionsExt;
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    let e = Estate::new("unreadable-look");
+    let locked = e.dir().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    let store = locked.join("store.db");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = Restore(locked);
+
+    for args in [
+        &["status", "--json"][..],
+        &["rules", "--json"][..],
+        &["vulnerabilities", "--json"][..],
+        &["owner", "--json"][..],
+        &["findings", "--json"][..],
+    ] {
+        let out = e.on(&store, args);
+        assert_eq!(out.status.code(), Some(3), "{args:?}: {}", stderr(&out));
+        let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let err = &parsed["errors"][0];
+        assert_eq!(err["code"], "store_unreadable", "{args:?}: {parsed}");
+        assert_eq!(err["outcome"], "io", "{args:?}: {parsed}");
+        assert_eq!(err["cause"], "access_denied", "{args:?}: {parsed}");
+        assert_eq!(err["recovery"], "retry", "{args:?}: {parsed}");
+    }
+    let proto = e.on(&store, &["status", "--proto"]);
+    assert_eq!(proto.status.code(), Some(3));
+    let decoded = v1::Failure::decode(proto.stdout.as_slice()).unwrap();
+    let err = &decoded.errors[0];
+    assert_eq!(err.outcome.as_deref(), Some("io"));
+    assert_eq!(err.cause.as_deref(), Some("access_denied"));
+    assert_eq!(err.recovery.as_deref(), Some("retry"));
 }

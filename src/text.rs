@@ -288,9 +288,8 @@ fn told(e: &v1::Error, next: Option<&crate::usage::Pasted>, screen: &Screen) -> 
     // Under its label, what the store's refusal said of it, or for `immunity owner` its path.
     let refusal = match e.outcome.as_deref() {
         Some("no_store") => Some((store::NO_STORE, store::NO_STORE_FIX)),
-        Some("older_format" | "newer_format") => {
-            Some((store::OTHER_FORMAT, store::OTHER_FORMAT_FIX))
-        }
+        Some("older_format") => Some((store::OTHER_FORMAT, store::OTHER_FORMAT_FIX)),
+        Some("newer_format") => Some((store::NEWER_FORMAT, store::NEWER_FORMAT_FIX)),
         _ => None,
     };
     let detail = Said::given(detail).bare();
@@ -541,17 +540,27 @@ mod tests {
                  `immunity run` makes it\n",
                 "{op}"
             );
-            for code in [Code::OlderFormat, Code::NewerFormat] {
-                let said = error(&format(code).error(op, ""), &Screen::pipe());
-                assert_eq!(
-                    said,
-                    "error: this store was made by another build of Immunity Core\n  It was left \
-                     unchanged. Move it aside with its -wal and -shm files or pass another \
-                     --store; the next check starts one from the beginning.\n  Store   the store \
-                     at /x/store.db is from …\n",
-                    "{op}"
-                );
-            }
+            let said = error(&format(Code::OlderFormat).error(op, ""), &Screen::pipe());
+            assert_eq!(
+                said,
+                "error: this store was made by another build of Immunity Core\n  It was left \
+                 unchanged. Move it aside with its -wal and -shm files or pass another --store; \
+                 the next check starts one from the beginning.\n  Store   the store at \
+                 /x/store.db is from …\n",
+                "{op}"
+            );
+            let newer = error(&format(Code::NewerFormat).error(op, ""), &Screen::pipe());
+            assert_eq!(
+                newer,
+                "error: this store was made by a newer build of Immunity Core\n  It was left \
+                 unchanged. Use a newer build of Immunity Core, or pass another --store.\n  \
+                 Store   the store at /x/store.db is from …\n",
+                "{op}"
+            );
+            assert!(
+                !newer.to_lowercase().contains("move") && !newer.to_lowercase().contains("aside"),
+                "{op}: {newer}"
+            );
         }
         // A format that is no number, and the same words without the outcome, are shown as said.
         let unknown = format(Code::UnknownFormat).error("status", "");

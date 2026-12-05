@@ -1,7 +1,7 @@
 //! The store: vocabulary, entities, the three assertion layers, coverage and the journal.
 //! The shape is described in docs/how-it-works.md.
 
-use crate::outcome::{Code, Outcome};
+use crate::outcome::{Cause as OutcomeCause, Code, Outcome};
 use crate::resolver;
 use rusqlite::config::DbConfig;
 use rusqlite::{
@@ -699,13 +699,16 @@ pub fn make_if_absent(path: &Path) -> Res<()> {
 }
 
 /// Whether anything is at the path, a file of any kind or a link, even one that leads nowhere.
-fn exists(path: &Path) -> Res<bool> {
+/// A look that failed is `Code::Io` with the system's error, never false.
+pub fn exists(path: &Path) -> Result<bool, Outcome> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => {
-            Err(Outcome::new(Code::Io, format!("cannot look at {}: {e}", path.display())).into())
-        }
+        Err(e) => Err(Outcome::of_io(
+            Code::Io,
+            &e,
+            format!("cannot look at {}: {e}", path.display()),
+        )),
     }
 }
 
@@ -739,7 +742,12 @@ fn no_journal(path: &Path) -> Res<()> {
         journal.display(),
         path.display()
     );
-    Err(Outcome::new(Code::UnknownFormat, said).into())
+    Err(Outcome::with_cause(
+        Code::UnknownFormat,
+        OutcomeCause::RollbackJournalPresent,
+        said,
+    )
+    .into())
 }
 
 /// Makes a whole store where there was no file. It is made under a name of its own in the same
@@ -766,7 +774,9 @@ fn make(path: &Path) -> Res<()> {
                 path.display(),
                 left.display()
             );
-            return Err(Outcome::new(Code::NotAStore, said).into());
+            return Err(
+                Outcome::with_cause(Code::NotAStore, OutcomeCause::OrphanWalOrShm, said).into(),
+            );
         }
     }
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
@@ -968,7 +978,7 @@ fn read_with<T>(
     plan: &migrate::Plan,
     f: impl FnOnce(&Connection) -> Res<T>,
 ) -> Result<T, Outcome> {
-    if !exists(path).map_err(Outcome::from)? {
+    if !exists(path)? {
         return Err(absent(path));
     }
     let conn = read_only(path, plan, true)?;
@@ -1038,9 +1048,12 @@ fn read_only(path: &Path, plan: &migrate::Plan, begin: bool) -> Result<Connectio
     };
     let conn = checked(path, plan, open).map_err(|e| {
         let refused = Outcome::from(e);
-        let gone = beside(path).into_iter().find(|f| !f.exists());
-        match gone.filter(|_| matches!(refused.code, Code::NotWritable | Code::CannotOpen)) {
-            Some(gone) => Outcome::new(
+        if matches!(refused.code, Code::NotWritable | Code::CannotOpen)
+            && let Some(gone) = beside(path)
+                .into_iter()
+                .find(|f| matches!(exists(f), Ok(false)))
+        {
+            return Outcome::new(
                 refused.code,
                 format!(
                     "SQLite reads the store at {} only with {} beside it, which is not there, and \
@@ -1049,9 +1062,9 @@ fn read_only(path: &Path, plan: &migrate::Plan, begin: bool) -> Result<Connectio
                     path.display(),
                     gone.display()
                 ),
-            ),
-            None => refused,
+            );
         }
+        refused
     })?;
     conn.pragma_update(None, "cache_size", -65536)
         .map_err(|e| crate::outcome::of(&e))?;
@@ -1080,11 +1093,16 @@ pub const NO_STORE: &str = "there is no store here yet";
 pub const NO_STORE_FIX: &str =
     "`immunity run` makes one, or `immunity on`, which also keeps it checked.";
 
-/// What every command tells a person about a store another build made, in one wording.
+/// What every command tells a person about a store an older build made, in one wording.
 pub const OTHER_FORMAT: &str = "this store was made by another build of Immunity Core";
 pub const OTHER_FORMAT_FIX: &str = "It was left unchanged. Move it aside with its -wal and -shm \
                                     files or pass another --store; the next check starts one from \
                                     the beginning.";
+
+/// What every command tells a person about a store a newer build made, in one wording.
+pub const NEWER_FORMAT: &str = "this store was made by a newer build of Immunity Core";
+pub const NEWER_FORMAT_FIX: &str =
+    "It was left unchanged. Use a newer build of Immunity Core, or pass another --store.";
 
 /// What every refusal of a store ends with: what was done to it and what to do.
 const START_OVER: &str = "Nothing was changed. Move the old store aside with its -wal and -shm \
@@ -1140,7 +1158,9 @@ fn check(conn: &Connection, path: &Path, plan: &migrate::Plan) -> Res<Option<u32
         Some(why) => Some(why),
     };
     match unfit(conn, other)? {
-        Some(why) => Err(refused(Code::Damaged, damaged(path, ours, &why))),
+        Some((cause, why)) => {
+            Err(Outcome::with_cause(Code::Damaged, cause, damaged(path, ours, &why)).into())
+        }
         None => Ok(draft.then_some(ours)),
     }
 }
@@ -1174,13 +1194,15 @@ fn format(conn: &Connection, path: &Path) -> Res<u32> {
         ));
     }
     let Some(version) = meta(conn, "format_version")? else {
-        return Err(refused(
+        return Err(Outcome::with_cause(
             Code::UnknownFormat,
+            OutcomeCause::InvalidFormatMarker,
             format!(
                 "{at} is not a store of this tool: it does not name exactly one format. \
                  {START_OVER}"
             ),
-        ));
+        )
+        .into());
     };
     // A format is a number written as `FORMAT_VERSION` is: digits, with no sign or leading zero.
     match version
@@ -1189,13 +1211,15 @@ fn format(conn: &Connection, path: &Path) -> Res<u32> {
         .filter(|n| n.to_string() == version)
     {
         Some(found) => Ok(found),
-        None => Err(refused(
+        None => Err(Outcome::with_cause(
             Code::UnknownFormat,
+            OutcomeCause::InvalidFormatMarker,
             format!(
                 "the store at {at} names a format this version does not know ({version:?}). \
                  {START_OVER}"
             ),
-        )),
+        )
+        .into()),
     }
 }
 
@@ -1219,23 +1243,26 @@ fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
     Ok(value.filter(|_| rows == 1))
 }
 
-/// Why a store is not as its format makes it, in words: not in write-ahead mode, a shape that
-/// `other` says is not the format's, or no id of the form Immunity Core gives one. `None` when it
-/// is as made.
-fn unfit(conn: &Connection, other: impl FnOnce(&Shape) -> Option<String>) -> Res<Option<String>> {
+/// Why a store is not as its format makes it, with its cause and in words: not in write-ahead
+/// mode, a shape that `other` says is not the format's, or no id of the form Immunity Core gives
+/// one. `None` when it is as made.
+fn unfit(
+    conn: &Connection,
+    other: impl FnOnce(&Shape) -> Option<(OutcomeCause, String)>,
+) -> Res<Option<(OutcomeCause, String)>> {
     // The journal mode is written in the file and is part of the format: a store in another
     // was changed by something else, and converting it would be a write at open.
     let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
     if mode != "wal" {
         let why = format!("it is in the journal mode {mode:?}, not in write-ahead mode");
-        return Ok(Some(why));
+        return Ok(Some((OutcomeCause::WrongJournalMode, why)));
     }
-    if let Some(why) = other(&shape(conn)?) {
-        return Ok(Some(why));
+    if let Some(bad) = other(&shape(conn)?) {
+        return Ok(Some(bad));
     }
     let id = meta(conn, "store_id")?;
     let why = "it has no id of the form Immunity Core gives one";
-    Ok((!id.is_some_and(|id| is_id(&id))).then(|| why.to_string()))
+    Ok((!id.is_some_and(|id| is_id(&id))).then(|| (OutcomeCause::InvalidStoreId, why.to_string())))
 }
 
 /// Whether `id` has the form `give_id` writes: 32 lower-case hexadecimal characters.
@@ -1245,8 +1272,8 @@ fn is_id(id: &str) -> bool {
 
 fn damaged(path: &Path, format: u32, why: &str) -> String {
     format!(
-        "the store at {} is damaged: {why}. A store of format {format} holds exactly the schema \
-         of that format, so something other than Immunity Core changed it. {START_OVER}",
+        "the store at {} is damaged: {why}. A store of format {format} holds exactly that \
+         format's schema, and this one does not. {START_OVER}",
         path.display()
     )
 }
@@ -1302,24 +1329,37 @@ fn normal(sql: &str) -> String {
         .replace("( ", "(")
 }
 
-/// The first way a store's schema is not the one this format makes, in words; `None` when it
-/// is the same.
-fn differs(want: &Shape, got: &Shape) -> Option<String> {
+/// The first way a store's schema is not the one this format makes, with its cause and in words;
+/// `None` when it is the same.
+fn differs(want: &Shape, got: &Shape) -> Option<(OutcomeCause, String)> {
     // A missing table is said before what went with it.
     let mut objects: Vec<(&String, &String)> = want.iter().collect();
     objects.sort_by_key(|(object, _)| !object.starts_with("table "));
     for (object, detail) in objects {
         match got.get(object) {
-            None => return Some(format!("it lacks the {object}")),
+            None => {
+                return Some((
+                    OutcomeCause::MissingSchemaObject,
+                    format!("it lacks the {object}"),
+                ));
+            }
             Some(d) if d != detail => {
-                return Some(format!("its {object} is not as this format makes it"));
+                return Some((
+                    OutcomeCause::ChangedSchemaObject,
+                    format!("its {object} is not as this format makes it"),
+                ));
             }
             Some(_) => {}
         }
     }
     got.keys()
         .find(|object| !want.contains_key(*object))
-        .map(|object| format!("it holds a {object} this format does not"))
+        .map(|object| {
+            (
+                OutcomeCause::ExtraSchemaObject,
+                format!("it holds a {object} this format does not"),
+            )
+        })
 }
 
 /// How long a command waits for the run lock before it says another holds it. A `immunity
@@ -1335,7 +1375,7 @@ pub const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// store without the lock passes `checked`. On a store already of `plan`'s format, this opens it
 /// read-only, takes no lock and writes nothing.
 fn ready(path: &Path, plan: &migrate::Plan) -> Result<(), Outcome> {
-    if exists(path).map_err(Outcome::from)? {
+    if exists(path)? {
         read_only(path, plan, true).map(drop)?;
     }
     Ok(())

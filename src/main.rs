@@ -1045,7 +1045,14 @@ fn rules_cmd(args: &RulesArgs) -> ExitCode {
         return replay_cmd(root, args.form);
     }
     let now = now_secs();
-    let read = match args.store.exists() {
+    let present = match store::exists(&args.store) {
+        Ok(present) => present,
+        Err(o) => {
+            let error = o.error("rules", "immunity rules --json");
+            return answer::fail("rules", args.form, error, o.exit());
+        }
+    };
+    let read = match present {
         false => Ok((None, None)),
         true => store::read(&args.store, |c| {
             Ok((events::level(c, now)?, Some(store::id(c)?)))
@@ -1058,7 +1065,7 @@ fn rules_cmd(args: &RulesArgs) -> ExitCode {
             return answer::fail("rules", args.form, error, o.exit());
         }
     };
-    let m = rules_answer(level.as_ref(), store_id, args.store.exists(), now);
+    let m = rules_answer(level.as_ref(), store_id, present, now);
     answer::print("rules", args.form, &m, |m| {
         lists::rules(m, args.all, &screen::Screen::of_stdout())
     })
@@ -1201,7 +1208,7 @@ fn now_secs() -> i64 {
 /// sees half a run. Without a store it is the answer that there is none; a store that cannot be
 /// read, or that a newer build wrote, is a failure.
 fn status_answer(store: &Path, now: i64) -> Result<contract::v1::Status, Outcome> {
-    if !store.exists() {
+    if !store::exists(store)? {
         // No journal holds a start, so no check of this store is said to be running.
         let path = std::path::absolute(store).unwrap_or_else(|_| store.to_path_buf());
         return Ok(status::message(None, None, false, &path, now)?);
@@ -1432,7 +1439,7 @@ fn read_or_none<T>(
     store: &Path,
     ask: impl FnOnce(Option<&rusqlite::Connection>) -> rusqlite::Result<T>,
 ) -> Result<T, Outcome> {
-    match store.exists() {
+    match store::exists(store)? {
         false => Ok(ask(None)?),
         true => store::read(store, |c| Ok(ask(Some(c))?)),
     }
@@ -1475,8 +1482,10 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
         answer::fail("finding", args.form, error, o.exit())
     };
     // No store is told as every command of the contract tells it, with exit code 3.
-    if !args.store.is_file() {
-        return store_failed(&store::absent(&args.store));
+    match store::exists(&args.store) {
+        Ok(true) => {}
+        Ok(false) => return store_failed(&store::absent(&args.store)),
+        Err(o) => return store_failed(&o),
     }
     let now = now_secs();
     let nanos = SystemTime::now()
@@ -1626,9 +1635,6 @@ fn view(args: &ViewArgs) -> Result<(), Box<dyn Error>> {
 /// link of the summary leads to a page written here. The pages and what tells whether they are
 /// current are read in one read of the store, so a page set is of one state of it.
 fn write_view(store: &Path, if_stale: bool) -> Result<Vec<PathBuf>, Box<dyn Error>> {
-    if !store.is_file() {
-        return Err(store::absent(store).into());
-    }
     let now = now_secs();
     let folder = home(store);
     // Where ids name paths, for `immunity machine` (`known::known_of`).
@@ -1866,7 +1872,7 @@ const NO_WORD: &str = "No store was found, so no statement about a server was ap
 
 /// The owner's statements that stand, from the store; `None` when there is no store.
 fn owner_word(store: &Path) -> Result<Option<Vec<owner::Standing>>, Box<dyn Error>> {
-    if !store.is_file() {
+    if !store::exists(store)? {
         return Ok(None);
     }
     Ok(Some(store::read(store, |c| Ok(owner::standing(c)?))?))
@@ -2320,16 +2326,20 @@ fn owner_cmd(args: &OwnerArgs) -> ExitCode {
         )
     };
     let store_path = &args.servers.store;
-    if !store_path.is_file() {
-        // A code and a detail of its own, the path alone, with the outcome every command gives.
-        let mut error = answer::error(
-            "no_store",
-            "there is no store at the path given; `immunity run` makes it",
-            "immunity run --json",
-            &store_path.display().to_string(),
-        );
-        error.outcome = Some(Code::NoStore.literal().to_string());
-        return answer::fail("owner", args.form, error, EXIT_STORE);
+    match store::exists(store_path) {
+        Ok(true) => {}
+        Ok(false) => {
+            // A code and a detail of its own, the path alone, with the outcome every command gives.
+            let mut error = answer::error(
+                "no_store",
+                "there is no store at the path given; `immunity run` makes it",
+                "immunity run --json",
+                &store_path.display().to_string(),
+            );
+            error.outcome = Some(Code::NoStore.literal().to_string());
+            return answer::fail("owner", args.form, error, EXIT_STORE);
+        }
+        Err(o) => return failed(&o),
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2563,7 +2573,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     // is asked comes from the feeds' own readings only, read first from the store opened to
     // read. A second run stops here, at the lock on the downloads, and writes nothing.
     // A store this build cannot use is refused before anything is written next to it.
-    let read_only = match args.store.exists() {
+    let read_only = match store::exists(&args.store)? {
         true => Some(store::open_read_only(&args.store)?),
         false => None,
     };

@@ -211,6 +211,8 @@ fn a_failure_read_as_any_answer_reads_format_zero() {
             detail_text: Some("invented detail".to_string()),
             ids_text: vec!["checkout:machine:mac/dev/Shop".to_string()],
             outcome: Some("store_busy".to_string()),
+            cause: Some("access_denied".to_string()),
+            recovery: Some("retry".to_string()),
         }],
     };
     let binary = failure.encode_to_vec();

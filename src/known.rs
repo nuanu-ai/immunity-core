@@ -227,10 +227,7 @@ pub fn command_told<M: Message + serde::Serialize>(
     text: impl FnOnce(&M) -> String,
     refused: impl FnOnce(&v1::Failure) -> String,
 ) -> ExitCode {
-    let read = match store.is_file() {
-        false => Err(store::absent(store)),
-        true => store::read(store, |conn| Ok(ask(conn, crate::now_secs())?)),
-    };
+    let read = store::read(store, |conn| Ok(ask(conn, crate::now_secs())?));
     match read {
         Ok(Ok(m)) => answer::print(op, form, &m, text),
         Ok(Err(r)) => answer::fail_as(op, form, r.error(), crate::EXIT_USAGE, refused),

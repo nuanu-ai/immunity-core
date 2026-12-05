@@ -314,25 +314,22 @@ pub fn watch(args: &WatchArgs) -> ExitCode {
     // Why it does not start, as the one mapping of outcomes words it and with its exit code.
     let stopped = |o: Outcome, example: &str| {
         let e = o.error("watch", example);
-        let detail = e.detail_text.as_deref().map(crate::contract::unescape);
-        crate::print_json(&status::failure(
-            Some("watch"),
-            &e.code,
-            &e.message,
-            example,
-            detail.as_deref().unwrap_or_default(),
-        ));
+        crate::print_json(&status::failure_of(Some("watch"), &e));
         ExitCode::from(o.exit())
     };
     let unreadable = |o: Outcome| stopped(o, "immunity status --json --store <file>");
     // A store it cannot read is refused before anything is made beside it.
-    if args.store.exists()
-        && let Err(o) = store::open_read_only(&args.store)
-    {
-        return unreadable(o);
+    match store::exists(&args.store) {
+        Ok(true) => {
+            if let Err(o) = store::open_read_only(&args.store) {
+                return unreadable(o);
+            }
+        }
+        Ok(false) => {}
+        Err(o) => return unreadable(o),
     }
     if let Err(e) = std::fs::create_dir_all(&folder) {
-        return unreadable(Outcome::new(Code::Folder, e.to_string()));
+        return unreadable(Outcome::of_io(Code::Folder, &e, e.to_string()));
     }
     let started = crate::now_secs();
     let watch_lock = match store::lock_watch(&folder) {
@@ -1551,7 +1548,7 @@ fn read_held(
 
 /// This machine's id and the checkouts the store holds on it.
 fn holds(args: &WatchArgs) -> Result<(String, Vec<checkouts::Checkout>), Box<dyn Error>> {
-    if !args.store.exists() {
+    if !store::exists(&args.store)? {
         return Ok((this_machine(None)?, Vec::new()));
     }
     let conn = store::open_read_only(&args.store)?;

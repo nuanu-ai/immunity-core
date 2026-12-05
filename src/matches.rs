@@ -237,9 +237,6 @@ pub(crate) fn read_with(
     args: &MatchesArgs,
     now: i64,
 ) -> Result<v1::Matches, Failure> {
-    if !args.store.is_file() {
-        return Err(Failure::Store(crate::store::absent(&args.store)));
-    }
     store::read(&args.store, |tx| answered(rules, args, now, tx)).map_err(Failure::Store)?
 }
 

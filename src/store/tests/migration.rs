@@ -491,7 +491,26 @@ fn a_failing_step_leaves_the_stores_content_and_schema_as_they_were() {
         said.contains("from format 11 to format 13 failed") && said.contains("left as it was"),
         "{said}"
     );
+    assert!(
+        !said.to_lowercase().contains("move") && !said.to_lowercase().contains("aside"),
+        "{said}"
+    );
     assert_eq!(content(&path), before);
+
+    fn to_12_corrupt(_tx: &Transaction) -> rusqlite::Result<()> {
+        Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+            None,
+        ))
+    }
+    static CORRUPT: &[(u32, Step)] = &[(11, to_12_corrupt)];
+    let (_dir, path) = store_11();
+    let corrupt = opened(&path, &plan_12(CORRUPT))
+        .err()
+        .map(Outcome::from)
+        .unwrap();
+    assert_eq!(corrupt.code, Code::Damaged);
+    assert_eq!(corrupt.cause, Some(crate::outcome::Cause::SqliteCorrupt));
 }
 
 #[test]
