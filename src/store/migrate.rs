@@ -33,6 +33,29 @@ pub const PUBLISHED: &[(u32, &str)] = &[
         11,
         "1b229cea3d3c2ea04bec99e6eb11d9af618b3545d60facf021b885f4bd5308d1",
     ),
+    // Release 0.4.2.
+    (
+        12,
+        "f459a37fd4169bf28ddf63cf8c4d3b6877500505919f5f6e669f545507c0763f",
+    ),
+];
+
+/// From the pre-release draft of format 12 (commits `038a537` through `f8f5c2e`) to format 12 as
+/// released: adds the composite journal index `journal_entry_seq`.
+fn from_12_draft(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch("CREATE INDEX journal_entry_seq ON journal (entry, seq);")
+}
+
+/// Shapes packages carried under a format number before its release, each with the SHA-256 of its
+/// shape (`hash`) and the step that brings it to that release's shape. Only a store with that
+/// exact shape is migrated; any other difference is refused as damaged.
+pub const DRAFTS: &[(u32, &str, Step)] = &[
+    // Format 12 before commit 143f2b5 added `journal_entry_seq`.
+    (
+        12,
+        "b27b06b4eda50944e6e0f913162a83f27a1ea05902d974344e85fc074426fc25",
+        from_12_draft,
+    ),
 ];
 
 /// From format 11 (release 0.4.0) to format 12: keeps the responsible process's program beside
@@ -55,15 +78,17 @@ pub(super) const STEPS: &[(u32, Step)] = &[(11, to_12)];
 const JOURNAL_RUN: &str = "migration";
 
 /// What a migration brings a store to, and from what: a format, its shape, the formats migrated
-/// from with their hashes, and the steps.
+/// from with their hashes, any pre-release draft shapes with their steps, and the steps.
 pub struct Plan<'a> {
     pub version: u32,
     pub shape: &'a Shape,
     pub published: &'a [(u32, &'a str)],
+    pub drafts: &'a [(u32, &'a str, Step)],
     pub steps: &'a [(u32, Step)],
 }
 
-/// This build's: `FORMAT_VERSION`, the schema `store::schema` makes, `PUBLISHED` and `STEPS`.
+/// This build's: `FORMAT_VERSION`, the schema `store::schema` makes, `PUBLISHED`, `DRAFTS` and
+/// `STEPS`.
 pub fn this() -> Plan<'static> {
     Plan {
         version: super::FORMAT_VERSION
@@ -71,6 +96,7 @@ pub fn this() -> Plan<'static> {
             .expect("the format is a number"),
         shape: super::expected(),
         published: PUBLISHED,
+        drafts: DRAFTS,
         steps: STEPS,
     }
 }
@@ -79,6 +105,16 @@ impl Plan<'_> {
     /// Whether a store of format `found` is migrated: one a release carried, older than this.
     pub fn migrates(&self, found: u32) -> bool {
         found < self.version && self.published.iter().any(|(f, _)| *f == found)
+    }
+
+    /// The step that brings `shape` from a registered pre-release draft of `found` to `found`'s
+    /// released shape, if `shape` is one.
+    pub fn draft_step(&self, found: u32, shape: &Shape) -> Option<Step> {
+        let hashed = hash(shape);
+        self.drafts
+            .iter()
+            .find(|(f, h, _)| *f == found && *h == hashed)
+            .map(|(_, _, step)| *step)
     }
 }
 
@@ -117,13 +153,22 @@ fn migrated(path: &Path, plan: &Plan) -> Res<()> {
     };
     // A step turns only the shape it was written for into the next: one of any other shape is
     // refused before any step, never made right by a step's copy of its rows.
-    let published = plan.published.iter().find(|(f, _)| *f == found);
-    let want = published.map_or("", |(_, hashed)| *hashed);
-    let other =
-        |got: &Shape| (hash(got) != want).then(|| format!("its schema is not format {found}'s"));
+    let mut draft = None;
+    let other = |got: &Shape| {
+        if let Some(step) = plan.draft_step(found, got) {
+            draft = Some(step);
+            return None;
+        }
+        let published = plan.published.iter().find(|(f, _)| *f == found);
+        let want = published.map_or("", |(_, hashed)| *hashed);
+        (hash(got) != want).then(|| format!("its schema is not format {found}'s"))
+    };
     if let Some(why) = super::unfit(&tx, other)? {
         let refusal = Outcome::new(Code::Damaged, super::damaged(path, found, &why));
         return Err(refusal.into());
+    }
+    if let Some(step) = draft {
+        step(&tx)?;
     }
     for from in found..plan.version {
         let (_, step) = plan

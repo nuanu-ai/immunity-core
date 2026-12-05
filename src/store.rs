@@ -1130,9 +1130,18 @@ fn check(conn: &Connection, path: &Path, plan: &migrate::Plan) -> Res<Option<u32
         }
         _ => {}
     }
-    match unfit(conn, |got| differs(plan.shape, got))? {
+    let mut draft = false;
+    let other = |got: &Shape| match differs(plan.shape, got) {
+        None => None,
+        Some(_) if plan.draft_step(ours, got).is_some() => {
+            draft = true;
+            None
+        }
+        Some(why) => Some(why),
+    };
+    match unfit(conn, other)? {
         Some(why) => Err(refused(Code::Damaged, damaged(path, ours, &why))),
-        None => Ok(None),
+        None => Ok(draft.then_some(ours)),
     }
 }
 
