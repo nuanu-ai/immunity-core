@@ -210,6 +210,7 @@ fn step_back(store: &Path, secs: i64) {
                  read_at = CASE WHEN read_at >= 1000000000 THEN read_at - {secs} ELSE read_at END,
                  at = CASE WHEN at >= 1000000000 THEN at - {secs} ELSE at END;
              UPDATE verdict SET at = at - {secs} WHERE at >= 1000000000;
+             UPDATE meta SET value = CAST(CAST(value AS INTEGER) - {secs} AS TEXT) WHERE key = 'made_at';
              COMMIT;"
         ),
     );
