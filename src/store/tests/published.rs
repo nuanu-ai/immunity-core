@@ -127,12 +127,16 @@ fn apply(snap: &mut Snapshot, allowed: &[Difference]) {
 /// when `plan` migrates to a newer format, `meta.format_version`, the `migrated` journal entry,
 /// `journal`'s counter in `sqlite_sequence`, and newly seeded vocabulary rows).
 pub(super) fn assert_carried(path: &Path, from: u32, plan: &migrate::Plan, allowed: &[Difference]) {
-    let mut expected = snapshot(&Connection::open(path).unwrap());
+    let (mut expected, migrated) = {
+        let conn = Connection::open(path).unwrap();
+        let migrated =
+            plan.version > from || plan.draft_step(from, &shape(&conn).unwrap()).is_some();
+        (snapshot(&conn), migrated)
+    };
     drop(read_only(path, plan, false).unwrap());
     let after = snapshot(&Connection::open(path).unwrap());
     apply(&mut expected, allowed);
 
-    let migrated = plan.version > from;
     if migrated {
         // `meta.format_version` moves from `from` to `plan.version`; every other meta row stays.
         let (_, meta_rows) = expected.get_mut("meta").unwrap();
@@ -217,7 +221,7 @@ pub(super) fn assert_carried(path: &Path, from: u32, plan: &migrate::Plan, allow
     }
 }
 
-/// The time the findings beside the fixture of format 11 were listed at, 2026-10-07T10:00:00Z.
+/// The time the findings beside the fixtures were listed at, 2026-10-07T10:00:00Z.
 const FORMAT_11_LISTED_AT: i64 = 1_791_367_200;
 
 /// The fixture of format 11, the format release 0.4.0 carries.
@@ -225,6 +229,21 @@ pub(super) const FORMAT_11: &str = include_str!("../../../tests/stores/format-11
 
 /// What `immunity findings --json` printed on it at `FORMAT_11_LISTED_AT`.
 const FORMAT_11_FINDINGS: &str = include_str!("../../../tests/stores/format-11.findings.json");
+
+/// The fixture of format 12, the format release 0.4.2 (`1be8208`) carries.
+const FORMAT_12: &str = include_str!("../../../tests/stores/format-12.sql");
+
+/// What `immunity findings --json` printed on it at `FORMAT_11_LISTED_AT`.
+const FORMAT_12_FINDINGS: &str = include_str!("../../../tests/stores/format-12.findings.json");
+
+/// The draft of format 12 that packages carried before `143f2b5` added `journal_entry_seq`: the
+/// fixture of format 12 without that index. The draft and the release differ in nothing else,
+/// and the test of the registered shapes holds this store to the hash the draft's builds made.
+pub(super) fn format_12_draft() -> String {
+    let index = "CREATE INDEX journal_entry_seq ON journal (entry, seq);\n";
+    assert_eq!(FORMAT_12.matches(index).count(), 1);
+    FORMAT_12.replace(index, "")
+}
 
 /// A store at `path` made from `dump` with the SQLite this build bundles, in write-ahead mode,
 /// which a dump does not keep.
@@ -271,6 +290,17 @@ fn every_published_format_has_its_fixture_and_the_fixture_its_published_shape() 
         let conn = Connection::open(&path).unwrap();
         assert_eq!(migrate::hash(&shape(&conn).unwrap()), *hashed, "{format}");
     }
+    for (format, hashed, _) in migrate::DRAFTS {
+        assert_eq!(
+            *format, 12,
+            "a draft of another format needs its own store here"
+        );
+        let dir = crate::common::Scratch::new("published-draft");
+        let path = dir.join("store.db");
+        loaded(&format_12_draft(), &path);
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(migrate::hash(&shape(&conn).unwrap()), *hashed, "draft");
+    }
 }
 
 #[test]
@@ -302,4 +332,43 @@ fn the_fixture_of_format_11_keeps_every_row_of_every_table_under_this_build_s_pl
     let path = dir.join("store.db");
     loaded(FORMAT_11, &path);
     assert_carried(&path, 11, &migrate::this(), FORMAT_11_ALLOWED);
+}
+
+#[test]
+fn the_fixture_of_format_12_opens_with_no_change_has_its_registered_shape_and_lists_its_findings() {
+    let dir = crate::common::Scratch::new("format-12");
+    let path = dir.join("store.db");
+    loaded(FORMAT_12, &path);
+    let registered = migrate::PUBLISHED
+        .iter()
+        .find_map(|(f, h)| (*f == 12).then_some(*h))
+        .unwrap();
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(migrate::hash(&shape(&conn).unwrap()), registered);
+    drop(conn);
+
+    // Opening leaves every table and row unchanged (no migration runs), and lists the findings
+    // recorded beside it verbatim.
+    assert_carried(&path, 12, &migrate::this(), &[]);
+    let conn = open(&path).unwrap();
+    let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
+    let beside: crate::contract::v1::Findings = serde_json::from_str(FORMAT_12_FINDINGS).unwrap();
+    assert_eq!(listed, beside);
+}
+
+#[test]
+fn the_fixture_of_format_12_draft_migrates_to_format_12_keeps_every_row_and_lists_its_findings() {
+    let dir = crate::common::Scratch::new("format-12-draft");
+    let path = dir.join("store.db");
+    loaded(&format_12_draft(), &path);
+    assert_carried(&path, 12, &migrate::this(), &[]);
+
+    let conn = open(&path).unwrap();
+    assert_eq!(differs(expected(), &shape(&conn).unwrap()), None);
+    let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
+    let mut beside: crate::contract::v1::Findings =
+        serde_json::from_str(FORMAT_12_FINDINGS).unwrap();
+    // Opening migrated the draft to format 12, which appended the one `migrated` journal entry.
+    beside.journal_seq += 1;
+    assert_eq!(listed, beside);
 }

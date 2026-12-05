@@ -6,7 +6,7 @@
 //! `ADD COLUMN` cannot add.
 
 use super::*;
-use migrate::{PUBLISHED, Plan, STEPS, Step, hash, remake};
+use migrate::{DRAFTS, PUBLISHED, Plan, STEPS, Step, hash, remake};
 use std::collections::BTreeMap;
 
 /// The changes invented format 13 makes to format 12's source, each a text found once in it.
@@ -82,6 +82,7 @@ fn plan_12(steps: &'static [(u32, Step)]) -> Plan<'static> {
         version: 12,
         shape: expected(),
         published: PUBLISHED,
+        drafts: DRAFTS,
         steps,
     }
 }
@@ -92,8 +93,25 @@ fn plan_13(steps: &'static [(u32, Step)]) -> Plan<'static> {
         version: 13,
         shape: shape_13(),
         published: PUBLISHED,
+        drafts: DRAFTS,
         steps,
     }
+}
+
+/// A store loaded from `dump`, with its `-wal` and `-shm` beside it as a writer leaves them.
+fn store_from(dump: &str) -> (crate::common::Scratch, std::path::PathBuf) {
+    // Tests side by side can ask for a folder in the same tick of the clock.
+    static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = crate::common::Scratch::new(&format!("migrate-{made}"));
+    let path = dir.join("store.db");
+    super::published::loaded(dump, &path);
+    // With its `-wal` and `-shm` beside it, as the release's writers keep them.
+    let conn = writer(&path).unwrap();
+    conn.query_row("PRAGMA journal_mode", [], |_| Ok(()))
+        .unwrap();
+    drop(conn);
+    (dir, path)
 }
 
 /// A store of format 11 as release 0.4.0 made it: its fixture (`published::FORMAT_11`), with
@@ -101,18 +119,13 @@ fn plan_13(steps: &'static [(u32, Step)]) -> Plan<'static> {
 /// findings, two verdicts, the journal, a threat, the event level's record and its cap, and
 /// counters of `event_file` (6), `event_count` (3) and `rule_line` (27) above their largest row.
 pub(crate) fn store_11() -> (crate::common::Scratch, std::path::PathBuf) {
-    // Tests side by side can ask for a folder in the same tick of the clock.
-    static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = crate::common::Scratch::new(&format!("migrate-{made}"));
-    let path = dir.join("store.db");
-    super::published::loaded(super::published::FORMAT_11, &path);
-    // With its `-wal` and `-shm` beside it, as the release's writers keep them.
-    let conn = writer(&path).unwrap();
-    conn.query_row("PRAGMA journal_mode", [], |_| Ok(()))
-        .unwrap();
-    drop(conn);
-    (dir, path)
+    store_from(super::published::FORMAT_11)
+}
+
+/// A store of the pre-release draft of format 12 (`published::format_12_draft`), as commit
+/// `038a537` made it.
+fn store_12_draft() -> (crate::common::Scratch, std::path::PathBuf) {
+    store_from(&super::published::format_12_draft())
 }
 
 /// Each table's columns.
@@ -201,14 +214,17 @@ fn content(path: &Path) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
 }
 
 #[test]
-fn a_published_format_s_shape_never_changes_under_its_number() {
-    // While this build's format is one a release carried, its schema is that release's: a change
-    // of shape raises the format and adds its step.
+fn one_format_number_is_one_schema() {
+    // This build's format is on the list with this build's schema: a change of shape raises the
+    // format and brings its hash, its step and its sample store, in the same change. A schema
+    // changed under its number fails here, and so does a new number that is not on the list.
     let ours: u32 = FORMAT_VERSION.parse().unwrap();
     let published: BTreeMap<u32, &str> = PUBLISHED.iter().copied().collect();
-    if let Some(hashed) = published.get(&ours) {
-        assert_eq!(hash(expected()), *hashed);
-    }
+    assert_eq!(
+        published.get(&ours).copied(),
+        Some(hash(expected()).as_str()),
+        "format {ours} is not on PUBLISHED with this schema"
+    );
     // And every format from the oldest published one to the one before this build's has its step.
     let oldest = *published.keys().next().unwrap();
     for from in oldest..ours {
@@ -664,27 +680,132 @@ fn a_store_replaced_with_an_older_format_after_migration_is_refused_as_moved() {
 #[test]
 fn no_store_of_a_published_format_is_ever_answered_older_format_or_unknown_format() {
     // The response layer moves a store answered `older_format` or `unknown_format` aside; a store
-    // of a format a release carried is migrated or read, never that.
+    // of a format a release carried, or a registered pre-release draft, is migrated or read, never
+    // that.
     for plan in [migrate::this(), plan_13(TO_13)] {
         for (format, _) in plan.published {
+            let dump = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("tests/stores/format-{format}.sql"));
+            let dump = std::fs::read_to_string(&dump).unwrap();
             for (way, opens) in WAYS {
-                let (_dir, path) = store_11();
-                Connection::open(&path)
-                    .unwrap()
-                    .execute(
-                        "UPDATE meta SET value = ?1 WHERE key = 'format_version'",
-                        [format.to_string()],
-                    )
-                    .unwrap();
+                let (_dir, path) = store_from(&dump);
                 if let Err(e) = opens(&path, &plan) {
                     assert!(
                         !matches!(e.code, Code::OlderFormat | Code::UnknownFormat),
-                        "{way}: {e}"
+                        "{format} {way}: {e}"
                     );
                 }
-                assert_eq!(format_of(&path), plan.version.to_string(), "{way}");
+                assert_eq!(format_of(&path), plan.version.to_string(), "{format} {way}");
             }
         }
+        for (way, opens) in WAYS {
+            let (_dir, path) = store_12_draft();
+            opens(&path, &plan).unwrap_or_else(|e| panic!("draft-12 {way}: {e}"));
+            assert_eq!(format_of(&path), plan.version.to_string(), "draft-12 {way}");
+        }
+    }
+}
+
+#[test]
+fn a_store_of_the_format_12_draft_migrates_in_place_once_and_two_commands_meeting_it_migrate_it_once()
+ {
+    let plan = migrate::this();
+    let (_dir, path) = store_12_draft();
+    drop(open(&path).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(differs(expected(), &shape(&conn).unwrap()), None);
+    assert_eq!(format_of(&path), "12");
+    let after_first = content(&path);
+    drop(open(&path).unwrap());
+    assert_eq!(content(&path), after_first);
+    assert_eq!(migrations(&path), ["from format 12 to format 12"]);
+
+    // Calling `migrate::run` again or opening from two threads at once migrates it once.
+    let (_dir, path) = store_12_draft();
+    migrate::run(&path, 12, &plan).unwrap();
+    migrate::run(&path, 12, &plan).unwrap();
+    assert_eq!(migrations(&path).len(), 1);
+    let (_dir, path) = store_12_draft();
+    let both = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        let opens: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    both.wait();
+                    opened(&path, &plan).map(drop).map_err(Outcome::from)
+                })
+            })
+            .collect();
+        for open in opens {
+            open.join().unwrap().unwrap();
+        }
+    });
+    assert_eq!(migrations(&path).len(), 1);
+}
+
+#[test]
+fn a_format_12_draft_with_any_other_difference_is_refused_as_damaged_and_unchanged_on_disk() {
+    // Only the exact registered draft shape in WAL mode with a valid store id is migrated.
+    // Every other difference is refused with today's words and leaves the file byte for byte.
+    for (damage, expected_reason) in [
+        (
+            "CREATE TABLE extra (a TEXT)",
+            "it lacks the index journal_entry_seq",
+        ),
+        (
+            "ALTER TABLE threat ADD COLUMN extra TEXT",
+            "its table threat is not as this format makes it",
+        ),
+        (
+            "PRAGMA journal_mode = delete",
+            "it is in the journal mode \"delete\", not in write-ahead mode",
+        ),
+        (
+            "UPDATE meta SET value = 'not-an-id' WHERE key = 'store_id'",
+            "it has no id of the form Immunity Core gives one",
+        ),
+        (
+            "DROP INDEX assertion_reading",
+            "it lacks the index assertion_reading",
+        ),
+    ] {
+        let (_dir, path) = store_12_draft();
+        writer(&path)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA foreign_keys = OFF; {damage}"))
+            .unwrap();
+        let said = refused(
+            &path,
+            Code::Damaged,
+            &["is damaged", expected_reason, START_OVER],
+        );
+        let damaged = format!("the store at {} is damaged: ", path.display());
+        assert!(said.starts_with(&damaged), "{damage}: {said}");
+        assert_eq!(format_of(&path), "12");
+    }
+}
+
+#[test]
+fn a_format_12_draft_in_a_read_only_folder_is_refused_as_not_writable_and_unchanged() {
+    let plan = migrate::this();
+    let (_dir, path) = store_12_draft();
+    super::wal::shut(&path);
+    let before = as_left(&path);
+    for refused in [
+        read_only(&path, &plan, false).err().unwrap(),
+        read_only(&path, &plan, true).err().unwrap(),
+        lock_run_waiting_with(&path, LOCK_WAIT, &plan)
+            .err()
+            .unwrap(),
+    ] {
+        assert_eq!(refused.code, Code::NotWritable, "{refused}");
+        let said = refused.to_string();
+        assert!(
+            said.contains("is of format 12, which this version migrates to format 12"),
+            "{said}"
+        );
+        assert!(said.contains("Nothing was changed"), "{said}");
+        assert!(as_left(&path) == before);
     }
 }
 
@@ -707,7 +828,14 @@ fn journal_lookups_by_entry_use_journal_entry_seq_without_regressing_per_run_or_
     let (_migrated_dir, migrated_path) = store_11();
     let migrated = open(&migrated_path).unwrap();
 
-    for (label, conn) in [("fresh", &fresh), ("migrated", &migrated)] {
+    let (_draft_dir, draft_path) = store_12_draft();
+    let migrated_draft = open(&draft_path).unwrap();
+
+    for (label, conn) in [
+        ("fresh", &fresh),
+        ("migrated", &migrated),
+        ("migrated-draft", &migrated_draft),
+    ] {
         let by_entry = explain(
             conn,
             "SELECT run_id, at FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1",
