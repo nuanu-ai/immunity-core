@@ -138,6 +138,11 @@ pub fn run(path: &Path, found: u32, plan: &Plan) -> Res<()> {
     let _lock = super::lock_folder_waiting(&crate::home(path), super::LOCK_WAIT)
         .map_err(|e| crate::outcome::of(&e))?
         .ok_or_else(|| Outcome::new(Code::RunLockHeld, ""))?;
+    run_held(path, found, plan)
+}
+
+/// Migrates the store at `path` under the run lock the caller already holds.
+pub(super) fn run_held(path: &Path, found: u32, plan: &Plan) -> Res<()> {
     migrated(path, plan).map_err(|e| told(path, found, plan, &*e).into())
 }
 

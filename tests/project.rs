@@ -614,7 +614,7 @@ fn a_failure_to_answer_is_never_taken_for_an_answer() {
     assert!(
         said.contains("is damaged: it lacks the table")
             && said.contains(
-                "Move the old store aside with its -wal and -shm files or pass another --store"
+                "Run immunity start-over --refused damaged to set this store aside and start a new one; it deletes nothing."
             ),
         "{said}"
     );

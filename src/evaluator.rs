@@ -92,6 +92,7 @@ pub struct Read {
 /// since when it finds the store held, `0` when it does not, each in milliseconds since it started, plus one.
 struct Shared {
     stop: AtomicBool,
+    store_replaced: AtomicBool,
     advanced: AtomicU64,
     waiting: AtomicU64,
     /// Since when, under the run lock, it finds the store held by a writer outside Immunity Core.
@@ -126,12 +127,14 @@ impl Evaluator {
     /// `every`. `tell` is how it tells the watcher's loop.
     pub fn start(
         store: PathBuf,
+        store_id: String,
         root: PathBuf,
         every: Duration,
         tell: impl Fn(Said) -> bool + Send + 'static,
     ) -> std::io::Result<Evaluator> {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
+            store_replaced: AtomicBool::new(false),
             advanced: AtomicU64::new(1),
             waiting: AtomicU64::new(0),
             held: AtomicU64::new(0),
@@ -145,12 +148,18 @@ impl Evaluator {
         let id = (u64::from_ne_bytes(bytes) >> 1) as i64;
         let handle = std::thread::Builder::new()
             .name("evaluator".into())
-            .spawn(move || run(&store, &root, every, id, &theirs, &tell))?;
+            .spawn(move || run(&store, &store_id, &root, every, id, &theirs, &tell))?;
         Ok(Evaluator {
             handle: Some(handle),
             shared,
             id,
         })
+    }
+
+    /// Whether the evaluator saw another store's id at the store's path and stopped without
+    /// writing into it.
+    pub fn store_replaced(&self) -> bool {
+        self.shared.store_replaced.load(Ordering::SeqCst)
     }
 
     /// Which evaluator it is: random, new at each start, and recorded by each of its writes.
@@ -200,6 +209,7 @@ impl Drop for Evaluator {
 /// The evaluator's loop, until it is asked to stop or `tell` says nobody listens.
 fn run(
     store: &Path,
+    store_id: &str,
     root: &Path,
     every: Duration,
     id: i64,
@@ -257,7 +267,7 @@ fn run(
         let matched = reader.matched() > 0 && last_match.is_none_or(|t| t.elapsed() >= GROUP);
         let idle = reader.owed() && (last_write.elapsed() >= IDLE || reader.more());
         if (matched || idle || conclude) && !reader.holds_back() {
-            let wrote = write(store, &mut reader, now, &run_id, conclude, shared);
+            let wrote = write(store, store_id, &mut reader, now, &run_id, conclude, shared);
             let (out, level) = match wrote {
                 Ok(Some(written)) => written,
                 // Another reader read since: the store's frontier is taken and read on from.
@@ -355,6 +365,7 @@ fn connect(store: &Path) -> Result<rusqlite::Connection, crate::outcome::Outcome
 /// to stop. With `conclude`, also the level as the write left it.
 fn write(
     store: &Path,
+    store_id: &str,
     reader: &mut events::Reader,
     now: i64,
     run_id: &str,
@@ -380,6 +391,15 @@ fn write(
                 Ok(tx) => {
                     shared.waiting.store(0, Ordering::SeqCst);
                     shared.held.store(0, Ordering::SeqCst);
+                    match store::id(&tx) {
+                        Ok(id) if id != store_id => {
+                            shared.store_replaced.store(true, Ordering::SeqCst);
+                            shared.stop.store(true, Ordering::SeqCst);
+                            break Ok(None);
+                        }
+                        Ok(_) => {}
+                        Err(e) => break Err(e.to_string()),
+                    }
                     break written(tx, reader, now, run_id, conclude).map_err(|e| e.to_string());
                 }
                 Err(rusqlite::Error::SqliteFailure(e, _))
@@ -602,11 +622,16 @@ mod tests {
             .unwrap()
     }
 
+    fn store_id_of(store: &Path) -> String {
+        store::id(&store::open_read_only(store).unwrap()).unwrap()
+    }
+
     /// Starts an evaluator and waits for it to say it caught up.
     fn started(store: &Path, root: &Path) -> (Evaluator, mpsc::Receiver<Said>) {
         let (tx, rx) = mpsc::channel();
         let e = Evaluator::start(
             store.to_path_buf(),
+            store_id_of(store),
             root.to_path_buf(),
             Duration::from_secs(10),
             move |said| tx.send(said).is_ok(),
@@ -639,9 +664,13 @@ mod tests {
         std::fs::write(root.join(events::LOG).join(NAME), backlog).unwrap();
         let (tx, rx) = mpsc::channel();
         let every = Duration::from_secs(10);
-        let mut e = Evaluator::start(store.clone(), root.clone(), every, move |said| {
-            tx.send(said).is_ok()
-        })
+        let mut e = Evaluator::start(
+            store.clone(),
+            store_id_of(&store),
+            root.clone(),
+            every,
+            move |said| tx.send(said).is_ok(),
+        )
         .unwrap();
         let read = loop {
             if let Said::Concluded(read) = rx.recv_timeout(Duration::from_secs(10)).unwrap() {
@@ -670,9 +699,13 @@ mod tests {
         std::fs::write(root.join(events::LOG).join(NAME), backlog).unwrap();
         let (tx, rx) = mpsc::channel();
         let every = Duration::from_secs(10);
-        let mut e = Evaluator::start(store.clone(), root.clone(), every, move |said| {
-            tx.send(said).is_ok()
-        })
+        let mut e = Evaluator::start(
+            store.clone(),
+            store_id_of(&store),
+            root.clone(),
+            every,
+            move |said| tx.send(said).is_ok(),
+        )
         .unwrap();
         let read = loop {
             if let Said::Concluded(read) = rx.recv_timeout(Duration::from_secs(10)).unwrap() {
@@ -884,6 +917,7 @@ mod tests {
         let of = |started: Instant, advanced: Duration, waiting: Option<Duration>| {
             let shared = Arc::new(Shared {
                 stop: AtomicBool::new(false),
+                store_replaced: AtomicBool::new(false),
                 advanced: AtomicU64::new(advanced.as_millis() as u64 + 1),
                 waiting: AtomicU64::new(waiting.map_or(0, |w| w.as_millis() as u64 + 1)),
                 held: AtomicU64::new(0),
@@ -904,5 +938,43 @@ mod tests {
         let waiting = |s: u64| Some(Duration::from_secs(4000 - s));
         assert!(!of(start, Duration::ZERO, waiting(limit - 60)).stalled(every));
         assert!(of(start, Duration::ZERO, waiting(limit + 60)).stalled(every));
+    }
+
+    #[test]
+    fn an_evaluator_stops_without_writing_when_the_store_id_changes() {
+        let (dir, root, store) = scene("evaluator-new-store-id");
+        let (mut e, _rx) = started(&store, &root);
+        let held = store::lock_run(&store).unwrap().unwrap();
+        // Replace the store with a brand-new store that has a different store_id.
+        let replacement = dir.join("replacement.db");
+        let new_conn = store::open_or_make(&replacement).unwrap();
+        let new_id = store::id(&new_conn).unwrap();
+        drop(new_conn);
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{end}", store.display()));
+            let src = format!("{}{end}", replacement.display());
+            if std::path::Path::new(&src).exists() {
+                std::fs::rename(&src, format!("{}{end}", store.display())).unwrap();
+            }
+        }
+        drop(held);
+        append(&root, HIGH);
+        let t = Instant::now();
+        while !e.store_replaced() {
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "evaluator did not notice new store_id"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        e.stop();
+        // Nothing was written into the new store.
+        let conn = store::open_read_only(&store).unwrap();
+        assert_eq!(store::id(&conn).unwrap(), new_id);
+        let findings: i64 = conn
+            .query_row("SELECT COUNT(*) FROM finding", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(findings, 0);
+        drop(dir);
     }
 }

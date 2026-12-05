@@ -1006,6 +1006,21 @@ pub fn message(
         return Ok(crate::headline::headed(out));
     };
     out.store_id = Some(crate::store::id(conn)?);
+    let history = crate::store::history(conn)?;
+    out.history = Some(v1::StoreHistory {
+        since: history.since,
+        started_over: history.started_over.map(|so| v1::StoreStartedOver {
+            at: so.at,
+            via: crate::contract::value_of::<v1::Via>(so.via.literal()),
+            reason_text: so.reason.as_ref().map(crate::secrets::Text::said),
+            set_aside_text: whole(&so.set_aside),
+            reason_cuts: so
+                .reason
+                .as_ref()
+                .map(crate::answer::reason_cuts)
+                .unwrap_or_default(),
+        }),
+    });
     // Of the same state of the store as what needs a look: the caller reads `state` and this in
     // one transaction.
     out.journal_seq = Some(findings::journal_seq(conn)?);

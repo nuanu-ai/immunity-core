@@ -1,0 +1,242 @@
+//! `immunity start-over`: sets a refused store aside under another name in its folder and makes
+//! a new empty store at the path, recording who decided and why in the new store's `meta` table.
+//!
+//! Nothing is deleted and nothing is carried over. A store that opens, including one migrated
+//! from a published format, is never moved.
+
+use crate::findings::Via;
+use crate::outcome::{Cause as OutcomeCause, Code, Outcome, Recovery};
+use rusqlite::params;
+use std::path::{Path, PathBuf};
+
+/// The four files a store can hold at its path, in the order they leave in step 4: the main file
+/// first so a new store can never meet an old `-wal`, and a store without its `-wal` is never
+/// left at the path.
+const SUFFIXES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
+
+/// The caller's request to start over the store at `path`.
+pub struct Request<'a> {
+    pub path: &'a Path,
+    /// The `outcome` word the person was shown.
+    pub refused: &'a str,
+    pub via: Via,
+    pub reason: Option<&'a str>,
+}
+
+/// What a completed start over left behind and made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Done {
+    pub store_id: String,
+    pub at: i64,
+    /// The file name the refused store was moved to, in the same folder.
+    pub set_aside: String,
+    pub outcome: Code,
+    pub cause: Option<OutcomeCause>,
+}
+
+/// Why `start-over` did not finish.
+#[derive(Debug)]
+pub enum Error {
+    /// The store opens (including after migrating a published older format); nothing was set aside.
+    StoreReadable,
+    /// One of the four target names already exists; nothing was moved.
+    NameTaken(PathBuf),
+    /// Any refusal or failure of the store or lock, answered as it is.
+    Outcome(Outcome),
+    /// A test seam stopped the operation between two steps.
+    #[cfg(test)]
+    Stopped,
+}
+
+/// Stages where a test may intervene or stop to verify crash invariants.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    BeforeLock,
+    BeforeMove,
+    AfterMainMove,
+    AfterMove,
+    AfterMake,
+}
+
+/// Sets the refused store at `req.path` aside and makes a new store with the start-over record.
+pub fn run(req: &Request) -> Result<Done, Error> {
+    execute(
+        req,
+        crate::now_secs(),
+        #[cfg(test)]
+        &mut |_| true,
+    )
+}
+
+/// `run` with an explicit UTC timestamp and a test hook between steps.
+#[cfg(test)]
+pub fn run_at(req: &Request, at: i64, hook: &mut dyn FnMut(Stage) -> bool) -> Result<Done, Error> {
+    execute(req, at, hook)
+}
+
+fn execute(
+    req: &Request,
+    at: i64,
+    #[cfg(test)] hook: &mut dyn FnMut(Stage) -> bool,
+) -> Result<Done, Error> {
+    let first = inspect(req.path, req.refused, false)?;
+    #[cfg(test)]
+    if !hook(Stage::BeforeLock) {
+        return Err(Error::Stopped);
+    }
+    let folder = crate::home(req.path);
+    let _lock = super::lock_folder_waiting(&folder, super::LOCK_WAIT)
+        .map_err(|e| Error::Outcome(crate::outcome::of(&e)))?
+        .ok_or_else(|| Error::Outcome(Outcome::new(Code::RunLockHeld, "")))?;
+    let second = inspect(req.path, req.refused, true)?;
+    if second.code != first.code {
+        return Err(Error::Outcome(second));
+    }
+    let (target, set_aside) = plan_target(req.path, at)?;
+    #[cfg(test)]
+    if !hook(Stage::BeforeMove) {
+        return Err(Error::Stopped);
+    }
+    move_if_present(req.path, &target, SUFFIXES[0])?;
+    #[cfg(test)]
+    if !hook(Stage::AfterMainMove) {
+        return Err(Error::Stopped);
+    }
+    for end in &SUFFIXES[1..] {
+        move_if_present(req.path, &target, end)?;
+    }
+    #[cfg(test)]
+    if !hook(Stage::AfterMove) {
+        return Err(Error::Stopped);
+    }
+    super::make_at(req.path, at).map_err(|e| Error::Outcome(Outcome::from(e)))?;
+    #[cfg(test)]
+    if !hook(Stage::AfterMake) {
+        return Err(Error::Stopped);
+    }
+    finish(req, at, set_aside, second)
+}
+
+/// Whether `word` names an outcome whose recovery is `review_replacement`.
+fn is_replaceable(word: &str) -> bool {
+    [
+        Code::NotAStore,
+        Code::OlderFormat,
+        Code::UnknownFormat,
+        Code::Damaged,
+    ]
+    .into_iter()
+    .any(|code| code.literal() == word)
+}
+
+/// Step 1 (with `held = false`) and the re-check in step 2 (with `held = true`, under the folder
+/// lock). A readable store (including one migrated from a published older format) ends with
+/// `StoreReadable`. An absent main file with orphan `-wal`, `-shm` or `-journal` files beside it
+/// is accepted for any `review_replacement` outcome so an interrupted start over finishes when
+/// run again with the same command.
+fn inspect(path: &Path, refused: &str, held: bool) -> Result<Outcome, Error> {
+    let read = if held {
+        super::read_held(path, &super::migrate::this())
+    } else {
+        super::read(path, |_| Ok(()))
+    };
+    match read {
+        Ok(()) => Err(Error::StoreReadable),
+        Err(o) if o.code == Code::NoStore => {
+            if let Err(e) = super::no_journal(path).and_then(|()| super::no_orphan_wal(path)) {
+                let sidecar = Outcome::from(e);
+                if is_replaceable(refused) {
+                    Ok(sidecar)
+                } else {
+                    Err(Error::Outcome(sidecar))
+                }
+            } else {
+                Err(Error::Outcome(o))
+            }
+        }
+        Err(o) => {
+            if o.code.recovery() == Some(Recovery::ReviewReplacement) && o.code.literal() == refused
+            {
+                Ok(o)
+            } else {
+                Err(Error::Outcome(o))
+            }
+        }
+    }
+}
+
+/// Step 3: picks `<name>.aside-<YYYYMMDDTHHMMSSZ>` in the store's folder and verifies that none
+/// of the four names it may need is taken.
+fn plan_target(path: &Path, at: i64) -> Result<(PathBuf, String), Error> {
+    let stamp = crate::view::iso(at).replace(['-', ':'], "");
+    let target = super::ended(path, &format!(".aside-{stamp}"));
+    let set_aside = target
+        .file_name()
+        .ok_or_else(|| {
+            Error::Outcome(Outcome::new(
+                Code::Failed,
+                format!("the store path has no file name: {}", path.display()),
+            ))
+        })?
+        .to_string_lossy()
+        .into_owned();
+    for end in SUFFIXES {
+        let candidate = super::ended(&target, end);
+        if super::exists(&candidate).map_err(Error::Outcome)? {
+            return Err(Error::NameTaken(candidate));
+        }
+    }
+    Ok((target, set_aside))
+}
+
+/// Renames one file of the store (main file or sidecar `end`) if it is present.
+fn move_if_present(path: &Path, target: &Path, end: &str) -> Result<(), Error> {
+    let src = super::ended(path, end);
+    if super::exists(&src).map_err(Error::Outcome)? {
+        let dst = super::ended(target, end);
+        std::fs::rename(&src, &dst).map_err(|e| {
+            Error::Outcome(Outcome::of_io(
+                Code::Io,
+                &e,
+                format!("cannot move {} to {}: {e}", src.display(), dst.display()),
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+/// Second half of step 5: writes the start-over record into the new store's `meta` table in one
+/// transaction and returns the new store's id.
+fn finish(req: &Request, at: i64, set_aside: String, refused: Outcome) -> Result<Done, Error> {
+    let mut conn = super::opened(req.path, &super::migrate::this())
+        .map_err(|e| Error::Outcome(Outcome::from(e)))?;
+    let tx = conn
+        .transaction()
+        .map_err(|e| Error::Outcome(Outcome::from(e)))?;
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES
+             ('started_over_at', ?1),
+             ('started_over_set_aside', ?2),
+             ('started_over_via', ?3)",
+        params![at.to_string(), set_aside, req.via.literal()],
+    )
+    .map_err(|e| Error::Outcome(Outcome::from(e)))?;
+    if let Some(reason) = req.reason {
+        let kept = crate::secrets::Text::source(reason).store();
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('started_over_reason', ?1)",
+            [kept],
+        )
+        .map_err(|e| Error::Outcome(Outcome::from(e)))?;
+    }
+    let store_id = super::id(&tx).map_err(|e| Error::Outcome(Outcome::from(e)))?;
+    tx.commit().map_err(|e| Error::Outcome(Outcome::from(e)))?;
+    Ok(Done {
+        store_id,
+        at,
+        set_aside,
+        outcome: refused.code,
+        cause: refused.cause,
+    })
+}

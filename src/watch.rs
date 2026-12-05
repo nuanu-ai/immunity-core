@@ -356,6 +356,10 @@ pub fn watch(args: &WatchArgs) -> ExitCode {
     if let Err(e) = store::make_if_absent(&args.store) {
         return unreadable(crate::outcome::of(&*e));
     }
+    let store_id = match store::read(&args.store, |c| Ok(store::id(c)?)) {
+        Ok(id) => id,
+        Err(o) => return unreadable(o),
+    };
     let checks = if args.background {
         let binary = match std::env::current_exe() {
             Ok(binary) => binary,
@@ -390,6 +394,7 @@ pub fn watch(args: &WatchArgs) -> ExitCode {
         unwatched: None,
         heartbeat,
         core,
+        store_id,
         left: false,
         parsed: Default::default(),
         evaluator: None,
@@ -517,7 +522,9 @@ struct Watcher<'a> {
     /// The file the job's watcher was started from; `None` for any other watcher, and when it
     /// could not be looked at.
     core: Option<Core>,
-    /// Whether the watcher is leaving because that file was replaced.
+    /// The id of the store this watcher started with.
+    store_id: String,
+    /// Whether the watcher is leaving because its core or its store was replaced.
     left: bool,
     /// What Git parsed of the configuration files in the last pass that read them.
     parsed: crate::git_hooks::Parsed,
@@ -561,6 +568,12 @@ fn identity(m: &std::fs::Metadata) -> (u64, u64) {
 /// not a new core: launchd would have nothing to start again.
 fn replaced(started: (u64, u64), now: std::io::Result<std::fs::Metadata>) -> bool {
     now.is_ok_and(|m| identity(&m) != started)
+}
+
+/// Whether the store's path holds another store than the one this watcher started with, by its
+/// `store_id`. Nothing there, or a store that cannot be read, is not another store.
+fn store_id_changed(started: &str, now: Option<String>) -> bool {
+    now.is_some_and(|id| id != started)
 }
 
 /// What a watcher's lock file says of it: it has not completed its first reading; it has, its
@@ -1078,6 +1091,9 @@ impl Watcher<'_> {
             }
             if alive <= now {
                 alive = now + self.args.alive_every;
+                if self.check_store_replaced() {
+                    return;
+                }
                 if !emit(&line("alive", json!({}))) {
                     return;
                 }
@@ -1237,12 +1253,18 @@ impl Watcher<'_> {
             }
             // Waits a little each time.
             if let Some(lock) = store::lock_run(&self.args.store)? {
+                if self.check_store_replaced() {
+                    return Ok(None);
+                }
                 self.heartbeat.waiting(None);
                 self.mark_pending();
                 return Ok(Some(lock));
             }
             if alive <= Instant::now() {
                 alive = Instant::now() + self.args.alive_every;
+                if self.check_store_replaced() {
+                    return Ok(None);
+                }
                 if !emit(&line("alive", json!({}))) {
                     return Ok(None);
                 }
@@ -1315,6 +1337,28 @@ impl Watcher<'_> {
         true
     }
 
+    /// Checks whether the store's path holds another store than the one this watcher started
+    /// with, by `store_id`. Once it does, the watcher leaves with a line on stderr and the login
+    /// job starts it again on the new store.
+    fn check_store_replaced(&mut self) -> bool {
+        if self.left {
+            return true;
+        }
+        if store_id_changed(&self.store_id, store::id_if_current(&self.args.store)) {
+            self.leave_for_new_store();
+            return true;
+        }
+        false
+    }
+
+    fn leave_for_new_store(&mut self) {
+        self.left = true;
+        eprintln!(
+            "immunity watch: the store at {} was replaced by another store; it leaves",
+            self.args.store.display()
+        );
+    }
+
     /// One sample under the run lock: how many findings it opened and how many things need a
     /// look after it. `None` when the watcher was stopped while it waited for the lock.
     fn sample(&mut self) -> Result<Option<(usize, usize)>, Box<dyn Error>> {
@@ -1337,6 +1381,7 @@ impl Watcher<'_> {
         let tx = self.tx.clone();
         let started = crate::evaluator::Evaluator::start(
             self.args.store.clone(),
+            self.store_id.clone(),
             self.args.system_root.clone(),
             self.args.events_every,
             move |said| tx.send(Msg::Evaluated(said)).is_ok(),
@@ -1358,6 +1403,14 @@ impl Watcher<'_> {
     /// `events` until it advances again; one whose thread ended is started again. `false` when
     /// stdout is gone.
     fn evaluator_alive(&mut self) -> bool {
+        if self
+            .evaluator
+            .as_ref()
+            .is_some_and(crate::evaluator::Evaluator::store_replaced)
+        {
+            self.leave_for_new_store();
+            return false;
+        }
         if self.evaluator.as_ref().is_none_or(|e| e.finished()) {
             self.evaluator = None;
             self.evaluate();
@@ -2483,6 +2536,13 @@ mod tests {
         assert!(!replaced(started, Err(denied)));
     }
 
+    #[test]
+    fn a_watcher_s_store_is_replaced_only_when_the_path_holds_another_store_id() {
+        assert!(!store_id_changed("aaa", Some("aaa".to_string())));
+        assert!(store_id_changed("aaa", Some("bbb".to_string())));
+        assert!(!store_id_changed("aaa", None));
+    }
+
     /// The status says a watcher is restarting on a new core only from the line a watcher that
     /// left for one wrote, while no watcher holds the store, and not for long.
     #[test]
@@ -2903,6 +2963,7 @@ mod tests {
             unwatched: None,
             heartbeat,
             core: None,
+            store_id: store::id_if_current(&args.store).unwrap_or_default(),
             left: false,
             parsed: Default::default(),
             evaluator: None,

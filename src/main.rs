@@ -127,6 +127,16 @@ enum Cmd {
     Matches(matches::MatchesArgs),
     Verdict(verdict::VerdictArgs),
     Service(service::ServiceArgs),
+    StartOver(StartOverArgs),
+}
+
+/// `immunity start-over`: sets a refused store aside and makes a new empty store at the path.
+struct StartOverArgs {
+    store: PathBuf,
+    refused: String,
+    via: findings::Via,
+    reason: Option<String>,
+    form: answer::Form,
 }
 
 /// `immunity rules`: the shipped rules with what the store says they did, or with `over_log` a
@@ -688,6 +698,39 @@ fn parse_args(
                 input,
             }))
         }
+        "start-over" => {
+            let (mut refused, mut via, mut reason) = (None, None, None);
+            options.read(it, |arg, it| {
+                match arg.as_str() {
+                    "--refused" => once(&mut refused, it, &arg)?,
+                    "--via" => via = Some(via_start_over_once(via, it, &arg)?),
+                    "--reason" => reason = Some(value(it, &arg)?),
+                    _ => return Err(format!("unexpected argument: {arg}")),
+                }
+                Ok(())
+            })?;
+            let Some(refused) = refused else {
+                return Err(
+                    "immunity start-over needs the refusal outcome: --refused <outcome>"
+                        .to_string(),
+                );
+            };
+            let blank = reason.as_deref().is_none_or(|r| r.trim().is_empty());
+            if via == Some(findings::Via::Agent) && blank {
+                return Err(
+                    "a start over through an agent needs the reason the person agreed to: --reason <text>"
+                        .to_string(),
+                );
+            }
+            let reason = reason.filter(|r| !r.trim().is_empty());
+            Ok(Cmd::StartOver(StartOverArgs {
+                store: options.store()?,
+                refused,
+                via: via.unwrap_or(findings::Via::Command),
+                reason,
+                form: options.form(),
+            }))
+        }
         _ => Err(format!("unknown command: {cmd}")),
     }
 }
@@ -755,6 +798,24 @@ fn via_once(
     arg: &str,
 ) -> Result<findings::Via, String> {
     let via = via_value(it, arg)?;
+    if before.is_some() {
+        return Err(format!("{arg} is given once"));
+    }
+    Ok(via)
+}
+
+/// The value of `--via` for `immunity start-over`, given once: `app`, `agent` or `command`.
+fn via_start_over_once(
+    before: Option<findings::Via>,
+    it: &mut impl Iterator<Item = String>,
+    arg: &str,
+) -> Result<findings::Via, String> {
+    let via = match value(it, arg)?.as_str() {
+        "app" => findings::Via::App,
+        "agent" => findings::Via::Agent,
+        "command" => findings::Via::Command,
+        _ => return Err("--via takes app, agent or command".to_string()),
+    };
     if before.is_some() {
         return Err(format!("{arg} is given once"));
     }
@@ -850,6 +911,7 @@ fn main() -> ExitCode {
                 Some("sample") => Some("immunity sample --json"),
                 Some("on") => Some("immunity on --json"),
                 Some("off") => Some("immunity off --json"),
+                Some("start-over") => Some("immunity start-over --refused <outcome> --json"),
                 _ => None,
             };
             // For a person, the cause and the command as typed in its right form, never the whole
@@ -912,6 +974,7 @@ fn main() -> ExitCode {
         Cmd::Matches(args) => return matches::matches_cmd(&args),
         Cmd::Verdict(args) => return verdict::verdict_cmd(&args),
         Cmd::Service(args) => return service::service_cmd(&args),
+        Cmd::StartOver(args) => return start_over_cmd(&args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -1033,6 +1096,62 @@ fn sample_cmd(args: &SampleArgs) -> ExitCode {
 }
 
 // ---- End of `immunity sample`. ----
+
+fn start_over_cmd(args: &StartOverArgs) -> ExitCode {
+    let req = store::start_over::Request {
+        path: &args.store,
+        refused: &args.refused,
+        via: args.via,
+        reason: args.reason.as_deref(),
+    };
+    let example = "immunity start-over --refused <outcome> --json";
+    match store::start_over::run(&req) {
+        Ok(done) => {
+            let m = contract::v1::StartedOver {
+                format: 1,
+                answered_at: now_secs(),
+                store_id: Some(done.store_id),
+                at: done.at,
+                set_aside_text: known::whole(&done.set_aside),
+                outcome: done.outcome.literal().to_string(),
+                cause: done.cause.map(|c| c.literal().to_string()),
+            };
+            answer::print("start-over", args.form, &m, |m| {
+                after_run::started_over(m, &screen::Screen::of_stdout())
+            })
+        }
+        Err(store::start_over::Error::StoreReadable) => answer::fail(
+            "start-over",
+            args.form,
+            answer::error(
+                "store_readable",
+                "the store is readable; nothing was set aside",
+                "immunity status --json",
+                &args.store.display().to_string(),
+            ),
+            EXIT_USAGE,
+        ),
+        Err(store::start_over::Error::NameTaken(taken)) => answer::fail(
+            "start-over",
+            args.form,
+            answer::error(
+                "command_failed",
+                "the set-aside name is already taken; nothing was moved",
+                example,
+                &taken.display().to_string(),
+            ),
+            1,
+        ),
+        Err(store::start_over::Error::Outcome(o)) => answer::fail(
+            "start-over",
+            args.form,
+            o.error("start-over", example),
+            o.exit(),
+        ),
+        #[cfg(test)]
+        Err(store::start_over::Error::Stopped) => ExitCode::FAILURE,
+    }
+}
 
 /// The event level at a full run: program starts as Apple's eslogger recorded them, judged by
 /// the published rules, see `events.rs`. A reading that failed is coverage with its reason,

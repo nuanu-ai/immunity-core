@@ -1704,6 +1704,22 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
     let mut lines: Vec<(&str, String, Style)> = Vec::new();
     let store = s.store.clone().unwrap_or_default();
     lines.push(("Store", Name::given(&store.path_text).bare(), PLAIN));
+    if let Some(so) = s.history.as_ref().and_then(|h| h.started_over.as_ref()) {
+        let via = match v1::Via::try_from(so.via).ok() {
+            Some(v1::Via::Agent) => " through an agent",
+            Some(v1::Via::App) => " in the app",
+            _ => "",
+        };
+        lines.push((
+            "History",
+            format!(
+                "starts {}, started over{via}; earlier store kept as {}",
+                screen.time(so.at, now),
+                Name::given(&so.set_aside_text).quoted()
+            ),
+            PLAIN,
+        ));
+    }
     match &s.last_run {
         None => lines.push(("Last run", "none has started".to_string(), YELLOW)),
         Some(l) => match l.finished_at {
@@ -5171,6 +5187,42 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn status_coverage_shows_a_start_over_on_one_line_short_status_leaves_it_out_and_headline_ignores_it()
+     {
+        let mut s = calm_status();
+        s.history = Some(v1::StoreHistory {
+            since: Some(CHECKED),
+            started_over: Some(v1::StoreStartedOver {
+                at: CHECKED,
+                via: v1::Via::Agent as i32,
+                reason_text: Some("invented: owner agreed".to_string()),
+                set_aside_text: "store.db.aside-20261115T000000Z".to_string(),
+                reason_cuts: Vec::new(),
+            }),
+        });
+        let headed = crate::headline::headed(s);
+        assert_eq!(headed.headline, v1::Headline::Calm as i32);
+        assert!(headed.headline_because.is_empty());
+        let short = status(&headed, &Screen::pipe(), false);
+        assert!(!short.contains("History"), "{short}");
+        assert!(!short.contains("started over"), "{short}");
+        let cov = status(&headed, &Screen::pipe(), true);
+        assert!(cov.contains("History"), "{cov}");
+        assert!(cov.contains("started over"), "{cov}");
+        assert!(cov.contains("through an agent"), "{cov}");
+        assert!(cov.contains("store.db.aside-20261115T000000Z"), "{cov}");
+        let mut app = headed;
+        app.history
+            .as_mut()
+            .unwrap()
+            .started_over
+            .as_mut()
+            .unwrap()
+            .via = v1::Via::App as i32;
+        assert!(status(&app, &Screen::pipe(), true).contains("in the app"));
+    }
+
     /// The JSON of the status above, as this build gives it and gave it before its text changed.
-    const JSON_GOLDEN: &str = r#"{"format":0,"answered_at":1794807960,"store_id":null,"running":false,"store":null,"cannot_judge":[],"rules":null,"watching":{"since_at":null,"last_read_at":null,"failed":[{"what":"read","at":1794807780,"detail_text":"busy"}],"cannot_see":[]},"this_mac":{"state":"watched","live":true,"checked_at":1794807780,"live_read_at":null,"watched":[],"fresh":true,"stale_reason":null,"fresh_for_seconds":0,"id_text":null,"name_text":null,"latest_sample":null},"event_level":null,"not_covered":[{"id":"could-not-read","who":"nothing","scope":"","kind":"","title":"1 thing.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["~/a"],"holds_on":"this_mac","examples":[{"name_text":"~/a","reason_text":null}],"class":"failed","fault":true,"watched_kinds":[]},{"id":"not-understood","who":"nothing","scope":"","kind":"","title":"Some files.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["x.lock"],"holds_on":"this_mac","examples":[{"name_text":"x.lock","reason_text":null}],"class":"no_reader","fault":false,"watched_kinds":[]}],"last_run":null,"last_finished_run":null,"estate":null,"watched":null,"threats":null,"vulnerability_data":null,"vulnerabilities":null,"integrity":null,"no_reader_for":null,"coverage":null,"needs_a_look":{"items":[],"total":0,"urgent_total":0,"by_rule":[],"grouped_total":null,"urgent_grouped_total":null},"answers_note":"","answered_outside_app":null,"statements_outside_app":null,"not_computed":[],"journal_seq":null,"login_job_installed":null,"watcher_restarting_since_at":null,"turned_on_at":null,"turned_off_at":null,"turned_on_latest":null,"check_stage":null,"check_stage_started_at":null,"headline":"in_part","headline_because":["watcher","not_covered"]}"#;
+    const JSON_GOLDEN: &str = r#"{"format":0,"answered_at":1794807960,"store_id":null,"running":false,"store":null,"cannot_judge":[],"rules":null,"watching":{"since_at":null,"last_read_at":null,"failed":[{"what":"read","at":1794807780,"detail_text":"busy"}],"cannot_see":[]},"this_mac":{"state":"watched","live":true,"checked_at":1794807780,"live_read_at":null,"watched":[],"fresh":true,"stale_reason":null,"fresh_for_seconds":0,"id_text":null,"name_text":null,"latest_sample":null},"event_level":null,"not_covered":[{"id":"could-not-read","who":"nothing","scope":"","kind":"","title":"1 thing.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["~/a"],"holds_on":"this_mac","examples":[{"name_text":"~/a","reason_text":null}],"class":"failed","fault":true,"watched_kinds":[]},{"id":"not-understood","who":"nothing","scope":"","kind":"","title":"Some files.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["x.lock"],"holds_on":"this_mac","examples":[{"name_text":"x.lock","reason_text":null}],"class":"no_reader","fault":false,"watched_kinds":[]}],"last_run":null,"last_finished_run":null,"estate":null,"watched":null,"threats":null,"vulnerability_data":null,"vulnerabilities":null,"integrity":null,"no_reader_for":null,"coverage":null,"needs_a_look":{"items":[],"total":0,"urgent_total":0,"by_rule":[],"grouped_total":null,"urgent_grouped_total":null},"answers_note":"","answered_outside_app":null,"statements_outside_app":null,"not_computed":[],"journal_seq":null,"login_job_installed":null,"watcher_restarting_since_at":null,"turned_on_at":null,"turned_off_at":null,"turned_on_latest":null,"check_stage":null,"check_stage_started_at":null,"headline":"in_part","headline_because":["watcher","not_covered"],"history":null}"#;
 }

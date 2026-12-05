@@ -499,6 +499,36 @@ pub fn sample(m: &v1::Sample, screen: &Screen) -> String {
     screen::joined(&out)
 }
 
+/// `immunity start-over` for a person: the new store id, what the old store was moved to, and the
+/// refusal that led to it.
+pub fn started_over(m: &v1::StartedOver, screen: &Screen) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let when = screen.time(m.at, m.answered_at);
+    out.extend(screen.headline("✓ Started a new store", GREEN.bold(), Some(&when)));
+    out.push(String::new());
+    let refused = match m.cause.as_deref() {
+        Some(cause) => format!("{} ({cause})", m.outcome),
+        None => m.outcome.clone(),
+    };
+    let set_aside = Name::given(&m.set_aside_text).bare();
+    let store_id = m.store_id.as_deref().unwrap_or_default();
+    let list: [Step; 3] = [
+        (true, "Set aside", &set_aside, PLAIN),
+        (true, "New store id", store_id, PLAIN),
+        (false, "Refused as", &refused, PLAIN),
+    ];
+    steps(screen, &mut out, &list);
+    out.push(String::new());
+    out.extend(screen.para(
+        2,
+        "The earlier store was set aside and nothing was deleted. This store starts with no history.",
+        PLAIN,
+    ));
+    out.push(String::new());
+    out.push(screen.next("immunity run", "runs the first check on the new store"));
+    screen::joined(&out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1400,5 +1430,40 @@ mod tests {
         assert_eq!(duration(3600), "1 h 0 min");
         assert_eq!(duration(3600 + 600), "1 h 10 min");
         assert_eq!(duration(-3), "0 s");
+    }
+
+    #[test]
+    fn started_over_says_what_was_set_aside_and_escapes_hostile_text() {
+        let m = v1::StartedOver {
+            format: 1,
+            answered_at: 1_795_000_000,
+            store_id: Some("0123456789abcdef0123456789abcdef".to_string()),
+            at: 1_795_000_000,
+            set_aside_text: format!("store.db.aside-{HOSTILE}"),
+            outcome: "older_format".to_string(),
+            cause: Some("rollback_journal_present".to_string()),
+        };
+        for screen in [Screen::pipe(), Screen::terminal(80, true)] {
+            let text = started_over(&m, &screen);
+            assert_styles_own(&text, screen.colour, "started_over");
+            assert_eq!(
+                visible_lines(&text)
+                    .into_iter()
+                    .filter(|l| l.trim_start().starts_with("→ immunity run"))
+                    .count(),
+                1,
+                "{text}"
+            );
+            assert!(
+                !visible_lines(&text)
+                    .into_iter()
+                    .any(|l| l.trim_start().starts_with("✓ Nothing")),
+                "{text}"
+            );
+            assert!(text.contains("Started a new store"), "{text}");
+            assert!(text.contains("older_format"), "{text}");
+            assert!(text.contains("rollback_journal_present"), "{text}");
+            assert!(text.contains(r"\u{1b}[31m"), "{text}");
+        }
     }
 }

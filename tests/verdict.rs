@@ -3220,7 +3220,7 @@ fn verdict_and_run_refuse_a_store_of_another_format_in_one_wording_and_leave_it_
         &["is from an older format (8)", START_OVER],
         Some(&[
             "error: this store was made by another build of Immunity Core",
-            "It was left unchanged. Move it aside with its -wal and -shm files or pass another --store;",
+            "It was left unchanged. Run immunity start-over --refused older_format to set this store aside and start a new one; it deletes nothing. Or pass another --store.",
         ]),
     );
 }
@@ -3337,9 +3337,8 @@ fn a_command_that_only_reads_changes_not_a_byte_of_a_store_of_its_format() {
 }
 
 /// What every refusal of a store ends with, older and damaged alike.
-const START_OVER: &str = "Nothing was changed. Move the old store aside with its -wal and -shm \
-                          files or pass another --store; the next run starts a store from the \
-                          beginning.";
+const START_OVER: &str = "Nothing was changed. Run immunity start-over to set the store aside and \
+                          start a new one; it deletes nothing. Or pass another --store.";
 
 /// A store with a finding of the response layer open and a finding the person saw, kept as it
 /// was so that each damage starts from it.

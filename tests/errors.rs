@@ -195,7 +195,7 @@ fn a_failure_has_the_documented_json_and_protobuf_fields() {
         (
             &["status"],
             &older,
-            r#"{"operation":"status","ok":false,"errors":[{"code":"store_unreadable","message":"the store is of an older format this build does not read; nothing was changed","example":"immunity status --json --store <file>","detail_text":"the store at <dir>/older.db is from an older format (5); this version uses format 12 and does not migrate a store of format 5. Nothing was changed. Move the old store aside with its -wal and -shm files or pass another --store; the next run starts a store from the beginning.","ids_text":[],"outcome":"older_format","cause":null,"recovery":"review_replacement"}]}"#,
+            r#"{"operation":"status","ok":false,"errors":[{"code":"store_unreadable","message":"the store is of an older format this build does not read; nothing was changed","example":"immunity status --json --store <file>","detail_text":"the store at <dir>/older.db is from an older format (5); this version uses format 12 and does not migrate a store of format 5. Nothing was changed. Run immunity start-over to set the store aside and start a new one; it deletes nothing. Or pass another --store.","ids_text":[],"outcome":"older_format","cause":null,"recovery":"review_replacement"}]}"#,
         ),
         (
             &["findings", "--frob"],
@@ -326,9 +326,9 @@ fn a_store_another_process_holds_is_one_to_ask_again_in_every_form_and_never_unr
 const NO_STORE: &str = "there is no store here yet";
 const NO_STORE_FIX: &str = "immunity run makes one, or immunity on, which also keeps it checked.";
 const OTHER_FORMAT: &str = "error: this store was made by another build of Immunity Core";
-const OTHER_FORMAT_FIX: &str = "  It was left unchanged. Move it aside with its -wal and -shm \
-                                files or pass another --store; the next check starts one from \
-                                the beginning.";
+const OTHER_FORMAT_FIX: &str = "  It was left unchanged. Run immunity start-over --refused \
+                                older_format to set this store aside and start a new one; it \
+                                deletes nothing. Or pass another --store.";
 
 #[test]
 fn no_store_and_a_store_of_another_format_are_worded_once_across_every_command() {
