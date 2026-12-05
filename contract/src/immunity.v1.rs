@@ -4580,6 +4580,18 @@ pub struct CheckMark {
     /// Absent while it has not finished: it runs, or it died and nothing it read is in the store.
     #[prost(int64, optional, tag = "3")]
     pub finished_at: ::core::option::Option<i64>,
+    /// The stage the check noted last and when that stage began, read from the file the check left
+    /// once no process holds its lock. Present only on `Status.last_run` for a check that did not
+    /// finish and does not run; absent when it left no readable stage, and never a guess.
+    /// Since 1.50.0.
+    #[prost(enumeration = "CheckStage", optional, tag = "4")]
+    #[serde(
+        serialize_with = "crate::optional_enum_name::<CheckStage, _>",
+        deserialize_with = "crate::optional_enum_from_name::<CheckStage, _>"
+    )]
+    pub stopped_in: ::core::option::Option<i32>,
+    #[prost(int64, optional, tag = "5")]
+    pub stopped_in_since: ::core::option::Option<i64>,
 }
 /// What the latest check that finished counted.
 #[derive(serde::Serialize, serde::Deserialize)]

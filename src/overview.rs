@@ -457,10 +457,13 @@ fn faults(s: &v1::Status, screen: &Screen, with_causes: bool) -> Vec<Fault> {
         .as_ref()
         .filter(|l| l.finished_at.is_none() && !s.running)
     {
+        let tail = stage_words(l.stopped_in)
+            .map(|where_| format!(" (last noted: {where_})"))
+            .unwrap_or_default();
         out.push(
             Fault::new(format!(
-                "The check started {} did not finish",
-                screen.time(l.started_at, now)
+                "The check started {} did not finish{tail}",
+                screen.time(l.started_at, now),
             ))
             .run("immunity run"),
         );
@@ -1228,22 +1231,27 @@ fn unfinished(s: &v1::Status, screen: &Screen, started_at: i64) -> (String, Styl
     (said, YELLOW)
 }
 
+/// A check stage as a person reads it; `None` for `UNSPECIFIED` or a stage this build cannot name.
+fn stage_words(stage: Option<i32>) -> Option<&'static str> {
+    use v1::CheckStage as C;
+    match stage.and_then(|v| C::try_from(v).ok()) {
+        Some(C::Downloading) => Some("downloading vulnerability data"),
+        Some(C::Packages) => Some("reading packages and servers"),
+        Some(C::Projects) => Some("looking for projects"),
+        Some(C::Lockfiles) => Some("reading lockfiles"),
+        Some(C::Places) => Some("reading what runs by itself"),
+        Some(C::Software) => Some("looking for software changed in place"),
+        Some(C::Events) => Some("reading events"),
+        Some(C::Saving) => Some("matching and saving"),
+        Some(C::Unspecified) | None => None,
+    }
+}
+
 /// The stage the running check noted and for how long, such as "reading events for 3 min";
 /// `None` for a stage this build cannot name or one without its time.
 fn stage(s: &v1::Status, screen: &Screen) -> Option<String> {
-    use v1::CheckStage as C;
-    let words = match s.check_stage.and_then(|v| C::try_from(v).ok()) {
-        Some(C::Downloading) => "downloading vulnerability data",
-        Some(C::Packages) => "reading packages and servers",
-        Some(C::Projects) => "looking for projects",
-        Some(C::Lockfiles) => "reading lockfiles",
-        Some(C::Places) => "reading what runs by itself",
-        Some(C::Software) => "looking for software changed in place",
-        Some(C::Events) => "reading events",
-        Some(C::Saving) => "matching and saving",
-        Some(C::Unspecified) | None => "",
-    };
-    let at = s.check_stage_started_at.filter(|_| !words.is_empty())?;
+    let words = stage_words(s.check_stage)?;
+    let at = s.check_stage_started_at?;
     Some(format!("{words} {}", screen.since(at, s.answered_at)))
 }
 
@@ -2411,6 +2419,7 @@ pub(crate) mod tests {
                 id: "run-2".to_string(),
                 started_at: NOW - 600,
                 finished_at: None,
+                ..Default::default()
             }),
             running: false,
             last_finished_run: Some(v1::FinishedCheck {
@@ -2418,6 +2427,7 @@ pub(crate) mod tests {
                     id: "run-1".to_string(),
                     started_at: CHECKED - 30,
                     finished_at: Some(CHECKED),
+                    ..Default::default()
                 }),
                 readings: Some(v1::CheckReadings {
                     partial: 1_234_567,
@@ -3611,6 +3621,7 @@ pub(crate) mod tests {
             id: "run-3".to_string(),
             started_at: NOW - 600,
             finished_at: None,
+            ..Default::default()
         });
         let said = format!(
             "! The check started {} did not finish   immunity run",
@@ -4502,6 +4513,7 @@ pub(crate) mod tests {
             id: "run-1".to_string(),
             started_at: NOW - 120,
             finished_at: None,
+            ..Default::default()
         });
         s.last_finished_run = None;
         s.this_mac.as_mut().unwrap().checked_at = None;
@@ -4852,6 +4864,49 @@ pub(crate) mod tests {
             ..Default::default()
         };
         assert!(!findings(&only_present, false, &Screen::pipe()).contains("project deleted"));
+    }
+
+    #[test]
+    fn an_unfinished_check_fault_line_says_the_stage_from_check_mark_fields_alone() {
+        let when = view::utc(NOW - 600);
+        let check_line = |stopped_in: Option<i32>| {
+            let mut s = calm_status();
+            // No watcher failure is present: the fault line comes from `CheckMark` alone.
+            s.watching.as_mut().unwrap().failed.clear();
+            s.last_run = Some(v1::CheckMark {
+                id: "run-2".to_string(),
+                started_at: NOW - 600,
+                finished_at: None,
+                stopped_in,
+                stopped_in_since: stopped_in.map(|_| NOW - 500),
+            });
+            let text = status(&s, &Screen::pipe(), false);
+            fault_lines_of(&text).into_iter().next().unwrap()
+        };
+        assert_eq!(
+            check_line(None),
+            format!("! The check started {when} did not finish   immunity run")
+        );
+        assert_eq!(
+            check_line(Some(v1::CheckStage::Unspecified as i32)),
+            format!("! The check started {when} did not finish   immunity run")
+        );
+        assert_eq!(
+            check_line(Some(99)),
+            format!("! The check started {when} did not finish   immunity run")
+        );
+        assert_eq!(
+            check_line(Some(v1::CheckStage::Lockfiles as i32)),
+            format!(
+                "! The check started {when} did not finish (last noted: reading lockfiles)   immunity run"
+            )
+        );
+        assert_eq!(
+            check_line(Some(v1::CheckStage::Events as i32)),
+            format!(
+                "! The check started {when} did not finish (last noted: reading events)   immunity run"
+            )
+        );
     }
 
     /// The JSON of the status above, as this build gives it and gave it before its text changed.

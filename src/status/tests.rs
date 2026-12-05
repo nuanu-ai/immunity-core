@@ -394,3 +394,305 @@ fn state_and_message_derive_needs_answered_and_evidence_from_one_findings_load()
     let outside = msg.answered_outside_app.as_ref().unwrap();
     assert_eq!(outside.total, 2);
 }
+
+#[test]
+fn an_unfinished_check_takes_stopped_in_only_from_its_own_unlocked_and_readable_stage_file() {
+    use crate::contract::v1::CheckStage as S;
+    let dir = crate::common::Scratch::new("status-stopped-in");
+    let store = dir.join("store.db");
+    let conn = store::open_or_make(&store).unwrap();
+    let now = 1_800_000_200;
+    store::journal_note(&conn, now - 100, "run-2", "run_started", "").unwrap();
+    let feeds = dir.join(crate::osv::FOLDER);
+    std::fs::create_dir_all(&feeds).unwrap();
+
+    let status_last = || {
+        let st = state(&conn, &dir, now).unwrap();
+        let mut m = message(Some(&conn), Some(&st), false, &store, now).unwrap();
+        stopped_in(&mut m, &dir);
+        m.last_run.unwrap()
+    };
+
+    // While another handle holds the lock on `run-2`'s stage file, no stage is read.
+    let mut held = crate::osv::lock_check(&dir, "run-2").unwrap();
+    held.stage(S::Downloading, now - 90);
+    held.stage(S::Packages, now - 80);
+    let locked = status_last();
+    assert_eq!((locked.stopped_in, locked.stopped_in_since), (None, None));
+
+    // Once unlocked, `stopped_in` and `stopped_in_since` are taken from `run-2`'s file.
+    drop(held);
+    let unlocked = status_last();
+    assert_eq!(unlocked.stopped_in, Some(S::Packages as i32));
+    assert_eq!(unlocked.stopped_in_since, Some(now - 80));
+
+    // Empty, cut, unknown, or unspecified stage files give no stage.
+    let file = feeds.join("check-run-2.lock");
+    for bad in [
+        "",
+        "1800000120",
+        "1800000120\nCHECK_STAGE_",
+        "1800000120\nCHECK_STAGE_NO_SUCH",
+        "1800000120\nCHECK_STAGE_UNSPECIFIED",
+    ] {
+        std::fs::write(&file, bad).unwrap();
+        let m = status_last();
+        assert_eq!((m.stopped_in, m.stopped_in_since), (None, None), "{bad:?}");
+    }
+
+    // A stage file of another run is never read for `run-2`.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(
+        feeds.join("check-run-1.lock"),
+        format!("{}\nCHECK_STAGE_EVENTS", now - 50),
+    )
+    .unwrap();
+    let other = status_last();
+    assert_eq!((other.stopped_in, other.stopped_in_since), (None, None));
+}
+
+#[test]
+fn a_finished_check_a_running_check_and_last_finished_run_never_carry_stopped_in() {
+    use crate::contract::v1::CheckStage as S;
+    let dir = crate::common::Scratch::new("status-stopped-guards");
+    let store = dir.join("store.db");
+    let conn = store::open_or_make(&store).unwrap();
+    let now = 1_800_000_500;
+    let feeds = dir.join(crate::osv::FOLDER);
+    std::fs::create_dir_all(&feeds).unwrap();
+
+    // Finished check with a leftover stage file gets neither field.
+    store::journal_note(&conn, now - 400, "run-1", "run_started", "").unwrap();
+    store::journal_note(&conn, now - 300, "run-1", "run_finished", "").unwrap();
+    std::fs::write(
+        feeds.join("check-run-1.lock"),
+        format!("{}\nCHECK_STAGE_SAVING", now - 310),
+    )
+    .unwrap();
+    let read = |running: bool| {
+        let st = state(&conn, &dir, now).unwrap();
+        let mut m = message(Some(&conn), Some(&st), running, &store, now).unwrap();
+        stopped_in(&mut m, &dir);
+        m
+    };
+    let fin = read(false);
+    let last = fin.last_run.as_ref().unwrap();
+    assert_eq!((last.stopped_in, last.stopped_in_since), (None, None));
+    let prev = fin
+        .last_finished_run
+        .as_ref()
+        .unwrap()
+        .check
+        .as_ref()
+        .unwrap();
+    assert_eq!((prev.stopped_in, prev.stopped_in_since), (None, None));
+
+    // Second check started, unfinished: while running, both are absent.
+    store::journal_note(&conn, now - 200, "run-2", "run_started", "").unwrap();
+    std::fs::write(
+        feeds.join("check-run-2.lock"),
+        format!("{}\nCHECK_STAGE_LOCKFILES", now - 120),
+    )
+    .unwrap();
+    let running = read(true);
+    assert!(running.running);
+    let last = running.last_run.as_ref().unwrap();
+    assert_eq!((last.stopped_in, last.stopped_in_since), (None, None));
+
+    // Once not running, `last_run` carries both and `last_finished_run.check` still has neither.
+    let stopped = read(false);
+    let last = stopped.last_run.as_ref().unwrap();
+    assert_eq!(last.stopped_in, Some(S::Lockfiles as i32));
+    assert_eq!(last.stopped_in_since, Some(now - 120));
+    let prev = stopped
+        .last_finished_run
+        .as_ref()
+        .unwrap()
+        .check
+        .as_ref()
+        .unwrap();
+    assert_eq!((prev.stopped_in, prev.stopped_in_since), (None, None));
+}
+
+#[test]
+fn a_check_that_committed_its_end_between_the_store_read_and_the_lock_look_is_answered_as_finished_with_no_stopped_in()
+ {
+    use crate::contract::v1::CheckStage as S;
+    let dir = crate::common::Scratch::new("status-finish-race");
+    let store = dir.join("store.db");
+    let conn = store::open_or_make(&store).unwrap();
+    let now = 1_800_000_800;
+    std::fs::create_dir_all(dir.join(crate::osv::FOLDER)).unwrap();
+
+    // Before any run starts, `status_answer` sees no run and is not running.
+    let empty = crate::status_answer(&store, now).unwrap();
+    assert!(!empty.running);
+    assert!(empty.last_run.is_none());
+
+    // `run-1` started and holds its stage lock in `Saving`.
+    store::journal_note(&conn, now - 60, "run-1", "run_started", "").unwrap();
+    let mut held = Some(crate::osv::lock_check(&dir, "run-1").unwrap());
+    for stage in [
+        S::Downloading,
+        S::Packages,
+        S::Projects,
+        S::Lockfiles,
+        S::Places,
+        S::Software,
+        S::Events,
+        S::Saving,
+    ] {
+        held.as_mut().unwrap().stage(stage, now - 5);
+    }
+
+    // Between the first read transaction's look at the store and its look at the lock, `run-1`
+    // commits `run_finished` and drops its lock. The first read sees it unfinished with a free
+    // lock; the second read in a fresh transaction sees the finish.
+    let mut calls = 0;
+    let raced = crate::status_answer_with(&store, now, |id| {
+        calls += 1;
+        if calls == 1 {
+            store::journal_note(&conn, now - 1, "run-1", "run_finished", "").unwrap();
+            held.take();
+        }
+        crate::osv::check_in_progress(&dir, id)
+    })
+    .unwrap();
+    assert_eq!(calls, 2);
+    assert!(!raced.running);
+    let last = raced.last_run.as_ref().unwrap();
+    assert_eq!(last.id, "run-1");
+    assert_eq!(last.finished_at, Some(now - 1));
+    assert_eq!((last.stopped_in, last.stopped_in_since), (None, None));
+    assert_eq!(
+        (raced.check_stage, raced.check_stage_started_at),
+        (None, None)
+    );
+
+    // A check already finished takes one read.
+    let mut calls = 0;
+    let finished = crate::status_answer_with(&store, now, |id| {
+        calls += 1;
+        crate::osv::check_in_progress(&dir, id)
+    })
+    .unwrap();
+    assert_eq!(calls, 1);
+    assert!(!finished.running);
+    assert_eq!(
+        finished.last_run.as_ref().unwrap().finished_at,
+        Some(now - 1)
+    );
+
+    // A check still running takes one read and reports its stage, with no `stopped_in`.
+    store::journal_note(&conn, now, "run-2", "run_started", "").unwrap();
+    let mut held2 = crate::osv::lock_check(&dir, "run-2").unwrap();
+    held2.stage(S::Downloading, now);
+    let mut calls = 0;
+    let running = crate::status_answer_with(&store, now, |id| {
+        calls += 1;
+        crate::osv::check_in_progress(&dir, id)
+    })
+    .unwrap();
+    assert_eq!(calls, 1);
+    assert!(running.running);
+    assert_eq!(running.check_stage, Some(S::Downloading as i32));
+    assert_eq!(running.check_stage_started_at, Some(now));
+    let last = running.last_run.as_ref().unwrap();
+    assert_eq!(
+        (last.finished_at, last.stopped_in, last.stopped_in_since),
+        (None, None, None)
+    );
+
+    // Once its lock is gone without a finish, `status_answer` sees it unfinished with `stopped_in`.
+    drop(held2);
+    let stopped = crate::status_answer(&store, now).unwrap();
+    assert!(!stopped.running);
+    let last = stopped.last_run.as_ref().unwrap();
+    assert_eq!(last.finished_at, None);
+    assert_eq!(last.stopped_in, Some(S::Downloading as i32));
+    assert_eq!(last.stopped_in_since, Some(now));
+}
+
+#[test]
+fn a_check_that_started_and_finished_while_a_dead_one_was_looked_at_is_answered_as_finished() {
+    use crate::contract::v1::CheckStage as S;
+    let dir = crate::common::Scratch::new("status-two-checks-race");
+    let store = dir.join("store.db");
+    let conn = store::open_or_make(&store).unwrap();
+    let now = 1_800_000_800;
+    std::fs::create_dir_all(dir.join(crate::osv::FOLDER)).unwrap();
+    // `run-1` died in `Lockfiles`: started, no finish, its lock free.
+    store::journal_note(&conn, now - 60, "run-1", "run_started", "").unwrap();
+    let mut died = crate::osv::lock_check(&dir, "run-1").unwrap();
+    for stage in [S::Downloading, S::Packages, S::Projects, S::Lockfiles] {
+        died.stage(stage, now - 50);
+    }
+    drop(died);
+
+    // After the first look `run-2` starts, and it commits its end and frees its lock between the
+    // second read of the store and the look at its lock. Only a read begun after that look may
+    // say where it stopped, and that read sees it finished.
+    let mut held = None;
+    let mut calls = 0;
+    let answer = crate::status_answer_with(&store, now, |id| {
+        calls += 1;
+        match calls {
+            1 => {
+                store::journal_note(&conn, now - 10, "run-2", "run_started", "").unwrap();
+                let mut check = crate::osv::lock_check(&dir, "run-2").unwrap();
+                check.stage(S::Downloading, now - 5);
+                held = Some(check);
+            }
+            2 => {
+                store::journal_note(&conn, now - 1, "run-2", "run_finished", "").unwrap();
+                held.take();
+            }
+            _ => {}
+        }
+        crate::osv::check_in_progress(&dir, id)
+    })
+    .unwrap();
+    assert_eq!(calls, 3);
+    let last = answer.last_run.as_ref().unwrap();
+    assert_eq!(
+        (last.id.as_str(), last.finished_at),
+        ("run-2", Some(now - 1))
+    );
+    assert_eq!((last.stopped_in, last.stopped_in_since), (None, None));
+    assert!(!answer.running);
+}
+
+#[test]
+fn a_further_look_that_fails_leaves_the_answer_of_the_read_before_it() {
+    use crate::contract::v1::CheckStage as S;
+    let dir = crate::common::Scratch::new("status-second-look-fails");
+    let store = dir.join("store.db");
+    let conn = store::open_or_make(&store).unwrap();
+    let now = 1_800_000_800;
+    std::fs::create_dir_all(dir.join(crate::osv::FOLDER)).unwrap();
+    store::journal_note(&conn, now - 60, "run-1", "run_started", "").unwrap();
+    let mut died = crate::osv::lock_check(&dir, "run-1").unwrap();
+    for stage in [S::Downloading, S::Packages, S::Projects, S::Lockfiles] {
+        died.stage(stage, now - 50);
+    }
+    drop(died);
+
+    let mut calls = 0;
+    let answer = crate::status_answer_with(&store, now, |id| {
+        calls += 1;
+        match calls {
+            1 => crate::osv::check_in_progress(&dir, id),
+            _ => Err(std::io::Error::other("the lock file was replaced")),
+        }
+    })
+    .unwrap();
+    assert_eq!(calls, 2);
+    let last = answer.last_run.as_ref().unwrap();
+    assert_eq!((last.id.as_str(), last.finished_at), ("run-1", None));
+    // What only the further read may say is not said.
+    assert_eq!((last.stopped_in, last.stopped_in_since), (None, None));
+
+    // A first look that fails is the failure it was.
+    let failed = crate::status_answer_with(&store, now, |_| Err(std::io::Error::other("no")));
+    assert!(failed.is_err());
+}

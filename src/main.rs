@@ -1206,7 +1206,42 @@ fn status_answer(store: &Path, now: i64) -> Result<contract::v1::Status, Outcome
         let path = std::path::absolute(store).unwrap_or_else(|_| store.to_path_buf());
         return Ok(status::message(None, None, false, &path, now)?);
     }
-    store::read(store, |tx| status_read(tx, store, now)).map(|(_, m)| m)
+    let home = home(store);
+    status_answer_with(store, now, |id| osv::check_in_progress(&home, id))
+}
+
+/// `status_answer` on a store that exists, with `in_progress` looking at a run's lock. A check
+/// is told as stopped, with the stage it noted last, only by a read begun after its lock was
+/// seen free: one that committed its end between a read of the store and the look at its lock
+/// is then seen finished, and one that started meanwhile is looked at the same way in its turn.
+/// When that further read fails, the read before it stands, as it would have alone.
+fn status_answer_with(
+    store: &Path,
+    now: i64,
+    mut in_progress: impl FnMut(&str) -> std::io::Result<bool>,
+) -> Result<contract::v1::Status, Outcome> {
+    let mut free: Option<String> = None;
+    let mut before = None;
+    loop {
+        let read = store::read(store, |tx| {
+            status_read_with(tx, store, now, &mut in_progress, free.as_deref())
+        });
+        let m = match (read, before.take()) {
+            (Ok((_, m)), _) => m,
+            (Err(_), Some(earlier)) => return Ok(earlier),
+            (Err(e), None) => return Err(e),
+        };
+        let ended = (m.last_run.as_ref())
+            .filter(|l| !m.running && l.finished_at.is_none())
+            .map(|l| l.id.clone());
+        match ended {
+            Some(id) if free.as_deref() != Some(id.as_str()) => {
+                free = Some(id);
+                before = Some(m);
+            }
+            _ => return Ok(m),
+        }
+    }
 }
 
 /// Whether a full check of the store in `home` is under way: the latest start the store's
@@ -1231,11 +1266,28 @@ fn status_read(
     store: &Path,
     now: i64,
 ) -> Result<(status::State, contract::v1::Status), Box<dyn Error>> {
+    let home = home(store);
+    status_read_with(
+        tx,
+        store,
+        now,
+        &mut |id| osv::check_in_progress(&home, id),
+        None,
+    )
+}
+
+fn status_read_with(
+    tx: &rusqlite::Connection,
+    store: &Path,
+    now: i64,
+    in_progress: &mut dyn FnMut(&str) -> std::io::Result<bool>,
+    free: Option<&str>,
+) -> Result<(status::State, contract::v1::Status), Box<dyn Error>> {
     let path = std::path::absolute(store).unwrap_or_else(|_| store.to_path_buf());
     let st = status::state(tx, &home(store), now)?;
     // Running is said only of the latest start this state of the store holds, by its own lock.
     let running = match &st.last {
-        Some(l) => osv::check_in_progress(&home(store), &l.id)?,
+        Some(l) => in_progress(&l.id)?,
         None => false,
     };
     let mut m = status::message(Some(tx), Some(&st), running, &path, now)?;
@@ -1244,10 +1296,15 @@ fn status_read(
         .last
         .as_ref()
         .filter(|_| m.running)
-        .and_then(|l| osv::check_stage(&home(store), &l.id))
+        .and_then(|l| osv::check_stage(&home(store), &l.id, false))
     {
         m.check_stage = Some(stage as i32);
         m.check_stage_started_at = Some(at);
+    }
+    // Where a check stopped is said only of the run whose lock the caller saw free before this
+    // state of the store was read (`status_answer_with`).
+    if free.is_some() && free == st.last.as_ref().map(|l| l.id.as_str()) {
+        status::stopped_in(&mut m, &home(store));
     }
     Ok((st, m))
 }

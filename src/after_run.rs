@@ -617,6 +617,7 @@ mod tests {
                     id: "run".to_string(),
                     started_at: STARTED,
                     finished_at: Some(STARTED + 12),
+                    ..Default::default()
                 }),
                 first_run: false,
                 since_previous_run: Some(v1::SinceCheck {
