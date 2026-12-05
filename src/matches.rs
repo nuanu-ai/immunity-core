@@ -409,12 +409,7 @@ fn answered(
     } = events::counted_between(&from, &totals);
     // The source as its own files say now, never as the last conclusion left it.
     let source = events::source_now(tx, &args.system_root, now)?;
-    let waiting = match &source {
-        events::Source::Failed(why) => Err(why),
-        events::Source::Read(s) => Ok(s.waiting),
-        events::Source::NotInstalled => Ok(false),
-    };
-    let state = evaluator(tx, &home, &lock, level.as_ref(), waiting, now)?;
+    let state = evaluator(tx, &home, &lock, level.as_ref(), &source, now)?;
     let n = |v: i64| v.max(0) as u64;
     let not_judged = events::not_judged_after(tx, seq)?;
     let evaluated = v1::Evaluated {
@@ -486,28 +481,31 @@ fn answered(
 
 /// Whether the evaluator has read the log up to about now, why not, and what failed, from the
 /// evaluator's own writes and never from the times of the log's files. Failed when the level is
-/// served failed, or when the log folder or a file in it cannot be read (`waiting`, with why).
+/// served failed, or when the log folder or a file in it cannot be read (`source`, with why).
 /// Current only when a live watcher holds its lock, the evaluator that wrote last is the one its
 /// lock file names, it has read every whole line it listed since its start, and either no whole
-/// line waits past where the store says it read (`waiting`) or it wrote within `LATE` seconds of
-/// now, either way. Else behind: no watcher; another evaluator wrote last, or this one has not
-/// caught up since its start; or it has been silent while a line waits, because a full check holds
-/// the store or because it stalled.
-fn evaluator(
+/// line waits past where the store says it read or it wrote within `LATE` seconds of now, either
+/// way. Else behind: no watcher; another evaluator wrote last, or this one has not caught up since
+/// its start; or it has been silent while a line waits, because a full check holds the store or
+/// because it stalled. Both `immunity matches` and `immunity status` judge the evaluator here.
+pub(crate) fn evaluator(
     tx: &Connection,
     home: &Path,
     lock: &crate::watch::Lock,
     level: Option<&events::Level>,
-    waiting: Result<bool, &String>,
+    source: &events::Source,
     now: i64,
 ) -> rusqlite::Result<(v1::EvaluatorState, v1::BehindReason, Option<String>)> {
     use v1::{BehindReason as Why, EvaluatorState as State};
     if let Some(l) = level.filter(|l| l.state == events::FAILED) {
         return Ok((State::Failed, Why::Unspecified, l.reason.clone()));
     }
-    let waiting = match waiting {
-        Ok(waiting) => waiting,
-        Err(why) => return Ok((State::Failed, Why::Unspecified, Some(why.clone()))),
+    let waiting = match source {
+        events::Source::Failed(why) => {
+            return Ok((State::Failed, Why::Unspecified, Some(why.clone())));
+        }
+        events::Source::Read(s) => s.waiting,
+        events::Source::NotInstalled => false,
     };
     let behind = |why| Ok((State::Behind, why, None));
     if !lock.watcher_alive() {
@@ -520,7 +518,7 @@ fn evaluator(
         return behind(Why::CatchingUp);
     }
     if waiting && (now - at).abs() > LATE {
-        return match crate::check_running(tx, home)? {
+        return match crate::check_holds_store(tx, home)? {
             true => behind(Why::StoreHeld),
             false => behind(Why::NotAdvancing),
         };

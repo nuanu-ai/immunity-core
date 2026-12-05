@@ -350,6 +350,8 @@ pub(crate) struct Fault {
     /// That no watcher watches live, without a failure of one: what a status that is not fresh
     /// gives as its reason.
     not_live: bool,
+    /// Routine activity rather than a fault: marked `…` instead of `!`.
+    activity: bool,
     /// What it is about (`Of`), which the pages place by.
     of: Of,
 }
@@ -378,8 +380,14 @@ impl Fault {
             command: None,
             advice: None,
             not_live: false,
+            activity: false,
             of: Of::State,
         }
+    }
+
+    /// That this line is routine activity rather than a fault.
+    pub(crate) fn is_activity(&self) -> bool {
+        self.activity
     }
 
     /// The same fault, about `of`.
@@ -633,11 +641,68 @@ fn event_faults(l: &v1::EventLevel, said_by_cause: bool) -> Vec<Fault> {
             ),
         ),
     ];
-    losses
+    let mut out: Vec<Fault> = losses
         .into_iter()
         .filter(|(n, _)| *n > 0)
         .map(|(_, said)| Fault::new(said).run("immunity run").of(Of::Reading))
-        .collect()
+        .collect();
+    if let Some(f) = evaluator_fault(l) {
+        out.push(f);
+    }
+    out
+}
+
+/// The evaluator while the event level runs and the evaluator is not current: routine delay
+/// (`store_held`, `catching_up`) reads as activity (`…`), and the rest as faults (`!`). No
+/// sentence tells anyone to run something.
+fn evaluator_fault(l: &v1::EventLevel) -> Option<Fault> {
+    use v1::{BehindReason as Why, EvaluatorState as State};
+    let state = l.evaluator_state?;
+    match State::try_from(state) {
+        Ok(State::Current) => None,
+        Ok(State::Behind) => {
+            let (words, activity) = match l.evaluator_behind.and_then(|b| Why::try_from(b).ok()) {
+                Some(Why::StoreHeld) => (
+                    "A check is running and events wait for it to finish".to_string(),
+                    true,
+                ),
+                Some(Why::CatchingUp) => (
+                    sentence(crate::lists::behind_reason(Why::CatchingUp as i32)),
+                    true,
+                ),
+                Some(Why::NoWatcher) => (
+                    sentence(crate::lists::behind_reason(Why::NoWatcher as i32)),
+                    false,
+                ),
+                Some(Why::NotAdvancing) => (
+                    sentence(crate::lists::behind_reason(Why::NotAdvancing as i32)),
+                    false,
+                ),
+                _ => (
+                    "The evaluator is behind for a reason this version cannot judge".to_string(),
+                    false,
+                ),
+            };
+            Some(Fault {
+                activity,
+                ..Fault::new(words)
+            })
+        }
+        Ok(State::Failed) => {
+            let said = l
+                .evaluator_reason_text
+                .as_deref()
+                .map(|t| Said::given(t).quoted());
+            Some(
+                Fault::new("The event log could not be read")
+                    .said(said.as_deref(), Cut::End)
+                    .of(Of::Reading),
+            )
+        }
+        _ => Some(Fault::new(
+            "The evaluator is in a state this version cannot judge",
+        )),
+    }
 }
 
 /// A cause that is a fault, as a line: what could not be read, by name, for one of this Mac or
@@ -769,7 +834,11 @@ fn fault_lines(screen: &Screen, indent: usize, f: &Fault) -> Vec<String> {
         }
         None => {}
     }
-    let mut out = aside(screen, indent, Some(("!", YELLOW)), &lines, f.command);
+    let mark = match f.activity {
+        true => ("…", PLAIN),
+        false => ("!", YELLOW),
+    };
+    let mut out = aside(screen, indent, Some(mark), &lines, f.command);
     if let Some(a) = &f.advice {
         for (l, _) in painted(screen, lead, &view::shown(a), PLAIN) {
             out.push(format!("{}{l}", " ".repeat(lead)));
@@ -5024,6 +5093,82 @@ pub(crate) mod tests {
                 "! The check started {when} did not finish (last noted: reading events)   immunity run"
             )
         );
+    }
+
+    #[test]
+    fn evaluator_delay_reads_as_activity_and_faults_read_as_faults_with_no_command() {
+        use v1::{BehindReason as Why, CollectorState as C, EvaluatorState as State};
+        let with = |state: i32, behind: Option<i32>, reason: Option<&str>| {
+            let mut s = calm_status();
+            s.event_level = Some(v1::EventLevel {
+                state: C::Running as i32,
+                evaluator_state: Some(state),
+                evaluator_behind: behind,
+                evaluator_reason_text: reason.map(str::to_string),
+                ..Default::default()
+            });
+            crate::headline::headed(s)
+        };
+        // Current stays calm with no extra line.
+        let cur = status(
+            &with(State::Current as i32, None, None),
+            &Screen::pipe(),
+            false,
+        );
+        assert!(cur.starts_with("✓ Nothing needs a look"), "{cur}");
+        assert!(!cur.contains("  !") && !cur.contains("  …"), "{cur}");
+        // Routine delay (`store_held`, `catching_up`) reads with `…`, never `!`, and no command.
+        for (behind, expected) in [
+            (
+                Why::StoreHeld,
+                "  … A check is running and events wait for it to finish",
+            ),
+            (
+                Why::CatchingUp,
+                "  … The watcher started a moment ago and is reading what was written while none read",
+            ),
+        ] {
+            let text = status(
+                &with(State::Behind as i32, Some(behind as i32), None),
+                &Screen::pipe(),
+                false,
+            );
+            assert!(
+                text.starts_with("✓ No finding is open in what was read"),
+                "{text}"
+            );
+            assert!(text.lines().any(|l| l == expected), "{text}");
+            assert!(fault_lines_of(&text).is_empty(), "{text}");
+            assert!(!text.contains("immunity "), "{text}");
+        }
+        // Faults (`no_watcher`, `not_advancing`, unknown behind, failed, unknown state) read with
+        // `!` and no command.
+        for (s, expected) in [
+            (
+                with(State::Behind as i32, Some(Why::NoWatcher as i32), None),
+                "! No watcher runs, so lines written since the latest full check are not read",
+            ),
+            (
+                with(State::Behind as i32, Some(Why::NotAdvancing as i32), None),
+                "! Lines have waited in the log and the evaluator has not read them",
+            ),
+            (
+                with(State::Behind as i32, Some(99), None),
+                "! The evaluator is behind for a reason this version cannot judge",
+            ),
+            (
+                with(State::Failed as i32, None, Some("Permission denied")),
+                "! The event log could not be read: \"Permission denied\"",
+            ),
+            (
+                with(99, None, None),
+                "! The evaluator is in a state this version cannot judge",
+            ),
+        ] {
+            let text = status(&s, &Screen::pipe(), false);
+            assert_eq!(fault_lines_of(&text), [expected], "{text}");
+            assert!(!text.contains("immunity "), "{text}");
+        }
     }
 
     /// The JSON of the status above, as this build gives it and gave it before its text changed.

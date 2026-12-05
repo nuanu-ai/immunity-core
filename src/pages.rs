@@ -472,6 +472,7 @@ mod tests {
             B::NotCovered,
             B::EventLevel,
             B::LastRun,
+            B::Evaluator,
         ]
         .map(|b| b as i32)
         .into_iter()
@@ -486,6 +487,22 @@ mod tests {
                 "{because}: {drawn}"
             );
         }
+        // Routine evaluator delay reads as activity (`…`) in the masthead, not as a fault or unread.
+        let mut held = calm.clone();
+        held.event_level = Some(v1::EventLevel {
+            state: v1::CollectorState::Running as i32,
+            evaluator_state: Some(v1::EvaluatorState::Behind as i32),
+            evaluator_behind: Some(v1::BehindReason::StoreHeld as i32),
+            ..Default::default()
+        });
+        let held = crate::headline::headed(held);
+        let drawn = draw(&held);
+        assert!(
+            drawn.contains(
+                "<p class=\"sub\">… A check is running and events wait for it to finish</p>"
+            ) && !drawn.contains("could not be read"),
+            "{drawn}"
+        );
         // Not checked: a Mac never checked says so, and one checked before says since when, by
         // the message's state of this Mac.
         let before = band(v1::Headline::NotChecked);

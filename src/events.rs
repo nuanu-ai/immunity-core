@@ -6091,6 +6091,7 @@ pub fn message(l: &Level) -> crate::contract::v1::EventLevel {
             .as_ref()
             .and_then(|c| c.as_ref().err().map(|why| crate::secrets::said(why))),
         no_longer_arriving: l.arrivals.no_longer(),
+        ..Default::default()
     }
 }
 

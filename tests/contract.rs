@@ -195,6 +195,52 @@ fn an_enum_prints_as_its_name_and_never_as_a_number() {
     assert!(serde_json::to_string(&unnamed).is_err());
 }
 
+/// A reader built before reason 7 (`HEADLINE_BECAUSE_EVALUATOR`) was added still reads `in_part`
+/// with a reason it cannot name, in both JSON and binary protobuf, and never calm.
+#[test]
+fn a_reader_that_does_not_know_reason_seven_still_reads_in_part() {
+    use prost::Message;
+    let status = v1::Status {
+        format: 1,
+        headline: v1::Headline::InPart as i32,
+        headline_because: vec![v1::HeadlineBecause::Evaluator as i32],
+        event_level: Some(v1::EventLevel {
+            state: v1::CollectorState::Running as i32,
+            evaluator_state: Some(v1::EvaluatorState::Behind as i32),
+            evaluator_behind: Some(v1::BehindReason::StoreHeld as i32),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let json = serde_json::to_value(&status).unwrap();
+    assert_eq!(json["headline"], "in_part");
+    assert_eq!(json["headline_because"], serde_json::json!(["evaluator"]));
+    assert_eq!(json["event_level"]["evaluator_state"], "behind");
+    assert_eq!(json["event_level"]["evaluator_behind"], "store_held");
+    assert_eq!(
+        json["event_level"]["evaluator_reason_text"],
+        serde_json::Value::Null
+    );
+    // An older JSON reader meets an unknown reason word (`added_later` stands in for `"evaluator"`
+    // on a build before 1.53.0): it decodes `in_part` with `unspecified` (0), never empty.
+    let older_json = serde_json::to_string(&status)
+        .unwrap()
+        .replace("\"evaluator\"", "\"added_later\"");
+    let read_json: v1::Status = serde_json::from_str(&older_json).unwrap();
+    assert_eq!(read_json.headline, v1::Headline::InPart as i32);
+    assert_eq!(
+        read_json.headline_because,
+        [v1::HeadlineBecause::Unspecified as i32]
+    );
+    // In binary protobuf, a reason number the reader does not know stays in `headline_because`
+    // beside `in_part`, never dropped.
+    let mut future = status.clone();
+    future.headline_because = vec![99];
+    let read_proto = v1::Status::decode(future.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(read_proto.headline, v1::Headline::InPart as i32);
+    assert_eq!(read_proto.headline_because, [99]);
+}
+
 /// A failure is never taken for an answer: `Failure` has no `format` and only numbers no answer
 /// uses, so read as any answer of the contract, in binary or in JSON, it reads as format 0, which
 /// a reader stops at.

@@ -1851,7 +1851,8 @@ pub enum BehindReason {
     #[serde(rename = "no_watcher")]
     NoWatcher = 1,
     /// A whole line waits in the log, the evaluator has not written for more than a few seconds,
-    /// and a full check holds the store, which the evaluator waits for to write what it read.
+    /// and a full check holds the store (its lock is held and its noted stage is from `packages` to
+    /// `saving`), which the evaluator waits for to write what it read.
     #[serde(rename = "store_held")]
     StoreHeld = 2,
     /// The watcher's evaluator has lines left to read: its last write did not reach the end of the
@@ -4440,6 +4441,26 @@ pub struct EventLevel {
     /// that gave it none, as `Collector.no_longer_arriving`.
     #[prost(message, repeated, tag = "28")]
     pub no_longer_arriving: ::prost::alloc::vec::Vec<NoLongerArriving>,
+    /// Whether the watcher's evaluator has read the event log up to about now, judged by the same
+    /// rule as `Evaluated` in `immunity matches`, why it is behind (set only when `evaluator_state`
+    /// is `behind`), and what failed (when `evaluator_state` is `failed`, as `Evaluated.reason_text`
+    /// gives it). All three are absent where the event level is not installed for the root asked, and
+    /// before any reading of it. `state` and `read_at` stay the collector's latest reading. Since
+    /// 1.53.0.
+    #[prost(enumeration = "EvaluatorState", optional, tag = "29")]
+    #[serde(
+        serialize_with = "crate::optional_enum_name::<EvaluatorState, _>",
+        deserialize_with = "crate::optional_enum_from_name::<EvaluatorState, _>"
+    )]
+    pub evaluator_state: ::core::option::Option<i32>,
+    #[prost(enumeration = "BehindReason", optional, tag = "30")]
+    #[serde(
+        serialize_with = "crate::optional_enum_name::<BehindReason, _>",
+        deserialize_with = "crate::optional_enum_from_name::<BehindReason, _>"
+    )]
+    pub evaluator_behind: ::core::option::Option<i32>,
+    #[prost(string, optional, tag = "31")]
+    pub evaluator_reason_text: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// A count since the latest finished full check, and over the last day. `last_day` is summed from
 /// rows that each hold what was read in ten seconds, so it may also hold what was read up to ten
@@ -5367,6 +5388,11 @@ pub enum HeadlineBecause {
     /// `last_run` started and did not finish, and no check runs: it died.
     #[serde(rename = "last_run")]
     LastRun = 6,
+    /// The event level's state is `running` and its evaluator is not `current`: behind the log,
+    /// failed, or in a state this build does not know. A reader that does not know this value reads
+    /// `headline` as `in_part` for a reason it cannot name. Since 1.53.0.
+    #[serde(rename = "evaluator")]
+    Evaluator = 7,
 }
 impl HeadlineBecause {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -5382,6 +5408,7 @@ impl HeadlineBecause {
             Self::NotCovered => "HEADLINE_BECAUSE_NOT_COVERED",
             Self::EventLevel => "HEADLINE_BECAUSE_EVENT_LEVEL",
             Self::LastRun => "HEADLINE_BECAUSE_LAST_RUN",
+            Self::Evaluator => "HEADLINE_BECAUSE_EVALUATOR",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -5394,6 +5421,7 @@ impl HeadlineBecause {
             "HEADLINE_BECAUSE_NOT_COVERED" => Some(Self::NotCovered),
             "HEADLINE_BECAUSE_EVENT_LEVEL" => Some(Self::EventLevel),
             "HEADLINE_BECAUSE_LAST_RUN" => Some(Self::LastRun),
+            "HEADLINE_BECAUSE_EVALUATOR" => Some(Self::Evaluator),
             _ => None,
         }
     }

@@ -344,7 +344,7 @@ pub fn watch(args: &WatchArgs) -> ExitCode {
     };
     // Every watcher, however started, says in its lock file since when it holds it and that it
     // is alive, and stops when it stalls; status reads the file.
-    let mut heartbeat = match Heartbeat::start(&watch_lock, started, STALLED) {
+    let mut heartbeat = match Heartbeat::start(&watch_lock, started, &args.system_root, STALLED) {
         Ok(heartbeat) => heartbeat,
         Err(e) => return failed(&format!("the watcher could not be supervised: {e}")),
     };
@@ -578,12 +578,16 @@ enum LockState {
 }
 
 /// The lock file's whole content: the start time, `heartbeat` with the evaluator the watcher
-/// runs now after it once one is started (`evaluator.rs`), and the state on a third line, absent
-/// while starting, with what the store said on a fourth for `unrecorded`.
-fn lock_text(since: i64, evaluator: Option<i64>, state: &LockState) -> String {
-    let beat = match evaluator {
-        Some(e) => format!("{since}\n{HEARTBEAT} {e}"),
-        None => format!("{since}\n{HEARTBEAT}"),
+/// runs now once one is started (`evaluator.rs`) and its system root when it is not `/` (omitted
+/// for `/` so the file stays readable by an earlier build's status), and the state on a third
+/// line, absent while starting, with what the store said on a fourth for `unrecorded`.
+fn lock_text(since: i64, evaluator: Option<i64>, root: &Path, state: &LockState) -> String {
+    let custom = (root != Path::new("/")).then(|| root.to_string_lossy());
+    let beat = match (evaluator, custom) {
+        (None, None) => format!("{since}\n{HEARTBEAT}"),
+        (Some(e), None) => format!("{since}\n{HEARTBEAT} {e}"),
+        (None, Some(r)) => format!("{since}\n{HEARTBEAT} - {r}"),
+        (Some(e), Some(r)) => format!("{since}\n{HEARTBEAT} {e} {r}"),
     };
     match state {
         LockState::Starting => beat,
@@ -594,26 +598,48 @@ fn lock_text(since: i64, evaluator: Option<i64>, state: &LockState) -> String {
     }
 }
 
-/// The evaluator a lock file's content says its watcher runs now, from its second line.
-fn lock_evaluator(text: &str) -> Option<i64> {
-    let beat = text.lines().nth(1)?;
-    beat.strip_prefix(HEARTBEAT)?
-        .strip_prefix(' ')?
-        .parse()
-        .ok()
+/// Parses a lock file's second line: `heartbeat`, optionally followed by an evaluator id (or `-`
+/// before one has started) and a system root. A line without a root, as an earlier build wrote it,
+/// means `/`.
+fn lock_beat(line: &str) -> Option<(Option<i64>, PathBuf)> {
+    let rest = line.strip_prefix(HEARTBEAT)?;
+    if rest.is_empty() {
+        return Some((None, PathBuf::from("/")));
+    }
+    let rest = rest.strip_prefix(' ')?;
+    match rest.split_once(' ') {
+        None => Some((Some(rest.parse().ok()?), PathBuf::from("/"))),
+        Some((eval, root)) if !root.is_empty() => {
+            let evaluator = match eval {
+                "-" => None,
+                _ => Some(eval.parse().ok()?),
+            };
+            Some((evaluator, PathBuf::from(root)))
+        }
+        Some(_) => None,
+    }
+}
+
+/// What a valid heartbeat lock file carries: when the watcher took the lock, its state, the
+/// evaluator it runs now (when started), and the system root it reads (`/` when the file names
+/// none, as an earlier build wrote it).
+#[derive(Debug, PartialEq)]
+struct LockFile {
+    since: i64,
+    state: LockState,
+    evaluator: Option<i64>,
+    system_root: PathBuf,
 }
 
 /// Reads a lock file's content back. `None` unless it is a heartbeat lock: the start time on
-/// the first line and `heartbeat`, with or without an evaluator, on the second. A file met while
-/// the watcher rewrites it can hold the start of the new content over the rest of the old: only a
-/// whole `ready` line with nothing after it is ready, and anything else on the third line is read
-/// as starting.
-fn read_lock(text: &str) -> Option<(i64, LockState)> {
+/// the first line and `heartbeat`, with or without an evaluator and system root, on the second. A
+/// file met while the watcher rewrites it can hold the start of the new content over the rest of
+/// the old: only a whole `ready` line with nothing after it is ready, and anything else on the
+/// third line is read as starting.
+fn read_lock(text: &str) -> Option<LockFile> {
     let lines: Vec<&str> = text.lines().collect();
     let since = lines.first()?.parse().ok()?;
-    if lines.get(1) != Some(&HEARTBEAT) && lock_evaluator(text).is_none() {
-        return None;
-    }
+    let (evaluator, system_root) = lock_beat(lines.get(1)?)?;
     let stamped = |line: &str, word: &str| -> Option<i64> {
         line.strip_prefix(word)?.strip_prefix(' ')?.parse().ok()
     };
@@ -634,7 +660,12 @@ fn read_lock(text: &str) -> Option<(i64, LockState)> {
         }
         _ => LockState::Starting,
     };
-    Some((since, state))
+    Some(LockFile {
+        since,
+        state,
+        evaluator,
+        system_root,
+    })
 }
 
 /// The watcher's lock file and the thread that stops a watcher that stalls. It owns the file's
@@ -644,6 +675,8 @@ struct Heartbeat<'a> {
     since: i64,
     /// The evaluator the watcher runs now, once one is started.
     evaluator: Option<i64>,
+    /// The system root the watcher reads.
+    system_root: PathBuf,
     tx: Sender<()>,
     /// When the file was last touched, on the calendar the status judges it by.
     touched: SystemTime,
@@ -665,7 +698,12 @@ struct Heartbeat<'a> {
 }
 
 impl<'a> Heartbeat<'a> {
-    fn start(lock: &'a std::fs::File, since: i64, timeout: Duration) -> std::io::Result<Self> {
+    fn start(
+        lock: &'a std::fs::File,
+        since: i64,
+        system_root: &Path,
+        timeout: Duration,
+    ) -> std::io::Result<Self> {
         // What the watcher before this one left is not this one's word: its `ready` under a
         // new start time would read as this watcher's. An empty file is no watcher.
         lock.set_len(0)?;
@@ -682,6 +720,7 @@ impl<'a> Heartbeat<'a> {
             lock,
             since,
             evaluator: None,
+            system_root: system_root.to_path_buf(),
             tx,
             touched: SystemTime::UNIX_EPOCH,
             read: false,
@@ -732,7 +771,7 @@ impl<'a> Heartbeat<'a> {
     /// Rewrites the file: one write at its start, then its length. A reader meeting it between
     /// the two sees the new start over the old rest, which `read_lock` never reads as ready.
     fn write(&mut self) -> std::io::Result<()> {
-        let text = lock_text(self.since, self.evaluator, &self.state());
+        let text = lock_text(self.since, self.evaluator, &self.system_root, &self.state());
         let wrote = self
             .lock
             .write_all_at(text.as_bytes(), 0)
@@ -2035,15 +2074,21 @@ pub fn basis(conn: &Connection, folder: &Path) -> rusqlite::Result<String> {
 /// that whether it is live, what failed in it and whether it is restarting are of one moment.
 pub struct Lock(Held);
 
+struct Heard {
+    since: Option<i64>,
+    state: LockState,
+    evaluator: Option<i64>,
+    system_root: Option<PathBuf>,
+}
+
 enum Held {
     /// Whether a watcher holds the store could not be told.
     Unknown,
     /// None holds it; when the latest left for a new core, as its file says (`left_at`).
     No(Option<i64>),
-    /// One holds it: when it took the lock, where the file says, and what its file says
-    /// (`heard`), `None` when it has not touched the file within `STALLED`; and the evaluator
-    /// the file says it runs now.
-    Yes(Option<(Option<i64>, LockState)>, Option<i64>),
+    /// One holds it: what its file says (`heard`), `None` when it has not touched the file
+    /// within `STALLED`.
+    Yes(Option<Heard>),
 }
 
 impl Lock {
@@ -2059,10 +2104,7 @@ impl Lock {
         Lock(match store::watch_in_progress(folder) {
             Err(_) => Held::Unknown,
             Ok(false) => Held::No(text().as_deref().and_then(left_at)),
-            Ok(true) => {
-                let (heard, evaluator) = heard(&path);
-                Held::Yes(heard, evaluator)
-            }
+            Ok(true) => Held::Yes(heard(&path)),
         })
     }
 
@@ -2070,7 +2112,7 @@ impl Lock {
     /// of it (`Held::Yes`).
     fn responsive(&self) -> Option<(Option<i64>, &LockState)> {
         match &self.0 {
-            Held::Yes(Some((since, state)), _) => Some((*since, state)),
+            Held::Yes(Some(h)) => Some((h.since, &h.state)),
             _ => None,
         }
     }
@@ -2082,8 +2124,18 @@ impl Lock {
 
     /// The evaluator the live watcher that holds the store runs now, as its file says it.
     pub fn evaluator(&self) -> Option<i64> {
-        match self.0 {
-            Held::Yes(Some(_), evaluator) => evaluator,
+        match &self.0 {
+            Held::Yes(Some(h)) => h.evaluator,
+            _ => None,
+        }
+    }
+
+    /// The system root the live watcher that holds the store reads, as its file says it (`/`
+    /// when its file carries none, as an earlier build wrote it). `None` while no live watcher
+    /// holds the store or its file has not been written as a heartbeat lock yet.
+    pub fn system_root(&self) -> Option<&Path> {
+        match &self.0 {
+            Held::Yes(Some(h)) => h.system_root.as_deref(),
             _ => None,
         }
     }
@@ -2107,34 +2159,46 @@ impl Lock {
     }
 }
 
-/// What the lock file a watcher holds says of it: when it took the lock and its state, `None`
-/// when it has not touched the file within `STALLED`. The time is taken from the open file before
-/// its bytes are read, so a write between the two pairs newer bytes with an older time: the pair
-/// errs towards a stall, never towards bytes fresher than their time. A lock that is held is a
-/// watcher that runs, so a file that cannot be read, or that holds no heartbeat lock (empty, as a
-/// new watcher leaves it before its first write, or half written), is a watcher starting, with no
-/// start time.
-fn heard(path: &Path) -> (Option<(Option<i64>, LockState)>, Option<i64>) {
-    let starting = (Some((None, LockState::Starting)), None);
+/// What the lock file a watcher holds says of it: when it took the lock, its state, its
+/// evaluator and its system root; `None` when it has not touched the file within `STALLED`. The
+/// time is taken from the open file before its bytes are read, so a write between the two pairs
+/// newer bytes with an older time: the pair errs towards a stall, never towards bytes fresher
+/// than their time. A lock that is held is a watcher that runs, so a file that cannot be read, or
+/// that holds no heartbeat lock (empty, as a new watcher leaves it before its first write, or half
+/// written), is a watcher starting, with no start time, no evaluator and no system root.
+fn heard(path: &Path) -> Option<Heard> {
+    let starting = || {
+        Some(Heard {
+            since: None,
+            state: LockState::Starting,
+            evaluator: None,
+            system_root: None,
+        })
+    };
     let Ok((mut file, meta)) =
         crate::open::open(path, crate::open::Reach::Own, crate::open::UNCAPPED)
     else {
-        return starting;
+        return starting();
     };
     let Ok(modified) = meta.modified() else {
-        return starting;
+        return starting();
     };
     if modified.elapsed().map_or(true, |e| e >= STALLED) {
-        return (None, None);
+        return None;
     }
     let mut bytes = Vec::new();
     if file.read_to_end(&mut bytes).is_err() {
-        return starting;
+        return starting();
     }
     let text = String::from_utf8_lossy(&bytes);
     match read_lock(&text) {
-        Some((since, state)) => (Some((Some(since), state)), lock_evaluator(&text)),
-        None => starting,
+        Some(f) => Some(Heard {
+            since: Some(f.since),
+            state: f.state,
+            evaluator: f.evaluator,
+            system_root: Some(f.system_root),
+        }),
+        None => starting(),
     }
 }
 
@@ -2256,11 +2320,14 @@ pub fn seen(store: &Path) -> Option<Seen> {
             None => Seen::Absent,
         },
         // A watcher that stalled, or whose lock file is not a heartbeat lock, is no watcher.
-        Held::Yes(None, _) => Seen::Absent,
-        Held::Yes(Some((_, LockState::Starting)), _) => Seen::Starting,
+        Held::Yes(None) => Seen::Absent,
+        Held::Yes(Some(Heard {
+            state: LockState::Starting,
+            ..
+        })) => Seen::Starting,
         // Ready, places left unwatched or a failure the store did not take, which `failures`
         // gives as one of `PLACES` or `STORE`.
-        Held::Yes(Some(_), _) => {
+        Held::Yes(Some(_)) => {
             let conn = store::open_read_only(store).ok()?;
             let failed = failures(&conn, &lock).ok()?;
             match lock.live(&failed) {
@@ -2626,8 +2693,13 @@ mod tests {
         let (dir, lock) = held("watch-lock-inherited");
         put_lock(&lock, "1800000000\nheartbeat\nready");
         assert!(watching_live(&dir));
-        let mut heartbeat =
-            Heartbeat::start(&lock, 1_800_000_001, Duration::from_secs(3600)).unwrap();
+        let mut heartbeat = Heartbeat::start(
+            &lock,
+            1_800_000_001,
+            Path::new("/"),
+            Duration::from_secs(3600),
+        )
+        .unwrap();
         // Emptied: starting, with no start time.
         let starting = Some((None, &LockState::Starting));
         assert_eq!(Lock::read(&dir).responsive(), starting);
@@ -2651,8 +2723,8 @@ mod tests {
             "17\nheartbeat\nunwatched 18\nthe disk is full",
             "17\nheartbeat\nwatched by another word",
         ] {
-            let (_, state) = read_lock(text).unwrap();
-            assert_ne!(state, LockState::Ready, "{text:?}");
+            let file = read_lock(text).unwrap();
+            assert_ne!(file.state, LockState::Ready, "{text:?}");
         }
         for state in [
             LockState::Starting,
@@ -2668,15 +2740,75 @@ mod tests {
             },
             LockState::Waiting { at: 18 },
         ] {
-            assert_eq!(read_lock(&lock_text(17, None, &state)), Some((17, state)));
+            let read = read_lock(&lock_text(17, None, Path::new("/"), &state)).unwrap();
+            assert_eq!((read.since, read.state), (17, state));
         }
+    }
+
+    /// A lock file without a root, as an earlier build's watcher writes it, is read as `/`; a
+    /// watcher on `/` writes no root so earlier builds still read it; and a watcher on another
+    /// root writes and reads that root back, including paths with spaces. Nothing under `/Library`
+    /// is read.
+    #[test]
+    fn a_lock_file_without_a_root_is_read_as_slash_and_a_custom_root_is_kept() {
+        let (dir, lock) = held("watch-lock-root");
+        for (text, evaluator) in [
+            ("17\nheartbeat\nready", None),
+            ("17\nheartbeat 7\nready", Some(7)),
+        ] {
+            let parsed = read_lock(text).unwrap();
+            assert_eq!(
+                (parsed.since, parsed.evaluator, parsed.system_root.as_path()),
+                (17, evaluator, Path::new("/")),
+                "{text:?}"
+            );
+            assert_eq!(
+                lock_text(17, evaluator, Path::new("/"), &LockState::Ready),
+                text
+            );
+            put_lock(&lock, text);
+            let read = Lock::read(&dir);
+            assert_eq!(read.evaluator(), evaluator);
+            assert_eq!(read.system_root(), Some(Path::new("/")));
+        }
+        let custom = Path::new("/Users/example/my root");
+        let mut heartbeat = Heartbeat::start(&lock, 17, custom, Duration::from_secs(3600)).unwrap();
+        heartbeat.read().unwrap();
+        heartbeat.caught_up().unwrap();
+        let read = Lock::read(&dir);
+        assert_eq!(read.evaluator(), None);
+        assert_eq!(read.system_root(), Some(custom));
+        heartbeat.evaluator(9);
+        let read = Lock::read(&dir);
+        assert_eq!(read.evaluator(), Some(9));
+        assert_eq!(read.system_root(), Some(custom));
+        drop(heartbeat);
+        for bad in [
+            "17\nheartbeat \nready",
+            "17\nheartbeat -\nready",
+            "17\nheartbeat - \nready",
+            "17\nheartbeat 7 \nready",
+            "17\nheartbeat abc /Users/example/root\nready",
+            "17\nheartbeat /Users/example/root\nready",
+        ] {
+            assert_eq!(read_lock(bad), None, "{bad:?}");
+        }
+        // An empty held lock or a released lock names no system root.
+        put_lock(&lock, "");
+        assert_eq!(Lock::read(&dir).system_root(), None);
+        crate::common::release(lock);
+        assert_eq!(Lock::read(&dir).system_root(), None);
     }
 
     #[test]
     fn a_failure_the_store_did_not_take_withdraws_ready_until_the_kind_succeeds_or_is_recorded() {
         let (dir, lock) = held("watch-lock-unrecorded");
-        let mut heartbeat = Heartbeat::start(&lock, 17, Duration::from_secs(3600)).unwrap();
-        let said = || read_lock(&std::fs::read_to_string(dir.join(store::WATCH_LOCK)).unwrap());
+        let mut heartbeat =
+            Heartbeat::start(&lock, 17, Path::new("/"), Duration::from_secs(3600)).unwrap();
+        let said = || {
+            read_lock(&std::fs::read_to_string(dir.join(store::WATCH_LOCK)).unwrap())
+                .map(|f| (f.since, f.state))
+        };
         heartbeat.write().unwrap();
         assert_eq!(said(), Some((17, LockState::Starting)));
         // Ready only once the watched places were read and the evaluator has read the event
@@ -2747,7 +2879,8 @@ mod tests {
     /// A watcher past its first reading, ready, watching what it would watch now, whose next
     /// reading of watched places looks again at what to watch first.
     fn ready<'a>(args: &'a WatchArgs, lock: &'a std::fs::File) -> Watcher<'a> {
-        let mut heartbeat = Heartbeat::start(lock, crate::now_secs(), STALLED).unwrap();
+        let mut heartbeat =
+            Heartbeat::start(lock, crate::now_secs(), &args.system_root, STALLED).unwrap();
         heartbeat.read().unwrap();
         heartbeat.caught_up().unwrap();
         let mut w = Watcher {
@@ -2977,7 +3110,8 @@ mod tests {
     fn a_second_skip_in_a_row_of_one_kind_says_the_store_was_busy_and_one_alone_or_of_another_kind_does_not()
      {
         let (dir, lock, conn) = watcher_of("watch-skips");
-        let mut heartbeat = Heartbeat::start(&lock, 17, Duration::from_secs(3600)).unwrap();
+        let mut heartbeat =
+            Heartbeat::start(&lock, 17, Path::new("/"), Duration::from_secs(3600)).unwrap();
         heartbeat.read().unwrap();
         heartbeat.caught_up().unwrap();
         let busy = Code::StoreBusy.words();
@@ -2995,7 +3129,8 @@ mod tests {
     #[test]
     fn a_reading_of_the_kind_that_does_not_skip_ends_what_its_skips_said_and_counts_again() {
         let (dir, lock, conn) = watcher_of("watch-skips-end");
-        let mut heartbeat = Heartbeat::start(&lock, 17, Duration::from_secs(3600)).unwrap();
+        let mut heartbeat =
+            Heartbeat::start(&lock, 17, Path::new("/"), Duration::from_secs(3600)).unwrap();
         heartbeat.read().unwrap();
         heartbeat.caught_up().unwrap();
         let busy = Code::StoreBusy.words();
@@ -3022,7 +3157,8 @@ mod tests {
         // its lock goes with it.
         let (dir, lock) = held("watch-lock-unwritable");
         let read_only = std::fs::File::open(dir.join(store::WATCH_LOCK)).unwrap();
-        let mut heartbeat = Heartbeat::start(&lock, 17, Duration::from_secs(3600)).unwrap();
+        let mut heartbeat =
+            Heartbeat::start(&lock, 17, Path::new("/"), Duration::from_secs(3600)).unwrap();
         heartbeat.read().unwrap();
         heartbeat.caught_up().unwrap();
         assert!(watching_live(&dir));

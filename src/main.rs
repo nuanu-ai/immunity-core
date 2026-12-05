@@ -896,7 +896,7 @@ fn main() -> ExitCode {
     };
     let result = match cmd {
         Cmd::Run(args) => return run_cmd(&args),
-        Cmd::Status(args) => return status_cmd(&args.store, args.form, args.coverage),
+        Cmd::Status(args) => return status_cmd(&args),
         Cmd::Watch(args) => return watch::watch(&args),
         Cmd::Servers(args) => servers_cmd(&args),
         Cmd::View(args) => view(&args),
@@ -1265,10 +1265,11 @@ fn status_answer_with(
     }
 }
 
-/// Whether a full check of the store in `home` is under way: the latest start the store's
-/// journal holds, by that check's own lock (`osv::check_in_progress`). A lock that cannot be
-/// looked at is no check.
-pub fn check_running(conn: &rusqlite::Connection, home: &Path) -> rusqlite::Result<bool> {
+/// Whether the latest check that started holds the store now: its own lock is held
+/// (`osv::check_in_progress`) and its noted stage is one from `packages` to `saving`, during
+/// which it holds the run lock (also while it tidies after commit, before its locks drop).
+/// During `downloading`, or with no readable stage, it does not hold the store.
+pub fn check_holds_store(conn: &rusqlite::Connection, home: &Path) -> rusqlite::Result<bool> {
     use rusqlite::OptionalExtension;
     let latest: Option<String> = conn
         .query_row(
@@ -1277,7 +1278,11 @@ pub fn check_running(conn: &rusqlite::Connection, home: &Path) -> rusqlite::Resu
             |r| r.get(0),
         )
         .optional()?;
-    Ok(latest.is_some_and(|id: String| osv::check_in_progress(home, &id).unwrap_or(false)))
+    Ok(latest.is_some_and(|id| {
+        osv::check_in_progress(home, &id).unwrap_or(false)
+            && osv::check_stage(home, &id, false)
+                .is_some_and(|(stage, _)| stage != CheckStage::Downloading)
+    }))
 }
 
 /// What the store holds and the contract's `Status` built from it, read in `tx`, a read of
@@ -1331,14 +1336,14 @@ fn status_read_with(
 }
 
 /// `immunity status`: the contract's `Status` in the form asked.
-fn status_cmd(store: &Path, form: answer::Form, coverage: bool) -> ExitCode {
-    match status_answer(store, now_secs()) {
-        Ok(m) => answer::print("status", form, &m, |m| {
-            overview::status(m, &screen::Screen::of_stdout(), coverage)
+fn status_cmd(args: &StatusArgs) -> ExitCode {
+    match status_answer(&args.store, now_secs()) {
+        Ok(m) => answer::print("status", args.form, &m, |m| {
+            overview::status(m, &screen::Screen::of_stdout(), args.coverage)
         }),
         Err(o) => {
             let error = o.error("status", "immunity status --json --store <file>");
-            answer::fail("status", form, error, o.exit())
+            answer::fail("status", args.form, error, o.exit())
         }
     }
 }

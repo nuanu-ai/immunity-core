@@ -252,7 +252,8 @@ enum BehindReason {
   // one are not read.
   BEHIND_REASON_NO_WATCHER = 1;
   // A whole line waits in the log, the evaluator has not written for more than a few seconds,
-  // and a full check holds the store, which the evaluator waits for to write what it read.
+  // and a full check holds the store (its lock is held and its noted stage is from `packages` to
+  // `saving`), which the evaluator waits for to write what it read.
   BEHIND_REASON_STORE_HELD = 2;
   // The watcher's evaluator has lines left to read: its last write did not reach the end of the
   // log, as when it reads the lines written while none read, or a backlog, or it started a moment

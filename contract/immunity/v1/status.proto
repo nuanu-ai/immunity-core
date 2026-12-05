@@ -179,6 +179,10 @@ enum HeadlineBecause {
   HEADLINE_BECAUSE_EVENT_LEVEL = 5;
   // `last_run` started and did not finish, and no check runs: it died.
   HEADLINE_BECAUSE_LAST_RUN = 6;
+  // The event level's state is `running` and its evaluator is not `current`: behind the log,
+  // failed, or in a state this build does not know. A reader that does not know this value reads
+  // `headline` as `in_part` for a reason it cannot name. Since 1.53.0.
+  HEADLINE_BECAUSE_EVALUATOR = 7;
 }
 
 // The stage of a full check, in the order a check goes through them. `UNSPECIFIED`, or a value
@@ -462,6 +466,15 @@ message EventLevel {
   // Lines gave it values and then stopped, each with the time of the first of the lines in a row
   // that gave it none, as `Collector.no_longer_arriving`.
   repeated NoLongerArriving no_longer_arriving = 28;
+  // Whether the watcher's evaluator has read the event log up to about now, judged by the same
+  // rule as `Evaluated` in `immunity matches`, why it is behind (set only when `evaluator_state`
+  // is `behind`), and what failed (when `evaluator_state` is `failed`, as `Evaluated.reason_text`
+  // gives it). All three are absent where the event level is not installed for the root asked, and
+  // before any reading of it. `state` and `read_at` stay the collector's latest reading. Since
+  // 1.53.0.
+  optional EvaluatorState evaluator_state = 29;
+  optional BehindReason evaluator_behind = 30;
+  optional string evaluator_reason_text = 31;
 }
 
 // A count since the latest finished full check, and over the last day. `last_day` is summed from
