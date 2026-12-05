@@ -1966,10 +1966,17 @@ pub fn place(id: &str, this: Option<&This>) -> String {
     }
 }
 
+/// Whether `rule` names a rule of one of the shipped published sets (`<source>:<id>`), checked
+/// before loading every embedded rule file so built-in rules never pay that cost.
+fn is_published_rule(rule: &str) -> bool {
+    rule.split_once(':')
+        .is_some_and(|(source, _)| crate::sigma::SOURCES.iter().any(|s| s.name == source))
+}
+
 /// The shipped published rule a finding's rule names, `sigma:<id>` or `elastic:<id>`; `None`
 /// for any other rule and for a rule this build no longer ships.
 pub fn published(rule: &str) -> Option<&'static crate::sigma::Loaded> {
-    crate::sigma::Rules::shipped().by_name(rule)
+    is_published_rule(rule).then(|| crate::sigma::Rules::shipped().by_name(rule))?
 }
 
 /// What a finding from a published rule is about, as the item's `kind`: a program start for a
@@ -3125,5 +3132,26 @@ mod tests {
             [same, back, none, held].map(state),
             ["open", "open", "expected", "open"]
         );
+    }
+
+    #[test]
+    fn only_names_under_a_shipped_rule_set_prefix_load_published_rules() {
+        for name in [
+            "sigma:abc",
+            "elastic:abc",
+            "elastic-behaviour:abc",
+            "immunity:abc",
+        ] {
+            assert!(super::is_published_rule(name), "{name}");
+        }
+        for name in [
+            "",
+            "watched.git-hook",
+            "lockfiles.malicious-package",
+            "verdict.suspicious:sigma:abc",
+            "other:abc",
+        ] {
+            assert!(!super::is_published_rule(name), "{name}");
+        }
     }
 }

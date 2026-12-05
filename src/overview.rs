@@ -1984,18 +1984,19 @@ fn telling(l: &v1::ListedFinding) -> Cell {
 }
 
 /// `immunity findings` for a person: the open findings, or every one with `all`, grouped under
-/// their level, most urgent first.
-pub fn findings(f: &v1::Findings, all: bool, screen: &Screen) -> String {
+/// their level, most urgent first, followed by the findings in `whole` (only open ones unless
+/// `all` or `named` is set).
+pub fn findings(f: &v1::Findings, all: bool, named: bool, screen: &Screen) -> String {
     let mut out: Vec<String> = Vec::new();
     let open = v1::FindingState::Open as i32;
     let state_of = |l: &v1::ListedFinding| l.finding.as_ref().map_or(open, |r| r.state);
     // A state this build does not know is read as open, as the schema says.
-    let is_open = |l: &v1::ListedFinding| {
-        let s = state_of(l);
+    let is_open_state = |s: i32| {
         s == open
             || v1::FindingState::try_from(s).is_err()
             || s == v1::FindingState::Unspecified as i32
     };
+    let is_open = |l: &v1::ListedFinding| is_open_state(state_of(l));
     let urgent = |l: &v1::ListedFinding| l.finding.as_ref().is_some_and(|r| r.urgent);
     // Open findings first, each part in the answer's order, so a cut never hides an open
     // finding behind a closed one.
@@ -2314,7 +2315,19 @@ pub fn findings(f: &v1::Findings, all: bool, screen: &Screen) -> String {
     }
     out.push(String::new());
     out.push(screen.next("immunity finding <id>", "shows one and how to answer it"));
-    joined(&out)
+    let mut text = joined(&out);
+    let (mut whole, whole_closed): (Vec<&v1::Finding>, Vec<&v1::Finding>) = f
+        .whole
+        .iter()
+        .partition(|w| is_open_state(w.finding.as_ref().map_or(open, |r| r.state)));
+    if all || named {
+        whole.extend(whole_closed);
+    }
+    for w in whole {
+        text.push('\n');
+        text.push_str(&crate::finding_text::finding(w, screen));
+    }
+    text
 }
 
 #[cfg(test)]
@@ -2751,8 +2764,8 @@ pub(crate) mod tests {
         vec![
             status(&s, screen, false),
             status(&s, screen, true),
-            findings(&f, false, screen),
-            findings(&f, true, screen),
+            findings(&f, false, false, screen),
+            findings(&f, true, false, screen),
         ]
     }
 
@@ -3068,7 +3081,7 @@ pub(crate) mod tests {
     #[test]
     fn findings_are_grouped_under_their_level_most_severe_first_with_state_only_when_needed() {
         let f = findings_of("x");
-        let text = findings(&f, false, &Screen::pipe());
+        let text = findings(&f, false, false, &Screen::pipe());
         assert!(
             text.starts_with("✗ 60 open findings, 24 urgent: 7 critical, 33 high, 20 medium"),
             "{text}"
@@ -3087,7 +3100,7 @@ pub(crate) mod tests {
                 .ends_with("→ immunity finding <id>   shows one and how to answer it"),
             "{text}"
         );
-        let all = findings(&f, true, &Screen::pipe());
+        let all = findings(&f, true, false, &Screen::pipe());
         assert!(
             all.starts_with("✗ 61 findings, 60 open, 24 urgent"),
             "{all}"
@@ -3101,7 +3114,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_package_finding_is_told_by_its_package_releases_and_project() {
-        let text = findings(&findings_of("x"), false, &Screen::pipe());
+        let text = findings(&findings_of("x"), false, false, &Screen::pipe());
         assert!(
             text.contains(
                 r#""@ctrl/tinycolor-x" "4.1.1", "4.1.2" in "~/Developer/clients/northwind-traders/customer-portal-frontend-monorepo-with-a-very-long-name""#
@@ -3109,7 +3122,12 @@ pub(crate) mod tests {
             "{text}"
         );
         // On a terminal the package and its releases stay whole while the folder is cut.
-        let cut = findings(&findings_of("x"), false, &Screen::terminal(120, false));
+        let cut = findings(
+            &findings_of("x"),
+            false,
+            false,
+            &Screen::terminal(120, false),
+        );
         assert!(
             cut.contains(r#""@ctrl/tinycolor-x" "4.1.1", "4.1.2" in "~/Dev"#),
             "{cut}"
@@ -3120,8 +3138,8 @@ pub(crate) mod tests {
     fn a_published_rule_is_named_by_its_own_title_cut_on_a_terminal_and_whole_in_a_pipe() {
         let f = findings_of("x");
         let title = "Osacompile Execution By Potentially Suspicious Process x";
-        assert!(findings(&f, false, &Screen::pipe()).contains(title));
-        let cut = findings(&f, false, &Screen::terminal(200, false));
+        assert!(findings(&f, false, false, &Screen::pipe()).contains(title));
+        let cut = findings(&f, false, false, &Screen::terminal(200, false));
         assert!(
             cut.contains(&format!("{}…", &title[..SHORT_MAX - 1])) && !cut.contains(title),
             "{cut}"
@@ -3137,7 +3155,7 @@ pub(crate) mod tests {
                 .collect(),
             ..Default::default()
         };
-        let text = findings(&f, false, &Screen::pipe());
+        let text = findings(&f, false, false, &Screen::pipe());
         assert!(
             text.starts_with("✗ 201 open findings, none urgent"),
             "{text}"
@@ -3170,7 +3188,7 @@ pub(crate) mod tests {
             findings: closed.chain(open).collect(),
             ..Default::default()
         };
-        let text = findings(&f, true, &Screen::pipe());
+        let text = findings(&f, true, false, &Screen::pipe());
         assert!(
             text.starts_with("✗ 300 findings, 150 open, none urgent"),
             "{text}"
@@ -3211,7 +3229,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         for screen in [Screen::pipe(), Screen::terminal(80, false)] {
-            let text = findings(&f, false, &screen);
+            let text = findings(&f, false, false, &screen);
             let titles: Vec<&str> = text
                 .lines()
                 .filter(|l| l.starts_with("  ") && !l.starts_with("    "))
@@ -3248,7 +3266,7 @@ pub(crate) mod tests {
             )],
             ..Default::default()
         };
-        let text = findings(&long, false, &Screen::terminal(80, false));
+        let text = findings(&long, false, false, &Screen::terminal(80, false));
         let row = text.lines().find(|l| l.starts_with("    f")).unwrap();
         assert!(screen::columns(row) >= 70, "{text}");
     }
@@ -3298,7 +3316,7 @@ pub(crate) mod tests {
         let mut f = list_of(list);
         f.journal_seq = 42;
         for screen in screens() {
-            let text = visible(&findings(&f, false, &screen));
+            let text = visible(&findings(&f, false, false, &screen));
             // The heading counts findings, and says the lines too.
             assert!(
                 text.contains("Script git runs by itself changed   15 findings in 2 lines"),
@@ -3382,7 +3400,7 @@ pub(crate) mod tests {
                 h
             })
             .collect();
-        let text = visible(&findings(&list_of(answered), true, &Screen::pipe()));
+        let text = visible(&findings(&list_of(answered), true, false, &Screen::pipe()));
         assert!(text.contains("seen changed in the same check"), "{text}");
         assert!(!text.contains("--with"), "{text}");
     }
@@ -3427,7 +3445,7 @@ pub(crate) mod tests {
             ),
         ]);
         for screen in [Screen::pipe(), Screen::terminal(80, false)] {
-            let text = findings(&f, true, &screen);
+            let text = findings(&f, true, false, &screen);
             // The urgent two apart from the others, on a line that says it.
             let urgent = holding(&text, "f0000000001");
             assert_eq!(urgent, holding(&text, "f0000000003"), "{text}");
@@ -4802,7 +4820,7 @@ pub(crate) mod tests {
             findings: vec![gone, hook_a, hook_b, present.clone(), other_why],
             ..Default::default()
         };
-        let pipe = findings(&list, false, &Screen::pipe());
+        let pipe = findings(&list, false, false, &Screen::pipe());
         let line = |needle: &str| {
             pipe.lines()
                 .find(|l| l.contains(needle))
@@ -4824,7 +4842,7 @@ pub(crate) mod tests {
         // On a terminal, every line stays within the screen width, and `project deleted` is told
         // whole when it fits (50 columns here) or left out completely when narrower, never cut.
         for width in [40, 49, 50, 60, 80, 120] {
-            let text = findings(&list, false, &Screen::terminal(width, false));
+            let text = findings(&list, false, false, &Screen::terminal(width, false));
             for l in text.lines() {
                 assert!(
                     screen::columns(l) <= width,
@@ -4863,7 +4881,106 @@ pub(crate) mod tests {
             findings: vec![present],
             ..Default::default()
         };
-        assert!(!findings(&only_present, false, &Screen::pipe()).contains("project deleted"));
+        assert!(
+            !findings(&only_present, false, false, &Screen::pipe()).contains("project deleted")
+        );
+    }
+
+    #[test]
+    fn findings_text_with_whole_honours_all_and_named_prints_closed_without_hiding_open() {
+        let open_ref = v1::FindingRef {
+            id: "f0000000001".into(),
+            rule: Some("watched.shell-profile".into()),
+            state: v1::FindingState::Open as i32,
+            severity: Some(v1::Level::Medium as i32),
+            confidence: Some(v1::Level::Low as i32),
+            ..Default::default()
+        };
+        let seen_ref = v1::FindingRef {
+            id: "f0000000002".into(),
+            rule: Some("watched.shell-profile".into()),
+            state: v1::FindingState::Seen as i32,
+            severity: Some(v1::Level::Medium as i32),
+            confidence: Some(v1::Level::Low as i32),
+            ..Default::default()
+        };
+        let whole_of = |r: v1::FindingRef, place: &str| v1::Finding {
+            answered_at: NOW,
+            finding: Some(r),
+            short_title: "File your terminal runs at start changed".into(),
+            title: "A file your terminal runs changed.".into(),
+            where_text: place.into(),
+            first_seen_at: CHECKED,
+            last_seen_at: CHECKED,
+            ..Default::default()
+        };
+        let open_w = whole_of(open_ref.clone(), "~/.zshrc");
+        let seen_w = whole_of(seen_ref.clone(), "~/.bashrc");
+        let list_only = v1::Findings {
+            answered_at: NOW,
+            latest_run_at: Some(CHECKED),
+            findings: vec![
+                v1::ListedFinding {
+                    finding: Some(open_ref),
+                    short_title: "File your terminal runs at start changed".into(),
+                    where_text: "~/.zshrc".into(),
+                    ..Default::default()
+                },
+                v1::ListedFinding {
+                    finding: Some(seen_ref),
+                    short_title: "File your terminal runs at start changed".into(),
+                    where_text: "~/.bashrc".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let with_whole = v1::Findings {
+            whole: vec![seen_w.clone(), open_w.clone()],
+            ..list_only.clone()
+        };
+        let screen = Screen::pipe();
+        let expected_open = format!(
+            "{}\n{}",
+            findings(&list_only, false, false, &screen),
+            crate::finding_text::finding(&open_w, &screen)
+        );
+        assert_eq!(findings(&with_whole, false, false, &screen), expected_open);
+        let expected_all = format!(
+            "{}\n{}\n{}",
+            findings(&list_only, true, false, &screen),
+            crate::finding_text::finding(&open_w, &screen),
+            crate::finding_text::finding(&seen_w, &screen)
+        );
+        assert_eq!(findings(&with_whole, true, false, &screen), expected_all);
+        // With `--id` (`named = true`), closed named findings are printed even without `--all`,
+        // while the list and its headline remain of the whole store.
+        let named_seen = v1::Findings {
+            whole: vec![seen_w.clone()],
+            ..list_only.clone()
+        };
+        let rendered_named_seen = findings(&named_seen, false, true, &screen);
+        assert!(
+            rendered_named_seen.starts_with("✗ 1 open finding, none urgent"),
+            "{rendered_named_seen}"
+        );
+        assert_eq!(
+            rendered_named_seen,
+            format!(
+                "{}\n{}",
+                findings(&list_only, false, false, &screen),
+                crate::finding_text::finding(&seen_w, &screen)
+            )
+        );
+        assert_eq!(
+            findings(&with_whole, false, true, &screen),
+            format!(
+                "{}\n{}\n{}",
+                findings(&list_only, false, false, &screen),
+                crate::finding_text::finding(&open_w, &screen),
+                crate::finding_text::finding(&seen_w, &screen)
+            )
+        );
     }
 
     #[test]

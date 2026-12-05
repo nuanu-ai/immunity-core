@@ -2157,6 +2157,12 @@ pub struct Findings {
     /// as in `Finding`. Since 1.9.0.
     #[prost(int64, tag = "7")]
     pub journal_seq: i64,
+    /// Whole findings in the order of `findings`, each exactly what `immunity finding <id>` answers
+    /// for it at the same moment: every listed finding when `--whole` is given, only those named
+    /// when any `--id` is given (with or without `--whole`, each once), and empty when neither flag
+    /// is given. `findings` always holds every finding of the store. Since 1.52.0.
+    #[prost(message, repeated, tag = "8")]
+    pub whole: ::prost::alloc::vec::Vec<Finding>,
 }
 /// A finding as a list gives it. `immunity finding <id>` gives it whole.
 #[derive(serde::Serialize, serde::Deserialize)]

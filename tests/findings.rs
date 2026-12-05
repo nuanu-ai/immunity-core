@@ -1235,12 +1235,31 @@ fn a_failure_never_parses_as_an_answer() {
         let parsed: v1::Findings = serde_json::from_value(v).unwrap();
         assert_eq!(parsed.format, 0);
     }
-    // An answer fails with the same message.
+    // An answer fails with the same message, distinguishing a valid id shape from another word.
     let out = e.immunity(&["finding", "f0000000000", "seen", "--json"]);
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
-        (v.get("format"), &v["errors"][0]["code"]),
-        (None, &json!("unknown_finding"))
+        (
+            v.get("format"),
+            &v["errors"][0]["code"],
+            &v["errors"][0]["message"]
+        ),
+        (
+            None,
+            &json!("unknown_finding"),
+            &json!("the store has no finding with this id; nothing was changed")
+        )
+    );
+    let bad = e.immunity(&["finding", "not-an-id", "seen", "--json"]);
+    let vb: Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(
+        (&vb["errors"][0]["code"], &vb["errors"][0]["message"]),
+        (
+            &json!("unknown_finding"),
+            &json!(
+                "this is not a finding's id: an id is f and ten hexadecimal digits, as immunity findings lists them"
+            )
+        )
     );
     let id = id_of(&e, "autorun.folder-open");
     let out = e.immunity(&["finding", &id, "seen", "--via", "agent", "--json"]);
@@ -1767,3 +1786,6 @@ fn a_program_path_holding_markup_or_a_line_read_as_an_instruction_is_shown_as_da
     );
     assert!(!page.contains("<img src=x"), "{page}");
 }
+
+#[path = "findings/whole.rs"]
+mod whole;
