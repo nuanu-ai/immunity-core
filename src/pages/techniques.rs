@@ -1,7 +1,7 @@
 //! The summary's section "Attack techniques watched", under the masthead: the ATT&CK techniques
-//! for macOS watched, matched or named by an open finding here, a row for each tactic with at
-//! least one shown technique in the matrix's order, in two columns. A row has the tactic's name,
-//! how many of its techniques are watched, and a square for each shown technique, a sub-technique
+//! for macOS watched, matched or named by an open finding here, one column of tactic rows in the
+//! matrix's order with a panel beside it of the column's height. A row has the tactic's name, how
+//! many of its techniques are watched, and a square for each shown technique, a sub-technique
 //! counted as its parent. Unwatched techniques with no recent match or open finding are omitted.
 //! A technique that serves several tactics has a square in each.
 //!
@@ -23,20 +23,23 @@
 //! technique) and the one `immunity finding <id>` gives as its `technique_text`. Its tier is
 //! `FindingRef.urgent`, as the findings table groups the open ones.
 //!
-//! Under the grid a readout of fixed height says what a square is while pointed at or focused.
-//! The page's one script (`src/happens.js`) sets it as text from the square's title, data and
-//! row, without sticky pinning. Without the script every square has its id, name, state and whose
-//! rules watch it as its title, also its accessible name.
+//! Beside the grid stands a panel of the grid's height: with nothing selected it explains how to
+//! read the section, where the rules come from and what a match means. Each shown technique's
+//! detail panel is written in the page as hidden HTML through `secrets::Name`; the page's one
+//! script (`src/happens.js`) only shows and hides those panels on click, Enter or Space, and
+//! clears selection on clicking the selected square or pressing Escape. Without the script the
+//! first panel stays visible, every square keeps its title as its tooltip and accessible name, and
+//! alert squares stay links to `#open`.
 //!
 //! The list of techniques is MITRE's, `rules/attack/macos.json` with its NOTICE, compiled in,
 //! each with the first sentence of MITRE's description of it. Text from that file and from rules
 //! is printed through `secrets::Name`.
 
-use super::findings_table::is_open;
+use super::findings_table::{happened, is_open};
 use crate::contract::v1;
-use crate::happens::{Drawn, drawn, off_words, watched};
+use crate::happens::{self, Drawn, drawn, off_words, watched};
 use crate::secrets::Name;
-use crate::view::{Answers, Out, counted, esc};
+use crate::view::{Answers, DETAILS, Out, counted, esc};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
@@ -46,6 +49,8 @@ use std::sync::OnceLock;
 /// The section's anchor and its heading.
 pub const ANCHOR: &str = "techniques";
 const TITLE: &str = "Attack techniques watched";
+/// MITRE's macOS matrix page, linked as a plain link the person clicks.
+const MITRE_MATRIX: &str = "https://attack.mitre.org/matrices/enterprise/macos/";
 /// MITRE's techniques for macOS, as `rules/attack/NOTICE` says they were made.
 const ATTACK: &str = include_str!("../../rules/attack/macos.json");
 /// MITRE's copyright designation, which its licence asks every copy to carry.
@@ -129,53 +134,74 @@ impl State {
         }
     }
 
-    /// The state's word, which the legend, the title and the readout use.
+    /// The state's word, which the legend, the title and the panel use.
     fn word(self) -> &'static str {
         match self {
             State::Now => "needs you now",
             State::Look => "to look at",
-            State::Matched => "matched this week",
+            State::Matched => "seen this week, nothing open",
             State::Watched => "watched",
         }
     }
 }
 
+/// An open finding as the section reads it: its id, whether it needs the person now, its title as
+/// the findings table gives it, where it is, the rule that raised it, and the technique
+/// `immunity finding <id>` names for it.
+#[derive(Clone, Debug)]
+pub(crate) struct Open<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) urgent: bool,
+    pub(crate) title: String,
+    pub(crate) place: &'a str,
+    pub(crate) rule: Option<&'a str>,
+    pub(crate) technique: Option<String>,
+}
+
 /// What the section knows of one technique.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Known {
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Known<'a> {
     /// Published rules watching now that name it.
-    published: usize,
+    published: Vec<&'a Drawn<'a>>,
     /// The core's own rules that name it.
-    core: usize,
+    core: Vec<&'a v1::CoreRule>,
+    /// Published rules that matched this week and name it, whether or not they watch now.
+    matched: Vec<&'a Drawn<'a>>,
     /// The matches this week of the rules that name it, a rule counted once however many of its
     /// sub-techniques it names.
     matches: u64,
-    /// An open finding names it: `Some(true)` when one of them needs the person now.
-    finding: Option<bool>,
+    /// Open findings that name it.
+    findings: Vec<&'a Open<'a>>,
 }
 
-impl Known {
+impl Known<'_> {
     fn watched(&self) -> bool {
-        self.published + self.core > 0
+        !self.published.is_empty() || !self.core.is_empty()
     }
 
     pub(crate) fn state(&self) -> Option<State> {
-        match self.finding {
-            Some(true) => Some(State::Now),
-            Some(false) => Some(State::Look),
-            None if self.matches > 0 => Some(State::Matched),
-            None if self.watched() => Some(State::Watched),
-            None => None,
+        if self.findings.iter().any(|f| f.urgent) {
+            Some(State::Now)
+        } else if !self.findings.is_empty() {
+            Some(State::Look)
+        } else if self.matches > 0 {
+            Some(State::Matched)
+        } else if self.watched() {
+            Some(State::Watched)
+        } else {
+            None
         }
     }
 }
 
-/// An open finding as the section reads it: whether it needs the person now, the rule that raised
-/// it, and the technique `immunity finding <id>` names for it.
-pub(crate) struct Open<'a> {
-    pub(crate) urgent: bool,
-    pub(crate) rule: Option<&'a str>,
-    pub(crate) technique: Option<String>,
+/// What `draw` needs beside the per-technique map to write the default panel and each technique's
+/// panel.
+pub(crate) struct Context<'a> {
+    pub(crate) sources: &'a [v1::RuleSet],
+    pub(crate) rules: &'a [Drawn<'a>],
+    pub(crate) core_count: usize,
+    pub(crate) findings: &'a v1::Findings,
+    pub(crate) off: Option<&'a str>,
 }
 
 /// A technique id as the grid counts it: a sub-technique as its parent.
@@ -183,45 +209,55 @@ fn parent(t: &str) -> &str {
     t.split('.').next().unwrap_or(t)
 }
 
+/// Whether `id` is a well-formed MITRE parent technique id (`T` followed by four ASCII digits),
+/// the only form linked to `attack.mitre.org`.
+fn is_mitre_id(id: &str) -> bool {
+    id.strip_prefix('T')
+        .is_some_and(|rest| rest.len() == 4 && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Every technique a rule, a core rule or an open finding names, as parents, with what each says
 /// of it.
 pub(crate) fn known<'a>(
-    rules: &'a [Drawn],
+    rules: &'a [Drawn<'a>],
     core: &'a [v1::CoreRule],
-    open: &'a [Open],
-) -> BTreeMap<&'a str, Known> {
-    let mut out: BTreeMap<&str, Known> = BTreeMap::new();
-    let tags = |d: &'a Drawn| d.rule.techniques_text.iter().map(|t| parent(t));
+    open: &'a [Open<'a>],
+) -> BTreeMap<&'a str, Known<'a>> {
+    let mut out: BTreeMap<&str, Known<'a>> = BTreeMap::new();
+    let tags = |d: &'a Drawn<'a>| d.rule.techniques_text.iter().map(|t| parent(t));
     let mut rule_techs: HashMap<&str, Vec<&str>> = HashMap::new();
     for d in rules {
         for t in tags(d).collect::<BTreeSet<&str>>() {
             let k = out.entry(t).or_default();
-            k.published += usize::from(d.watching);
-            k.matches += d.week;
+            if d.watching {
+                k.published.push(d);
+            }
+            if d.week > 0 {
+                k.matched.push(d);
+                k.matches += d.week;
+            }
             rule_techs.entry(d.rule.name.as_str()).or_default().push(t);
         }
     }
     for c in core {
         if let Some(t) = c.technique.as_deref() {
             let t = parent(t);
-            out.entry(t).or_default().core += 1;
+            out.entry(t).or_default().core.push(c);
             rule_techs.entry(c.id.as_str()).or_default().push(t);
         }
     }
     for o in open {
-        let mut mark = |t: &'a str| {
-            let k = out.entry(t).or_default();
-            k.finding = Some(k.finding == Some(true) || o.urgent);
-        };
+        let mut techs: BTreeSet<&str> = BTreeSet::new();
         if let Some(t) = o.technique.as_deref() {
-            mark(parent(t));
+            techs.insert(parent(t));
         }
         if let Some(rule) = o.rule
-            && let Some(techs) = rule_techs.get(rule)
+            && let Some(of) = rule_techs.get(rule)
         {
-            for &t in techs {
-                mark(t);
-            }
+            techs.extend(of.iter().copied());
+        }
+        for t in techs {
+            out.entry(t).or_default().findings.push(o);
         }
     }
     out
@@ -232,7 +268,7 @@ pub(crate) fn known<'a>(
 /// shows only what Immunity watches here.
 pub(crate) fn grid<'a>(
     attack: &'a Attack,
-    known: &BTreeMap<&str, Known>,
+    known: &BTreeMap<&str, Known<'_>>,
 ) -> Vec<(&'a Tactic, Vec<(&'a str, State)>)> {
     (attack.tactics.iter())
         .filter_map(|t| {
@@ -253,11 +289,16 @@ pub(crate) fn grid<'a>(
 
 /// The open findings of the answers, each with the technique `immunity finding <id>` names.
 fn open<'a>(a: &'a Answers) -> Result<Vec<Open<'a>>, Box<dyn Error>> {
-    let refs = (a.findings.findings.iter()).filter_map(|l| l.finding.as_ref());
     let mut out = Vec::new();
-    for r in refs.filter(|r| is_open(r.state)) {
+    for l in &a.findings.findings {
+        let Some(r) = l.finding.as_ref().filter(|r| is_open(r.state)) else {
+            continue;
+        };
         out.push(Open {
+            id: r.id.as_str(),
             urgent: r.urgent,
+            title: happened(l),
+            place: l.where_text.as_str(),
             rule: r.rule.as_deref(),
             technique: (a.finding)(&r.id)?.and_then(|f| f.technique_text),
         });
@@ -284,24 +325,81 @@ pub(crate) fn section(out: &mut String, r: &v1::Status, a: &Answers) -> Result<(
     let core = a.rules.catalogue.as_ref().map_or(&[][..], |c| &c.rules);
     let open = open(a)?;
     let known = known(&rules, core, &open);
-    let off = (!live).then(|| off_words(r.event_level.as_ref()).0);
-    draw(out, &known, off)?;
+    let ctx = Context {
+        sources: &a.rules.sources,
+        rules: &rules,
+        core_count: core.len(),
+        findings: &a.findings,
+        off: (!live).then(|| off_words(r.event_level.as_ref()).0),
+    };
+    draw(out, &known, &ctx)?;
     Ok(())
 }
 
-/// The section for what is known of each technique; `off`, the level's state in the status's
-/// words while no published rule watches.
-pub(crate) fn draw(out: &mut String, known: &BTreeMap<&str, Known>, off: Option<&str>) -> Out {
+/// The levels whose matches open a finding, taken from `sigma::Level::raises` so the wording
+/// cannot drift from the code.
+fn raising_levels() -> String {
+    use crate::sigma::Level as L;
+    let levels: Vec<&str> = [L::Informational, L::Low, L::Medium, L::High, L::Critical]
+        .into_iter()
+        .filter(|l| l.raises())
+        .map(L::as_str)
+        .collect();
+    levels.join(" or ")
+}
+
+/// The short description beside a published rule set in "Where the rules come from". Whether a
+/// set's matches open a finding comes from `states_levels` on the answer, never from the set's
+/// name.
+fn set_words(s: &v1::RuleSet) -> String {
+    let base = match s.publisher.as_str() {
+        "SigmaHQ" => "open rules kept by the community".to_string(),
+        "Elastic" => "open rules published by Elastic".to_string(),
+        other => format!("open rules published by {other}"),
+    };
+    match s.states_levels {
+        true => base,
+        false => format!("{base}; a match is counted"),
+    }
+}
+
+/// A rule's rating label for the technique's rule list and whether it is drawn stronger (`high`,
+/// `critical`, or an unknown level read as highest).
+fn rated(level: i32) -> (&'static str, bool) {
+    match crate::screen::rule_level(level) {
+        (0, ..) => ("no level", false),
+        (rank, word, _) => (word, rank >= 4),
+    }
+}
+
+/// The section for what is known of each technique.
+pub(crate) fn draw(out: &mut String, known: &BTreeMap<&str, Known<'_>>, ctx: &Context<'_>) -> Out {
     let attack = attack();
     let none = Known::default();
     let of = |t: &str| known.get(t).unwrap_or(&none);
     let watched = (attack.names.keys()).filter(|t| of(t).watched()).count();
+    let with_open = (attack.names.keys())
+        .filter(|t| matches!(of(t).state(), Some(State::Now | State::Look)))
+        .count();
+    let seen_week = (attack.names.keys())
+        .filter(|t| of(t).state() == Some(State::Matched))
+        .count();
+    let mut note = counted(watched as i64, "technique watched", "techniques watched");
+    if with_open > 0 {
+        write!(
+            note,
+            " · {} with an open finding",
+            happens::num(with_open as u64)
+        )?;
+    }
+    if seen_week > 0 {
+        write!(note, " · {} seen this week", happens::num(seen_week as u64))?;
+    }
     writeln!(
         out,
-        "<section id=\"{ANCHOR}\">\n<div class=\"wsh\"><h2>{TITLE}</h2><span class=\"n\">{}, by what an attacker is trying to do</span></div>",
-        counted(watched as i64, "technique watched", "techniques watched")
+        "<section id=\"{ANCHOR}\">\n<div class=\"wsh\"><h2>{TITLE}</h2><span class=\"n\">{note}</span></div>",
     )?;
-    if let Some(state) = off {
+    if let Some(state) = ctx.off {
         writeln!(
             out,
             "<p class=\"tqo\"><strong>Program starts: {}.</strong> No published rule is watching now, so only techniques Immunity Core's own rules watch, recent matches or open findings are shown.</p>",
@@ -323,26 +421,28 @@ pub(crate) fn draw(out: &mut String, known: &BTreeMap<&str, Known>, off: Option<
                 super::capital(s.word())
             )?;
         }
-        out.push_str("</ul>\n<div class=\"tqg\">\n");
-        for column in grid.chunks(grid.len().div_ceil(2).max(1)) {
-            out.push_str("<div class=\"tqc\">\n");
-            for (tactic, squares) in column {
-                let n = squares.iter().filter(|(t, _)| of(t).watched()).count();
-                write!(
-                    out,
-                    "<div class=\"tqt\"><span class=\"tqn\">{}</span><span class=\"tqk\" title=\"{}\">{n}</span><span class=\"tqs\">",
-                    Name::of(&tactic.name).html(),
-                    counted(n as i64, "technique watched", "techniques watched")
-                )?;
-                for (tech, s) in squares {
-                    square(out, tech, *s, of(tech))?;
-                }
-                out.push_str("</span></div>\n");
+        out.push_str("</ul>\n<div class=\"tqm\">\n<div class=\"tqg\">\n<p class=\"tqh\">What an attacker is trying to do<span>techniques watched</span></p>\n");
+        let mut shown_techs: BTreeMap<&str, State> = BTreeMap::new();
+        for (tactic, squares) in &grid {
+            let n = squares.iter().filter(|(t, _)| of(t).watched()).count();
+            write!(
+                out,
+                "<div class=\"tqt\"><span class=\"tqn\">{}</span><span class=\"tqk\" title=\"{}\">{n}</span><span class=\"tqs\">",
+                Name::of(&tactic.name).html(),
+                counted(n as i64, "technique watched", "techniques watched")
+            )?;
+            for (tech, s) in squares {
+                shown_techs.entry(*tech).or_insert(*s);
+                square(out, tech, *s, of(tech))?;
             }
-            out.push_str("</div>\n");
+            out.push_str("</span></div>\n");
         }
-        out.push_str("</div>\n");
-        readout(out)?;
+        out.push_str("</div>\n<div class=\"tqp\" aria-live=\"polite\">\n");
+        intro_panel(out, ctx)?;
+        for (tech, state) in shown_techs {
+            technique_panel(out, attack, tech, state, of(tech), ctx)?;
+        }
+        out.push_str("</div>\n</div>\n");
     }
     // The techniques the rules name are the rules' words: each through the printer.
     let outside: Vec<String> = (known.keys())
@@ -358,24 +458,255 @@ pub(crate) fn draw(out: &mut String, known: &BTreeMap<&str, Known>, off: Option<
     }
     writeln!(
         out,
-        "<p class=\"meta\">A sub-technique is counted as its parent. {said}Techniques from MITRE ATT&amp;CK {}. {}</p>\n</section>",
+        "<p class=\"meta\">A sub-technique is counted as its parent. {said}Techniques from <a class=\"ext\" href=\"{MITRE_MATRIX}\" rel=\"noreferrer noopener\" target=\"_blank\">MITRE ATT&amp;CK {}</a>. {}</p>\n</section>",
         Name::of(&attack.release).html(),
         esc(MITRE)
     )?;
     Ok(())
 }
 
-/// The readout under the grid, of fixed height: what the squares are and which techniques are
-/// not drawn, until the script sets in it what a square pointed at or focused says. Which are not
-/// drawn stands in the last line, the one the style sheet lets wrap at every width, so it is read
-/// whole. Its lines are named for the script.
-fn readout(out: &mut String) -> Out {
-    out.push_str("<div class=\"tqr\" aria-live=\"polite\"><p data-r=\"t\">Each square is one ATT&amp;CK technique for macOS, in each tactic it serves.</p><p data-r=\"s\">A square's title says what it is, its state and whose rules watch it.</p><p class=\"tqd\" data-r=\"d\">A technique no rule watches, with no match this week and no open finding, is not drawn.</p></div>\n");
+/// The default panel shown when no square is selected (and always when scripting is off).
+fn intro_panel(out: &mut String, ctx: &Context<'_>) -> Out {
+    writeln!(
+        out,
+        "<div class=\"tpi\">\n<h3>How to read this</h3>\n<p>A technique is one way attackers work, from <a class=\"ext\" href=\"{MITRE_MATRIX}\" rel=\"noreferrer noopener\" target=\"_blank\">MITRE ATT&amp;CK</a>, a public catalogue that security tools share. A rule is a check that notices one technique. A square is a technique at least one rule watches on this Mac.</p>\n<h4>Where the rules come from</h4>\n<div class=\"tqw\">"
+    )?;
+    for s in ctx.sources {
+        let watching_set = ctx
+            .rules
+            .iter()
+            .any(|d| d.watching && d.rule.source == s.name);
+        if !watching_set {
+            continue;
+        }
+        let n = s.totals.as_ref().map_or(0, |t| t.evaluated + t.in_part);
+        writeln!(
+            out,
+            "<span class=\"num\">{}</span><span><strong>{}</strong><span class=\"why\">{}</span></span>",
+            happens::num(n),
+            esc(&s.set),
+            esc(&set_words(s)),
+        )?;
+    }
+    if ctx.core_count > 0 {
+        writeln!(
+            out,
+            "<span class=\"num\">{}</span><span><strong>Immunity Core&#39;s own</strong><span class=\"why\">for what no published rule covers, such as a program set to start by itself</span></span>",
+            happens::num(ctx.core_count as u64),
+        )?;
+    }
+    writeln!(
+        out,
+        "</div>\n<h4>What a match means</h4>\n<p>A rule matched something a program did. Ordinary programs do most of these things too, so only a rule its authors rate {} opens a finding. The rest are counted.</p>\n<p class=\"hint\" hidden>Select a square to see its rules and what they matched.</p>\n</div>",
+        esc(&raising_levels()),
+    )?;
+    Ok(())
+}
+
+/// One technique's hidden detail panel: its header stays pinned and everything under it scrolls
+/// as one inside the panel when longer than the panel.
+fn technique_panel(
+    out: &mut String,
+    attack: &Attack,
+    tech: &str,
+    state: State,
+    k: &Known<'_>,
+    ctx: &Context<'_>,
+) -> Out {
+    let name = attack.names.get(tech).map_or("", String::as_str);
+    write!(
+        out,
+        "<div class=\"tpd\" data-p=\"{}\" hidden>\n<div class=\"ph\"><h3><span class=\"tq {}\" aria-hidden=\"true\"></span>{} {}</h3>",
+        Name::of(tech).attr(),
+        state.class(),
+        Name::of(tech).html(),
+        Name::of(name).html(),
+    )?;
+    if is_mitre_id(tech) {
+        write!(
+            out,
+            "<a class=\"ext\" href=\"https://attack.mitre.org/techniques/{tech}/\" rel=\"noreferrer noopener\" target=\"_blank\" title=\"This technique on attack.mitre.org\">MITRE</a>"
+        )?;
+    }
+    out.push_str("</div>\n<div class=\"tpb\">\n");
+    let tactics: Vec<String> = (attack.tactics.iter())
+        .filter(|t| t.techniques.iter().any(|x| x == tech))
+        .map(|t| Name::of(&t.name).html())
+        .collect();
+    if !tactics.is_empty() {
+        writeln!(out, "<p class=\"pt\">{}</p>", tactics.join(" · "))?;
+    }
+    let about = attack.about.get(tech).map_or("", String::as_str);
+    if !about.is_empty() {
+        writeln!(out, "<p class=\"pd\">{}</p>", Name::of(about).html())?;
+    }
+    state_box(out, state, k, ctx.findings)?;
+    watching_rules(out, k, ctx.sources)?;
+    out.push_str("</div>\n</div>\n");
+    Ok(())
+}
+
+/// The state box inside a technique's panel: open findings, matches this week (or both, findings
+/// first), or watched with no recent match and no open finding.
+fn state_box(out: &mut String, state: State, k: &Known<'_>, findings: &v1::Findings) -> Out {
+    writeln!(out, "<div class=\"ps {}\">", state.class())?;
+    if !k.findings.is_empty() {
+        writeln!(
+            out,
+            "<p class=\"pw\">{} · {}</p>",
+            super::capital(state.word()),
+            counted(k.findings.len() as i64, "open finding", "open findings")
+        )?;
+        let mut open = k.findings.clone();
+        open.sort_by_key(|f| !f.urgent);
+        for f in open {
+            write!(
+                out,
+                "<a class=\"pf\" href=\"#{}\">{}",
+                esc(f.id),
+                esc(&f.title)
+            )?;
+            if !f.place.is_empty() {
+                write!(out, "<span>{}</span>", Name::given(f.place).html())?;
+            }
+            out.push_str("</a>\n");
+        }
+    }
+    if !k.matched.is_empty() {
+        let heading = match k.findings.is_empty() {
+            true => format!(
+                "Seen this week · {}, nothing open",
+                counted(k.matches as i64, "match", "matches")
+            ),
+            false => format!(
+                "Seen this week · {}",
+                counted(k.matches as i64, "match", "matches")
+            ),
+        };
+        let cls = if k.findings.is_empty() {
+            "pw"
+        } else {
+            "pw pmh"
+        };
+        writeln!(out, "<p class=\"{cls}\">{heading}</p>")?;
+        let mut rows = k.matched.clone();
+        rows.sort_by(|a, b| {
+            happens::rank(b.rule)
+                .cmp(&happens::rank(a.rule))
+                .then(b.week.cmp(&a.week))
+                .then_with(|| {
+                    (&a.rule.title_text, &a.rule.set).cmp(&(&b.rule.title_text, &b.rule.set))
+                })
+        });
+        out.push_str("<div class=\"pm\"><span class=\"mh\">Rule that matched</span><span class=\"mh\">Rated</span><span class=\"mh mc\">Matches</span><span class=\"mh\">Became</span>");
+        let mut all_counted = true;
+        for d in &rows {
+            let finding = happens::finding_of(findings, &d.rule.name);
+            let (became_html, is_counted) = happens::became(d.rule, finding);
+            all_counted &= is_counted;
+            write!(
+                out,
+                "<span class=\"rt\">{}</span><span>{}</span><span class=\"mc\">{}</span><span>{became_html}</span>",
+                Name::given(&d.rule.title_text).html(),
+                esc(&happens::level_word(d.rule)),
+                happens::num(d.week),
+            )?;
+        }
+        out.push_str("</div>\n");
+        if all_counted {
+            out.push_str("<p class=\"pn\">A rule rated below high matches what ordinary programs do too. The match is counted and opens no finding.</p>\n");
+        }
+    }
+    if k.findings.is_empty() && k.matched.is_empty() {
+        out.push_str("<p class=\"pw\">Watched · no match this week, no open finding</p>\n");
+    }
+    out.push_str("</div>\n");
+    Ok(())
+}
+
+/// The rules watching a technique now, grouped: Immunity Core's own first, then each published
+/// set in the answer's order.
+fn watching_rules(out: &mut String, k: &Known<'_>, sources: &[v1::RuleSet]) -> Out {
+    let total = k.core.len() + k.published.len();
+    writeln!(
+        out,
+        "<p class=\"lh\">Rules watching it here<span>{total}</span><a href=\"{DETAILS}/{}.html\" aria-label=\"All published rules\">All rules</a></p>",
+        super::RULES
+    )?;
+    if total == 0 {
+        out.push_str("<p class=\"meta\">No rule watching now names it.</p>\n");
+        return Ok(());
+    }
+    out.push_str("<div class=\"tqrr ch\"><span class=\"rt\">Rule</span><span class=\"rd\">Looks at</span><span class=\"rl\">Rated</span></div>\n");
+    if !k.core.is_empty() {
+        let mut core_rules = k.core.clone();
+        core_rules.sort_by(|a, b| (&a.short_title, &a.id).cmp(&(&b.short_title, &b.id)));
+        writeln!(
+            out,
+            "<div class=\"tqgr\"><p class=\"gh\">Immunity Core&#39;s own<span>{}</span></p>",
+            core_rules.len()
+        )?;
+        for c in core_rules {
+            let (level, strong) = rated(c.severity);
+            let hi = if strong { " hi" } else { "" };
+            writeln!(
+                out,
+                "<div class=\"tqrr\"><span class=\"rt\">{}</span><span class=\"rd\">{}</span><span class=\"rl{hi}\">{level}</span></div>",
+                esc(&c.short_title),
+                esc(&c.kind),
+            )?;
+        }
+        out.push_str("</div>\n");
+    }
+    let mut sets: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|s| (s.name.as_str(), s.set.as_str()))
+        .collect();
+    for d in &k.published {
+        if !sets.iter().any(|(name, _)| *name == d.rule.source) {
+            sets.push((d.rule.source.as_str(), d.rule.set.as_str()));
+        }
+    }
+    for (source, set_name) in sets {
+        let mut group: Vec<&Drawn> = k
+            .published
+            .iter()
+            .copied()
+            .filter(|d| d.rule.source == source)
+            .collect();
+        if group.is_empty() {
+            continue;
+        }
+        group.sort_by(|a, b| {
+            (&a.rule.title_text, &a.rule.name).cmp(&(&b.rule.title_text, &b.rule.name))
+        });
+        writeln!(
+            out,
+            "<div class=\"tqgr\"><p class=\"gh\">{}<span>{}</span></p>",
+            esc(set_name),
+            group.len()
+        )?;
+        for d in group {
+            let reads = if d.file_events {
+                "file changes"
+            } else {
+                "program starts"
+            };
+            let (level, strong) = rated(d.rule.level);
+            let hi = if strong { " hi" } else { "" };
+            writeln!(
+                out,
+                "<div class=\"tqrr\"><span class=\"rt\">{}</span><span class=\"rd\">{reads}</span><span class=\"rl{hi}\">{level}</span></div>",
+                Name::given(&d.rule.title_text).html(),
+            )?;
+        }
+        out.push_str("</div>\n");
+    }
     Ok(())
 }
 
 /// What a square's state says, in the core's words.
-fn said(s: State, k: &Known) -> String {
+fn said(s: State, k: &Known<'_>) -> String {
     match s {
         State::Now | State::Look => format!("{}: an open finding names it", s.word()),
         State::Matched => format!(
@@ -388,10 +719,16 @@ fn said(s: State, k: &Known) -> String {
 }
 
 /// Whose rules watch a technique, in the core's words.
-fn who(k: &Known) -> String {
-    let published = || counted(k.published as i64, "published rule", "published rules");
-    let core = || counted(k.core as i64, "rule", "rules");
-    match (k.published, k.core) {
+fn who(k: &Known<'_>) -> String {
+    let published = || {
+        counted(
+            k.published.len() as i64,
+            "published rule",
+            "published rules",
+        )
+    };
+    let core = || counted(k.core.len() as i64, "rule", "rules");
+    match (k.published.len(), k.core.len()) {
         (0, 0) => "no rule watching now names it".to_string(),
         (_, 0) => format!("{} watching now", published()),
         (0, _) => format!("{} of Immunity Core's own", core()),
@@ -404,34 +741,29 @@ fn who(k: &Known) -> String {
 }
 
 /// One technique's square in one of the tactics it serves. Its id, name, state and whose rules
-/// watch it are its title, which a browser shows and reads as its name without the script. The
-/// script's readout takes the same from the title, the tactics from the rows the technique's
-/// squares are in, and MITRE's first sentence of what the technique is from `data-d`. MITRE's
-/// words are written in the printer's attribute form (`Name::attr`), the state and the rules in
-/// the core's.
-fn square(out: &mut String, tech: &str, s: State, k: &Known) -> Out {
+/// watch it are its title, which stays as its tooltip and accessible name with or without the
+/// script. MITRE's words are written in the printer's attribute form (`Name::attr`), the state
+/// and the rules in the core's.
+fn square(out: &mut String, tech: &str, s: State, k: &Known<'_>) -> Out {
     let attack = attack();
     let attr = |s: &str| Name::of(s).attr();
     let name = attack.names.get(tech).map_or("", String::as_str);
-    let about = attack.about.get(tech).map_or("", String::as_str);
     let (t, n) = (attr(tech), attr(name));
     if matches!(s, State::Now | State::Look) {
         write!(
             out,
-            "<a class=\"tq {}\" href=\"#open\" title=\"{t} {n}: {} · {} · open findings\" data-t=\"{t}\" data-n=\"{n}\" data-d=\"{}\"></a>",
+            "<a class=\"tq {}\" href=\"#open\" title=\"{t} {n}: {} · {} · open findings\" data-t=\"{t}\"></a>",
             s.class(),
             esc(&said(s, k)),
             esc(&who(k)),
-            attr(about)
         )?;
     } else {
         write!(
             out,
-            "<span class=\"tq {}\" role=\"img\" title=\"{t} {n}: {} · {}\" data-t=\"{t}\" data-n=\"{n}\" data-d=\"{}\"></span>",
+            "<span class=\"tq {}\" role=\"img\" title=\"{t} {n}: {} · {}\" data-t=\"{t}\"></span>",
             s.class(),
             esc(&said(s, k)),
             esc(&who(k)),
-            attr(about)
         )?;
     }
     Ok(())

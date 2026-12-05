@@ -13709,6 +13709,9 @@ fn the_summary_page_says_what_status_says_with_each_item_in_full_and_no_markup_f
     );
     for (_, html) in &pages {
         assert!(!html.contains("<img") && !html.contains('\u{202e}'));
+        // No address of the web but the links to MITRE's own pages, which `links_arrive`
+        // holds to the matrix and to a technique's page.
+        let html = html.replace("href=\"https://attack.mitre.org/", "href=\"");
         assert!(!html.contains("http://") && !html.contains("https://"));
     }
     // A limit of this version is said once, in the last section, and nothing is answered yet.
@@ -13830,6 +13833,17 @@ fn links_arrive(pages: &[(PathBuf, String)]) -> (Vec<(String, String)>, Vec<Path
             );
             continue;
         }
+        if href.starts_with("https://attack.mitre.org/") {
+            assert!(
+                href == "https://attack.mitre.org/matrices/enterprise/macos/"
+                    || href
+                        .strip_prefix("https://attack.mitre.org/techniques/T")
+                        .and_then(|s| s.strip_suffix('/'))
+                        .is_some_and(|d| d.len() == 4 && d.bytes().all(|b| b.is_ascii_digit())),
+                "unexpected external link {href}"
+            );
+            continue;
+        }
         let (file, anchor) = href.split_once('#').unwrap_or((href, ""));
         let target = folder.join(file);
         let html = &pages
@@ -13932,13 +13946,31 @@ fn each_link_on_the_summary_shows_what_its_label_says_first_thing_on_arrival() {
             words.replace_range(start..end, "");
         }
     }
+    // In the techniques watched, the name of a tactic, of a technique and of a rule and MITRE's
+    // sentence are what a source said.
+    let tq = section(&words, "techniques").to_string();
+    let mut ours = tq.clone();
+    while let Some(start) = ours.find("<bdi class=\"src\">") {
+        let end = start + ours[start..].find("</bdi>").unwrap();
+        ours.replace_range(start..end, "");
+    }
+    words = words.replace(&tq, &ours);
     let mut text = String::new();
     for part in words.split('<') {
         text.push_str(part.split_once('>').map_or(part, |(_, t)| t));
         text.push(' ');
     }
-    // "Matched this week" is how the section on the published rules speaks of their matches.
-    let text = text.to_lowercase().replace("matched this week", "");
+    // "Matched this week" is how "As it happens" speaks of matches. The first panel of the
+    // techniques watched says what a match is and where techniques come from, in these words.
+    let mut text = text.to_lowercase().replace("matched this week", "");
+    for said in [
+        "a public catalogue that security tools share",
+        "a rule matched something a program did",
+        "its rules and what they matched",
+        "rule that matched",
+    ] {
+        text = text.replace(said, "");
+    }
     for term in PERSON_NEVER_READS {
         assert!(!text.contains(term), "{term}: {text}");
     }
@@ -14320,7 +14352,9 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     };
     assert!(
         techniques.contains(&format!("<a class=\"tq {tier}: an open finding names it · "))
-            && techniques.contains("data-t=\"T1027\" data-n=\"Obfuscated Files or Information\" data-d=\"Adversaries may attempt to make an executable or file difficult to discover or analyze by encrypting, encoding, or otherwise obfuscating its contents on the system or in transit.\"></a>")
+            && techniques.contains("data-t=\"T1027\"></a>")
+            && techniques.contains("<div class=\"tpd\" data-p=\"T1027\" hidden>")
+            && techniques.contains("<bdi class=\"src\">Adversaries may attempt to make an executable or file difficult to discover or analyze by encrypting, encoding, or otherwise obfuscating its contents on the system or in transit.</bdi>")
             && techniques.contains("<span class=\"tq watched\"")
             && !techniques.contains("class=\"tqo\"")
             && !first.contains("<span class=\"tq ")
