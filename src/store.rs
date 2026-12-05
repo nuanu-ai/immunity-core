@@ -1272,8 +1272,8 @@ fn is_id(id: &str) -> bool {
 
 fn damaged(path: &Path, format: u32, why: &str) -> String {
     format!(
-        "the store at {} is damaged: {why}. A store of format {format} holds exactly that \
-         format's schema, and this one does not. {START_OVER}",
+        "the store at {} is damaged: {why}. A store of format {format} is exactly as that \
+         format makes it, and this one is not. {START_OVER}",
         path.display()
     )
 }

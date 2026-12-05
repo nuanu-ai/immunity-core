@@ -1041,7 +1041,7 @@ mod tests {
                     "{name}: {detail}"
                 );
                 assert!(
-                    detail.contains("holds exactly that format's schema, and this one does not"),
+                    detail.contains("is exactly as that format makes it, and this one is not"),
                     "{name}: {detail}"
                 );
             }

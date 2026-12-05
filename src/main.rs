@@ -1378,6 +1378,9 @@ fn not_run(e: &(dyn Error + 'static)) -> (contract::v1::Error, u8) {
 fn unread(o: &Outcome) -> (contract::v1::Error, u8) {
     let mut error = o.error("run", "immunity status --json");
     error.code = "answer_unreadable".to_string();
+    // The outcome's hint is to try the command again, and the command here is the check, which
+    // stands: what is tried again is the reading named as the example.
+    error.recovery = None;
     error.message = "the check finished and what it read was committed, but its answer could not \
                      be read back; nothing was run again"
         .to_string();
@@ -6034,6 +6037,7 @@ mod tests {
         assert_eq!(exit, 1);
         assert_eq!(error.code, "answer_unreadable");
         assert_eq!(error.outcome.as_deref(), Some("store_busy"));
+        assert_eq!(error.recovery, None, "a retry would run the check again");
         assert!(
             error.message.starts_with("the check finished"),
             "{}",
