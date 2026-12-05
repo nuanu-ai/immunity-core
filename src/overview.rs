@@ -1704,7 +1704,7 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
     let mut lines: Vec<(&str, String, Style)> = Vec::new();
     let store = s.store.clone().unwrap_or_default();
     lines.push(("Store", Name::given(&store.path_text).bare(), PLAIN));
-    if let Some(so) = s.history.as_ref().and_then(|h| h.started_over.as_ref()) {
+    if let Some(so) = s.history.as_ref().and_then(|h| h.reset.as_ref()) {
         let via = match v1::Via::try_from(so.via).ok() {
             Some(v1::Via::Agent) => " through an agent",
             Some(v1::Via::App) => " in the app",
@@ -1713,7 +1713,7 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
         lines.push((
             "History",
             format!(
-                "starts {}, started over{via}; earlier store kept as {}",
+                "starts {}, after a reset{via}; earlier store kept as {}",
                 screen.time(so.at, now),
                 Name::given(&so.set_aside_text).quoted()
             ),
@@ -5188,12 +5188,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn status_coverage_shows_a_start_over_on_one_line_short_status_leaves_it_out_and_headline_ignores_it()
+    fn status_coverage_shows_a_reset_on_one_line_short_status_leaves_it_out_and_headline_ignores_it()
      {
         let mut s = calm_status();
         s.history = Some(v1::StoreHistory {
             since: Some(CHECKED),
-            started_over: Some(v1::StoreStartedOver {
+            reset: Some(v1::StoreReset {
                 at: CHECKED,
                 via: v1::Via::Agent as i32,
                 reason_text: Some("invented: owner agreed".to_string()),
@@ -5206,20 +5206,14 @@ pub(crate) mod tests {
         assert!(headed.headline_because.is_empty());
         let short = status(&headed, &Screen::pipe(), false);
         assert!(!short.contains("History"), "{short}");
-        assert!(!short.contains("started over"), "{short}");
+        assert!(!short.contains("after a reset"), "{short}");
         let cov = status(&headed, &Screen::pipe(), true);
         assert!(cov.contains("History"), "{cov}");
-        assert!(cov.contains("started over"), "{cov}");
+        assert!(cov.contains("after a reset"), "{cov}");
         assert!(cov.contains("through an agent"), "{cov}");
         assert!(cov.contains("store.db.aside-20261115T000000Z"), "{cov}");
         let mut app = headed;
-        app.history
-            .as_mut()
-            .unwrap()
-            .started_over
-            .as_mut()
-            .unwrap()
-            .via = v1::Via::App as i32;
+        app.history.as_mut().unwrap().reset.as_mut().unwrap().via = v1::Via::App as i32;
         assert!(status(&app, &Screen::pipe(), true).contains("in the app"));
     }
 

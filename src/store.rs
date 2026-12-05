@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 pub const FORMAT_VERSION: &str = "12";
 
 pub(crate) mod migrate;
-pub(crate) mod start_over;
+pub(crate) mod reset;
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -737,7 +737,7 @@ fn no_journal(path: &Path) -> Res<()> {
     let said = format!(
         "{} is beside {}: the unfinished write of a store an earlier build of Immunity Core \
          made, or of something else, which SQLite would play back into the store. A store of \
-         this build never has one. Nothing was opened, made or changed. Run immunity start-over \
+         this build never has one. Nothing was opened, made or changed. Run immunity reset \
          --refused unknown_format to set the store and its journal files aside and start a new \
          one; it deletes nothing. Or pass another --store.",
         journal.display(),
@@ -759,7 +759,7 @@ fn no_orphan_wal(path: &Path) -> Res<()> {
             let said = format!(
                 "there is no store at {}, but {} is beside it, left by a store moved or deleted \
                  without it, and SQLite would read it as part of a new store. Nothing was made. \
-                 Run immunity start-over --refused not_a_store to set it aside and start a new \
+                 Run immunity reset --refused not_a_store to set it aside and start a new \
                  store; it deletes nothing. Or pass another --store.",
                 path.display(),
                 left.display()
@@ -982,19 +982,19 @@ pub fn id_if_current(path: &Path) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct History {
     pub since: Option<i64>,
-    pub started_over: Option<StartedOverRecord>,
+    pub reset: Option<ResetRecord>,
 }
 
-/// The record of the `immunity start-over` that made this store.
+/// The record of the `immunity reset` that made this store.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StartedOverRecord {
+pub struct ResetRecord {
     pub at: i64,
     pub via: crate::findings::Via,
     pub reason: Option<crate::secrets::Text>,
     pub set_aside: String,
 }
 
-/// Reads the store's history metadata (`made_at` and any `started_over_*` rows) from `meta`.
+/// Reads the store's history metadata (`made_at` and any `reset_*` rows) from `meta`.
 pub fn history(conn: &Connection) -> rusqlite::Result<History> {
     let get = |key: &str| {
         conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| {
@@ -1003,23 +1003,19 @@ pub fn history(conn: &Connection) -> rusqlite::Result<History> {
         .optional()
     };
     let since = get("made_at")?.and_then(|v| v.parse::<i64>().ok());
-    let started_over = match (
-        get("started_over_at")?.and_then(|v| v.parse::<i64>().ok()),
-        get("started_over_set_aside")?,
+    let reset = match (
+        get("reset_at")?.and_then(|v| v.parse::<i64>().ok()),
+        get("reset_set_aside")?,
     ) {
-        (Some(at), Some(set_aside)) => Some(StartedOverRecord {
+        (Some(at), Some(set_aside)) => Some(ResetRecord {
             at,
-            via: crate::findings::Via::stored(get("started_over_via")?.as_deref()),
-            reason: get("started_over_reason")?
-                .map(|r| crate::secrets::Kept::StartOverReason.read(&r)),
+            via: crate::findings::Via::stored(get("reset_via")?.as_deref()),
+            reason: get("reset_reason")?.map(|r| crate::secrets::Kept::ResetReason.read(&r)),
             set_aside,
         }),
         _ => None,
     };
-    Ok(History {
-        since,
-        started_over,
-    })
+    Ok(History { since, reset })
 }
 
 /// Gives the store its id, in the transaction that makes it. 16 random bytes from `getentropy`,
@@ -1196,25 +1192,25 @@ pub const NO_STORE_FIX: &str =
 
 /// What every command tells a person about a store an older build made, in one wording.
 pub const OTHER_FORMAT: &str = "this store was made by another build of Immunity Core";
-pub const OTHER_FORMAT_FIX: &str = "It was left unchanged. Run `immunity start-over --refused \
+pub const OTHER_FORMAT_FIX: &str = "It was left unchanged. Run `immunity reset --refused \
                                     older_format` to set this store aside and start a new one; \
                                     it deletes nothing. Or pass another --store.";
 
 /// What every command tells a person about a file that is not a store, in one wording.
 pub const NOT_A_STORE_CAUSE: &str = "the path does not hold a store";
-pub const NOT_A_STORE_FIX: &str = "It was left unchanged. Run `immunity start-over --refused \
+pub const NOT_A_STORE_FIX: &str = "It was left unchanged. Run `immunity reset --refused \
                                    not_a_store` to set it aside and start a new store; it deletes \
                                    nothing. Or pass another --store.";
 
 /// What every command tells a person about a store whose format this build does not know.
 pub const UNKNOWN_FORMAT: &str = "the store's format is not one this build knows";
-pub const UNKNOWN_FORMAT_FIX: &str = "It was left unchanged. Run `immunity start-over --refused \
+pub const UNKNOWN_FORMAT_FIX: &str = "It was left unchanged. Run `immunity reset --refused \
                                       unknown_format` to set this store aside and start a new \
                                       one; it deletes nothing. Or pass another --store.";
 
 /// What every command tells a person about a damaged store.
 pub const DAMAGED: &str = "the store is damaged";
-pub const DAMAGED_FIX: &str = "It was left unchanged. Run `immunity start-over --refused \
+pub const DAMAGED_FIX: &str = "It was left unchanged. Run `immunity reset --refused \
                                damaged` to set this store aside and start a new one; it deletes \
                                nothing. Or pass another --store.";
 
@@ -1224,17 +1220,17 @@ pub const NEWER_FORMAT_FIX: &str =
     "It was left unchanged. Use a newer build of Immunity Core, or pass another --store.";
 
 /// What every refusal of a store whose recovery is `review_replacement` ends with: what was done
-/// to it and the exact `immunity start-over --refused <outcome>` command.
-fn start_over_note(code: Code) -> String {
+/// to it and the exact `immunity reset --refused <outcome>` command.
+fn reset_note(code: Code) -> String {
     let outcome = code.literal();
     format!(
-        "Nothing was changed. Run immunity start-over --refused {outcome} to set the store aside \
+        "Nothing was changed. Run immunity reset --refused {outcome} to set the store aside \
          and start a new one; it deletes nothing. Or pass another --store."
     )
 }
 
 /// What the refusal of a file that holds no store says to do.
-const NOT_A_STORE: &str = "Nothing was changed. Run immunity start-over --refused not_a_store to \
+const NOT_A_STORE: &str = "Nothing was changed. Run immunity reset --refused not_a_store to \
                            set it aside and start a new store; it deletes nothing. Or pass \
                            another --store.";
 
@@ -1252,7 +1248,7 @@ fn check(conn: &Connection, path: &Path, plan: &migrate::Plan) -> Res<Option<u32
     match format(conn, path)? {
         found if plan.migrates(found) => return Ok(Some(found)),
         found if found < ours => {
-            let note = start_over_note(Code::OlderFormat);
+            let note = reset_note(Code::OlderFormat);
             return Err(refused(
                 Code::OlderFormat,
                 format!(
@@ -1319,7 +1315,7 @@ fn format(conn: &Connection, path: &Path) -> Res<u32> {
         ));
     }
     let Some(version) = meta(conn, "format_version")? else {
-        let note = start_over_note(Code::UnknownFormat);
+        let note = reset_note(Code::UnknownFormat);
         return Err(Outcome::with_cause(
             Code::UnknownFormat,
             OutcomeCause::InvalidFormatMarker,
@@ -1338,7 +1334,7 @@ fn format(conn: &Connection, path: &Path) -> Res<u32> {
     {
         Some(found) => Ok(found),
         None => {
-            let note = start_over_note(Code::UnknownFormat);
+            let note = reset_note(Code::UnknownFormat);
             Err(Outcome::with_cause(
                 Code::UnknownFormat,
                 OutcomeCause::InvalidFormatMarker,
@@ -1400,7 +1396,7 @@ fn is_id(id: &str) -> bool {
 }
 
 fn damaged(path: &Path, format: u32, why: &str) -> String {
-    let note = start_over_note(Code::Damaged);
+    let note = reset_note(Code::Damaged);
     format!(
         "the store at {} is damaged: {why}. A store of format {format} is exactly as that \
          format makes it, and this one is not. {note}",
@@ -2351,7 +2347,7 @@ pub(crate) mod tests {
 
     pub(crate) mod migration;
     mod published;
-    mod start_over;
+    mod reset;
     mod unread;
     mod wal;
 
@@ -2577,7 +2573,7 @@ pub(crate) mod tests {
             "DELETE FROM meta WHERE key = 'store_id'",
         ] {
             let (_dir, path) = changed(damage);
-            let note = start_over_note(Code::Damaged);
+            let note = reset_note(Code::Damaged);
             refused(&path, Code::Damaged, &["is damaged", &note]);
         }
     }
@@ -2598,7 +2594,7 @@ pub(crate) mod tests {
                 "meta" => (Code::UnknownFormat, "does not name exactly one format"),
                 _ => (Code::Damaged, "is damaged"),
             };
-            let note = start_over_note(code);
+            let note = reset_note(code);
             refused(&path, code, &[said, &note]);
         }
     }
@@ -2647,7 +2643,7 @@ pub(crate) mod tests {
                  INSERT INTO {table} SELECT * FROM old_{table};
                  DROP TABLE old_{table};"
             ));
-            let note = start_over_note(Code::Damaged);
+            let note = reset_note(Code::Damaged);
             refused(&path, Code::Damaged, &["is damaged", &note]);
         }
     }
@@ -2690,7 +2686,7 @@ pub(crate) mod tests {
             ),
         ] {
             let (_dir, path) = changed(damage);
-            let note = start_over_note(code);
+            let note = reset_note(code);
             refused(&path, code, &[said, &note]);
         }
     }
@@ -2700,8 +2696,8 @@ pub(crate) mod tests {
      {
         // An older or a newer format is the outcome every command words once for a person
         // (`text::error`); a format that is no number is shown as the check words it.
-        let older_note = start_over_note(Code::OlderFormat);
-        let unknown_note = start_over_note(Code::UnknownFormat);
+        let older_note = reset_note(Code::OlderFormat);
+        let unknown_note = reset_note(Code::UnknownFormat);
         for (version, code, said, what_to_do) in [
             (
                 "10",

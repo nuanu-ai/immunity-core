@@ -10455,7 +10455,7 @@ fn where_the_journal_of_a_write_left_unfinished_in_rollback_mode_stands_no_comma
         assert!(said.contains("store.db-journal is beside"), "{said}");
         assert!(
             said.contains(
-                "immunity start-over --refused unknown_format to set the store and its journal \
+                "immunity reset --refused unknown_format to set the store and its journal \
                  files aside"
             ),
             "{said}"

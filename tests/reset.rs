@@ -1,4 +1,4 @@
-//! End-to-end promises of `immunity start-over`, `Status.history`, and a watcher leaving when
+//! End-to-end promises of `immunity reset`, `Status.history`, and a watcher leaving when
 //! the store at its path is replaced by one with another `store_id`.
 
 mod common;
@@ -131,11 +131,11 @@ fn dump_tables(path: &Path) -> BTreeMap<String, Vec<String>> {
 #[test]
 fn a_readable_store_and_a_published_older_format_store_are_never_set_aside() {
     // Current-format store: store_readable in JSON, proto and text; exit 2; nothing moved.
-    let s = Scene::new("start-over-readable");
+    let s = Scene::new("reset-readable");
     s.make_store();
     let before = common::store_bytes(&s.store());
     for form in ["--json", "--proto", ""] {
-        let mut args = vec!["start-over", "--refused", "older_format"];
+        let mut args = vec!["reset", "--refused", "older_format"];
         if !form.is_empty() {
             args.push(form);
         }
@@ -144,7 +144,7 @@ fn a_readable_store_and_a_published_older_format_store_are_never_set_aside() {
         match form {
             "--json" => {
                 let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
-                assert_eq!(f.operation, "start-over");
+                assert_eq!(f.operation, "reset");
                 assert_eq!(f.errors[0].code, "store_readable");
             }
             "--proto" => {
@@ -161,7 +161,7 @@ fn a_readable_store_and_a_published_older_format_store_are_never_set_aside() {
     assert!(aside_files(s.store().parent().unwrap()).is_empty());
 
     // Published older format (format 11): migrates in place and returns store_readable; nothing moved.
-    let s11 = Scene::new("start-over-format-11");
+    let s11 = Scene::new("reset-format-11");
     let conn = Connection::open(s11.store()).unwrap();
     conn.execute_batch(FORMAT_11).unwrap();
     let mode: String = conn
@@ -169,13 +169,13 @@ fn a_readable_store_and_a_published_older_format_store_are_never_set_aside() {
         .unwrap();
     assert_eq!(mode, "wal");
     drop(conn);
-    let out = s11.run_cmd(&["start-over", "--refused", "older_format", "--json"]);
+    let out = s11.run_cmd(&["reset", "--refused", "older_format", "--json"]);
     assert_eq!(out.status.code(), Some(2));
     let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(f.errors[0].code, "store_readable");
     assert!(aside_files(s11.store().parent().unwrap()).is_empty());
     // Read `meta` directly with SQLite before any command opens the store again, so this proves
-    // `start-over` itself migrated format 11 to format 12.
+    // `reset` itself migrated format 11 to format 12.
     let format: String = Connection::open_with_flags(s11.store(), OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap()
         .query_row(
@@ -190,7 +190,7 @@ fn a_readable_store_and_a_published_older_format_store_are_never_set_aside() {
 #[test]
 fn mismatched_refused_and_non_replaceable_outcomes_change_nothing() {
     // Mismatched --refused: store is older_format, caller says damaged.
-    let s = Scene::new("start-over-mismatch");
+    let s = Scene::new("reset-mismatch");
     s.make_store();
     Connection::open(s.store())
         .unwrap()
@@ -200,19 +200,19 @@ fn mismatched_refused_and_non_replaceable_outcomes_change_nothing() {
         )
         .unwrap();
     let before = common::store_bytes(&s.store());
-    let out = s.run_cmd(&["start-over", "--refused", "damaged", "--json"]);
+    let out = s.run_cmd(&["reset", "--refused", "damaged", "--json"]);
     assert_eq!(out.status.code(), Some(3));
     let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(f.errors[0].outcome.as_deref(), Some("older_format"));
     assert_eq!(
         f.errors[0].example.as_deref(),
-        Some("immunity start-over --refused <outcome> --json")
+        Some("immunity reset --refused <outcome> --json")
     );
     assert_eq!(common::store_bytes(&s.store()), before);
     assert!(aside_files(s.store().parent().unwrap()).is_empty());
 
     // Non-review_replacement outcome: newer_format (recovery = use_compatible_build).
-    let newer = Scene::new("start-over-newer");
+    let newer = Scene::new("reset-newer");
     newer.make_store();
     Connection::open(newer.store())
         .unwrap()
@@ -222,7 +222,7 @@ fn mismatched_refused_and_non_replaceable_outcomes_change_nothing() {
         )
         .unwrap();
     let before = common::store_bytes(&newer.store());
-    let out = newer.run_cmd(&["start-over", "--refused", "newer_format", "--json"]);
+    let out = newer.run_cmd(&["reset", "--refused", "newer_format", "--json"]);
     assert_eq!(out.status.code(), Some(3));
     let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(f.errors[0].outcome.as_deref(), Some("newer_format"));
@@ -238,14 +238,14 @@ fn mismatched_refused_and_non_replaceable_outcomes_change_nothing() {
     assert!(aside_files(newer.store().parent().unwrap()).is_empty());
 
     // Non-review_replacement outcome: not_writable (published format 11 in read-only folder).
-    let ro = Scene::new("start-over-not-writable");
+    let ro = Scene::new("reset-not-writable");
     let conn = Connection::open(ro.store()).unwrap();
     conn.execute_batch(FORMAT_11).unwrap();
     conn.pragma_update(None, "journal_mode", "wal").unwrap();
     drop(conn);
     let folder = ro.store().parent().unwrap().to_path_buf();
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let out = ro.run_cmd(&["start-over", "--refused", "not_writable", "--json"]);
+    let out = ro.run_cmd(&["reset", "--refused", "not_writable", "--json"]);
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(out.status.code(), Some(3));
     let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
@@ -261,8 +261,8 @@ fn mismatched_refused_and_non_replaceable_outcomes_change_nothing() {
     assert!(aside_files(&folder).is_empty());
 
     // Non-review_replacement outcome: no_store (absent store path).
-    let empty = Scene::new("start-over-no-store");
-    let out = empty.run_cmd(&["start-over", "--refused", "older_format", "--json"]);
+    let empty = Scene::new("reset-no-store");
+    let out = empty.run_cmd(&["reset", "--refused", "older_format", "--json"]);
     assert_eq!(out.status.code(), Some(3));
     let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(f.errors[0].outcome.as_deref(), Some("no_store"));
@@ -272,15 +272,15 @@ fn mismatched_refused_and_non_replaceable_outcomes_change_nothing() {
     );
 
     // Usage errors: missing --refused, and --via agent without non-blank --reason.
-    let miss = s.run_cmd(&["start-over", "--json"]);
+    let miss = s.run_cmd(&["reset", "--json"]);
     assert_eq!(miss.status.code(), Some(2));
     let miss_f: v1::Failure = serde_json::from_slice(&miss.stdout).unwrap();
     assert_eq!(
         miss_f.errors[0].example.as_deref(),
-        Some("immunity start-over --refused <outcome> --json")
+        Some("immunity reset --refused <outcome> --json")
     );
     let agent_no_reason = s.run_cmd(&[
-        "start-over",
+        "reset",
         "--refused",
         "older_format",
         "--via",
@@ -295,7 +295,7 @@ fn mismatched_refused_and_non_replaceable_outcomes_change_nothing() {
 
 #[test]
 fn set_aside_files_are_byte_for_byte_equal_and_wal_only_data_remains_readable() {
-    let s = Scene::new("start-over-wal-bytes");
+    let s = Scene::new("reset-wal-bytes");
     s.make_store();
     // Write a committed row AND format_version='5' ONLY into -wal without checkpointing on close.
     {
@@ -325,11 +325,11 @@ fn set_aside_files_are_byte_for_byte_equal_and_wal_only_data_remains_readable() 
         !main_bytes
             .windows(b"wal-marker-999".len())
             .any(|w| w == b"wal-marker-999"),
-        "marker must live only in -wal before start-over"
+        "marker must live only in -wal before reset"
     );
 
     let out = s.run_cmd(&[
-        "start-over",
+        "reset",
         "--refused",
         "older_format",
         "--via",
@@ -341,7 +341,7 @@ fn set_aside_files_are_byte_for_byte_equal_and_wal_only_data_remains_readable() 
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    let done: v1::StartedOver = serde_json::from_slice(&out.stdout).unwrap();
+    let done: v1::Reset = serde_json::from_slice(&out.stdout).unwrap();
     let store = s.store();
     let folder = store.parent().unwrap();
     let aside_main = folder.join(&done.set_aside_text);
@@ -364,16 +364,16 @@ fn set_aside_files_are_byte_for_byte_equal_and_wal_only_data_remains_readable() 
     assert_eq!(marker, "wal-marker-999");
 
     // Also verify rollback -journal is moved byte-for-byte intact.
-    let rj = Scene::new("start-over-journal-bytes");
+    let rj = Scene::new("reset-journal-bytes");
     std::fs::write(rj.store(), b"invented main bytes").unwrap();
     std::fs::write(sidecar(&rj.store(), "-journal"), b"invented journal bytes").unwrap();
-    let out = rj.run_cmd(&["start-over", "--refused", "unknown_format", "--json"]);
+    let out = rj.run_cmd(&["reset", "--refused", "unknown_format", "--json"]);
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    let done: v1::StartedOver = serde_json::from_slice(&out.stdout).unwrap();
+    let done: v1::Reset = serde_json::from_slice(&out.stdout).unwrap();
     let aside = rj.store().parent().unwrap().join(&done.set_aside_text);
     assert_eq!(std::fs::read(&aside).unwrap(), b"invented main bytes");
     assert_eq!(
@@ -383,18 +383,18 @@ fn set_aside_files_are_byte_for_byte_equal_and_wal_only_data_remains_readable() 
 }
 
 #[test]
-fn started_over_and_status_history_match_in_all_three_forms_and_cut_secrets() {
+fn reset_and_status_history_match_in_all_three_forms_and_cut_secrets() {
     let reason = "invented: owner agreed after tool --password=secretvalue12345678";
 
     // JSON form with --via agent + secret-bearing --reason.
-    let j = Scene::new("start-over-json");
+    let j = Scene::new("reset-json");
     j.make_store();
     Connection::open(j.store())
         .unwrap()
         .execute_batch("DROP TABLE coverage_lack")
         .unwrap();
     let out = j.run_cmd(&[
-        "start-over",
+        "reset",
         "--refused",
         "damaged",
         "--via",
@@ -408,13 +408,13 @@ fn started_over_and_status_history_match_in_all_three_forms_and_cut_secrets() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    let done: v1::StartedOver = serde_json::from_slice(&out.stdout).unwrap();
+    let done: v1::Reset = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(done.format, 1);
     assert_eq!(done.outcome, "damaged");
     assert_eq!(done.cause.as_deref(), Some("missing_schema_object"));
     assert!(done.set_aside_text.starts_with("store.db.aside-"));
 
-    // Status in JSON and proto both carry history.since and history.started_over with cut reason.
+    // Status in JSON and proto both carry history.since and history.reset with cut reason.
     let st_json: v1::Status =
         serde_json::from_slice(&j.run_cmd(&["status", "--json"]).stdout).unwrap();
     let st_proto = v1::Status::decode(j.run_cmd(&["status", "--proto"]).stdout.as_slice()).unwrap();
@@ -422,7 +422,7 @@ fn started_over_and_status_history_match_in_all_three_forms_and_cut_secrets() {
         assert_eq!(st.store_id, done.store_id);
         let h = st.history.as_ref().expect("history present");
         assert_eq!(h.since, Some(done.at));
-        let so = h.started_over.as_ref().expect("started_over present");
+        let so = h.reset.as_ref().expect("reset present");
         assert_eq!(so.at, done.at);
         assert_eq!(so.via, v1::Via::Agent as i32);
         assert_eq!(so.set_aside_text, done.set_aside_text);
@@ -438,11 +438,11 @@ fn started_over_and_status_history_match_in_all_three_forms_and_cut_secrets() {
     assert!(cov.contains(&done.set_aside_text), "{cov}");
     assert!(cov.contains("through an agent"), "{cov}");
 
-    // Proto form of start-over with --via app.
-    let p = Scene::new("start-over-proto");
+    // Proto form of reset with --via app.
+    let p = Scene::new("reset-proto");
     std::fs::write(p.store(), b"not sqlite").unwrap();
     let out = p.run_cmd(&[
-        "start-over",
+        "reset",
         "--refused",
         "not_a_store",
         "--via",
@@ -452,23 +452,23 @@ fn started_over_and_status_history_match_in_all_three_forms_and_cut_secrets() {
         "--proto",
     ]);
     assert!(out.status.success());
-    let done = v1::StartedOver::decode(out.stdout.as_slice()).unwrap();
+    let done = v1::Reset::decode(out.stdout.as_slice()).unwrap();
     assert_eq!(done.format, 1);
     assert_eq!(done.outcome, "not_a_store");
     let st: v1::Status = serde_json::from_slice(&p.run_cmd(&["status", "--json"]).stdout).unwrap();
-    let so = st.history.unwrap().started_over.unwrap();
+    let so = st.history.unwrap().reset.unwrap();
     assert_eq!(so.via, v1::Via::App as i32);
 
-    // Text form of start-over with default --via command and no --reason.
-    let t = Scene::new("start-over-text");
+    // Text form of reset with default --via command and no --reason.
+    let t = Scene::new("reset-text");
     std::fs::write(t.store(), b"not sqlite").unwrap();
-    let out = t.run_cmd(&["start-over", "--refused", "not_a_store"]);
+    let out = t.run_cmd(&["reset", "--refused", "not_a_store"]);
     assert!(out.status.success());
     let said = String::from_utf8(out.stdout).unwrap();
     assert!(said.contains("Started a new store"), "{said}");
     assert!(said.contains("store.db.aside-"), "{said}");
     let st: v1::Status = serde_json::from_slice(&t.run_cmd(&["status", "--json"]).stdout).unwrap();
-    let so = st.history.unwrap().started_over.unwrap();
+    let so = st.history.unwrap().reset.unwrap();
     assert_eq!(so.via, v1::Via::Command as i32);
     assert!(so.reason_text.is_none());
 
@@ -485,8 +485,8 @@ fn started_over_and_status_history_match_in_all_three_forms_and_cut_secrets() {
 }
 
 #[test]
-fn two_processes_starting_over_at_once_yield_one_success_and_one_failure() {
-    let s = Scene::new("start-over-race");
+fn two_processes_resetting_at_once_yield_one_success_and_one_failure() {
+    let s = Scene::new("reset-race");
     s.make_store();
     Connection::open(s.store())
         .unwrap()
@@ -512,13 +512,7 @@ fn two_processes_starting_over_at_once_yield_one_success_and_one_failure() {
                         .env("HOME", &h)
                         .env("PATH", "/usr/bin:/bin")
                         .current_dir(&h)
-                        .args([
-                            "start-over",
-                            "--refused",
-                            "older_format",
-                            "--json",
-                            "--store",
-                        ])
+                        .args(["reset", "--refused", "older_format", "--json", "--store"])
                         .arg(&st)
                         .output()
                         .unwrap()
@@ -533,7 +527,7 @@ fn two_processes_starting_over_at_once_yield_one_success_and_one_failure() {
     let failed: Vec<_> = results.iter().filter(|o| !o.status.success()).collect();
     assert_eq!(succeeded.len(), 1, "expected 1 success: {results:?}");
     assert_eq!(failed.len(), 1, "expected 1 failure: {results:?}");
-    let done: v1::StartedOver = serde_json::from_slice(&succeeded[0].stdout).unwrap();
+    let done: v1::Reset = serde_json::from_slice(&succeeded[0].stdout).unwrap();
     let fail: v1::Failure = serde_json::from_slice(&failed[0].stdout).unwrap();
     assert!(!fail.ok);
     // The new store is whole and matches the winner's store_id.
@@ -548,7 +542,7 @@ fn two_processes_starting_over_at_once_yield_one_success_and_one_failure() {
 
 #[test]
 fn a_watcher_leaves_cleanly_when_the_store_id_changes_and_writes_nothing_to_the_new_store() {
-    let s = Scene::new("start-over-watcher-leaves");
+    let s = Scene::new("reset-watcher-leaves");
     s.make_store();
     let mut child = s
         .cmd(&[
@@ -661,7 +655,7 @@ fn a_watcher_leaves_cleanly_when_the_store_id_changes_and_writes_nothing_to_the_
 
 #[test]
 fn a_watcher_leaves_when_its_evaluator_sees_a_new_store_id_without_waiting_for_alive() {
-    let s = Scene::new("start-over-watcher-evaluator");
+    let s = Scene::new("reset-watcher-evaluator");
     s.make_store();
     let mut child = s
         .cmd(&[
@@ -757,12 +751,12 @@ fn a_failure_moving_a_sidecar_after_the_store_file_moved_names_both_and_says_to_
     // refuses the `-journal` directory. The failure must not claim "nothing was changed", must
     // keep the set-aside name in `detail_text` (not in prose `message`), must name the unmoved
     // `-journal` file, and must say running the same command again finishes.
-    let s = Scene::new("start-over-sidecar-moved-json");
+    let s = Scene::new("reset-sidecar-moved-json");
     std::fs::write(s.store(), b"not sqlite").unwrap();
     let journal_dir = sidecar(&s.store(), "-journal");
     std::fs::create_dir(&journal_dir).unwrap();
 
-    let out = s.run_cmd(&["start-over", "--refused", "unknown_format", "--json"]);
+    let out = s.run_cmd(&["reset", "--refused", "unknown_format", "--json"]);
     assert_eq!(out.status.code(), Some(3));
     let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
     let err = &f.errors[0];
@@ -781,7 +775,7 @@ fn a_failure_moving_a_sidecar_after_the_store_file_moved_names_both_and_says_to_
     );
     assert_eq!(
         err.example.as_deref(),
-        Some("immunity start-over --refused <outcome> --json")
+        Some("immunity reset --refused <outcome> --json")
     );
     let asides = aside_files(s.store().parent().unwrap());
     assert_eq!(asides.len(), 1, "{asides:?}");
@@ -792,10 +786,10 @@ fn a_failure_moving_a_sidecar_after_the_store_file_moved_names_both_and_says_to_
     assert!(journal_dir.is_dir());
 
     // Text form on stderr does not say "nothing was changed" either and prints the detail.
-    let t = Scene::new("start-over-sidecar-moved-text");
+    let t = Scene::new("reset-sidecar-moved-text");
     std::fs::write(t.store(), b"not sqlite").unwrap();
     std::fs::create_dir(sidecar(&t.store(), "-journal")).unwrap();
-    let out = t.run_cmd(&["start-over", "--refused", "unknown_format"]);
+    let out = t.run_cmd(&["reset", "--refused", "unknown_format"]);
     assert_eq!(out.status.code(), Some(3));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(!stderr.contains("nothing was changed"), "{stderr}");
@@ -809,13 +803,13 @@ fn a_failure_moving_a_sidecar_after_the_store_file_moved_names_both_and_says_to_
 
 #[test]
 fn a_folder_at_the_store_path_with_a_journal_beside_it_is_refused_and_never_moved() {
-    let s = Scene::new("start-over-folder-cli");
+    let s = Scene::new("reset-folder-cli");
     std::fs::create_dir(s.store()).unwrap();
     std::fs::write(s.store().join("keep.txt"), b"stay").unwrap();
     let journal = sidecar(&s.store(), "-journal");
     std::fs::write(&journal, b"rollback").unwrap();
 
-    let out = s.run_cmd(&["start-over", "--refused", "unknown_format", "--json"]);
+    let out = s.run_cmd(&["reset", "--refused", "unknown_format", "--json"]);
     assert_eq!(out.status.code(), Some(3));
     let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(f.errors[0].outcome.as_deref(), Some("io"));
@@ -831,7 +825,7 @@ fn a_folder_at_the_store_path_with_a_journal_beside_it_is_refused_and_never_move
 
 #[test]
 fn a_check_whose_store_is_replaced_after_start_ends_as_moved_and_writes_nothing_to_the_new_store() {
-    let s = Scene::new("start-over-run-replaced");
+    let s = Scene::new("reset-run-replaced");
     let absent = s.dir.join("absent");
     let gate = s.dir.join("gate");
     std::fs::create_dir_all(&gate).unwrap();

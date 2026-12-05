@@ -367,10 +367,10 @@ pub const COMMANDS: &[Command] = &[
         note: "",
     },
     Command {
-        name: "start-over",
+        name: "reset",
         purpose: "sets a refused store aside and makes a new one",
         forms: &[&[
-            "immunity start-over",
+            "immunity reset",
             "--refused <outcome>",
             "[--via app|agent|command]",
             "[--reason <text>]",
@@ -503,10 +503,7 @@ const GROUPS: &[(&str, &[Entry])] = &[
                 "immunity view [--no-open] [--if-stale]",
                 "writes the pages and opens the summary",
             ),
-            (
-                "immunity start-over",
-                "sets a refused store aside and makes one",
-            ),
+            ("immunity reset", "sets a refused store aside and makes one"),
         ],
     ),
 ];

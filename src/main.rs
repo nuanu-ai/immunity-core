@@ -127,11 +127,11 @@ enum Cmd {
     Matches(matches::MatchesArgs),
     Verdict(verdict::VerdictArgs),
     Service(service::ServiceArgs),
-    StartOver(StartOverArgs),
+    Reset(ResetArgs),
 }
 
-/// `immunity start-over`: sets a refused store aside and makes a new empty store at the path.
-struct StartOverArgs {
+/// `immunity reset`: sets a refused store aside and makes a new empty store at the path.
+struct ResetArgs {
     store: PathBuf,
     refused: String,
     via: findings::Via,
@@ -698,12 +698,12 @@ fn parse_args(
                 input,
             }))
         }
-        "start-over" => {
+        "reset" => {
             let (mut refused, mut via, mut reason) = (None, None, None);
             options.read(it, |arg, it| {
                 match arg.as_str() {
                     "--refused" => once(&mut refused, it, &arg)?,
-                    "--via" => via = Some(via_start_over_once(via, it, &arg)?),
+                    "--via" => via = Some(via_reset_once(via, it, &arg)?),
                     "--reason" => reason = Some(value(it, &arg)?),
                     _ => return Err(format!("unexpected argument: {arg}")),
                 }
@@ -711,19 +711,18 @@ fn parse_args(
             })?;
             let Some(refused) = refused else {
                 return Err(
-                    "immunity start-over needs the refusal outcome: --refused <outcome>"
-                        .to_string(),
+                    "immunity reset needs the refusal outcome: --refused <outcome>".to_string(),
                 );
             };
             let blank = reason.as_deref().is_none_or(|r| r.trim().is_empty());
             if via == Some(findings::Via::Agent) && blank {
                 return Err(
-                    "a start over through an agent needs the reason the person agreed to: --reason <text>"
+                    "a reset through an agent needs the reason the person agreed to: --reason <text>"
                         .to_string(),
                 );
             }
             let reason = reason.filter(|r| !r.trim().is_empty());
-            Ok(Cmd::StartOver(StartOverArgs {
+            Ok(Cmd::Reset(ResetArgs {
                 store: options.store()?,
                 refused,
                 via: via.unwrap_or(findings::Via::Command),
@@ -804,8 +803,8 @@ fn via_once(
     Ok(via)
 }
 
-/// The value of `--via` for `immunity start-over`, given once: `app`, `agent` or `command`.
-fn via_start_over_once(
+/// The value of `--via` for `immunity reset`, given once: `app`, `agent` or `command`.
+fn via_reset_once(
     before: Option<findings::Via>,
     it: &mut impl Iterator<Item = String>,
     arg: &str,
@@ -911,7 +910,7 @@ fn main() -> ExitCode {
                 Some("sample") => Some("immunity sample --json"),
                 Some("on") => Some("immunity on --json"),
                 Some("off") => Some("immunity off --json"),
-                Some("start-over") => Some("immunity start-over --refused <outcome> --json"),
+                Some("reset") => Some("immunity reset --refused <outcome> --json"),
                 _ => None,
             };
             // For a person, the cause and the command as typed in its right form, never the whole
@@ -974,7 +973,7 @@ fn main() -> ExitCode {
         Cmd::Matches(args) => return matches::matches_cmd(&args),
         Cmd::Verdict(args) => return verdict::verdict_cmd(&args),
         Cmd::Service(args) => return service::service_cmd(&args),
-        Cmd::StartOver(args) => return start_over_cmd(&args),
+        Cmd::Reset(args) => return reset_cmd(&args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -1097,63 +1096,61 @@ fn sample_cmd(args: &SampleArgs) -> ExitCode {
 
 // ---- End of `immunity sample`. ----
 
-/// The example command for an outcome failure from `immunity start-over`: start over's own form
+/// The example command for an outcome failure from `immunity reset`: its own form
 /// when the outcome's recovery is `review_replacement`, and `immunity status --json` otherwise.
-fn start_over_outcome_example(code: Code) -> &'static str {
+fn reset_outcome_example(code: Code) -> &'static str {
     match code.recovery() {
-        Some(outcome::Recovery::ReviewReplacement) => {
-            "immunity start-over --refused <outcome> --json"
-        }
+        Some(outcome::Recovery::ReviewReplacement) => "immunity reset --refused <outcome> --json",
         _ => "immunity status --json",
     }
 }
 
-/// Formats a failure after `immunity start-over` moved the store file aside: the message names
+/// Formats a failure after `immunity reset` moved the store file aside: the message names
 /// that the store was set aside, what did not happen and what to do next, and the set-aside name
 /// stays in `detail_text`.
 fn after_set_aside_error(
     set_aside: &str,
-    step: &store::start_over::AfterSetAside,
+    step: &store::reset::AfterSetAside,
     outcome: &Outcome,
 ) -> contract::v1::Error {
     let (example, message, what) = match step {
-        store::start_over::AfterSetAside::Sidecar(file) => (
-            "immunity start-over --refused <outcome> --json",
+        store::reset::AfterSetAside::Sidecar(file) => (
+            "immunity reset --refused <outcome> --json",
             "the store was set aside, and a file beside it could not be moved; \
              run the same command again to finish",
             format!("could not move {}", file.display()),
         ),
-        store::start_over::AfterSetAside::MakeStore => (
+        store::reset::AfterSetAside::MakeStore => (
             "immunity run --json",
             "the store was set aside, and a new store could not be made; \
-             the next check makes a new store, and it will not carry the record of the start over",
+             the next check makes a new store, and it will not carry the record of the reset",
             "could not make a new store".to_string(),
         ),
-        store::start_over::AfterSetAside::Record => (
+        store::reset::AfterSetAside::Record => (
             "immunity status --json",
-            "the store was set aside and a new store was made, and the start-over record \
+            "the store was set aside and a new store was made, and the reset record \
              could not be written; the new store opens without that record",
-            "could not write the start-over record".to_string(),
+            "could not write the reset record".to_string(),
         ),
     };
-    let mut err = outcome.error("start-over", example);
+    let mut err = outcome.error("reset", example);
     err.message = message.to_string();
     let detail = format!("set aside as {set_aside}; {what}: {}", outcome.detail);
     err.detail_text = Some(known::whole(&detail));
     err
 }
 
-fn start_over_cmd(args: &StartOverArgs) -> ExitCode {
-    let req = store::start_over::Request {
+fn reset_cmd(args: &ResetArgs) -> ExitCode {
+    let req = store::reset::Request {
         path: &args.store,
         refused: &args.refused,
         via: args.via,
         reason: args.reason.as_deref(),
     };
-    let example = "immunity start-over --refused <outcome> --json";
-    match store::start_over::run(&req) {
+    let example = "immunity reset --refused <outcome> --json";
+    match store::reset::run(&req) {
         Ok(done) => {
-            let m = contract::v1::StartedOver {
+            let m = contract::v1::Reset {
                 format: 1,
                 answered_at: now_secs(),
                 store_id: Some(done.store_id),
@@ -1162,12 +1159,12 @@ fn start_over_cmd(args: &StartOverArgs) -> ExitCode {
                 outcome: done.outcome.literal().to_string(),
                 cause: done.cause.map(|c| c.literal().to_string()),
             };
-            answer::print("start-over", args.form, &m, |m| {
-                after_run::started_over(m, &screen::Screen::of_stdout())
+            answer::print("reset", args.form, &m, |m| {
+                after_run::reset(m, &screen::Screen::of_stdout())
             })
         }
-        Err(store::start_over::Error::StoreReadable) => answer::fail(
-            "start-over",
+        Err(store::reset::Error::StoreReadable) => answer::fail(
+            "reset",
             args.form,
             answer::error(
                 "store_readable",
@@ -1177,8 +1174,8 @@ fn start_over_cmd(args: &StartOverArgs) -> ExitCode {
             ),
             EXIT_USAGE,
         ),
-        Err(store::start_over::Error::NameTaken(taken)) => answer::fail(
-            "start-over",
+        Err(store::reset::Error::NameTaken(taken)) => answer::fail(
+            "reset",
             args.form,
             answer::error(
                 "command_failed",
@@ -1188,22 +1185,22 @@ fn start_over_cmd(args: &StartOverArgs) -> ExitCode {
             ),
             1,
         ),
-        Err(store::start_over::Error::AfterSetAside {
+        Err(store::reset::Error::AfterSetAside {
             set_aside,
             step,
             outcome,
         }) => {
             let err = after_set_aside_error(&set_aside, &step, &outcome);
-            answer::fail("start-over", args.form, err, outcome.exit())
+            answer::fail("reset", args.form, err, outcome.exit())
         }
-        Err(store::start_over::Error::Outcome(o)) => answer::fail(
-            "start-over",
+        Err(store::reset::Error::Outcome(o)) => answer::fail(
+            "reset",
             args.form,
-            o.error("start-over", start_over_outcome_example(o.code)),
+            o.error("reset", reset_outcome_example(o.code)),
             o.exit(),
         ),
         #[cfg(test)]
-        Err(store::start_over::Error::Stopped) => ExitCode::FAILURE,
+        Err(store::reset::Error::Stopped) => ExitCode::FAILURE,
     }
 }
 
@@ -7344,7 +7341,7 @@ mod tests {
     #[test]
     fn after_set_aside_error_says_what_did_not_happen_and_keeps_the_set_aside_name_in_detail_text()
     {
-        use store::start_over::AfterSetAside;
+        use store::reset::AfterSetAside;
         let aside = "store.db.aside-20261118T110640Z";
 
         let sidecar = after_set_aside_error(
@@ -7371,7 +7368,7 @@ mod tests {
         assert!(!sidecar.message.contains(aside));
         assert_eq!(
             sidecar.example.as_deref(),
-            Some("immunity start-over --refused <outcome> --json")
+            Some("immunity reset --refused <outcome> --json")
         );
         let detail = sidecar.detail_text.as_deref().unwrap();
         assert!(detail.contains(aside), "{detail}");
@@ -7390,8 +7387,9 @@ mod tests {
             make.message
         );
         assert!(
-            make.message
-                .contains("the next check makes a new store, and it will not carry the record of the start over"),
+            make.message.contains(
+                "the next check makes a new store, and it will not carry the record of the reset"
+            ),
             "{}",
             make.message
         );
@@ -7411,9 +7409,7 @@ mod tests {
         );
         assert!(record.message.contains("set aside"), "{}", record.message);
         assert!(
-            record
-                .message
-                .contains("start-over record could not be written"),
+            record.message.contains("reset record could not be written"),
             "{}",
             record.message
         );
@@ -7431,12 +7427,12 @@ mod tests {
     }
 
     #[test]
-    fn start_over_outcome_example_uses_start_over_only_for_review_replacement() {
+    fn reset_outcome_example_uses_reset_only_for_review_replacement() {
         use Code::*;
         for code in [NotAStore, OlderFormat, UnknownFormat, Damaged] {
             assert_eq!(
-                start_over_outcome_example(code),
-                "immunity start-over --refused <outcome> --json",
+                reset_outcome_example(code),
+                "immunity reset --refused <outcome> --json",
                 "{code:?}"
             );
         }
@@ -7456,7 +7452,7 @@ mod tests {
             Failed,
         ] {
             assert_eq!(
-                start_over_outcome_example(code),
+                reset_outcome_example(code),
                 "immunity status --json",
                 "{code:?}"
             );

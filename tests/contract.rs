@@ -286,7 +286,7 @@ fn a_failure_read_as_any_answer_reads_format_zero() {
         v1::StatementMade,
         v1::Sample,
         v1::Service,
-        v1::StartedOver
+        v1::Reset
     );
     assert_eq!(v1::Failure::decode(binary.as_slice()).unwrap(), failure);
 }

@@ -1009,7 +1009,7 @@ pub fn message(
     let history = crate::store::history(conn)?;
     out.history = Some(v1::StoreHistory {
         since: history.since,
-        started_over: history.started_over.map(|so| v1::StoreStartedOver {
+        reset: history.reset.map(|so| v1::StoreReset {
             at: so.at,
             via: crate::contract::value_of::<v1::Via>(so.via.literal()),
             reason_text: so.reason.as_ref().map(crate::secrets::Text::said),

@@ -499,9 +499,9 @@ pub fn sample(m: &v1::Sample, screen: &Screen) -> String {
     screen::joined(&out)
 }
 
-/// `immunity start-over` for a person: the new store id, what the old store was moved to, and the
+/// `immunity reset` for a person: the new store id, what the old store was moved to, and the
 /// refusal that led to it.
-pub fn started_over(m: &v1::StartedOver, screen: &Screen) -> String {
+pub fn reset(m: &v1::Reset, screen: &Screen) -> String {
     let mut out: Vec<String> = Vec::new();
     let when = screen.time(m.at, m.answered_at);
     out.extend(screen.headline("✓ Started a new store", GREEN.bold(), Some(&when)));
@@ -1433,8 +1433,8 @@ mod tests {
     }
 
     #[test]
-    fn started_over_says_what_was_set_aside_and_escapes_hostile_text() {
-        let m = v1::StartedOver {
+    fn reset_says_what_was_set_aside_and_escapes_hostile_text() {
+        let m = v1::Reset {
             format: 1,
             answered_at: 1_795_000_000,
             store_id: Some("0123456789abcdef0123456789abcdef".to_string()),
@@ -1444,8 +1444,8 @@ mod tests {
             cause: Some("rollback_journal_present".to_string()),
         };
         for screen in [Screen::pipe(), Screen::terminal(80, true)] {
-            let text = started_over(&m, &screen);
-            assert_styles_own(&text, screen.colour, "started_over");
+            let text = reset(&m, &screen);
+            assert_styles_own(&text, screen.colour, "reset");
             assert_eq!(
                 visible_lines(&text)
                     .into_iter()

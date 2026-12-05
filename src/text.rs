@@ -548,7 +548,7 @@ mod tests {
             assert_eq!(
                 said,
                 "error: this store was made by another build of Immunity Core\n  It was left \
-                 unchanged. Run immunity start-over --refused older_format to set this store \
+                 unchanged. Run immunity reset --refused older_format to set this store \
                  aside and start a new one; it deletes nothing. Or pass another --store.\n  \
                  Store   the store at /x/store.db is from …\n",
                 "{op}"
@@ -572,7 +572,7 @@ mod tests {
                     "{op}: {said}"
                 );
                 assert!(
-                    said.contains(&format!("immunity start-over --refused {outcome}"))
+                    said.contains(&format!("immunity reset --refused {outcome}"))
                         && said.contains("deletes nothing")
                         && said.contains("Store   the store at /x/store.db is from …"),
                     "{op}: {said}"
@@ -589,7 +589,7 @@ mod tests {
             assert!(
                 !newer.to_lowercase().contains("move")
                     && !newer.to_lowercase().contains("aside")
-                    && !newer.contains("start-over"),
+                    && !newer.contains("reset"),
                 "{op}: {newer}"
             );
         }

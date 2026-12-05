@@ -439,7 +439,7 @@ fn a_store_whose_schema_is_not_its_published_formats_is_refused_as_damaged_and_l
             .unwrap()
             .execute_batch(&format!("PRAGMA foreign_keys = OFF; {damage}"))
             .unwrap();
-        let note = start_over_note(Code::Damaged);
+        let note = reset_note(Code::Damaged);
         let said = refused_by(&path, &plan, Code::Damaged, &["is damaged", &note]);
         // In the check's own words, as every other damaged store is refused.
         let damaged = format!("the store at {} is damaged: ", path.display());
@@ -794,7 +794,7 @@ fn a_format_12_draft_with_any_other_difference_is_refused_as_damaged_and_unchang
             .unwrap()
             .execute_batch(&format!("PRAGMA foreign_keys = OFF; {damage}"))
             .unwrap();
-        let note = start_over_note(Code::Damaged);
+        let note = reset_note(Code::Damaged);
         let said = refused(
             &path,
             Code::Damaged,

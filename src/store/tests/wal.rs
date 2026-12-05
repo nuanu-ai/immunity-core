@@ -211,7 +211,7 @@ fn a_store_in_another_journal_mode_is_refused_and_left_byte_for_byte() {
         .pragma_update(None, "journal_mode", "delete")
         .unwrap();
     assert!(beside(&path).iter().all(|f| !f.exists()));
-    let note = start_over_note(Code::Damaged);
+    let note = reset_note(Code::Damaged);
     let said = refused(&path, Code::Damaged, &["is damaged", &note]);
     assert!(said.contains("journal mode \"delete\""), "{said}");
 }

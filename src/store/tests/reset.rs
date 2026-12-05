@@ -1,9 +1,9 @@
-//! Promises of `immunity start-over` (`store::start_over`) and of store history metadata.
+//! Promises of `immunity reset` (`store::reset`) and of store history metadata.
 
 use super::*;
 use crate::findings::Via;
 use crate::outcome::{Cause, Code};
-use crate::store::start_over::{self, AfterSetAside, Error, Request, Stage};
+use crate::store::reset::{self, AfterSetAside, Error, Request, Stage};
 use std::os::unix::fs::PermissionsExt;
 
 const T0: i64 = 1_795_000_000;
@@ -38,11 +38,11 @@ fn each_crash_between_steps_leaves_the_promised_state_and_no_partial_old_store()
     // Row 1: stopped before step 4 — refused store whole; status/run/findings refuse as before;
     // retrying the same command succeeds.
     {
-        let dir = crate::common::Scratch::new("start-over-crash-before-move");
+        let dir = crate::common::Scratch::new("reset-crash-before-move");
         let path = dir.join("store.db");
         older_wal_store(&path);
         let before = std::fs::read(&path).unwrap();
-        let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |s| {
+        let err = reset::run_at(&req(&path, "older_format"), T0, &mut |s| {
             s != Stage::BeforeMove
         })
         .unwrap_err();
@@ -50,7 +50,7 @@ fn each_crash_between_steps_leaves_the_promised_state_and_no_partial_old_store()
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(read(&path, |_| Ok(())).unwrap_err().code, Code::OlderFormat);
         assert_eq!(open_or_make(&path).unwrap_err().code, Code::OlderFormat);
-        let done = start_over::run_at(&req(&path, "older_format"), T0, &mut |_| true).unwrap();
+        let done = reset::run_at(&req(&path, "older_format"), T0, &mut |_| true).unwrap();
         assert_eq!(done.set_aside, format!("store.db.aside-{STAMP_T0}"));
         assert_eq!(read(&path, |c| Ok(id(c)?)).unwrap(), done.store_id);
     }
@@ -59,11 +59,11 @@ fn each_crash_between_steps_leaves_the_promised_state_and_no_partial_old_store()
     // makers refuse as not_a_store; retrying the same command moves what is left under a NEW
     // name of its own (never joining to the earlier set-aside file) and makes a new store.
     {
-        let dir = crate::common::Scratch::new("start-over-crash-after-main");
+        let dir = crate::common::Scratch::new("reset-crash-after-main");
         let path = dir.join("store.db");
         older_wal_store(&path);
         let wal_bytes = std::fs::read(ended(&path, "-wal")).unwrap();
-        let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |s| {
+        let err = reset::run_at(&req(&path, "older_format"), T0, &mut |s| {
             s != Stage::AfterMainMove
         })
         .unwrap_err();
@@ -83,10 +83,10 @@ fn each_crash_between_steps_leaves_the_promised_state_and_no_partial_old_store()
             (Code::NotAStore, Some(Cause::OrphanWalOrShm))
         );
         // Same timestamp would collide with the earlier set-aside main file.
-        let taken = start_over::run_at(&req(&path, "older_format"), T0, &mut |_| true).unwrap_err();
+        let taken = reset::run_at(&req(&path, "older_format"), T0, &mut |_| true).unwrap_err();
         assert!(matches!(taken, Error::NameTaken(_)));
         // Next second: same command moves the leftover sidecars under a new name of their own.
-        let done = start_over::run_at(&req(&path, "older_format"), T1, &mut |_| true).unwrap();
+        let done = reset::run_at(&req(&path, "older_format"), T1, &mut |_| true).unwrap();
         assert_eq!(done.set_aside, format!("store.db.aside-{STAMP_T1}"));
         assert_eq!(done.outcome, Code::NotAStore);
         assert_eq!(done.cause, Some(Cause::OrphanWalOrShm));
@@ -102,7 +102,7 @@ fn each_crash_between_steps_leaves_the_promised_state_and_no_partial_old_store()
         let h = read(&path, |c| Ok(history(c)?)).unwrap();
         assert_eq!(h.since, Some(T1));
         assert_eq!(
-            h.started_over.unwrap().set_aside,
+            h.reset.unwrap().set_aside,
             format!("store.db.aside-{STAMP_T1}")
         );
     }
@@ -110,11 +110,11 @@ fn each_crash_between_steps_leaves_the_promised_state_and_no_partial_old_store()
     // Row 2b: orphan rollback -journal left after main file moved — makers refuse as
     // unknown_format; retrying the same command moves -journal under its own new name.
     {
-        let dir = crate::common::Scratch::new("start-over-crash-orphan-journal");
+        let dir = crate::common::Scratch::new("reset-crash-orphan-journal");
         let path = dir.join("store.db");
         std::fs::write(&path, b"not sqlite").unwrap();
         std::fs::write(ended(&path, "-journal"), b"rollback bytes").unwrap();
-        let err = start_over::run_at(&req(&path, "unknown_format"), T0, &mut |s| {
+        let err = reset::run_at(&req(&path, "unknown_format"), T0, &mut |s| {
             s != Stage::AfterMainMove
         })
         .unwrap_err();
@@ -123,7 +123,7 @@ fn each_crash_between_steps_leaves_the_promised_state_and_no_partial_old_store()
             open_or_make(&path).unwrap_err().cause,
             Some(Cause::RollbackJournalPresent)
         );
-        let done = start_over::run_at(&req(&path, "unknown_format"), T1, &mut |_| true).unwrap();
+        let done = reset::run_at(&req(&path, "unknown_format"), T1, &mut |_| true).unwrap();
         assert_eq!(done.outcome, Code::UnknownFormat);
         assert_eq!(done.cause, Some(Cause::RollbackJournalPresent));
         assert_eq!(
@@ -133,12 +133,12 @@ fn each_crash_between_steps_leaves_the_promised_state_and_no_partial_old_store()
     }
 
     // Row 3: stopped after step 4 — nothing at the path; readers see no_store; next maker
-    // makes a fresh store with made_at and no start-over record.
+    // makes a fresh store with made_at and no reset record.
     {
-        let dir = crate::common::Scratch::new("start-over-crash-after-move");
+        let dir = crate::common::Scratch::new("reset-crash-after-move");
         let path = dir.join("store.db");
         older_wal_store(&path);
-        let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |s| {
+        let err = reset::run_at(&req(&path, "older_format"), T0, &mut |s| {
             s != Stage::AfterMove
         })
         .unwrap_err();
@@ -147,32 +147,32 @@ fn each_crash_between_steps_leaves_the_promised_state_and_no_partial_old_store()
         assert!(!ended(&path, "-wal").exists());
         assert!(!ended(&path, "-shm").exists());
         assert_eq!(read(&path, |_| Ok(())).unwrap_err().code, Code::NoStore);
-        // Retrying start-over on an empty path refuses as no_store and creates nothing.
-        let retry = start_over::run_at(&req(&path, "older_format"), T1, &mut |_| true).unwrap_err();
+        // Retrying reset on an empty path refuses as no_store and creates nothing.
+        let retry = reset::run_at(&req(&path, "older_format"), T1, &mut |_| true).unwrap_err();
         assert!(matches!(retry, Error::Outcome(o) if o.code == Code::NoStore));
         assert!(!path.exists());
-        // Next maker makes a clean store with made_at and no started_over.
+        // Next maker makes a clean store with made_at and no reset.
         let conn = open_or_make(&path).unwrap();
         let h = history(&conn).unwrap();
         assert!(h.since.is_some());
-        assert!(h.started_over.is_none());
+        assert!(h.reset.is_none());
     }
 
-    // Row 4: stopped inside step 5 (after make, before writing start-over record) — new store
-    // opens with made_at and no start-over record; retrying start-over refuses as store_readable.
+    // Row 4: stopped inside step 5 (after make, before writing reset record) — new store
+    // opens with made_at and no reset record; retrying reset refuses as store_readable.
     {
-        let dir = crate::common::Scratch::new("start-over-crash-after-make");
+        let dir = crate::common::Scratch::new("reset-crash-after-make");
         let path = dir.join("store.db");
         older_wal_store(&path);
-        let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |s| {
+        let err = reset::run_at(&req(&path, "older_format"), T0, &mut |s| {
             s != Stage::AfterMake
         })
         .unwrap_err();
         assert!(matches!(err, Error::Stopped));
         let h = read(&path, |c| Ok(history(c)?)).unwrap();
         assert_eq!(h.since, Some(T0));
-        assert!(h.started_over.is_none());
-        let retry = start_over::run_at(&req(&path, "older_format"), T1, &mut |_| true).unwrap_err();
+        assert!(h.reset.is_none());
+        let retry = reset::run_at(&req(&path, "older_format"), T1, &mut |_| true).unwrap_err();
         assert!(matches!(retry, Error::StoreReadable));
     }
 }
@@ -180,10 +180,10 @@ fn each_crash_between_steps_leaves_the_promised_state_and_no_partial_old_store()
 #[test]
 fn a_store_swapped_for_a_published_older_format_under_the_lock_migrates_without_deadlock_and_moves_nothing()
  {
-    let dir = crate::common::Scratch::new("start-over-swap-format-11");
+    let dir = crate::common::Scratch::new("reset-swap-format-11");
     let path = dir.join("store.db");
     older_wal_store(&path);
-    let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |stage| {
+    let err = reset::run_at(&req(&path, "older_format"), T0, &mut |stage| {
         if stage == Stage::BeforeLock {
             // Replace the refused format-5 store with a valid published format-11 store before
             // step 2 takes the folder lock.
@@ -212,14 +212,14 @@ fn a_store_swapped_for_a_published_older_format_under_the_lock_migrates_without_
 
 #[test]
 fn a_published_older_format_with_damaged_shape_starts_over_under_the_lock_without_deadlock() {
-    let dir = crate::common::Scratch::new("start-over-damaged-format-11");
+    let dir = crate::common::Scratch::new("reset-damaged-format-11");
     let path = dir.join("store.db");
     published::loaded(published::FORMAT_11, &path);
     Connection::open(&path)
         .unwrap()
         .execute_batch("DROP TABLE coverage_lack")
         .unwrap();
-    let done = start_over::run_at(&req(&path, "damaged"), T0, &mut |_| true).unwrap();
+    let done = reset::run_at(&req(&path, "damaged"), T0, &mut |_| true).unwrap();
     assert_eq!(done.outcome, Code::Damaged);
     assert_eq!(done.cause, Some(Cause::PublishedShapeMismatch));
     assert_eq!(done.set_aside, format!("store.db.aside-{STAMP_T0}"));
@@ -229,12 +229,12 @@ fn a_published_older_format_with_damaged_shape_starts_over_under_the_lock_withou
 
 #[test]
 fn a_store_whose_refusal_changes_before_the_lock_moves_nothing() {
-    let dir = crate::common::Scratch::new("start-over-changed-refusal");
+    let dir = crate::common::Scratch::new("reset-changed-refusal");
     let path = dir.join("store.db");
     let conn = open_or_make(&path).unwrap();
     conn.execute_batch("DROP TABLE coverage_lack").unwrap();
     drop(conn);
-    let err = start_over::run_at(&req(&path, "damaged"), T0, &mut |stage| {
+    let err = reset::run_at(&req(&path, "damaged"), T0, &mut |stage| {
         if stage == Stage::BeforeLock {
             std::fs::remove_file(&path).unwrap();
         }
@@ -249,13 +249,13 @@ fn a_store_whose_refusal_changes_before_the_lock_moves_nothing() {
 #[test]
 fn any_of_the_four_target_names_taken_ends_with_failure_and_moves_nothing() {
     for end in ["", "-wal", "-shm", "-journal"] {
-        let dir = crate::common::Scratch::new("start-over-taken");
+        let dir = crate::common::Scratch::new("reset-taken");
         let path = dir.join("store.db");
         older_wal_store(&path);
         let before = std::fs::read(&path).unwrap();
         let taken = dir.join(format!("store.db.aside-{STAMP_T0}{end}"));
         std::fs::write(&taken, b"already here").unwrap();
-        let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |_| true).unwrap_err();
+        let err = reset::run_at(&req(&path, "older_format"), T0, &mut |_| true).unwrap_err();
         assert!(
             matches!(&err, Error::NameTaken(p) if p == &taken),
             "{end}: {err:?}"
@@ -267,8 +267,8 @@ fn any_of_the_four_target_names_taken_ends_with_failure_and_moves_nothing() {
 }
 
 #[test]
-fn a_store_with_made_at_and_start_over_rows_is_accepted_and_read_back_by_history() {
-    let dir = crate::common::Scratch::new("start-over-history");
+fn a_store_with_made_at_and_reset_rows_is_accepted_and_read_back_by_history() {
+    let dir = crate::common::Scratch::new("reset-history");
     let path = dir.join("store.db");
     older_wal_store(&path);
     let request = Request {
@@ -277,11 +277,11 @@ fn a_store_with_made_at_and_start_over_rows_is_accepted_and_read_back_by_history
         via: Via::Agent,
         reason: Some("invented: owner agreed after running tool --password=secretvalue12345678"),
     };
-    let done = start_over::run_at(&request, T0, &mut |_| true).unwrap();
+    let done = reset::run_at(&request, T0, &mut |_| true).unwrap();
     let conn = open(&path).unwrap();
     let h = history(&conn).unwrap();
     assert_eq!(h.since, Some(T0));
-    let so = h.started_over.unwrap();
+    let so = h.reset.unwrap();
     assert_eq!(so.at, T0);
     assert_eq!(so.via, Via::Agent);
     assert_eq!(so.set_aside, done.set_aside);
@@ -311,12 +311,12 @@ fn a_store_with_made_at_and_start_over_rows_is_accepted_and_read_back_by_history
 
 #[test]
 fn a_destination_appearing_before_the_move_is_never_overwritten_and_leaves_the_store_at_its_path() {
-    let dir = crate::common::Scratch::new("start-over-no-overwrite");
+    let dir = crate::common::Scratch::new("reset-no-overwrite");
     let path = dir.join("store.db");
     older_wal_store(&path);
     let before = std::fs::read(&path).unwrap();
     let dst = dir.join(format!("store.db.aside-{STAMP_T0}"));
-    let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |stage| {
+    let err = reset::run_at(&req(&path, "older_format"), T0, &mut |stage| {
         if stage == Stage::BeforeMove {
             std::fs::write(&dst, b"destination bytes kept").unwrap();
         }
@@ -333,11 +333,11 @@ fn a_destination_appearing_before_the_move_is_never_overwritten_and_leaves_the_s
 fn a_folder_at_the_store_path_is_never_moved_whatever_stands_beside_it() {
     // Plain folder at the store path: refused, never moved.
     {
-        let dir = crate::common::Scratch::new("start-over-folder-plain");
+        let dir = crate::common::Scratch::new("reset-folder-plain");
         let path = dir.join("store.db");
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("inside.txt"), b"keep").unwrap();
-        let err = start_over::run_at(&req(&path, "not_a_store"), T0, &mut |_| true).unwrap_err();
+        let err = reset::run_at(&req(&path, "not_a_store"), T0, &mut |_| true).unwrap_err();
         assert!(matches!(err, Error::Outcome(_)), "{err:?}");
         assert!(path.is_dir());
         assert_eq!(std::fs::read(path.join("inside.txt")).unwrap(), b"keep");
@@ -347,13 +347,13 @@ fn a_folder_at_the_store_path_is_never_moved_whatever_stands_beside_it() {
     // Folder at the store path with a `-journal` beside it: `inspect` sees `unknown_format`,
     // then `hard_link` refuses the folder, so neither the folder nor `-journal` moves.
     {
-        let dir = crate::common::Scratch::new("start-over-folder-journal");
+        let dir = crate::common::Scratch::new("reset-folder-journal");
         let path = dir.join("store.db");
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("inside.txt"), b"keep").unwrap();
         let journal = ended(&path, "-journal");
         std::fs::write(&journal, b"rollback").unwrap();
-        let err = start_over::run_at(&req(&path, "unknown_format"), T0, &mut |_| true).unwrap_err();
+        let err = reset::run_at(&req(&path, "unknown_format"), T0, &mut |_| true).unwrap_err();
         assert!(
             matches!(&err, Error::Outcome(o) if o.code == Code::Io),
             "{err:?}"
@@ -371,11 +371,11 @@ fn a_folder_at_the_store_path_is_never_moved_whatever_stands_beside_it() {
 
 #[test]
 fn a_sidecar_move_failure_after_the_store_file_moved_reports_both_and_a_retry_finishes() {
-    let dir = crate::common::Scratch::new("start-over-sidecar-fail");
+    let dir = crate::common::Scratch::new("reset-sidecar-fail");
     let path = dir.join("store.db");
     older_wal_store(&path);
     let aside_wal = dir.join(format!("store.db.aside-{STAMP_T0}-wal"));
-    let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |stage| {
+    let err = reset::run_at(&req(&path, "older_format"), T0, &mut |stage| {
         if stage == Stage::AfterMainMove {
             std::fs::write(&aside_wal, b"existing target").unwrap();
         }
@@ -406,7 +406,7 @@ fn a_sidecar_move_failure_after_the_store_file_moved_reports_both_and_a_retry_fi
 
     // Running the same command again at a later timestamp moves the remaining sidecars and makes
     // the new store.
-    let done = start_over::run_at(&req(&path, "older_format"), T1, &mut |_| true).unwrap();
+    let done = reset::run_at(&req(&path, "older_format"), T1, &mut |_| true).unwrap();
     assert_eq!(done.set_aside, format!("store.db.aside-{STAMP_T1}"));
     assert_eq!(read(&path, |c| Ok(id(c)?)).unwrap(), done.store_id);
 }
@@ -416,10 +416,10 @@ fn leftovers_check_io_failure_is_answered_as_io_and_moves_nothing() {
     // A 250-byte name does not exist (`NoStore`), while appending `-journal` exceeds `NAME_MAX`
     // (255 bytes on APFS) so the leftovers check fails with `Code::Io` (`ENAMETOOLONG`). That is
     // not a `review_replacement` refusal and must be answered as `Code::Io`.
-    let dir = crate::common::Scratch::new("start-over-leftover-io");
+    let dir = crate::common::Scratch::new("reset-leftover-io");
     let long_name = "a".repeat(250);
     let path = dir.join(&long_name);
-    let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |_| true).unwrap_err();
+    let err = reset::run_at(&req(&path, "older_format"), T0, &mut |_| true).unwrap_err();
     assert!(
         matches!(&err, Error::Outcome(o) if o.code == Code::Io),
         "{err:?}"
@@ -454,7 +454,7 @@ fn a_move_that_cannot_remove_the_old_name_undoes_its_link_and_reports_if_both_na
     // Clean undo: linking from a read-only folder to a writable folder succeeds, removing the
     // old name fails, and removing the new link succeeds so nothing was changed.
     {
-        let dir = crate::common::Scratch::new("start-over-move-undo");
+        let dir = crate::common::Scratch::new("reset-move-undo");
         let src_dir = dir.join("src");
         let dst_dir = dir.join("dst");
         std::fs::create_dir_all(&src_dir).unwrap();
@@ -468,7 +468,7 @@ fn a_move_that_cannot_remove_the_old_name_undoes_its_link_and_reports_if_both_na
             mode: 0o755,
         };
 
-        let err = start_over::move_if_present(&src, &dst, "").unwrap_err();
+        let err = reset::move_if_present(&src, &dst, "").unwrap_err();
         match err {
             Error::Outcome(o) => {
                 assert_eq!(o.code, Code::Io);
@@ -484,7 +484,7 @@ fn a_move_that_cannot_remove_the_old_name_undoes_its_link_and_reports_if_both_na
     // Undo also fails: a folder whose entries cannot be removed lets hard_link succeed, then
     // refuses both removals and reports that both names stand.
     {
-        let dir = crate::common::Scratch::new("start-over-move-both-stand");
+        let dir = crate::common::Scratch::new("reset-move-both-stand");
         let path = dir.join("store.db");
         std::fs::write(&path, b"not sqlite").unwrap();
         let aside = dir.join(format!("store.db.aside-{STAMP_T0}"));
@@ -496,7 +496,7 @@ fn a_move_that_cannot_remove_the_old_name_undoes_its_link_and_reports_if_both_na
         assert!(status.success(), "chmod +a failed: {status:?}");
         let _restore = AclGuard(dir.to_path_buf());
 
-        let err = start_over::run_at(&req(&path, "not_a_store"), T0, &mut |_| true).unwrap_err();
+        let err = reset::run_at(&req(&path, "not_a_store"), T0, &mut |_| true).unwrap_err();
         match err {
             Error::Outcome(o) => {
                 assert_eq!(o.code, Code::Io);
@@ -524,14 +524,14 @@ fn a_move_that_cannot_remove_the_old_name_undoes_its_link_and_reports_if_both_na
 fn a_failure_making_the_new_store_or_writing_its_record_reports_after_set_aside() {
     // Making the new store fails after every file moved.
     {
-        let dir = crate::common::Scratch::new("start-over-make-fail");
+        let dir = crate::common::Scratch::new("reset-make-fail");
         let path = dir.join("store.db");
         older_wal_store(&path);
         let _restore = ModeGuard {
             path: dir.to_path_buf(),
             mode: 0o755,
         };
-        let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |stage| {
+        let err = reset::run_at(&req(&path, "older_format"), T0, &mut |stage| {
             if stage == Stage::AfterMove {
                 std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o555)).unwrap();
             }
@@ -560,16 +560,16 @@ fn a_failure_making_the_new_store_or_writing_its_record_reports_after_set_aside(
         assert!(dir.join(format!("store.db.aside-{STAMP_T0}")).exists());
     }
 
-    // Writing the start-over record fails after the new store was made.
+    // Writing the reset record fails after the new store was made.
     {
-        let dir = crate::common::Scratch::new("start-over-record-fail");
+        let dir = crate::common::Scratch::new("reset-record-fail");
         let path = dir.join("store.db");
         older_wal_store(&path);
         let _restore_main = ModeGuard {
             path: path.clone(),
             mode: 0o644,
         };
-        let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |stage| {
+        let err = reset::run_at(&req(&path, "older_format"), T0, &mut |stage| {
             if stage == Stage::AfterMake {
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
             }
@@ -597,6 +597,6 @@ fn a_failure_making_the_new_store_or_writing_its_record_reports_after_set_aside(
         assert!(dir.join(format!("store.db.aside-{STAMP_T0}")).exists());
         let h = read(&path, |c| Ok(history(c)?)).unwrap();
         assert_eq!(h.since, Some(T0));
-        assert!(h.started_over.is_none());
+        assert!(h.reset.is_none());
     }
 }

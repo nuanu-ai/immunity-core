@@ -1,4 +1,4 @@
-//! `immunity start-over`: sets a refused store aside under another name in its folder and makes
+//! `immunity reset`: sets a refused store aside under another name in its folder and makes
 //! a new empty store at the path, recording who decided and why in the new store's `meta` table.
 //!
 //! Nothing is deleted and nothing is carried over. A store that opens, including one migrated
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 /// left at the path.
 const SUFFIXES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
 
-/// The caller's request to start over the store at `path`.
+/// The caller's request to reset the store at `path`.
 pub struct Request<'a> {
     pub path: &'a Path,
     /// The `outcome` word the person was shown.
@@ -26,7 +26,7 @@ pub struct Request<'a> {
     pub reason: Option<&'a str>,
 }
 
-/// What a completed start over left behind and made.
+/// What a completed reset left behind and made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Done {
     pub store_id: String,
@@ -44,11 +44,11 @@ pub enum AfterSetAside {
     Sidecar(PathBuf),
     /// Making the new store at the path failed.
     MakeStore,
-    /// Writing the start-over record into the new store failed.
+    /// Writing the reset record into the new store failed.
     Record,
 }
 
-/// Why `start-over` did not finish.
+/// Why `reset` did not finish.
 #[derive(Debug)]
 pub enum Error {
     /// The store opens (including after migrating a published older format); nothing was set aside.
@@ -79,7 +79,7 @@ pub enum Stage {
     AfterMake,
 }
 
-/// Sets the refused store at `req.path` aside and makes a new store with the start-over record.
+/// Sets the refused store at `req.path` aside and makes a new store with the reset record.
 pub fn run(req: &Request) -> Result<Done, Error> {
     execute(
         req,
@@ -190,7 +190,7 @@ fn is_replaceable(word: &str) -> bool {
 /// Step 1 (with `held = false`) and the re-check in step 2 (with `held = true`, under the folder
 /// lock). A readable store (including one migrated from a published older format) ends with
 /// `StoreReadable`. An absent main file with orphan `-wal`, `-shm` or `-journal` files beside it
-/// is accepted for any `review_replacement` outcome so an interrupted start over finishes when
+/// is accepted for any `review_replacement` outcome so an interrupted reset finishes when
 /// run again with the same command.
 fn inspect(path: &Path, refused: &str, held: bool) -> Result<Outcome, Error> {
     let read = if held {
@@ -285,22 +285,22 @@ pub(super) fn move_if_present(path: &Path, target: &Path, end: &str) -> Result<b
     Ok(true)
 }
 
-/// Second half of step 5: writes the start-over record into the new store's `meta` table in one
+/// Second half of step 5: writes the reset record into the new store's `meta` table in one
 /// transaction and returns the new store's id.
 fn finish(req: &Request, at: i64, set_aside: &str) -> Result<String, Outcome> {
     let mut conn = super::opened(req.path, &super::migrate::this())?;
     let tx = conn.transaction()?;
     tx.execute(
         "INSERT INTO meta (key, value) VALUES
-             ('started_over_at', ?1),
-             ('started_over_set_aside', ?2),
-             ('started_over_via', ?3)",
+             ('reset_at', ?1),
+             ('reset_set_aside', ?2),
+             ('reset_via', ?3)",
         params![at.to_string(), set_aside, req.via.literal()],
     )?;
     if let Some(reason) = req.reason {
         let kept = crate::secrets::Text::source(reason).store();
         tx.execute(
-            "INSERT INTO meta (key, value) VALUES ('started_over_reason', ?1)",
+            "INSERT INTO meta (key, value) VALUES ('reset_reason', ?1)",
             [kept],
         )?;
     }

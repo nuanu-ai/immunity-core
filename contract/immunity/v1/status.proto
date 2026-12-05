@@ -1,6 +1,6 @@
 // What the last finished check left, read from the store alone: the answer to `immunity status`,
 // and to `immunity run` once its check finished; `Sample`, the answer to `immunity sample`; and
-// `StartedOver`, the answer to `immunity start-over`.
+// `Reset`, the answer to `immunity reset`.
 // Version 1 of the contract between the core and a program that runs it. How a message is printed
 // and read, and the conventions for text, references, times and changes, are in `common.proto`.
 //
@@ -138,7 +138,7 @@ message Status {
   // What keeps a fresh answer with nothing to look at from calm, each named by the section of
   // this message that says why. Empty unless `headline` is `in_part`. Since 1.28.0.
   repeated HeadlineBecause headline_because = 36;
-  // When this store's history begins, and whether `immunity start-over` made it. Absent when
+  // When this store's history begins, and whether `immunity reset` made it. Absent when
   // there is no store. `headline` and `headline_because` do not read it. Since 1.54.0.
   StoreHistory history = 37;
 }
@@ -1016,17 +1016,17 @@ message SampleConnections {
   uint64 unreadable = 3;
 }
 
-// When this store's history begins, and whether `immunity start-over` made it. Since 1.54.0.
+// When this store's history begins, and whether `immunity reset` made it. Since 1.54.0.
 message StoreHistory {
   // When this store was made, UTC seconds. Absent for a store made before this build recorded it.
   optional int64 since = 1;
-  // Present for as long as the store lives when `immunity start-over` made it; absent otherwise.
-  StoreStartedOver started_over = 2;
+  // Present for as long as the store lives when `immunity reset` made it; absent otherwise.
+  StoreReset reset = 2;
 }
 
-// The start over that made this store. Since 1.54.0.
-message StoreStartedOver {
-  // When the start over happened, UTC seconds.
+// The reset that made this store. Since 1.54.0.
+message StoreReset {
+  // When the reset happened, UTC seconds.
   int64 at = 1;
   // How the decision came: `app`, `agent`, `command`, or `unknown`.
   Via via = 2;
@@ -1040,9 +1040,9 @@ message StoreStartedOver {
   repeated Cut reason_cuts = 5;
 }
 
-// The answer to `immunity start-over`: the refused store was set aside under another name in its
+// The answer to `immunity reset`: the refused store was set aside under another name in its
 // folder and a new empty store was made at the path. Since 1.54.0.
-message StartedOver {
+message Reset {
   // The numbers of `Failure`'s fields, so that a failure never reads as an answer.
   reserved 1000 to 1099;
   // The version of this contract: 1. A reader that meets another number stops.
@@ -1051,7 +1051,7 @@ message StartedOver {
   int64 answered_at = 2;
   // The new store's id, as in every answer (`common.proto`).
   optional string store_id = 3;
-  // When the start over was recorded, UTC seconds.
+  // When the reset was recorded, UTC seconds.
   int64 at = 4;
   // The file name the old store's file has now, in the same folder. Whole.
   string set_aside_text = 5;

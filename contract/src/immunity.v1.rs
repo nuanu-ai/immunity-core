@@ -4112,7 +4112,7 @@ pub struct Status {
         deserialize_with = "crate::repeated_enum_from_name::<HeadlineBecause, _>"
     )]
     pub headline_because: ::prost::alloc::vec::Vec<i32>,
-    /// When this store's history begins, and whether `immunity start-over` made it. Absent when
+    /// When this store's history begins, and whether `immunity reset` made it. Absent when
     /// there is no store. `headline` and `headline_because` do not read it. Since 1.54.0.
     #[prost(message, optional, tag = "37")]
     pub history: ::core::option::Option<StoreHistory>,
@@ -5303,7 +5303,7 @@ pub struct SampleConnections {
     #[prost(uint64, tag = "3")]
     pub unreadable: u64,
 }
-/// When this store's history begins, and whether `immunity start-over` made it. Since 1.54.0.
+/// When this store's history begins, and whether `immunity reset` made it. Since 1.54.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -5311,16 +5311,16 @@ pub struct StoreHistory {
     /// When this store was made, UTC seconds. Absent for a store made before this build recorded it.
     #[prost(int64, optional, tag = "1")]
     pub since: ::core::option::Option<i64>,
-    /// Present for as long as the store lives when `immunity start-over` made it; absent otherwise.
+    /// Present for as long as the store lives when `immunity reset` made it; absent otherwise.
     #[prost(message, optional, tag = "2")]
-    pub started_over: ::core::option::Option<StoreStartedOver>,
+    pub reset: ::core::option::Option<StoreReset>,
 }
-/// The start over that made this store. Since 1.54.0.
+/// The reset that made this store. Since 1.54.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct StoreStartedOver {
-    /// When the start over happened, UTC seconds.
+pub struct StoreReset {
+    /// When the reset happened, UTC seconds.
     #[prost(int64, tag = "1")]
     pub at: i64,
     /// How the decision came: `app`, `agent`, `command`, or `unknown`.
@@ -5342,12 +5342,12 @@ pub struct StoreStartedOver {
     #[prost(message, repeated, tag = "5")]
     pub reason_cuts: ::prost::alloc::vec::Vec<Cut>,
 }
-/// The answer to `immunity start-over`: the refused store was set aside under another name in its
+/// The answer to `immunity reset`: the refused store was set aside under another name in its
 /// folder and a new empty store was made at the path. Since 1.54.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct StartedOver {
+pub struct Reset {
     /// The version of this contract: 1. A reader that meets another number stops.
     #[prost(uint32, tag = "1")]
     pub format: u32,
@@ -5357,7 +5357,7 @@ pub struct StartedOver {
     /// The new store's id, as in every answer (`common.proto`).
     #[prost(string, optional, tag = "3")]
     pub store_id: ::core::option::Option<::prost::alloc::string::String>,
-    /// When the start over was recorded, UTC seconds.
+    /// When the reset was recorded, UTC seconds.
     #[prost(int64, tag = "4")]
     pub at: i64,
     /// The file name the old store's file has now, in the same folder. Whole.

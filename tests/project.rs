@@ -614,7 +614,7 @@ fn a_failure_to_answer_is_never_taken_for_an_answer() {
     assert!(
         said.contains("is damaged: it lacks the table")
             && said.contains(
-                "Run immunity start-over --refused damaged to set this store aside and start a new one; it deletes nothing."
+                "Run immunity reset --refused damaged to set this store aside and start a new one; it deletes nothing."
             ),
         "{said}"
     );

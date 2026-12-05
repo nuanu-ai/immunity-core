@@ -395,7 +395,7 @@ pub fn said_within(s: &str, cap: usize) -> String {
 /// The kinds of text the store keeps, beside the arguments of evidence (`Args::stored`), that
 /// may hold a secret and are read back as text: the last line the collector printed, a verdict's
 /// reason and case, and the reason of a person's answer to a finding, of a statement about a
-/// machine, and of a start over. Each is kept cut, in the store's form, and its readers read it
+/// machine, and of a reset. Each is kept cut, in the store's form, and its readers read it
 /// through `Kept::read`, cut again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {
@@ -404,7 +404,7 @@ pub enum Kept {
     Case,
     AnswerReason,
     OwnerReason,
-    StartOverReason,
+    ResetReason,
 }
 
 impl Kept {
