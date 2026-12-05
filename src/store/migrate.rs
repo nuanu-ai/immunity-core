@@ -24,9 +24,10 @@ use std::path::Path;
 /// reading; a new column means not known.
 pub type Step = fn(&Transaction) -> rusqlite::Result<()>;
 
-/// The formats a release carried, each with the SHA-256 of its shape as `hash` gives it. Only a
-/// store of one of these is migrated from; a store of any other older format is refused. A
-/// format goes on the list in the change that adds its sample, `tests/stores/format-<n>.sql`.
+/// The formats `main` carried since the first one a release did, each with the SHA-256 of its
+/// shape as `hash` gives it. Only a store of one of these is migrated from; a store of any other
+/// older format is refused. A format goes on the list in the change that makes it, with its
+/// sample, `tests/stores/format-<n>.sql`.
 pub const PUBLISHED: &[(u32, &str)] = &[
     // Release 0.4.0.
     (

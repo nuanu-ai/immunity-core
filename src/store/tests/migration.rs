@@ -122,10 +122,10 @@ pub(crate) fn store_11() -> (crate::common::Scratch, std::path::PathBuf) {
     store_from(super::published::FORMAT_11)
 }
 
-/// A store of the pre-release draft of format 12 (`published::FORMAT_12_DRAFT`), as commit
+/// A store of the pre-release draft of format 12 (`published::format_12_draft`), as commit
 /// `038a537` made it.
 fn store_12_draft() -> (crate::common::Scratch, std::path::PathBuf) {
-    store_from(super::published::FORMAT_12_DRAFT)
+    store_from(&super::published::format_12_draft())
 }
 
 /// Each table's columns.
@@ -214,14 +214,17 @@ fn content(path: &Path) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
 }
 
 #[test]
-fn a_published_format_s_shape_never_changes_under_its_number() {
-    // While this build's format is one a release carried, its schema is that release's: a change
-    // of shape raises the format and adds its step.
+fn one_format_number_is_one_schema() {
+    // This build's format is on the list with this build's schema: a change of shape raises the
+    // format and brings its hash, its step and its sample store, in the same change. A schema
+    // changed under its number fails here, and so does a new number that is not on the list.
     let ours: u32 = FORMAT_VERSION.parse().unwrap();
     let published: BTreeMap<u32, &str> = PUBLISHED.iter().copied().collect();
-    if let Some(hashed) = published.get(&ours) {
-        assert_eq!(hash(expected()), *hashed);
-    }
+    assert_eq!(
+        published.get(&ours).copied(),
+        Some(hash(expected()).as_str()),
+        "format {ours} is not on PUBLISHED with this schema"
+    );
     // And every format from the oldest published one to the one before this build's has its step.
     let oldest = *published.keys().next().unwrap();
     for from in oldest..ours {
