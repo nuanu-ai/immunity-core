@@ -606,6 +606,8 @@ fn a_client_has_a_status_of_real_size_to_be_drawn_from() {
         );
     }
     status["this_mac"]["live"] = json!(true);
+    status["event_level"]["evaluator_state"] = json!("current");
+    status["event_level"]["evaluator_behind"] = json!(null);
     status["this_mac"]["watched"] = kinds
         .iter()
         .map(|(what, count, how)| json!({"what": what, "count": count, "how": how}))

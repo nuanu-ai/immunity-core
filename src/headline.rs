@@ -19,8 +19,8 @@ pub(crate) fn headed(mut out: Status) -> Status {
 /// The headline and its reasons by the schema's rule, in its order. It is never calmer than a
 /// section of the message: calm needs a live watcher with no failure standing, this Mac watched
 /// with no fault, no reading that failed and no machine left unreached, no cause that is a fault
-/// (`Uncovered.fault`), an event level that runs or is not installed, and no check that died. A
-/// limit of this version is none of them.
+/// (`Uncovered.fault`), an event level that is not installed or that runs with a current evaluator
+/// (when known), and no check that died. A limit of this version is none of them.
 pub(crate) fn headline(s: &Status) -> (Headline, Vec<B>) {
     let Some(look) = &s.needs_a_look else {
         return (Headline::Unknown, Vec::new());
@@ -41,6 +41,11 @@ pub(crate) fn headline(s: &Status) -> (Headline, Vec<B>) {
     };
     let level = |l: &v1::EventLevel| {
         l.state != CollectorState::Running as i32 && l.state != CollectorState::NotInstalled as i32
+    };
+    let evaluator = |l: &v1::EventLevel| {
+        l.state == CollectorState::Running as i32
+            && l.evaluator_state
+                .is_some_and(|st| st != v1::EvaluatorState::Current as i32)
     };
     let because: Vec<B> = [
         (
@@ -64,6 +69,7 @@ pub(crate) fn headline(s: &Status) -> (Headline, Vec<B>) {
                 .as_ref()
                 .is_some_and(|l| l.finished_at.is_none() && !s.running),
         ),
+        (B::Evaluator, s.event_level.as_ref().is_some_and(evaluator)),
     ]
     .into_iter()
     .filter_map(|(b, holds)| holds.then_some(b))
@@ -291,5 +297,84 @@ pub(crate) mod tests {
             last.stopped_in_since = Some(1_800_000_010);
             assert_eq!(headline(&with_stop), headline(&base), "{i}");
         }
+    }
+
+    /// While the event level runs, only a current or absent evaluator stays calm; behind for any
+    /// reason (also one this build does not know), failed, or an unknown evaluator state each
+    /// gives `in_part` with reason `evaluator`, keeping `watcher` beside `no_watcher`; and when
+    /// the event level is not running the evaluator adds no reason of its own.
+    #[test]
+    fn a_running_event_level_is_calm_only_while_its_evaluator_is_current() {
+        use v1::{BehindReason as Why, EvaluatorState as State};
+        let with = |state: Option<i32>, behind: Option<i32>, reason: Option<&str>| {
+            let mut s = calm();
+            let l = s.event_level.as_mut().unwrap();
+            l.evaluator_state = state;
+            l.evaluator_behind = behind;
+            l.evaluator_reason_text = reason.map(str::to_string);
+            s
+        };
+        assert_eq!(
+            headline(&with(Some(State::Current as i32), None, None)),
+            (Headline::Calm, vec![])
+        );
+        for behind in [
+            Some(Why::NoWatcher as i32),
+            Some(Why::StoreHeld as i32),
+            Some(Why::CatchingUp as i32),
+            Some(Why::NotAdvancing as i32),
+            Some(Why::Unspecified as i32),
+            Some(99),
+            None,
+        ] {
+            assert_eq!(
+                headline(&with(Some(State::Behind as i32), behind, None)),
+                (Headline::InPart, vec![B::Evaluator]),
+                "{behind:?}"
+            );
+        }
+        // `no_watcher` beside an absent watcher keeps its `watcher` reason too, in schema order.
+        let mut no_watcher = with(
+            Some(State::Behind as i32),
+            Some(Why::NoWatcher as i32),
+            None,
+        );
+        mac(&mut no_watcher).live = false;
+        assert_eq!(
+            headline(&no_watcher),
+            (Headline::InPart, vec![B::Watcher, B::Evaluator])
+        );
+        assert_eq!(
+            headline(&with(Some(State::Failed as i32), None, Some("invented"))),
+            (Headline::InPart, vec![B::Evaluator])
+        );
+        for unknown in [State::Unspecified as i32, 99] {
+            assert_eq!(
+                headline(&with(Some(unknown), None, None)),
+                (Headline::InPart, vec![B::Evaluator]),
+                "{unknown}"
+            );
+        }
+        // Added only where the event level's state is `running`.
+        let mut not_installed = with(
+            Some(State::Behind as i32),
+            Some(Why::StoreHeld as i32),
+            None,
+        );
+        not_installed.event_level.as_mut().unwrap().state = CollectorState::NotInstalled as i32;
+        assert_eq!(headline(&not_installed), (Headline::Calm, vec![]));
+        let mut failing = with(Some(State::Failed as i32), None, Some("invented"));
+        failing.event_level.as_mut().unwrap().state = CollectorState::Failing as i32;
+        assert_eq!(headline(&failing), (Headline::InPart, vec![B::EventLevel]));
+        // Precedence stays: stale and findings win over `evaluator`.
+        let mut stale = with(
+            Some(State::Behind as i32),
+            Some(Why::StoreHeld as i32),
+            None,
+        );
+        mac(&mut stale).fresh = false;
+        assert_eq!(headline(&stale), (Headline::Stale, vec![]));
+        stale.needs_a_look.as_mut().unwrap().total = 1;
+        assert_eq!(headline(&stale), (Headline::NeedsALook, vec![]));
     }
 }

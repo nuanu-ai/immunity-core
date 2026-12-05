@@ -8,6 +8,7 @@ Immunity Core has no numbered release yet. Entries go by the day a change reache
 
 ### Changed
 
+- `immunity status` is no longer calm while lines of the event log wait unread. It judges the watcher's evaluator by the rule `immunity matches` uses, over the system root the live watcher writes into its lock file (or `no_watcher` without reading any log while no live watcher holds the lock): while the event level runs, an evaluator that is behind or failed, or a log that cannot be read, gives `in_part` with the new reason `evaluator` in `headline_because`, and `EventLevel` carries `evaluator_state`, `evaluator_behind` and `evaluator_reason_text`. A delay that is routine, a full check holding the store or a watcher that just started, is marked `…` in the text and on the pages, and a fault `!`. `store_held` is now said, by both commands, only while the latest check holds its lock in a stage from `packages` to `saving`; otherwise a silent evaluator with a line waiting is `not_advancing`. The contract crate is 1.53.0.
 - `immunity view` aligns its palette, surfaces, cards, typography and ATT&CK matrix with the Immunity app's v11.2 design system: the matrix now shows only watched, recently matched or alerting techniques without unwatched outlines or sticky pinning, and alert squares render as `#open` links to the open findings tab.
 
 ### Added

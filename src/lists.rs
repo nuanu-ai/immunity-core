@@ -297,33 +297,35 @@ fn shadow_said(s: &v1::Evaluated) -> Option<String> {
     })
 }
 
+/// Why the evaluator is behind the log, in a person's words (`BehindReason`).
+pub(crate) fn behind_reason(behind: i32) -> &'static str {
+    use v1::BehindReason as Why;
+    match Why::try_from(behind) {
+        Ok(Why::NoWatcher) => {
+            "no watcher runs, so lines written since the latest full check are not read"
+        }
+        Ok(Why::StoreHeld) => "a full check holds the store, and the evaluator waits for it",
+        Ok(Why::CatchingUp) => {
+            "the watcher started a moment ago and is reading what was written while none read"
+        }
+        Ok(Why::NotAdvancing) => "lines have waited in the log and the evaluator has not read them",
+        _ => "for a reason this version cannot judge",
+    }
+}
+
 /// How far the evaluator has read the log, in a person's words, and its style.
 fn evaluator_said(screen: &Screen, e: &v1::Evaluated, now: i64) -> (String, Style) {
-    use v1::{BehindReason as Why, EvaluatorState as State};
+    use v1::EvaluatorState as State;
     let until = e
         .read_until_at
         .map(|at| format!(", wrote how far it read {}", screen.time(at, now)))
         .unwrap_or_default();
     match State::try_from(e.state) {
         Ok(State::Current) => (format!("current{until}"), PLAIN),
-        Ok(State::Behind) => {
-            let why = match Why::try_from(e.behind) {
-                Ok(Why::NoWatcher) => {
-                    "no watcher runs, so lines written since the latest full check are not read"
-                }
-                Ok(Why::StoreHeld) => {
-                    "a full check holds the store, and the evaluator waits for it"
-                }
-                Ok(Why::CatchingUp) => {
-                    "the watcher started a moment ago and is reading what was written while none read"
-                }
-                Ok(Why::NotAdvancing) => {
-                    "lines have waited in the log and the evaluator has not read them"
-                }
-                _ => "for a reason this version cannot judge",
-            };
-            (format!("behind: {why}{until}"), YELLOW)
-        }
+        Ok(State::Behind) => (
+            format!("behind: {}{until}", behind_reason(e.behind)),
+            YELLOW,
+        ),
         Ok(State::Failed) => {
             let why = e.reason_text.as_deref().map(Said::given);
             let why = why.map_or(String::new(), |w| format!(": {}", w.quoted()));

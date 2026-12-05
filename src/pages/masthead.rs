@@ -199,8 +199,12 @@ pub(crate) fn band(r: &v1::Status) -> Band {
         .map(|f| {
             let (words, said, tail, c, _) = f.parts();
             let said = said.map(|s| (s, f.said_is_ours()));
+            let (class, mark) = match f.is_activity() {
+                true => ("sub", "…"),
+                false => ("sub fault", "!"),
+            };
             format!(
-                "<p class=\"sub fault\">! {}</p>",
+                "<p class=\"{class}\">{mark} {}</p>",
                 fault_html(words, said, tail, c)
             )
         })

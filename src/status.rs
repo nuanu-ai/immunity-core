@@ -685,6 +685,15 @@ pub struct State {
     pub not_covered: Vec<crate::covered::Uncovered>,
     /// The event level as it is served (`events::served`); `None` before any reading of it.
     pub event_level: Option<crate::events::Level>,
+    /// Whether the watcher's evaluator has read the log up to about now (`matches::evaluator`),
+    /// over the system root the live watcher's lock file names (or `behind` with `no_watcher`
+    /// without reading any log while no live watcher holds the lock); `None` before any reading of
+    /// the event level or where the collector is not installed.
+    pub evaluator: Option<(
+        crate::contract::v1::EvaluatorState,
+        crate::contract::v1::BehindReason,
+        Option<String>,
+    )>,
     /// The one reading of the watcher's lock file that the answer rests on.
     pub watcher: crate::watch::Lock,
 }
@@ -717,6 +726,33 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
     let full_check_failed = failed.iter().any(|f| f.what == crate::watch::FULL_CHECK);
     let mut this_mac = crate::covered::this_mac(conn, &coverage, watcher.live(&failed))?;
     let event_level = crate::events::served(conn, &failed, now)?;
+    let evaluator = match event_level
+        .as_ref()
+        .filter(|l| l.state != crate::events::NOT_INSTALLED)
+    {
+        None => None,
+        Some(l) => match watcher.system_root() {
+            Some(root) => match crate::events::source_now(conn, root, now)? {
+                crate::events::Source::NotInstalled => None,
+                source => Some(crate::matches::evaluator(
+                    conn,
+                    home,
+                    &watcher,
+                    Some(l),
+                    &source,
+                    now,
+                )?),
+            },
+            None => Some(crate::matches::evaluator(
+                conn,
+                home,
+                &watcher,
+                Some(l),
+                &crate::events::Source::NotInstalled,
+                now,
+            )?),
+        },
+    };
     // A collector that is installed and records nothing (refused, failing or silent), or that
     // runs and lost part of what it was to record (a gap in its numbering, a restart it cannot
     // account for, lines it could not read, log files the cap or the tidy job deleted before
@@ -775,6 +811,7 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
         this_mac,
         not_covered,
         event_level,
+        evaluator,
     })
 }
 
@@ -987,7 +1024,16 @@ pub fn message(
     out.turned_on_latest = on.or(off).map(|_| on > off);
     out.this_mac = Some(this_mac_message(&st.this_mac, now));
     match &st.event_level {
-        Some(l) => out.event_level = Some(crate::events::message(l)),
+        Some(l) => {
+            let mut msg = crate::events::message(l);
+            if let Some((state, behind, reason)) = &st.evaluator {
+                msg.evaluator_state = Some(*state as i32);
+                msg.evaluator_behind =
+                    (*state == v1::EvaluatorState::Behind).then_some(*behind as i32);
+                msg.evaluator_reason_text = reason.as_deref().map(whole);
+            }
+            out.event_level = Some(msg);
+        }
         None => absent(
             "event_level",
             "program starts have not been looked for yet; the next check does",

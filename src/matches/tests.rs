@@ -11,11 +11,14 @@ fn core_reads(store: &std::path::Path, root: &std::path::Path) {
 /// The evaluator the watcher of these tests runs, by which `core_reads` reads.
 const EVALUATOR: i64 = 7;
 
-/// A watcher that holds the store in `dir`, ready, running `EVALUATOR`, started before every
-/// reading of these tests: the lock is this process's, as a watcher's is its own.
-fn watching(dir: &std::path::Path) -> std::fs::File {
+/// A watcher that holds the store in `dir`, ready, running `EVALUATOR` over `root`, started
+/// before every reading of these tests: the lock is this process's, as a watcher's is its own.
+fn watching(dir: &std::path::Path, root: &std::path::Path) -> std::fs::File {
     let lock = store::lock_watch(dir).unwrap().unwrap();
-    let text = format!("1791000000\nheartbeat {EVALUATOR}\nready");
+    let text = format!(
+        "1791000000\nheartbeat {EVALUATOR} {}\nready",
+        root.display()
+    );
     std::fs::write(dir.join(store::WATCH_LOCK), text).unwrap();
     lock
 }
@@ -253,7 +256,7 @@ fn a_quiet_answer_rests_on_the_lines_counted_after_the_place_and_not_on_an_older
     // that give it is quiet again: what is named is of the lines counted after the place.
     let rules = crate::sigma::testing::process_kept();
     let (dir, root) = installed_root("stale");
-    let _watcher = watching(&dir);
+    let _watcher = watching(&dir, &root);
     let later = "exec-20261004T000013-20261004T010000.jsonl";
     let text = git(1, "kept") + &git(2, "kept") + &created("kept");
     log_file(&root, later, &text, 300);
@@ -339,7 +342,7 @@ fn a_group_filled_on_some_lines_by_nature_is_judged_by_the_core_s_latest_reading
     // script to the working directory.
     let rules = crate::sigma::testing::process_kept();
     let (dir, root) = installed_root("script-null");
-    let _watcher = watching(&dir);
+    let _watcher = watching(&dir, &root);
     let text = git(1, "kept") + &git(2, "kept");
     let first = "exec-20261004T000013-20261004T000000.jsonl";
     log_file(&root, first, &text, 300);
@@ -578,7 +581,7 @@ fn one_line(tag: &str) -> (crate::common::Scratch, MatchesArgs) {
 fn a_failed_reading_of_program_starts_by_the_watcher_is_named_and_matches_gives_the_status_state() {
     let (dir, args) = one_line("watcher-failed");
     let now = 1_791_090_010;
-    let lock = watching(&dir);
+    let lock = watching(&dir, &args.system_root);
     let said = || {
         let state = read_with(Rules::shipped(), &args, now);
         let state = state.ok().unwrap().collector.unwrap().status_state;
@@ -709,7 +712,7 @@ fn sw_vers(seq: u64) -> String {
 /// started before that reading.
 fn scene(tag: &str) -> (crate::common::Scratch, std::path::PathBuf, std::fs::File) {
     let (dir, root) = installed_root(tag);
-    let watcher = watching(&dir);
+    let watcher = watching(&dir, &root);
     let text = dd(1, "kept") + &sw_vers(2) + &git(3, "kept") + &created("kept");
     log_file(&root, NAME, &text, 300);
     core_reads(&dir.join("store.db"), &root);
@@ -1055,9 +1058,20 @@ fn a_line_waiting_past_the_evaluator_s_place_is_behind_once_it_was_silent_past_t
     );
     log_file(&root, NAME, &(text + &dd(5, "kept")), 0);
     std::fs::create_dir_all(dir.join(crate::osv::FOLDER)).unwrap();
-    let _check = crate::osv::lock_check(&dir, "run-1").unwrap();
+    let mut check = crate::osv::lock_check(&dir, "run-1").unwrap();
     let conn = store::open(&dir.join("store.db")).unwrap();
     store::journal_note(&conn, NOW, "run-1", "run_started", "").unwrap();
+    // With no stage noted yet, or during downloading, the run lock is not held: still stalled.
+    assert_eq!(
+        evaluator_of(&asked(&dir, &root, None, LIMIT, late)),
+        (v1::EvaluatorState::Behind, v1::BehindReason::NotAdvancing)
+    );
+    check.stage(v1::CheckStage::Downloading, NOW);
+    assert_eq!(
+        evaluator_of(&asked(&dir, &root, None, LIMIT, late)),
+        (v1::EvaluatorState::Behind, v1::BehindReason::NotAdvancing)
+    );
+    check.stage(v1::CheckStage::Packages, NOW);
     let a = asked(&dir, &root, None, LIMIT, late);
     assert_eq!(
         evaluator_of(&a),
@@ -1518,7 +1532,7 @@ fn answered_byte_budget_sums_match_lines_and_rehydrated_parent_lines() {
     log_file(&root, NAME, &text, 100);
     let store = dir.join("store.db");
     core_reads(&store, &root);
-    let _watch = watching(&dir.0);
+    let _watch = watching(&dir.0, &root);
     let args = args(&store, &root, None, 20);
     let answer = read_with(Rules::shipped(), &args, NOW).ok().unwrap();
     assert_eq!(
@@ -1526,3 +1540,5 @@ fn answered_byte_budget_sums_match_lines_and_rehydrated_parent_lines() {
         (6, 0, true)
     );
 }
+
+mod status;

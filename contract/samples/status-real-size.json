@@ -438,6 +438,9 @@
       "program starts and file events deleted to keep the log under its size cap before they were read: counted, not seen",
       "a program's environment: it is never written"
     ],
+    "evaluator_behind": null,
+    "evaluator_reason_text": null,
+    "evaluator_state": "current",
     "file_events": {
       "collected": true,
       "events": {
