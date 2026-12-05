@@ -43,6 +43,7 @@
               "codesigning_flags": 570522385,
               "executable_text": "/opt/homebrew/bin/node",
               "group_id": null,
+              "instance": null,
               "pid": null,
               "pid_version": null,
               "platform_binary": false,

@@ -561,6 +561,19 @@ fn a_completion_and_its_steps_are_written_together_and_a_step_whose_file_left_is
     assert_eq!(m.rule.as_ref().unwrap().steps, 2);
     assert_eq!(m.steps.len(), 1);
     assert!(!m.steps[0].gone && m.steps[0].event.is_some());
+    let step_inst = match m.steps[0].event.as_ref().and_then(|e| e.body.as_ref()) {
+        Some(v1::event::Body::ProgramStart(s)) => {
+            s.process.as_ref().and_then(|p| p.instance.clone())
+        }
+        other => panic!("{other:?}"),
+    };
+    let match_inst = match m.event.as_ref().and_then(|e| e.body.as_ref()) {
+        Some(v1::event::Body::ProgramStart(s)) => {
+            s.process.as_ref().and_then(|p| p.instance.clone())
+        }
+        other => panic!("{other:?}"),
+    };
+    assert!(step_inst.is_some() && match_inst.is_some() && step_inst != match_inst);
     assert!(
         m.steps[0]
             .position
@@ -662,6 +675,17 @@ fn a_step_not_judged_is_told_as_not_judged_and_never_a_silent_no_hit() {
     let answer = ask(rules, &dir.join("store.db"), &root, None);
     assert!(answer.matches.is_empty());
     assert_eq!(answer.not_judged.len(), 1);
+    let nj_inst = match answer.not_judged[0]
+        .event
+        .as_ref()
+        .and_then(|e| e.body.as_ref())
+    {
+        Some(v1::event::Body::ProgramStart(s)) => {
+            s.process.as_ref().and_then(|p| p.instance.clone())
+        }
+        other => panic!("{other:?}"),
+    };
+    assert!(nj_inst.is_some(), "not_judged event carries instance");
     assert_eq!(answer.evaluated.unwrap().not_judged, 1);
     let why = v1::UnevaluatedReason::ParentNotKnown as i32;
     let told = answer.unevaluated.iter().find(|u| u.reason == why).unwrap();

@@ -353,7 +353,13 @@ fn process_ids(of: &[(Option<&v1::Process>, Option<i64>)]) -> Option<String> {
 fn without_ids(e: &v1::Event) -> v1::Event {
     use v1::event::Body;
     let clear = |p: &mut v1::Process| {
-        (p.pid, p.pid_version, p.started_at, p.started_nanos) = (None, None, None, None);
+        (
+            p.pid,
+            p.pid_version,
+            p.started_at,
+            p.started_nanos,
+            p.instance,
+        ) = (None, None, None, None, None);
     };
     let mut e = e.clone();
     match &mut e.body {
@@ -2856,11 +2862,13 @@ mod tests {
                 p.happened_at = Some(NOW - 600 - i * 60);
                 p.process.as_mut().unwrap().pid = Some(4000 + i);
                 p.process.as_mut().unwrap().started_at = Some(NOW - 600 - i * 60);
+                p.process.as_mut().unwrap().instance = Some(format!("p{i:032x}"));
                 p.instigator.as_mut().unwrap().pid = Some(3000 + i);
                 p.parent_pid = Some(3000 + i);
                 p.parent = Some(v1::Identity {
                     pid: Some(3000 + i),
                     pid_version: Some(i),
+                    instance: Some(format!("p{:032x}", i + 100)),
                 });
             }
             events.push(e);

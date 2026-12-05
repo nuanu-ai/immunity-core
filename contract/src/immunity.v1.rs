@@ -380,16 +380,37 @@ pub struct Process {
     /// Its real group id, `rgid` in its audit token. Since 1.12.0.
     #[prost(int64, optional, tag = "13")]
     pub real_group_id: ::core::option::Option<i64>,
+    /// An opaque word of the core's own that names this image of this process within one run of the
+    /// collector's filter. A reader compares two words for equality and does nothing else with them:
+    /// the same image seen on two lines of one run gets the same word, such as a parent on a child's
+    /// line and that parent's own start line, or the instigator of a file event and that process's
+    /// start line. Absent when `pid`, `pid_version` or the collector's run is not known, as on a
+    /// line an earlier collector wrote or in a finding's stored evidence: two processes without a
+    /// word are not thereby the same. It may fail to join, across a restart of the collector or an
+    /// `exec` in place, and it never joins two processes among the lines the log holds while the
+    /// Mac's clock goes forward: a run is named by the second it started in. Since 1.55.0.
+    #[prost(string, optional, tag = "14")]
+    pub instance: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// Who a process is, without its program: the pid and the pid's version of an audit token.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Identity {
     #[prost(int64, optional, tag = "1")]
     pub pid: ::core::option::Option<i64>,
     #[prost(int64, optional, tag = "2")]
     pub pid_version: ::core::option::Option<i64>,
+    /// An opaque word of the core's own that names this image of this process within one run of the
+    /// collector's filter, as `Process.instance`: equal to `Process.instance` on that process's own
+    /// start line in the same run. A reader compares two words for equality and does nothing else
+    /// with them. Absent when `pid`, `pid_version` or the collector's run is not known, as on a line
+    /// an earlier collector wrote or in a finding's stored evidence: two processes without a word
+    /// are not thereby the same. It may fail to join, across a restart of the collector or an `exec`
+    /// in place, and it never joins two processes among the lines the log holds while the Mac's
+    /// clock goes forward. Since 1.55.0.
+    #[prost(string, optional, tag = "3")]
+    pub instance: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// A program started: an `exec` message from Apple's `eslogger`, as the collector keeps it. The
 /// environment is never kept.

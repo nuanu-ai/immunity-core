@@ -3398,6 +3398,7 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
                     "real_user_id": null,
                     "group_id": null,
                     "real_group_id": null,
+                    "instance": null,
                 },
                 "instigator": {
                     "executable_text": "/bin/sh",
@@ -3413,6 +3414,7 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
                     "real_user_id": null,
                     "group_id": null,
                     "real_group_id": null,
+                    "instance": null,
                 },
                 "parent_pid": 401,
                 "args_text": DD,
@@ -4688,6 +4690,7 @@ fn a_file_a_high_rule_names_raises_one_finding_with_the_file_and_its_program_and
                 "real_user_id": null,
                 "group_id": null,
                 "real_group_id": null,
+                "instance": null,
             },
         }})
     };
