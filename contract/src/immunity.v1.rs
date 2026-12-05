@@ -99,6 +99,37 @@ pub struct Error {
     /// store is in write-ahead mode.
     #[prost(string, optional, tag = "6")]
     pub outcome: ::core::option::Option<::prost::alloc::string::String>,
+    /// What exactly the outcome is, where an outcome covers more than one thing: a word of a list
+    /// that grows, decided where the core establishes it and never from the words of a message.
+    /// Absent when the outcome says enough. A reader takes a word it does not know as absent.
+    /// Under `unknown_format`: `rollback_journal_present` (a `-journal` file stands beside the
+    /// store), `invalid_format_marker` (no single canonical format number in `meta`). Under
+    /// `not_a_store`: `orphan_wal_or_shm` (no store file is at the path while a `-wal` or `-shm`
+    /// file stands beside it). Under `damaged`: `wrong_journal_mode` (the store is not in
+    /// write-ahead mode), `invalid_store_id` (no valid 32-character hexadecimal `store_id`),
+    /// `missing_schema_object` (a table, index, view or trigger of this format is missing),
+    /// `changed_schema_object` (a schema object differs from this format), `extra_schema_object`
+    /// (a schema object this format does not hold), `published_shape_mismatch` (a store of a
+    /// published older format does not match that format's schema), `sqlite_corrupt` (SQLite
+    /// reported `SQLITE_CORRUPT`). Under `not_writable` or `cannot_open`: `migration_requires_write`
+    /// (migrating a store of a published older format needs write access). Under `io` or `folder`,
+    /// only when the operating system's error itself names it: `access_denied` (`EACCES` or
+    /// `EPERM`), `read_only_volume` (`EROFS`). Since 1.51.0.
+    #[prost(string, optional, tag = "7")]
+    pub cause: ::core::option::Option<::prost::alloc::string::String>,
+    /// What gets out of it, as a hint: a word of a list that grows. Absent when the core knows of
+    /// nothing, and then the store is left where it is. `retry` (`store_busy`, `run_lock_held`,
+    /// `check_running`, `io`, `moved`, `cannot_open`): try the command again once what held or
+    /// interrupted the store passes. `free_space` (`disk_full`): free space on the volume holding
+    /// the store. `restore_storage_access` (`not_writable`, `folder`): restore read or write access
+    /// to the store and its folder. `use_compatible_build` (`newer_format`): use a build of
+    /// Immunity Core that reads this store's format. `review_replacement` (`not_a_store`,
+    /// `older_format`, `unknown_format`, `damaged`): a client may show the person the choice to set
+    /// this store aside and start a new one; only the person makes it. Absent for `watch_running`,
+    /// `no_store`, `failed` and failures that are no access to the store. A reader takes a word it
+    /// does not know as absent. Since 1.51.0.
+    #[prost(string, optional, tag = "8")]
+    pub recovery: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// A count under a name, where a set of counts is keyed by the core's words: a label, a reason, a
 /// signer.

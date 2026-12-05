@@ -14,7 +14,7 @@
 //! a step may carry (docs/how-it-works.md).
 
 use super::{Res, Shape};
-use crate::outcome::{Code, Kind, Outcome};
+use crate::outcome::{Cause, Code, Kind, Outcome};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::path::Path;
 
@@ -162,10 +162,15 @@ fn migrated(path: &Path, plan: &Plan) -> Res<()> {
         }
         let published = plan.published.iter().find(|(f, _)| *f == found);
         let want = published.map_or("", |(_, hashed)| *hashed);
-        (hash(got) != want).then(|| format!("its schema is not format {found}'s"))
+        (hash(got) != want).then(|| {
+            (
+                Cause::PublishedShapeMismatch,
+                format!("its schema is not format {found}'s"),
+            )
+        })
     };
-    if let Some(why) = super::unfit(&tx, other)? {
-        let refusal = Outcome::new(Code::Damaged, super::damaged(path, found, &why));
+    if let Some((cause, why)) = super::unfit(&tx, other)? {
+        let refusal = Outcome::with_cause(Code::Damaged, cause, super::damaged(path, found, &why));
         return Err(refusal.into());
     }
     if let Some(step) = draft {
@@ -200,7 +205,7 @@ fn left(tx: &Transaction, path: &Path, plan: &Plan) -> Res<Option<String>> {
     if format != plan.version {
         return Ok(Some(format!("it names format {format}")));
     }
-    if let Some(why) = super::unfit(tx, |got| super::differs(plan.shape, got))? {
+    if let Some((_, why)) = super::unfit(tx, |got| super::differs(plan.shape, got))? {
         return Ok(Some(why));
     }
     let broken = tx
@@ -221,23 +226,26 @@ fn told(path: &Path, found: u32, plan: &Plan, e: &(dyn std::error::Error + 'stat
     let to = plan.version;
     match outcome.code {
         _ if e.is::<Outcome>() || outcome.kind == Kind::Skip => outcome,
-        code @ (Code::NotWritable | Code::CannotOpen) => Outcome::new(
+        code @ (Code::NotWritable | Code::CannotOpen) => Outcome::with_cause(
             code,
+            Cause::MigrationRequiresWrite,
             format!(
                 "the store at {at} is of format {found}, which this version migrates to format \
                  {to}, and that needs to write its folder, which this process cannot. Nothing was \
-                 changed. Run a command that may write it, or use the release that made it."
+                 changed. Run a command that may write it."
             ),
         ),
-        code => Outcome::new(
-            code,
-            format!(
-                "migrating the store at {at} from format {found} to format {to} failed: {}. The \
-                 store is left as it was, and the release that made it still reads it. Or move it \
-                 aside with its -wal and -shm files to start over, losing what it holds.",
-                outcome.detail
-            ),
-        ),
+        code => Outcome {
+            cause: outcome.cause,
+            ..Outcome::new(
+                code,
+                format!(
+                    "migrating the store at {at} from format {found} to format {to} failed: {}. The \
+                     store is left as it was, and the release that made it still reads it.",
+                    outcome.detail
+                ),
+            )
+        },
     }
 }
 

@@ -721,8 +721,10 @@ pub fn note_on(tx: &rusqlite::Transaction, at: i64) -> rusqlite::Result<usize> {
 fn record_off(places: &Places) -> Option<v1::NotRecorded> {
     use crate::outcome::{Kind, Outcome};
     use crate::store;
-    if !places.store.exists() {
-        return Some(v1::NotRecorded::NoStore);
+    match store::exists(&places.store) {
+        Ok(false) => return Some(v1::NotRecorded::NoStore),
+        Ok(true) => {}
+        Err(_) => return Some(v1::NotRecorded::StoreRefused),
     }
     let written = store::write(&places.store, store::LOCK_WAIT, store::open, |tx| {
         store::journal_note(tx, answered_at(), JOURNAL_RUN, "turned_off", "").map_err(Outcome::from)

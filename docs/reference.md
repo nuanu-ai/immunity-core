@@ -403,7 +403,37 @@ The crate's version follows the contract. Its major version is the `format` the 
 
 A command of the contract answers with one message, in one of three forms: binary protobuf with `--proto`, the same message as one line of JSON with `--json`, and with neither, text for a person rendered from that message alone, so a person, an agent and a program are given the same thing. Text from a source is set in quotes or a column of its own, escaped as in the message. A program names its form on every call. Naming both flags is a misuse and returns a JSON failure. `immunity verdict` reads a message, which is not typed as text, so without a form it is refused. The binary form is standard protobuf, and a program in another language reads that. The JSON is Immunity Core's own and is not protobuf's JSON mapping. The generated types print it. Field names are the schema's, an enum is the name of its value without the enum's prefix and in lower case (`CAUSE_NOT_GIVEN` prints as `not_given`, the store's own word), a 64-bit number is a JSON number, and an absent optional field is null. Times are seconds since the epoch, UTC, in fields ending in `_at`.
 
-A failure to answer is the message `Failure` in `common.proto`, and a reader checks the exit code, the ones above, before it parses. With `--proto` the binary `Failure` is on stdout, with `--json` the same as JSON, and for a person it is on stderr with nothing on stdout. It has `operation`, `ok` (always false) and `errors`, each with a stable `code`, the core's `message`, an `example` of a right call where there is one, `detail_text`, what the failure quotes (null when nothing), `ids_text`, the ids a question fits when it fits several, and `outcome`, how an access to the store ended (null for a failure that is no access to the store; since 1.27.0). `Failure` has no `format`, and its fields are numbered from 1000, which every answer reserves, so one read as any answer, in binary or JSON, reads format 0 and the reader stops.
+A failure to answer is the message `Failure` in `common.proto`, and a reader checks the exit code, the ones above, before it parses. With `--proto` the binary `Failure` is on stdout, with `--json` the same as JSON, and for a person it is on stderr with nothing on stdout. It has `operation`, `ok` (always false) and `errors`, each with a stable `code`, the core's `message` (one short sentence per outcome), an `example` of a right call where there is one, `detail_text`, what the failure quotes (null when nothing), `ids_text`, the ids a question fits when it fits several, `outcome`, how an access to the store ended (null for a failure that is no access to the store; since 1.27.0), `cause`, what exactly the outcome is when an outcome covers more than one thing (null when the outcome says enough; since 1.51.0), and `recovery`, a hint for what gets out of the failure (null when the core knows of nothing, and then the store is left where it is; since 1.51.0). A refusal at the start of `immunity watch` carries `outcome`, `cause` and `recovery` in the same way. `Failure` has no `format`, and its fields are numbered from 1000, which every answer reserves, so one read as any answer, in binary or JSON, reads format 0 and the reader stops.
+
+`cause` is decided where the core establishes the refusal or failure, never from the words of a message, and its list grows within version 1; a reader takes a word it does not know as absent. The words are:
+
+| Cause | Outcome | Meaning |
+|---|---|---|
+| `rollback_journal_present` | `unknown_format` | a `-journal` file stands beside the store path |
+| `orphan_wal_or_shm` | `not_a_store` | no store file is at the path, while a `-wal` or `-shm` file stands beside it |
+| `invalid_format_marker` | `unknown_format` | the file holds tables, and `meta` has no single canonical format number |
+| `wrong_journal_mode` | `damaged` | the store's journal mode is not write-ahead mode (`wal`) |
+| `invalid_store_id` | `damaged` | the store has no valid 32-character lower-case hexadecimal `store_id` |
+| `missing_schema_object` | `damaged` | a table, index, view or trigger of this format's schema is missing |
+| `changed_schema_object` | `damaged` | a table, index, view or trigger differs from this format's schema |
+| `extra_schema_object` | `damaged` | the store holds a table, index, view or trigger this format does not |
+| `published_shape_mismatch` | `damaged` | a store of a published older format does not match that format's schema |
+| `sqlite_corrupt` | `damaged` | SQLite reported `SQLITE_CORRUPT` or one of its extended codes |
+| `migration_requires_write` | `not_writable`, `cannot_open` | migrating a store of a published older format needed write access |
+| `access_denied` | `io`, `folder` | the operating system's error itself was `EACCES` or `EPERM` |
+| `read_only_volume` | `io`, `folder` | the operating system's error itself was `EROFS` |
+
+`recovery` is a hint from a list that grows within version 1; a reader takes a word it does not know as absent:
+
+| Outcome | `recovery` |
+|---|---|
+| `store_busy`, `run_lock_held`, `check_running` | `retry` |
+| `io`, `moved`, `cannot_open` | `retry` |
+| `disk_full` | `free_space` |
+| `not_writable`, `folder` | `restore_storage_access` |
+| `newer_format` | `use_compatible_build` |
+| `not_a_store`, `older_format`, `unknown_format`, `damaged` | `review_replacement`: a client may show the person the choice to set this store aside and start a new one; only the person makes it |
+| `watch_running`, `no_store`, `failed` | absent |
 
 An enum value a reader does not know, and the value `unspecified`, are read as the unsafe case, which the schema names for each enum: for `Presence` not known, for `Completeness` not full, for `Cause` failed, for `FindingState` open, for a severity and for a rule's level the highest level and for a confidence the lowest (a finding's `severity` is absent when the core cannot say, and a reader built before it could be absent reads it as `unspecified`), for `AnswerKind` no answer, for `Via` not known who gave it, for `Change` changed, for `NoLongerFound` not known why (the finding's state alone says whether it needs a look), and for `VerdictKind` no verdict. The generated types read a word they do not know as `unspecified`, so a value added within version 1 does not break an older reader.
 

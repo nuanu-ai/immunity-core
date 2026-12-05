@@ -94,6 +94,8 @@ pub fn error(code: &str, message: &str, example: &str, detail: &str) -> v1::Erro
         detail_text: (!detail.is_empty()).then(|| known::whole(detail)),
         ids_text: Vec::new(),
         outcome: None,
+        cause: None,
+        recovery: None,
     }
 }
 

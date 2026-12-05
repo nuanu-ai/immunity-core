@@ -753,7 +753,7 @@ pub(crate) fn taken(
     rules: &Rules,
 ) -> Result<v1::VerdictRecorded, Refusal> {
     let sent = read(bytes, args.form == answer::Form::Json)?;
-    if !args.store.is_file() {
+    if !store::exists(&args.store)? {
         return Err(store::absent(&args.store).into());
     }
     let (now, run_id) = crate::covered::stamped_run(RUN_PREFIX);

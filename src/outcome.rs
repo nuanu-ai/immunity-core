@@ -65,6 +65,95 @@ pub enum Code {
     Failed,
 }
 
+/// What exactly the outcome is, where an outcome covers more than one thing (`Error.cause`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// A `-journal` file stands beside the store path.
+    RollbackJournalPresent,
+    /// No store file is at the path, while a `-wal` or `-shm` file stands beside it.
+    OrphanWalOrShm,
+    /// The file has tables, and `meta` holds no single canonical format number.
+    InvalidFormatMarker,
+    /// The store's journal mode is not write-ahead mode (`wal`).
+    WrongJournalMode,
+    /// The store holds no valid 32-character hexadecimal `store_id`.
+    InvalidStoreId,
+    /// A table, index, view or trigger of this format's schema is missing.
+    MissingSchemaObject,
+    /// A table, index, view or trigger differs from this format's schema.
+    ChangedSchemaObject,
+    /// The store holds a table, index, view or trigger this format does not.
+    ExtraSchemaObject,
+    /// A store of a published older format does not match that format's schema.
+    PublishedShapeMismatch,
+    /// SQLite reported corruption (`SQLITE_CORRUPT` or one of its extended codes).
+    SqliteCorrupt,
+    /// Opening a store of a published older format needed write access to migrate it.
+    MigrationRequiresWrite,
+    /// The operating system refused access (`EACCES` or `EPERM`).
+    AccessDenied,
+    /// The store lies on a read-only file system (`EROFS`).
+    ReadOnlyVolume,
+}
+
+impl Cause {
+    /// The word the contract gives it (`Error.cause`).
+    pub fn literal(self) -> &'static str {
+        match self {
+            Cause::RollbackJournalPresent => "rollback_journal_present",
+            Cause::OrphanWalOrShm => "orphan_wal_or_shm",
+            Cause::InvalidFormatMarker => "invalid_format_marker",
+            Cause::WrongJournalMode => "wrong_journal_mode",
+            Cause::InvalidStoreId => "invalid_store_id",
+            Cause::MissingSchemaObject => "missing_schema_object",
+            Cause::ChangedSchemaObject => "changed_schema_object",
+            Cause::ExtraSchemaObject => "extra_schema_object",
+            Cause::PublishedShapeMismatch => "published_shape_mismatch",
+            Cause::SqliteCorrupt => "sqlite_corrupt",
+            Cause::MigrationRequiresWrite => "migration_requires_write",
+            Cause::AccessDenied => "access_denied",
+            Cause::ReadOnlyVolume => "read_only_volume",
+        }
+    }
+
+    /// The cause an operating system error itself names (`EACCES`, `EPERM`, `EROFS`), or `None`.
+    pub fn of_io(e: &std::io::Error) -> Option<Cause> {
+        match e.raw_os_error() {
+            Some(libc::EACCES | libc::EPERM) => Some(Cause::AccessDenied),
+            Some(libc::EROFS) => Some(Cause::ReadOnlyVolume),
+            _ => None,
+        }
+    }
+}
+
+/// What gets out of the outcome, as a hint (`Error.recovery`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    /// Try the command again once what held or interrupted the store passes.
+    Retry,
+    /// Free space on the volume holding the store.
+    FreeSpace,
+    /// Restore read or write access to the store and its folder.
+    RestoreStorageAccess,
+    /// Use a build of Immunity Core that reads this store's format.
+    UseCompatibleBuild,
+    /// Show the person the choice to set this store aside and start a new one; only the person makes it.
+    ReviewReplacement,
+}
+
+impl Recovery {
+    /// The word the contract gives it (`Error.recovery`).
+    pub fn literal(self) -> &'static str {
+        match self {
+            Recovery::Retry => "retry",
+            Recovery::FreeSpace => "free_space",
+            Recovery::RestoreStorageAccess => "restore_storage_access",
+            Recovery::UseCompatibleBuild => "use_compatible_build",
+            Recovery::ReviewReplacement => "review_replacement",
+        }
+    }
+}
+
 impl Code {
     /// The word the contract gives it.
     pub fn literal(self) -> &'static str {
@@ -110,6 +199,24 @@ impl Code {
         }
     }
 
+    pub fn recovery(self) -> Option<Recovery> {
+        match self {
+            Code::StoreBusy
+            | Code::RunLockHeld
+            | Code::CheckRunning
+            | Code::Io
+            | Code::Moved
+            | Code::CannotOpen => Some(Recovery::Retry),
+            Code::DiskFull => Some(Recovery::FreeSpace),
+            Code::NotWritable | Code::Folder => Some(Recovery::RestoreStorageAccess),
+            Code::NewerFormat => Some(Recovery::UseCompatibleBuild),
+            Code::NotAStore | Code::OlderFormat | Code::UnknownFormat | Code::Damaged => {
+                Some(Recovery::ReviewReplacement)
+            }
+            Code::WatchRunning | Code::NoStore | Code::Failed => None,
+        }
+    }
+
     /// What happened, in the core's own words, with what was done after "; nothing was ". A
     /// failure of the work is worded by its command (`Outcome::error`).
     pub(crate) fn words(self) -> &'static str {
@@ -122,7 +229,25 @@ impl Code {
             }
             Code::CheckRunning => "another check is running on this store; nothing was done",
             Code::WatchRunning => "another watcher is running on this store; nothing was done",
-            _ => "the store cannot be read; nothing was changed",
+            Code::NoStore => "there is no store at the path; nothing was changed",
+            Code::NotAStore => "the path does not hold a store; nothing was changed",
+            Code::OlderFormat => {
+                "the store is of an older format this build does not read; nothing was changed"
+            }
+            Code::NewerFormat => {
+                "the store is of a newer format than this build reads; nothing was changed"
+            }
+            Code::UnknownFormat => {
+                "the store's format is not one this build knows; nothing was changed"
+            }
+            Code::Damaged => "the store is damaged; nothing was changed",
+            Code::NotWritable => "the store cannot be written; nothing was changed",
+            Code::Moved => "the store was moved or replaced; nothing was changed",
+            Code::DiskFull => "the disk holding the store is full; nothing was changed",
+            Code::Io => "the system failed to access the store; nothing was changed",
+            Code::CannotOpen => "the store could not be opened; nothing was changed",
+            Code::Folder => "the store's folder could not be made; nothing was changed",
+            Code::Failed => "the store operation failed",
         }
     }
 }
@@ -132,6 +257,9 @@ impl Code {
 pub struct Outcome {
     pub kind: Kind,
     pub code: Code,
+    /// What exactly the outcome is, where `code` covers more than one thing. Decided where the
+    /// core establishes it, never from `detail`.
+    pub cause: Option<Cause>,
     /// What the source said: SQLite's or the system's message, or the store's refusal in full.
     /// Data, never one of the core's sentences.
     pub detail: String,
@@ -142,7 +270,22 @@ impl Outcome {
         Outcome {
             kind: code.kind(),
             code,
+            cause: None,
             detail: detail.into(),
+        }
+    }
+
+    pub fn with_cause(code: Code, cause: Cause, detail: impl Into<String>) -> Outcome {
+        Outcome {
+            cause: Some(cause),
+            ..Outcome::new(code, detail)
+        }
+    }
+
+    pub fn of_io(code: Code, e: &std::io::Error, detail: impl Into<String>) -> Outcome {
+        Outcome {
+            cause: Cause::of_io(e),
+            ..Outcome::new(code, detail)
         }
     }
 
@@ -174,6 +317,8 @@ impl Outcome {
         };
         let mut error = crate::answer::error(code, &message, example, &self.detail);
         error.outcome = Some(self.code.literal().to_string());
+        error.cause = self.cause.map(|c| c.literal().to_string());
+        error.recovery = self.code.recovery().map(|r| r.literal().to_string());
         error
     }
 }
@@ -210,7 +355,7 @@ pub fn of(e: &(dyn Error + 'static)) -> Outcome {
         return of_sqlite(sqlite);
     }
     if let Some(io) = e.downcast_ref::<std::io::Error>() {
-        return Outcome::new(Code::Io, io.to_string());
+        return Outcome::of_io(Code::Io, io, io.to_string());
     }
     Outcome::new(Code::Failed, e.to_string())
 }
@@ -221,23 +366,26 @@ fn of_sqlite(e: &rusqlite::Error) -> Outcome {
     let Some(extended) = e.sqlite_error().map(|f| f.extended_code) else {
         return Outcome::new(Code::Failed, e.to_string());
     };
-    let code = match extended {
-        ffi::SQLITE_READONLY_DBMOVED => Code::Moved,
+    let (code, cause) = match extended {
+        ffi::SQLITE_READONLY_DBMOVED => (Code::Moved, None),
         // A reader that cannot write the `-shm` came while another connection rebuilds it from
         // the log: a moment, which a retry ends.
-        ffi::SQLITE_READONLY_RECOVERY => Code::StoreBusy,
+        ffi::SQLITE_READONLY_RECOVERY => (Code::StoreBusy, None),
         _ => match extended & 0xff {
-            ffi::SQLITE_BUSY => Code::StoreBusy,
-            ffi::SQLITE_NOTADB => Code::NotAStore,
-            ffi::SQLITE_CORRUPT => Code::Damaged,
-            ffi::SQLITE_READONLY | ffi::SQLITE_PERM => Code::NotWritable,
-            ffi::SQLITE_FULL => Code::DiskFull,
-            ffi::SQLITE_IOERR => Code::Io,
-            ffi::SQLITE_CANTOPEN => Code::CannotOpen,
-            _ => Code::Failed,
+            ffi::SQLITE_BUSY => (Code::StoreBusy, None),
+            ffi::SQLITE_NOTADB => (Code::NotAStore, None),
+            ffi::SQLITE_CORRUPT => (Code::Damaged, Some(Cause::SqliteCorrupt)),
+            ffi::SQLITE_READONLY | ffi::SQLITE_PERM => (Code::NotWritable, None),
+            ffi::SQLITE_FULL => (Code::DiskFull, None),
+            ffi::SQLITE_IOERR => (Code::Io, None),
+            ffi::SQLITE_CANTOPEN => (Code::CannotOpen, None),
+            _ => (Code::Failed, None),
         },
     };
-    Outcome::new(code, e.to_string())
+    Outcome {
+        cause,
+        ..Outcome::new(code, e.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -470,9 +618,469 @@ mod tests {
                 .map(said)
                 .into();
         assert_eq!(skips.len(), 4);
+        let messages: std::collections::BTreeSet<String> =
+            all.iter().map(|c| c.words().to_string()).collect();
+        assert_eq!(messages.len(), all.len());
         assert_eq!(said(Failed), "immunity matches could not finish");
         let e = Outcome::new(Io, "what SQLite said").error("status", "");
         assert_eq!(e.detail_text.as_deref(), Some("what SQLite said"));
         assert!(!e.message.contains("SQLite"));
+    }
+
+    #[test]
+    fn every_store_refusal_and_failure_carries_its_outcome_cause_and_recovery() {
+        use std::collections::BTreeSet;
+        let dir = crate::common::Scratch::new("outcome-cause-table");
+        let fresh = |name: &str| {
+            let p = dir.join(name);
+            drop(crate::store::open_or_make(&p).unwrap());
+            p
+        };
+
+        // Busy: another connection holds the store exclusively.
+        let held_path = fresh("held.db");
+        let holder = Connection::open(&held_path).unwrap();
+        holder
+            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE")
+            .unwrap();
+        let reader = Connection::open(&held_path).unwrap();
+        reader.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let busy = reader
+            .query_row("SELECT 1 FROM meta", [], |_| Ok(()))
+            .unwrap_err();
+
+        // Rollback journal beside a store.
+        let with_journal = fresh("with-journal.db");
+        std::fs::write(format!("{}-journal", with_journal.display()), b"journal").unwrap();
+
+        // Orphan -wal and -shm beside an absent store path.
+        let orphan_wal = dir.join("orphan-wal.db");
+        std::fs::write(format!("{}-wal", orphan_wal.display()), b"wal").unwrap();
+        let orphan_shm = dir.join("orphan-shm.db");
+        std::fs::write(format!("{}-shm", orphan_shm.display()), b"shm").unwrap();
+
+        // Non-store files: text, empty, SQLite with no tables.
+        let text_file = dir.join("text.db");
+        std::fs::write(&text_file, "invented notes\n").unwrap();
+        let empty_file = dir.join("empty.db");
+        std::fs::write(&empty_file, b"").unwrap();
+        let no_tables = dir.join("no-tables.db");
+        {
+            let c = Connection::open(&no_tables).unwrap();
+            c.execute_batch("CREATE TABLE t (x); DROP TABLE t;")
+                .unwrap();
+        }
+
+        // Invalid format markers: missing format_version and non-canonical '012'.
+        let missing_format = fresh("missing-format.db");
+        Connection::open(&missing_format)
+            .unwrap()
+            .execute("DELETE FROM meta WHERE key = 'format_version'", [])
+            .unwrap();
+        let bad_format = fresh("bad-format.db");
+        Connection::open(&bad_format)
+            .unwrap()
+            .execute(
+                "UPDATE meta SET value = '012' WHERE key = 'format_version'",
+                [],
+            )
+            .unwrap();
+
+        // Older (not migrated) and newer formats.
+        let older = fresh("older.db");
+        Connection::open(&older)
+            .unwrap()
+            .execute(
+                "UPDATE meta SET value = '5' WHERE key = 'format_version'",
+                [],
+            )
+            .unwrap();
+        let newer = fresh("newer.db");
+        Connection::open(&newer)
+            .unwrap()
+            .execute(
+                "UPDATE meta SET value = '999' WHERE key = 'format_version'",
+                [],
+            )
+            .unwrap();
+
+        // Damaged stores: wrong journal mode, invalid store id, missing/changed/extra object.
+        let wrong_mode = fresh("wrong-mode.db");
+        Connection::open(&wrong_mode)
+            .unwrap()
+            .pragma_update(None, "journal_mode", "delete")
+            .unwrap();
+        let bad_id = fresh("bad-id.db");
+        Connection::open(&bad_id)
+            .unwrap()
+            .execute(
+                "UPDATE meta SET value = 'not-hex' WHERE key = 'store_id'",
+                [],
+            )
+            .unwrap();
+        let missing_obj = fresh("missing-obj.db");
+        Connection::open(&missing_obj)
+            .unwrap()
+            .execute_batch("DROP TABLE watcher")
+            .unwrap();
+        let changed_obj = fresh("changed-obj.db");
+        Connection::open(&changed_obj)
+            .unwrap()
+            .execute_batch("ALTER TABLE watcher ADD COLUMN extra INTEGER")
+            .unwrap();
+        let extra_obj = fresh("extra-obj.db");
+        Connection::open(&extra_obj)
+            .unwrap()
+            .execute_batch("CREATE TABLE extra_tbl (x INTEGER)")
+            .unwrap();
+
+        // Published older format whose schema does not match its published shape.
+        let published_mismatch = fresh("published-mismatch.db");
+        Connection::open(&published_mismatch)
+            .unwrap()
+            .execute(
+                "UPDATE meta SET value = '11' WHERE key = 'format_version'",
+                [],
+            )
+            .unwrap();
+
+        // Published older format in a folder that cannot be written: migration needs write access.
+        let (_migrate_dir, migrate_ro) = crate::store::tests::migration::store_11();
+        for file in [migrate_ro.clone()]
+            .into_iter()
+            .chain(crate::store::beside(&migrate_ro))
+        {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        }
+        std::fs::set_permissions(
+            migrate_ro.parent().unwrap(),
+            std::fs::Permissions::from_mode(0o555),
+        )
+        .unwrap();
+
+        // Current format store in an unwritable folder opened to write.
+        let shut = dir.join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        let unwritable = shut.join("store.db");
+        drop(crate::store::open_or_make(&unwritable).unwrap());
+        for file in [unwritable.clone()]
+            .into_iter()
+            .chain(crate::store::beside(&unwritable))
+        {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        }
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        // Unreadable folder: looking at the store fails with EACCES.
+        let closed = dir.join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let look_denied = crate::store::exists(&closed.join("store.db")).unwrap_err();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let eperm = std::io::Error::from_raw_os_error(libc::EPERM);
+        let eacces = std::io::Error::from_raw_os_error(libc::EACCES);
+        let erofs = std::io::Error::from_raw_os_error(libc::EROFS);
+        let enotdir = std::io::Error::from_raw_os_error(libc::ENOTDIR);
+
+        let rows = [
+            ("store busy", of(&busy), "store_busy", None, Some("retry")),
+            (
+                "run lock held",
+                Outcome::new(Code::RunLockHeld, ""),
+                "run_lock_held",
+                None,
+                Some("retry"),
+            ),
+            (
+                "check running",
+                Outcome::new(Code::CheckRunning, ""),
+                "check_running",
+                None,
+                Some("retry"),
+            ),
+            (
+                "watch running",
+                Outcome::new(Code::WatchRunning, ""),
+                "watch_running",
+                None,
+                None,
+            ),
+            (
+                "no store",
+                crate::store::open(&dir.join("none.db")).unwrap_err(),
+                "no_store",
+                None,
+                None,
+            ),
+            (
+                "not SQLite",
+                crate::store::open_read_only(&text_file).unwrap_err(),
+                "not_a_store",
+                None,
+                Some("review_replacement"),
+            ),
+            (
+                "empty file",
+                crate::store::open_read_only(&empty_file).unwrap_err(),
+                "not_a_store",
+                None,
+                Some("review_replacement"),
+            ),
+            (
+                "SQLite with no tables",
+                crate::store::open_read_only(&no_tables).unwrap_err(),
+                "not_a_store",
+                None,
+                Some("review_replacement"),
+            ),
+            (
+                "orphan -wal",
+                crate::store::open_or_make(&orphan_wal).unwrap_err(),
+                "not_a_store",
+                Some("orphan_wal_or_shm"),
+                Some("review_replacement"),
+            ),
+            (
+                "orphan -shm",
+                crate::store::open_or_make(&orphan_shm).unwrap_err(),
+                "not_a_store",
+                Some("orphan_wal_or_shm"),
+                Some("review_replacement"),
+            ),
+            (
+                "rollback journal present",
+                crate::store::open_read_only(&with_journal).unwrap_err(),
+                "unknown_format",
+                Some("rollback_journal_present"),
+                Some("review_replacement"),
+            ),
+            (
+                "missing format marker",
+                crate::store::open_read_only(&missing_format).unwrap_err(),
+                "unknown_format",
+                Some("invalid_format_marker"),
+                Some("review_replacement"),
+            ),
+            (
+                "non-canonical format marker",
+                crate::store::open_read_only(&bad_format).unwrap_err(),
+                "unknown_format",
+                Some("invalid_format_marker"),
+                Some("review_replacement"),
+            ),
+            (
+                "older format",
+                crate::store::open_read_only(&older).unwrap_err(),
+                "older_format",
+                None,
+                Some("review_replacement"),
+            ),
+            (
+                "newer format",
+                crate::store::open_read_only(&newer).unwrap_err(),
+                "newer_format",
+                None,
+                Some("use_compatible_build"),
+            ),
+            (
+                "wrong journal mode",
+                crate::store::open_read_only(&wrong_mode).unwrap_err(),
+                "damaged",
+                Some("wrong_journal_mode"),
+                Some("review_replacement"),
+            ),
+            (
+                "invalid store id",
+                crate::store::open_read_only(&bad_id).unwrap_err(),
+                "damaged",
+                Some("invalid_store_id"),
+                Some("review_replacement"),
+            ),
+            (
+                "missing schema object",
+                crate::store::open_read_only(&missing_obj).unwrap_err(),
+                "damaged",
+                Some("missing_schema_object"),
+                Some("review_replacement"),
+            ),
+            (
+                "changed schema object",
+                crate::store::open_read_only(&changed_obj).unwrap_err(),
+                "damaged",
+                Some("changed_schema_object"),
+                Some("review_replacement"),
+            ),
+            (
+                "extra schema object",
+                crate::store::open_read_only(&extra_obj).unwrap_err(),
+                "damaged",
+                Some("extra_schema_object"),
+                Some("review_replacement"),
+            ),
+            (
+                "published shape mismatch",
+                crate::store::open_read_only(&published_mismatch).unwrap_err(),
+                "damaged",
+                Some("published_shape_mismatch"),
+                Some("review_replacement"),
+            ),
+            (
+                "SQLITE_CORRUPT",
+                sqlite(ffi::SQLITE_CORRUPT_INDEX),
+                "damaged",
+                Some("sqlite_corrupt"),
+                Some("review_replacement"),
+            ),
+            (
+                "migration requires write",
+                crate::store::open_read_only(&migrate_ro).unwrap_err(),
+                "not_writable",
+                Some("migration_requires_write"),
+                Some("restore_storage_access"),
+            ),
+            (
+                "not writable",
+                crate::store::open(&unwritable).unwrap_err(),
+                "not_writable",
+                None,
+                Some("restore_storage_access"),
+            ),
+            (
+                "moved",
+                sqlite(ffi::SQLITE_READONLY_DBMOVED),
+                "moved",
+                None,
+                Some("retry"),
+            ),
+            (
+                "disk full",
+                sqlite(ffi::SQLITE_FULL),
+                "disk_full",
+                None,
+                Some("free_space"),
+            ),
+            (
+                "io look denied (EACCES)",
+                look_denied,
+                "io",
+                Some("access_denied"),
+                Some("retry"),
+            ),
+            (
+                "io EPERM",
+                of(&eperm),
+                "io",
+                Some("access_denied"),
+                Some("retry"),
+            ),
+            (
+                "io EROFS",
+                of(&erofs),
+                "io",
+                Some("read_only_volume"),
+                Some("retry"),
+            ),
+            ("io ENOTDIR", of(&enotdir), "io", None, Some("retry")),
+            (
+                "SQLITE_IOERR",
+                sqlite(ffi::SQLITE_IOERR_READ),
+                "io",
+                None,
+                Some("retry"),
+            ),
+            (
+                "cannot open",
+                sqlite(ffi::SQLITE_CANTOPEN),
+                "cannot_open",
+                None,
+                Some("retry"),
+            ),
+            (
+                "folder EACCES",
+                Outcome::of_io(Code::Folder, &eacces, "denied"),
+                "folder",
+                Some("access_denied"),
+                Some("restore_storage_access"),
+            ),
+            (
+                "folder EROFS",
+                Outcome::of_io(Code::Folder, &erofs, "rofs"),
+                "folder",
+                Some("read_only_volume"),
+                Some("restore_storage_access"),
+            ),
+            (
+                "folder ENOTDIR",
+                Outcome::of_io(Code::Folder, &enotdir, "not a dir"),
+                "folder",
+                None,
+                Some("restore_storage_access"),
+            ),
+            ("failed", sqlite(ffi::SQLITE_PROTOCOL), "failed", None, None),
+        ];
+
+        let mut seen_causes = BTreeSet::new();
+        let mut seen_outcomes = BTreeSet::new();
+        let mut seen_recoveries = BTreeSet::new();
+        for (name, got, outcome, cause, recovery) in rows {
+            let err = got.error("status", "immunity status --json");
+            assert_eq!(
+                (
+                    err.outcome.as_deref(),
+                    err.cause.as_deref(),
+                    err.recovery.as_deref(),
+                ),
+                (Some(outcome), cause, recovery),
+                "{name}: {got}"
+            );
+            if outcome == "damaged" && cause != Some("sqlite_corrupt") {
+                let detail = err.detail_text.as_deref().unwrap_or_default();
+                assert!(
+                    !detail.contains("something other than Immunity Core"),
+                    "{name}: {detail}"
+                );
+                assert!(
+                    detail.contains("is exactly as that format makes it, and this one is not"),
+                    "{name}: {detail}"
+                );
+            }
+            seen_outcomes.insert(outcome);
+            if let Some(c) = cause {
+                seen_causes.insert(c);
+            }
+            if let Some(r) = recovery {
+                seen_recoveries.insert(r);
+            }
+        }
+        assert_eq!(
+            seen_causes,
+            BTreeSet::from([
+                "rollback_journal_present",
+                "orphan_wal_or_shm",
+                "invalid_format_marker",
+                "wrong_journal_mode",
+                "invalid_store_id",
+                "missing_schema_object",
+                "changed_schema_object",
+                "extra_schema_object",
+                "published_shape_mismatch",
+                "sqlite_corrupt",
+                "migration_requires_write",
+                "access_denied",
+                "read_only_volume",
+            ])
+        );
+        assert_eq!(seen_outcomes.len(), 17);
+        assert_eq!(
+            seen_recoveries,
+            BTreeSet::from([
+                "retry",
+                "free_space",
+                "restore_storage_access",
+                "use_compatible_build",
+                "review_replacement",
+            ])
+        );
     }
 }

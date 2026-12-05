@@ -837,15 +837,31 @@ pub fn failure(
     example: &str,
     detail: &str,
 ) -> Value {
+    failure_of(
+        operation,
+        &crate::answer::error(code, message, example, detail),
+    )
+}
+
+/// The envelope of a contract `Error`, carrying its `outcome`, `cause` and `recovery`.
+pub fn failure_of(operation: Option<&str>, e: &crate::contract::v1::Error) -> Value {
+    let detail = e
+        .detail_text
+        .as_deref()
+        .map(crate::contract::unescape)
+        .unwrap_or_default();
     json!({
         "format": FORMAT,
         "operation": operation,
         "ok": false,
         "errors": [{
-            "code": code,
-            "message": message,
-            "example": example,
-            "detail_text": said_text(detail),
+            "code": e.code,
+            "message": e.message,
+            "example": e.example.as_deref().unwrap_or_default(),
+            "detail_text": said_text(&detail),
+            "outcome": e.outcome,
+            "cause": e.cause,
+            "recovery": e.recovery,
         }],
     })
 }
