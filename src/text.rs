@@ -289,6 +289,9 @@ fn told(e: &v1::Error, next: Option<&crate::usage::Pasted>, screen: &Screen) -> 
     let refusal = match e.outcome.as_deref() {
         Some("no_store") => Some((store::NO_STORE, store::NO_STORE_FIX)),
         Some("older_format") => Some((store::OTHER_FORMAT, store::OTHER_FORMAT_FIX)),
+        Some("not_a_store") => Some((store::NOT_A_STORE_CAUSE, store::NOT_A_STORE_FIX)),
+        Some("unknown_format") => Some((store::UNKNOWN_FORMAT, store::UNKNOWN_FORMAT_FIX)),
+        Some("damaged") => Some((store::DAMAGED, store::DAMAGED_FIX)),
         Some("newer_format") => Some((store::NEWER_FORMAT, store::NEWER_FORMAT_FIX)),
         _ => None,
     };
@@ -425,6 +428,7 @@ mod tests {
         "source_not_a_file",
         "spelled_otherwise",
         "stop_failed",
+        "store_readable",
         "store_unreadable",
         "symbolic_link",
         "too_large",
@@ -544,11 +548,36 @@ mod tests {
             assert_eq!(
                 said,
                 "error: this store was made by another build of Immunity Core\n  It was left \
-                 unchanged. Move it aside with its -wal and -shm files or pass another --store; \
-                 the next check starts one from the beginning.\n  Store   the store at \
-                 /x/store.db is from …\n",
+                 unchanged. Run immunity reset --refused older_format to set this store \
+                 aside and start a new one; it deletes nothing. Or pass another --store.\n  \
+                 Store   the store at /x/store.db is from …\n",
                 "{op}"
             );
+            for (code, cause, outcome) in [
+                (
+                    Code::NotAStore,
+                    "the path does not hold a store",
+                    "not_a_store",
+                ),
+                (
+                    Code::UnknownFormat,
+                    "the store's format is not one this build knows",
+                    "unknown_format",
+                ),
+                (Code::Damaged, "the store is damaged", "damaged"),
+            ] {
+                let said = error(&format(code).error(op, ""), &Screen::pipe());
+                assert!(
+                    said.starts_with(&format!("error: {cause}\n")),
+                    "{op}: {said}"
+                );
+                assert!(
+                    said.contains(&format!("immunity reset --refused {outcome}"))
+                        && said.contains("deletes nothing")
+                        && said.contains("Store   the store at /x/store.db is from …"),
+                    "{op}: {said}"
+                );
+            }
             let newer = error(&format(Code::NewerFormat).error(op, ""), &Screen::pipe());
             assert_eq!(
                 newer,
@@ -558,14 +587,15 @@ mod tests {
                 "{op}"
             );
             assert!(
-                !newer.to_lowercase().contains("move") && !newer.to_lowercase().contains("aside"),
+                !newer.to_lowercase().contains("move")
+                    && !newer.to_lowercase().contains("aside")
+                    && !newer.contains("reset"),
                 "{op}: {newer}"
             );
         }
-        // A format that is no number, and the same words without the outcome, are shown as said.
-        let unknown = format(Code::UnknownFormat).error("status", "");
-        assert!(error(&unknown, &Screen::pipe()).contains("Reason   the store at"));
+        // Without the outcome, a store error is shown under Reason as said.
         let unmarked = crate::answer::error("store_unreadable", "m", "", "the store at /x is from");
+        assert!(error(&unmarked, &Screen::pipe()).contains("Reason   the store at"));
         assert!(!error(&unmarked, &Screen::pipe()).contains("another build"));
     }
 

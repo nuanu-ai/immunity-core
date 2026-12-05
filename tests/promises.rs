@@ -10453,7 +10453,13 @@ fn where_the_journal_of_a_write_left_unfinished_in_rollback_mode_stands_no_comma
     let refused = |(code, said): (Option<i32>, String)| {
         assert_eq!(code, Some(3), "{said}");
         assert!(said.contains("store.db-journal is beside"), "{said}");
-        assert!(said.contains("with its -journal, -wal and -shm"), "{said}");
+        assert!(
+            said.contains(
+                "immunity reset --refused unknown_format to set the store and its journal \
+                 files aside"
+            ),
+            "{said}"
+        );
     };
     let said = |cmd: &mut Command| {
         let out = cmd.output().unwrap();

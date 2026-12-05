@@ -127,6 +127,16 @@ enum Cmd {
     Matches(matches::MatchesArgs),
     Verdict(verdict::VerdictArgs),
     Service(service::ServiceArgs),
+    Reset(ResetArgs),
+}
+
+/// `immunity reset`: sets a refused store aside and makes a new empty store at the path.
+struct ResetArgs {
+    store: PathBuf,
+    refused: String,
+    via: findings::Via,
+    reason: Option<String>,
+    form: answer::Form,
 }
 
 /// `immunity rules`: the shipped rules with what the store says they did, or with `over_log` a
@@ -688,6 +698,38 @@ fn parse_args(
                 input,
             }))
         }
+        "reset" => {
+            let (mut refused, mut via, mut reason) = (None, None, None);
+            options.read(it, |arg, it| {
+                match arg.as_str() {
+                    "--refused" => once(&mut refused, it, &arg)?,
+                    "--via" => via = Some(via_reset_once(via, it, &arg)?),
+                    "--reason" => reason = Some(value(it, &arg)?),
+                    _ => return Err(format!("unexpected argument: {arg}")),
+                }
+                Ok(())
+            })?;
+            let Some(refused) = refused else {
+                return Err(
+                    "immunity reset needs the refusal outcome: --refused <outcome>".to_string(),
+                );
+            };
+            let blank = reason.as_deref().is_none_or(|r| r.trim().is_empty());
+            if via == Some(findings::Via::Agent) && blank {
+                return Err(
+                    "a reset through an agent needs the reason the person agreed to: --reason <text>"
+                        .to_string(),
+                );
+            }
+            let reason = reason.filter(|r| !r.trim().is_empty());
+            Ok(Cmd::Reset(ResetArgs {
+                store: options.store()?,
+                refused,
+                via: via.unwrap_or(findings::Via::Command),
+                reason,
+                form: options.form(),
+            }))
+        }
         _ => Err(format!("unknown command: {cmd}")),
     }
 }
@@ -755,6 +797,24 @@ fn via_once(
     arg: &str,
 ) -> Result<findings::Via, String> {
     let via = via_value(it, arg)?;
+    if before.is_some() {
+        return Err(format!("{arg} is given once"));
+    }
+    Ok(via)
+}
+
+/// The value of `--via` for `immunity reset`, given once: `app`, `agent` or `command`.
+fn via_reset_once(
+    before: Option<findings::Via>,
+    it: &mut impl Iterator<Item = String>,
+    arg: &str,
+) -> Result<findings::Via, String> {
+    let via = match value(it, arg)?.as_str() {
+        "app" => findings::Via::App,
+        "agent" => findings::Via::Agent,
+        "command" => findings::Via::Command,
+        _ => return Err("--via takes app, agent or command".to_string()),
+    };
     if before.is_some() {
         return Err(format!("{arg} is given once"));
     }
@@ -850,6 +910,7 @@ fn main() -> ExitCode {
                 Some("sample") => Some("immunity sample --json"),
                 Some("on") => Some("immunity on --json"),
                 Some("off") => Some("immunity off --json"),
+                Some("reset") => Some("immunity reset --refused <outcome> --json"),
                 _ => None,
             };
             // For a person, the cause and the command as typed in its right form, never the whole
@@ -912,6 +973,7 @@ fn main() -> ExitCode {
         Cmd::Matches(args) => return matches::matches_cmd(&args),
         Cmd::Verdict(args) => return verdict::verdict_cmd(&args),
         Cmd::Service(args) => return service::service_cmd(&args),
+        Cmd::Reset(args) => return reset_cmd(&args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -1033,6 +1095,114 @@ fn sample_cmd(args: &SampleArgs) -> ExitCode {
 }
 
 // ---- End of `immunity sample`. ----
+
+/// The example command for an outcome failure from `immunity reset`: its own form
+/// when the outcome's recovery is `review_replacement`, and `immunity status --json` otherwise.
+fn reset_outcome_example(code: Code) -> &'static str {
+    match code.recovery() {
+        Some(outcome::Recovery::ReviewReplacement) => "immunity reset --refused <outcome> --json",
+        _ => "immunity status --json",
+    }
+}
+
+/// Formats a failure after `immunity reset` moved the store file aside: the message names
+/// that the store was set aside, what did not happen and what to do next, and the set-aside name
+/// stays in `detail_text`.
+fn after_set_aside_error(
+    set_aside: &str,
+    step: &store::reset::AfterSetAside,
+    outcome: &Outcome,
+) -> contract::v1::Error {
+    let (example, message, what) = match step {
+        store::reset::AfterSetAside::Sidecar(file) => (
+            "immunity reset --refused <outcome> --json",
+            "the store was set aside, and a file beside it could not be moved; \
+             run the same command again to finish",
+            format!("could not move {}", file.display()),
+        ),
+        store::reset::AfterSetAside::MakeStore => (
+            "immunity run --json",
+            "the store was set aside, and a new store could not be made; \
+             the next check makes a new store, and it will not carry the record of the reset",
+            "could not make a new store".to_string(),
+        ),
+        store::reset::AfterSetAside::Record => (
+            "immunity status --json",
+            "the store was set aside and a new store was made, and the reset record \
+             could not be written; the new store opens without that record",
+            "could not write the reset record".to_string(),
+        ),
+    };
+    let mut err = outcome.error("reset", example);
+    err.message = message.to_string();
+    let detail = format!("set aside as {set_aside}; {what}: {}", outcome.detail);
+    err.detail_text = Some(known::whole(&detail));
+    err
+}
+
+fn reset_cmd(args: &ResetArgs) -> ExitCode {
+    let req = store::reset::Request {
+        path: &args.store,
+        refused: &args.refused,
+        via: args.via,
+        reason: args.reason.as_deref(),
+    };
+    let example = "immunity reset --refused <outcome> --json";
+    match store::reset::run(&req) {
+        Ok(done) => {
+            let m = contract::v1::Reset {
+                format: 1,
+                answered_at: now_secs(),
+                store_id: Some(done.store_id),
+                at: done.at,
+                set_aside_text: known::whole(&done.set_aside),
+                outcome: done.outcome.literal().to_string(),
+                cause: done.cause.map(|c| c.literal().to_string()),
+            };
+            answer::print("reset", args.form, &m, |m| {
+                after_run::reset(m, &screen::Screen::of_stdout())
+            })
+        }
+        Err(store::reset::Error::StoreReadable) => answer::fail(
+            "reset",
+            args.form,
+            answer::error(
+                "store_readable",
+                "the store is readable; nothing was set aside",
+                "immunity status --json",
+                &args.store.display().to_string(),
+            ),
+            EXIT_USAGE,
+        ),
+        Err(store::reset::Error::NameTaken(taken)) => answer::fail(
+            "reset",
+            args.form,
+            answer::error(
+                "command_failed",
+                "the set-aside name is already taken; nothing was moved",
+                example,
+                &taken.display().to_string(),
+            ),
+            1,
+        ),
+        Err(store::reset::Error::AfterSetAside {
+            set_aside,
+            step,
+            outcome,
+        }) => {
+            let err = after_set_aside_error(&set_aside, &step, &outcome);
+            answer::fail("reset", args.form, err, outcome.exit())
+        }
+        Err(store::reset::Error::Outcome(o)) => answer::fail(
+            "reset",
+            args.form,
+            o.error("reset", reset_outcome_example(o.code)),
+            o.exit(),
+        ),
+        #[cfg(test)]
+        Err(store::reset::Error::Stopped) => ExitCode::FAILURE,
+    }
+}
 
 /// The event level at a full run: program starts as Apple's eslogger recorded them, judged by
 /// the published rules, see `events.rs`. A reading that failed is coverage with its reason,
@@ -2577,6 +2747,35 @@ fn take_store(store: &Path, wait: std::time::Duration) -> Result<std::fs::File, 
     Ok(store::lock_run_waiting(store, wait)?.ok_or(Outcome::new(Code::RunLockHeld, ""))?)
 }
 
+/// Checks that `tx`'s store still holds `expected` as its `store_id` (when given) and returns its
+/// `store_id`. Refuses with `Code::Moved` when another store stands at the path, so a check writes
+/// neither `run_started` nor downloads fetched against an earlier store into a replacement store.
+fn same_store(tx: &rusqlite::Transaction, expected: Option<&str>) -> Result<String, Outcome> {
+    let actual = store::id(tx).map_err(Outcome::from)?;
+    if let Some(expected) = expected
+        && actual != expected
+    {
+        return Err(Outcome::new(
+            Code::Moved,
+            "the store was replaced while the check ran; run the check again",
+        ));
+    }
+    Ok(actual)
+}
+
+/// Verifies `expected` (when the store existed at first open) and records `run_started` in the
+/// same transaction, returning the store's id.
+fn start_run(
+    tx: &rusqlite::Transaction,
+    expected: Option<&str>,
+    at: i64,
+    run_id: &str,
+) -> Result<String, Box<dyn Error>> {
+    let id = same_store(tx, expected)?;
+    store::journal_note(tx, at, run_id, "run_started", "")?;
+    Ok(id)
+}
+
 /// Runs every reader and commits the run.
 fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
@@ -2591,9 +2790,13 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     // is asked comes from the feeds' own readings only, read first from the store opened to
     // read. A second run stops here, at the lock on the downloads, and writes nothing.
     // A store this build cannot use is refused before anything is written next to it.
-    let read_only = match store::exists(&args.store)? {
-        true => Some(store::open_read_only(&args.store)?),
-        false => None,
+    let (read_only, opened_id) = match store::exists(&args.store)? {
+        true => {
+            let conn = store::open_read_only(&args.store)?;
+            let id = store::id(&conn)?;
+            (Some(conn), Some(id))
+        }
+        false => (None, None),
     };
     let _fetching = osv::lock_fetch(&home)
         .map_err(|e| format!("cannot write in the store's folder {}: {e}", home.display()))?
@@ -2602,8 +2805,8 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let mut stage = |s| check.stage(s, now_secs());
     // The check has started, downloads and all: its start is written now, under the run lock
     // for that write alone, so that a status says from the first minute when it started.
-    store::write(&args.store, store::CHECK_WAIT, store::open_or_make, |tx| {
-        Ok::<_, Box<dyn Error>>(store::journal_note(tx, at, &run_id, "run_started", "")?)
+    let started_id = store::write(&args.store, store::CHECK_WAIT, store::open_or_make, |tx| {
+        start_run(tx, opened_id.as_deref(), at, &run_id)
     })?;
     stage(CheckStage::Downloading);
     let feeds = get_feeds(read_only.as_ref(), args, &home, at)?;
@@ -2611,9 +2814,10 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     drop(read_only);
     // Held until the run returns. Whoever holds it now is a reading or a command, waited out.
     let _lock = take_store(&args.store, store::CHECK_WAIT)?;
-    let mut conn = store::open_or_make(&args.store)?;
+    let mut conn = store::open(&args.store)?;
 
     let tx = conn.transaction()?;
+    same_store(&tx, Some(&started_id))?;
     // The store keeps this Mac's id; its name now is kept beside it.
     let machine = store::this_mac(&tx, &args.machine)?;
     store::put_entity(&tx, &machine)?;
@@ -7049,5 +7253,209 @@ mod tests {
             &mut false,
         );
         assert!(missing.is_err());
+    }
+
+    #[test]
+    fn a_check_refuses_another_store_at_start_and_at_commit_and_passes_on_the_same_store() {
+        let dir = common::Scratch::new("run-same-store");
+        let path = dir.join("store.db");
+        let mut conn = store::open_or_make(&path).unwrap();
+        let first_id = store::id(&conn).unwrap();
+
+        // Case 1: same store passes when noting the id on a fresh store (`None`), at `run_started`
+        // with the first-open id, and at the commit.
+        {
+            let tx = conn.transaction().unwrap();
+            assert_eq!(start_run(&tx, None, 100, "r0").unwrap(), first_id);
+            assert_eq!(
+                start_run(&tx, Some(&first_id), 101, "r1").unwrap(),
+                first_id
+            );
+            assert_eq!(same_store(&tx, Some(&first_id)).unwrap(), first_id);
+            tx.commit().unwrap();
+        }
+        let started_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM journal WHERE entry = 'run_started'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(started_count, 2);
+        drop(conn);
+
+        // Replace the file at `path` with another new store (different `store_id`).
+        for end in ["", "-wal", "-shm"] {
+            let mut p = path.as_os_str().to_os_string();
+            p.push(end);
+            let _ = std::fs::remove_file(PathBuf::from(p));
+        }
+        let mut replacement = store::open_or_make(&path).unwrap();
+        let new_id = store::id(&replacement).unwrap();
+        assert_ne!(new_id, first_id);
+
+        // Case 2: another store at the `run_started` write is refused as `moved` and writes nothing.
+        let start_err = {
+            let tx = replacement.transaction().unwrap();
+            start_run(&tx, Some(&first_id), 102, "r2").unwrap_err()
+        };
+        let (error, exit) = not_run(&*start_err);
+        assert_eq!(exit, EXIT_STORE);
+        assert_eq!(error.outcome.as_deref(), Some("moved"));
+        assert_eq!(error.recovery.as_deref(), Some("retry"));
+        let written: i64 = replacement
+            .query_row(
+                "SELECT COUNT(*) FROM journal WHERE entry = 'run_started'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(written, 0);
+
+        // Case 3: another store at the commit is refused the same way.
+        let commit_err = {
+            let tx = replacement.transaction().unwrap();
+            same_store(&tx, Some(&first_id)).unwrap_err()
+        };
+        assert_eq!(commit_err.code, Code::Moved);
+        assert_eq!(commit_err.code.recovery(), Some(outcome::Recovery::Retry));
+        assert!(
+            commit_err.detail.contains("replaced while the check ran")
+                && commit_err.detail.contains("run the check again"),
+            "{}",
+            commit_err.detail
+        );
+        let (error, exit) = not_run(&commit_err);
+        assert_eq!(exit, EXIT_STORE);
+        assert_eq!(error.outcome.as_deref(), Some("moved"));
+        assert_eq!(error.recovery.as_deref(), Some("retry"));
+        assert!(
+            error
+                .detail_text
+                .as_deref()
+                .is_some_and(|d| d.contains("replaced while the check ran")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn after_set_aside_error_says_what_did_not_happen_and_keeps_the_set_aside_name_in_detail_text()
+    {
+        use store::reset::AfterSetAside;
+        let aside = "store.db.aside-20261118T110640Z";
+
+        let sidecar = after_set_aside_error(
+            aside,
+            &AfterSetAside::Sidecar(PathBuf::from("/Users/example/store.db-wal")),
+            &Outcome::new(Code::Io, "permission denied"),
+        );
+        assert!(sidecar.message.contains("set aside"), "{}", sidecar.message);
+        assert!(
+            sidecar
+                .message
+                .contains("file beside it could not be moved"),
+            "{}",
+            sidecar.message
+        );
+        assert!(
+            sidecar
+                .message
+                .contains("run the same command again to finish"),
+            "{}",
+            sidecar.message
+        );
+        assert!(!sidecar.message.contains("nothing was changed"));
+        assert!(!sidecar.message.contains(aside));
+        assert_eq!(
+            sidecar.example.as_deref(),
+            Some("immunity reset --refused <outcome> --json")
+        );
+        let detail = sidecar.detail_text.as_deref().unwrap();
+        assert!(detail.contains(aside), "{detail}");
+        assert!(detail.contains("/Users/example/store.db-wal"), "{detail}");
+        assert!(detail.contains("permission denied"), "{detail}");
+
+        let make = after_set_aside_error(
+            aside,
+            &AfterSetAside::MakeStore,
+            &Outcome::new(Code::NotWritable, "readonly database"),
+        );
+        assert!(make.message.contains("set aside"), "{}", make.message);
+        assert!(
+            make.message.contains("new store could not be made"),
+            "{}",
+            make.message
+        );
+        assert!(
+            make.message.contains(
+                "the next check makes a new store, and it will not carry the record of the reset"
+            ),
+            "{}",
+            make.message
+        );
+        assert!(!make.message.contains("nothing was changed"));
+        assert!(!make.message.contains(aside));
+        assert_eq!(make.example.as_deref(), Some("immunity run --json"));
+        assert_eq!(make.outcome.as_deref(), Some("not_writable"));
+        assert_eq!(make.recovery.as_deref(), Some("restore_storage_access"));
+        let detail = make.detail_text.as_deref().unwrap();
+        assert!(detail.contains(aside), "{detail}");
+        assert!(detail.contains("readonly database"), "{detail}");
+
+        let record = after_set_aside_error(
+            aside,
+            &AfterSetAside::Record,
+            &Outcome::new(Code::Io, "disk write error"),
+        );
+        assert!(record.message.contains("set aside"), "{}", record.message);
+        assert!(
+            record.message.contains("reset record could not be written"),
+            "{}",
+            record.message
+        );
+        assert!(
+            record.message.contains("without that record"),
+            "{}",
+            record.message
+        );
+        assert!(!record.message.contains("nothing was changed"));
+        assert!(!record.message.contains(aside));
+        assert_eq!(record.example.as_deref(), Some("immunity status --json"));
+        let detail = record.detail_text.as_deref().unwrap();
+        assert!(detail.contains(aside), "{detail}");
+        assert!(detail.contains("disk write error"), "{detail}");
+    }
+
+    #[test]
+    fn reset_outcome_example_uses_reset_only_for_review_replacement() {
+        use Code::*;
+        for code in [NotAStore, OlderFormat, UnknownFormat, Damaged] {
+            assert_eq!(
+                reset_outcome_example(code),
+                "immunity reset --refused <outcome> --json",
+                "{code:?}"
+            );
+        }
+        for code in [
+            StoreBusy,
+            RunLockHeld,
+            CheckRunning,
+            WatchRunning,
+            NoStore,
+            NewerFormat,
+            NotWritable,
+            Moved,
+            DiskFull,
+            Io,
+            CannotOpen,
+            Folder,
+            Failed,
+        ] {
+            assert_eq!(
+                reset_outcome_example(code),
+                "immunity status --json",
+                "{code:?}"
+            );
+        }
     }
 }

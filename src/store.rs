@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 pub const FORMAT_VERSION: &str = "12";
 
 pub(crate) mod migrate;
+pub(crate) mod reset;
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -736,9 +737,9 @@ fn no_journal(path: &Path) -> Res<()> {
     let said = format!(
         "{} is beside {}: the unfinished write of a store an earlier build of Immunity Core \
          made, or of something else, which SQLite would play back into the store. A store of \
-         this build never has one. Nothing was opened, made or changed. Move the store aside \
-         with its -journal, -wal and -shm files or pass another --store; the next run starts a \
-         store from the beginning.",
+         this build never has one. Nothing was opened, made or changed. Run immunity reset \
+         --refused unknown_format to set the store and its journal files aside and start a new \
+         one; it deletes nothing. Or pass another --store.",
         journal.display(),
         path.display()
     );
@@ -748,6 +749,27 @@ fn no_journal(path: &Path) -> Res<()> {
         said,
     )
     .into())
+}
+
+/// A `-wal` or `-shm` already beside a path that holds no store was left by a store moved or
+/// deleted without it, and SQLite would read it as part of a new store.
+fn no_orphan_wal(path: &Path) -> Res<()> {
+    for left in beside(path) {
+        if exists(&left)? && !exists(path)? {
+            let said = format!(
+                "there is no store at {}, but {} is beside it, left by a store moved or deleted \
+                 without it, and SQLite would read it as part of a new store. Nothing was made. \
+                 Run immunity reset --refused not_a_store to set it aside and start a new \
+                 store; it deletes nothing. Or pass another --store.",
+                path.display(),
+                left.display()
+            );
+            return Err(
+                Outcome::with_cause(Code::NotAStore, OutcomeCause::OrphanWalOrShm, said).into(),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Makes a whole store where there was no file. It is made under a name of its own in the same
@@ -764,21 +786,12 @@ fn no_journal(path: &Path) -> Res<()> {
 /// by a store moved or deleted without it, and SQLite would read it as part of the new store,
 /// so nothing is made there, nor where a rollback journal stands (`no_journal`).
 fn make(path: &Path) -> Res<()> {
+    make_at(path, crate::now_secs())
+}
+
+fn make_at(path: &Path, at: i64) -> Res<()> {
     no_journal(path)?;
-    for left in beside(path) {
-        if exists(&left)? && !exists(path)? {
-            let said = format!(
-                "there is no store at {}, but {} is beside it, left by a store moved or deleted \
-                 without it, and SQLite would read it as part of a new store. Nothing was made. \
-                 Move it aside with the other files of the old store or pass another --store.",
-                path.display(),
-                left.display()
-            );
-            return Err(
-                Outcome::with_cause(Code::NotAStore, OutcomeCause::OrphanWalOrShm, said).into(),
-            );
-        }
-    }
+    no_orphan_wal(path)?;
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
     let folder = folder.unwrap_or(Path::new("."));
     let name = path
@@ -806,8 +819,8 @@ fn make(path: &Path) -> Res<()> {
         let tx = conn.transaction()?;
         tx.execute_batch(&schema())?;
         tx.execute(
-            "INSERT INTO meta (key, value) VALUES ('format_version', ?1)",
-            [FORMAT_VERSION],
+            "INSERT INTO meta (key, value) VALUES ('format_version', ?1), ('made_at', ?2)",
+            params![FORMAT_VERSION, at.to_string()],
         )?;
         give_id(&tx)?;
         tx.commit()?;
@@ -891,18 +904,28 @@ fn seed(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// A connection `open` makes, once the store passed its check (`check`). A store of a published
-/// older format is migrated (`migrate::run`) and opened and checked again.
+/// older format is migrated (`migrate::run`, or `migrate::run_held` when the caller already holds
+/// the folder lock) and opened and checked again.
 fn checked(
     path: &Path,
     plan: &migrate::Plan,
     open: impl Fn() -> Res<Connection>,
+) -> Res<Connection> {
+    checked_with(path, plan, open, migrate::run)
+}
+
+fn checked_with(
+    path: &Path,
+    plan: &migrate::Plan,
+    open: impl Fn() -> Res<Connection>,
+    run_migrate: fn(&Path, u32, &migrate::Plan) -> Res<()>,
 ) -> Res<Connection> {
     let conn = open()?;
     let Some(found) = check(&conn, path, plan)? else {
         return Ok(conn);
     };
     drop(conn);
-    migrate::run(path, found, plan)?;
+    run_migrate(path, found, plan)?;
     let conn = open()?;
     match check(&conn, path, plan)? {
         None => Ok(conn),
@@ -938,6 +961,61 @@ pub fn id(conn: &Connection) -> rusqlite::Result<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| {
         r.get(0)
     })
+}
+
+/// The store's own id if the path currently holds a readable store of this build's format,
+/// checked read-only without migrating or taking any lock. `None` when nothing is there, the file
+/// is refused or needs migration, or it cannot be opened.
+pub fn id_if_current(path: &Path) -> Option<String> {
+    if !exists(path).ok()? || no_journal(path).is_err() {
+        return None;
+    }
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    conn.execute_batch("BEGIN").ok()?;
+    if check(&conn, path, &migrate::this()).ok()?.is_some() {
+        return None;
+    }
+    id(&conn).ok()
+}
+
+/// What the store remembers about when its history begins, from `meta`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct History {
+    pub since: Option<i64>,
+    pub reset: Option<ResetRecord>,
+}
+
+/// The record of the `immunity reset` that made this store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResetRecord {
+    pub at: i64,
+    pub via: crate::findings::Via,
+    pub reason: Option<crate::secrets::Text>,
+    pub set_aside: String,
+}
+
+/// Reads the store's history metadata (`made_at` and any `reset_*` rows) from `meta`.
+pub fn history(conn: &Connection) -> rusqlite::Result<History> {
+    let get = |key: &str| {
+        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()
+    };
+    let since = get("made_at")?.and_then(|v| v.parse::<i64>().ok());
+    let reset = match (
+        get("reset_at")?.and_then(|v| v.parse::<i64>().ok()),
+        get("reset_set_aside")?,
+    ) {
+        (Some(at), Some(set_aside)) => Some(ResetRecord {
+            at,
+            via: crate::findings::Via::stored(get("reset_via")?.as_deref()),
+            reason: get("reset_reason")?.map(|r| crate::secrets::Kept::ResetReason.read(&r)),
+            set_aside,
+        }),
+        _ => None,
+    };
+    Ok(History { since, reset })
 }
 
 /// Gives the store its id, in the transaction that makes it. 16 random bytes from `getentropy`,
@@ -983,6 +1061,16 @@ fn read_with<T>(
     }
     let conn = read_only(path, plan, true)?;
     f(&conn).map_err(Outcome::from)
+}
+
+/// Checks whether `path` opens as a store under the folder lock the caller already holds: if the
+/// store is of a published older format, migrates it in place through `migrate::run_held` without
+/// waiting for the lock this process holds.
+fn read_held(path: &Path, plan: &migrate::Plan) -> Result<(), Outcome> {
+    if !exists(path)? {
+        return Err(absent(path));
+    }
+    read_only_with(path, plan, true, migrate::run_held).map(drop)
 }
 
 /// One short write of the store, as every command that writes a little writes it: an answer, a
@@ -1038,6 +1126,15 @@ pub fn open_read_only(path: &Path) -> Result<Connection, Outcome> {
 
 /// `open_read_only`, in a read transaction begun before the check when `begin`.
 fn read_only(path: &Path, plan: &migrate::Plan, begin: bool) -> Result<Connection, Outcome> {
+    read_only_with(path, plan, begin, migrate::run)
+}
+
+fn read_only_with(
+    path: &Path,
+    plan: &migrate::Plan,
+    begin: bool,
+    run_migrate: fn(&Path, u32, &migrate::Plan) -> Res<()>,
+) -> Result<Connection, Outcome> {
     no_journal(path).map_err(Outcome::from)?;
     let open = || -> Res<Connection> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -1046,7 +1143,7 @@ fn read_only(path: &Path, plan: &migrate::Plan, begin: bool) -> Result<Connectio
         }
         Ok(conn)
     };
-    let conn = checked(path, plan, open).map_err(|e| {
+    let conn = checked_with(path, plan, open, run_migrate).map_err(|e| {
         let refused = Outcome::from(e);
         if matches!(refused.code, Code::NotWritable | Code::CannotOpen)
             && let Some(gone) = beside(path)
@@ -1095,24 +1192,47 @@ pub const NO_STORE_FIX: &str =
 
 /// What every command tells a person about a store an older build made, in one wording.
 pub const OTHER_FORMAT: &str = "this store was made by another build of Immunity Core";
-pub const OTHER_FORMAT_FIX: &str = "It was left unchanged. Move it aside with its -wal and -shm \
-                                    files or pass another --store; the next check starts one from \
-                                    the beginning.";
+pub const OTHER_FORMAT_FIX: &str = "It was left unchanged. Run `immunity reset --refused \
+                                    older_format` to set this store aside and start a new one; \
+                                    it deletes nothing. Or pass another --store.";
+
+/// What every command tells a person about a file that is not a store, in one wording.
+pub const NOT_A_STORE_CAUSE: &str = "the path does not hold a store";
+pub const NOT_A_STORE_FIX: &str = "It was left unchanged. Run `immunity reset --refused \
+                                   not_a_store` to set it aside and start a new store; it deletes \
+                                   nothing. Or pass another --store.";
+
+/// What every command tells a person about a store whose format this build does not know.
+pub const UNKNOWN_FORMAT: &str = "the store's format is not one this build knows";
+pub const UNKNOWN_FORMAT_FIX: &str = "It was left unchanged. Run `immunity reset --refused \
+                                      unknown_format` to set this store aside and start a new \
+                                      one; it deletes nothing. Or pass another --store.";
+
+/// What every command tells a person about a damaged store.
+pub const DAMAGED: &str = "the store is damaged";
+pub const DAMAGED_FIX: &str = "It was left unchanged. Run `immunity reset --refused \
+                               damaged` to set this store aside and start a new one; it deletes \
+                               nothing. Or pass another --store.";
 
 /// What every command tells a person about a store a newer build made, in one wording.
 pub const NEWER_FORMAT: &str = "this store was made by a newer build of Immunity Core";
 pub const NEWER_FORMAT_FIX: &str =
     "It was left unchanged. Use a newer build of Immunity Core, or pass another --store.";
 
-/// What every refusal of a store ends with: what was done to it and what to do.
-const START_OVER: &str = "Nothing was changed. Move the old store aside with its -wal and -shm \
-                          files or pass another --store; the next run starts a store from the \
-                          beginning.";
+/// What every refusal of a store whose recovery is `review_replacement` ends with: what was done
+/// to it and the exact `immunity reset --refused <outcome>` command.
+fn reset_note(code: Code) -> String {
+    let outcome = code.literal();
+    format!(
+        "Nothing was changed. Run immunity reset --refused {outcome} to set the store aside \
+         and start a new one; it deletes nothing. Or pass another --store."
+    )
+}
 
 /// What the refusal of a file that holds no store says to do.
-const NOT_A_STORE: &str = "Nothing was changed. Move it aside with any -wal and -shm files beside \
-                           it or pass another --store; the next run makes a store where there is \
-                           no file.";
+const NOT_A_STORE: &str = "Nothing was changed. Run immunity reset --refused not_a_store to \
+                           set it aside and start a new store; it deletes nothing. Or pass \
+                           another --store.";
 
 /// Checks a store before anything else is done with it: that the file is a store at all, its
 /// format, that it is in write-ahead mode, that it holds exactly the schema of this format, and
@@ -1128,11 +1248,12 @@ fn check(conn: &Connection, path: &Path, plan: &migrate::Plan) -> Res<Option<u32
     match format(conn, path)? {
         found if plan.migrates(found) => return Ok(Some(found)),
         found if found < ours => {
+            let note = reset_note(Code::OlderFormat);
             return Err(refused(
                 Code::OlderFormat,
                 format!(
                     "the store at {at} is from an older format ({found}); this version uses \
-                     format {ours} and does not migrate a store of format {found}. {START_OVER}"
+                     format {ours} and does not migrate a store of format {found}. {note}"
                 ),
             ));
         }
@@ -1194,12 +1315,13 @@ fn format(conn: &Connection, path: &Path) -> Res<u32> {
         ));
     }
     let Some(version) = meta(conn, "format_version")? else {
+        let note = reset_note(Code::UnknownFormat);
         return Err(Outcome::with_cause(
             Code::UnknownFormat,
             OutcomeCause::InvalidFormatMarker,
             format!(
                 "{at} is not a store of this tool: it does not name exactly one format. \
-                 {START_OVER}"
+                 {note}"
             ),
         )
         .into());
@@ -1211,15 +1333,18 @@ fn format(conn: &Connection, path: &Path) -> Res<u32> {
         .filter(|n| n.to_string() == version)
     {
         Some(found) => Ok(found),
-        None => Err(Outcome::with_cause(
-            Code::UnknownFormat,
-            OutcomeCause::InvalidFormatMarker,
-            format!(
-                "the store at {at} names a format this version does not know ({version:?}). \
-                 {START_OVER}"
-            ),
-        )
-        .into()),
+        None => {
+            let note = reset_note(Code::UnknownFormat);
+            Err(Outcome::with_cause(
+                Code::UnknownFormat,
+                OutcomeCause::InvalidFormatMarker,
+                format!(
+                    "the store at {at} names a format this version does not know ({version:?}). \
+                     {note}"
+                ),
+            )
+            .into())
+        }
     }
 }
 
@@ -1271,9 +1396,10 @@ fn is_id(id: &str) -> bool {
 }
 
 fn damaged(path: &Path, format: u32, why: &str) -> String {
+    let note = reset_note(Code::Damaged);
     format!(
         "the store at {} is damaged: {why}. A store of format {format} is exactly as that \
-         format makes it, and this one is not. {START_OVER}",
+         format makes it, and this one is not. {note}",
         path.display()
     )
 }
@@ -2221,6 +2347,7 @@ pub(crate) mod tests {
 
     pub(crate) mod migration;
     mod published;
+    mod reset;
     mod unread;
     mod wal;
 
@@ -2446,7 +2573,8 @@ pub(crate) mod tests {
             "DELETE FROM meta WHERE key = 'store_id'",
         ] {
             let (_dir, path) = changed(damage);
-            refused(&path, Code::Damaged, &["is damaged", START_OVER]);
+            let note = reset_note(Code::Damaged);
+            refused(&path, Code::Damaged, &["is damaged", &note]);
         }
     }
 
@@ -2466,7 +2594,8 @@ pub(crate) mod tests {
                 "meta" => (Code::UnknownFormat, "does not name exactly one format"),
                 _ => (Code::Damaged, "is damaged"),
             };
-            refused(&path, code, &[said, START_OVER]);
+            let note = reset_note(code);
+            refused(&path, code, &[said, &note]);
         }
     }
 
@@ -2514,7 +2643,8 @@ pub(crate) mod tests {
                  INSERT INTO {table} SELECT * FROM old_{table};
                  DROP TABLE old_{table};"
             ));
-            refused(&path, Code::Damaged, &["is damaged", START_OVER]);
+            let note = reset_note(Code::Damaged);
+            refused(&path, Code::Damaged, &["is damaged", &note]);
         }
     }
 
@@ -2556,7 +2686,8 @@ pub(crate) mod tests {
             ),
         ] {
             let (_dir, path) = changed(damage);
-            refused(&path, code, &[said, START_OVER]);
+            let note = reset_note(code);
+            refused(&path, code, &[said, &note]);
         }
     }
 
@@ -2565,18 +2696,20 @@ pub(crate) mod tests {
      {
         // An older or a newer format is the outcome every command words once for a person
         // (`text::error`); a format that is no number is shown as the check words it.
+        let older_note = reset_note(Code::OlderFormat);
+        let unknown_note = reset_note(Code::UnknownFormat);
         for (version, code, said, what_to_do) in [
             (
                 "10",
                 Code::OlderFormat,
                 "is from an older format (10)",
-                START_OVER,
+                older_note.as_str(),
             ),
             (
                 "5",
                 Code::OlderFormat,
                 "is from an older format (5)",
-                START_OVER,
+                older_note.as_str(),
             ),
             (
                 "13",
@@ -2588,7 +2721,7 @@ pub(crate) mod tests {
                 "six",
                 Code::UnknownFormat,
                 "names a format this version does not know",
-                START_OVER,
+                unknown_note.as_str(),
             ),
         ] {
             let (_dir, path) = changed(&format!(

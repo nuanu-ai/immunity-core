@@ -4112,6 +4112,10 @@ pub struct Status {
         deserialize_with = "crate::repeated_enum_from_name::<HeadlineBecause, _>"
     )]
     pub headline_because: ::prost::alloc::vec::Vec<i32>,
+    /// When this store's history begins, and whether `immunity reset` made it. Absent when
+    /// there is no store. `headline` and `headline_because` do not read it. Since 1.54.0.
+    #[prost(message, optional, tag = "37")]
+    pub history: ::core::option::Option<StoreHistory>,
 }
 /// The store's file.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -5298,6 +5302,73 @@ pub struct SampleConnections {
     pub matched_indicators: u64,
     #[prost(uint64, tag = "3")]
     pub unreadable: u64,
+}
+/// When this store's history begins, and whether `immunity reset` made it. Since 1.54.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StoreHistory {
+    /// When this store was made, UTC seconds. Absent for a store made before this build recorded it.
+    #[prost(int64, optional, tag = "1")]
+    pub since: ::core::option::Option<i64>,
+    /// Present for as long as the store lives when `immunity reset` made it; absent otherwise.
+    #[prost(message, optional, tag = "2")]
+    pub reset: ::core::option::Option<StoreReset>,
+}
+/// The reset that made this store. Since 1.54.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StoreReset {
+    /// When the reset happened, UTC seconds.
+    #[prost(int64, tag = "1")]
+    pub at: i64,
+    /// How the decision came: `app`, `agent`, `command`, or `unknown`.
+    #[prost(enumeration = "Via", tag = "2")]
+    #[serde(
+        serialize_with = "crate::enum_name::<Via, _>",
+        deserialize_with = "crate::enum_from_name::<Via, _>"
+    )]
+    pub via: i32,
+    /// The reason given, as given but for any secret cut out of it, each piece replaced by a mark
+    /// as in `Answer.reason_text`. Absent when none was given.
+    #[prost(string, optional, tag = "3")]
+    pub reason_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The file name the refused store was moved to in the same folder. Whole.
+    #[prost(string, tag = "4")]
+    pub set_aside_text: ::prost::alloc::string::String,
+    /// What was cut out of `reason_text` because it held a secret, in order, one entry for each
+    /// piece; `argument` is 0. Empty when nothing was cut or no reason was given.
+    #[prost(message, repeated, tag = "5")]
+    pub reason_cuts: ::prost::alloc::vec::Vec<Cut>,
+}
+/// The answer to `immunity reset`: the refused store was set aside under another name in its
+/// folder and a new empty store was made at the path. Since 1.54.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Reset {
+    /// The version of this contract: 1. A reader that meets another number stops.
+    #[prost(uint32, tag = "1")]
+    pub format: u32,
+    /// When the answer was made, UTC seconds.
+    #[prost(int64, tag = "2")]
+    pub answered_at: i64,
+    /// The new store's id, as in every answer (`common.proto`).
+    #[prost(string, optional, tag = "3")]
+    pub store_id: ::core::option::Option<::prost::alloc::string::String>,
+    /// When the reset was recorded, UTC seconds.
+    #[prost(int64, tag = "4")]
+    pub at: i64,
+    /// The file name the old store's file has now, in the same folder. Whole.
+    #[prost(string, tag = "5")]
+    pub set_aside_text: ::prost::alloc::string::String,
+    /// The `outcome` word the old store was refused with (`Error.outcome`).
+    #[prost(string, tag = "6")]
+    pub outcome: ::prost::alloc::string::String,
+    /// What exactly the refusal was (`Error.cause`), when the refusal carried one; absent otherwise.
+    #[prost(string, optional, tag = "7")]
+    pub cause: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// The answer in one word, by one rule, in this order: no `needs_a_look` is `unknown`; a finding
 /// is `needs_a_look`; no finished full check is `not_checked`; not fresh is `stale`; a

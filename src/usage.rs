@@ -366,6 +366,26 @@ pub const COMMANDS: &[Command] = &[
                 it writes only when something they show changed, or they are an hour old.",
         note: "",
     },
+    Command {
+        name: "reset",
+        purpose: "sets a refused store aside and makes a new one",
+        forms: &[&[
+            "immunity reset",
+            "--refused <outcome>",
+            "[--via app|agent|command]",
+            "[--reason <text>]",
+            "[--store <path>]",
+            "[--json | --proto]",
+        ]],
+        about: "Sets a refused store aside under another name in its folder and makes a new \
+                empty store at its path. Nothing is deleted and no history is carried over. Only \
+                a store refused with recovery review_replacement is moved, and only when \
+                --refused matches that outcome. A readable store, including one migrated from a \
+                published format, is never moved. --via says who decided; without it, the \
+                command line. An agent asks for this only after the person agreed in the \
+                conversation, with --via agent and their reason.",
+        note: "",
+    },
 ];
 
 /// Whether `name` is a command of the binary.
@@ -483,6 +503,7 @@ const GROUPS: &[(&str, &[Entry])] = &[
                 "immunity view [--no-open] [--if-stale]",
                 "writes the pages and opens the summary",
             ),
+            ("immunity reset", "sets a refused store aside and makes one"),
         ],
     ),
 ];
@@ -734,6 +755,7 @@ const VALUES: &[(&str, &str)] = &[
     ("--limit", "<n>"),
     ("--launchctl", "<path>"),
     ("--home", "<dir>"),
+    ("--refused", "<outcome>"),
 ];
 
 fn placeholder(flag: &str) -> Option<&'static str> {
@@ -1039,6 +1061,8 @@ fn right_form(op: &str, args: &[String], said: &str) -> (String, Pasted) {
         typed.value("--machine-name");
     } else if said.ends_with(": --reason <text>") {
         typed.value("--reason");
+    } else if said.ends_with(": --refused <outcome>") {
+        typed.value("--refused");
     } else if said.contains(" needs --journal-seq <n>") {
         typed.value("--journal-seq");
     } else if let Some(flag) = [

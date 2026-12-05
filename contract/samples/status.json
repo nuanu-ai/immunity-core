@@ -687,6 +687,10 @@
   "format": 1,
   "headline": "needs_a_look",
   "headline_because": [],
+  "history": {
+    "since": 1795677858,
+    "reset": null
+  },
   "integrity": {
     "application_code_folders": 0,
     "bundles": 0,
