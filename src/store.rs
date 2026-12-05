@@ -1223,9 +1223,15 @@ pub const NEWER_FORMAT: &str = "this store was made by a newer build of Immunity
 pub const NEWER_FORMAT_FIX: &str =
     "It was left unchanged. Use a newer build of Immunity Core, or pass another --store.";
 
-/// What every refusal of a store ends with: what was done to it and what to do.
-const START_OVER: &str = "Nothing was changed. Run immunity start-over to set the store aside and \
-                          start a new one; it deletes nothing. Or pass another --store.";
+/// What every refusal of a store whose recovery is `review_replacement` ends with: what was done
+/// to it and the exact `immunity start-over --refused <outcome>` command.
+fn start_over_note(code: Code) -> String {
+    let outcome = code.literal();
+    format!(
+        "Nothing was changed. Run immunity start-over --refused {outcome} to set the store aside \
+         and start a new one; it deletes nothing. Or pass another --store."
+    )
+}
 
 /// What the refusal of a file that holds no store says to do.
 const NOT_A_STORE: &str = "Nothing was changed. Run immunity start-over --refused not_a_store to \
@@ -1246,11 +1252,12 @@ fn check(conn: &Connection, path: &Path, plan: &migrate::Plan) -> Res<Option<u32
     match format(conn, path)? {
         found if plan.migrates(found) => return Ok(Some(found)),
         found if found < ours => {
+            let note = start_over_note(Code::OlderFormat);
             return Err(refused(
                 Code::OlderFormat,
                 format!(
                     "the store at {at} is from an older format ({found}); this version uses \
-                     format {ours} and does not migrate a store of format {found}. {START_OVER}"
+                     format {ours} and does not migrate a store of format {found}. {note}"
                 ),
             ));
         }
@@ -1312,12 +1319,13 @@ fn format(conn: &Connection, path: &Path) -> Res<u32> {
         ));
     }
     let Some(version) = meta(conn, "format_version")? else {
+        let note = start_over_note(Code::UnknownFormat);
         return Err(Outcome::with_cause(
             Code::UnknownFormat,
             OutcomeCause::InvalidFormatMarker,
             format!(
                 "{at} is not a store of this tool: it does not name exactly one format. \
-                 {START_OVER}"
+                 {note}"
             ),
         )
         .into());
@@ -1329,15 +1337,18 @@ fn format(conn: &Connection, path: &Path) -> Res<u32> {
         .filter(|n| n.to_string() == version)
     {
         Some(found) => Ok(found),
-        None => Err(Outcome::with_cause(
-            Code::UnknownFormat,
-            OutcomeCause::InvalidFormatMarker,
-            format!(
-                "the store at {at} names a format this version does not know ({version:?}). \
-                 {START_OVER}"
-            ),
-        )
-        .into()),
+        None => {
+            let note = start_over_note(Code::UnknownFormat);
+            Err(Outcome::with_cause(
+                Code::UnknownFormat,
+                OutcomeCause::InvalidFormatMarker,
+                format!(
+                    "the store at {at} names a format this version does not know ({version:?}). \
+                     {note}"
+                ),
+            )
+            .into())
+        }
     }
 }
 
@@ -1389,9 +1400,10 @@ fn is_id(id: &str) -> bool {
 }
 
 fn damaged(path: &Path, format: u32, why: &str) -> String {
+    let note = start_over_note(Code::Damaged);
     format!(
         "the store at {} is damaged: {why}. A store of format {format} is exactly as that \
-         format makes it, and this one is not. {START_OVER}",
+         format makes it, and this one is not. {note}",
         path.display()
     )
 }
@@ -2565,7 +2577,8 @@ pub(crate) mod tests {
             "DELETE FROM meta WHERE key = 'store_id'",
         ] {
             let (_dir, path) = changed(damage);
-            refused(&path, Code::Damaged, &["is damaged", START_OVER]);
+            let note = start_over_note(Code::Damaged);
+            refused(&path, Code::Damaged, &["is damaged", &note]);
         }
     }
 
@@ -2585,7 +2598,8 @@ pub(crate) mod tests {
                 "meta" => (Code::UnknownFormat, "does not name exactly one format"),
                 _ => (Code::Damaged, "is damaged"),
             };
-            refused(&path, code, &[said, START_OVER]);
+            let note = start_over_note(code);
+            refused(&path, code, &[said, &note]);
         }
     }
 
@@ -2633,7 +2647,8 @@ pub(crate) mod tests {
                  INSERT INTO {table} SELECT * FROM old_{table};
                  DROP TABLE old_{table};"
             ));
-            refused(&path, Code::Damaged, &["is damaged", START_OVER]);
+            let note = start_over_note(Code::Damaged);
+            refused(&path, Code::Damaged, &["is damaged", &note]);
         }
     }
 
@@ -2675,7 +2690,8 @@ pub(crate) mod tests {
             ),
         ] {
             let (_dir, path) = changed(damage);
-            refused(&path, code, &[said, START_OVER]);
+            let note = start_over_note(code);
+            refused(&path, code, &[said, &note]);
         }
     }
 
@@ -2684,18 +2700,20 @@ pub(crate) mod tests {
      {
         // An older or a newer format is the outcome every command words once for a person
         // (`text::error`); a format that is no number is shown as the check words it.
+        let older_note = start_over_note(Code::OlderFormat);
+        let unknown_note = start_over_note(Code::UnknownFormat);
         for (version, code, said, what_to_do) in [
             (
                 "10",
                 Code::OlderFormat,
                 "is from an older format (10)",
-                START_OVER,
+                older_note.as_str(),
             ),
             (
                 "5",
                 Code::OlderFormat,
                 "is from an older format (5)",
-                START_OVER,
+                older_note.as_str(),
             ),
             (
                 "13",
@@ -2707,7 +2725,7 @@ pub(crate) mod tests {
                 "six",
                 Code::UnknownFormat,
                 "names a format this version does not know",
-                START_OVER,
+                unknown_note.as_str(),
             ),
         ] {
             let (_dir, path) = changed(&format!(

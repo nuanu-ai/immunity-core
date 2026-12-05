@@ -3,7 +3,8 @@
 use super::*;
 use crate::findings::Via;
 use crate::outcome::{Cause, Code};
-use crate::store::start_over::{self, Error, Request, Stage};
+use crate::store::start_over::{self, AfterSetAside, Error, Request, Stage};
+use std::os::unix::fs::PermissionsExt;
 
 const T0: i64 = 1_795_000_000;
 const STAMP_T0: &str = "20261118T110640Z";
@@ -196,16 +197,17 @@ fn a_store_swapped_for_a_published_older_format_under_the_lock_migrates_without_
     .unwrap_err();
     assert!(matches!(err, Error::StoreReadable), "{err:?}");
     // Nothing was set aside, and the published format-11 store migrated cleanly to format 12.
+    // Read `meta` directly with SQLite before any command opens the store again.
     assert!(!dir.join(format!("store.db.aside-{STAMP_T0}")).exists());
-    let format = read(&path, |c| {
-        Ok(c.query_row(
+    let format: String = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row(
             "SELECT value FROM meta WHERE key = 'format_version'",
             [],
-            |r| r.get::<_, String>(0),
-        )?)
-    })
-    .unwrap();
-    assert_eq!(format, FORMAT_VERSION.to_string());
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(format, FORMAT_VERSION);
 }
 
 #[test]
@@ -305,4 +307,296 @@ fn a_store_with_made_at_and_start_over_rows_is_accepted_and_read_back_by_history
     published::loaded(published::FORMAT_11, &f11);
     assert_eq!(id_if_current(&f11), None);
     assert_eq!(id_if_current(&dir.join("absent.db")), None);
+}
+
+#[test]
+fn a_destination_appearing_before_the_move_is_never_overwritten_and_leaves_the_store_at_its_path() {
+    let dir = crate::common::Scratch::new("start-over-no-overwrite");
+    let path = dir.join("store.db");
+    older_wal_store(&path);
+    let before = std::fs::read(&path).unwrap();
+    let dst = dir.join(format!("store.db.aside-{STAMP_T0}"));
+    let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |stage| {
+        if stage == Stage::BeforeMove {
+            std::fs::write(&dst, b"destination bytes kept").unwrap();
+        }
+        true
+    })
+    .unwrap_err();
+    assert!(matches!(&err, Error::NameTaken(p) if p == &dst), "{err:?}");
+    assert_eq!(std::fs::read(&dst).unwrap(), b"destination bytes kept");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(ended(&path, "-wal").exists());
+}
+
+#[test]
+fn a_folder_at_the_store_path_is_never_moved_whatever_stands_beside_it() {
+    // Plain folder at the store path: refused, never moved.
+    {
+        let dir = crate::common::Scratch::new("start-over-folder-plain");
+        let path = dir.join("store.db");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("inside.txt"), b"keep").unwrap();
+        let err = start_over::run_at(&req(&path, "not_a_store"), T0, &mut |_| true).unwrap_err();
+        assert!(matches!(err, Error::Outcome(_)), "{err:?}");
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read(path.join("inside.txt")).unwrap(), b"keep");
+        assert!(!dir.join(format!("store.db.aside-{STAMP_T0}")).exists());
+    }
+
+    // Folder at the store path with a `-journal` beside it: `inspect` sees `unknown_format`,
+    // then `hard_link` refuses the folder, so neither the folder nor `-journal` moves.
+    {
+        let dir = crate::common::Scratch::new("start-over-folder-journal");
+        let path = dir.join("store.db");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("inside.txt"), b"keep").unwrap();
+        let journal = ended(&path, "-journal");
+        std::fs::write(&journal, b"rollback").unwrap();
+        let err = start_over::run_at(&req(&path, "unknown_format"), T0, &mut |_| true).unwrap_err();
+        assert!(
+            matches!(&err, Error::Outcome(o) if o.code == Code::Io),
+            "{err:?}"
+        );
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read(path.join("inside.txt")).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&journal).unwrap(), b"rollback");
+        assert!(!dir.join(format!("store.db.aside-{STAMP_T0}")).exists());
+        assert!(
+            !dir.join(format!("store.db.aside-{STAMP_T0}-journal"))
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn a_sidecar_move_failure_after_the_store_file_moved_reports_both_and_a_retry_finishes() {
+    let dir = crate::common::Scratch::new("start-over-sidecar-fail");
+    let path = dir.join("store.db");
+    older_wal_store(&path);
+    let aside_wal = dir.join(format!("store.db.aside-{STAMP_T0}-wal"));
+    let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |stage| {
+        if stage == Stage::AfterMainMove {
+            std::fs::write(&aside_wal, b"existing target").unwrap();
+        }
+        true
+    })
+    .unwrap_err();
+    match err {
+        Error::AfterSetAside {
+            set_aside,
+            step: AfterSetAside::Sidecar(file),
+            outcome,
+        } => {
+            assert_eq!(set_aside, format!("store.db.aside-{STAMP_T0}"));
+            assert_eq!(file, ended(&path, "-wal"));
+            assert_eq!(outcome.code, Code::Io);
+            assert!(
+                outcome.detail.contains(&file.display().to_string()),
+                "{}",
+                outcome.detail
+            );
+        }
+        other => panic!("expected AfterSetAside::Sidecar, got {other:?}"),
+    }
+    assert!(!path.exists());
+    assert!(dir.join(format!("store.db.aside-{STAMP_T0}")).exists());
+    assert_eq!(std::fs::read(&aside_wal).unwrap(), b"existing target");
+    assert!(ended(&path, "-wal").exists());
+
+    // Running the same command again at a later timestamp moves the remaining sidecars and makes
+    // the new store.
+    let done = start_over::run_at(&req(&path, "older_format"), T1, &mut |_| true).unwrap();
+    assert_eq!(done.set_aside, format!("store.db.aside-{STAMP_T1}"));
+    assert_eq!(read(&path, |c| Ok(id(c)?)).unwrap(), done.store_id);
+}
+
+#[test]
+fn leftovers_check_io_failure_is_answered_as_io_and_moves_nothing() {
+    // A 250-byte name does not exist (`NoStore`), while appending `-journal` exceeds `NAME_MAX`
+    // (255 bytes on APFS) so the leftovers check fails with `Code::Io` (`ENAMETOOLONG`). That is
+    // not a `review_replacement` refusal and must be answered as `Code::Io`.
+    let dir = crate::common::Scratch::new("start-over-leftover-io");
+    let long_name = "a".repeat(250);
+    let path = dir.join(&long_name);
+    let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |_| true).unwrap_err();
+    assert!(
+        matches!(&err, Error::Outcome(o) if o.code == Code::Io),
+        "{err:?}"
+    );
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+}
+
+struct ModeGuard {
+    path: PathBuf,
+    mode: u32,
+}
+
+impl Drop for ModeGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.mode));
+    }
+}
+
+struct AclGuard(PathBuf);
+
+impl Drop for AclGuard {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("/bin/chmod")
+            .args(["-N"])
+            .arg(&self.0)
+            .status();
+    }
+}
+
+#[test]
+fn a_move_that_cannot_remove_the_old_name_undoes_its_link_and_reports_if_both_names_stand() {
+    // Clean undo: linking from a read-only folder to a writable folder succeeds, removing the
+    // old name fails, and removing the new link succeeds so nothing was changed.
+    {
+        let dir = crate::common::Scratch::new("start-over-move-undo");
+        let src_dir = dir.join("src");
+        let dst_dir = dir.join("dst");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dst_dir).unwrap();
+        let src = src_dir.join("store.db");
+        let dst = dst_dir.join("store.db.aside");
+        std::fs::write(&src, b"refused bytes").unwrap();
+        std::fs::set_permissions(&src_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let _restore = ModeGuard {
+            path: src_dir.clone(),
+            mode: 0o755,
+        };
+
+        let err = start_over::move_if_present(&src, &dst, "").unwrap_err();
+        match err {
+            Error::Outcome(o) => {
+                assert_eq!(o.code, Code::Io);
+                assert_eq!(o.cause, Some(Cause::AccessDenied));
+                assert!(!o.detail.contains("both names stand"), "{}", o.detail);
+            }
+            other => panic!("expected Outcome, got {other:?}"),
+        }
+        assert!(!dst.exists(), "link must be removed on clean undo");
+        assert_eq!(std::fs::read(&src).unwrap(), b"refused bytes");
+    }
+
+    // Undo also fails: a folder whose entries cannot be removed lets hard_link succeed, then
+    // refuses both removals and reports that both names stand.
+    {
+        let dir = crate::common::Scratch::new("start-over-move-both-stand");
+        let path = dir.join("store.db");
+        std::fs::write(&path, b"not sqlite").unwrap();
+        let aside = dir.join(format!("store.db.aside-{STAMP_T0}"));
+        let status = std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone deny delete_child"])
+            .arg(&*dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "chmod +a failed: {status:?}");
+        let _restore = AclGuard(dir.to_path_buf());
+
+        let err = start_over::run_at(&req(&path, "not_a_store"), T0, &mut |_| true).unwrap_err();
+        match err {
+            Error::Outcome(o) => {
+                assert_eq!(o.code, Code::Io);
+                assert_eq!(o.cause, Some(Cause::AccessDenied));
+                assert!(o.detail.contains("both names stand"), "{}", o.detail);
+                assert!(
+                    o.detail.contains(&path.display().to_string()),
+                    "{}",
+                    o.detail
+                );
+                assert!(
+                    o.detail.contains(&aside.display().to_string()),
+                    "{}",
+                    o.detail
+                );
+            }
+            other => panic!("expected Outcome, got {other:?}"),
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"not sqlite");
+        assert_eq!(std::fs::read(&aside).unwrap(), b"not sqlite");
+    }
+}
+
+#[test]
+fn a_failure_making_the_new_store_or_writing_its_record_reports_after_set_aside() {
+    // Making the new store fails after every file moved.
+    {
+        let dir = crate::common::Scratch::new("start-over-make-fail");
+        let path = dir.join("store.db");
+        older_wal_store(&path);
+        let _restore = ModeGuard {
+            path: dir.to_path_buf(),
+            mode: 0o755,
+        };
+        let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |stage| {
+            if stage == Stage::AfterMove {
+                std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            }
+            true
+        })
+        .unwrap_err();
+        drop(_restore);
+        match err {
+            Error::AfterSetAside {
+                set_aside,
+                step: AfterSetAside::MakeStore,
+                outcome,
+            } => {
+                assert_eq!(set_aside, format!("store.db.aside-{STAMP_T0}"));
+                assert!(
+                    matches!(
+                        outcome.code,
+                        Code::NotWritable | Code::CannotOpen | Code::Io
+                    ),
+                    "{outcome:?}"
+                );
+            }
+            other => panic!("expected AfterSetAside::MakeStore, got {other:?}"),
+        }
+        assert!(!path.exists());
+        assert!(dir.join(format!("store.db.aside-{STAMP_T0}")).exists());
+    }
+
+    // Writing the start-over record fails after the new store was made.
+    {
+        let dir = crate::common::Scratch::new("start-over-record-fail");
+        let path = dir.join("store.db");
+        older_wal_store(&path);
+        let _restore_main = ModeGuard {
+            path: path.clone(),
+            mode: 0o644,
+        };
+        let err = start_over::run_at(&req(&path, "older_format"), T0, &mut |stage| {
+            if stage == Stage::AfterMake {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+            }
+            true
+        })
+        .unwrap_err();
+        drop(_restore_main);
+        match err {
+            Error::AfterSetAside {
+                set_aside,
+                step: AfterSetAside::Record,
+                outcome,
+            } => {
+                assert_eq!(set_aside, format!("store.db.aside-{STAMP_T0}"));
+                assert!(
+                    matches!(
+                        outcome.code,
+                        Code::NotWritable | Code::CannotOpen | Code::Io
+                    ),
+                    "{outcome:?}"
+                );
+            }
+            other => panic!("expected AfterSetAside::Record, got {other:?}"),
+        }
+        assert!(dir.join(format!("store.db.aside-{STAMP_T0}")).exists());
+        let h = read(&path, |c| Ok(history(c)?)).unwrap();
+        assert_eq!(h.since, Some(T0));
+        assert!(h.started_over.is_none());
+    }
 }

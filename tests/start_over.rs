@@ -4,7 +4,8 @@
 mod common;
 
 use immunity_contract::{prost::Message, v1};
-use rusqlite::{Connection, OpenFlags, config::DbConfig};
+use rusqlite::{Connection, OpenFlags, config::DbConfig, types::ValueRef};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -93,6 +94,40 @@ fn aside_files(folder: &Path) -> Vec<String> {
     names
 }
 
+/// Every row of every table in the store at `path`, opened read-only so nothing is changed.
+fn dump_tables(path: &Path) -> BTreeMap<String, Vec<String>> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    tables
+        .into_iter()
+        .map(|t| {
+            let mut stmt = conn.prepare(&format!("SELECT * FROM \"{t}\"")).unwrap();
+            let n = stmt.column_count();
+            let mut rows: Vec<String> = stmt
+                .query_map([], |r| {
+                    Ok((0..n)
+                        .map(|i| match r.get_ref(i).unwrap() {
+                            ValueRef::Text(s) => String::from_utf8_lossy(s).into_owned(),
+                            other => format!("{other:?}"),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("|"))
+                })
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            rows.sort();
+            (t, rows)
+        })
+        .collect()
+}
+
 #[test]
 fn a_readable_store_and_a_published_older_format_store_are_never_set_aside() {
     // Current-format store: store_readable in JSON, proto and text; exit 2; nothing moved.
@@ -139,9 +174,17 @@ fn a_readable_store_and_a_published_older_format_store_are_never_set_aside() {
     let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(f.errors[0].code, "store_readable");
     assert!(aside_files(s11.store().parent().unwrap()).is_empty());
-    // And the format-11 store was migrated to format 12.
-    let status = s11.run_cmd(&["status", "--json"]);
-    assert!(status.status.success());
+    // Read `meta` directly with SQLite before any command opens the store again, so this proves
+    // `start-over` itself migrated format 11 to format 12.
+    let format: String = Connection::open_with_flags(s11.store(), OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'format_version'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(format, "12");
 }
 
 #[test]
@@ -161,6 +204,10 @@ fn mismatched_refused_and_non_replaceable_outcomes_change_nothing() {
     assert_eq!(out.status.code(), Some(3));
     let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(f.errors[0].outcome.as_deref(), Some("older_format"));
+    assert_eq!(
+        f.errors[0].example.as_deref(),
+        Some("immunity start-over --refused <outcome> --json")
+    );
     assert_eq!(common::store_bytes(&s.store()), before);
     assert!(aside_files(s.store().parent().unwrap()).is_empty());
 
@@ -183,6 +230,10 @@ fn mismatched_refused_and_non_replaceable_outcomes_change_nothing() {
         f.errors[0].recovery.as_deref(),
         Some("use_compatible_build")
     );
+    assert_eq!(
+        f.errors[0].example.as_deref(),
+        Some("immunity status --json")
+    );
     assert_eq!(common::store_bytes(&newer.store()), before);
     assert!(aside_files(newer.store().parent().unwrap()).is_empty());
 
@@ -203,7 +254,22 @@ fn mismatched_refused_and_non_replaceable_outcomes_change_nothing() {
         f.errors[0].recovery.as_deref(),
         Some("restore_storage_access")
     );
+    assert_eq!(
+        f.errors[0].example.as_deref(),
+        Some("immunity status --json")
+    );
     assert!(aside_files(&folder).is_empty());
+
+    // Non-review_replacement outcome: no_store (absent store path).
+    let empty = Scene::new("start-over-no-store");
+    let out = empty.run_cmd(&["start-over", "--refused", "older_format", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(f.errors[0].outcome.as_deref(), Some("no_store"));
+    assert_eq!(
+        f.errors[0].example.as_deref(),
+        Some("immunity status --json")
+    );
 
     // Usage errors: missing --refused, and --via agent without non-blank --reason.
     let miss = s.run_cmd(&["start-over", "--json"]);
@@ -551,10 +617,7 @@ fn a_watcher_leaves_cleanly_when_the_store_id_changes_and_writes_nothing_to_the_
             r.get(0)
         })
         .unwrap();
-    let new_journal_before: i64 = Connection::open(&other_store)
-        .unwrap()
-        .query_row("SELECT COUNT(*) FROM journal", [], |r| r.get(0))
-        .unwrap();
+    let new_before = dump_tables(&other_store);
     // Swap the new store files into the watcher's path.
     for end in ["", "-wal", "-shm"] {
         let src = sidecar(&other_store, end);
@@ -585,18 +648,15 @@ fn a_watcher_leaves_cleanly_when_the_store_id_changes_and_writes_nothing_to_the_
         stderr.contains("was replaced by another store"),
         "stderr={stderr}"
     );
-    // The new store still holds its store_id and had no journal entry written by the old watcher.
-    let conn = Connection::open(s.store()).unwrap();
-    let got_id: String = conn
+    // The new store holds the exact same rows across every table as before the swap.
+    assert_eq!(dump_tables(&s.store()), new_before);
+    let got_id: String = Connection::open_with_flags(s.store(), OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
         .query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| {
             r.get(0)
         })
         .unwrap();
-    let journal_after: i64 = conn
-        .query_row("SELECT COUNT(*) FROM journal", [], |r| r.get(0))
-        .unwrap();
     assert_eq!(got_id, new_id);
-    assert_eq!(journal_after, new_journal_before);
 }
 
 #[test]
@@ -688,4 +748,240 @@ fn a_watcher_leaves_when_its_evaluator_sees_a_new_store_id_without_waiting_for_a
         stderr.contains("was replaced by another store"),
         "stderr={stderr}"
     );
+}
+
+#[test]
+fn a_failure_moving_a_sidecar_after_the_store_file_moved_names_both_and_says_to_run_again() {
+    // A regular non-SQLite store file with a directory at `-journal`: `inspect` sees
+    // `unknown_format` (`rollback_journal_present`), `store.db` moves aside, then `hard_link`
+    // refuses the `-journal` directory. The failure must not claim "nothing was changed", must
+    // keep the set-aside name in `detail_text` (not in prose `message`), must name the unmoved
+    // `-journal` file, and must say running the same command again finishes.
+    let s = Scene::new("start-over-sidecar-moved-json");
+    std::fs::write(s.store(), b"not sqlite").unwrap();
+    let journal_dir = sidecar(&s.store(), "-journal");
+    std::fs::create_dir(&journal_dir).unwrap();
+
+    let out = s.run_cmd(&["start-over", "--refused", "unknown_format", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
+    let err = &f.errors[0];
+    assert_eq!(err.outcome.as_deref(), Some("io"));
+    assert_eq!(err.recovery.as_deref(), Some("retry"));
+    assert!(
+        !err.message.contains("nothing was changed"),
+        "{}",
+        err.message
+    );
+    assert!(!err.message.contains("aside-"), "{}", err.message);
+    assert!(
+        err.message.contains("run the same command again to finish"),
+        "{}",
+        err.message
+    );
+    assert_eq!(
+        err.example.as_deref(),
+        Some("immunity start-over --refused <outcome> --json")
+    );
+    let asides = aside_files(s.store().parent().unwrap());
+    assert_eq!(asides.len(), 1, "{asides:?}");
+    let detail = err.detail_text.as_deref().unwrap();
+    assert!(detail.contains(&asides[0]), "{detail}");
+    assert!(detail.contains("store.db-journal"), "{detail}");
+    assert!(!s.store().exists());
+    assert!(journal_dir.is_dir());
+
+    // Text form on stderr does not say "nothing was changed" either and prints the detail.
+    let t = Scene::new("start-over-sidecar-moved-text");
+    std::fs::write(t.store(), b"not sqlite").unwrap();
+    std::fs::create_dir(sidecar(&t.store(), "-journal")).unwrap();
+    let out = t.run_cmd(&["start-over", "--refused", "unknown_format"]);
+    assert_eq!(out.status.code(), Some(3));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(!stderr.contains("nothing was changed"), "{stderr}");
+    assert!(
+        stderr.contains("run the same command again to finish"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("store.db.aside-"), "{stderr}");
+    assert!(stderr.contains("store.db-journal"), "{stderr}");
+}
+
+#[test]
+fn a_folder_at_the_store_path_with_a_journal_beside_it_is_refused_and_never_moved() {
+    let s = Scene::new("start-over-folder-cli");
+    std::fs::create_dir(s.store()).unwrap();
+    std::fs::write(s.store().join("keep.txt"), b"stay").unwrap();
+    let journal = sidecar(&s.store(), "-journal");
+    std::fs::write(&journal, b"rollback").unwrap();
+
+    let out = s.run_cmd(&["start-over", "--refused", "unknown_format", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(f.errors[0].outcome.as_deref(), Some("io"));
+    assert_eq!(
+        f.errors[0].example.as_deref(),
+        Some("immunity status --json")
+    );
+    assert!(s.store().is_dir());
+    assert_eq!(std::fs::read(s.store().join("keep.txt")).unwrap(), b"stay");
+    assert_eq!(std::fs::read(&journal).unwrap(), b"rollback");
+    assert!(aside_files(s.store().parent().unwrap()).is_empty());
+}
+
+#[test]
+fn a_check_whose_store_is_replaced_after_start_ends_as_moved_and_writes_nothing_to_the_new_store() {
+    let s = Scene::new("start-over-run-replaced");
+    let absent = s.dir.join("absent");
+    let gate = s.dir.join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let served = s.dir.join("served.json");
+    std::fs::write(
+        &served,
+        r#"{"vulnerabilities":[{"cveID":"CVE-2026-0001","vendorProject":"Example","product":"Widget","vulnerabilityName":"Invented","dateAdded":"2026-01-01"}]}"#,
+    )
+    .unwrap();
+    let curl = s.dir.join("fake-curl");
+    std::fs::write(
+        &curl,
+        format!(
+            "#!/bin/sh\n\
+             if [ -f '{g}/pause' ]; then\n\
+               touch '{g}/waiting'\n\
+               i=0\n\
+               while [ ! -f '{g}/go' ] && [ $i -lt 1500 ]; do /bin/sleep 0.02; i=$((i+1)); done\n\
+             fi\n\
+             for a in \"$@\"; do\n\
+               if [ \"$a\" = 'If-None-Match: \"v1\"' ]; then touch '{g}/got-304'; printf '\\n304 \"v1\"\\n' >&2; exit 0; fi\n\
+             done\n\
+             /bin/cat '{served}'\n\
+             printf '\\n200 \"v1\"\\n' >&2\n",
+            g = gate.display(),
+            served = served.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let run_command = |extra: &[&str]| {
+        let mut c = s.cmd(&["run", "--machine-name", "mac"]);
+        c.args(extra)
+            .arg("--curl")
+            .arg(&curl)
+            .arg("--system-root")
+            .arg(s.sys())
+            .arg("--checkouts-root")
+            .arg(s.home());
+        for flag in [
+            "--brew-input",
+            "--osv-crates-input",
+            "--osv-npm-input",
+            "--osv-pypi-input",
+            "--tailscale",
+            "--sessions-root",
+            "--servers-input",
+        ] {
+            c.arg(flag).arg(&absent);
+        }
+        c
+    };
+
+    // First check seeds the store with a threat catalogue reading and its ETag.
+    let first = run_command(&["--json"]).output().unwrap();
+    assert!(
+        first.status.success(),
+        "first run failed: {}",
+        String::from_utf8_lossy(&first.stdout)
+    );
+    let seeded: i64 = Connection::open_with_flags(s.store(), OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM feed_reading WHERE source = 'cisa-kev' AND etag = '\"v1\"'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(seeded, 1);
+
+    // Pause the second check during the catalogue fetch, replace the store with a fresh store,
+    // then let the fetch answer 304 Not Modified.
+    std::fs::write(gate.join("pause"), b"").unwrap();
+    let child = run_command(&["--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut waited = 0;
+    while !gate.join("waiting").exists() {
+        assert!(
+            waited < 1500,
+            "second check never reached the catalogue fetch"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        waited += 1;
+    }
+
+    // Build a fresh replacement store with a different store_id and move it into s.store().
+    let other_dir = s.dir.join("other");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let other_store = other_dir.join("store.db");
+    let make_other = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        .env_clear()
+        .env("HOME", s.home())
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(s.home())
+        .args(["sample", "--json", "--sample-input"])
+        .arg(s.dir.join("sample.json"))
+        .arg("--store")
+        .arg(&other_store)
+        .output()
+        .unwrap();
+    assert!(make_other.status.success());
+    for end in ["", "-wal", "-shm"] {
+        let src = sidecar(&other_store, end);
+        let dst = sidecar(&s.store(), end);
+        if src.exists() {
+            std::fs::rename(&src, &dst).unwrap();
+        } else {
+            let _ = std::fs::remove_file(&dst);
+        }
+    }
+
+    std::fs::write(gate.join("go"), b"").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        gate.join("got-304").exists(),
+        "second check should have queried the catalogue with the old store's ETag"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(f.errors[0].outcome.as_deref(), Some("moved"));
+    assert_eq!(f.errors[0].recovery.as_deref(), Some("retry"));
+
+    // The replacement store holds no reading of the threat catalogue and no run_finished.
+    let conn = Connection::open_with_flags(s.store(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let readings: i64 = conn
+        .query_row("SELECT COUNT(*) FROM feed_reading", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(readings, 0);
+    let finished: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM journal WHERE entry = 'run_finished'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(finished, 0);
+
+    // `immunity status` on the replacement store does not say a check finished.
+    let st_out = s.run_cmd(&["status", "--json"]);
+    assert!(st_out.status.success());
+    let st: v1::Status = serde_json::from_slice(&st_out.stdout).unwrap();
+    assert!(st.last_run.is_none(), "{:?}", st.last_run);
 }

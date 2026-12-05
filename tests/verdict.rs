@@ -3197,7 +3197,8 @@ fn every_command_refuses_a_damaged_store_in_the_check_s_words_and_leaves_it_unch
     // the reviewer's probe: a run used to make it again and the findings in it were gone.
     let r = Refusable::new("damaged");
     r.damage("DROP TABLE finding");
-    r.refused_by_every_command(&["is damaged", START_OVER]);
+    let note = start_over("damaged");
+    r.refused_by_every_command(&["is damaged", &note]);
     // Nothing a refusal did took a finding out: the store as it was still holds both.
     r.restore();
     assert_eq!(r.findings(), 2);
@@ -3211,13 +3212,14 @@ fn verdict_and_run_refuse_a_store_of_another_format_in_one_wording_and_leave_it_
     // `condition` tells both from any other refusal (`store::tests`).
     let r = Refusable::new("format");
     r.damage("UPDATE meta SET value = '8' WHERE key = 'format_version'");
+    let note = start_over("older_format");
     r.refused_by(
         &[
             vec!["verdict", "--json"],
             vec!["run"],
             vec!["run", "--json"],
         ],
-        &["is from an older format (8)", START_OVER],
+        &["is from an older format (8)", &note],
         Some(&[
             "error: this store was made by another build of Immunity Core",
             "It was left unchanged. Run immunity start-over --refused older_format to set this store aside and start a new one; it deletes nothing. Or pass another --store.",
@@ -3336,9 +3338,13 @@ fn a_command_that_only_reads_changes_not_a_byte_of_a_store_of_its_format() {
     }
 }
 
-/// What every refusal of a store ends with, older and damaged alike.
-const START_OVER: &str = "Nothing was changed. Run immunity start-over to set the store aside and \
-                          start a new one; it deletes nothing. Or pass another --store.";
+/// What every refusal of a store whose recovery is `review_replacement` ends with.
+fn start_over(outcome: &str) -> String {
+    format!(
+        "Nothing was changed. Run immunity start-over --refused {outcome} to set the store aside \
+         and start a new one; it deletes nothing. Or pass another --store."
+    )
+}
 
 /// A store with a finding of the response layer open and a finding the person saw, kept as it
 /// was so that each damage starts from it.

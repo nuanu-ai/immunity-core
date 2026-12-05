@@ -1216,14 +1216,27 @@ impl Watcher<'_> {
                 only = None;
             }
             self.mark_pending();
+            if self.left {
+                return Ok(None);
+            }
         }
-        let read = read_held(self.args, &self.folder, only.as_ref(), &mut self.parsed);
+        let read = read_held(
+            self.args,
+            &self.store_id,
+            &self.folder,
+            only.as_ref(),
+            &mut self.parsed,
+        );
+        if matches!(read, Ok(None)) {
+            self.leave_for_new_store();
+            return Ok(None);
+        }
         // The first reading is of every place (`to_read`), and one that failed is tried again as
         // one of every place (`run`): after any reading, every place was read or is read next,
         // and after one of some places, every place is owed.
         self.read_everything = true;
         self.owed = only.is_some();
-        read.map(Some)
+        read
     }
 
     /// The run lock, waited for; `None` when the watcher was stopped, or orphaned, meanwhile,
@@ -1258,6 +1271,9 @@ impl Watcher<'_> {
                 }
                 self.heartbeat.waiting(None);
                 self.mark_pending();
+                if self.left {
+                    return Ok(None);
+                }
                 return Ok(Some(lock));
             }
             if alive <= Instant::now() {
@@ -1367,8 +1383,16 @@ impl Watcher<'_> {
         };
         let (store, input) = (&self.args.store, self.args.sample_input.as_deref());
         let sampled = store::write_held(store, |tx| {
-            crate::sample_held(tx, store, input, &mut self.signers)
+            sample_if_same(tx, &self.store_id, store, input, &mut self.signers)
         });
+        let sampled = match sampled {
+            Ok(None) => {
+                self.leave_for_new_store();
+                return Ok(None);
+            }
+            Ok(Some(done)) => Ok(done),
+            Err(e) => Err(e),
+        };
         self.mark_reading(SAMPLED, to_mark(&sampled, |_| None));
         let (report, needs) = sampled?;
         Ok(Some((report.findings_opened, needs)))
@@ -1500,20 +1524,40 @@ impl Watcher<'_> {
     /// does not take is said in the lock file until the kind succeeds or its failure is
     /// recorded.
     fn mark_held(&mut self, what: &'static str, failed: Option<String>) {
+        if self.left {
+            return;
+        }
         match failed {
             Some(detail) => {
                 self.standing.insert(what);
-                match mark(&self.args.store, what, Some(&detail), self.heartbeat.since) {
-                    Ok(()) => self.heartbeat.recorded(what),
+                match mark(
+                    &self.args.store,
+                    &self.store_id,
+                    what,
+                    Some(&detail),
+                    self.heartbeat.since,
+                ) {
+                    Ok(true) => self.heartbeat.recorded(what),
+                    Ok(false) => self.leave_for_new_store(),
                     Err(e) => self.heartbeat.unrecorded(what, &e.to_string()),
                 }
             }
             None => {
                 self.heartbeat.recorded(what);
-                if self.standing.contains(what)
-                    && mark(&self.args.store, what, None, self.heartbeat.since).is_ok()
-                {
-                    self.standing.remove(what);
+                if self.standing.contains(what) {
+                    match mark(
+                        &self.args.store,
+                        &self.store_id,
+                        what,
+                        None,
+                        self.heartbeat.since,
+                    ) {
+                        Ok(true) => {
+                            self.standing.remove(what);
+                        }
+                        Ok(false) => self.leave_for_new_store(),
+                        Err(_) => {}
+                    }
                 }
             }
         }
@@ -1566,11 +1610,36 @@ fn to_mark<T>(
     }
 }
 
+/// Takes one sample in `tx` only when the store holds `store_id`; returns `Ok(None)` and writes
+/// nothing when another store sits at the path.
+fn sample_if_same(
+    tx: &rusqlite::Transaction,
+    store_id: &str,
+    path: &Path,
+    input: Option<&Path>,
+    signers: &mut crate::processes::Signers,
+) -> Result<Option<(crate::processes::Report, usize)>, Box<dyn Error>> {
+    if store::id(tx)? != store_id {
+        return Ok(None);
+    }
+    crate::sample_held(tx, path, input, signers).map(Some)
+}
+
 /// Records a failure of `what` with what it said, or with `None` clears it. The caller holds
 /// the run lock. It is recorded now, and never before `since`, when the watcher started: the
-/// status reads no failure older than that, and a clock set back must not hide one.
-fn mark(store: &Path, what: &str, failed: Option<&str>, since: i64) -> Result<(), Box<dyn Error>> {
+/// status reads no failure older than that, and a clock set back must not hide one. Returns
+/// `Ok(false)` and writes nothing when the store at `store` no longer holds `store_id`.
+fn mark(
+    store: &Path,
+    store_id: &str,
+    what: &str,
+    failed: Option<&str>,
+    since: i64,
+) -> Result<bool, Box<dyn Error>> {
     store::write_held(store, |tx| {
+        if store::id(tx)? != store_id {
+            return Ok(false);
+        }
         match failed {
             Some(detail) => tx.execute(
                 "INSERT INTO watcher_failed (what, at, detail) VALUES (?1, ?2, ?3)
@@ -1579,23 +1648,28 @@ fn mark(store: &Path, what: &str, failed: Option<&str>, since: i64) -> Result<()
             )?,
             None => tx.execute("DELETE FROM watcher_failed WHERE what = ?1", [what])?,
         };
-        Ok(())
+        Ok(true)
     })
 }
 
 /// One reading of the watched places under the run lock the caller holds, as a small run of
 /// that reader alone: of `only` these readings, or of every place, which records when every
 /// place was last read. The counts are of this reading, the baseline counting as nothing new.
+/// Returns `Ok(None)` and writes nothing when the store no longer holds `store_id`.
 fn read_held(
     args: &WatchArgs,
+    store_id: &str,
     folder: &Path,
     only: Option<&BTreeSet<Reading>>,
     parsed: &mut crate::git_hooks::Parsed,
-) -> Result<Value, Box<dyn Error>> {
+) -> Result<Option<Value>, Box<dyn Error>> {
     let (machine, found) = holds(args)?;
     let (at, run_id) = crate::covered::stamped_run(RUN_PREFIX);
     let mut conn = store::open(&args.store)?;
     let tx = conn.transaction()?;
+    if store::id(&tx)? != store_id {
+        return Ok(None);
+    }
     store::put_entity(&tx, &machine)?;
     let mut run = crate::Run {
         tx: &tx,
@@ -1629,13 +1703,13 @@ fn read_held(
     }
     tx.commit()?;
     let count = |change: &str| rows.iter().filter(|r| r[0] == change).count();
-    Ok(json!({
+    Ok(Some(json!({
         "needs_a_look_total": needs,
         "opened": opened,
         "new": count("new"),
         "changed": count("changed"),
         "gone": count("gone"),
-    }))
+    })))
 }
 
 /// This machine's id and the checkouts the store holds on it.
@@ -2601,16 +2675,18 @@ mod tests {
         assert_eq!(seen(&store_path), Some(Seen::Starting));
         put_lock(&lock, &format!("{since}\nheartbeat\nready"));
         assert_eq!(seen(&store_path), None);
-        store::open_or_make(&store_path).unwrap();
+        let conn = store::open_or_make(&store_path).unwrap();
+        let store_id = store::id(&conn).unwrap();
+        drop(conn);
         assert_eq!(seen(&store_path), Some(Seen::Live));
-        mark(&store_path, EVENTS, Some("invented"), 0).unwrap();
+        assert!(mark(&store_path, &store_id, EVENTS, Some("invented"), 0).unwrap());
         assert_eq!(seen(&store_path), Some(Seen::Live));
-        mark(&store_path, READ, Some("invented"), 0).unwrap();
+        assert!(mark(&store_path, &store_id, READ, Some("invented"), 0).unwrap());
         assert_eq!(
             seen(&store_path),
             Some(Seen::Failing(vec![EVENTS.into(), READ.into()]))
         );
-        mark(&store_path, READ, None, 0).unwrap();
+        assert!(mark(&store_path, &store_id, READ, None, 0).unwrap());
         put_lock(
             &lock,
             &format!("{since}\nheartbeat\nunrecorded {since}\ninvented"),
@@ -3358,8 +3434,18 @@ mod tests {
             background: false,
         };
         let folder = crate::home(&store);
-        read_held(&w, &folder, None, &mut Default::default()).unwrap();
+        read_now(&w, &folder, None, &mut Default::default());
         (w, folder)
+    }
+
+    fn read_now(
+        w: &WatchArgs,
+        folder: &Path,
+        only: Option<&BTreeSet<Reading>>,
+        parsed: &mut crate::git_hooks::Parsed,
+    ) -> Value {
+        let id = store::id_if_current(&w.store).unwrap();
+        read_held(w, &id, folder, only, parsed).unwrap().unwrap()
     }
 
     /// The history `READINGS` readings of the watcher leave, made in two statements: the rows
@@ -3436,12 +3522,12 @@ mod tests {
             reading("checkout:machine:mac/dev/api", watched::HOOK_KIND),
         );
         // The agent goes with its content; the hook, whose reading this was not, stays whole.
-        let read = read_held(&w, &folder, Some(&[agents].into()), &mut Default::default()).unwrap();
+        let read = read_now(&w, &folder, Some(&[agents].into()), &mut Default::default());
         assert_eq!(
             (read["gone"].as_u64(), live(agent), live(hook)),
             (Some(1), 0, 3)
         );
-        let read = read_held(&w, &folder, Some(&[hooks].into()), &mut Default::default()).unwrap();
+        let read = read_now(&w, &folder, Some(&[hooks].into()), &mut Default::default());
         assert_eq!((read["gone"].as_u64(), live(hook)), (Some(1), 0));
     }
 
@@ -3459,9 +3545,9 @@ mod tests {
                 .for_each(|c| std::fs::write(c, text).unwrap())
         };
         set(&format!("[core]\n hooksPath = {}\n", shared.display()));
-        read_held(&w, &folder, None, &mut Default::default()).unwrap();
+        read_now(&w, &folder, None, &mut Default::default());
         set("[core]\n hooksPath = /dev/null\n");
-        let read = read_held(&w, &folder, None, &mut Default::default()).unwrap();
+        let read = read_now(&w, &folder, None, &mut Default::default());
         assert_eq!(read["gone"].as_u64(), Some(1));
     }
 
@@ -3505,7 +3591,7 @@ mod tests {
         look(&mut parsed);
         assert_eq!(parsed_keys(&parsed), keys(&[before]));
         std::fs::write(&config, after).unwrap();
-        read_held(&w, &folder, None, &mut parsed).unwrap();
+        read_now(&w, &folder, None, &mut parsed);
         assert_eq!(parsed_keys(&parsed), keys(&[before, after]));
         look(&mut parsed);
         assert_eq!(parsed_keys(&parsed), keys(&[after]));
@@ -3539,7 +3625,7 @@ mod tests {
         // A reading of api's hooks alone adds what it parsed and keeps site's.
         config("api", api_now);
         let reading = reading("checkout:machine:mac/dev/api", watched::HOOK_KIND);
-        read_held(&w, &folder, Some(&[reading].into()), &mut parsed).unwrap();
+        read_now(&w, &folder, Some(&[reading].into()), &mut parsed);
         assert_eq!(parsed_keys(&parsed), keys(&[api, site, api_now]));
     }
 
@@ -3620,8 +3706,8 @@ mod tests {
         // first targeted to its hooks, then of every place.
         std::fs::remove_dir_all(w.home.join("dev/vanished")).unwrap();
         let hooks = reading("checkout:machine:mac/dev/vanished", watched::HOOK_KIND);
-        read_held(&w, &folder, Some(&[hooks].into()), &mut Default::default()).unwrap();
-        read_held(&w, &folder, None, &mut Default::default()).unwrap();
+        read_now(&w, &folder, Some(&[hooks].into()), &mut Default::default());
+        read_now(&w, &folder, None, &mut Default::default());
 
         let after = snapshot();
         assert_eq!(after.len(), before.len(), "{after:?}");
@@ -3660,7 +3746,7 @@ mod tests {
         // A reading that grew with the history would after months take longer than the quiet
         // second it waits, and hold the store from a full run and from the status as long.
         let (first, later) = first_day_and_later("watch-flat", |w, folder| {
-            read_held(w, folder, None, &mut Default::default()).unwrap()
+            read_now(w, folder, None, &mut Default::default())
         });
         assert!(
             later < first + READINGS,
@@ -3917,11 +4003,22 @@ mod tests {
      {
         let (dir, lock) = held("watch-check-after");
         let store_path = dir.join("store.db");
-        store::open_or_make(&store_path).unwrap();
+        let conn = store::open_or_make(&store_path).unwrap();
+        let store_id = store::id(&conn).unwrap();
+        drop(conn);
         let since = crate::now_secs() - 10;
         put_lock(&lock, &format!("{since}\nheartbeat\nready"));
-        mark(&store_path, FULL_CHECK, Some("exit status: 1"), since).unwrap();
-        mark(&store_path, EVENTS, Some("invented"), since).unwrap();
+        assert!(
+            mark(
+                &store_path,
+                &store_id,
+                FULL_CHECK,
+                Some("exit status: 1"),
+                since
+            )
+            .unwrap()
+        );
+        assert!(mark(&store_path, &store_id, EVENTS, Some("invented"), since).unwrap());
         let at: i64 = store::open_read_only(&store_path)
             .unwrap()
             .query_row(
@@ -3989,10 +4086,12 @@ mod tests {
     fn a_failure_recorded_while_the_clock_is_behind_the_watcher_s_start_is_still_read() {
         let (dir, lock) = held("watch-clock-behind");
         let store_path = dir.join("store.db");
-        store::open_or_make(&store_path).unwrap();
+        let conn = store::open_or_make(&store_path).unwrap();
+        let store_id = store::id(&conn).unwrap();
+        drop(conn);
         let since = crate::now_secs() + 600;
         put_lock(&lock, &format!("{since}\nheartbeat\nready"));
-        mark(&store_path, PLACES, Some("invented"), since).unwrap();
+        assert!(mark(&store_path, &store_id, PLACES, Some("invented"), since).unwrap());
         let conn = store::open_read_only(&store_path).unwrap();
         let failed: Vec<_> = failures(&conn, &Lock::read(&dir))
             .unwrap()
@@ -4009,7 +4108,9 @@ mod tests {
         // with it. What a source wrote breaks no line and carries no secret.
         let (dir, lock) = held("watch-unwatched");
         let store_path = dir.join("store.db");
-        store::open_or_make(&store_path).unwrap();
+        let conn = store::open_or_make(&store_path).unwrap();
+        let store_id = store::id(&conn).unwrap();
+        drop(conn);
         put_lock(
             &lock,
             &format!("{}\nheartbeat\nready", crate::now_secs() - 10),
@@ -4020,7 +4121,16 @@ mod tests {
             "Q7mZ2xK9pL4vR8nT3wY6bH1cJ5dF0gS2aE7u"
         );
         let shown = |left: &BTreeMap<PathBuf, String>| {
-            mark(&store_path, PLACES, unwatched(left).as_deref(), 0).unwrap();
+            assert!(
+                mark(
+                    &store_path,
+                    &store_id,
+                    PLACES,
+                    unwatched(left).as_deref(),
+                    0
+                )
+                .unwrap()
+            );
             store::read(&store_path, |c| {
                 Ok(watcher(&Lock::read(&crate::home(&store_path)), Some(c))?.unwrap())
             })
@@ -4130,7 +4240,7 @@ mod tests {
         );
         // A detail that is not what this build keeps is a source's text, cut whole.
         let odd = format!("not kept by this build ?t={token}");
-        mark(&store_path, PLACES, Some(&odd), 0).unwrap();
+        assert!(mark(&store_path, &store_id, PLACES, Some(&odd), 0).unwrap());
         let shown = store::read(&store_path, |c| {
             Ok(watcher(&Lock::read(&crate::home(&store_path)), Some(c))?.unwrap())
         })
@@ -4149,5 +4259,103 @@ mod tests {
         store::this_mac(&conn, "held-mac").unwrap();
         assert_eq!(this_machine(Some(&conn)).unwrap(), "machine:held-mac");
         assert!(this_machine(None).unwrap().starts_with("machine:"));
+    }
+
+    #[test]
+    fn watcher_writes_do_nothing_inside_their_transaction_when_the_store_id_changed() {
+        let (dir, lock) = held("watch-tx-store-id");
+        let args = args_in(&dir);
+        let mut w = ready(&args, &lock);
+        let old_id = w.store_id.clone();
+
+        // Replace `args.store` with a brand-new store (different `store_id`) holding one
+        // existing `watcher_failed` row so clearing against the old id is tested too.
+        for end in ["", "-wal", "-shm"] {
+            let mut p = args.store.as_os_str().to_os_string();
+            p.push(end);
+            let _ = std::fs::remove_file(PathBuf::from(p));
+        }
+        let new_conn = store::open_or_make(&args.store).unwrap();
+        let new_id = store::id(&new_conn).unwrap();
+        assert_ne!(new_id, old_id);
+        drop(new_conn);
+        assert!(mark(&args.store, &new_id, READ, Some("existing"), 0).unwrap());
+
+        // Pending full-check and unwatched-places marks write nothing into the new store and
+        // signal the watcher to leave.
+        w.check_result = Some(Err("invented full check failure".into()));
+        w.unwatched = Some(Some("invented unwatched place".into()));
+        w.mark_pending();
+        assert!(w.left);
+        let rows = || -> Vec<String> {
+            let conn = store::open_read_only(&args.store).unwrap();
+            conn.prepare("SELECT what FROM watcher_failed ORDER BY what")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(rows(), [READ]);
+
+        // Clearing a failure against the old store id does not delete the new store's row.
+        assert!(!mark(&args.store, &old_id, READ, None, 0).unwrap());
+        assert_eq!(rows(), [READ]);
+        w.left = false;
+        w.standing.insert(READ);
+        w.mark_held(READ, None);
+        assert!(w.left);
+        assert_eq!(rows(), [READ]);
+
+        // A watched-places reading under the old store id writes nothing into the new store.
+        let read = read_held(
+            &args,
+            &old_id,
+            &crate::home(&args.store),
+            None,
+            &mut Default::default(),
+        )
+        .unwrap();
+        assert!(read.is_none());
+        let conn = store::open_read_only(&args.store).unwrap();
+        let watcher_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM watcher", [], |r| r.get(0))
+            .unwrap();
+        let cov_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM coverage", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((watcher_rows, cov_rows), (0, 0));
+        drop(conn);
+
+        // A sample inside its transaction against the old store id writes nothing; against the
+        // new store id it proceeds.
+        let sample_file = dir.join("sample.json");
+        std::fs::write(
+            &sample_file,
+            r#"{"at":1795000000,"processes":[],"connections":[]}"#,
+        )
+        .unwrap();
+        let mut conn = store::open(&args.store).unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            let skipped = sample_if_same(
+                &tx,
+                &old_id,
+                &args.store,
+                Some(&sample_file),
+                &mut Default::default(),
+            )
+            .unwrap();
+            assert!(skipped.is_none());
+            let ran = sample_if_same(
+                &tx,
+                &new_id,
+                &args.store,
+                Some(&sample_file),
+                &mut Default::default(),
+            )
+            .unwrap();
+            assert!(ran.is_some());
+        }
     }
 }

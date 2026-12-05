@@ -2,7 +2,10 @@
 //! a new empty store at the path, recording who decided and why in the new store's `meta` table.
 //!
 //! Nothing is deleted and nothing is carried over. A store that opens, including one migrated
-//! from a published format, is never moved.
+//! from a published format, is never moved. Each file is moved by linking it to the set-aside
+//! name and then removing the old name, so nothing is overwritten and a folder at the store's
+//! path is never moved. A stop between the link and the removal leaves the refused store whole at
+//! its path with one more name for the same file.
 
 use crate::findings::Via;
 use crate::outcome::{Cause as OutcomeCause, Code, Outcome, Recovery};
@@ -34,6 +37,17 @@ pub struct Done {
     pub cause: Option<OutcomeCause>,
 }
 
+/// Which step failed after the refused store was set aside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AfterSetAside {
+    /// Moving a file beside the store (`-wal`, `-shm`, `-journal`) failed.
+    Sidecar(PathBuf),
+    /// Making the new store at the path failed.
+    MakeStore,
+    /// Writing the start-over record into the new store failed.
+    Record,
+}
+
 /// Why `start-over` did not finish.
 #[derive(Debug)]
 pub enum Error {
@@ -41,6 +55,12 @@ pub enum Error {
     StoreReadable,
     /// One of the four target names already exists; nothing was moved.
     NameTaken(PathBuf),
+    /// The store was set aside as `set_aside`, then `step` failed.
+    AfterSetAside {
+        set_aside: String,
+        step: AfterSetAside,
+        outcome: Outcome,
+    },
     /// Any refusal or failure of the store or lock, answered as it is.
     Outcome(Outcome),
     /// A test seam stopped the operation between two steps.
@@ -98,24 +118,61 @@ fn execute(
     if !hook(Stage::BeforeMove) {
         return Err(Error::Stopped);
     }
-    move_if_present(req.path, &target, SUFFIXES[0])?;
+    let main_moved = move_if_present(req.path, &target, SUFFIXES[0])?;
     #[cfg(test)]
     if !hook(Stage::AfterMainMove) {
         return Err(Error::Stopped);
     }
     for end in &SUFFIXES[1..] {
-        move_if_present(req.path, &target, end)?;
+        if let Err(err) = move_if_present(req.path, &target, end) {
+            if main_moved {
+                let file = super::ended(req.path, end);
+                let outcome = match err {
+                    Error::Outcome(o) => o,
+                    Error::NameTaken(taken) => Outcome::new(
+                        Code::Io,
+                        format!(
+                            "cannot move {} to {}: destination already exists",
+                            file.display(),
+                            taken.display()
+                        ),
+                    ),
+                    other => return Err(other),
+                };
+                return Err(Error::AfterSetAside {
+                    set_aside,
+                    step: AfterSetAside::Sidecar(file),
+                    outcome,
+                });
+            }
+            return Err(err);
+        }
     }
     #[cfg(test)]
     if !hook(Stage::AfterMove) {
         return Err(Error::Stopped);
     }
-    super::make_at(req.path, at).map_err(|e| Error::Outcome(Outcome::from(e)))?;
+    super::make_at(req.path, at).map_err(|e| Error::AfterSetAside {
+        set_aside: set_aside.clone(),
+        step: AfterSetAside::MakeStore,
+        outcome: Outcome::from(e),
+    })?;
     #[cfg(test)]
     if !hook(Stage::AfterMake) {
         return Err(Error::Stopped);
     }
-    finish(req, at, set_aside, second)
+    let store_id = finish(req, at, &set_aside).map_err(|outcome| Error::AfterSetAside {
+        set_aside: set_aside.clone(),
+        step: AfterSetAside::Record,
+        outcome,
+    })?;
+    Ok(Done {
+        store_id,
+        at,
+        set_aside,
+        outcome: second.code,
+        cause: second.cause,
+    })
 }
 
 /// Whether `word` names an outcome whose recovery is `review_replacement`.
@@ -146,7 +203,9 @@ fn inspect(path: &Path, refused: &str, held: bool) -> Result<Outcome, Error> {
         Err(o) if o.code == Code::NoStore => {
             if let Err(e) = super::no_journal(path).and_then(|()| super::no_orphan_wal(path)) {
                 let sidecar = Outcome::from(e);
-                if is_replaceable(refused) {
+                if sidecar.code.recovery() == Some(Recovery::ReviewReplacement)
+                    && is_replaceable(refused)
+                {
                     Ok(sidecar)
                 } else {
                     Err(Error::Outcome(sidecar))
@@ -190,53 +249,62 @@ fn plan_target(path: &Path, at: i64) -> Result<(PathBuf, String), Error> {
     Ok((target, set_aside))
 }
 
-/// Renames one file of the store (main file or sidecar `end`) if it is present.
-fn move_if_present(path: &Path, target: &Path, end: &str) -> Result<(), Error> {
+/// Moves one file of the store (main file or sidecar `end`) if it is present. Returns whether a
+/// file was moved. When removing the old name fails after linking to the new name, removes the new
+/// name again so nothing was changed; if removing the new name also fails, says both names stand.
+pub(super) fn move_if_present(path: &Path, target: &Path, end: &str) -> Result<bool, Error> {
     let src = super::ended(path, end);
-    if super::exists(&src).map_err(Error::Outcome)? {
-        let dst = super::ended(target, end);
-        std::fs::rename(&src, &dst).map_err(|e| {
+    if !super::exists(&src).map_err(Error::Outcome)? {
+        return Ok(false);
+    }
+    let dst = super::ended(target, end);
+    // `hard_link` fails when `dst` exists, so nothing is ever overwritten, and fails on a folder,
+    // so a folder at the store's path is never moved.
+    std::fs::hard_link(&src, &dst).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            Error::NameTaken(dst.clone())
+        } else {
             Error::Outcome(Outcome::of_io(
                 Code::Io,
                 &e,
                 format!("cannot move {} to {}: {e}", src.display(), dst.display()),
             ))
-        })?;
+        }
+    })?;
+    if let Err(e) = std::fs::remove_file(&src) {
+        let detail = match std::fs::remove_file(&dst) {
+            Ok(()) => format!("cannot remove {}: {e}", src.display()),
+            Err(undo) => format!(
+                "cannot remove {} ({e}); removing {} also failed ({undo}); both names stand",
+                src.display(),
+                dst.display()
+            ),
+        };
+        return Err(Error::Outcome(Outcome::of_io(Code::Io, &e, detail)));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Second half of step 5: writes the start-over record into the new store's `meta` table in one
 /// transaction and returns the new store's id.
-fn finish(req: &Request, at: i64, set_aside: String, refused: Outcome) -> Result<Done, Error> {
-    let mut conn = super::opened(req.path, &super::migrate::this())
-        .map_err(|e| Error::Outcome(Outcome::from(e)))?;
-    let tx = conn
-        .transaction()
-        .map_err(|e| Error::Outcome(Outcome::from(e)))?;
+fn finish(req: &Request, at: i64, set_aside: &str) -> Result<String, Outcome> {
+    let mut conn = super::opened(req.path, &super::migrate::this())?;
+    let tx = conn.transaction()?;
     tx.execute(
         "INSERT INTO meta (key, value) VALUES
              ('started_over_at', ?1),
              ('started_over_set_aside', ?2),
              ('started_over_via', ?3)",
         params![at.to_string(), set_aside, req.via.literal()],
-    )
-    .map_err(|e| Error::Outcome(Outcome::from(e)))?;
+    )?;
     if let Some(reason) = req.reason {
         let kept = crate::secrets::Text::source(reason).store();
         tx.execute(
             "INSERT INTO meta (key, value) VALUES ('started_over_reason', ?1)",
             [kept],
-        )
-        .map_err(|e| Error::Outcome(Outcome::from(e)))?;
+        )?;
     }
-    let store_id = super::id(&tx).map_err(|e| Error::Outcome(Outcome::from(e)))?;
-    tx.commit().map_err(|e| Error::Outcome(Outcome::from(e)))?;
-    Ok(Done {
-        store_id,
-        at,
-        set_aside,
-        outcome: refused.code,
-        cause: refused.cause,
-    })
+    let store_id = super::id(&tx)?;
+    tx.commit()?;
+    Ok(store_id)
 }
