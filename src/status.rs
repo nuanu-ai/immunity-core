@@ -1159,11 +1159,27 @@ pub fn message(
 }
 
 /// A run as the contract gives it.
+/// Adds to `m.last_run` the stage its check noted last in its own file, for a check that did
+/// not finish and does not run, read while no process holds that file's lock. The caller asks
+/// only of a run whose lock it saw free before the state `m` is of was read: a check that ended
+/// by finishing is then finished in `m`, and nothing is said of it here.
+pub fn stopped_in(m: &mut crate::contract::v1::Status, home: &Path) {
+    let running = m.running;
+    let Some(last) = (m.last_run.as_mut()).filter(|l| !running && l.finished_at.is_none()) else {
+        return;
+    };
+    if let Some((stage, at)) = crate::osv::check_stage(home, &last.id, true) {
+        last.stopped_in = Some(stage as i32);
+        last.stopped_in_since = Some(at);
+    }
+}
+
 fn mark(r: &RunMark) -> crate::contract::v1::CheckMark {
     crate::contract::v1::CheckMark {
         id: r.id.clone(),
         started_at: r.started_at,
         finished_at: r.finished_at,
+        ..Default::default()
     }
 }
 

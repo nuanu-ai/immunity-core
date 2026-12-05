@@ -587,6 +587,12 @@ message CheckMark {
   int64 started_at = 2;
   // Absent while it has not finished: it runs, or it died and nothing it read is in the store.
   optional int64 finished_at = 3;
+  // The stage the check noted last and when that stage began, read from the file the check left
+  // once no process holds its lock. Present only on `Status.last_run` for a check that did not
+  // finish and does not run; absent when it left no readable stage, and never a guess.
+  // Since 1.50.0.
+  optional CheckStage stopped_in = 4;
+  optional int64 stopped_in_since = 5;
 }
 
 // What the latest check that finished counted.

@@ -308,14 +308,17 @@ impl Check {
     }
 }
 
-/// The stage the run `run_id` noted last in its file, and when it entered it, read as data: only
-/// a time and a stage's name exactly as `Check::stage` writes them are taken, and anything else,
-/// or a file that cannot be read, is no stage. Whether the run is under way is not said here:
-/// `check_in_progress` says that, and a run that ended leaves its last stage in the file.
-pub fn check_stage(home: &Path, run_id: &str) -> Option<(CheckStage, i64)> {
+/// The stage `run_id` noted last in its file, and when it entered it, read as data: only a time
+/// and stage name as `Check::stage` writes them are taken; anything else is no stage. With
+/// `unlocked`, the file is read only while no process holds its lock.
+pub fn check_stage(home: &Path, run_id: &str, unlocked: bool) -> Option<(CheckStage, i64)> {
     // The longest text written is under 64 bytes, so a file of megabytes is never read whole.
-    let bytes = crate::open::read(&check_lock(home, run_id), crate::open::Reach::Own, 64).ok()?;
-    let text = String::from_utf8(bytes).ok()?;
+    let (file, _) =
+        crate::open::open(&check_lock(home, run_id), crate::open::Reach::Own, 64).ok()?;
+    if unlocked && file.try_lock_shared().is_err() {
+        return None;
+    }
+    let text = String::from_utf8(crate::open::bounded(file, 64).ok()?).ok()?;
     let (at, name) = text.split_once('\n')?;
     let stage = CheckStage::from_str_name(name).filter(|s| *s != CheckStage::Unspecified)?;
     Some((stage, at.parse().ok()?))
@@ -1507,42 +1510,42 @@ mod tests {
         let dir = Dir::new("stage");
         std::fs::create_dir_all(dir.0.join(super::FOLDER)).unwrap();
         let mut check = super::lock_check(&dir.0, "7").unwrap();
-        assert_eq!(super::check_stage(&dir.0, "7"), None);
-        for (i, stage) in [
+        let read = |u| super::check_stage(&dir.0, "7", u);
+        assert_eq!(read(false), None);
+        let stages = [
             C::Downloading,
             C::Packages,
             C::Projects,
             C::Lockfiles,
             C::Places,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            check.stage(stage, 1_800_000_000 + i as i64);
-            let read = super::check_stage(&dir.0, "7");
-            assert_eq!(read, Some((stage, 1_800_000_000 + i as i64)));
+        ];
+        for (i, s) in stages.into_iter().enumerate() {
+            let at = 1_800_000_000 + i as i64;
+            check.stage(s, at);
+            assert_eq!((read(false), read(true)), (Some((s, at)), None));
         }
+        drop(check);
+        assert_eq!(read(true), Some((C::Places, 1_800_000_004)));
         let file = dir.0.join(super::FOLDER).join("check-7.lock");
         for text in [
-            "1800000000\nCHECK_STAGE_UNSPECIFIED",
-            "1800000000\nCHECK_STAGE_STOPPED",
-            "1800000000\nCHECK_STAGE_EVENTS\n",
-            "1800000000\ncheck_stage_events",
-            "soon\nCHECK_STAGE_EVENTS",
-            "1800000000 CHECK_STAGE_EVENTS",
+            &b"1800000000\nCHECK_STAGE_UNSPECIFIED"[..],
+            b"1800000000\nCHECK_STAGE_STOPPED",
+            b"1800000000\nCHECK_STAGE_EVENTS\n",
+            b"1800000000\ncheck_stage_events",
+            b"soon\nCHECK_STAGE_EVENTS",
+            b"1800000000 CHECK_STAGE_EVENTS",
+            b"1800000000\nCHECK_STAGE_\xffVENTS",
         ] {
             std::fs::write(&file, text).unwrap();
-            assert_eq!(super::check_stage(&dir.0, "7"), None, "{:.40}", text);
+            assert_eq!(read(true), None);
         }
-        std::fs::write(&file, b"1800000000\nCHECK_STAGE_\xffVENTS").unwrap();
-        assert_eq!(super::check_stage(&dir.0, "7"), None);
         // A file with no end is read no further than the longest text the core writes.
-        std::fs::remove_file(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
         std::os::unix::fs::symlink("/dev/zero", &file).unwrap();
-        assert_eq!(super::check_stage(&dir.0, "7"), None);
-        std::fs::remove_file(&file).unwrap();
+        assert_eq!(read(true), None);
+        let _ = std::fs::remove_file(&file);
         std::fs::create_dir(&file).unwrap();
-        assert_eq!(super::check_stage(&dir.0, "7"), None);
+        assert_eq!(read(true), None);
     }
 
     /// The stages of a check are noted in the order it goes through them: a debug build, which

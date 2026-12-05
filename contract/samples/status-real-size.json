@@ -666,7 +666,9 @@
     "check": {
       "finished_at": 1795677917,
       "id": "1795677917-925128000",
-      "started_at": 1795677917
+      "started_at": 1795677917,
+      "stopped_in": null,
+      "stopped_in_since": null
     },
     "first_run": false,
     "readings": {
@@ -689,7 +691,9 @@
   "last_run": {
     "finished_at": 1795677917,
     "id": "1795677917-925128000",
-    "started_at": 1795677917
+    "started_at": 1795677917,
+    "stopped_in": null,
+    "stopped_in_since": null
   },
   "login_job_installed": null,
   "needs_a_look": {

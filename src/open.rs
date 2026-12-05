@@ -142,7 +142,7 @@ fn digested(from: impl Read, cap: u64) -> Result<String, Refused> {
 }
 
 /// What `from` holds, read one byte past `cap` for a file that grew since it was looked at.
-fn bounded(from: impl Read, cap: u64) -> Result<Vec<u8>, Refused> {
+pub(crate) fn bounded(from: impl Read, cap: u64) -> Result<Vec<u8>, Refused> {
     let mut bytes = Vec::new();
     match from.take(cap.saturating_add(1)).read_to_end(&mut bytes) {
         Err(e) => Err(Refused::Failed(e)),

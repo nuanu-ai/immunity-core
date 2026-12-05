@@ -265,4 +265,31 @@ pub(crate) mod tests {
         let none = crate::status::message(None, None, false, &dir.join("none.db"), at).unwrap();
         assert_eq!(none.headline, Headline::Unknown as i32);
     }
+
+    #[test]
+    fn stopped_in_on_last_run_changes_neither_headline_nor_headline_because() {
+        let cases: [Change; 9] = [
+            |_| {},
+            |s| s.last_run.as_mut().unwrap().finished_at = None,
+            |s| {
+                s.last_run.as_mut().unwrap().finished_at = None;
+                s.running = true;
+            },
+            |s| s.needs_a_look.as_mut().unwrap().total = 1,
+            |s| mac(s).checked_at = None,
+            |s| mac(s).fresh = false,
+            |s| mac(s).state = ThisMacState::WatchedInPart as i32,
+            |s| mac(s).live = false,
+            |s| s.needs_a_look = None,
+        ];
+        for (i, change) in cases.iter().enumerate() {
+            let mut base = calm();
+            change(&mut base);
+            let mut with_stop = base.clone();
+            let last = with_stop.last_run.as_mut().unwrap();
+            last.stopped_in = Some(v1::CheckStage::Lockfiles as i32);
+            last.stopped_in_since = Some(1_800_000_010);
+            assert_eq!(headline(&with_stop), headline(&base), "{i}");
+        }
+    }
 }
