@@ -149,11 +149,15 @@ struct VulnerabilityArgs {
 }
 
 /// `immunity findings`: every finding as the contract's message, in the form named; for a person
-/// the open findings, or every one with `--all`.
+/// the open findings, or every one with `--all`. `--whole` fills `Findings.whole` with every
+/// listed finding; `--id <id>` leaves the list unchanged and puts only those findings in
+/// `Findings.whole` (with or without `--whole`).
 struct FindingsArgs {
     store: PathBuf,
     form: answer::Form,
     all: bool,
+    whole: bool,
+    ids: Vec<String>,
 }
 
 /// `immunity finding <id>`: one finding with what it rests on, or the owner's answer to it.
@@ -437,10 +441,18 @@ fn parse_args(
             }))
         }
         "findings" => {
-            let mut all = false;
-            options.read(it, |arg, _| match arg.as_str() {
+            let (mut all, mut whole, mut ids) = (false, false, Vec::new());
+            options.read(it, |arg, it| match arg.as_str() {
                 "--all" => {
                     all = true;
+                    Ok(())
+                }
+                "--whole" => {
+                    whole = true;
+                    Ok(())
+                }
+                "--id" => {
+                    ids.push(value(it, &arg)?);
                     Ok(())
                 }
                 _ => Err(format!("unexpected argument: {arg}")),
@@ -449,6 +461,8 @@ fn parse_args(
                 store: options.store()?,
                 form: options.form(),
                 all,
+                whole,
+                ids,
             }))
         }
         "finding" => {
@@ -1396,14 +1410,24 @@ fn home(store: &Path) -> PathBuf {
 }
 
 /// `immunity findings`: every finding as the contract's `Findings`; for a person the open
-/// findings, or every one, with when each was last seen and where.
+/// findings, or every one, with when each was last seen and where, followed by any findings in
+/// `whole`.
 fn findings_cmd(args: &FindingsArgs) -> ExitCode {
-    known::command(
+    let next = usage::Pasted::own("immunity findings --all");
+    known::command_told(
         "findings",
         &args.store,
         args.form,
-        |conn, now| finding_answer::list(conn, now).map(Ok),
-        |m| overview::findings(m, args.all, &screen::Screen::of_stdout()),
+        |conn, now| finding_answer::list_with(conn, &args.ids, args.whole, now),
+        |m| {
+            overview::findings(
+                m,
+                args.all,
+                !args.ids.is_empty(),
+                &screen::Screen::of_stdout(),
+            )
+        },
+        |f| text::refusal(f, &next, &screen::Screen::of_stderr()),
     )
 }
 
@@ -1451,10 +1475,6 @@ fn read_or_none<T>(
 /// `immunity finding <id>`: one finding with what it rests on; after the owner's answer to it, the
 /// same finding as it stands then. A refusal and a failure are the contract's `Failure`.
 fn finding_cmd(args: &FindingArgs) -> ExitCode {
-    // An id the store has no finding for that is not the shape of one is told as such, and not
-    // only as one the store lacks. It is checked after the store, so that every finding the
-    // store holds is read and answered whatever its id.
-    const NOT_AN_ID: &str = "this is not a finding's id: an id is f and ten hexadecimal digits, as immunity findings lists them";
     let not_an_id = !findings::is_finding_id(&args.id);
     let read = || {
         let next = usage::finding_next(&args.typed, usage::FindingNext::List);
@@ -1462,17 +1482,7 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
             "finding",
             &args.store,
             args.form,
-            |conn, now| {
-                finding_answer::one(conn, &args.id, &[], false, now).map(|one| {
-                    one.map_err(|refused| match not_an_id {
-                        true => known::Refused {
-                            message: NOT_AN_ID,
-                            ..refused
-                        },
-                        false => refused,
-                    })
-                })
-            },
+            |conn, now| finding_answer::one(conn, &args.id, &[], false, now),
             |m| finding_text::finding(m, &screen::Screen::of_stdout()),
             |f| text::refusal(f, &next, &screen::Screen::of_stderr()),
         )
@@ -1538,7 +1548,7 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
     // have about the finding the answer is for.
     let refusal = |r: findings::Refused| {
         let message = match r {
-            findings::Refused::Unknown if not_an_id => NOT_AN_ID.to_string(),
+            findings::Refused::Unknown if not_an_id => finding_answer::NOT_AN_ID.to_string(),
             _ => format!("{r}; nothing was changed"),
         };
         let (about, detail) = match &r {
@@ -7000,5 +7010,39 @@ mod tests {
         std::fs::write(&zshrc, "echo 2\n").unwrap();
         let (rows4, _) = pass(&mut conn, "run-4", 40);
         assert!(rows4.contains(&["changed"]), "{rows4:?}");
+    }
+
+    #[test]
+    fn findings_parser_accepts_whole_and_repeated_id_flags() {
+        let mut opts = answer::Options::default();
+        let args = [
+            "--store",
+            "/tmp/s.db",
+            "--all",
+            "--whole",
+            "--id",
+            "f0000000001",
+            "--id",
+            "f0000000002",
+            "--proto",
+        ]
+        .into_iter()
+        .map(String::from);
+        let Cmd::Findings(parsed) =
+            parse_args(Some("findings"), args, &mut opts, &mut false).unwrap()
+        else {
+            panic!("expected Cmd::Findings");
+        };
+        assert!(parsed.all);
+        assert!(parsed.whole);
+        assert_eq!(parsed.ids, ["f0000000001", "f0000000002"]);
+        assert_eq!(parsed.form, answer::Form::Proto);
+        let missing = parse_args(
+            Some("findings"),
+            ["--id"].into_iter().map(String::from),
+            &mut answer::Options::default(),
+            &mut false,
+        );
+        assert!(missing.is_err());
     }
 }

@@ -48,11 +48,16 @@ pub const COMMANDS: &[Command] = &[
         forms: &[&[
             "immunity findings",
             "[--all]",
+            "[--whole]",
+            "[--id <id>]",
             "[--store <path>]",
             "[--json | --proto]",
         ]],
         about: "The open findings, the most urgent first; --all lists every finding, \
-                answered and cleared ones too. --json and --proto always give every finding.",
+                answered and cleared ones too. --json and --proto always give every finding. \
+                --whole also includes each finding whole, with its evidence and answer. \
+                --id includes only the findings named whole (leaving the list unchanged) and \
+                may be given several times.",
         note: "",
     },
     Command {
@@ -381,7 +386,7 @@ const GROUPS: &[(&str, &[Entry])] = &[
                 "what needs a look, and what was not judged",
             ),
             (
-                "immunity findings [--all]",
+                "immunity findings [--all] [--whole]",
                 "the open findings, the most urgent first",
             ),
             (
@@ -705,6 +710,7 @@ const VALUES: &[(&str, &str)] = &[
     ("--days", "<n>"),
     ("--via", "app|agent"),
     ("--with", "<id>"),
+    ("--id", "<id>"),
     ("--journal-seq", "<n>"),
     ("--tailscale", "<path>"),
     ("--machine-name", "<name>"),

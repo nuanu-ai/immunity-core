@@ -45,6 +45,11 @@ message Findings {
   // The journal's latest sequence number in the state of the store this answer was read from,
   // as in `Finding`. Since 1.9.0.
   int64 journal_seq = 7;
+  // Whole findings in the order of `findings`, each exactly what `immunity finding <id>` answers
+  // for it at the same moment: every listed finding when `--whole` is given, only those named
+  // when any `--id` is given (with or without `--whole`, each once), and empty when neither flag
+  // is given. `findings` always holds every finding of the store. Since 1.52.0.
+  repeated Finding whole = 8;
 }
 
 // A finding as a list gives it. `immunity finding <id>` gives it whole.

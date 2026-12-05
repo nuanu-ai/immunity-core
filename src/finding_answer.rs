@@ -16,12 +16,32 @@ use crate::secrets::Args;
 use crate::{matches, sigma, status, store, targets, verdict, vulnerabilities, watched};
 use rusqlite::{Connection, OptionalExtension};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The version of the contract this build prints.
 const FORMAT: u32 = 1;
 
+/// Why an id the store has no finding for is refused when it does not have the shape of a
+/// finding's id (`findings::is_finding_id`): checked after the store so any finding the store
+/// holds is still read and answered whatever its id.
+pub const NOT_AN_ID: &str = "this is not a finding's id: an id is f and ten hexadecimal digits, as immunity findings lists them";
+
+/// The refusal for a finding id the store does not hold, shared by `immunity finding <id>` and
+/// `immunity findings --id <id>`.
+fn unknown_finding(id: &str) -> Refused {
+    Refused {
+        code: "unknown_finding",
+        message: match findings::is_finding_id(id) {
+            true => "the store has no finding with this id",
+            false => NOT_AN_ID,
+        },
+        example: "immunity findings --all lists every finding with its id; with --json, every one in every state",
+        ids: Vec::new(),
+    }
+}
+
 /// Every finding the store holds, in every state, the most severe first.
+#[cfg(test)]
 pub fn list(conn: &Connection, now: i64) -> rusqlite::Result<v1::Findings> {
     list_of(conn, &findings::all(conn, now)?, now)
 }
@@ -29,24 +49,90 @@ pub fn list(conn: &Connection, now: i64) -> rusqlite::Result<v1::Findings> {
 /// `list`, of every finding already read: the pages take it with each finding they open whole
 /// (`Prepared::of`) from one reading.
 pub fn list_of(conn: &Connection, found: &[Found], now: i64) -> rusqlite::Result<v1::Findings> {
+    Ok(list_of_with(conn, found, &[], false, now)?.expect("no ids are given, so none is unknown"))
+}
+
+/// `immunity findings`: every finding in `findings`, with `whole` holding every listed finding
+/// when `include_whole` is set and `ids` is empty, only those named when `ids` is non-empty
+/// (whether or not `include_whole` is set, each once), and empty otherwise. Read from one state
+/// of the store. Any id the store has no finding for refuses the whole answer with the same code
+/// and words as `immunity finding <id>`.
+pub fn list_with(
+    conn: &Connection,
+    ids: &[String],
+    include_whole: bool,
+    now: i64,
+) -> rusqlite::Result<Result<v1::Findings, Refused>> {
+    let found = findings::all(conn, now)?;
+    list_of_with(conn, &found, ids, include_whole, now)
+}
+
+fn list_of_with(
+    conn: &Connection,
+    found: &[Found],
+    ids: &[String],
+    include_whole: bool,
+    now: i64,
+) -> rusqlite::Result<Result<v1::Findings, Refused>> {
+    let by_id: HashMap<&str, usize> = found
+        .iter()
+        .enumerate()
+        .map(|(n, f)| (f.id.as_str(), n))
+        .collect();
+    let lookup = |wanted: &str| by_id.get(wanted).map(|&n| &found[n]);
+    for id in ids {
+        if !by_id.contains_key(id.as_str()) {
+            return Ok(Err(unknown_finding(id)));
+        }
+    }
     let mut items: Vec<Item> = found.iter().map(findings::item).collect();
     findings::order(&mut items);
-    let store_id = Some(store::id(conn)?);
+    let store_id = store::id(conn)?;
+    // Read in the same transaction as the findings, so it is of the state they show.
+    let journal_seq = findings::journal_seq(conn)?;
     let refs = refs(&items);
     let packages = packages(conn)?;
-    Ok(v1::Findings {
+    let listed_findings = items
+        .iter()
+        .map(|i| listed(i, Some(store_id.as_str()), &refs, &packages))
+        .collect();
+    let wanted: Option<HashSet<&str>> =
+        (!ids.is_empty()).then(|| ids.iter().map(String::as_str).collect());
+    let whole = if include_whole || wanted.is_some() {
+        let catalogue_current = Cell::new(None);
+        let mut built = Vec::new();
+        for item in &items {
+            if wanted
+                .as_ref()
+                .is_some_and(|w| !w.contains(item.id.as_str()))
+            {
+                continue;
+            }
+            let f = lookup(&item.id).expect("every listed item comes from found");
+            built.push(of_resolved(
+                conn,
+                f,
+                store_id.clone(),
+                journal_seq,
+                &lookup,
+                Some((&packages, &catalogue_current)),
+                now,
+            )?);
+        }
+        built
+    } else {
+        Vec::new()
+    };
+    Ok(Ok(v1::Findings {
         format: FORMAT,
         answered_at: now,
         latest_run_at: status::latest_finished(conn)?.and_then(|r| r.finished_at),
-        findings: items
-            .iter()
-            .map(|i| listed(i, store_id.as_deref(), &refs, &packages))
-            .collect(),
-        store_id,
+        findings: listed_findings,
+        store_id: Some(store_id),
         answers_note: findings::ANSWERS_NOTE.to_string(),
-        // Read in the same transaction as the findings, so it is of the state they show.
-        journal_seq: findings::journal_seq(conn)?,
-    })
+        journal_seq,
+        whole,
+    }))
 }
 
 /// Pre-indexed state for building whole findings from one snapshot of `found` across a view
@@ -154,12 +240,7 @@ pub fn one(
         .collect();
     let lookup = |wanted: &str| by_id.get(wanted).map(|&n| &found[n]);
     let Some(f) = lookup(id) else {
-        return Ok(Err(Refused {
-            code: "unknown_finding",
-            message: "the store has no finding with this id",
-            example: "immunity findings --all lists every finding with its id; with --json, every one in every state",
-            ids: Vec::new(),
-        }));
+        return Ok(Err(unknown_finding(id)));
     };
     let store_id = store::id(conn)?;
     let journal_seq = findings::journal_seq(conn)?;
@@ -1246,5 +1327,179 @@ mod tests {
         assert!(prepared.packages.borrow().is_some());
         assert!(prepared.catalogue_current.get().is_some());
         let _ = Via::Command;
+    }
+
+    fn sample_store_with_kinds(name: &str) -> (crate::common::Scratch, rusqlite::Connection, i64) {
+        use crate::store::{journal_note, open_or_make, put_entity};
+        let scratch = crate::common::Scratch::new(name);
+        let mut conn = open_or_make(&scratch.join("store.db")).unwrap();
+        let now = 1_900_000_000;
+        let run = "run-1";
+        let tx = conn.transaction().unwrap();
+        let file = "file:machine:mac/.zshrc";
+        let comp = "component:checkout:machine:mac/dev/app/npm/left-pad";
+        let kept_comp = "component:checkout:machine:mac/dev/app/npm/old-pad";
+        let proc_id = "file:machine:mac/tmp/script.sh";
+        for id in ["machine:mac", file, comp, kept_comp, proc_id] {
+            put_entity(&tx, id).unwrap();
+        }
+        tx.execute(
+            "INSERT INTO finding (id, rule, about, occurrence, state, change, first_seen_at,
+                 first_seen_run, last_seen_at, last_seen_run, answered_at, via)
+             VALUES ('f0000000001', 'watched.shell-profile', ?1, 1, 'seen', 'changed', ?2, ?3, ?2, ?3, ?2, 'command'),
+                    ('f0000000002', 'watched.shell-profile', ?1, 2, 'open', 'changed', ?4, ?3, ?4, ?3, NULL, NULL),
+                    ('f0000000003', 'verdict.suspicious:watched.shell-profile', ?1, 1, 'open', NULL, ?4, ?3, ?4, ?3, NULL, NULL),
+                    ('f0000000004', 'lockfiles.malicious-package', ?5, 1, 'open', NULL, ?4, ?3, ?4, ?3, NULL, NULL),
+                    ('f0000000005', 'lockfiles.exploited-vulnerability', ?6, 1, 'cleared', 'gone', ?4, ?3, ?4, ?3, NULL, NULL),
+                    ('f0000000006', 'processes.detached-inline-code', ?7, 1, 'open', NULL, ?4, ?3, ?4, ?3, NULL, NULL)",
+            rusqlite::params![file, now - 60, run, now, comp, kept_comp, proc_id],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO journal (at, run_id, entry, kind, scope, subject)
+             VALUES (?1, ?2, 'verdict', 'watched.shell-profile', ?3, 'f0000000002')",
+            rusqlite::params![now, run, file],
+        )
+        .unwrap();
+        let v_seq = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO verdict (at, journal, kind, named, position, rule, finding, raised,
+                 severity, confidence, reason, case_ref, verdict_id, event_gone)
+             VALUES (?1, ?2, 'suspicious', 'f0000000002', NULL, 'watched.shell-profile', 'f0000000003', 1,
+                     'high', 'high', 'invented reason', 'case-1', 'v-1', 0)",
+            rusqlite::params![now, v_seq],
+        )
+        .unwrap();
+        let entries = serde_json::json!([{
+            "affected": true,
+            "version": "1.2.3",
+            "at": "package-lock.json:10",
+            "from": "registry"
+        }])
+        .to_string();
+        tx.execute(
+            "INSERT INTO advisory (source, id, modified, kind, summary, severity, cvss, aliases,
+                 cwe_ids, first_run, first_seen_at, written_run, written_at)
+             VALUES ('osv-npm', 'MAL-1', '2026-01-01', 'malicious', 'invented', 'CRITICAL',
+                     '[]', '[]', '[]', ?1, ?2, ?1, ?2)",
+            rusqlite::params![run, now],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO vulnerability_answer (checkout, ecosystem, package, source, advisory,
+                 modified, answer, reason, detail, entries, fixed, read_at, since_run, since_at,
+                 run_id, at)
+             VALUES ('checkout:machine:mac/dev/app', 'npm', 'left-pad', 'osv-npm', 'MAL-1',
+                     '2026-01-01', 'affected', '', '', ?1, '[]', ?2, ?3, ?2, ?3, ?2)",
+            rusqlite::params![entries, now, run],
+        )
+        .unwrap();
+        journal_note(&tx, now, run, "run_finished", "").unwrap();
+        tx.commit().unwrap();
+        (scratch, conn, now)
+    }
+
+    #[test]
+    fn every_whole_finding_in_a_list_equals_immunity_finding_field_for_field() {
+        let (_scratch, conn, now) = sample_store_with_kinds("whole-equals-one");
+        let answer = super::list_with(&conn, &[], true, now).unwrap().unwrap();
+        assert_eq!(answer.whole.len(), 6);
+        for whole in &answer.whole {
+            let id = &whole.finding.as_ref().unwrap().id;
+            let single = super::one(&conn, id, &[], false, now).unwrap().unwrap();
+            assert_eq!(whole, &single, "{id}");
+        }
+    }
+
+    #[test]
+    fn whole_matches_the_listed_findings_in_order_and_is_empty_without_asking() {
+        use prost::Message;
+        let (_scratch, conn, now) = sample_store_with_kinds("whole-order");
+        let with = super::list_with(&conn, &[], true, now).unwrap().unwrap();
+        let without = super::list_with(&conn, &[], false, now).unwrap().unwrap();
+        let listed_ids: Vec<&str> = with
+            .findings
+            .iter()
+            .map(|f| f.finding.as_ref().unwrap().id.as_str())
+            .collect();
+        let whole_ids: Vec<&str> = with
+            .whole
+            .iter()
+            .map(|f| f.finding.as_ref().unwrap().id.as_str())
+            .collect();
+        assert_eq!(whole_ids, listed_ids);
+        assert!(without.whole.is_empty());
+        assert_eq!(without.findings, with.findings);
+        assert_eq!(
+            without.encode_to_vec(),
+            super::list(&conn, now).unwrap().encode_to_vec()
+        );
+    }
+
+    #[test]
+    fn naming_ids_never_changes_findings_and_fills_whole_in_list_order_with_references_intact() {
+        let (_scratch, conn, now) = sample_store_with_kinds("whole-ids");
+        let full = super::list_with(&conn, &[], false, now).unwrap().unwrap();
+        // Ask in reverse of list order (`f0000000004` is urgent critical, ahead of `f0000000002`),
+        // with a repeat, leaving out both `f0000000001` (`earlier`) and `f0000000003`
+        // (`verdicts.verdict_finding`) that `f0000000002` refers to.
+        let ask = vec![
+            "f0000000002".to_string(),
+            "f0000000004".to_string(),
+            "f0000000002".to_string(),
+        ];
+        let by_id = super::list_with(&conn, &ask, false, now).unwrap().unwrap();
+        let with_flag = super::list_with(&conn, &ask, true, now).unwrap().unwrap();
+        assert_eq!(by_id, with_flag);
+        assert_eq!(by_id.findings, full.findings);
+        let got_whole: Vec<&str> = by_id
+            .whole
+            .iter()
+            .map(|f| f.finding.as_ref().unwrap().id.as_str())
+            .collect();
+        assert_eq!(got_whole, ["f0000000004", "f0000000002"]);
+        for w in &by_id.whole {
+            let id = &w.finding.as_ref().unwrap().id;
+            let single = super::one(&conn, id, &[], false, now).unwrap().unwrap();
+            assert_eq!(w, &single, "{id}");
+        }
+        let referred = &by_id.whole[1];
+        assert_eq!(
+            referred
+                .verdicts
+                .as_ref()
+                .and_then(|v| v.verdict_finding.as_ref())
+                .map(|r| r.id.as_str()),
+            Some("f0000000003")
+        );
+        assert_eq!(
+            referred
+                .earlier
+                .as_ref()
+                .and_then(|e| e.finding.as_ref())
+                .map(|r| r.id.as_str()),
+            Some("f0000000001")
+        );
+        // Unknown id in valid shape or bad shape refuses the whole answer with the same refusal as
+        // `one`, with or without `--whole`.
+        for bad in ["f0000000999", "not-an-id"] {
+            let err_one = super::one(&conn, bad, &[], false, now)
+                .unwrap()
+                .unwrap_err();
+            for include_whole in [false, true] {
+                let err_list = super::list_with(
+                    &conn,
+                    &["f0000000002".into(), bad.into()],
+                    include_whole,
+                    now,
+                )
+                .unwrap()
+                .unwrap_err();
+                assert_eq!(err_list.code, err_one.code, "{bad} {include_whole}");
+                assert_eq!(err_list.message, err_one.message, "{bad} {include_whole}");
+                assert_eq!(err_list.example, err_one.example, "{bad} {include_whole}");
+                assert_eq!(err_list.ids, err_one.ids, "{bad} {include_whole}");
+            }
+        }
     }
 }

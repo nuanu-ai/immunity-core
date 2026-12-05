@@ -112,7 +112,7 @@ pub fn units_of(tx: &Transaction, r: &store::Reading) -> rusqlite::Result<HashMa
 pub fn past_checkouts(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
     conn.prepare(
         "SELECT DISTINCT substr(subject, 10) FROM assertion
-         WHERE predicate = 'located_on' AND layer != 'draft'
+         WHERE predicate = 'located_on' AND layer IN ('live', 'retracted')
            AND reader IN (?1, ?2) AND subject LIKE 'checkout:%'",
     )?
     .query_map([checkouts::READER, agent_folders::READER], |r| r.get(0))?
