@@ -418,7 +418,10 @@ fn a_match_hands_over_who_the_process_was_as_the_collector_keeps_it() {
             &json!(570522385)
         )
     );
-    assert_eq!(start["parent"], json!({"pid": 401, "pid_version": 9300}));
+    assert_eq!(
+        start["parent"],
+        json!({"pid": 401, "pid_version": 9300, "instance": null})
+    );
     assert_eq!(start["script_text"], "/Users/example/pad.sh");
     let f = &m["matches"][1]["event"]["file_event"]["instigator"];
     assert_eq!(
@@ -510,7 +513,7 @@ fn a_match_carries_the_responsible_process_the_process_group_and_the_users_and_g
     );
     assert_eq!(
         start["responsible"],
-        json!({"pid": 300, "pid_version": 9200})
+        json!({"pid": 300, "pid_version": 9200, "instance": null})
     );
     assert_eq!(start["process_group_id"], 400);
     let Some(v1::event::Body::ProgramStart(s)) = binary.body else {
@@ -526,7 +529,8 @@ fn a_match_carries_the_responsible_process_the_process_group_and_the_users_and_g
         s.responsible,
         Some(v1::Identity {
             pid: Some(300),
-            pid_version: Some(9200)
+            pid_version: Some(9200),
+            instance: None,
         })
     );
     assert_eq!(s.process_group_id, Some(400));
@@ -1253,6 +1257,7 @@ fn a_match_says_which_finding_it_went_to_as_the_core_recorded_it_with_the_person
                     "real_user_id": null,
                     "group_id": null,
                     "real_group_id": null,
+                    "instance": null,
                 },
                 "instigator": {
                     "executable_text": "/bin/zsh",
@@ -1268,6 +1273,7 @@ fn a_match_says_which_finding_it_went_to_as_the_core_recorded_it_with_the_person
                     "real_user_id": null,
                     "group_id": null,
                     "real_group_id": null,
+                    "instance": null,
                 },
                 "parent_pid": 401,
                 "args_text": ["sw_vers", "-productVersion"],
@@ -3479,4 +3485,317 @@ fn meaning(list: &Value, name: &str) -> Value {
         .iter()
         .find(|m| m["name"] == name)
         .map_or(Value::Null, |m| m["meaning"].clone())
+}
+
+const R1_H0: &str = "exec-20261004T000013-20261004T000000.jsonl";
+const R1_H1: &str = "exec-20261004T000013-20261004T010000.jsonl";
+const R2_H1: &str = "exec-20261004T010000-20261004T010000.jsonl";
+
+/// An eslogger `exec` event with explicit target and parent tokens, passed through `filter.jq`.
+fn exec_with_parent(
+    seq: u64,
+    executable: &str,
+    args: &[&str],
+    (pid, version): (u64, u64),
+    (ppid, pver): (u64, u64),
+) -> Value {
+    let mut target = owned(executable, pid, version, [501, 20, 501, 20]);
+    target["ppid"] = json!(ppid);
+    target["parent_audit_token"] = json!([501, 501, 20, 501, 20, ppid, 100001, pver]);
+    json!({
+        "schema_version": 1, "version": 10, "seq_num": seq, "global_seq_num": seq, "time": T0,
+        "process": owned("/bin/sh", pid, version - 1, [501, 20, 501, 20]),
+        "event": {"exec": {
+            "env": ["INVENTED=1"], "args": args, "cwd": {"path": CWD}, "script": null,
+            "target": target,
+        }},
+    })
+}
+
+#[test]
+fn two_children_of_one_parent_in_one_run_share_parent_instance_with_the_parent_s_own_start() {
+    let dir = Dir::new("instance-parent");
+    dir.install();
+    dir.run();
+    let parent_start = exec_with_parent(
+        1,
+        "/usr/bin/sw_vers",
+        &["sw_vers", "-productVersion"],
+        (401, 9401),
+        (1, 1),
+    );
+    let child1 = exec_with_parent(2, "/bin/dd", &DD, (402, 9402), (401, 9401));
+    let child2 = exec_with_parent(3, "/bin/dd", &DD, (403, 9403), (401, 9401));
+    // Child 2 is in a rotated file of the same collector run: the word stays the same.
+    dir.append(R1_H0, &filtered(&[parent_start, child1]));
+    dir.append(R1_H1, &filtered(&[child2]));
+    let m = dir.matches(&[]);
+    let rows = m["matches"].as_array().unwrap();
+    let sw = rows
+        .iter()
+        .find(|r| r["rule"]["name"] == format!("sigma:{SW_VERS}"))
+        .unwrap_or_else(|| panic!("{m:#}"));
+    let dds: Vec<&Value> = rows
+        .iter()
+        .filter(|r| r["rule"]["name"] == format!("sigma:{PADDING}"))
+        .collect();
+    assert_eq!(dds.len(), 2, "{m:#}");
+    let parent_inst = sw["event"]["program_start"]["process"]["instance"]
+        .as_str()
+        .expect("parent start carries instance");
+    let c1_parent = dds[0]["event"]["program_start"]["parent"]["instance"]
+        .as_str()
+        .expect("first child carries parent.instance");
+    let c2_parent = dds[1]["event"]["program_start"]["parent"]["instance"]
+        .as_str()
+        .expect("second child carries parent.instance");
+    assert_eq!(c1_parent, parent_inst);
+    assert_eq!(c2_parent, parent_inst);
+    let c1_proc = dds[0]["event"]["program_start"]["process"]["instance"]
+        .as_str()
+        .unwrap();
+    let c2_proc = dds[1]["event"]["program_start"]["process"]["instance"]
+        .as_str()
+        .unwrap();
+    assert_ne!(c1_proc, c2_proc);
+    assert_ne!(c1_proc, parent_inst);
+    // Stored finding evidence keeps no line place, so `instance` is absent there.
+    let finding_id = dds[0]["findings"][0]["id"].as_str().unwrap();
+    let finding = dir.report(&["finding", finding_id]);
+    let ev = &finding["evidence"]["published_rule_matched"]["events"][0]["program_start"];
+    assert_eq!(ev["process"]["instance"], Value::Null);
+    assert_eq!(ev["parent"]["instance"], Value::Null);
+}
+
+#[test]
+fn the_same_pid_and_version_in_two_collector_runs_get_two_different_instance_words() {
+    let dir = Dir::new("instance-two-runs");
+    dir.install();
+    dir.run();
+    let line = exec_with_parent(1, "/bin/dd", &DD, (402, 9402), (401, 9300));
+    dir.append(R1_H0, &filtered(std::slice::from_ref(&line)));
+    dir.append(R2_H1, &filtered(&[line]));
+    let m = dir.matches(&[]);
+    let dds: Vec<&Value> = m["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["rule"]["name"] == format!("sigma:{PADDING}"))
+        .collect();
+    assert_eq!(dds.len(), 2, "{m:#}");
+    let p1 = dds[0]["event"]["program_start"]["process"]["instance"]
+        .as_str()
+        .unwrap();
+    let p2 = dds[1]["event"]["program_start"]["process"]["instance"]
+        .as_str()
+        .unwrap();
+    assert_ne!(p1, p2);
+    let par1 = dds[0]["event"]["program_start"]["parent"]["instance"]
+        .as_str()
+        .unwrap();
+    let par2 = dds[1]["event"]["program_start"]["parent"]["instance"]
+        .as_str()
+        .unwrap();
+    assert_ne!(par1, par2);
+}
+
+#[test]
+fn an_earlier_collector_log_with_a_restart_gives_no_instance_word() {
+    // An earlier collector file (`exec-YYYYMMDDTHH.jsonl`) carries no run in its name: multiple
+    // runs and boots share it, with numbering restarting (`seq <= last_seq`), so no word is
+    // given and two processes across a restart can never be joined.
+    let dir = Dir::new("instance-old-restart");
+    dir.install();
+    dir.run();
+    let before = exec_with_parent(5, "/bin/dd", &DD, (402, 9402), (401, 9300));
+    let after = exec_with_parent(1, "/bin/dd", &DD, (402, 9402), (401, 9300));
+    dir.append(H00, &filtered(&[before, after]));
+    let m = dir.matches(&[]);
+    let dds: Vec<&Value> = m["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["rule"]["name"] == format!("sigma:{PADDING}"))
+        .collect();
+    assert_eq!(dds.len(), 2, "{m:#}");
+    for row in dds {
+        let s = &row["event"]["program_start"];
+        assert_eq!(s["process"]["instance"], Value::Null);
+        assert_eq!(s["instigator"]["instance"], Value::Null);
+        assert_eq!(s["parent"]["instance"], Value::Null);
+        assert_eq!(s["responsible"]["instance"], Value::Null);
+    }
+}
+
+#[test]
+fn a_line_without_pid_version_or_without_a_parent_carries_no_instance_word() {
+    let dir = Dir::new("instance-missing");
+    dir.install();
+    dir.run();
+    // Line 1: pid only (no pidversion), and no parent_audit_token.
+    let pid_only = json!({
+        "schema_version": 1, "version": 10, "seq_num": 1, "global_seq_num": 1, "time": T0,
+        "process": {"executable": {"path": "/bin/sh"}, "audit_token": {"pid": 401}},
+        "event": {"exec": {
+            "args": DD, "cwd": {"path": CWD},
+            "target": {"executable": {"path": "/bin/dd"}, "audit_token": {"pid": 402, "euid": 501},
+                "ppid": 401, "signing_id": "com.apple.dd", "team_id": null,
+                "is_platform_binary": true},
+        }},
+    });
+    // Line 2: target has pid and pidversion, parent_audit_token has pid only (no pidversion).
+    let parent_pid_only = json!({
+        "schema_version": 1, "version": 10, "seq_num": 2, "global_seq_num": 2, "time": T0,
+        "process": {"executable": {"path": "/bin/sh"}},
+        "event": {"exec": {
+            "args": DD, "cwd": {"path": CWD},
+            "target": {"executable": {"path": "/bin/dd"},
+                "audit_token": {"pid": 403, "euid": 501, "pidversion": 9403},
+                "parent_audit_token": {"pid": 401},
+                "ppid": 401, "signing_id": "com.apple.dd", "team_id": null,
+                "is_platform_binary": true},
+        }},
+    });
+    dir.append(R1_H0, &format!("{pid_only}\n{parent_pid_only}\n"));
+    let m = dir.matches(&[]);
+    let dds: Vec<&Value> = m["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["rule"]["name"] == format!("sigma:{PADDING}"))
+        .collect();
+    assert_eq!(dds.len(), 2, "{m:#}");
+    let first = &dds[0]["event"]["program_start"];
+    assert_eq!(first["process"]["pid"], 402);
+    assert_eq!(first["process"]["instance"], Value::Null);
+    assert_eq!(first["instigator"]["instance"], Value::Null);
+    assert_eq!(first["parent"], Value::Null);
+    let second = &dds[1]["event"]["program_start"];
+    assert!(second["process"]["instance"].is_string());
+    assert_eq!(second["parent"]["pid"], 401);
+    assert_eq!(second["parent"]["pid_version"], Value::Null);
+    assert_eq!(second["parent"]["instance"], Value::Null);
+}
+
+#[test]
+fn a_file_event_s_instigator_shares_instance_with_that_process_s_start_line_in_the_same_run() {
+    let dir = Dir::new("instance-file");
+    dir.install();
+    dir.run();
+    let start = exec_with_parent(1, "/bin/dd", &DD, (500, 9500), (401, 9300));
+    let create = json!({
+        "schema_version": 1, "version": 10, "seq_num": 1, "global_seq_num": 2, "time": T0,
+        "process": owned("/bin/dd", 500, 9500, [501, 20, 501, 20]),
+        "event": {"create": {"destination_type": 0, "destination": {"existing_file": {"path": "/Users/example/lib/python3.12/site-packages/x.pth", "path_truncated": false}}}},
+    });
+    dir.append(R1_H0, &filtered(&[start, create]));
+    let m = dir.matches(&[]);
+    let rows = m["matches"].as_array().unwrap();
+    let proc_row = rows
+        .iter()
+        .find(|r| r["rule"]["name"] == format!("sigma:{PADDING}"))
+        .unwrap_or_else(|| panic!("{m:#}"));
+    let file_row = rows
+        .iter()
+        .find(|r| r["rule"]["name"] == format!("sigma:{PTH}"))
+        .unwrap_or_else(|| panic!("{m:#}"));
+    let start_inst = proc_row["event"]["program_start"]["process"]["instance"]
+        .as_str()
+        .expect("start process carries instance");
+    let file_inst = file_row["event"]["file_event"]["instigator"]["instance"]
+        .as_str()
+        .expect("file event instigator carries instance");
+    assert_eq!(file_inst, start_inst);
+}
+
+#[test]
+fn process_instance_appears_in_proto_and_json_and_never_in_text() {
+    let dir = Dir::new("instance-forms");
+    dir.install();
+    dir.run();
+    let exec = json!({
+        "schema_version": 1, "version": 10, "seq_num": 1, "global_seq_num": 1, "time": T0,
+        "process": owned("/bin/sh", 402, 9401, [503, 22, 504, 23]),
+        "event": {"exec": {
+            "env": ["INVENTED=1"], "args": DD, "cwd": {"path": CWD}, "script": null,
+            "target": owned("/bin/dd", 402, 9402, [501, 20, 502, 21]),
+        }},
+    });
+    let create = json!({
+        "schema_version": 1, "version": 10, "seq_num": 1, "global_seq_num": 2, "time": T0,
+        "process": owned("/usr/local/bin/node", 500, 9500, [501, 20, 502, 21]),
+        "event": {"create": {"destination_type": 0, "destination": {"existing_file": {"path": "/private/tmp/6202033", "path_truncated": false}}}},
+    });
+    dir.append(R1_H0, &filtered(&[exec, create]));
+    let json_msg = dir.matches(&[]);
+    let proto_msg = v1::Matches::decode(dir.matches_binary(&[]).as_slice()).unwrap();
+    let grouped_text = String::from_utf8(dir.matches_unread(&[]).stdout).unwrap();
+    let single_text = String::from_utf8(dir.matches_unread(&["--limit", "10"]).stdout).unwrap();
+
+    let j_rows = json_msg["matches"].as_array().unwrap();
+    let j_start = j_rows
+        .iter()
+        .find(|r| r["rule"]["name"] == format!("sigma:{PADDING}"))
+        .unwrap()["event"]["program_start"]
+        .clone();
+    let j_file = j_rows
+        .iter()
+        .find(|r| r["rule"]["name"] == format!("sigma:{AXIOS}"))
+        .unwrap()["event"]["file_event"]
+        .clone();
+    let p_start = proto_msg
+        .matches
+        .iter()
+        .find(|r| r.rule.as_ref().unwrap().name == format!("sigma:{PADDING}"))
+        .and_then(|r| r.event.as_ref())
+        .and_then(|e| match &e.body {
+            Some(v1::event::Body::ProgramStart(s)) => Some(s),
+            _ => None,
+        })
+        .unwrap();
+    let p_file = proto_msg
+        .matches
+        .iter()
+        .find(|r| r.rule.as_ref().unwrap().name == format!("sigma:{AXIOS}"))
+        .and_then(|r| r.event.as_ref())
+        .and_then(|e| match &e.body {
+            Some(v1::event::Body::FileEvent(f)) => Some(f),
+            _ => None,
+        })
+        .unwrap();
+
+    let pairs = [
+        (
+            j_start["process"]["instance"].as_str(),
+            p_start.process.as_ref().unwrap().instance.as_deref(),
+        ),
+        (
+            j_start["instigator"]["instance"].as_str(),
+            p_start.instigator.as_ref().unwrap().instance.as_deref(),
+        ),
+        (
+            j_start["parent"]["instance"].as_str(),
+            p_start.parent.as_ref().unwrap().instance.as_deref(),
+        ),
+        (
+            j_start["responsible"]["instance"].as_str(),
+            p_start.responsible.as_ref().unwrap().instance.as_deref(),
+        ),
+        (
+            j_file["instigator"]["instance"].as_str(),
+            p_file.instigator.as_ref().unwrap().instance.as_deref(),
+        ),
+    ];
+    for (j, p) in pairs {
+        let word = j.expect("JSON carries instance");
+        assert_eq!(p, Some(word), "proto and JSON agree");
+        assert!(
+            !grouped_text.contains(word),
+            "{word} in grouped text: {grouped_text}"
+        );
+        assert!(
+            !single_text.contains(word),
+            "{word} in single text: {single_text}"
+        );
+    }
 }

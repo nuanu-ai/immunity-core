@@ -1458,7 +1458,7 @@ fn rehydrate_start_attaches_parent_and_responsible_and_event_vs_event_cut_keep_r
     // `event` cuts raw parent arguments read from the log.
     let v1::Event {
         body: Some(v1::event::Body::ProgramStart(raw_msg)),
-    } = event(&child)
+    } = event(&child, None)
     else {
         panic!("expected ProgramStart");
     };
@@ -1539,6 +1539,128 @@ fn answered_byte_budget_sums_match_lines_and_rehydrated_parent_lines() {
         (answer.matches.len(), answer.not_judged.len(), answer.more),
         (6, 0, true)
     );
+}
+
+#[test]
+fn process_instance_joins_same_image_within_one_run_and_is_absent_without_run_or_pid_version() {
+    let run1 = Some(20261004000013);
+    let run2 = Some(20261004010000);
+    let w = instance(run1, Some(401), Some(9401)).expect("word given when all three are known");
+    // Changing any of run, pid or pid version gives a different word.
+    assert_ne!(
+        instance(run2, Some(401), Some(9401)).as_deref(),
+        Some(w.as_str())
+    );
+    assert_ne!(
+        instance(run1, Some(402), Some(9401)).as_deref(),
+        Some(w.as_str())
+    );
+    assert_ne!(
+        instance(run1, Some(401), Some(9402)).as_deref(),
+        Some(w.as_str())
+    );
+    // Missing run, pid or pid version gives no word.
+    assert_eq!(instance(None, Some(401), Some(9401)), None);
+    assert_eq!(instance(run1, None, Some(9401)), None);
+    assert_eq!(instance(run1, Some(401), None), None);
+
+    let start = Evidence::Start(events::ProcessStart {
+        timestamp: "2026-10-04T00:00:02.000000Z".to_string(),
+        executable: "/bin/dd".to_string(),
+        args: vec!["dd".to_string()],
+        parent_executable: Some("/bin/sh".to_string()),
+        working_directory: None,
+        pid: 402,
+        parent_pid: Some(401),
+        user_id: Some(501),
+        signing_id: None,
+        team_id: None,
+        platform_binary: None,
+        who: Box::new(events::Who {
+            pid_version: Some(9402),
+            instigator: events::Identity {
+                pid: Some(402),
+                pid_version: Some(9401),
+                ..Default::default()
+            },
+            parent: events::Identity {
+                pid: Some(401),
+                pid_version: Some(9300),
+                ..Default::default()
+            },
+            responsible: events::Identity {
+                pid: Some(300),
+                pid_version: Some(9200),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        kept: 0,
+        parent_seen: None,
+        responsible_program: None,
+    });
+    let file_ev = Evidence::File(events::FileEvent {
+        timestamp: "2026-10-04T00:00:03.000000Z".to_string(),
+        action: "create",
+        path: "/Users/example/a".to_string(),
+        source: None,
+        executable: "/bin/dd".to_string(),
+        signing_id: None,
+        team_id: None,
+        platform_binary: None,
+        codesigning_flags: None,
+        instigator: events::Identity {
+            pid: Some(402),
+            pid_version: Some(9402),
+            ..Default::default()
+        },
+        kept: 0,
+    });
+    let v1::Event {
+        body: Some(v1::event::Body::ProgramStart(ps)),
+    } = event(&start, run1)
+    else {
+        panic!("expected ProgramStart");
+    };
+    let v1::Event {
+        body: Some(v1::event::Body::FileEvent(fe)),
+    } = event(&file_ev, run1)
+    else {
+        panic!("expected FileEvent");
+    };
+    let expected = |pid, ver| instance(run1, Some(pid), Some(ver));
+    assert_eq!(ps.process.as_ref().unwrap().instance, expected(402, 9402));
+    assert_eq!(
+        ps.instigator.as_ref().unwrap().instance,
+        expected(402, 9401)
+    );
+    assert_eq!(ps.parent.as_ref().unwrap().instance, expected(401, 9300));
+    assert_eq!(
+        ps.responsible.as_ref().unwrap().instance,
+        expected(300, 9200)
+    );
+    assert_eq!(
+        fe.instigator.as_ref().unwrap().instance,
+        ps.process.as_ref().unwrap().instance
+    );
+    // Stored finding evidence has no line place, so `event_cut` leaves `instance` absent.
+    let v1::Event {
+        body: Some(v1::event::Body::ProgramStart(cut)),
+    } = event_cut(&start, &Args::raw(&["dd".to_string()]))
+    else {
+        panic!("expected ProgramStart");
+    };
+    assert_eq!(cut.process.as_ref().unwrap().instance, None);
+    assert_eq!(cut.instigator.as_ref().unwrap().instance, None);
+    assert_eq!(cut.parent.as_ref().unwrap().instance, None);
+    assert_eq!(cut.responsible.as_ref().unwrap().instance, None);
+    let v1::Event {
+        body: Some(v1::event::Body::FileEvent(cut_fe)),
+    } = event_cut(&file_ev, &Args(Vec::new()))
+    else {
+        panic!("expected FileEvent");
+    };
+    assert_eq!(cut_fe.instigator.as_ref().unwrap().instance, None);
 }
 
 mod status;

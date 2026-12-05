@@ -4901,6 +4901,13 @@ impl LineAt {
             run => run.max(key.at),
         })
     }
+
+    /// The run of the collector's filter that wrote this line's log file (`YYYYMMDDHHMMSS` in
+    /// UTC, from `exec-<run>-<start>.jsonl`), or `None` when the file's name carries none, as for
+    /// an earlier collector's `exec-YYYYMMDDTHH.jsonl`.
+    pub(crate) fn run(&self) -> Option<u64> {
+        key_of(&self.file).map(|k| k.run).filter(|&r| r != 0)
+    }
 }
 
 /// `YYYYMMDDHHMMSS` as UTC seconds, when it is a real time since 1970. The C library reads it
@@ -8916,5 +8923,32 @@ mod tests {
         ] {
             assert_eq!(line(unreadable), Ok(Line::Unreadable));
         }
+    }
+
+    #[test]
+    fn line_at_run_returns_the_collector_run_only_when_the_file_name_carries_one() {
+        let at = |file: &str| LineAt {
+            file: file.to_string(),
+            row: 1,
+            offset: 0,
+        };
+        assert_eq!(
+            at("exec-20261004T000013-20261004T000000.jsonl").run(),
+            Some(20261004000013)
+        );
+        // Rotated file in the same run gives the same run number.
+        assert_eq!(
+            at("exec-20261004T000013-20261004T010000.jsonl").run(),
+            Some(20261004000013)
+        );
+        // A later run gives a different run number.
+        assert_eq!(
+            at("exec-20261004T010000-20261004T010000.jsonl").run(),
+            Some(20261004010000)
+        );
+        // Earlier collector files name only the hour (run == 0): no run is known.
+        assert_eq!(at("exec-20261004T00.jsonl").run(), None);
+        // Non-collector names carry no run.
+        assert_eq!(at("other.jsonl").run(), None);
     }
 }

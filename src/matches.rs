@@ -310,7 +310,7 @@ fn answered(
                     Ok(parent_len) => bytes += parent_len,
                     Err(why) => return Ok(Err(Failure::Log(why))),
                 }
-                Some(self::event(&e))
+                Some(self::event(&e, row.at.run()))
             }
             // The line judged went from the log a moment ago, or another line is in its place:
             // the match is given, and that its event is gone said.
@@ -353,7 +353,7 @@ fn answered(
             let event = match events::at_line(&args.system_root, &at, inode, &line) {
                 Ok(AtLine::Event(e, len)) => {
                     bytes += len;
-                    Some(self::event(&e))
+                    Some(self::event(&e, at.run()))
                 }
                 Ok(AtLine::Gone | AtLine::NoLine) => None,
                 Err(why) => return Ok(Err(Failure::Log(why))),
@@ -596,8 +596,17 @@ pub fn rule(file: &str, m: &Meta) -> v1::Rule {
     }
 }
 
+/// An opaque word of the core's own that names one image of one process within one run of the
+/// collector's filter: `p` and 32 hexadecimal digits of the SHA-256 (128 bits) of the run, pid
+/// and pid version. Given only when all three are known, so two processes never share a word.
+fn instance(run: Option<u64>, pid: Option<i64>, pid_version: Option<i64>) -> Option<String> {
+    let (run, pid, version) = (run?, pid?, pid_version?);
+    let hex = crate::sha256::hex(format!("p\0{run}\0{pid}\0{version}").as_bytes());
+    Some(format!("p{}", &hex[..32]))
+}
+
 /// A process the log gives the program of, and who it is as far as the log says.
-fn program(executable: &str, who: &events::Identity) -> v1::Process {
+fn program(executable: &str, who: &events::Identity, run: Option<u64>) -> v1::Process {
     let started = who.started.as_deref().and_then(events::instant);
     v1::Process {
         executable_text: whole(executable),
@@ -609,16 +618,18 @@ fn program(executable: &str, who: &events::Identity) -> v1::Process {
         real_user_id: who.users.real_user_id,
         group_id: who.users.group_id,
         real_group_id: who.users.real_group_id,
+        instance: instance(run, who.pid, who.pid_version),
         ..Default::default()
     }
 }
 
 /// A process the log gives the pid of, without its program, as the contract gives it: absent
 /// when the log does not give its pid.
-fn identity(who: &events::Identity) -> Option<v1::Identity> {
+fn identity(who: &events::Identity, run: Option<u64>) -> Option<v1::Identity> {
     who.pid.map(|pid| v1::Identity {
         pid: Some(pid),
         pid_version: who.pid_version,
+        instance: instance(run, Some(pid), who.pid_version),
     })
 }
 
@@ -647,26 +658,33 @@ pub(crate) fn with_signature(base: v1::Process, s: Signed<'_>) -> v1::Process {
 }
 
 /// An event as the contract gives it: every field the log holds, each whole, but for the
-/// secrets cut out of the arguments.
-pub fn event(e: &Evidence) -> v1::Event {
+/// secrets cut out of the arguments. `run` is the collector's run from the line's file name,
+/// which scopes each process's `instance`; `None` leaves `instance` absent.
+pub fn event(e: &Evidence, run: Option<u64>) -> v1::Event {
     let args = match e {
         Evidence::Start(s) => Args::raw(&s.args),
         Evidence::File(_) => Args(Vec::new()),
     };
-    event_with(e, &args, Args::raw)
+    event_with(e, &args, Args::raw, run)
 }
 
 /// The same, with a program start's arguments as given, already cut: a stored row's are read
 /// back from the store (`finding_answer`). The start's own `args` are not read; a parent it
-/// carries is given with its arguments as the store keeps them (`events::keep`).
+/// carries is given with its arguments as the store keeps them (`events::keep`). The line's
+/// place is not stored, so `instance` is absent.
 pub fn event_cut(e: &Evidence, args: &Args) -> v1::Event {
-    event_with(e, args, Args::stored)
+    event_with(e, args, Args::stored, None)
 }
 
 /// Converts `e` to a contract event using `args` for a program start's arguments and
 /// `parent_args` for any attached parent's arguments (`Args::raw` from the log, `Args::stored`
 /// from the store).
-fn event_with(e: &Evidence, args: &Args, parent_args: fn(&[String]) -> Args) -> v1::Event {
+fn event_with(
+    e: &Evidence,
+    args: &Args,
+    parent_args: fn(&[String]) -> Args,
+    run: Option<u64>,
+) -> v1::Event {
     use v1::event::Body;
     let when = happened(e);
     let (happened_at, happened_nanos) = (when.map(|w| w.0), when.map(|w| w.1));
@@ -685,6 +703,7 @@ fn event_with(e: &Evidence, args: &Args, parent_args: fn(&[String]) -> Args) -> 
                             user_id: s.user_id,
                             users: s.who.users.clone(),
                         },
+                        run,
                     ),
                     Signed {
                         signing_id: s.signing_id.as_deref(),
@@ -695,7 +714,7 @@ fn event_with(e: &Evidence, args: &Args, parent_args: fn(&[String]) -> Args) -> 
                 )),
                 instigator: s.parent_executable.as_deref().map(|p| {
                     with_signature(
-                        program(p, &s.who.instigator),
+                        program(p, &s.who.instigator, run),
                         Signed {
                             signing_id: s.who.instigator_signing_id.as_deref(),
                             team_id: s.who.instigator_team_id.as_deref(),
@@ -708,9 +727,9 @@ fn event_with(e: &Evidence, args: &Args, parent_args: fn(&[String]) -> Args) -> 
                 args_text: args.shown(whole),
                 cuts: cuts(args),
                 working_directory_text: s.working_directory.as_deref().map(whole),
-                parent: identity(&s.who.parent),
+                parent: identity(&s.who.parent, run),
                 script_text: s.who.script.as_deref().map(whole),
-                responsible: identity(&s.who.responsible),
+                responsible: identity(&s.who.responsible, run),
                 process_group_id: s.who.process_group,
                 parent_seen: (s.parent_seen.as_deref()).map(|p| {
                     let args = parent_args(p.args.as_deref().unwrap_or_default());
@@ -725,7 +744,7 @@ fn event_with(e: &Evidence, args: &Args, parent_args: fn(&[String]) -> Args) -> 
                 path_text: whole(&f.path),
                 source_text: f.source.as_deref().map(whole),
                 instigator: Some(with_signature(
-                    program(&f.executable, &f.instigator),
+                    program(&f.executable, &f.instigator, run),
                     Signed {
                         signing_id: f.signing_id.as_deref(),
                         team_id: f.team_id.as_deref(),
