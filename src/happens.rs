@@ -13,8 +13,8 @@
 //! the pages, loads it every ten seconds and redraws the numbers in place; the header says how
 //! fresh they are, or "not updating: no watcher is running" once the file is a minute old. A file
 //! written before the page was made (`data-made` on the section) is never drawn. It is
-//! the page's only script, and it adds no text but its own words and numbers and, in the readout
-//! under the techniques, what a technique's square carries as data. It also shows the button
+//! the page's only script, and it adds no text but its own words and numbers; under "Attack
+//! techniques watched" it only shows and hides the panels the page already wrote. It also shows the button
 //! beside each finding's command for an agent and copies the command's text, as the page wrote
 //! it. Without it the section is complete as made, and says when it was made, and there is no
 //! button.
@@ -56,9 +56,12 @@ pub const LIVE_FILE: &str = "view/live.js";
 /// says the rules do now (`RulesNow`). Whether it watches is the status's word: checked in full,
 /// the level running, and not named among the rules that do not watch (`not_watching`), whatever
 /// the reason or a reason the reader does not know. A rule checked in part never watches.
+#[derive(Clone, Debug)]
 pub struct Drawn<'a> {
     pub rule: &'a v1::Rule,
     pub watching: bool,
+    /// Whether the rule reads file events instead of program starts.
+    pub file_events: bool,
     /// How many events it matched this week.
     pub week: u64,
 }
@@ -75,6 +78,7 @@ pub fn drawn<'a>(m: &'a v1::Rules, r: &v1::RulesNow) -> Vec<Drawn<'a>> {
             Some(Drawn {
                 rule,
                 watching: full && on && !named(&rule.name),
+                file_events: s.events.as_deref() == Some(m.file_events.as_str()),
                 week: s.matches_last_week.unwrap_or(0),
             })
         })
@@ -92,7 +96,7 @@ struct Row<'a> {
 }
 
 /// A number as a person reads it, thousands separated.
-fn num(n: u64) -> String {
+pub(crate) fn num(n: u64) -> String {
     crate::view::counted(i64::try_from(n).unwrap_or(i64::MAX), "", "")
         .trim_end()
         .to_string()
@@ -133,7 +137,7 @@ fn known_of(l: Option<&v1::EventLevel>) -> &'static str {
 /// A rule's place on the scale of severity, the most severe highest; `None` for a rule of a set
 /// that states no level, which is not on it. A level the reader does not know is read as the
 /// highest (`common.proto`).
-fn rank(rule: &v1::Rule) -> Option<i32> {
+pub(crate) fn rank(rule: &v1::Rule) -> Option<i32> {
     match crate::screen::rule_level(rule.level).0 {
         0 => None,
         r => Some(i32::from(r.min(5))),
@@ -505,21 +509,54 @@ fn plot(
     Ok(())
 }
 
+/// The finding a published rule's match became, as the findings list gives it: the first open
+/// finding of the rule in the list's order, else the latest answered finding whose answer is in
+/// force.
+pub(crate) fn finding_of<'a>(found: &'a v1::Findings, name: &str) -> Option<(&'a str, bool)> {
+    let of = (found.findings.iter())
+        .filter_map(|l| Some((l, l.finding.as_ref()?)))
+        .filter(|(_, r)| r.rule.as_deref() == Some(name));
+    let mut answered = None;
+    for (l, r) in of {
+        if crate::pages::findings_table::is_open(r.state) {
+            return Some((r.id.as_str(), true));
+        }
+        let at = l.answer.as_ref().filter(|a| a.in_force).map(|a| a.given_at);
+        if at.is_some() && answered.is_none_or(|(_, then)| at > then) {
+            answered = Some((r.id.as_str(), at));
+        }
+    }
+    answered.map(|(id, _)| (id, false))
+}
+
+/// What a rule's match became, as safe HTML, and whether it was counted without opening a finding.
+pub(crate) fn became(rule: &v1::Rule, finding: Option<(&str, bool)>) -> (String, bool) {
+    match finding {
+        Some((id, true)) => (format!("<a href=\"#{}\">Finding</a>", esc(id)), false),
+        Some((id, false)) => (
+            format!("<a href=\"#answered-{}\">Finding, answered</a>", esc(id)),
+            false,
+        ),
+        None if rank(rule).is_some_and(|r| r >= v1::Level::High as i32) => {
+            ("Finding".to_string(), false)
+        }
+        None => ("Counted".to_string(), true),
+    }
+}
+
+/// A published rule's level in words for the matched-this-week table.
+pub(crate) fn level_word(rule: &v1::Rule) -> String {
+    match rank(rule) {
+        None => sigma::NO_LEVEL.to_string(),
+        Some(_) => crate::text::word::<v1::Level>(rule.level),
+    }
+}
+
 /// One rule's row: its title as data in an element of its own and its set, the level its
 /// authors give it, the count, and its finding, linked, or "Counted".
 fn rule_row(out: &mut String, row: &Row) -> Out {
-    let state = match row.finding {
-        Some((id, true)) => format!("<a href=\"#{}\">Finding</a>", esc(id)),
-        Some((id, false)) => format!("<a href=\"#answered-{}\">Finding, answered</a>", esc(id)),
-        None if rank(row.rule).is_some_and(|r| r >= v1::Level::High as i32) => {
-            "Finding".to_string()
-        }
-        None => "Counted".to_string(),
-    };
-    let level = match rank(row.rule) {
-        None => sigma::NO_LEVEL.to_string(),
-        Some(_) => crate::text::word::<v1::Level>(row.rule.level),
-    };
+    let (state, _) = became(row.rule, row.finding);
+    let level = level_word(row.rule);
     writeln!(
         out,
         "<div class=\"rr\" data-rule=\"{}\"><span class=\"rt\">{} ({})</span><span class=\"rl\">{}</span><span class=\"rc\">{}</span><span class=\"rs\">{state}</span></div>",
@@ -536,27 +573,11 @@ fn rule_row(out: &mut String, row: &Row) -> Out {
 /// data, its level, a bar for its count, the count, and its finding or "Counted". Its finding is
 /// the first open one of the rule in the list's order, else the latest answered.
 fn matched(out: &mut String, rules: &[Drawn], found: &v1::Findings) -> Out {
-    let finding_of = |name: &str| -> Option<(&str, bool)> {
-        let of = (found.findings.iter())
-            .filter_map(|l| Some((l, l.finding.as_ref()?)))
-            .filter(|(_, r)| r.rule.as_deref() == Some(name));
-        let mut answered = None;
-        for (l, r) in of {
-            if crate::pages::findings_table::is_open(r.state) {
-                return Some((r.id.as_str(), true));
-            }
-            let at = l.answer.as_ref().filter(|a| a.in_force).map(|a| a.given_at);
-            if at.is_some() && answered.is_none_or(|(_, then)| at > then) {
-                answered = Some((r.id.as_str(), at));
-            }
-        }
-        answered.map(|(id, _)| (id, false))
-    };
     let mut rows: Vec<Row> = (rules.iter().filter(|d| d.week > 0))
         .map(|d| Row {
             rule: d.rule,
             count: d.week,
-            finding: finding_of(&d.rule.name),
+            finding: finding_of(found, &d.rule.name),
         })
         .collect();
     out.push_str("<div class=\"matched\">\n<div class=\"rr rh\"><span>Rule that matched this week</span><span>Its authors rate it</span><span class=\"rc\">Matches</span><span>Became</span></div>\n");

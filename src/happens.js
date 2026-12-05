@@ -9,7 +9,7 @@
 // rule's count, found by its id; every rule's title stays as the page wrote it. Without the
 // file, with a file written before the page was made, or with scripting off, the page is as it
 // was made, and says when. It also reads the count under the pointer out of the chart (`scrub`),
-// and says what a technique's square is in the readout under the techniques watched.
+// and shows a technique's pre-rendered detail panel when its square is selected.
 //
 // It also shows the button beside each finding's command for an agent and copies that command,
 // read from the text beside the button when it is clicked: by the clipboard when the browser
@@ -296,102 +296,78 @@
   setInterval(tell, 1000);
 })();
 
-// "Attack techniques watched" (src/pages/techniques.rs): the readout under the grid. While a
-// square is pointed at or has the keyboard's focus it says what the square says: the
-// technique's id, name and tactics, its state and whose rules watch it, and MITRE's first
-// sentence of what it is, each set as text. Every square of the technique is marked while it is
-// shown; pointing at another square updates immediately without getting stuck. Clicking an alert
-// square (`now` or `look`) scrolls to the open findings section below. A square's title, which
-// says the same with the script off, becomes its accessible name and is taken off, so the
-// browser draws no second tooltip. The grid is one tab stop, and the arrow keys move along it.
+// "Attack techniques watched" (src/pages/techniques.rs): selecting a square rings it, gives its
+// squares in other tactics a thin ring, and shows its hidden detail panel beside the grid.
+// Clicking the selected square or pressing Escape returns to the first panel. Pointing at a
+// square or moving keyboard focus marks nothing and changes nothing in the panel; every square
+// keeps its title as its tooltip. Clicking an alert square selects it like any other, and the
+// way to its finding is the link in its panel. The grid is one tab stop, and the arrow keys move
+// along it.
 (function () {
   "use strict";
   var sec = document.getElementById("techniques");
   var grid = sec && sec.querySelector(".tqg");
-  var box = sec && sec.querySelector(".tqr");
+  var panel = sec && sec.querySelector(".tqp");
+  var intro = panel && panel.querySelector(".tpi");
   var squares = grid ? grid.querySelectorAll(".tq[data-t]") : [];
-  if (!box || !squares.length) return;
-  var lines = box.querySelectorAll("[data-r]");
-  var rest = [];
-  for (var i = 0; i < lines.length; i++) rest.push(lines[i].textContent);
-  rest[1] = "Point at a square to inspect it here. Click an alert square to jump to findings.";
-  lines[1].textContent = rest[1];
-  // A square's title, its name once the title is off, and the tactics of every technique, named
-  // by the rows its squares are in.
-  var says = [];
-  var tactics = Object.create(null);
+  if (!intro || !squares.length) return;
+  var hint = intro.querySelector(".hint");
+  if (hint) hint.hidden = false;
+  var details = panel.querySelectorAll(".tpd[data-p]");
+  var byTech = Object.create(null);
+  for (var i = 0; i < details.length; i++) {
+    byTech[details[i].getAttribute("data-p")] = details[i];
+  }
   for (i = 0; i < squares.length; i++) {
-    var sq = squares[i];
-    var t = at(sq, "data-t");
-    says.push(at(sq, "title"));
-    sq.setAttribute("aria-label", says[i]);
-    sq.removeAttribute("title");
-    sq.tabIndex = i ? -1 : 0;
-    var row = sq.closest(".tqt");
-    var tactic = row && row.querySelector(".tqn");
-    (tactics[t] = tactics[t] || []).push(tactic ? tactic.textContent : "");
+    squares[i].tabIndex = i ? -1 : 0;
   }
-  var hovered = null;
-  var focused = null;
-  var shown = null;
+  var picked = null;
+  var shown = intro;
 
-  function at(sq, name) {
-    return sq.getAttribute(name) || "";
-  }
-  function mark(sq, on) {
-    var t = at(sq, "data-t");
-    for (var k = 0; k < squares.length; k++)
-      if (at(squares[k], "data-t") === t) squares[k].classList.toggle("lit", on);
-  }
-  function show(sq) {
-    if (shown) mark(shown, false);
-    shown = sq;
-    mark(sq, true);
-    // The title is "<id> <name>: <state> · <whose rules>[ · open findings]".
-    var named = at(sq, "data-t") + " " + at(sq, "data-n");
-    lines[0].textContent = named + " · " + tactics[at(sq, "data-t")].join(", ");
-    lines[1].textContent = says[Array.prototype.indexOf.call(squares, sq)].slice(named.length + 2);
-    lines[2].textContent = at(sq, "data-d");
-  }
-  function clear() {
-    if (shown) mark(shown, false);
-    shown = null;
-    for (var k = 0; k < lines.length; k++) lines[k].textContent = rest[k];
-  }
-  function sync() {
-    var active = hovered || focused;
-    if (active) show(active);
-    else clear();
-  }
   function square(e) {
     var t = e.target;
     return t && t.matches && t.matches(".tq[data-t]") ? t : null;
   }
-  grid.addEventListener("pointerover", function (e) {
-    var sq = square(e);
-    if (sq) {
-      hovered = sq;
-      sync();
+  function focusTo(sq) {
+    for (var k = 0; k < squares.length; k++) {
+      squares[k].tabIndex = squares[k] === sq ? 0 : -1;
     }
-  });
-  grid.addEventListener("pointerleave", function () {
-    hovered = null;
-    sync();
-  });
-  grid.addEventListener("focusin", function (e) {
-    var sq = square(e);
-    if (sq) {
-      focused = sq;
-      sync();
+  }
+  function select(sq) {
+    var next = sq && sq !== picked ? sq : null;
+    var tech = next ? next.getAttribute("data-t") : null;
+    var target = (tech && byTech[tech]) || intro;
+    if (shown !== target) {
+      shown.hidden = true;
+      target.hidden = false;
+      var body = target.querySelector && target.querySelector(".tpb");
+      if (body) body.scrollTop = 0;
+      shown = target;
     }
-  });
-  grid.addEventListener("focusout", function () {
-    focused = null;
-    sync();
+    picked = next;
+    for (var k = 0; k < squares.length; k++) {
+      var s = squares[k];
+      var isPicked = s === picked;
+      var isTwin = !!tech && !isPicked && s.getAttribute("data-t") === tech;
+      s.classList.toggle("lit", isPicked);
+      s.classList.toggle("twin", isTwin);
+    }
+  }
+  grid.addEventListener("click", function (e) {
+    var sq = square(e);
+    if (!sq) return;
+    e.preventDefault();
+    focusTo(sq);
+    select(sq);
   });
   grid.addEventListener("keydown", function (e) {
     var sq = square(e);
     if (!sq) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      select(sq);
+      return;
+    }
     var step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
     var next = step && squares[Array.prototype.indexOf.call(squares, sq) + step];
     if (!next) return;
@@ -399,5 +375,8 @@
     sq.tabIndex = -1;
     next.tabIndex = 0;
     next.focus();
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && picked) select(null);
   });
 })();

@@ -399,7 +399,7 @@ fn thing_of(l: &v1::ListedFinding, f: Option<&v1::Finding>) -> String {
 /// What happened, in the words a person reads: the kind and the change for a place that changed,
 /// the same as the app's; else the rule's short title. A part the list does not give is left out
 /// with its separator, so the words never begin with one.
-fn happened(l: &v1::ListedFinding) -> String {
+pub(crate) fn happened(l: &v1::ListedFinding) -> String {
     match l.change {
         Some(change) => {
             let said = crate::finding_text::change_said(change);

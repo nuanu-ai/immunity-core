@@ -31,6 +31,7 @@ fn a_rule_leads_only_to_a_finding_the_table_draws() {
     let d = [Drawn {
         rule: &r,
         watching: true,
+        file_events: false,
         week: 2,
     }];
     let listed = |id: &str, state: v1::FindingState, in_force: Option<bool>| v1::ListedFinding {
