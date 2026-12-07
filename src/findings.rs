@@ -1201,6 +1201,16 @@ fn component_checkout(conn: &Connection, about: &str) -> rusqlite::Result<Option
 
 /// Every finding, newest first.
 pub fn all(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Found>> {
+    all_with(conn, now, None)
+}
+
+/// Every finding, newest first, reusing preloaded `affecting` (`vulnerabilities::affecting`)
+/// when given.
+pub(crate) fn all_with(
+    conn: &Connection,
+    now: i64,
+    preloaded_affecting: Option<&[crate::vulnerabilities::Affecting]>,
+) -> rusqlite::Result<Vec<Found>> {
     let this = This::of(conn, this_machine(conn)?)?;
     let checkouts = crate::baseline::past_checkouts(conn)?;
     let mut component_checkouts: std::collections::HashMap<String, Option<String>> =
@@ -1319,10 +1329,13 @@ pub fn all(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Found>> {
                     crate::vulnerabilities::kept(conn).unwrap_or_default()
                 });
                 let list = match kept.get(&f.id) {
-                    Some(k) => &k.was,
-                    None => affecting.get_or_insert_with(|| {
-                        crate::vulnerabilities::affecting(conn).unwrap_or_default()
-                    }),
+                    Some(k) => k.was.as_slice(),
+                    None => match preloaded_affecting {
+                        Some(pre) => pre,
+                        None => affecting.get_or_insert_with(|| {
+                            crate::vulnerabilities::affecting(conn).unwrap_or_default()
+                        }),
+                    },
                 };
                 if let Some((place, value)) = crate::vulnerabilities::finding_detail(list, &f.about)
                 {

@@ -1912,19 +1912,35 @@ pub struct Totals {
 
 /// How many projects the store holds.
 pub fn checkouts(conn: &Connection) -> rusqlite::Result<i64> {
+    // Every checkout id begins with `checkout:`, up to `;`, the character after `:`: a range of
+    // `assertion_subject`, where `LIKE` reads every live fact (`machines_known`).
     conn.query_row(
         "SELECT COUNT(DISTINCT subject) FROM assertion
-         WHERE layer = 'live' AND predicate = 'located_on' AND subject LIKE 'checkout:%'",
+         WHERE +layer = 'live' AND predicate = 'located_on'
+           AND subject >= 'checkout:' AND subject < 'checkout;'",
         [],
         |row| row.get(0),
     )
 }
 
-pub fn totals(tx: &Connection, run_id: &str) -> rusqlite::Result<Totals> {
+pub fn totals(
+    tx: &Connection,
+    run_id: &str,
+    groups: &[Vec<String>],
+    latest: &[crate::covered::Latest],
+) -> rusqlite::Result<Totals> {
     let all = |sql: &str| tx.query_row(sql, [], |row| row.get::<_, i64>(0));
     let one = |sql: &str| tx.query_row(sql, [run_id], |row| row.get::<_, i64>(0));
+    let run_scopes: std::collections::HashSet<String> = tx
+        .prepare("SELECT DISTINCT scope FROM coverage WHERE run_id = ?1")?
+        .query_map([run_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let not_repeated = latest
+        .iter()
+        .filter(|r| !run_scopes.contains(&r.scope))
+        .count() as i64;
     Ok(Totals {
-        machines: machine_groups(tx)?.len() as i64,
+        machines: groups.len() as i64,
         checkouts: checkouts(tx)?,
         components: all("SELECT COUNT(DISTINCT subject) FROM assertion
              WHERE layer = 'live' AND predicate = 'part_of'")?,
@@ -1951,13 +1967,7 @@ pub fn totals(tx: &Connection, run_id: &str) -> rusqlite::Result<Totals> {
         machines_unread: one("SELECT COUNT(*) FROM (SELECT scope FROM coverage
              WHERE run_id = ?1 AND scope IN (SELECT id FROM entity WHERE type = 'machine')
              GROUP BY scope HAVING MAX(completeness != 'none') = 0)")?,
-        not_repeated: one(&format!(
-            "{LATEST}
-             SELECT COUNT(*) FROM reading
-             WHERE scope NOT IN (SELECT scope FROM coverage WHERE run_id = ?1)
-               AND NOT {}",
-            gone_entity("reading.scope")
-        ))?,
+        not_repeated,
     })
 }
 
@@ -3405,7 +3415,9 @@ pub(crate) mod tests {
             runs.push(run_id);
         }
         let per_run = |k: &Kept, run: &str| {
-            let t = totals(&k.conn, run).unwrap();
+            let groups = machine_groups(&k.conn).unwrap();
+            let latest = crate::covered::latest_coverage(&k.conn).unwrap();
+            let t = totals(&k.conn, run, &groups, &latest).unwrap();
             (t.partial, t.none, t.machines_unread, t.not_repeated)
         };
         let kept: Vec<&String> = runs[runs.len() - RUNS_KEPT as usize..]
@@ -3458,7 +3470,14 @@ pub(crate) mod tests {
                 .unwrap();
         }
         let run = k.run(true, &[("watched-places", MAC, PROFILES, FULL)]);
-        assert_eq!(totals(&k.conn, &run).unwrap().not_repeated, 2);
+        let groups = machine_groups(&k.conn).unwrap();
+        let latest = crate::covered::latest_coverage(&k.conn).unwrap();
+        assert_eq!(
+            totals(&k.conn, &run, &groups, &latest)
+                .unwrap()
+                .not_repeated,
+            2
+        );
     }
 
     #[test]
@@ -3558,5 +3577,42 @@ pub(crate) mod tests {
         })
         .unwrap();
         assert_eq!((cache, temp), (-65536, 2));
+    }
+
+    #[test]
+    fn checkouts_counts_only_live_checkout_entities() {
+        let dir = crate::common::Scratch::new("store-checkouts");
+        let conn = open_or_make(&dir.join("store.db")).unwrap();
+        assert_eq!(checkouts(&conn).unwrap(), 0);
+        let tx = conn.unchecked_transaction().unwrap();
+        for id in [
+            "machine:mac",
+            "checkout:machine:mac/a",
+            "checkout:machine:mac/b",
+            "checkout:machine:mac/gone",
+            "file:machine:mac/.zshrc",
+        ] {
+            put_entity(&tx, id).unwrap();
+        }
+        tx.execute(
+            "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                    source_ref, basis, observed_at, run_id, retracted_at)
+             VALUES ('live', 'checkout:machine:mac/a', 'located_on', 'machine:mac',
+                     'checkouts', 'machine:mac', 'checkouts under the home folder',
+                     's', 'observed', 1, 'r1', NULL),
+                    ('live', 'checkout:machine:mac/b', 'located_on', 'machine:mac',
+                     'checkouts', 'machine:mac', 'checkouts under the home folder',
+                     's', 'observed', 1, 'r1', NULL),
+                    ('retracted', 'checkout:machine:mac/gone', 'located_on', 'machine:mac',
+                     'checkouts', 'machine:mac', 'checkouts under the home folder',
+                     's', 'observed', 1, 'r1', 2),
+                    ('live', 'file:machine:mac/.zshrc', 'located_on', 'machine:mac',
+                     'watched-places', 'machine:mac', 'shell profiles of zsh and bash',
+                     's', 'observed', 1, 'r1', NULL)",
+            [],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(checkouts(&conn).unwrap(), 2);
     }
 }

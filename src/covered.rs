@@ -13,6 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod latest;
+pub(crate) use latest::lacks_of;
 pub(crate) use latest::latest_all;
 pub use latest::{Latest, latest_coverage};
 mod watched_kinds;
@@ -255,7 +256,21 @@ fn earlier_probe(r: &Latest) -> bool {
 /// Is this Mac watched, and how: from the latest readings, `live` and when a watcher last
 /// read. `not_checked` before any reading of this Mac; `watched_in_part` when a reading of its
 /// own places failed or one read here before is not read now (`fault::lost`); else `watched`.
+#[cfg(test)]
 pub fn this_mac(conn: &Connection, latest: &[Latest], live: bool) -> rusqlite::Result<ThisMac> {
+    let lost = crate::fault::lost(conn, latest)?;
+    this_mac_with(conn, latest, &lost, None, live)
+}
+
+/// As `this_mac`, reusing already-computed `lost` (`fault::lost`) and `watched_files`
+/// (`watched_as` counts by kind) when given.
+pub(crate) fn this_mac_with(
+    conn: &Connection,
+    latest: &[Latest],
+    lost: &[crate::fault::Lost],
+    watched_files: Option<&BTreeMap<String, i64>>,
+    live: bool,
+) -> rusqlite::Result<ThisMac> {
     let this = this_machine(conn)?;
     let checked_at = status::latest_check(conn)?.and_then(|r| r.finished_at);
     let live_read_at = crate::watch::last_read(conn)?;
@@ -272,7 +287,6 @@ pub fn this_mac(conn: &Connection, latest: &[Latest], live: bool) -> rusqlite::R
         .iter()
         .filter(|r| on_this_mac(&r.scope, &this))
         .collect();
-    let lost = crate::fault::lost(conn, latest)?;
     let state = if mine.iter().any(|r| failed(r)) || lost.iter().any(|l| !l.project) {
         "watched_in_part"
     } else {
@@ -283,11 +297,18 @@ pub fn this_mac(conn: &Connection, latest: &[Latest], live: bool) -> rusqlite::R
             .query_map([reader], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect()
     };
-    let files = counts(
-        "SELECT object, COUNT(DISTINCT subject) FROM assertion
-         WHERE layer = 'live' AND reader = ?1 AND predicate = 'watched_as' GROUP BY object",
-        watched::READER,
-    )?;
+    let owned_files;
+    let files = match watched_files {
+        Some(f) => f,
+        None => {
+            owned_files = counts(
+                "SELECT object, COUNT(DISTINCT subject) FROM assertion
+                 WHERE layer = 'live' AND reader = ?1 AND predicate = 'watched_as' GROUP BY object",
+                watched::READER,
+            )?;
+            &owned_files
+        }
+    };
     let installed = counts(
         "SELECT kind, COUNT(DISTINCT subject) FROM assertion
          WHERE layer = 'live' AND reader = ?1 AND predicate = 'has_digest' GROUP BY kind",
@@ -1076,8 +1097,18 @@ pub fn not_covered(
     not_covered_at(conn, latest, p, catalogue, level, crate::now_secs())
 }
 
+/// Preloaded inputs for `not_covered_at_with` so a status or run closing computes each once.
+#[derive(Default)]
+pub(crate) struct NotCoveredCache<'a> {
+    pub lost: Option<&'a [crate::fault::Lost]>,
+    pub lacks: Option<&'a [(String, String, Option<String>)]>,
+    pub vulnerabilities: Option<&'a crate::vulnerabilities::Totals>,
+    pub has_finished: Option<bool>,
+}
+
 /// The same, with the catalogue and the vulnerability data judged current or not at `now`, the
 /// time the answer gives as its own, as the answers resting on them are.
+#[cfg(test)]
 pub fn not_covered_at(
     conn: &Connection,
     latest: &[Latest],
@@ -1085,6 +1116,26 @@ pub fn not_covered_at(
     catalogue: Option<&Catalogue>,
     level: Option<&crate::events::Level>,
     now: i64,
+) -> rusqlite::Result<Vec<Uncovered>> {
+    not_covered_at_with(
+        conn,
+        latest,
+        p,
+        catalogue,
+        level,
+        now,
+        NotCoveredCache::default(),
+    )
+}
+
+pub(crate) fn not_covered_at_with(
+    conn: &Connection,
+    latest: &[Latest],
+    p: &Problems,
+    catalogue: Option<&Catalogue>,
+    level: Option<&crate::events::Level>,
+    now: i64,
+    cache: NotCoveredCache<'_>,
 ) -> rusqlite::Result<Vec<Uncovered>> {
     let mac = findings::This::of(conn, this_machine(conn)?)?;
     let this = mac.as_ref().map(|m| m.id.as_str());
@@ -1131,7 +1182,15 @@ pub fn not_covered_at(
         });
     }
 
-    out.extend(crate::fault::item(conn, latest, this, place)?);
+    let owned_lost;
+    let lost_items = match cache.lost {
+        Some(l) => l,
+        None => {
+            owned_lost = crate::fault::lost(conn, latest)?;
+            &owned_lost
+        }
+    };
+    out.extend(crate::fault::item_of(conn, lost_items, this, place)?);
 
     let served = crate::events::served_readings(level, latest, this);
     // Readings that failed: those kept closed by permissions, which the owner can open, and
@@ -1317,7 +1376,11 @@ pub fn not_covered_at(
     // What runs by itself in projects, against the table of every known way: how many this
     // version reads, and how many of the others the latest look at projects found here. Told
     // once projects were looked at.
-    let (ways, lacks): (Vec<_>, Vec<_>) = lacks(conn)?
+    let all_lacks = match cache.lacks {
+        Some(l) => l.to_vec(),
+        None => lacks_of(conn, latest)?,
+    };
+    let (ways, lacks): (Vec<_>, Vec<_>) = all_lacks
         .into_iter()
         .partition(|(_, what, _)| what == autorun::OTHER_WAY);
     let (in_home, lacks): (Vec<_>, Vec<_>) = lacks
@@ -1432,44 +1495,58 @@ pub fn not_covered_at(
     // matched feed (`vulnerabilities::matched_feeds`): why its latest download failed, else why
     // what it holds is not current. A feed of an ecosystem not matched has its failure on the
     // line of downloads alone.
-    if status::latest_finished(conn)?.is_some()
-        && let Some(since) = crate::vulnerabilities::stale(conn, now)?
-    {
-        let (mut reasons, mut failures, mut yours) = (Vec::new(), Vec::new(), false);
-        for f in crate::vulnerabilities::matched_freshness(conn, now)? {
-            let Some(not_current) = f.not_current else {
-                continue;
-            };
-            let failed = crate::osv::last_failure(conn, f.feed.source)?;
-            let ecosystem = f.feed.ecosystem;
-            match failed {
-                Some(reason) => {
-                    let why = crate::threats::why(&reason);
-                    yours |= why.yours;
-                    reasons.push(format!("{ecosystem}: {}", why.said));
-                    failures.push(format!("{ecosystem}: {}", crate::secrets::said(&reason)));
+    let has_finished = match cache.has_finished {
+        Some(b) => b,
+        None => status::latest_finished(conn)?.is_some(),
+    };
+    if has_finished {
+        let fresh = crate::vulnerabilities::matched_freshness(conn, now)?;
+        let old: Vec<_> = fresh.iter().filter(|f| f.not_current.is_some()).collect();
+        if !old.is_empty() {
+            let since = old.iter().filter_map(|f| f.reading.map(|r| r.1)).min();
+            let (mut reasons, mut failures, mut yours) = (Vec::new(), Vec::new(), false);
+            for f in old {
+                let Some(not_current) = f.not_current.as_deref() else {
+                    continue;
+                };
+                let failed = crate::osv::last_failure(conn, f.feed.source)?;
+                let ecosystem = f.feed.ecosystem;
+                match failed {
+                    Some(reason) => {
+                        let why = crate::threats::why(&reason);
+                        yours |= why.yours;
+                        reasons.push(format!("{ecosystem}: {}", why.said));
+                        failures.push(format!("{ecosystem}: {}", crate::secrets::said(&reason)));
+                    }
+                    None => reasons.push(format!("{ecosystem}: {not_current}")),
                 }
-                None => reasons.push(format!("{ecosystem}: {not_current}")),
             }
+            out.push(Uncovered {
+                since,
+                reasons,
+                value: (!failures.is_empty()).then(|| failures.join("; ")),
+                ..Uncovered::new(
+                    if yours {
+                        &VULNERABILITY_DATA_FIXABLE
+                    } else {
+                        &VULNERABILITY_DATA_OLD
+                    },
+                    1,
+                )
+            });
         }
-        out.push(Uncovered {
-            since,
-            reasons,
-            value: (!failures.is_empty()).then(|| failures.join("; ")),
-            ..Uncovered::new(
-                if yours {
-                    &VULNERABILITY_DATA_FIXABLE
-                } else {
-                    &VULNERABILITY_DATA_OLD
-                },
-                1,
-            )
-        });
     }
     // Packages whose answer is "don't know", one count, with each reason and its count. The
     // data not being current is the item above, and here it is the reason for the packages
     // it leaves untold.
-    let t = crate::vulnerabilities::totals(conn, now)?;
+    let owned_totals;
+    let t = match cache.vulnerabilities {
+        Some(t) => t,
+        None => {
+            owned_totals = crate::vulnerabilities::totals(conn, now)?;
+            &owned_totals
+        }
+    };
     if t.packages_unknown > 0 {
         out.push(Uncovered {
             reasons: t
@@ -1791,20 +1868,6 @@ fn plain_lack(what: &str, name: Option<&str>) -> String {
         other => other,
     };
     plain.to_string()
-}
-
-/// What the latest readings found this version has no reader for: the scope it was found in,
-/// what it is and its name.
-fn lacks(conn: &Connection) -> rusqlite::Result<Vec<(String, String, Option<String>)>> {
-    conn.prepare(&format!(
-        "{}
-         SELECT DISTINCT c.scope, l.what, l.name
-         FROM latest c CROSS JOIN coverage_lack l ON l.coverage = c.id WHERE NOT {}",
-        crate::store::LATEST,
-        crate::store::gone_entity("c.scope")
-    ))?
-    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-    .collect()
 }
 
 /// The most examples given with one item.

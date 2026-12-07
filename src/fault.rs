@@ -74,22 +74,6 @@ pub fn lost(conn: &Connection, latest: &[Latest]) -> rusqlite::Result<Vec<Lost>>
     let Some(machine) = covered::this_machine(conn)? else {
         return Ok(Vec::new());
     };
-    let gone: Vec<String> = conn
-        .prepare("SELECT id FROM gone_entity")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let file = format!("file:{machine}/");
-    let known = baseline::past_checkouts(conn)?;
-    // A gone file takes its marks; a gone checkout, those of the kinds read in projects whose
-    // deepest known checkout it was.
-    let held = |project: bool, unit: &Unit| {
-        let checkout = baseline::deepest_checkout(&known, &machine, &unit.path)
-            .map(|rel| format!("checkout:{machine}/{rel}"));
-        !gone.iter().any(|g| {
-            g.strip_prefix(&file) == Some(&unit.to_string())
-                || project && checkout.as_ref() == Some(g)
-        })
-    };
     let marks: Vec<(String, String, Unit, String)> = conn
         .prepare(
             "SELECT reader, kind, unit, '', run_id FROM unit_unread
@@ -100,20 +84,44 @@ pub fn lost(conn: &Connection, latest: &[Latest]) -> rusqlite::Result<Vec<Lost>>
             Ok((r.get(0)?, r.get(1)?, unit, r.get(4)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let failed: BTreeSet<(&str, &str)> = (latest.iter())
-        .filter(|r| covered::failed(r))
-        .map(|r| (r.reader.as_str(), r.kind.as_str()))
-        .collect();
     let mut out = Vec::new();
-    for (reader, kind, unit, run_id) in marks {
-        let told = failed.contains(&(reader.as_str(), kind.as_str()));
-        let in_projects = crate::autorun::in_projects(&kind);
-        if !told && held(in_projects, &unit) && read_before(conn, &reader, &kind, &unit, &run_id)? {
-            out.push(Lost {
-                id: format!("{file}{unit}"),
-                project: kind == watched::HOOK_KIND,
-                of: (reader.clone(), kind.clone()),
-            });
+    if !marks.is_empty() {
+        let failed: BTreeSet<(&str, &str)> = (latest.iter())
+            .filter(|r| covered::failed(r))
+            .map(|r| (r.reader.as_str(), r.kind.as_str()))
+            .collect();
+        let untold: Vec<_> = marks
+            .into_iter()
+            .filter(|(reader, kind, _, _)| !failed.contains(&(reader.as_str(), kind.as_str())))
+            .collect();
+        if !untold.is_empty() {
+            let file = format!("file:{machine}/");
+            let known = baseline::past_checkouts(conn)?;
+            let mut gone_stmt = conn.prepare(&format!("SELECT {}", store::gone_entity("?1")))?;
+            let mut is_gone =
+                |id: &str| -> rusqlite::Result<bool> { gone_stmt.query_row([id], |r| r.get(0)) };
+            // A gone file takes its marks; a gone checkout, those of the kinds read in projects
+            // whose deepest known checkout it was.
+            for (reader, kind, unit, run_id) in untold {
+                let in_projects = crate::autorun::in_projects(&kind);
+                let id = format!("{file}{unit}");
+                if is_gone(&id)? {
+                    continue;
+                }
+                if in_projects
+                    && let Some(rel) = baseline::deepest_checkout(&known, &machine, &unit.path)
+                    && is_gone(&format!("checkout:{machine}/{rel}"))?
+                {
+                    continue;
+                }
+                if read_before(conn, &reader, &kind, &unit, &run_id)? {
+                    out.push(Lost {
+                        id,
+                        project: kind == watched::HOOK_KIND,
+                        of: (reader, kind),
+                    });
+                }
+            }
         }
     }
     let content = (latest.iter())
@@ -148,13 +156,15 @@ pub const NO_LONGER_READ: Cause = Cause {
 
 /// The item of rule 1: what was read here before and is not read now, each by its name as
 /// `place` gives it; `None` when nothing is.
-pub fn item(
+pub fn item_of(
     conn: &Connection,
-    latest: &[Latest],
+    lost: &[Lost],
     this: Option<&str>,
     place: impl Fn(&str) -> String,
 ) -> rusqlite::Result<Option<Uncovered>> {
-    let lost = lost(conn, latest)?;
+    if lost.is_empty() {
+        return Ok(None);
+    }
     let scope = match lost.iter().all(|l| l.project) {
         true => "projects",
         false => "this_mac",
@@ -163,7 +173,7 @@ pub fn item(
         .iter()
         .map(|l| (l.of.0.as_str(), l.of.1.as_str(), l.id.as_str()));
     let kinds = covered::kinds_read_by(conn, of, this)?;
-    Ok((!lost.is_empty()).then(|| Uncovered {
+    Ok(Some(Uncovered {
         scope,
         examples: lost.iter().map(|l| Example::named(place(&l.id))).collect(),
         kinds,

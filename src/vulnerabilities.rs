@@ -1370,6 +1370,7 @@ fn label_of(kind: &str, severity: Option<&str>) -> &'static str {
 }
 
 /// One "affects me" answer, as it is listed.
+#[derive(Clone)]
 pub struct Affecting {
     pub checkout: String,
     pub ecosystem: String,
@@ -1733,6 +1734,8 @@ pub struct Totals {
     pub projects_compared: usize,
     /// What the catalogue is compared with: `catalogue_compared`.
     pub catalogue_compared: Vec<&'static str>,
+    /// Distinct affecting advisories linked to an exploited CVE (`Affecting::exploited`).
+    pub affected_exploited: usize,
 }
 
 /// The feeds whose data is not current at `now`, each with why: an answer of "not affected"
@@ -1767,6 +1770,15 @@ fn judged_now<'a>(answer: &'a str, reason: &'a str, stale: bool) -> (&'a str, &'
 /// The totals as they stand at `now`: the answers the last check wrote, with "not affected"
 /// counted as "don't know" where its data is not current at `now`.
 pub fn totals(conn: &Connection, now: i64) -> rusqlite::Result<Totals> {
+    totals_with(conn, now, &affecting(conn)?)
+}
+
+/// As `totals`, reusing preloaded `affecting` answers (`affecting`).
+pub(crate) fn totals_with(
+    conn: &Connection,
+    now: i64,
+    affecting_list: &[Affecting],
+) -> rusqlite::Result<Totals> {
     let mut t = Totals {
         matched: conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM vulnerability_place)",
@@ -1821,12 +1833,17 @@ pub fn totals(conn: &Connection, now: i64) -> rusqlite::Result<Totals> {
     let mut records: BTreeMap<(String, String), &'static str> = BTreeMap::new();
     let mut packages: BTreeSet<(String, String)> = BTreeSet::new();
     let mut projects: BTreeSet<String> = BTreeSet::new();
-    for a in affecting(conn)? {
+    let mut exploited: HashSet<&str> = HashSet::new();
+    for a in affecting_list {
         *labels.entry(a.label).or_default() += 1;
-        records.insert((a.source, a.advisory), a.label);
-        packages.insert((a.ecosystem, a.package));
-        projects.insert(a.checkout);
+        records.insert((a.source.clone(), a.advisory.clone()), a.label);
+        packages.insert((a.ecosystem.clone(), a.package.clone()));
+        projects.insert(a.checkout.clone());
+        if a.exploited {
+            exploited.insert(a.advisory.as_str());
+        }
     }
+    t.affected_exploited = exploited.len();
     let in_order = |of: &BTreeMap<&'static str, usize>| -> Vec<(&'static str, usize)> {
         LABELS
             .iter()
@@ -1896,14 +1913,17 @@ pub fn totals(conn: &Connection, now: i64) -> rusqlite::Result<Totals> {
         .map(|(c, e, _)| (c, e))
         .collect();
     let mut unanswered = 0;
-    for (c, e, p) in held_packages(conn)?.into_keys() {
-        if !stale_places.contains(&(c.clone(), e.to_string())) {
-            continue;
-        }
-        if let std::collections::btree_map::Entry::Vacant(slot) = first.entry((c, e.to_string(), p))
-        {
-            slot.insert(rank_of(FEED_NOT_READ));
-            unanswered += 1;
+    if !stale_places.is_empty() {
+        for (c, e, p) in held_packages(conn)?.into_keys() {
+            if !stale_places.contains(&(c.clone(), e.to_string())) {
+                continue;
+            }
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                first.entry((c, e.to_string(), p))
+            {
+                slot.insert(rank_of(FEED_NOT_READ));
+                unanswered += 1;
+            }
         }
     }
     t.unknown += unanswered;
@@ -2027,19 +2047,6 @@ pub fn reason_said(code: &str, n: usize) -> String {
     }
 }
 
-/// The oldest time a matched feed that is not current was last read, and whether any is not
-/// current.
-pub fn stale(conn: &Connection, now: i64) -> rusqlite::Result<Option<Option<i64>>> {
-    let fresh = matched_freshness(conn, now)?;
-    let old: Vec<&Fresh> = fresh.iter().filter(|f| f.not_current.is_some()).collect();
-    if old.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(
-        old.iter().filter_map(|f| f.reading.map(|r| r.1)).min(),
-    ))
-}
-
 // ---- The machine-readable forms. ----
 
 /// Where a lockfile line is, as a person finds it: under the home folder unless it starts at
@@ -2052,23 +2059,15 @@ pub fn at_shown(at: &str) -> String {
     }
 }
 
-/// The totals as the contract gives them, with each feed and whether it is current now: the
-/// status's part about known vulnerabilities, and the totals of `immunity vulnerabilities`.
-/// Absent when matching never ran on this store: nothing was counted, so nothing reads as 0.
-pub fn totals_message(
+/// The totals `t` as the contract gives them, reusing `latest` (`covered::latest_coverage`) and
+/// `this_machine` (`covered::this_machine`) when given.
+pub(crate) fn totals_of_with(
     conn: &Connection,
     now: i64,
-) -> rusqlite::Result<Option<v1::VulnerabilityTotals>> {
-    // Matching runs in every check that finishes.
-    if crate::status::latest_finished(conn)?.is_none() {
-        return Ok(None);
-    }
-    let t = totals(conn, now)?;
-    totals_of(conn, now, &t).map(Some)
-}
-
-/// The totals `t` as the contract gives them.
-fn totals_of(conn: &Connection, now: i64, t: &Totals) -> rusqlite::Result<v1::VulnerabilityTotals> {
+    t: &Totals,
+    latest: Option<&[crate::covered::Latest]>,
+    this_machine: Option<Option<&str>>,
+) -> rusqlite::Result<v1::VulnerabilityTotals> {
     let n = |x: usize| x as u64;
     let by = |list: &[(&'static str, usize)]| -> Vec<v1::Count> {
         list.iter()
@@ -2077,6 +2076,10 @@ fn totals_of(conn: &Connection, now: i64, t: &Totals) -> rusqlite::Result<v1::Vu
                 count: n(*count),
             })
             .collect()
+    };
+    let found = match (latest, this_machine) {
+        (Some(latest), Some(this)) => crate::covered::projects_found(latest, this),
+        _ => projects_found(conn)?,
     };
     Ok(v1::VulnerabilityTotals {
         affected: n(t.affected),
@@ -2108,12 +2111,8 @@ fn totals_of(conn: &Connection, now: i64, t: &Totals) -> rusqlite::Result<v1::Vu
         projects_not_read: n(project_counts(&t.unread_places).1),
         projects_without_lockfile: n(project_counts(&t.unread_places).0),
         projects_compared: n(t.projects_compared),
-        projects_found: Some(projects_found(conn)?),
-        affected_exploited: n((affecting(conn)?.iter())
-            .filter(|a| a.exploited)
-            .map(|a| a.advisory.as_str())
-            .collect::<HashSet<&str>>()
-            .len()),
+        projects_found: Some(found),
+        affected_exploited: n(t.affected_exploited),
     })
 }
 
@@ -2438,6 +2437,24 @@ pub fn list(
     all_listed: bool,
     now: i64,
 ) -> rusqlite::Result<v1::Vulnerabilities> {
+    list_with(conn, all_listed, now, None)
+}
+
+/// Preloaded data from `status::State` so `view` builds `immunity vulnerabilities` without
+/// recomputing `affecting`, `totals`, `latest_coverage` or `latest_finished`.
+pub(crate) struct ListCache<'a> {
+    pub affecting: &'a [Affecting],
+    pub totals: Option<&'a Totals>,
+    pub latest: &'a [crate::covered::Latest],
+    pub this_machine: Option<&'a str>,
+}
+
+pub(crate) fn list_with(
+    conn: Option<&Connection>,
+    all_listed: bool,
+    now: i64,
+    cache: Option<ListCache<'_>>,
+) -> rusqlite::Result<v1::Vulnerabilities> {
     let shown = if all_listed { usize::MAX } else { SHOWN };
     let mut out = v1::Vulnerabilities {
         format: FORMAT,
@@ -2450,12 +2467,27 @@ pub fn list(
         out.not_computed.push(no_store("affected"));
         return Ok(out);
     };
-    let this = crate::findings::This::of(conn, crate::covered::this_machine(conn)?)?;
-    let all = affecting(conn)?;
+    let this_id = match &cache {
+        Some(c) => c.this_machine.map(str::to_string),
+        None => crate::covered::this_machine(conn)?,
+    };
+    let this = crate::findings::This::of(conn, this_id)?;
+    let owned_all;
+    let all = match &cache {
+        Some(c) => c.affecting,
+        None => {
+            owned_all = affecting(conn)?;
+            &owned_all
+        }
+    };
     let listed = catalogue_current(conn, now)?;
     out.store_id = Some(crate::store::id(conn)?);
     // Matching runs in every check that finishes.
-    if crate::status::latest_finished(conn)?.is_none() {
+    let has_finished = match &cache {
+        Some(c) => c.totals.is_some(),
+        None => crate::status::latest_finished(conn)?.is_some(),
+    };
+    if !has_finished {
         for section in ["totals", "affected"] {
             out.not_computed.push(v1::NotComputed {
                 section: section.to_string(),
@@ -2464,8 +2496,21 @@ pub fn list(
         }
         return Ok(out);
     }
-    let t = totals(conn, now)?;
-    out.totals = Some(totals_of(conn, now, &t)?);
+    let owned_totals;
+    let t = match cache.as_ref().and_then(|c| c.totals) {
+        Some(t) => t,
+        None => {
+            owned_totals = totals_with(conn, now, all)?;
+            &owned_totals
+        }
+    };
+    out.totals = Some(totals_of_with(
+        conn,
+        now,
+        t,
+        cache.as_ref().map(|c| c.latest),
+        cache.as_ref().map(|c| c.this_machine),
+    )?);
     out.unknown = Some(v1::UnknownPackages {
         items: t
             .unknown_packages
@@ -4267,5 +4312,109 @@ mod tests {
             .unwrap();
         assert_eq!(answer, "affected");
         assert_eq!(fixed, r#"["2.3","1.2"]"#);
+    }
+
+    #[test]
+    fn totals_counts_affecting_labels_exploited_and_unanswered_packages_on_stale_feeds() {
+        let dir = crate::common::Scratch::new("vuln-totals-stale");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let scope = "checkout:machine:mac/dev/app";
+        let comp_aff = format!("component:{scope}/PyPI/demo");
+        let comp_other = format!("component:{scope}/PyPI/other");
+        for id in ["machine:mac", scope, &comp_aff, &comp_other] {
+            crate::store::put_entity(&tx, id).unwrap();
+        }
+        // Two live packages in the same checkout; only `demo` has an advisory answer.
+        for (subj, pred, obj) in [
+            (&comp_aff, "part_of", scope),
+            (&comp_aff, "has_version", "1.0.0"),
+            (&comp_other, "part_of", scope),
+            (&comp_other, "has_version", "1.0.0"),
+        ] {
+            tx.execute(
+                "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                        source_ref, basis, observed_at, run_id)
+                 VALUES ('live', ?1, ?2, ?3, ?4, ?5, ?6, 'poetry.lock:1', ?7, ?8, 'r1')",
+                params![
+                    subj,
+                    pred,
+                    obj,
+                    crate::lockfiles::READER,
+                    scope,
+                    crate::lockfiles::KIND,
+                    crate::lockfiles::BASIS,
+                    NOW
+                ],
+            )
+            .unwrap();
+        }
+        tx.execute(
+            "INSERT INTO coverage (reader, run_id, observed_at, scope, kind, completeness)
+             VALUES (?1, 'r1', ?2, ?3, ?4, 'full')",
+            params![crate::lockfiles::READER, NOW, scope, crate::lockfiles::KIND],
+        )
+        .unwrap();
+        // A feed reading older than current makes `osv-pypi` stale at `NOW`.
+        tx.execute(
+            "INSERT INTO feed_reading (source, run_id, at, outcome)
+             VALUES ('osv-pypi', 'r1', ?1, 'read')",
+            [NOW - 10 * 24 * 3600],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO advisory (source, id, modified, kind, severity, cvss, aliases, cwe_ids,
+                                   first_run, first_seen_at, written_run, written_at)
+             VALUES ('osv-pypi', 'GHSA-1', ?1, 'vulnerability', 'HIGH', '[]', '[]', '[]',
+                     'r1', ?2, 'r1', ?2),
+                    ('osv-pypi', 'GHSA-2', ?1, 'vulnerability', 'HIGH', '[]', '[]', '[]',
+                     'r1', ?2, 'r1', ?2)",
+            params![crate::view::iso(NOW - 3600), NOW],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO threat (source, id, vendor, product, name, date_added, first_run, first_seen_at)
+             VALUES ('cisa-kev', 'CVE-2026-0001', 'v', 'p', 'n', '2026-01-01', 'r1', ?1)",
+            [NOW],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO vulnerability_linked (cve, source, advisory)
+             VALUES ('CVE-2026-0001', 'osv-pypi', 'GHSA-1')",
+            [],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO vulnerability_place (checkout, ecosystem, lockfiles, feed, run_id, at)
+             VALUES (?1, 'PyPI', 'full', 'not_current', 'r1', ?2)",
+            params![scope, NOW],
+        )
+        .unwrap();
+        let entries =
+            r#"[{"affected":true,"version":"1.0.0","at":"poetry.lock:1","from":"registry"}]"#;
+        for adv in ["GHSA-1", "GHSA-2"] {
+            tx.execute(
+                "INSERT INTO vulnerability_answer (checkout, ecosystem, package, source, advisory,
+                     modified, answer, reason, detail, entries, fixed, read_at, since_run, since_at,
+                     run_id, at)
+                 VALUES (?1, 'PyPI', 'demo', 'osv-pypi', ?2, '2026-01-01', 'affected', '', '',
+                         ?3, '[]', ?4, 'r1', ?4, 'r1', ?4)",
+                params![scope, adv, entries, NOW],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+
+        let aff = affecting(&conn).unwrap();
+        let t = totals_with(&conn, NOW, &aff).unwrap();
+        assert_eq!(t.by_label, [("high", 2)]);
+        assert_eq!(t.affected_exploited, 1);
+        // Both `demo` (no non-affected answer) and `other` (unanswered) sit in a stale place.
+        assert_eq!(t.unknown, 2);
+        assert_eq!(t.packages_unknown, 2);
+        let msg = totals_of_with(&conn, NOW, &t, None, None).unwrap();
+        assert_eq!(msg.affected_records, 2);
+        assert_eq!(msg.affected_exploited, 1);
+        assert_eq!(msg.unknown_packages, 2);
     }
 }

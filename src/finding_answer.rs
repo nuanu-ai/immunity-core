@@ -48,8 +48,20 @@ pub fn list(conn: &Connection, now: i64) -> rusqlite::Result<v1::Findings> {
 
 /// `list`, of every finding already read: the pages take it with each finding they open whole
 /// (`Prepared::of`) from one reading.
+#[cfg(test)]
 pub fn list_of(conn: &Connection, found: &[Found], now: i64) -> rusqlite::Result<v1::Findings> {
-    Ok(list_of_with(conn, found, &[], false, now)?.expect("no ids are given, so none is unknown"))
+    list_of_with_affecting(conn, found, None, now)
+}
+
+/// As `list_of`, reusing preloaded `affecting` (`vulnerabilities::affecting`) when given.
+pub(crate) fn list_of_with_affecting(
+    conn: &Connection,
+    found: &[Found],
+    affecting: Option<&[vulnerabilities::Affecting]>,
+    now: i64,
+) -> rusqlite::Result<v1::Findings> {
+    Ok(list_of_with(conn, found, &[], false, affecting, now)?
+        .expect("no ids are given, so none is unknown"))
 }
 
 /// `immunity findings`: every finding in `findings`, with `whole` holding every listed finding
@@ -64,7 +76,7 @@ pub fn list_with(
     now: i64,
 ) -> rusqlite::Result<Result<v1::Findings, Refused>> {
     let found = findings::all(conn, now)?;
-    list_of_with(conn, &found, ids, include_whole, now)
+    list_of_with(conn, &found, ids, include_whole, None, now)
 }
 
 fn list_of_with(
@@ -72,6 +84,7 @@ fn list_of_with(
     found: &[Found],
     ids: &[String],
     include_whole: bool,
+    preloaded_affecting: Option<&[vulnerabilities::Affecting]>,
     now: i64,
 ) -> rusqlite::Result<Result<v1::Findings, Refused>> {
     let by_id: HashMap<&str, usize> = found
@@ -91,7 +104,10 @@ fn list_of_with(
     // Read in the same transaction as the findings, so it is of the state they show.
     let journal_seq = findings::journal_seq(conn)?;
     let refs = refs(&items);
-    let packages = packages(conn)?;
+    let packages = match preloaded_affecting {
+        Some(a) => packages_with(conn, a)?,
+        None => packages(conn)?,
+    };
     let listed_findings = items
         .iter()
         .map(|i| listed(i, Some(store_id.as_str()), &refs, &packages))
@@ -144,12 +160,23 @@ pub(crate) struct Prepared<'a> {
     store_id: String,
     journal_seq: i64,
     now: i64,
+    affecting: Option<&'a [vulnerabilities::Affecting]>,
     packages: RefCell<Option<Packages>>,
     catalogue_current: Cell<Option<bool>>,
 }
 
 impl<'a> Prepared<'a> {
+    #[cfg(test)]
     pub(crate) fn new(conn: &Connection, found: &'a [Found], now: i64) -> rusqlite::Result<Self> {
+        Self::with_affecting(conn, found, None, now)
+    }
+
+    pub(crate) fn with_affecting(
+        conn: &Connection,
+        found: &'a [Found],
+        affecting: Option<&'a [vulnerabilities::Affecting]>,
+        now: i64,
+    ) -> rusqlite::Result<Self> {
         let by_id = found
             .iter()
             .enumerate()
@@ -161,6 +188,7 @@ impl<'a> Prepared<'a> {
             store_id: store::id(conn)?,
             journal_seq: findings::journal_seq(conn)?,
             now,
+            affecting,
             packages: RefCell::new(None),
             catalogue_current: Cell::new(None),
         })
@@ -178,7 +206,13 @@ impl<'a> Prepared<'a> {
             let mut pkgs = self.packages.borrow_mut();
             let p = match pkgs.as_ref() {
                 Some(cached) => cached,
-                None => pkgs.insert(packages(conn)?),
+                None => {
+                    let built = match self.affecting {
+                        Some(a) => packages_with(conn, a)?,
+                        None => packages(conn)?,
+                    };
+                    pkgs.insert(built)
+                }
             };
             of_resolved(
                 conn,
@@ -375,10 +409,18 @@ pub struct Packages {
 }
 
 pub fn packages(conn: &Connection) -> rusqlite::Result<Packages> {
+    packages_with(conn, &vulnerabilities::affecting(conn)?)
+}
+
+/// Builds `Packages` from already-loaded `affecting` answers (`vulnerabilities::affecting`).
+pub(crate) fn packages_with(
+    conn: &Connection,
+    affecting: &[vulnerabilities::Affecting],
+) -> rusqlite::Result<Packages> {
     let mut by_component: HashMap<String, Vec<vulnerabilities::Affecting>> = HashMap::new();
-    for a in vulnerabilities::affecting(conn)? {
+    for a in affecting {
         let key = format!("component:{}/{}/{}", a.checkout, a.ecosystem, a.package);
-        by_component.entry(key).or_default().push(a);
+        by_component.entry(key).or_default().push(a.clone());
     }
     Ok(Packages {
         by_component,

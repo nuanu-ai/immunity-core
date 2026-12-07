@@ -635,3 +635,38 @@ fn every_way_a_project_or_the_home_folder_runs_code_that_is_read_is_a_kind_the_s
         assert!(registered.contains(&p.kind()), "{}", p.kind());
     }
 }
+
+#[test]
+fn stale_and_failed_vulnerability_feeds_are_reported_once_with_reasons_and_failures() {
+    let (_dir, conn) = store_of("vuln-stale-once");
+    let now = 1_900_000_000;
+    let tx = conn.unchecked_transaction().unwrap();
+    store::journal_note(&tx, now - 10, "run-1", "run_started", "").unwrap();
+    store::journal_note(&tx, now - 5, "run-1", "run_finished", "").unwrap();
+    // One feed read long ago then failed with a local certificate error (`yours = true`),
+    // another never read (`None` failure, `not_current` reason).
+    let old_at = now - 10 * 24 * 3600;
+    tx.execute(
+        "INSERT INTO feed_reading (source, run_id, at, outcome, reason)
+         VALUES ('osv-crates.io', 'run-0', ?1, 'read', NULL),
+                ('osv-crates.io', 'run-1', ?2, 'failed', 'curl failed, exit status: 60: cert error')",
+        params![old_at, now - 6],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+
+    let latest = latest_coverage(&conn).unwrap();
+    let p = crate::status::problems(&conn, &latest).unwrap();
+    let items = not_covered_at(&conn, &latest, &p, None, None, now).unwrap();
+    let item = items
+        .iter()
+        .find(|u| u.cause.id == VULNERABILITY_DATA_FIXABLE.id)
+        .expect("fixable vulnerability data item expected");
+    assert_eq!(item.since, Some(old_at));
+    assert!(item.reasons.iter().any(|r| r.starts_with("crates.io:")));
+    assert!(
+        item.value
+            .as_deref()
+            .is_some_and(|v| v.contains("crates.io:"))
+    );
+}

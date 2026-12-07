@@ -250,32 +250,77 @@ pub struct NoReader {
     pub places: i64,
 }
 
-/// What the latest readings found this build has no reader for, most places first.
-fn no_reader_for(conn: &Connection) -> rusqlite::Result<Vec<NoReader>> {
-    conn.prepare(&format!(
-        "{}
-         SELECT l.what, l.name, COUNT(DISTINCT c.scope) AS places
-         FROM latest c CROSS JOIN coverage_lack l ON l.coverage = c.id
-         WHERE NOT {}
-         GROUP BY l.what, l.name ORDER BY places DESC, l.what, l.name",
-        store::LATEST,
-        store::gone_entity("c.scope")
-    ))?
-    .query_map([], |r| {
-        Ok(NoReader {
-            what: r.get(0)?,
-            name: r.get(1)?,
-            places: r.get(2)?,
+/// What the latest readings found this build has no reader for, most places first, aggregated from
+/// the distinct `(scope, what, name)` triples of `covered::lacks_of`.
+fn no_reader_for_of(lacks: &[(String, String, Option<String>)]) -> Vec<NoReader> {
+    let mut counts: BTreeMap<(&str, Option<&str>), i64> = BTreeMap::new();
+    for (_, what, name) in lacks {
+        *counts.entry((what.as_str(), name.as_deref())).or_default() += 1;
+    }
+    let mut out: Vec<NoReader> = counts
+        .into_iter()
+        .map(|((what, name), places)| NoReader {
+            what: what.to_string(),
+            name: name.map(str::to_string),
+            places,
         })
-    })?
-    .collect()
+        .collect();
+    out.sort_by(|a, b| {
+        b.places
+            .cmp(&a.places)
+            .then_with(|| a.what.cmp(&b.what))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
+/// Preloaded readings shared across `summary_with` and its callers so one status or run closing
+/// computes each once.
+pub(crate) struct SummaryCache<'a> {
+    pub latest: &'a [Latest],
+    pub groups: &'a [Vec<String>],
+    pub standing: &'a [crate::owner::Standing],
+    pub presence_only: &'a BTreeMap<String, i64>,
+    pub lacks: &'a [(String, String, Option<String>)],
+    pub affecting: &'a [crate::vulnerabilities::Affecting],
 }
 
 /// Reads what `run` left. `home` is the store's folder, where the sweep's skip list is. The
 /// vulnerability data is judged current or not at `now`, the time the rest of the answer is
-/// judged at. The run calls this inside its transaction before it finishes; `immunity status`
-/// calls it on the latest finished run.
+/// judged at.
+#[cfg(test)]
 pub fn summary(conn: &Connection, run: RunMark, home: &Path, now: i64) -> Res<Summary> {
+    let latest = crate::covered::latest_coverage(conn)?;
+    let groups = store::machine_groups(conn)?;
+    let standing = crate::owner::standing_with(conn, Some(&groups), None)?;
+    let presence_only = watched::presence_only_by_kind(conn)?;
+    let lacks = crate::covered::lacks_of(conn, &latest)?;
+    let affecting = crate::vulnerabilities::affecting(conn)?;
+    summary_with(
+        conn,
+        run,
+        home,
+        now,
+        SummaryCache {
+            latest: &latest,
+            groups: &groups,
+            standing: &standing,
+            presence_only: &presence_only,
+            lacks: &lacks,
+            affecting: &affecting,
+        },
+    )
+}
+
+/// Reads what `run` left using preloaded readings from `cache`. The run calls this inside its
+/// transaction before it finishes; `immunity status` calls it on the latest finished run.
+pub(crate) fn summary_with(
+    conn: &Connection,
+    run: RunMark,
+    home: &Path,
+    now: i64,
+    cache: SummaryCache<'_>,
+) -> Res<Summary> {
     let base = baselines(conn)?;
     let changes = file_changes(conn, &base)?;
     let machine = this_machine(conn, &run.id)?;
@@ -286,16 +331,16 @@ pub fn summary(conn: &Connection, run: RunMark, home: &Path, now: i64) -> Res<Su
             [&run.id],
             |r| r.get(0),
         )?,
-        totals: store::totals(conn, &run.id)?,
-        servers: crate::server_counts(conn, &machine, &skip)?,
+        totals: store::totals(conn, &run.id, cache.groups, cache.latest)?,
+        servers: crate::server_counts(conn, &machine, &skip, cache.groups, cache.standing)?,
         since: since(conn, &run.id, &base)?,
         set_aside: crate::lifecycle::set_aside(conn, &run.id, None)?,
-        watched: watched_summary(conn, &run.id, &changes)?,
+        watched: watched_summary(conn, &run.id, &changes, cache.presence_only)?,
         catalogue: catalogue(conn)?,
-        no_reader_for: no_reader_for(conn)?,
+        no_reader_for: no_reader_for_of(cache.lacks),
         integrity: crate::integrity::summary(conn, &run.id)?,
         feeds: crate::osv::states(conn)?,
-        vulnerabilities: crate::vulnerabilities::totals(conn, now)?,
+        vulnerabilities: crate::vulnerabilities::totals_with(conn, now, cache.affecting)?,
         changes,
         run,
     })
@@ -527,6 +572,7 @@ fn watched_summary(
     conn: &Connection,
     run_id: &str,
     changes: &[FileChange],
+    presence_only: &BTreeMap<String, i64>,
 ) -> rusqlite::Result<Option<Watched>> {
     if !store::read_any(conn, watched::READER)? {
         return Ok(None);
@@ -557,7 +603,7 @@ fn watched_summary(
         kinds_not_full: Vec::new(),
         hooks_not_full: BTreeMap::new(),
         unread: 0,
-        presence_only: watched::presence_only_by_kind(conn)?.values().sum(),
+        presence_only: presence_only.values().sum(),
     };
     let mut stmt = conn.prepare(
         "SELECT kind, completeness FROM coverage
@@ -696,13 +742,19 @@ pub struct State {
     )>,
     /// The one reading of the watcher's lock file that the answer rests on.
     pub watcher: crate::watch::Lock,
+    /// The machine groups (`store::machine_groups`), when already read for `summary`, reused by
+    /// `view`.
+    pub(crate) groups: Option<Vec<Vec<String>>>,
+    /// Every "affects me" vulnerability answer (`vulnerabilities::affecting`), read once for
+    /// `summary`, `findings`, `message` and `view`.
+    pub(crate) affecting: Vec<crate::vulnerabilities::Affecting>,
 }
 
 pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
-    let summary = match latest_finished(conn)? {
-        Some(run) => Some(summary(conn, run, home, now)?),
-        None => None,
-    };
+    let latest_done = latest_finished(conn)?;
+    let coverage = crate::covered::latest_coverage(conn)?;
+    let problems = problems(conn, &coverage)?;
+    let lost = crate::fault::lost(conn, &coverage)?;
     let mut files = BTreeMap::new();
     let mut stmt = conn.prepare(
         "SELECT object, COUNT(DISTINCT subject) FROM assertion
@@ -712,9 +764,32 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
         let (kind, n): (String, i64) = row?;
         files.insert(kind, n);
     }
-    let coverage = crate::covered::latest_coverage(conn)?;
-    let problems = problems(conn, &coverage)?;
-    let found = findings::all(conn, now)?;
+    let presence_only = watched::presence_only_by_kind(conn)?;
+    let lacks = crate::covered::lacks_of(conn, &coverage)?;
+    let affecting = crate::vulnerabilities::affecting(conn)?;
+    let (groups, standing, summary) = match latest_done {
+        Some(run) => {
+            let groups = store::machine_groups(conn)?;
+            let standing = crate::owner::standing_with(conn, Some(&groups), None)?;
+            let summary = summary_with(
+                conn,
+                run,
+                home,
+                now,
+                SummaryCache {
+                    latest: &coverage,
+                    groups: &groups,
+                    standing: &standing,
+                    presence_only: &presence_only,
+                    lacks: &lacks,
+                    affecting: &affecting,
+                },
+            )?;
+            (Some(groups), standing, Some(summary))
+        }
+        None => (None, crate::owner::standing(conn)?, None),
+    };
+    let found = findings::all_with(conn, now, Some(&affecting))?;
     let needs = needs_of(&found);
     let answered = answered_of(&found);
     // Watched live while a watcher runs and its latest reading, sample and look at what to
@@ -724,7 +799,8 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
     let failed = crate::watch::failures(conn, &watcher)?;
     let events_failed = failed.iter().any(|f| f.what == crate::watch::EVENTS);
     let full_check_failed = failed.iter().any(|f| f.what == crate::watch::FULL_CHECK);
-    let mut this_mac = crate::covered::this_mac(conn, &coverage, watcher.live(&failed))?;
+    let mut this_mac =
+        crate::covered::this_mac_with(conn, &coverage, &lost, Some(&files), watcher.live(&failed))?;
     let event_level = crate::events::served(conn, &failed, now)?;
     let evaluator = match event_level
         .as_ref()
@@ -788,13 +864,26 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
             .push((crate::covered::EVENTS, l.last_day.starts, "events"));
     }
     this_mac.failed = failed;
-    let not_covered = crate::covered::not_covered_at(
+    let fallback_catalogue = match &summary {
+        Some(_) => None,
+        None => catalogue(conn)?,
+    };
+    let cat = summary
+        .as_ref()
+        .map_or(fallback_catalogue.as_ref(), |s| s.catalogue.as_ref());
+    let not_covered = crate::covered::not_covered_at_with(
         conn,
         &coverage,
         &problems,
-        catalogue(conn)?.as_ref(),
+        cat,
         event_level.as_ref(),
         now,
+        crate::covered::NotCoveredCache {
+            lost: Some(&lost),
+            lacks: Some(&lacks),
+            vulnerabilities: summary.as_ref().map(|s| &s.vulnerabilities),
+            has_finished: Some(summary.is_some()),
+        },
     )?;
     Ok(State {
         watcher,
@@ -803,15 +892,17 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
         problems,
         coverage,
         files,
-        presence_only: watched::presence_only_by_kind(conn)?,
+        presence_only,
         needs,
         answered,
         found,
-        standing: crate::owner::standing(conn)?,
+        standing,
         this_mac,
         not_covered,
         event_level,
         evaluator,
+        groups,
+        affecting,
     })
 }
 
@@ -1116,10 +1207,13 @@ pub fn message(
                 matched: feeds.iter().all(|f| f.matched),
                 feeds,
             });
-            out.vulnerabilities = crate::vulnerabilities::totals_message(conn, now)?;
-            if out.vulnerabilities.is_none() {
-                absent("vulnerabilities", crate::vulnerabilities::NEVER_MATCHED);
-            }
+            out.vulnerabilities = Some(crate::vulnerabilities::totals_of_with(
+                conn,
+                now,
+                &s.vulnerabilities,
+                Some(&st.coverage),
+                Some(st.this_mac.machine.as_deref()),
+            )?);
             match &s.integrity {
                 Some(i) => out.integrity = Some(crate::integrity::message(i)),
                 None => absent("integrity", "installed software has never been read"),
@@ -1161,7 +1255,7 @@ pub fn message(
     let found = &st.found;
     let items: Vec<findings::Item> = found.iter().map(findings::item).collect();
     let refs = crate::finding_answer::refs(&items);
-    let packages = crate::finding_answer::packages(conn)?;
+    let packages = crate::finding_answer::packages_with(conn, &st.affecting)?;
     let by_id: HashMap<&str, &findings::Found> = found.iter().map(|f| (f.id.as_str(), f)).collect();
     let catalogue_current = std::cell::Cell::new(None);
     let store_id = out.store_id.clone();

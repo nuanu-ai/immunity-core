@@ -74,30 +74,59 @@ pub fn bare(id: &str) -> &str {
     id.strip_prefix("machine:").unwrap_or(id)
 }
 
+/// Reads every standing `Word` from `owner_statement`.
+fn standing_words(conn: &Connection) -> rusqlite::Result<Vec<Word>> {
+    conn.prepare(
+        "SELECT entity, said, reason, made_at, via FROM owner_statement
+         WHERE withdrawn_at IS NULL",
+    )?
+    .query_map([], |r| {
+        Ok(Word {
+            entity: r.get(0)?,
+            said: r.get(1)?,
+            reason: crate::secrets::Kept::OwnerReason.read(&r.get::<_, String>(2)?),
+            made_at: r.get(3)?,
+            via: Via::stored(r.get::<_, Option<String>>(4)?.as_deref()),
+        })
+    })?
+    .collect()
+}
+
 /// The statements that stand.
 pub fn standing(conn: &Connection) -> rusqlite::Result<Vec<Standing>> {
-    let words: Vec<Word> = conn
-        .prepare(
-            "SELECT entity, said, reason, made_at, via FROM owner_statement
-             WHERE withdrawn_at IS NULL",
-        )?
-        .query_map([], |r| {
-            Ok(Word {
-                entity: r.get(0)?,
-                said: r.get(1)?,
-                reason: crate::secrets::Kept::OwnerReason.read(&r.get::<_, String>(2)?),
-                made_at: r.get(3)?,
-                via: Via::stored(r.get::<_, Option<String>>(4)?.as_deref()),
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    standing_with(conn, None, None)
+}
+
+/// The statements that stand, reusing already-computed `groups` (`store::machine_groups`) and
+/// `known_as` (`store::live_known_as`) when given.
+pub(crate) fn standing_with(
+    conn: &Connection,
+    groups: Option<&[Vec<String>]>,
+    known_as: Option<&[crate::resolver::Known]>,
+) -> rusqlite::Result<Vec<Standing>> {
+    let words = standing_words(conn)?;
     // Without a word in force there is nothing to place on a machine, and finding the
     // machines reads every live assertion.
     if words.is_empty() {
         return Ok(Vec::new());
     }
-    let groups = store::machine_groups(conn)?;
-    let known_as = store::live_known_as(conn)?;
+    let owned_groups;
+    let groups = match groups {
+        Some(g) => g,
+        None => {
+            owned_groups = store::machine_groups(conn)?;
+            &owned_groups
+        }
+    };
+    let owned_known;
+    let known_as = match known_as {
+        Some(k) => k,
+        None => {
+            owned_known = store::live_known_as(conn)?;
+            &owned_known
+        }
+    };
+    let index = EvidenceIndex::read(conn)?;
     let mut out: Vec<Standing> = Vec::new();
     for word in words {
         let machine = groups
@@ -118,7 +147,7 @@ pub fn standing(conn: &Connection) -> rusqlite::Result<Vec<Standing>> {
             }
         }
         names[1..].sort();
-        let seen = evidence(conn, &machine, word.made_at)?;
+        let seen = evidence(conn, &index, &machine, word.made_at)?;
         out.push(Standing {
             word,
             machine,
@@ -130,61 +159,164 @@ pub fn standing(conn: &Connection) -> rusqlite::Result<Vec<Standing>> {
     Ok(out)
 }
 
+/// The standing word that covers any entity in `group`, without reading evidence or names.
+pub(crate) fn standing_word_for(
+    conn: &Connection,
+    group: &[String],
+    groups: Option<&[Vec<String>]>,
+) -> rusqlite::Result<Option<Word>> {
+    if group.is_empty() {
+        return Ok(None);
+    }
+    let mut words = standing_words(conn)?;
+    if words.is_empty() {
+        return Ok(None);
+    }
+    words.sort_by(|a, b| bare(&a.entity).cmp(bare(&b.entity)));
+    let owned_groups;
+    let groups = match groups {
+        Some(g) => g,
+        None => {
+            owned_groups = store::machine_groups(conn)?;
+            &owned_groups
+        }
+    };
+    for word in words {
+        let covers = match groups.iter().find(|g| g.contains(&word.entity)) {
+            Some(machine) => group.iter().any(|m| machine.contains(m)),
+            None => group.iter().any(|m| m == &word.entity),
+        };
+        if covers {
+            return Ok(Some(word));
+        }
+    }
+    Ok(None)
+}
+
+/// Distinct index prefixes discovered once per `standing` call so `evidence` looks up `coverage`
+/// through `coverage_reading (reader, scope, kind)` and `assertion` through `assertion_subject
+/// (subject, predicate)` and `assertion_reading (layer, reader, scope, kind)` without scanning
+/// either table.
+struct EvidenceIndex {
+    coverage_readers: Vec<String>,
+    assertion_readers: Vec<(String, String)>,
+}
+
+impl EvidenceIndex {
+    fn read(conn: &Connection) -> rusqlite::Result<Self> {
+        let coverage_readers = conn
+            .prepare(
+                "WITH RECURSIVE r (reader) AS (
+                     SELECT * FROM (SELECT reader FROM coverage ORDER BY reader LIMIT 1)
+                     UNION ALL
+                     SELECT n.reader FROM r JOIN coverage n ON n.id = (
+                         SELECT id FROM coverage WHERE reader > r.reader ORDER BY reader LIMIT 1
+                     )
+                 )
+                 SELECT reader FROM r",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let assertion_readers = conn
+            .prepare(
+                "WITH RECURSIVE lr (layer, reader) AS (
+                     SELECT * FROM (SELECT layer, reader FROM assertion ORDER BY layer, reader LIMIT 1)
+                     UNION ALL
+                     SELECT n.layer, n.reader FROM lr JOIN assertion n ON n.id = COALESCE(
+                         (SELECT id FROM assertion WHERE layer = lr.layer AND reader > lr.reader
+                          ORDER BY layer, reader LIMIT 1),
+                         (SELECT id FROM assertion WHERE layer > lr.layer
+                          ORDER BY layer, reader LIMIT 1)
+                     )
+                 )
+                 SELECT layer, reader FROM lr WHERE reader != ?1",
+            )?
+            .query_map([resolver::READER], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Self {
+            coverage_readers,
+            assertion_readers,
+        })
+    }
+}
+
 /// Something a reader other than the resolver learned about the machine after the time: a
 /// reading of it that read something, or an assertion first made then, whether it is still
 /// made or was retracted since. A link the resolver makes later is not a sign of life, and
 /// its readings are never of a server.
 fn evidence(
     conn: &Connection,
+    index: &EvidenceIndex,
     machine: &[String],
     after: i64,
 ) -> rusqlite::Result<Option<Evidence>> {
+    let mut cov_stmt = conn.prepare(
+        "SELECT id, observed_at, reader, kind FROM coverage
+         WHERE reader = ?1 AND scope = ?2 AND completeness != 'none' AND observed_at > ?3
+         ORDER BY observed_at DESC, id DESC LIMIT 1",
+    )?;
+    let mut subj_stmt = conn.prepare(
+        "SELECT id, observed_at, reader, subject, predicate, object FROM assertion
+         WHERE subject = ?1 AND reader != ?2 AND observed_at > ?3
+         ORDER BY observed_at DESC, id DESC LIMIT 1",
+    )?;
+    let mut scope_stmt = conn.prepare(
+        "SELECT id, observed_at, reader, subject, predicate, object FROM assertion
+         WHERE layer = ?1 AND reader = ?2 AND scope = ?3 AND observed_at > ?4
+         ORDER BY observed_at DESC, id DESC LIMIT 1",
+    )?;
     for m in machine {
-        let reading = conn
-            .query_row(
-                "SELECT observed_at, reader, kind FROM coverage
-                 WHERE scope = ?1 AND completeness != 'none' AND observed_at > ?2
-                 ORDER BY observed_at DESC, id DESC LIMIT 1",
-                params![m, after],
-                |r| {
-                    Ok(Evidence {
-                        at: r.get(0)?,
-                        what: format!(
-                            "{} read {} on {}",
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                            bare(m)
-                        ),
-                    })
-                },
-            )
-            .optional()?;
-        if reading.is_some() {
-            return Ok(reading);
+        let mut best_cov: Option<(i64, i64, String, String)> = None;
+        for reader in &index.coverage_readers {
+            let cand: Option<(i64, i64, String, String)> = cov_stmt
+                .query_row(params![reader, m, after], |r| {
+                    Ok((r.get(1)?, r.get(0)?, r.get(2)?, r.get(3)?))
+                })
+                .optional()?;
+            if let Some(c) = cand
+                && best_cov.as_ref().is_none_or(|b| (c.0, c.1) > (b.0, b.1))
+            {
+                best_cov = Some(c);
+            }
         }
-        let assertion = conn
-            .query_row(
-                "SELECT observed_at, reader, subject, predicate, object FROM assertion
-                 WHERE reader != ?2 AND (subject = ?1 OR scope = ?1)
-                   AND observed_at > ?3
-                 ORDER BY observed_at DESC, id DESC LIMIT 1",
-                params![m, resolver::READER, after],
-                |r| {
-                    Ok(Evidence {
-                        at: r.get(0)?,
-                        what: format!(
-                            "{} saw {} {} {}",
-                            r.get::<_, String>(1)?,
-                            bare(&r.get::<_, String>(2)?),
-                            r.get::<_, String>(3)?,
-                            bare(&r.get::<_, String>(4)?)
-                        ),
-                    })
-                },
-            )
+        if let Some((at, _, reader, kind)) = best_cov {
+            return Ok(Some(Evidence {
+                at,
+                what: format!("{reader} read {kind} on {}", bare(m)),
+            }));
+        }
+        let read_assertion = |r: &rusqlite::Row| {
+            Ok((
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        };
+        let mut best_assert = subj_stmt
+            .query_row(params![m, resolver::READER, after], read_assertion)
             .optional()?;
-        if assertion.is_some() {
-            return Ok(assertion);
+        for (layer, reader) in &index.assertion_readers {
+            let cand = scope_stmt
+                .query_row(params![layer, reader, m, after], read_assertion)
+                .optional()?;
+            if let Some(c) = cand
+                && best_assert.as_ref().is_none_or(|b| (c.0, c.1) > (b.0, b.1))
+            {
+                best_assert = Some(c);
+            }
+        }
+        if let Some((at, _, reader, subject, predicate, object)) = best_assert {
+            return Ok(Some(Evidence {
+                at,
+                what: format!(
+                    "{reader} saw {} {predicate} {}",
+                    bare(&subject),
+                    bare(&object)
+                ),
+            }));
         }
     }
     Ok(None)
@@ -202,11 +334,39 @@ pub enum Found {
 /// The machine a name or address fits, or a full entity id. Names compare the way the
 /// resolver compares them. Nothing is guessed: a name that fits several machines is not one.
 pub fn find(conn: &Connection, name: &str) -> rusqlite::Result<Found> {
-    let mut groups = store::machine_groups(conn)?;
+    find_with(conn, name, None, None, None)
+}
+
+/// As `find`, reusing preloaded machine groups, `live_known_as` rows and standing statement
+/// entities when given, without reading statement evidence.
+pub(crate) fn find_with(
+    conn: &Connection,
+    name: &str,
+    machine_groups: Option<&[Vec<String>]>,
+    known_as: Option<&[resolver::Known]>,
+    standing_entities: Option<&[String]>,
+) -> rusqlite::Result<Found> {
+    let mut groups = match machine_groups {
+        Some(g) => g.to_vec(),
+        None => store::machine_groups(conn)?,
+    };
     // A machine no trace names any more can still have a statement to withdraw.
-    for s in standing(conn)? {
-        if !groups.iter().any(|g| g.contains(&s.word.entity)) {
-            groups.push(s.machine);
+    let owned_entities;
+    let entities = match standing_entities {
+        Some(e) => e,
+        None => {
+            let mut list: Vec<String> = conn
+                .prepare("SELECT entity FROM owner_statement WHERE withdrawn_at IS NULL")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            list.sort_by(|a, b| bare(a).cmp(bare(b)));
+            owned_entities = list;
+            &owned_entities
+        }
+    };
+    for entity in entities {
+        if !groups.iter().any(|g| g.contains(entity)) {
+            groups.push(vec![entity.clone()]);
         }
     }
     if let Some(g) = groups.iter().find(|g| g.iter().any(|m| m == name)) {
@@ -221,9 +381,17 @@ pub fn find(conn: &Connection, name: &str) -> rusqlite::Result<Found> {
             hits.push(m.clone());
         }
     }
-    for k in store::live_known_as(conn)? {
+    let owned_known;
+    let known_as = match known_as {
+        Some(k) => k,
+        None => {
+            owned_known = store::live_known_as(conn)?;
+            &owned_known
+        }
+    };
+    for k in known_as {
         if norm(&k.value) == wanted && !hits.contains(&k.entity) {
-            hits.push(k.entity);
+            hits.push(k.entity.clone());
         }
     }
     let fits: Vec<&Vec<String>> = groups
@@ -374,21 +542,65 @@ pub fn statements(
     conn: &Connection,
     now: i64,
 ) -> rusqlite::Result<crate::contract::v1::Statements> {
+    statements_with(conn, now, None, None)
+}
+
+/// As `statements`, reusing already-computed `groups` (`store::machine_groups`) and `standing`
+/// (`owner::standing`) when given.
+pub(crate) fn statements_with(
+    conn: &Connection,
+    now: i64,
+    preloaded_groups: Option<&[Vec<String>]>,
+    preloaded_standing: Option<&[Standing]>,
+) -> rusqlite::Result<crate::contract::v1::Statements> {
     use crate::contract::v1;
     use crate::known::whole;
     let this = crate::covered::this_machine(conn)?.unwrap_or_default();
-    let split = crate::beyond::split(conn, &this)?;
-    let known_as = store::live_known_as(conn)?;
+    let owned_groups;
+    let groups = match preloaded_groups {
+        Some(g) => g,
+        None => {
+            owned_groups = store::machine_groups(conn)?;
+            &owned_groups
+        }
+    };
+    // One scan of live `known_as` feeds both the names and the reading kinds that named each
+    // machine, and `standing_with` below when not preloaded.
+    let mut known_as: Vec<resolver::Known> = Vec::new();
+    let mut named_by: Vec<(String, String)> = Vec::new();
+    let mut stmt = conn.prepare(
+        "SELECT subject, object, basis, reader, kind FROM assertion
+         WHERE layer = 'live' AND predicate = 'known_as' ORDER BY subject, object",
+    )?;
+    for row in stmt.query_map([], |r| {
+        Ok((
+            resolver::Known {
+                entity: r.get(0)?,
+                value: r.get(1)?,
+                basis: r.get(2)?,
+                reader: r.get(3)?,
+            },
+            r.get::<_, String>(4)?,
+        ))
+    })? {
+        let (k, kind) = row?;
+        named_by.push((k.entity.clone(), kind));
+        known_as.push(k);
+    }
+    let owned_standing;
+    let standing = match preloaded_standing {
+        Some(s) => s,
+        None => {
+            owned_standing = standing_with(conn, Some(groups), Some(&known_as))?;
+            &owned_standing
+        }
+    };
+    let split = crate::beyond::split(conn, &this, groups, standing)?;
     let visited: Vec<String> = conn
         .prepare("SELECT DISTINCT scope FROM coverage WHERE reader = ?1 AND kind = ?2")?
         .query_map([crate::servers::READER, crate::servers::VISIT], |r| {
             r.get(0)
         })?
-        .collect::<rusqlite::Result<_>>()?;
-    // The readings that name each machine, by the kind of what they say of it.
-    let named_by: Vec<(String, String)> = conn
-        .prepare("SELECT DISTINCT subject, kind FROM assertion WHERE layer = 'live' AND predicate = 'known_as'")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let kinds = [
         (v1::MachineKind::Server, &split.servers),
@@ -464,7 +676,7 @@ pub fn statements(
         format: 1,
         answered_at: now,
         store_id: Some(store::id(conn)?),
-        statements: standing(conn)?.iter().map(statement).collect(),
+        statements: standing.iter().map(statement).collect(),
         withdrawn: withdrawn(conn)?.max(0) as u64,
         machines,
         machines_not_read,
@@ -658,5 +870,169 @@ mod tests {
             .map(|c| (c.reader.as_str(), c.scope_text.as_str(), c.observed_at))
             .collect();
         assert_eq!(not_read, [(tailnet::READER, "machine:mac", None)]);
+    }
+
+    #[test]
+    fn standing_evidence_picks_latest_reading_or_assertion_across_readers_layers_and_scope_ignoring_resolver()
+     {
+        let scratch = crate::common::Scratch::new("owner-evidence-index");
+        let mut conn = crate::store::open_or_make(&scratch.0.join("store.db")).unwrap();
+        let at = 1_900_000_000;
+        let tx = conn.transaction().unwrap();
+        for id in [
+            "machine:cov-host",
+            "machine:assert-host",
+            "machine:assert-alias",
+            "machine:gone-host",
+            "component:machine:assert-host/pkg",
+        ] {
+            crate::store::put_entity(&tx, id).unwrap();
+        }
+        // Group `assert-host` and `assert-alias` via `same_as`, and give `assert-alias` a `known_as`.
+        tx.execute(
+            "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                    source_ref, basis, observed_at, run_id)
+             VALUES ('live', 'machine:assert-alias', 'same_as', 'machine:assert-host',
+                     'resolver', 'machine:assert-host', 'machines under several names',
+                     'r', 'observed', ?1, 'run-1'),
+                    ('live', 'machine:assert-alias', 'known_as', 'alias.example',
+                     'ssh-config', 'machine:assert-host', 'ssh configuration',
+                     's', 'declared', ?1, 'run-1')",
+            [at - 10],
+        )
+        .unwrap();
+        // Make statements on `cov-host`, `assert-host` and `gone-host` at `at`.
+        for (entity, machine, said) in [
+            (
+                "machine:cov-host",
+                vec!["machine:cov-host".to_string()],
+                super::RETIRED,
+            ),
+            (
+                "machine:assert-host",
+                vec![
+                    "machine:assert-alias".to_string(),
+                    "machine:assert-host".to_string(),
+                ],
+                super::NOT_MINE,
+            ),
+            (
+                "machine:gone-host",
+                vec!["machine:gone-host".to_string()],
+                super::RETIRED,
+            ),
+        ] {
+            super::say(
+                &tx,
+                entity,
+                &machine,
+                said,
+                "invented",
+                crate::findings::Via::Command,
+                at,
+                "owner-1",
+            )
+            .unwrap();
+        }
+        // Coverage on `cov-host`: two readers after `at` at same timestamp; the second reader
+        // alphabetically (`beta-reader`) has the higher id and must win, while a newer
+        // `completeness = 'none'` reading is ignored.
+        for (reader, kind, obs, comp) in [
+            ("alpha-reader", "sweep visit", at + 5, "full"),
+            ("alpha-reader", "system packages", at + 10, "partial"),
+            ("beta-reader", "system release", at + 10, "full"),
+            ("gamma-reader", "sweep visit", at + 20, "none"),
+        ] {
+            let r = Reading {
+                reader,
+                scope: "machine:cov-host",
+                kind,
+                run_id: "run-2",
+                at: obs,
+                observed_at: obs,
+            };
+            let gap = if comp == "full" {
+                Gap::default()
+            } else {
+                Gap::of(crate::store::Cause::Failed)
+            };
+            put_coverage(&tx, &r, comp, (comp != "full").then_some("err"), &gap).unwrap();
+        }
+        // Assertions on `assert-host`:
+        // 1) `subject = machine:assert-host` at `at + 5` (live)
+        // 2) `scope = machine:assert-host` (different subject!) at `at + 10` (retracted!) -> must win
+        // 3) `resolver` assertion at `at + 50` -> must be ignored
+        tx.execute(
+            "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                    source_ref, basis, observed_at, run_id, retracted_at)
+             VALUES ('live', 'machine:assert-host', 'known_as', 'seen.example',
+                     'ssh-config', 'machine:cov-host', 'ssh configuration',
+                     's', 'declared', ?1, 'run-2', NULL),
+                    ('retracted', 'component:machine:assert-host/pkg', 'part_of', 'machine:assert-host',
+                     'servers', 'machine:assert-host', 'system packages',
+                     's', 'observed', ?2, 'run-2', ?2),
+                    ('live', 'machine:assert-host', 'same_as', 'machine:assert-alias',
+                     'resolver', 'machine:assert-host', 'machines under several names',
+                     'r', 'observed', ?3, 'run-3', NULL)",
+            rusqlite::params![at + 5, at + 10, at + 50],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let standing = super::standing(&conn).unwrap();
+        let cov = standing.iter().find(|s| s.name() == "cov-host").unwrap();
+        let cov_seen = cov.seen.as_ref().unwrap();
+        assert_eq!(cov_seen.at, at + 10);
+        assert_eq!(cov_seen.what, "beta-reader read system release on cov-host");
+
+        let ass = standing.iter().find(|s| s.name() == "assert-host").unwrap();
+        let ass_seen = ass.seen.as_ref().unwrap();
+        assert_eq!(ass_seen.at, at + 10);
+        assert_eq!(
+            ass_seen.what,
+            "servers saw component:machine:assert-host/pkg part_of assert-host"
+        );
+
+        let gone = standing.iter().find(|s| s.name() == "gone-host").unwrap();
+        assert!(gone.seen.is_none());
+
+        // `find` locates a machine known only from its standing statement, and one by `known_as`.
+        match super::find(&conn, "gone-host").unwrap() {
+            super::Found::One(id, group) => {
+                assert_eq!(id, "machine:gone-host");
+                assert_eq!(group, ["machine:gone-host"]);
+            }
+            other => panic!(
+                "expected gone-host, got {}",
+                matches!(other, super::Found::Unknown)
+            ),
+        }
+        match super::find(&conn, "alias.example").unwrap() {
+            super::Found::One(id, _) => assert_eq!(id, "machine:assert-alias"),
+            _ => panic!("expected alias.example to match assert-alias"),
+        }
+
+        // `standing_word_for` matches via a grouped entity, matches a gone entity not in `groups`,
+        // and returns None for an empty group or an unrelated entity.
+        assert!(
+            super::standing_word_for(&conn, &[], None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            super::standing_word_for(&conn, &["machine:other".to_string()], None)
+                .unwrap()
+                .is_none()
+        );
+        let w = super::standing_word_for(&conn, &["machine:assert-alias".to_string()], None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(w.entity, "machine:assert-host");
+        assert_eq!(w.said, super::NOT_MINE);
+        let gw = super::standing_word_for(&conn, &["machine:gone-host".to_string()], None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(gw.entity, "machine:gone-host");
+        assert_eq!(gw.said, super::RETIRED);
     }
 }
