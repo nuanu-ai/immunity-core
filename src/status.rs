@@ -1391,17 +1391,18 @@ fn by_rule(all: &[findings::Item]) -> Vec<crate::contract::v1::RuleCount> {
         /// The short title the group is shown by: its findings' own, or, when they differ, the
         /// rule's general one. Only the response layer's findings carry two sets of words under
         /// one rule (`verdict::words`), and a count of both must not say what holds for one.
-        short: &'static str,
+        short: &'a str,
         worst: Option<&'static str>,
         count: usize,
         urgent: usize,
     }
+    let verdict_short = crate::verdict::WORDS.short;
     let mut groups: Vec<Group> = Vec::new();
     for i in all {
         match groups.iter_mut().find(|g| g.first.rule == i.rule) {
             Some(g) => {
-                if i.words.short != g.short {
-                    g.short = crate::verdict::WORDS.short;
+                if i.words.short.as_ref() != g.short {
+                    g.short = verdict_short.as_ref();
                 }
                 if rank(i.severity) > rank(g.worst) {
                     g.worst = i.severity;
@@ -1411,7 +1412,7 @@ fn by_rule(all: &[findings::Item]) -> Vec<crate::contract::v1::RuleCount> {
             }
             None => groups.push(Group {
                 first: i,
-                short: i.words.short,
+                short: i.words.short.as_ref(),
                 worst: i.severity,
                 count: 1,
                 urgent: usize::from(i.urgent()),

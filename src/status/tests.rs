@@ -204,7 +204,7 @@ fn grouped_count_counts_each_group_once_for_both_total_and_urgent_counts() {
             last_seen_run: "run-1".into(),
             checkout: checkout.map(str::to_string),
             project_gone_at: None,
-            words: findings::rules()[0].words,
+            words: findings::rules()[0].words.clone(),
             value: None,
             place: None,
             thing: None,
@@ -275,6 +275,52 @@ fn grouped_count_counts_each_group_once_for_both_total_and_urgent_counts() {
         .collect();
     assert_eq!(grouped_count(urgent_group.iter()), 1);
     assert_eq!(grouped_count(urgent_group.iter().filter(|i| i.urgent())), 1);
+}
+
+#[test]
+fn by_rule_falls_back_to_general_verdict_short_title_only_when_group_titles_differ() {
+    let make = |id: &str, rule: &str, words: findings::Words| findings::Item {
+        id: id.into(),
+        kind: crate::verdict::KIND,
+        rule: rule.into(),
+        technique: None,
+        severity: Some("high"),
+        confidence: Some("high"),
+        state: "open".into(),
+        change: None,
+        first_seen: Some(1),
+        last_seen: Some(1),
+        first_seen_run: "run-1".into(),
+        last_seen_run: "run-1".into(),
+        checkout: None,
+        project_gone_at: None,
+        words,
+        value: None,
+        place: None,
+        thing: None,
+        about: format!("about:{id}"),
+        answer: None,
+        verdicts: None,
+        subject: None,
+    };
+    let same = vec![
+        make("v1", crate::verdict::RULE, crate::verdict::WORDS_EVENT_GONE),
+        make("v2", crate::verdict::RULE, crate::verdict::WORDS_EVENT_GONE),
+    ];
+    let counts = by_rule(&same);
+    assert_eq!(counts.len(), 1);
+    assert_eq!(
+        counts[0].short_title,
+        crate::verdict::WORDS_EVENT_GONE.short.as_ref()
+    );
+
+    let mixed = vec![
+        make("v1", crate::verdict::RULE, crate::verdict::WORDS_EVENT_GONE),
+        make("v2", crate::verdict::RULE, crate::verdict::WORDS),
+    ];
+    let counts = by_rule(&mixed);
+    assert_eq!(counts.len(), 1);
+    assert_eq!(counts[0].short_title, crate::verdict::WORDS.short.as_ref());
 }
 
 #[test]

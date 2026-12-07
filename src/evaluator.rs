@@ -39,8 +39,8 @@ use crate::events;
 use crate::store;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -49,6 +49,13 @@ use std::time::{Duration, Instant};
 /// promise for an event is one to two seconds. A look at a log that did not grow is a listing of
 /// its folder.
 pub const TICK: Duration = Duration::from_secs(1);
+/// The longest wait between retries when opening or writing the store keeps failing: doubles
+/// from `TICK` (1 s, 2 s, 4 s, 8 s, 16 s, 32 s) up to one minute. Once a minute keeps a full or
+/// broken Mac quiet instead of retrying on every arriving event, matches the watcher's own minute
+/// cadence (`watch::ALIVE`), and recovers within a minute once space or write access returns. The
+/// event log is trimmed by size as well as age (by a job that runs every 600 seconds), so a line
+/// can be trimmed before a waiting evaluator reads it; the core counts that as a loss.
+const RETRY_MAX: Duration = Duration::from_secs(60);
 /// How long matches that keep coming are gathered before they are written. The first match of a
 /// quiet spell is written at once. Measured on the prototype of this design with 3,000 lines a
 /// second of which 100 matched: a line known 0.19 ms after it was written at the median and
@@ -92,12 +99,16 @@ pub struct Read {
 /// since when it finds the store held, `0` when it does not, each in milliseconds since it started, plus one.
 struct Shared {
     stop: AtomicBool,
+    stopping: Mutex<bool>,
+    wake: Condvar,
     store_replaced: AtomicBool,
     advanced: AtomicU64,
     waiting: AtomicU64,
     /// Since when, under the run lock, it finds the store held by a writer outside Immunity Core.
     held: AtomicU64,
     started: Instant,
+    #[cfg(test)]
+    attempts: AtomicU64,
 }
 
 impl Shared {
@@ -113,6 +124,45 @@ impl Shared {
         let at = at.load(Ordering::SeqCst);
         (at > 0).then(|| Duration::from_millis(self.now().saturating_sub(at)))
     }
+
+    fn request_stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let mut stopped = self.stopping.lock().unwrap_or_else(PoisonError::into_inner);
+        *stopped = true;
+        self.wake.notify_all();
+    }
+
+    /// Waits for `delay` without letting file-system events cut it short; a stop ends it at once.
+    /// Returns `true` when stopped.
+    fn sleep_or_stop(&self, delay: Duration) -> bool {
+        let deadline = Instant::now() + delay;
+        let mut stopped = self.stopping.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*stopped {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            let (guard, _) = self
+                .wake
+                .wait_timeout(stopped, left)
+                .unwrap_or_else(PoisonError::into_inner);
+            stopped = guard;
+        }
+        true
+    }
+}
+
+/// Retry delay after `failures` consecutive failures (0 for the first): doubles from `base` up
+/// to `max`.
+fn retry_delay(failures: u32, base: Duration, max: Duration) -> Duration {
+    let mut delay = base.min(max);
+    for _ in 0..failures {
+        if delay >= max {
+            return max;
+        }
+        delay = delay.saturating_mul(2).min(max);
+    }
+    delay
 }
 
 /// The evaluator's thread, for the watcher's loop.
@@ -134,11 +184,15 @@ impl Evaluator {
     ) -> std::io::Result<Evaluator> {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
+            stopping: Mutex::new(false),
+            wake: Condvar::new(),
             store_replaced: AtomicBool::new(false),
             advanced: AtomicU64::new(1),
             waiting: AtomicU64::new(0),
             held: AtomicU64::new(0),
             started: Instant::now(),
+            #[cfg(test)]
+            attempts: AtomicU64::new(0),
         });
         let theirs = shared.clone();
         let mut bytes = [0u8; 8];
@@ -193,7 +247,7 @@ impl Evaluator {
     /// Asks it to stop and waits for it: it stops between two transactions, at its next wake,
     /// within `TICK` or one wait for the store's lock.
     pub fn stop(&mut self) {
-        self.shared.stop.store(true, Ordering::SeqCst);
+        self.shared.request_stop();
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -226,7 +280,8 @@ fn run(
         say(Some("the evaluator could not make a kqueue".into()));
         return;
     };
-    // A store that cannot be opened is a failed reading, tried again at every tick.
+    // A store that cannot be opened is a failed reading, retried on a growing delay.
+    let mut failures = 0u32;
     let mut reader = loop {
         if shared.stop.load(Ordering::SeqCst) {
             return;
@@ -237,10 +292,15 @@ fn run(
                 if !say(Some(why)) {
                     return;
                 }
-                kq.wait(TICK);
+                let delay = retry_delay(failures, TICK, RETRY_MAX);
+                failures = failures.saturating_add(1);
+                if shared.sleep_or_stop(delay) {
+                    return;
+                }
             }
         }
     };
+    failures = 0;
     reader.by_evaluator(id);
     let mut watch = Watched::default();
     let mut look = true;
@@ -267,11 +327,17 @@ fn run(
         let matched = reader.matched() > 0 && last_match.is_none_or(|t| t.elapsed() >= GROUP);
         let idle = reader.owed() && (last_write.elapsed() >= IDLE || reader.more());
         if (matched || idle || conclude) && !reader.holds_back() {
+            #[cfg(test)]
+            shared.attempts.fetch_add(1, Ordering::SeqCst);
             let wrote = write(store, store_id, &mut reader, now, &run_id, conclude, shared);
             let (out, level) = match wrote {
-                Ok(Some(written)) => written,
+                Ok(Some(written)) => {
+                    failures = 0;
+                    written
+                }
                 // Another reader read since: the store's frontier is taken and read on from.
                 Ok(None) => {
+                    failures = 0;
                     look = true;
                     continue;
                 }
@@ -281,7 +347,11 @@ fn run(
                         return;
                     }
                     reader.forget();
-                    kq.wait(TICK);
+                    let delay = retry_delay(failures, TICK, RETRY_MAX);
+                    failures = failures.saturating_add(1);
+                    if shared.sleep_or_stop(delay) {
+                        return;
+                    }
                     look = true;
                     continue;
                 }
@@ -917,11 +987,14 @@ mod tests {
         let of = |started: Instant, advanced: Duration, waiting: Option<Duration>| {
             let shared = Arc::new(Shared {
                 stop: AtomicBool::new(false),
+                stopping: Mutex::new(false),
+                wake: Condvar::new(),
                 store_replaced: AtomicBool::new(false),
                 advanced: AtomicU64::new(advanced.as_millis() as u64 + 1),
                 waiting: AtomicU64::new(waiting.map_or(0, |w| w.as_millis() as u64 + 1)),
                 held: AtomicU64::new(0),
                 started,
+                attempts: AtomicU64::new(0),
             });
             Evaluator {
                 handle: None,
@@ -975,6 +1048,228 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM finding", [], |r| r.get(0))
             .unwrap();
         assert_eq!(findings, 0);
+        drop(dir);
+    }
+
+    #[test]
+    fn retry_delay_doubles_with_each_failure_up_to_the_ceiling() {
+        let got: Vec<Duration> = (0..9).map(|n| retry_delay(n, TICK, RETRY_MAX)).collect();
+        assert_eq!(
+            got,
+            [1, 2, 4, 8, 16, 32, 60, 60, 60].map(Duration::from_secs)
+        );
+        assert_eq!(retry_delay(u32::MAX, TICK, RETRY_MAX), RETRY_MAX);
+    }
+
+    #[test]
+    fn a_failing_store_retries_on_a_growing_delay_despite_arriving_lines_stops_at_once_and_writes_once_on_recovery()
+     {
+        use crate::contract::v1;
+        use std::os::unix::fs::PermissionsExt;
+
+        let (dir, root, store) = scene("evaluator-backoff");
+        // Seed a finished check and current feeds so `immunity status` starts calm and any change
+        // to `InPart` / `Evaluator` comes solely from the evaluator falling behind.
+        {
+            let now = crate::now_secs();
+            let modified = crate::view::iso(now);
+            let mut conn = store::open(&store).unwrap();
+            let tx = conn.transaction().unwrap();
+            store::put_entity(&tx, "machine:mac").unwrap();
+            for feed in crate::osv::FEEDS {
+                tx.execute(
+                    "INSERT INTO feed_reading (source, run_id, at, outcome, entries)
+                     VALUES (?1, 'run-1', ?2, 'read', 1)",
+                    rusqlite::params![feed.source, now],
+                )
+                .unwrap();
+                tx.execute(
+                    "INSERT INTO advisory (source, id, modified, kind, summary, severity, cvss,
+                         aliases, cwe_ids, first_run, first_seen_at, written_run, written_at)
+                     VALUES (?1, 'GHSA-0000-0000-0001', ?2, 'vulnerability', 'invented', 'LOW',
+                         '[]', '[]', '[]', 'run-1', ?3, 'run-1', ?3)",
+                    rusqlite::params![feed.source, modified, now],
+                )
+                .unwrap();
+            }
+            store::journal_note(&tx, now, "run-1", "run_started", "").unwrap();
+            store::journal_note(&tx, now, "run-1", "run_finished", "").unwrap();
+            tx.commit().unwrap();
+        }
+        let (mut e, rx) = started(&store, &root);
+
+        // Hold a live watcher lock naming this evaluator and system root, as a running watcher
+        // does, so `immunity status` and `immunity matches` judge this evaluator directly.
+        let _watch_lock = store::lock_watch(&dir).unwrap().unwrap();
+        std::fs::write(
+            dir.join(store::WATCH_LOCK),
+            format!(
+                "{}\nheartbeat {} {}\nready",
+                crate::now_secs(),
+                e.id(),
+                root.display()
+            ),
+        )
+        .unwrap();
+
+        let base_attempts = e.shared.attempts.load(Ordering::SeqCst);
+
+        // Make the store refuse writes while keeping read-only queries possible.
+        let set_mode = |m| {
+            std::fs::set_permissions(&store, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        set_mode(0o444);
+
+        // Append one matching line, then keep appending quiet lines steadily while the store
+        // refuses writes: arriving lines must not cut the growing retry delay short.
+        let quiet = HIGH.replace("password", "nothing");
+        append(&root, HIGH);
+        // Wait for the first failing attempt to be reported (bounded).
+        let t_fail = Instant::now();
+        loop {
+            assert!(
+                t_fail.elapsed() < Duration::from_secs(5),
+                "evaluator never reported write failure"
+            );
+            if matches!(
+                rx.recv_timeout(Duration::from_millis(50)),
+                Ok(Said::Marked(Some(_)))
+            ) {
+                break;
+            }
+        }
+
+        let start = Instant::now();
+        let mut seq = 2u64;
+        while start.elapsed() < Duration::from_millis(2200) {
+            append(
+                &root,
+                &quiet.replace("_num\":1,", &format!("_num\":{seq},")),
+            );
+            seq += 1;
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        // In ~2.2 s with delays of 1 s then 2 s, at most 2 (or 3 with scheduling jitter) attempts
+        // can have run, even though ~80+ lines arrived in that time.
+        let during_failure = e.shared.attempts.load(Ordering::SeqCst) - base_attempts;
+        assert!(
+            (2..=3).contains(&during_failure),
+            "expected 2..=3 attempts during 2.2 s backoff, got {during_failure} with {seq} lines"
+        );
+        assert_eq!(rows(&store), 0);
+
+        // While it waits on the backoff delay with unread lines, both `immunity status` and
+        // `immunity matches` report the evaluator as behind (`not_advancing`), never current.
+        let late = crate::now_secs() + 10;
+        let status = crate::status_answer(&store, late).unwrap();
+        let level = status.event_level.as_ref().unwrap();
+        assert_eq!(
+            (level.evaluator_state, level.evaluator_behind),
+            (
+                Some(v1::EvaluatorState::Behind as i32),
+                Some(v1::BehindReason::NotAdvancing as i32)
+            )
+        );
+        assert_eq!(status.headline, v1::Headline::InPart as i32);
+        assert!(
+            status
+                .headline_because
+                .contains(&(v1::HeadlineBecause::Evaluator as i32))
+        );
+        let matched = crate::matches::read_with(
+            crate::sigma::Rules::shipped(),
+            &crate::matches::MatchesArgs {
+                store: store.clone(),
+                form: crate::answer::Form::Json,
+                after: None,
+                limit: crate::matches::LIMIT,
+                single: false,
+                system_root: root.clone(),
+            },
+            late,
+        )
+        .ok()
+        .unwrap();
+        let evaluated = matched.evaluated.as_ref().unwrap();
+        assert_eq!(
+            (evaluated.state, evaluated.behind),
+            (
+                v1::EvaluatorState::Behind as i32,
+                v1::BehindReason::NotAdvancing as i32
+            )
+        );
+
+        // Restore write access: the next retry commits the pending match exactly once and resets
+        // the backoff delay.
+        set_mode(0o644);
+        let t_recover = Instant::now();
+        while rows(&store) == 0 {
+            assert!(
+                t_recover.elapsed() < Duration::from_secs(5),
+                "match was not written after writes returned"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Give any in-flight work a moment and confirm the match was recorded once, not repeated.
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(rows(&store), 1);
+
+        // After recovery, the delay is back to `TICK` (1 s): a new failure retries after ~1 s
+        // rather than ~4 s, and asking the evaluator to stop during the subsequent 2 s wait ends
+        // the wait at once.
+        let after_recover = e.shared.attempts.load(Ordering::SeqCst);
+        set_mode(0o444);
+        append(&root, &HIGH.replace("_num\":1,", &format!("_num\":{seq},")));
+        let t_second = Instant::now();
+        while e.shared.attempts.load(Ordering::SeqCst) < after_recover + 2 {
+            assert!(
+                t_second.elapsed() < Duration::from_millis(2500),
+                "delay did not reset to TICK after success (elapsed {:?})",
+                t_second.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Now it is sleeping in its 2 s wait after the second consecutive failure: stop must end
+        // the wait at once, far faster than the 2 s delay.
+        let t_stop = Instant::now();
+        e.stop();
+        assert!(e.finished());
+        assert!(
+            t_stop.elapsed() < Duration::from_millis(500),
+            "stop waited for backoff: {:?}",
+            t_stop.elapsed()
+        );
+        set_mode(0o644);
+        drop(dir);
+    }
+
+    #[test]
+    fn stopping_while_waiting_to_open_a_refused_store_ends_the_wait_at_once() {
+        let dir = crate::common::Scratch::new("evaluator-open-stop");
+        let root = dir.join("root");
+        std::fs::create_dir_all(root.join(events::LOG)).unwrap();
+        let missing = dir.join("missing.db");
+        let (tx, rx) = mpsc::channel();
+        let mut e = Evaluator::start(
+            missing,
+            "00000000000000000000000000000000".into(),
+            root,
+            Duration::from_secs(10),
+            move |said| tx.send(said).is_ok(),
+        )
+        .unwrap();
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Ok(Said::Marked(Some(_)))
+        ));
+        let t = Instant::now();
+        e.stop();
+        assert!(e.finished());
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "stop waited for retry delay: {:?}",
+            t.elapsed()
+        );
         drop(dir);
     }
 }

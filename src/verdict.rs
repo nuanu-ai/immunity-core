@@ -77,19 +77,20 @@ pub const PREFIX: &str = "verdict.suspicious:";
 pub const KIND: &str = "verdict of the response layer";
 /// The core's words for a finding of `RULE`. What it is about is beside them: the rule's title
 /// and the thing.
-pub const WORDS: Words = Words {
-    title: "The response layer judged something on this Mac suspicious.",
-    short: "Judged suspicious by the response layer",
-    meaning: "Another program that runs Immunity Core, the response layer, looked into what a rule found here and judged it suspicious. The rule and the thing are named with this finding; the reason is the response layer's own, quoted.",
-    advice: "Read its reason and look at what it is about. Mark this finding seen once you have. Immunity Core's own finding about the same thing, if there is one, keeps an answer of its own; one answer that names both answers both.",
-};
+pub const WORDS: Words = Words::fixed(
+    "The response layer judged something on this Mac suspicious.",
+    "Judged suspicious by the response layer",
+    "Another program that runs Immunity Core, the response layer, looked into what a rule found here and judged it suspicious. The rule and the thing are named with this finding; the reason is the response layer's own, quoted.",
+    "Read its reason and look at what it is about. Mark this finding seen once you have. Immunity Core's own finding about the same thing, if there is one, keeps an answer of its own; one answer that names both answers both.",
+);
 /// The core's words for an occurrence raised by a verdict whose line had left the log
 /// (`event_gone`): the response layer names a match Immunity Core could no longer check.
-pub const WORDS_EVENT_GONE: Words = Words {
-    short: "Judged suspicious, event not checked",
-    meaning: "Another program that runs Immunity Core, the response layer, judged suspicious a match of this rule whose event is no longer in the event log, so Immunity Core could not read that event again or check that the rule matched it. The rule and the thing are named with this finding; the reason is the response layer's own, quoted.",
-    ..WORDS
-};
+pub const WORDS_EVENT_GONE: Words = Words::fixed(
+    "The response layer judged something on this Mac suspicious.",
+    "Judged suspicious, event not checked",
+    "Another program that runs Immunity Core, the response layer, judged suspicious a match of this rule whose event is no longer in the event log, so Immunity Core could not read that event again or check that the rule matched it. The rule and the thing are named with this finding; the reason is the response layer's own, quoted.",
+    "Read its reason and look at what it is about. Mark this finding seen once you have. Immunity Core's own finding about the same thing, if there is one, keeps an answer of its own; one answer that names both answers both.",
+);
 
 /// The core's words for a finding of `RULE`, by the verdict that raised its occurrence.
 pub fn words(verdicts: Option<&Summary>) -> Words {

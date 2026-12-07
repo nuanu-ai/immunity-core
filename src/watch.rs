@@ -32,8 +32,10 @@
 //! either seen by the reading or brings an event and a reading after it. No event id is kept.
 //!
 //! Threads. The main thread owns the store, the stream and stdout. FSEvents calls back on its
-//! own queue and only sends a batch into a channel; a signal handler only writes one byte into
-//! a pipe, and a thread waiting on that pipe sends `Stop`. Nothing else is shared.
+//! own queue, attributes each batch against the watched places into a bounded pending set, and
+//! sends at most one wake into the channel until the main loop drains it; a signal handler only
+//! writes one byte into a pipe, and a thread waiting on that pipe sends `Stop`. Nothing else is
+//! shared.
 //!
 //! Output: one JSON object per line on stdout, flushed at once, and nothing else there. Every
 //! line has `format`, `event` and `at`, and its fields flat beside them:
@@ -105,6 +107,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -281,9 +284,110 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<WatchArgs, String> 
 }
 
 enum Msg {
-    Events(fsevents::Batch),
+    Events,
     Evaluated(crate::evaluator::Said),
     Stop,
+}
+
+/// What watched readings have pending file-system changes: none yet, a set of readings attributed
+/// from `targets` (so never more entries than there are watched places), or every place (an
+/// unattributable report, dropped or coalesced events, or a full reading).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Changed {
+    #[default]
+    None,
+    Readings(BTreeSet<Reading>),
+    EveryPlace,
+}
+
+impl Changed {
+    fn and(self, other: Changed) -> Changed {
+        match (self, other) {
+            (Changed::None, x) | (x, Changed::None) => x,
+            (Changed::Readings(mut a), Changed::Readings(b)) => {
+                a.extend(b);
+                Changed::Readings(a)
+            }
+            _ => Changed::EveryPlace,
+        }
+    }
+}
+
+struct PendingState {
+    targets: Vec<(PathBuf, Reading)>,
+    changed: Changed,
+    times: Option<(Instant, Instant)>,
+    notified: bool,
+}
+
+/// Bounded accumulator of file-system reports, updated on FSEvents' callback thread. Every batch
+/// is attributed to watched readings where it is produced, so memory is bounded by the number of
+/// distinct watched readings (at most the number of watched places) and at most one `Msg::Events`
+/// wake sits in the channel while the watcher is busy.
+struct Pending {
+    state: Mutex<PendingState>,
+    tx: Sender<Msg>,
+}
+
+impl Pending {
+    fn new(tx: Sender<Msg>) -> Pending {
+        Pending {
+            state: Mutex::new(PendingState {
+                targets: Vec::new(),
+                changed: Changed::None,
+                times: None,
+                notified: false,
+            }),
+            tx,
+        }
+    }
+
+    /// Replaces the watched targets used for attribution. Any pending partial set was attributed
+    /// under the previous targets and is promoted to `EveryPlace` so nothing can be missed.
+    fn set_targets(&self, targets: Vec<(PathBuf, Reading)>) {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if s.targets != targets {
+            s.targets = targets;
+            if matches!(s.changed, Changed::Readings(_)) {
+                s.changed = Changed::EveryPlace;
+            }
+        }
+    }
+
+    fn record(&self, batch: fsevents::Batch) {
+        self.record_at(batch, Instant::now());
+    }
+
+    fn record_at(&self, batch: fsevents::Batch, now: Instant) {
+        if batch.events == 0 {
+            return;
+        }
+        let notify = {
+            let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            s.times = Some(match s.times {
+                Some((first, last)) => (first, now.max(last)),
+                None => (now, now),
+            });
+            if s.changed != Changed::EveryPlace {
+                let next = attribute(&s.targets, &batch.at);
+                s.changed = std::mem::take(&mut s.changed).and(next);
+            }
+            let notify = !s.notified;
+            s.notified = true;
+            notify
+        };
+        if notify {
+            let _ = self.tx.send(Msg::Events);
+        }
+    }
+
+    fn take(&self) -> Option<(Changed, Instant, Instant)> {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        s.notified = false;
+        let (first, last) = s.times.take()?;
+        let changed = std::mem::take(&mut s.changed);
+        Some((changed, first, last))
+    }
 }
 
 /// Set once SIGTERM or SIGINT arrives; a reading waiting for the run lock gives up on it.
@@ -375,10 +479,12 @@ pub fn watch(args: &WatchArgs) -> ExitCode {
     } else {
         None
     };
+    let pending = Arc::new(Pending::new(tx.clone()));
     let mut w = Watcher {
         args,
         folder,
         tx,
+        pending,
         streams: Vec::new(),
         wanted: Vec::new(),
         targets: Vec::new(),
@@ -488,6 +594,7 @@ struct Watcher<'a> {
     args: &'a WatchArgs,
     folder: PathBuf,
     tx: Sender<Msg>,
+    pending: Arc<Pending>,
     streams: Vec<fsevents::Stream>,
     /// The paths asked for, FSEvents refusing some or not.
     wanted: Vec<PathBuf>,
@@ -895,7 +1002,7 @@ fn stalled(rx: mpsc::Receiver<()>, timeout: Duration) -> bool {
 struct Due {
     first: Instant,
     at: Instant,
-    changed: Where,
+    changed: Changed,
 }
 
 impl Watcher<'_> {
@@ -903,6 +1010,7 @@ impl Watcher<'_> {
     /// problem lines.
     fn subscribe(&mut self) -> Result<Vec<Value>, String> {
         let (wanted, targets, left) = self.derive().map_err(|e| e.to_string())?;
+        self.pending.set_targets(targets.clone());
         self.targets = targets;
         self.start(wanted)?;
         Ok(self.left_unwatched(left))
@@ -933,11 +1041,10 @@ impl Watcher<'_> {
     /// Starts a stream on `wanted` in place of the one running, if any. The paths FSEvents
     /// refuses are not watched; a look tells them by `fsevents::refuses`.
     fn start(&mut self, wanted: Vec<PathBuf>) -> Result<(), String> {
-        let deliver = || -> fsevents::Deliver {
-            let tx = self.tx.clone();
-            Box::new(move |b: fsevents::Batch| {
-                let _ = tx.send(Msg::Events(b));
-            })
+        let pending = self.pending.clone();
+        let deliver = move || -> fsevents::Deliver {
+            let pending = pending.clone();
+            Box::new(move |b: fsevents::Batch| pending.record(b))
         };
         let refs: Vec<&Path> = wanted.iter().map(PathBuf::as_path).collect();
         let (streams, refused) = fsevents::Stream::start_all(&refs, LATENCY, &deliver)?;
@@ -1020,22 +1127,12 @@ impl Watcher<'_> {
                         return;
                     }
                 }
-                Ok(Msg::Events(b)) if b.events > 0 => {
-                    let now = Instant::now();
-                    due = Some(match due {
-                        None => Due {
-                            first: now,
-                            at: now + QUIET,
-                            changed: b.at,
-                        },
-                        Some(d) => Due {
-                            at: (now + QUIET).min(d.first + MOST_WAIT),
-                            first: d.first,
-                            changed: d.changed.and(b.at),
-                        },
-                    });
+                Ok(Msg::Events) => {
+                    if let Some((changed, first, last)) = self.pending.take() {
+                        due = Some(merge_due(due, changed, first, last));
+                    }
                 }
-                Ok(Msg::Events(_)) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {}
             }
             if self.orphaned() {
                 return;
@@ -1063,7 +1160,7 @@ impl Watcher<'_> {
                         due = Some(Due {
                             first: now,
                             at: now + RETRY,
-                            changed: Where::Anywhere,
+                            changed: Changed::EveryPlace,
                         });
                     }
                 }
@@ -1165,6 +1262,7 @@ impl Watcher<'_> {
         // the way to it, outside every watched place, was turned, nothing watched need have
         // been written: every place is owed, and read at this look.
         self.owed |= targets != self.targets;
+        self.pending.set_targets(targets.clone());
         self.targets = targets;
         let moved = wanted != self.wanted;
         if moved {
@@ -1177,8 +1275,8 @@ impl Watcher<'_> {
     /// the changes are in, or of every place where that cannot be told. `None` when the watcher
     /// was stopped, or orphaned, while it waited for the run lock. The counts are of this
     /// reading, the baseline counting as nothing new.
-    fn read(&mut self, changed: &Where) -> Result<Option<Value>, Box<dyn Error>> {
-        let only = to_read(&self.targets, changed, self.read_everything);
+    fn read(&mut self, changed: &Changed) -> Result<Option<Value>, Box<dyn Error>> {
+        let only = to_read(changed, self.read_everything);
         let Some(_lock) = self.lock_for(READ)? else {
             return Ok(None);
         };
@@ -1887,18 +1985,46 @@ fn places(
     out
 }
 
+/// Attributes a file-system report to the readings its paths are in, or `Changed::EveryPlace`
+/// when FSEvents cannot say where changes are, no path was named, or any path is in no reading's
+/// place.
+fn attribute(targets: &[(PathBuf, Reading)], changed: &Where) -> Changed {
+    match changed {
+        // No path is no place named: every place is read, never none.
+        Where::Paths(paths) if !paths.is_empty() => match touched(targets, paths) {
+            Some(readings) => Changed::Readings(readings),
+            None => Changed::EveryPlace,
+        },
+        _ => Changed::EveryPlace,
+    }
+}
+
 /// What a reading of changes `changed` reads: the readings they are in, or every place
 /// (`None`) until this watcher has read every place once, when FSEvents cannot say where they
 /// are, and when one of their paths is in no reading's place.
-fn to_read(
-    targets: &[(PathBuf, Reading)],
-    changed: &Where,
-    read_everything: bool,
-) -> Option<BTreeSet<Reading>> {
+fn to_read(changed: &Changed, read_everything: bool) -> Option<BTreeSet<Reading>> {
     match changed {
-        // No path is no place named: every place is read, never none.
-        Where::Paths(paths) if read_everything && !paths.is_empty() => touched(targets, paths),
+        Changed::Readings(readings) if read_everything && !readings.is_empty() => {
+            Some(readings.clone())
+        }
         _ => None,
+    }
+}
+
+/// Combines newly drained changes into the pending reading deadline, keeping the quiet period
+/// and the ceiling `MOST_WAIT` from when the first change arrived.
+fn merge_due(due: Option<Due>, changed: Changed, first: Instant, last: Instant) -> Due {
+    match due {
+        None => Due {
+            first,
+            at: (last + QUIET).min(first + MOST_WAIT),
+            changed,
+        },
+        Some(d) => Due {
+            at: (last.max(d.first) + QUIET).min(d.first + MOST_WAIT),
+            first: d.first,
+            changed: d.changed.and(changed),
+        },
     }
 }
 
@@ -1907,7 +2033,7 @@ fn every_place(now: Instant) -> Due {
     Due {
         first: now,
         at: now,
-        changed: Where::Anywhere,
+        changed: Changed::EveryPlace,
     }
 }
 
@@ -3019,10 +3145,13 @@ mod tests {
             Heartbeat::start(lock, crate::now_secs(), &args.system_root, STALLED).unwrap();
         heartbeat.read().unwrap();
         heartbeat.caught_up().unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let pending = Arc::new(Pending::new(tx.clone()));
         let mut w = Watcher {
             args,
             folder: crate::home(&args.store),
-            tx: mpsc::channel().0,
+            tx,
+            pending,
             streams: Vec::new(),
             wanted: Vec::new(),
             targets: Vec::new(),
@@ -3048,6 +3177,7 @@ mod tests {
             held_said: false,
         };
         (w.wanted, w.targets, _) = w.derive().unwrap();
+        w.pending.set_targets(w.targets.clone());
         w
     }
 
@@ -3190,7 +3320,7 @@ mod tests {
             libc::close(ends[0]);
             libc::dup2(ends[1], 1);
             libc::close(ends[1]);
-            let read = w.read(&Where::Anywhere);
+            let read = w.read(&Changed::EveryPlace);
             libc::dup2(saved, 1);
             libc::close(saved);
             read
@@ -3213,7 +3343,7 @@ mod tests {
         conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
         // The look at what to watch reads the store: each waits out the five seconds.
         for _ in 0..2 {
-            assert!(is_skip(&*w.read(&Where::Anywhere).unwrap_err()));
+            assert!(is_skip(&*w.read(&Changed::EveryPlace).unwrap_err()));
         }
         conn.execute_batch("ROLLBACK").unwrap();
         assert!(!watching_live(&dir));
@@ -3233,11 +3363,11 @@ mod tests {
         let kept = dir.join("kept.db");
         std::fs::rename(&args.store, &kept).unwrap();
         std::fs::write(&args.store, "invented notes, not a store\n").unwrap();
-        assert!(!is_skip(&*w.read(&Where::Anywhere).unwrap_err()));
+        assert!(!is_skip(&*w.read(&Changed::EveryPlace).unwrap_err()));
         assert!(w.standing.contains(READ) && w.heartbeat.unrecorded.contains_key(READ));
         assert!(!watching_live(&dir));
         std::fs::rename(&kept, &args.store).unwrap();
-        assert!(w.read(&Where::Anywhere).unwrap().is_some());
+        assert!(w.read(&Changed::EveryPlace).unwrap().is_some());
         assert!(!w.standing.contains(READ));
         assert!(watching_live(&dir));
         drop(w);
@@ -3814,7 +3944,7 @@ mod tests {
     #[test]
     fn a_change_reads_again_only_the_readings_its_path_is_in() {
         let t = targets();
-        let read = |paths: &[&str]| to_read(&t, &at(paths), true);
+        let read = |paths: &[&str]| to_read(&attribute(&t, &at(paths)), true);
         let autostart = reading("machine:mac", watched::AUTOSTART_KIND);
         let profiles = reading("machine:mac", watched::PROFILE_KIND);
         let hooks = reading("checkout:machine:mac/dev/app", watched::HOOK_KIND);
@@ -3847,14 +3977,199 @@ mod tests {
             &["/h/.zshrc.swp"],
             &["/h/.zshrc", "/h/Documents/x"],
         ] {
-            assert_eq!(to_read(&t, &at(paths), true), None, "{paths:?}");
+            assert_eq!(to_read(&attribute(&t, &at(paths)), true), None, "{paths:?}");
         }
         // Events FSEvents dropped or coalesced.
-        assert_eq!(to_read(&t, &Where::Anywhere, true), None);
-        // No path at all: never a reading of nothing.
-        assert_eq!(to_read(&t, &Where::default(), true), None);
+        assert_eq!(to_read(&attribute(&t, &Where::Anywhere), true), None);
+        // No path at all: never a reading of nothing, and marks every place even after a partial one.
+        assert_eq!(attribute(&t, &Where::default()), Changed::EveryPlace);
+        assert_eq!(to_read(&attribute(&t, &Where::default()), true), None);
         // The watcher's first reading, and every one until a reading of every place succeeds.
-        assert_eq!(to_read(&t, &at(&["/h/.zshrc"]), false), None);
+        assert_eq!(to_read(&attribute(&t, &at(&["/h/.zshrc"])), false), None);
+    }
+
+    #[test]
+    fn pending_last_time_never_moves_back() {
+        let (tx, _rx) = mpsc::channel();
+        let pending = Pending::new(tx);
+        let earlier = Instant::now();
+        let later = earlier + Duration::from_secs(2);
+        let batch = || fsevents::Batch {
+            events: 1,
+            at: Where::Anywhere,
+        };
+        pending.record_at(batch(), later);
+        pending.record_at(batch(), earlier);
+        let (_, first, last) = pending.take().unwrap();
+        assert_eq!((first, last), (later, later));
+    }
+
+    #[test]
+    fn more_reports_than_watched_places_stay_bounded_and_every_changed_place_is_read_again() {
+        let (dir, lock) = held("watch-bounded-reports");
+        let args = args_in(&dir);
+        let mut w = ready(&args, &lock);
+        let (tx, rx) = mpsc::channel();
+        w.pending = Arc::new(Pending::new(tx));
+        w.pending.set_targets(w.targets.clone());
+
+        // Establish a baseline for every watched place.
+        assert!(w.read(&Changed::EveryPlace).unwrap().is_some());
+        let zshrc = args.home.join(".zshrc");
+        let agents = args.home.join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+        let zshrc_real = std::fs::canonicalize(&args.home).unwrap().join(".zshrc");
+        let agents_real = std::fs::canonicalize(&agents).unwrap();
+
+        // Hold the run lock so the watcher cannot read while a flood of reports arrives.
+        let held_lock = store::lock_run(&args.store).unwrap().unwrap();
+        std::fs::write(&zshrc, "export A=1\n").unwrap();
+        std::fs::write(agents.join("org.example.plist"), "<plist/>").unwrap();
+
+        let place_count = w.targets.len();
+        let report_count = place_count * 10 + 50;
+        let t0 = Instant::now();
+        // An empty batch sends no wake and records nothing.
+        w.pending.record_at(
+            fsevents::Batch {
+                events: 0,
+                at: Where::Anywhere,
+            },
+            t0,
+        );
+        assert!(rx.try_recv().is_err());
+
+        for i in 0..report_count {
+            let path = if i % 2 == 0 {
+                zshrc_real.clone()
+            } else {
+                agents_real.join(format!("item-{i}.plist"))
+            };
+            w.pending.record_at(
+                fsevents::Batch {
+                    events: 1,
+                    at: Where::Paths([path].into()),
+                },
+                t0 + Duration::from_millis(i as u64),
+            );
+        }
+
+        // The channel holds at most one wake, and the pending set holds only the two changed
+        // readings (never more entries than there are watched places).
+        assert!(matches!(rx.try_recv(), Ok(Msg::Events)));
+        assert!(rx.try_recv().is_err());
+        let (changed, first, last) = w.pending.take().unwrap();
+        assert!(w.pending.take().is_none());
+        assert_eq!(first, t0);
+        assert_eq!(last, t0 + Duration::from_millis((report_count - 1) as u64));
+        let expected: BTreeSet<Reading> = [
+            reading(&this_machine(None).unwrap(), watched::PROFILE_KIND),
+            reading(&this_machine(None).unwrap(), watched::AUTOSTART_KIND),
+        ]
+        .into();
+        match &changed {
+            Changed::Readings(set) => {
+                assert!(set.len() <= place_count);
+                assert_eq!(set, &expected);
+            }
+            other => panic!("expected Readings, got {other:?}"),
+        }
+
+        // Once the watcher can read again, both changed places are read and recorded.
+        drop(held_lock);
+        let counts = w.read(&changed).unwrap().unwrap();
+        assert_eq!(counts["new"], 2, "{counts}");
+
+        // A report that cannot be attributed (or dropped events) marks every place to be read
+        // again, even when followed by attributable reports, and a fresh wake is sent after take.
+        let zprofile = args.home.join(".zprofile");
+        std::fs::write(&zprofile, "export B=2\n").unwrap();
+        w.pending.record(fsevents::Batch {
+            events: 1,
+            at: Where::Paths([PathBuf::from("/elsewhere/unattributed")].into()),
+        });
+        w.pending.record(fsevents::Batch {
+            events: 1,
+            at: Where::Paths([zshrc_real.clone()].into()),
+        });
+        assert!(matches!(rx.try_recv(), Ok(Msg::Events)));
+        assert!(rx.try_recv().is_err());
+        let (changed, _, _) = w.pending.take().unwrap();
+        assert_eq!(changed, Changed::EveryPlace);
+        assert_eq!(to_read(&changed, true), None);
+        let counts = w.read(&changed).unwrap().unwrap();
+        assert_eq!(counts["new"], 1, "{counts}");
+
+        // Updating targets while partial readings are pending promotes them to EveryPlace;
+        // keeping the same targets leaves partial readings intact.
+        w.pending.record(fsevents::Batch {
+            events: 1,
+            at: Where::Paths([zshrc_real.clone()].into()),
+        });
+        w.pending.set_targets(w.targets.clone());
+        let (unchanged, _, _) = w.pending.take().unwrap();
+        assert!(matches!(unchanged, Changed::Readings(_)));
+
+        w.pending.record(fsevents::Batch {
+            events: 1,
+            at: Where::Paths([zshrc_real].into()),
+        });
+        let mut updated = w.targets.clone();
+        updated.push((
+            PathBuf::from("/extra/place"),
+            reading("machine:mac", watched::SSH_KIND),
+        ));
+        w.pending.set_targets(updated.clone());
+        let (changed, _, _) = w.pending.take().unwrap();
+        assert_eq!(changed, Changed::EveryPlace);
+        // Changing targets when nothing is pending leaves nothing pending.
+        w.pending.set_targets(w.targets.clone());
+        assert!(w.pending.take().is_none());
+
+        // Merging drained changes preserves QUIET, caps at MOST_WAIT, and unions changed sets.
+        let r1 = reading("machine:mac", watched::PROFILE_KIND);
+        let r2 = reading("machine:mac", watched::AUTOSTART_KIND);
+        let d1 = merge_due(
+            None,
+            Changed::Readings([r1.clone()].into()),
+            t0,
+            t0 + Duration::from_millis(200),
+        );
+        assert_eq!(
+            (d1.first, d1.at),
+            (t0, t0 + Duration::from_millis(200) + QUIET)
+        );
+        let d2 = merge_due(
+            Some(d1),
+            Changed::Readings([r2.clone()].into()),
+            t0 + Duration::from_secs(6),
+            t0 + Duration::from_secs(6),
+        );
+        assert_eq!(
+            (d2.first, d2.at, d2.changed),
+            (t0, t0 + MOST_WAIT, Changed::Readings([r1, r2].into()))
+        );
+        // A late-drained event from before a retry's start still waits QUIET after the retry's start.
+        let retry = Due {
+            first: t0 + Duration::from_secs(10),
+            at: t0 + Duration::from_secs(40),
+            changed: Changed::EveryPlace,
+        };
+        let d3 = merge_due(
+            Some(retry),
+            Changed::None,
+            t0 + Duration::from_secs(5),
+            t0 + Duration::from_secs(5),
+        );
+        assert_eq!(
+            (d3.first, d3.at, d3.changed),
+            (
+                t0 + Duration::from_secs(10),
+                t0 + Duration::from_secs(10) + QUIET,
+                Changed::EveryPlace
+            )
+        );
+        drop(w);
     }
 
     #[test]

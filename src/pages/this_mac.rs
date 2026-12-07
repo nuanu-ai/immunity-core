@@ -79,8 +79,8 @@ fn told(out: &mut String, rules: &[findings::Rule]) -> Out {
         writeln!(
             out,
             "<li>{}{mark}<br><span class=\"muted\">{}</span></li>",
-            esc(r.words.title),
-            esc(r.words.meaning)
+            esc(&r.words.title),
+            esc(&r.words.meaning)
         )?;
     }
     out.push_str("</ul>\n");
@@ -895,8 +895,8 @@ mod tests {
         // says it does.
         let page = this_mac_page();
         for r in findings::rules() {
-            assert!(page.contains(&esc(r.words.title)), "{}: {page}", r.id);
-            assert!(page.contains(&esc(r.words.meaning)), "{}: {page}", r.id);
+            assert!(page.contains(&esc(&r.words.title)), "{}: {page}", r.id);
+            assert!(page.contains(&esc(&r.words.meaning)), "{}: {page}", r.id);
         }
     }
 
@@ -923,7 +923,7 @@ mod tests {
         for r in findings::rules() {
             let line = lines
                 .iter()
-                .find(|l| l.starts_with(&esc(r.words.title)))
+                .find(|l| l.starts_with(&esc(&r.words.title)))
                 .unwrap_or_else(|| panic!("{} is not on the page", r.id));
             assert_eq!(
                 line.contains(NOTIFIES),

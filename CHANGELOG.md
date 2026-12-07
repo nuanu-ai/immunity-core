@@ -6,6 +6,14 @@ Immunity Core has no numbered release yet. Entries go by the day a change reache
 
 ## Unreleased
 
+### Fixed
+
+- The watcher holds what the file system reported as a set of the watched readings that changed, with one mark for "every place" when a report was dropped or names no watched place. What it holds no longer grows while it waits behind a full check or a slow reading, and every place that changed is still read.
+- When the watcher's evaluator cannot open or write the store, it tries again on a delay that doubles from 1 s to 60 s. Arriving log lines do not cut the wait short, the first success resets the delay, and a stop ends the wait at once.
+- A full disk or an exceeded quota met as an operating-system error (`ENOSPC`, `EDQUOT`) is `disk_full` with `recovery` `free_space`, as `SQLITE_FULL` already was, where it was `io`, `folder` or `failed`. `immunity run` that meets a full disk during its check, as either of the two, now exits with code 3, `code` `store_unreadable`, `outcome` `disk_full` and `recovery` `free_space`; it exited with code 1 and `code` `run_failed`, with no `outcome` or `recovery`. `immunity view` and `immunity servers` that meet it as an operating-system error now exit the same way; they exited with code 1, `code` `command_failed` and `outcome` `failed`. The message of `disk_full` no longer says that nothing was changed, which was not true of a run that had recorded its start.
+- `immunity view` writes each page, its script and `view/made.json` to a temporary file in the same folder and renames it into place, `view/made.json` last. A run stopped in the middle leaves every page whole, old or new, and a temporary file left behind is removed by the next run. A page that is replaced keeps its permissions.
+- Showing a watched place that could not be read no longer keeps its title for the life of the process, so a watcher that runs for a long time does not grow with each such reading.
+
 ### Changed
 
 - `immunity status`, `immunity owner` and `immunity machine` take less time on a store with a long history, with the answers unchanged.

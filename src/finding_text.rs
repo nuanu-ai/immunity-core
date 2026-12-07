@@ -2378,8 +2378,12 @@ mod tests {
             let r = f.finding.as_mut().unwrap();
             (r.state, r.rule) = (state as i32, Some(rule.id.to_string()));
             (r.severity, r.confidence) = (Some(v1::Level::Critical as i32), None);
-            (f.title, f.short_title) = (rule.words.title.into(), rule.words.short.into());
-            (f.meaning, f.advice) = (rule.words.meaning.into(), rule.words.advice.into());
+            (f.title, f.short_title) =
+                (rule.words.title.into_owned(), rule.words.short.into_owned());
+            (f.meaning, f.advice) = (
+                rule.words.meaning.into_owned(),
+                rule.words.advice.into_owned(),
+            );
             (f.where_text, f.technique_text) = (at.to_string(), None);
             (f.verdicts, f.rests_on) = (None, Vec::new());
             finding(&f, &s)

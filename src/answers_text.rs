@@ -184,14 +184,19 @@ fn rule_title(screen: &Screen, rule: Option<&str>) -> String {
     };
     let published = crate::finding_answer::rule_title(rule);
     let own = crate::findings::rules()
-        .iter()
+        .into_iter()
         .find(|r| r.id == rule)
         .map(|r| r.words.short)
         .or_else(|| {
             (rule == crate::verdict::RULE || rule.starts_with(crate::verdict::PREFIX))
                 .then_some(crate::verdict::WORDS.short)
         });
-    short_title(screen, published.as_deref(), own.unwrap_or(""), rule)
+    short_title(
+        screen,
+        published.as_deref(),
+        own.as_deref().unwrap_or(""),
+        rule,
+    )
 }
 
 /// The findings that need a look, by rule as the status groups them: urgent first, then the most
