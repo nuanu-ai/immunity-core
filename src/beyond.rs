@@ -62,8 +62,14 @@ fn tailnet_only(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Said>> {
     .collect()
 }
 
-/// The machines beyond `this`, the entity of this Mac, told apart.
-pub fn split(conn: &Connection, this: &str) -> rusqlite::Result<Beyond> {
+/// The machines beyond `this`, the entity of this Mac, told apart, using already-computed
+/// `groups` (`store::machine_groups`) and `standing` (`owner::standing`).
+pub fn split(
+    conn: &Connection,
+    this: &str,
+    groups: &[Vec<String>],
+    standing: &[owner::Standing],
+) -> rusqlite::Result<Beyond> {
     let theirs = store::other_users_devices(conn)?;
     let only = tailnet_only(conn)?;
     let own = |m: &String| {
@@ -77,7 +83,6 @@ pub fn split(conn: &Connection, this: &str) -> rusqlite::Result<Beyond> {
             tailnet::system(platform.as_deref()) == tailnet::System::NotGiven
         })
     };
-    let standing = owner::standing(conn)?;
     let mut out = Beyond {
         servers: Vec::new(),
         own_devices: Vec::new(),
@@ -88,7 +93,7 @@ pub fn split(conn: &Connection, this: &str) -> rusqlite::Result<Beyond> {
             .filter_map(|(m, (_, p))| p.clone().map(|p| (m.clone(), p)))
             .collect(),
     };
-    for group in store::machine_groups(conn)? {
+    for group in groups {
         if group.iter().any(|m| m == this) {
             continue;
         }
@@ -96,15 +101,15 @@ pub fn split(conn: &Connection, this: &str) -> rusqlite::Result<Beyond> {
         if word.is_some_and(|w| w.seen.is_none()) {
             continue;
         }
-        if store::only_someone_elses(&group, &theirs) {
-            out.other_devices.push(group);
+        if store::only_someone_elses(group, &theirs) {
+            out.other_devices.push(group.clone());
         } else if group.iter().all(own) {
-            out.own_devices.push(group);
+            out.own_devices.push(group.clone());
         } else {
             if group.iter().all(not_given) {
                 out.system_not_given.push(out.servers.len());
             }
-            out.servers.push(group);
+            out.servers.push(group.clone());
         }
     }
     Ok(out)

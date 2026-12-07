@@ -696,3 +696,85 @@ fn a_further_look_that_fails_leaves_the_answer_of_the_read_before_it() {
     let failed = crate::status_answer_with(&store, now, |_| Err(std::io::Error::other("no")));
     assert!(failed.is_err());
 }
+
+#[test]
+fn no_reader_for_and_lacks_count_each_latest_lack_once_excluding_gone_entities() {
+    let dir = crate::common::Scratch::new("status-lacks-once");
+    let mut conn = store::open_or_make(&dir.join("store.db")).unwrap();
+    let now = 1_900_000_000;
+    let tx = conn.transaction().unwrap();
+    for id in [
+        "machine:mac",
+        "checkout:machine:mac/a",
+        "checkout:machine:mac/b",
+        "checkout:machine:mac/gone",
+    ] {
+        store::put_entity(&tx, id).unwrap();
+    }
+    tx.execute(
+        "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                source_ref, basis, observed_at, run_id, retracted_at)
+         VALUES ('live', 'checkout:machine:mac/a', 'located_on', 'machine:mac',
+                 'checkouts', 'machine:mac', 'checkouts under the home folder',
+                 's', 'observed', ?1, 'run-1', NULL),
+                ('live', 'checkout:machine:mac/b', 'located_on', 'machine:mac',
+                 'checkouts', 'machine:mac', 'checkouts under the home folder',
+                 's', 'observed', ?1, 'run-1', NULL),
+                ('retracted', 'checkout:machine:mac/gone', 'located_on', 'machine:mac',
+                 'checkouts', 'machine:mac', 'checkouts under the home folder',
+                 's', 'observed', ?1, 'run-1', ?1)",
+        [now],
+    )
+    .unwrap();
+    let put = |scope, lacks: &[(&'static str, Option<&str>)]| {
+        let r = store::Reading {
+            reader: crate::lockfiles::READER,
+            scope,
+            kind: crate::lockfiles::KIND,
+            run_id: "run-1",
+            at: now,
+            observed_at: now,
+        };
+        let mut gap = store::Gap::of(store::Cause::NoReader);
+        gap.lacks = lacks.iter().map(|(w, n)| store::Lack::new(w, *n)).collect();
+        store::put_coverage(&tx, &r, "partial", Some("no reader"), &gap).unwrap();
+    };
+    put(
+        "checkout:machine:mac/a",
+        &[("lockfile format", Some("bun.lockb")), ("plain lack", None)],
+    );
+    put(
+        "checkout:machine:mac/b",
+        &[("lockfile format", Some("bun.lockb"))],
+    );
+    put(
+        "checkout:machine:mac/gone",
+        &[("lockfile format", Some("gone.lock"))],
+    );
+    store::journal_note(&tx, now, "run-1", "run_started", "").unwrap();
+    store::journal_note(&tx, now + 1, "run-1", "run_finished", "").unwrap();
+    tx.commit().unwrap();
+
+    let st = super::state(&conn, &dir, now + 2).unwrap();
+    let items: Vec<(&str, Option<&str>, i64)> = st
+        .summary
+        .as_ref()
+        .unwrap()
+        .no_reader_for
+        .iter()
+        .map(|r| (r.what.as_str(), r.name.as_deref(), r.places))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            ("lockfile format", Some("bun.lockb"), 2),
+            ("plain lack", None, 1),
+        ]
+    );
+    let not_understood = st
+        .not_covered
+        .iter()
+        .find(|u| u.cause.id == crate::covered::NOT_UNDERSTOOD.id)
+        .unwrap();
+    assert_eq!(not_understood.count, 2);
+}

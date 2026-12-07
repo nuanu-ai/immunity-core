@@ -88,3 +88,34 @@ fn read(conn: &Connection, filter: Option<&str>, order: &str) -> rusqlite::Resul
     }
     Ok(latest)
 }
+
+/// What the latest readings `latest` (`latest_coverage`) found this version has no reader for:
+/// the scope it was found in, what it is and its name, each triple once in `(reader, scope, kind)`
+/// order via `coverage_lack_of`.
+pub(crate) fn lacks_of(
+    conn: &Connection,
+    latest: &[Latest],
+) -> rusqlite::Result<Vec<(String, String, Option<String>)>> {
+    if !conn.query_row("SELECT EXISTS (SELECT 1 FROM coverage_lack)", [], |r| {
+        r.get::<_, bool>(0)
+    })? {
+        return Ok(Vec::new());
+    }
+    let mut ordered: Vec<&Latest> = latest.iter().collect();
+    ordered.sort_by(|a, b| (&a.reader, &a.scope, &a.kind).cmp(&(&b.reader, &b.scope, &b.kind)));
+    let mut stmt = conn.prepare("SELECT what, name FROM coverage_lack WHERE coverage = ?1")?;
+    let mut seen: std::collections::HashSet<(String, String, Option<String>)> = Default::default();
+    let mut out = Vec::new();
+    for r in ordered {
+        for row in stmt.query_map([r.id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })? {
+            let (what, name) = row?;
+            let triple = (r.scope.clone(), what, name);
+            if seen.insert(triple.clone()) {
+                out.push(triple);
+            }
+        }
+    }
+    Ok(out)
+}

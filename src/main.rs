@@ -1843,29 +1843,72 @@ fn write_view(store: &Path, if_stale: bool) -> Result<Vec<PathBuf>, Box<dyn Erro
         // `immunity status`, `immunity findings` with each finding a page opens as `immunity
         // finding` gives it, and `immunity rules` of the event level the status rests on.
         let (state, result) = status_read(tx, store, now)?;
-        let prepared = finding_answer::Prepared::new(tx, &state.found, now)?;
+        let prepared = finding_answer::Prepared::with_affecting(
+            tx,
+            &state.found,
+            Some(&state.affecting),
+            now,
+        )?;
         let finding_refs = known::all_finding_refs(&state.found);
+        let owned_groups;
+        let groups = match &state.groups {
+            Some(g) => g.as_slice(),
+            None => {
+                owned_groups = store::machine_groups(tx)?;
+                &owned_groups
+            }
+        };
+        let standing_entities: Vec<String> = state
+            .standing
+            .iter()
+            .map(|s| s.word.entity.clone())
+            .collect();
+        let known_as = store::live_known_as(tx)?;
+        let machine_cache = machine::Cache {
+            finding_refs: &finding_refs,
+            groups,
+            standing: &state.standing,
+            standing_entities: &standing_entities,
+            known_as: &known_as,
+        };
         let level = state.event_level.as_ref();
         // Where every page is written, `immunity vulnerabilities --all` too: a page lists every row.
         let all = !matches!(current, Current::Events(_));
         let answers = view::Answers {
-            findings: finding_answer::list_of(tx, &state.found, now)?,
+            findings: finding_answer::list_of_with_affecting(
+                tx,
+                &state.found,
+                Some(&state.affecting),
+                now,
+            )?,
             finding: Box::new(|id| Ok(prepared.of(tx, id)?)),
             rules: rules_answer(level, result.store_id.clone(), true, now),
-            statements: owner::statements(tx, now)?,
+            statements: owner::statements_with(tx, now, Some(groups), Some(&state.standing))?,
             machine: Box::new(|id, files_anywhere| {
-                Ok(machine::answer_with_refs(
+                Ok(machine::answer_with_cache(
                     tx,
                     Some(id),
                     &home_folder,
                     files_anywhere,
-                    Some(&finding_refs),
+                    Some(&machine_cache),
                     now,
                 )?
                 .ok())
             }),
             vulnerabilities: all
-                .then(|| vulnerabilities::list(Some(tx), true, now))
+                .then(|| {
+                    vulnerabilities::list_with(
+                        Some(tx),
+                        true,
+                        now,
+                        Some(vulnerabilities::ListCache {
+                            affecting: &state.affecting,
+                            totals: state.summary.as_ref().map(|s| &s.vulnerabilities),
+                            latest: &state.coverage,
+                            this_machine: state.this_mac.machine.as_deref(),
+                        }),
+                    )
+                })
                 .transpose()?,
         };
         let pages = match current {
@@ -2902,9 +2945,27 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     };
     // The data is judged current or not at one time for the whole line, as an answer judges it.
     let judged = now_secs();
-    let summary = status::summary(&tx, mark, &home, judged)?;
-    // What needs a look is counted by the code `immunity status` counts it with, at the run's time.
     let latest = covered::latest_coverage(&tx)?;
+    let groups = store::machine_groups(&tx)?;
+    let standing = owner::standing_with(&tx, Some(&groups), None)?;
+    let presence_only = watched::presence_only_by_kind(&tx)?;
+    let lacks = covered::lacks_of(&tx, &latest)?;
+    let affecting = vulnerabilities::affecting(&tx)?;
+    let summary = status::summary_with(
+        &tx,
+        mark,
+        &home,
+        judged,
+        status::SummaryCache {
+            latest: &latest,
+            groups: &groups,
+            standing: &standing,
+            presence_only: &presence_only,
+            lacks: &lacks,
+            affecting: &affecting,
+        },
+    )?;
+    // What needs a look is counted by the code `immunity status` counts it with, at the run's time.
     let problems = status::problems(&tx, &latest)?;
     let needs = findings::needs(&tx, at)?;
     // What is not covered is one clause, never a count of things to look at, with the event level
@@ -2912,8 +2973,19 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let failed = watch::failures(&tx, &watch::Lock::read(&home))?;
     let level = events::served(&tx, &failed, at)?;
     let catalogue = summary.catalogue.as_ref();
-    let not_covered =
-        covered::not_covered_at(&tx, &latest, &problems, catalogue, level.as_ref(), judged)?;
+    let not_covered = covered::not_covered_at_with(
+        &tx,
+        &latest,
+        &problems,
+        catalogue,
+        level.as_ref(),
+        judged,
+        covered::NotCoveredCache {
+            lacks: Some(&lacks),
+            vulnerabilities: Some(&summary.vulnerabilities),
+            ..Default::default()
+        },
+    )?;
     let mut said = needs_sentence(needs.items.len(), opened);
     if let Some(clause) = covered::clause(&not_covered) {
         said.push(' ');
@@ -4061,6 +4133,8 @@ fn server_counts(
     conn: &rusqlite::Connection,
     machine: &str,
     skip: &BTreeSet<String>,
+    groups: &[Vec<String>],
+    standing: &[owner::Standing],
 ) -> rusqlite::Result<ServerCounts> {
     let aliases = store::live_subjects(conn, ssh_config::READER)?;
     let read = store::scopes_read(conn, servers::READER)?;
@@ -4080,8 +4154,7 @@ fn server_counts(
             Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let standing = owner::standing(conn)?;
-    let beyond = beyond::split(conn, machine)?;
+    let beyond = beyond::split(conn, machine, groups, standing)?;
     let mut counts = ServerCounts {
         known: beyond.servers.len(),
         offered: 0,

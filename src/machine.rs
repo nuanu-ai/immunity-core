@@ -106,6 +106,15 @@ pub fn machine_cmd(args: &MachineArgs) -> ExitCode {
     )
 }
 
+/// Preloaded data shared across several `immunity machine` answers in one `view` pass.
+pub(crate) struct Cache<'a> {
+    pub finding_refs: &'a [(String, v1::FindingRef)],
+    pub groups: &'a [Vec<String>],
+    pub standing: &'a [owner::Standing],
+    pub standing_entities: &'a [String],
+    pub known_as: &'a [crate::resolver::Known],
+}
+
 /// The answer of `immunity machine` for `asked`, as given on the command line, or for this Mac
 /// without it; a refusal when it names no one machine. With `files_anywhere`, every file watched
 /// on the machine is among its parts, those kept in its checkouts too. The pages ask it too.
@@ -116,51 +125,65 @@ pub fn answer(
     files_anywhere: bool,
     now: i64,
 ) -> rusqlite::Result<Result<v1::Known, Refused>> {
-    answer_with_refs(conn, asked_text, home, files_anywhere, None, now)
+    answer_with_cache(conn, asked_text, home, files_anywhere, None, now)
 }
 
-/// As `answer`, reusing pre-sorted finding references (`known::all_finding_refs`) when given.
-pub(crate) fn answer_with_refs(
+/// As `answer`, reusing preloaded finding references, machine groups, standing statements and
+/// `live_known_as` when given.
+pub(crate) fn answer_with_cache(
     conn: &Connection,
     asked_text: Option<&str>,
     home: &Path,
     files_anywhere: bool,
-    preloaded_refs: Option<&[(String, v1::FindingRef)]>,
+    cache: Option<&Cache<'_>>,
     now: i64,
 ) -> rusqlite::Result<Result<v1::Known, Refused>> {
     let this = covered::this_machine(conn)?;
     let asked = asked_text.map(contract::unescape);
+    let mut loaded_groups: Option<Vec<Vec<String>>> = None;
     // The machine asked for, and every id the resolver found to be the same machine.
     let (id, group) = match &asked {
         None => (this.clone(), this.iter().cloned().collect()),
-        Some(asked) => match owner::find(conn, asked)? {
-            owner::Found::One(id, group) => (Some(id), group),
-            owner::Found::Several(groups) => {
-                return Ok(Err(Refused {
-                    code: "several_machines",
-                    message: "the name fits several machines the store does not know to be one; nothing was answered",
-                    example: "ask for one of them by its id, as in: immunity machine <id> --json",
-                    ids: groups.into_iter().flatten().collect(),
-                }));
-            }
-            // A machine whose every trace was retracted is not among those the store knows
-            // now, and its id still names it: it is gone, not unknown. The server check never
-            // visited it, since a machine a reading was ever scoped to stays known.
-            owner::Found::Unknown => {
-                // An id of something else the store holds is not a machine it never heard of.
-                if let Some(ty) = known::type_of(conn, asked)?
-                    && ty != TYPE
-                {
-                    return Ok(Err(not_a_machine(asked)));
+        Some(asked) => {
+            let groups = match cache {
+                Some(c) => c.groups,
+                None => loaded_groups.insert(crate::store::machine_groups(conn)?),
+            };
+            match owner::find_with(
+                conn,
+                asked,
+                Some(groups),
+                cache.map(|c| c.known_as),
+                cache.map(|c| c.standing_entities),
+            )? {
+                owner::Found::One(id, group) => (Some(id), group),
+                owner::Found::Several(groups) => {
+                    return Ok(Err(Refused {
+                        code: "several_machines",
+                        message: "the name fits several machines the store does not know to be one; nothing was answered",
+                        example: "ask for one of them by its id, as in: immunity machine <id> --json",
+                        ids: groups.into_iter().flatten().collect(),
+                    }));
                 }
-                let id = if asked.starts_with("machine:") {
-                    asked.clone()
-                } else {
-                    format!("machine:{asked}")
-                };
-                (known::exists(conn, &id)?.then_some(id), Vec::new())
+                // A machine whose every trace was retracted is not among those the store knows
+                // now, and its id still names it: it is gone, not unknown. The server check never
+                // visited it, since a machine a reading was ever scoped to stays known.
+                owner::Found::Unknown => {
+                    // An id of something else the store holds is not a machine it never heard of.
+                    if let Some(ty) = known::type_of(conn, asked)?
+                        && ty != TYPE
+                    {
+                        return Ok(Err(not_a_machine(asked)));
+                    }
+                    let id = if asked.starts_with("machine:") {
+                        asked.clone()
+                    } else {
+                        format!("machine:{asked}")
+                    };
+                    (known::exists(conn, &id)?.then_some(id), Vec::new())
+                }
             }
-        },
+        }
     };
     let found_by = known::found_by(conn, id.as_deref(), &FOUND_BY)?;
     let q = Question {
@@ -178,7 +201,7 @@ pub(crate) fn answer_with_refs(
         inside: &[],
         files_anywhere,
     };
-    let mut known = known::known_of_with_refs(conn, &q, home, preloaded_refs, now)?;
+    let mut known = known::known_of_with_refs(conn, &q, home, cache.map(|c| c.finding_refs), now)?;
     if let Some(id) = &id {
         // Without it a server known only by its name would be answered with every reading
         // full, and nothing on it read: false calm.
@@ -192,11 +215,20 @@ pub(crate) fn answer_with_refs(
             );
         }
         // A machine with a statement is always found with its group, gone or not.
-        if let Some(s) = owner::standing(conn)?
-            .iter()
-            .find(|s| group.iter().any(|m| s.covers(m)))
-        {
-            known::by_rule(&mut known, servers::READER, SET_ASIDE, id, &set_aside(s));
+        let word = match cache {
+            Some(c) => c
+                .standing
+                .iter()
+                .find(|s| group.iter().any(|m| s.covers(m)))
+                .map(|s| &s.word),
+            None => None,
+        };
+        let owned_word = match cache {
+            Some(_) => None,
+            None => owner::standing_word_for(conn, &group, loaded_groups.as_deref())?,
+        };
+        if let Some(w) = word.or(owned_word.as_ref()) {
+            known::by_rule(&mut known, servers::READER, SET_ASIDE, id, &set_aside(w));
         }
     }
     Ok(Ok(known))
@@ -212,11 +244,11 @@ const SET_ASIDE: &str = "sweep of a machine set aside by the owner";
 /// Why a machine the owner set aside carries that reading, in the core's own words: what the
 /// owner said, of the closed words a statement takes, and the day. Nothing else of the
 /// statement, whose reason is the owner's own text.
-fn set_aside(s: &owner::Standing) -> String {
-    let day = crate::view::iso(s.word.made_at);
+fn set_aside(w: &owner::Word) -> String {
+    let day = crate::view::iso(w.made_at);
     format!(
         "the owner set this machine aside as {} on {}, so the server check no longer visits it",
-        s.word.said,
+        w.said,
         &day[..10]
     )
 }
