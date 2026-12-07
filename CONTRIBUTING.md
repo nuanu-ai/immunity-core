@@ -15,6 +15,17 @@ core=$(./build)     # build the release core and print its absolute path
 
 To try a debug build of the program on its own, run `cargo build` and call `./target/debug/immunity` with `--store <path>`, so that it does not touch the installed core's store. Tests run the real binary over a temporary home folder and a temporary system root (`--system-root`), so nothing real is read; `tests/event_level.rs` is a good example to start from.
 
+## Hard-conditions stand
+
+`tests/hard.rs` measures the release binary from outside (`proc_pid_rusage` on the process and its descendants) under heavy invented workloads: killed mid-check (`SIGKILL`), high-rate event streams, unread log backlogs, and a repeat check against an aged store under utility QoS and busy cores. Its tests are `#[ignore]`, so `./check` compiles them without running them.
+
+```sh
+IMMUNITY_STAND=small scripts/stand.sh   # small sizes, finishes in seconds
+scripts/stand.sh                        # full sizes, one case at a time
+```
+
+Each case writes JSON lines under `target/stand/` and `scripts/stand.sh` prints them as one table. Pass a test name to run one case alone, such as `scripts/stand.sh event_storm`.
+
 ## Rules and data
 
 The Sigma rules in `rules/sigma/` are SigmaHQ's rules for macOS, copied byte for byte from one commit, with the source and licence in `rules/sigma/NOTICE`. They are not edited here: a change to a rule belongs upstream at https://github.com/SigmaHQ/sigma. ATT&CK data in `rules/attack/` is made from MITRE's published release, as `rules/attack/NOTICE` describes.
