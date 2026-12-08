@@ -3296,7 +3296,7 @@ fn the_job_s_watcher_leaves_when_its_core_is_replaced_and_the_status_says_it_is_
     let text = within(mac.immunity().args(["status", "--store"]).arg(mac.store()));
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(
-        text.contains("\n  ! The watcher is restarting on a new core")
+        text.contains("\n  … The watcher is restarting on a new core")
             && !text.contains("No watcher runs"),
         "{text}"
     );
