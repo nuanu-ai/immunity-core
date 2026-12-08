@@ -1,0 +1,214 @@
+# Readers
+
+What Immunity Core reads on this Mac and from server sweeps, when each reader runs, what facts and coverage it leaves in the store, and what it does not read. For the store model, basis, and lifecycle, see [how-it-works.md](how-it-works.md); for commands and the contract, see [reference.md](reference.md).
+
+## When readers run
+
+| Trigger | When it runs |
+|---|---|
+| Full check | `immunity run` on request; `immunity watch --background` at startup, hourly, and once after sleep for an overdue check, 30-minute awake cap ([core-service.md](core-service.md)) |
+| Live | `immunity watch`, about 1 second after FSEvents reports a change in subscribed places (see [Watched places](#watched-places)) |
+| Sample | `immunity watch` every 30 seconds (`--sample-every`), or `immunity sample` |
+| Events | `immunity watch` on its evaluator thread (`src/evaluator.rs`), woken by `kqueue` (`EVFILT_VNODE`) on the log folder and active log file with a 1-second recovery tick, concluding every 10 seconds (`--events-every`); also at every full check |
+
+On the evaluator thread, rule matches write to the store right away (batched every 5 ms under sustained matches) in one transaction with findings, evidence, and journal entries. With no match, progress writes about once a second, and nothing writes when nothing is read. Backlog catch-up writes every 4 MiB of whole lines. See [event-level.md](event-level.md#how-immunity-core-reads-it).
+
+No reader enters a folder macOS asks permission for: `~/Desktop`, `~/Documents`, `~/Downloads`, iCloud Drive, `~/Library/CloudStorage`, `~/Library/Containers`, `~/Library/Group Containers`, and anything under `/Volumes`. Folders are matched by device and inode (covering case-folded names and symbolic links), so Immunity Core never triggers a permission dialog. Skipping one writes a `folders macOS asks permission for` coverage row and leaves known checkouts there unread. Because a watcher does not read startup-target programs, its full-place reading keeps naming every protected folder from the latest full check until the next full check.
+
+Every external tool Immunity Core waits for (`git`, `xcode-select`, `brew`, `tailscale`, `ps`, `curl`, `bsdtar`, `launchctl`, `plutil`, `scutil`, `hostname`, `open`) runs through `src/tools.rs` by absolute or installer-default path, never `PATH`, with per-tool timeouts and output byte caps. Timing out, exceeding an output cap, exiting while a child holds output open, or dying on a signal kills the tool and records a failed reading.
+
+## Readers on this Mac
+
+Each reader's name is the value carried in coverage and assertions under `reader`.
+
+| Reader | Reads | Facts or tables | Basis | When | Main caps |
+|---|---|---|---|---|---|
+| `checkouts` | Home folder (or `--checkouts-root`) for `.git` directories | `checkout` (`located_on`) | observed | Full check | Depth 5; single filesystem |
+| `agent-folders` | Claude Code and Codex CLI `.jsonl` / `.jsonl.zst` sessions | `checkout` (`located_on`), `session_file` | observed | Full check | 50,000 dirs; 64 MiB line; 1 GiB zstd |
+| `lockfiles` | 13 lockfile formats in every known checkout | `component` (`part_of`, `has_version`), `has_lockfile` | declared | Full check | Depth 4; 50,000 dirs; 256 MiB file |
+| `brew` | `brew info --json=v2 --installed` | `brew`, `brew-cask` components | observed | Full check | Default prefixes or `--brew` |
+| `integrity` | App bundles, Homebrew kegs, global npm, App Support code | `has_version`, `installed_at`, `signed_by`, `has_seal`, `has_digest` | observed | Full check | Depth 16; 20,000 code files |
+| `watched-places` | Persistence places, autorun files, startup programs | `watched_as`, `located_on`, `has_content`, `links_to`, `signed_by`, `has_seal`, `started_by`, `holds_autorun_point` | observed | Live and full check | 8 MiB file (256 MiB startup; 1/32 MiB autorun) |
+| `indicators` | `indicators.json` or `--indicators <file>` | `matches_indicator` | observed | Full check | 8 MiB file |
+| `events` | Collector log under `/Library/Application Support/ai.nuanu.immunity.core/event-level/log` | Counts, level state, match rows, finding evidence | none | Events | 8 MiB joined line |
+| `processes` | This user's processes and open internet sockets | `tracked_process`, `matched_connection`, `last_sample` | none | Sample | 7 interpreter groups; 1-day retention |
+
+### `checkouts`
+
+Walks `~` (or `--checkouts-root`, followed to its real folder) up to 5 levels deep, listing directories only. A folder holding `.git` is a checkout and is not searched deeper; the home folder is never a checkout. Skips `node_modules`, `target`, `vendor`, and top-level `Library`, `Applications`, `Movies`, `Music`, `Pictures`, and `Public`.
+
+Stays on the starting folder's filesystem (`not_given` on another device; a `--checkouts-root` on another filesystem walks that filesystem). Unlistable folders make the reading partial (`failed`); unreadable device metadata skips the folder (`none` if the root itself).
+
+Known checkouts under the root missed by the walk are checked component by component without following symlinks:
+
+- Marked gone if the path or `.git` is absent, an ancestor is neither directory nor link, or the walk found it under another case spelling.
+- If an ancestor is a symlink, checked through it without entering protected folders: kept unread (`not_given`) if valid, kept under protected folders if targeting one, gone if dangling or missing `.git`, or unreadable on a loop.
+- Kept under `folders macOS asks permission for` if inside an unentered protected folder, or kept (`failed`) on disk error. Checkouts outside `--checkouts-root` stay untouched.
+
+### `agent-folders`
+
+Finds checkouts outside the home-folder walk (temporary directories, hidden worktrees, other volumes) without running `git`:
+
+- Claude Code: `~/.claude/projects/<folder>/*.jsonl` and `.jsonl` files below `<folder>`, reading only `cwd`. Stops at 50,000 directories (`no_reader` partial reading).
+- Codex CLI: `~/.codex/sessions/<year>/<month>/<day>/*.jsonl`, `~/.codex/archived_sessions/*.jsonl`, and `.jsonl.zst` files (zstd-compressed after 7 days unchanged), reading only `payload.cwd`. Missing `cwd` on `session_meta` or `turn_context` lines counts as unparsed.
+- Gemini CLI (`~/.gemini/tmp`), Continue (`~/.continue/sessions`), and GitHub Copilot CLI (`~/.copilot/session-state`): checked for presence only; if present, partial (`no_reader`) naming the agent (`src/agent_folders.rs`).
+
+For each `cwd`, the nearest ancestor containing `.git` becomes a checkout.
+
+Incremental state lives in `session_file`: byte offset of the last complete line, SHA-256 of prior bytes, extracted working folders (never printed), inode, and change time. Bounds are 64 folders per file, 1,024 bytes per folder, and 4 MiB across all files (files past these bounds re-read from byte 0). A file resumes only when its inode matches and either its change time has not moved since a reading at least 1 second after its last change (APFS and HFS+ via `statfs`) or the prefix hashes to the stored digest (always hashed on FAT, exFAT, SMB, NFS, FUSE, and other volumes). Deleting `session_file` rows forces a full re-read.
+
+Session files must be regular files opened without following symlinks and without blocking (links, FIFOs, or Codex folders count as unreadable; symlinked subdirectories under Claude Code projects count as unlistable). Per-file caps: 64 MiB line buffer (longer lines skip and count unparsed), 256 KiB total working-folder text, and single-frame streamed `.jsonl.zst` capped at 128 MiB window and 1 GiB decoded (frame checksum unchecked).
+
+### `lockfiles`
+
+Walks every known checkout up to 4 levels deep (50,000-folder cap) for `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `uv.lock`, `poetry.lock`, `pdm.lock`, `pylock.toml`, `pylock.<name>.toml`, `Pipfile.lock`, and `requirements.txt` (case-insensitive). Records `component` (`part_of`, `has_version`), `has_lockfile`, and a raw manifest with paths, sizes, and git commit (`unknown` if `packed-refs` exceeds 256 MiB, other git files exceed 4 KiB or are non-regular, or `HEAD` points outside `.git`).
+
+Skips `node_modules`, `target`, and `.git` everywhere, and beyond depth 4 skips Python virtual environments beside `pyvenv.cfg`, conda environments (`conda-meta`), signed `CACHEDIR.TAG` caches, and nested `.git` checkouts. Lockfiles below depth 4, in `vendor`, in hidden folders, symlinks, or unsupported lockfile formats (`src/lockfiles.rs`) are noted by name without opening. Only regular files up to 256 MiB are opened.
+
+A full check skips re-parsing when every opened file's SHA-256, lockfile set, build, and live facts match the last full reading ([how-it-works.md](how-it-works.md#lifecycle)). For per-format parsing, registry provenance, and partial-reading rules, see [threats.md](threats.md#matching).
+
+### `brew`
+
+Runs `brew info --json=v2 --installed` with `HOMEBREW_NO_AUTO_UPDATE` and `HOMEBREW_NO_ANALYTICS` from `/opt/homebrew`, `/usr/local`, or `--brew` (never `PATH`). Packages without a tap are omitted (partial reading). Absence when prior Homebrew facts exist reports `none` (`not_given`, `read-before-not-found`) and keeps prior facts; with no prior facts, absence is a full reading.
+
+### `integrity`
+
+Reads app bundles in `/Applications` and `~/Applications` (and one folder down), Homebrew kegs and global npm packages under `/opt/homebrew` and `/usr/local`, and folders under `~/Library/Application Support` matching non-Apple-signed apps (case- and Unicode-folded) plus previously tracked folders even after their app moves or leaves.
+
+Verifies `has_seal` via Security.framework only when `has_digest` (SHA-256 over paths and change times, never content) changes. Keeps file lists for kegs, global npm packages, and Application Support code folders under `files/` (named by SHA-256 of entity ID) when changed and diffs under `changes/`. Skips and reports folders deeper than 16 levels or over 20,000 code files.
+
+Checks default installer paths (`src/managers.rs`, ignoring `PATH`) for unread package managers (MacPorts, Nix, pkgsrc, Fink, conda, nvm global npm) and names any found under `software of package managers this version does not read` without running them.
+
+### `watched-places`
+
+Reads persistence places and active autorun rows (below). Non-regular files record their type without opening; regular files over 8 MiB record `no_reader` (256 MiB for startup programs).
+
+`EACCES` on another account's file, or behind another account's unsearchable directory, counts as `not_given` only if no prior reading on this Mac ever read that object (under any alias, real path, case variant, or link target), owner/device/inode stayed unchanged across lookup and open, and for a closed directory nothing inside it was ever read and no component owned by this account preceded it from `/`. Previously read files, this account's own files, and any `EPERM` refusal are `failed`.
+
+### `indicators`, `events`, and `processes`
+
+- `indicators`: reads `indicators.json` or `--indicators <file>` (8 MiB cap) and matches watched file hashes and checkout text files. See [threats.md](threats.md#indicators).
+- `events`: reads the collector log and stores counts, level state, match rows, and finding evidence, never facts. See [event-level.md](event-level.md).
+- `processes`: reads this user's processes and open internet sockets via `libproc` and `sysctl` without admin rights, no DNS lookup, no environment, no raw copy, pruning rows absent for a day. Reads command lines, working directories, and session/process-group leaders (`getsid`, `proc_bsdinfo`) only for seven interpreter groups (`node`/`bun`, `deno`, `python`, `ruby`, `perl`, shells, `osascript`), discarding them unless a finding fires. `processes.detached-inline-code` stores the redacted command line, working directory, and leaders with signers in the `sampled` journal entry; `indicator.match` on a connection stores remote port, transport, same-user parent with signer, and any interpreter details read.
+
+## Readers about servers
+
+Immunity Core never connects to a server, runs `ssh`, or stores passwords. These readers discover servers locally and ingest output from a user-run sweep script.
+
+| Reader | Reads | Records | Basis | When |
+|---|---|---|---|---|
+| `ssh-config` | `~/.ssh/config` and `Include` globs (depth 16) | `machine` per literal `Host`, `known_as` | declared | Full check |
+| `known-hosts` | `~/.ssh/known_hosts` | `machine` per host, `known_as` | observed | Full check |
+| `tailnet` | `tailscale status --json` from app, Homebrew, or `--tailscale` | `known_as`, `runs_platform`, `relation_to_owner` | observed | Full check |
+| `servers` | `sweep/<alias>.txt` from `scripts/probe.sh` | OS, release, codename, kernel, `dpkg` packages (`has_version`, `built_from`), containers (`runs_image`, `*_VERSION`), own names/IPs | observed | Full check |
+| `resolver` | `known_as` assertions | `same_as` on matching full name or public IP | none | Full check |
+
+Reader rules:
+
+- `ssh-config`: reads only `Host`, `Match`, `HostName`, and `User`, skips key files and code-hosting aliases, and leaves `Match` blocks unevaluated (partial).
+- `known-hosts`: reads host names only (keeping `[host]:port`), never keys; hashed entries, patterns, and `@cert-authority` lines make the reading partial with a count.
+- `tailnet`: ignores `PATH`; absence after prior reads reports `read-before-not-found` and keeps prior peers. Reads peers only in state `Running`. `Stopped` (`tailnet-switched-off`, `who = nothing`) and `NeedsLogin`, `NeedsMachineAuth`, `InUseOtherUser` (`tailnet-not-connected`, `who = you`) report `none` (`not_given`, with `since`) and keep prior peers. `Starting`, `NoState`, unknown states, and an unreachable daemon fail the reading.
+- `servers`: a file is complete only when it reaches `##end` and holds every section this version's probe emits (older probe files fail their readings with instructions to re-run the probe while counting the visit as full). Reads `dpkg` only (names `rpm`, `apk`, `pacman`) and runs nothing inside containers.
+- `resolver`: links machines only on matching full names or public IP addresses; bare names and private addresses link nothing.
+
+`immunity servers` lists known servers and writes `sweep/sweep.sh` under the run lock, offering explicit literal SSH aliases and skipping `sweep/skip.txt` and machines set aside by `immunity owner`. Without a store, it reads local files only and notes that no owner statements applied. If another process holds the store, `immunity servers` leaves the existing script untouched and warns not to run it; `immunity owner` removes the script if it cannot rewrite it.
+
+## Threat data
+
+Every full check refreshes CISA's KEV catalogue and OSV's archives for crates.io, npm, and PyPI, logging each attempt in `feed_reading` and raising a `not_covered` item only when no data was ever downloaded or prior data is stale (2 hours for crates.io and CISA KEV, 26 hours for npm and PyPI). See [threats.md](threats.md) for feed URLs, failure classification, proxy handling, lockfile matching, vulnerability answers, and indicator matching.
+
+## Watched places
+
+Watched places live in `POINTS` (`src/autorun.rs`), the same table as developer-tool autorun rows. Each kind is one reading.
+
+While `immunity watch` runs, FSEvents triggers reads of only the affected readings within seconds (one place kind on this Mac, one checkout's hooks, or one autorun row across checkouts). The watcher reads every place on startup, after any failure, when new places or paths appear, after dropped or coalesced FSEvents, on an event outside watched places, and once a minute after partial readings or path retargets. Watcher readings wait for the run lock; `watcher` records when every place was last read. A place kind introduced on an existing store baselines once via `watched.first-read`.
+
+| Kind | Places |
+|---|---|
+| `autostart item` | Every entry in `~/Library/LaunchAgents`, `/Library/LaunchAgents`, `/Library/LaunchDaemons` |
+| `login or logout hook` | `LoginHook` and `LogoutHook` in `/Library/Preferences/com.apple.loginwindow.plist` and `~/Library/Preferences/com.apple.loginwindow.plist` (`<file>#/<key>`) |
+| `shell profile` | `/etc/zshenv`, `zprofile`, `zshrc`, `zlogin`, `zlogout`, `profile`, `bashrc`; in `~`: `.zshenv`, `.zprofile`, `.zshrc`, `.zlogin`, `.zlogout`, `.bash_profile`, `.bash_login`, `.profile`, `.bashrc`, `.bash_logout` |
+| `ssh access file` | `~/.ssh/config`, `authorized_keys`, `rc`; `/etc/ssh/ssh_config`, `sshd_config`, and their `.d` directories (never private keys or `known_hosts`) |
+| `authentication module` | Every entry in `/etc/pam.d`, `/usr/local/etc/pam.d`, `/usr/local/lib/pam`, `/Library/Security/SecurityAgentPlugins`; `/etc/pam.conf`, `/usr/local/etc/pam.conf` |
+| `git hook` | Every entry in each checkout's `.git/hooks` (except `.sample`), plus [githooks(5)](https://git-scm.com/docs/githooks) names in `core.hooksPath` |
+| `program a startup item runs` | Program file named by each `autostart item` and `login or logout hook` (full checks only) |
+
+Kind-specific rules:
+
+- Git hooks: `.git/hooks` is always read. In `core.hooksPath`, only `githooks(5)` file names are read (relative paths from worktree root, or `.git` for receive-side hooks; missing paths, non-directories, and `/dev/null` hold none). Apple Git resolves `usr/share/git-core/gitconfig` under `xcode-select`'s developer folder, `/etc/gitconfig`, `~/.config/git/config`, `~/.gitconfig`, `.git/config`, and `.git/config.worktree` (when `core.repositoryformatversion` and `extensions.worktreeConfig` enable it) on bounded copies with Git's own config loading off, never running Git from a protected folder. `include.path` and `includeIf.*.path` follow up to 10 deep (max 64 shared and 64 per-checkout lookups, including missing files). `includeIf` conditions are not evaluated; an included file setting `core.hooksPath` (or unreadable) leaves the folder unknown, keeping prior `core.hooksPath` facts and marking the reading partial while still reading `.git/hooks`. A checkout's first resolved `core.hooksPath` baselines via `watched.first-read`; a hook already watched with identical bytes in another checkout at run start logs in the journal and raises no new finding.
+- Login and logout hooks: CoreFoundation parses XML, binary, and old-text plists and hashes only the canonical encoding of each hook key (`<file>#/<key>`). Caps: depth 32, 10,000 values (counted per reference), 1 MiB encoded. A bad plist fails the reading; an unreadable hook keeps its prior value while still comparing the other key.
+- PAM and authorization plugins: covers OpenPAM's user-writable search paths (`/usr/lib/pam` and `/usr/share/pam.d` change only with macOS updates). Authorization plugins are presence-only (`presence_only`). Any previously read hook, PAM file, or plugins folder that becomes unreadable raises a finding with the reason and does not report removal.
+- Startup-item programs: reads `Program` or the first string of `ProgramArguments` (or the hook value) from the item's hashed bytes at full checks only. Accepts plain absolute paths only (starting with `/`, no empty, `.`, or `..` segments, no trailing slash) up to 256 MiB (plist cap 1 MiB). Verifies the code signature without bundle resources across every architecture, re-checking only when hash or link target changes, retrying once if path or identity changes mid-read. Missing targets record `not there`; dangling links record `dangling link`. Runs after all other watched kinds; if another kind already watches the same path, records `watched_as`, `located_on`, and `started_by` only (paths inside `~` named absolutely have two IDs and both readers write them). Non-plain paths, `RootDirectory`, `BundleProgram`, non-regular files, oversized files, protected or closed paths, unreadable items, and targets another kind failed to read from bytes make the reading partial (or `none` if no plain path exists). See [how-it-works.md](how-it-works.md#findings) for `watched.startup-target`.
+
+## What runs by itself
+
+`POINTS` (`src/autorun.rs`, 106 rows) holds every watched place and every known file that makes a developer tool run code on a routine action, with paths, extracted parts, trigger, tool, prompt behavior, ATT&CK technique, levels, documentation source (six SSH rows have an empty source), and checked macOS versions (none marked checked; compared against `kern.osproductversion`). `immunity status` reports known and read counts in `project-autorun` and `home-autorun`.
+
+Rows absent from this version close on the next full reading as `retired` (`last_finished_run.set_aside`), never as removed. Every present way records `holds_autorun_point`; detected unread ways appear under `other ways a checkout runs code by itself` and `other places in the home folder where a tool's settings run code by itself` (rows over three filenames show the first name plus the count of others).
+
+Project rows read:
+
+| File | Part read | Rule |
+|---|---|---|
+| `.vscode/tasks.json` | Whole file while a `runOn` holds `folderOpen` | `autorun.folder-open` |
+| `.vscode/settings.json`, `*.code-workspace`, `.devcontainer/devcontainer.json`, `.devcontainer.json` | Settings naming executables or approving tools; dev container commands | `autorun.editor-open` |
+| `package.json` | Install-time scripts | `autorun.package-install` |
+| `.pnpmfile.cjs`, `.pnpmfile.mjs` | Whole-file checksum at checkout root | `autorun.package-install` |
+| `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json`, `.cursor/hooks.json`, `.gemini/settings.json` | Hooks, MCP servers, auto-allowed tools (except `permissions.allow` in `.claude/settings.local.json`) | `autorun.agent-start` |
+| `.claude/settings.local.json` | `permissions.allow` while a list of strings (other values or link target changes raise `autorun.agent-start`) | `autorun.agent-allowed` |
+| `.git/hooks`, `core.hooksPath` | Entries and `githooks(5)` files | `watched.git-hook` |
+| `.husky/_/h`, `.husky/pre-commit` and 13 more | Husky 9 dispatcher and 14 hook scripts; removal raises nothing | `watched.git-hook` |
+| `.husky/_/husky.sh` | Husky 8 / Husky.Net sourced script; removal raises nothing | `watched.git-hook` |
+| `.pre-commit-config.yaml`, `.pre-commit-config.yml`, `prek.toml` | Whole-file checksum at checkout root; removal raises nothing | `watched.git-hook` |
+| `lefthook.yml` and 29 more | `lefthook`, `.lefthook`, `.config/lefthook` (plus `-local`, `.yml`/`.yaml`/`.json`/`.jsonc`/`.toml`); removal raises nothing | `watched.git-hook` |
+
+Home-folder rows read:
+
+- Agent settings (`autorun.agent-settings`): `~/.claude/settings.json`, `~/.claude.json`, `~/Library/Application Support/Claude/claude_desktop_config.json`, `~/.cursor/mcp.json`, `~/.cursor/hooks.json`, `~/.gemini/settings.json`.
+- Git hook init scripts (`watched.git-hook`): `~/.config/husky/init.sh` (Husky 9) and `~/.huskyrc` (Husky 8), by checksum.
+- Editor extensions (`autorun.editor-extension`): `~/.vscode/extensions`, by publisher and name.
+
+Home-folder rows named and not read: Claude Code skills, commands, and agents; Continue (`~/.continue/config.yaml`); Codex (`~/.codex/config.toml`); JetBrains plugins (`~/Library/Application Support/JetBrains/*/plugins`).
+
+Selected JSON keys hash canonically per JSON pointer (`<file>#<pointer>`), using `serde_json` for strict JSON and `jsonc-parser` for JSONC. A BOM, ambiguous duplicate keys at a selected path, or invalid format falls back to whole-file hashing with a reason. Caps are 1 MiB (project) and 32 MiB (home); script and command text is never kept.
+
+All read rows watch live except `~/.claude.json` (rewritten constantly), `*.code-workspace` (no fixed name), and lefthook configs (30 names), which run at full checks only; a kind reports `live` in `this_mac.watched` only when every read row in it watches live. New checkouts inside previously walked folders raise findings on first appearance; places first read outside walked folders baseline once via `watched.first-read`. In a new linked worktree of a known repository, parts matching the existing checkout at the same path raise nothing and log the match in the journal ([how-it-works.md](how-it-works.md#lifecycle)).
+
+## Vocabulary
+
+Entity types, predicates, basis strengths, coverage kinds, and `unread_how` words are seeded data in `VOCABULARY` (`src/store.rs`), and autorun coverage kinds come from `POINTS` (`src/autorun.rs`). Contract enum values are documented in `contract/immunity/v1/`. For entity kinds and basis strength (`observed`, `declared`, `mentioned`), see [how-it-works.md](how-it-works.md#entities).
+
+Non-obvious store terms that appear in `immunity status`, `immunity project`/`program`/`machine`, or findings:
+
+- `check`: entity `check:<machine>/<run id>` representing one full check, subject of `watched.first-read`.
+- `has_digest`: `stat:<64 hex>`, SHA-256 over file paths and change times (never content) for app bundles, kegs, global npm packages, and Application Support code folders.
+- `has_seal`: Security.framework verification verdict (`verifies` or `does not verify: <why>`).
+- `signed_by`: signer class (`apple`, `app store`, `developer id`, `other certificate`, each with `, team <id>` when present; `ad hoc, cdhash <hex>`; or `unsigned`), plus `, identifier <id>` for startup-item programs.
+- `has_content`: `sha256:<64 hex>` (whole file), `value sha256:<64 hex>` (selected JSON/plist key), `not a regular file: <what>`, `dangling link`, or `not there` (missing startup target).
+- `has_version`: source version string; for app bundles, `CFBundleShortVersionString` with `CFBundleVersion` in brackets when different (numbers as text, such as `3` or `2.500000`).
+- `built_from`: Debian source package and version (`<source package> <source version>`) for a `deb` component.
+- `relation_to_owner`: `other user's device` for an untagged tailnet peer belonging to another user.
+- `same_as`: entity link written only by `resolver` for machines sharing a full name or public IP.
+- `started_by`: entity link from a startup-item program to the launch agent, daemon, or login hook naming it.
+- `holds_autorun_point`: checkout or machine holding a known autorun file (read or named-only).
+- `watched_as`: watched-place kind or autorun trigger of a file.
+- `folders macOS asks permission for`: coverage kind written whenever any reader skips a macOS-protected folder.
+- `content of a watched file`: per-file coverage kind for unreadable or oversized watched files.
+- `wordpress core version`: coverage kind retained in the vocabulary seed; no reader writes it.
+
+## Limits
+
+Vulnerability and indicator limits are in [threats.md](threats.md#limits); collector and published rule limits are in [event-level.md](event-level.md#what-published-rules-need-that-the-level-does-not-give); command and secret-redaction limits are in [reference.md](reference.md#what-this-version-does-not-see).
+
+- Protected folders and `/Volumes`: no reader enters Desktop, Documents, Downloads, iCloud Drive, `~/Library/CloudStorage`, `~/Library/Containers`, `~/Library/Group Containers`, or `/Volumes`. If `~` itself lies under `/Volumes`, most readers skip it as protected (persistence places and checkouts are still read without following symlinks, while the two home-autorun readings report full with none found without looking there).
+- Narrowed `--checkouts-root` runs: pointing `--checkouts-root` into a protected folder writes `folders macOS asks permission for` as full until the next full check and can clear unrelated walk faults or skipped-checkout notes while preserving freshness of watched-place kinds and installed software.
+- Checkout search: skips depth over 5, hidden folders, symlinks, other filesystems (container views, disk images, network shares), `node_modules`, `target`, `vendor`, and top-level `Library`, `Applications`, `Movies`, `Music`, `Pictures`, and `Public`. Projects there are found only via agent sessions or `--checkouts-root`.
+- Agent sessions: Gemini CLI, Continue, and GitHub Copilot CLI are named only (`no_reader`). Custom `CLAUDE_CONFIG_DIR` and `CODEX_HOME` paths are unread. On APFS/HFS+, the ctime shortcut misses writes through shared memory mappings before sync/unmap and edits made while unmounted. Zstd frame checksums are unchecked.
+- Package managers and installed software: MacPorts, Nix, pkgsrc, Fink, conda, and nvm global npm are named at default paths only, never read; non-default installs (including Homebrew and Tailscale outside default prefixes) are not found. Symlinks inside bundles, kegs, global npm packages, or Application Support code folders hash as links (except global npm `package.json` version lookup and checking whether an Application Support link points to code); symlinked top-level apps, kegs, or global packages (`npm link`) are skipped. Unsigned apps have no seal to verify (file ctimes move on quarantine removal or self-writes), and linker ad hoc apps seal no resources. Code in an Application Support folder directly holding `store.db` is excluded. Folders deeper than 16 levels or over 20,000 code files are skipped.
+- Live watcher: a symlink outside watched places repointed and restored between 1-minute rescans is missed. A `core.hooksPath` containing `/.nofollow/` reports as watched live while FSEvents emits nothing for it, so changes wait for the next full-place read or full check.
+- Git hook resolution: checkouts whose `.git` is a file (linked worktrees, submodules) have no hooks read (`none`). `XDG_CONFIG_HOME`, `GIT_CONFIG_*`, `-c`, alternate Git system files, `includeIf` conditions, `core.worktree`, `core.bare`, separate common directories, path magic (`:(optional)`), non-`~/` expansions, and config-defined hook commands are not resolved.
+- Startup-item programs: full checks only, never live. Skips non-plain paths, `RootDirectory`, `BundleProgram`, non-regular files (such as `.app` bundles named whole), files over 256 MiB, non-first arguments, `#!` interpreters, and scripts or binaries started in turn. Because Security.framework checks by path, not file descriptor, a target swapped mid-read with path and identity restored is unseen.
+- Omitted persistence places (named in `cannot_judge` and `not_covered`): `ZDOTDIR`, fish profiles, SSH `Include` files, `/var/root/Library/Preferences/com.apple.loginwindow.plist`, ByHost loginwindow plists, `/Library/Managed Preferences`, MDM PAM policies, the authorization database, sudoers, login and background items (needs Full Disk Access), crontabs, fileless launchd jobs, and login-reopened applications. Scripts called or sourced by watched files are unread except Husky scripts (`run-in-turn-not-read`). Authorization plugins are presence-only. StartupItems and `periodic` are absent from current macOS.
+- Autorun coverage: `.pnpmfile.cjs` and `.pnpmfile.mjs` are checked at checkout root only (omitting workspace packages, `pnpmfile`, `globalPnpmfile`, and config dependencies; pnpm 12.3+ also loads them on `run`, `exec`, `rebuild`, and script shortcuts). Husky reads at checkout root only, and `~/.config/husky/init.sh` ignores `XDG_CONFIG_HOME`. Pre-commit and prek omit `repo: local` scripts, cloned repos, and nested prek configs. Lefthook omits `extends`, remote configs, `LEFTHOOK_CONFIG`, and `.lefthook`/`.lefthook-local` script directories (named only). Cargo `build.rs` is named at root only (not `package.build` or workspace members). `.devcontainer/<folder>/devcontainer.json` is named only. No row in `POINTS` is marked checked on a macOS version yet.
+- Processes: samples every 30 seconds, reads this user's processes only (other users counted only), resolves no hostnames, reads no environments, reads command lines for seven interpreter groups only, and skips unreadable command lines (`arguments_unreadable`).
+- Servers: never connects via SSH or enters passwords (password-protected servers stay unread); `ssh-config` skips `Match`; `known-hosts` skips hashed, pattern, and `@cert-authority` lines; `servers` reads `dpkg` only (names `rpm`, `apk`, `pacman`) and runs nothing inside containers; `resolver` links only full names or public IP addresses.
