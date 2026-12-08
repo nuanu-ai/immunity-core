@@ -48,6 +48,7 @@ impl Tools {
             "scripts/cargo-built.sh",
             // scripts/lint.sh and what it reads.
             "scripts/lint.sh",
+            "scripts/layers.txt",
             "scripts/probe.sh",
             "scripts/event-level/install",
             "Cargo.toml",
@@ -55,11 +56,13 @@ impl Tools {
             "contract/src/immunity.v1.rs",
         ]
         .into_iter()
-        .chain(longer_today().iter().map(String::as_str))
+        .map(str::to_string)
+        .chain(longer_today())
+        .chain(sources(Path::new("src")))
         {
-            let destination = self.0.join(rel);
+            let destination = self.0.join(&rel);
             std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
-            std::fs::copy(Path::new(ROOT).join(rel), destination).unwrap();
+            std::fs::copy(Path::new(ROOT).join(&rel), destination).unwrap();
         }
         // The lint counts the lines of what git holds.
         self.git(&["init", "-q"]);
@@ -75,12 +78,17 @@ impl Tools {
         assert!(out.status.success(), "{out:?}");
     }
 
-    /// Writes a file of `lines` lines and has git hold it.
-    fn lines(&self, rel: &str, lines: usize) {
+    /// Writes a file and has git hold it.
+    fn put(&self, rel: &str, text: &str) {
         let path = self.0.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "line\n".repeat(lines)).unwrap();
+        std::fs::write(&path, text).unwrap();
         self.git(&["add", rel]);
+    }
+
+    /// Writes a file of `lines` lines and has git hold it.
+    fn lines(&self, rel: &str, lines: usize) {
+        self.put(rel, &"line\n".repeat(lines));
     }
 
     /// scripts/lint.sh run on its own: whether it passed, and what it said.
@@ -133,6 +141,21 @@ fn longer_today() -> Vec<String> {
     let list = lint.split_once("longer_today='\n").unwrap().1;
     let list = list.split_once('\'').unwrap().0;
     list.lines().map(str::to_string).collect()
+}
+
+/// Every `.rs` file under `dir` of the repository, as a path from its root.
+fn sources(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(Path::new(ROOT).join(dir)).unwrap() {
+        let entry = entry.unwrap();
+        let rel = dir.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            found.extend(sources(&rel));
+        } else if rel.extension().is_some_and(|ext| ext == "rs") {
+            found.push(rel.to_str().unwrap().to_string());
+        }
+    }
+    found
 }
 
 impl Drop for Tools {
@@ -237,13 +260,13 @@ fn a_new_file_longer_than_one_read_of_an_agent_fails_the_lint_unless_copied_or_g
     t.git(&["add", "tests/picture.bin"]);
     assert_eq!(t.lint(), (true, String::new()));
 
-    t.lines("src/at ceiling.rs", 2000);
+    t.lines("src/pages/at ceiling.rs", 2000);
     assert_eq!(t.lint(), (true, String::new()));
-    t.lines("src/long one.rs", 2001);
+    t.lines("src/pages/long one.rs", 2001);
     let (passed, said) = t.lint();
     assert!(!passed);
     assert!(
-        said.contains("src/long one.rs is longer than 2000 lines"),
+        said.contains("src/pages/long one.rs is longer than 2000 lines"),
         "{said}"
     );
 }
@@ -252,19 +275,13 @@ fn a_new_file_longer_than_one_read_of_an_agent_fails_the_lint_unless_copied_or_g
 fn a_read_of_a_file_outside_the_opener_fails_the_lint_and_one_in_a_test_or_the_store_does_not() {
     let t = Tools::new("reads");
     t.checkout();
-    let put = |rel: &str, text: &str| {
-        let path = t.0.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, text).unwrap();
-        t.git(&["add", rel]);
-    };
-    // The store's own file is copied with the files longer than the ceiling.
-    put(
-        "src/kept.rs",
+    // The store's own file is copied with the sources.
+    t.put(
+        "src/pages/kept.rs",
         "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn b() { std::fs::read(\"x\"); }\n}\n",
     );
-    put(
-        "src/kept/tests.rs",
+    t.put(
+        "src/pages/kept/tests.rs",
         "fn c() { std::fs::File::open(\"x\"); }\n",
     );
     assert_eq!(t.lint(), (true, String::new()));
@@ -274,9 +291,15 @@ fn a_read_of_a_file_outside_the_opener_fails_the_lint_and_one_in_a_test_or_the_s
         "fs::read_to_string(p)",
         "OpenOptions::new().read(true)",
     ] {
-        put("src/a reader.rs", &format!("fn r() {{\n    {read};\n}}\n"));
+        t.put(
+            "src/pages/a reader.rs",
+            &format!("fn r() {{\n    {read};\n}}\n"),
+        );
         let (passed, said) = t.lint();
-        assert!(!passed && said.contains("src/a reader.rs:2: "), "{said}");
+        assert!(
+            !passed && said.contains("src/pages/a reader.rs:2: "),
+            "{said}"
+        );
     }
 }
 
@@ -304,6 +327,163 @@ fn a_listed_file_no_longer_over_the_ceiling_fails_the_lint_until_taken_off_the_l
     let (passed, said) = t.lint();
     assert!(
         !passed && said.contains("could not list the files git holds"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_use_of_a_layer_above_fails_the_lint_naming_where_and_both_layers_and_one_below_or_in_a_test_does_not()
+ {
+    let t = Tools::new("layers-above");
+    t.checkout();
+    // `open` is in the lowest layer, `watch` in the highest. Uses in a comment, in a test module,
+    // in a test file and on the line after a `#[cfg(test)]` are not read.
+    let read = "fn a() {\n    crate::sha256::digest();\n}\n// crate::watch::run();\n\
+        #[cfg(test)]\nuse crate::watch::run;\n#[cfg(test)]\nmod tests {\n    fn b() {\n        \
+        crate::watch::run();\n    }\n}\n";
+    t.put("src/open/extra.rs", read);
+    t.put(
+        "src/open/tests.rs",
+        "fn c() {\n    crate::watch::run();\n}\n",
+    );
+    // A use of the same layer and of a lower one: `sigma` and `events` are rules, `lifecycle`
+    // is the store.
+    t.put(
+        "src/sigma/extra.rs",
+        "fn d() {\n    crate::lifecycle::begin();\n    crate::events::read();\n}\n",
+    );
+    assert_eq!(t.lint(), (true, String::new()));
+
+    t.put(
+        "src/open/extra.rs",
+        &format!("fn up() {{\n    crate::watch::run();\n    crate::watch::run();\n}}\n{read}"),
+    );
+    let (passed, said) = t.lint();
+    assert!(
+        !passed
+            && said.contains(
+                "src/open/extra.rs:2: open (base) uses watch (commands), of a layer above its own"
+            ),
+        "{said}"
+    );
+    // A pair is said once, at its first place.
+    assert_eq!(said.matches("open (base) uses watch").count(), 1, "{said}");
+}
+
+#[test]
+fn a_use_in_a_crate_group_over_several_lines_or_of_what_main_defines_is_read_as_a_use() {
+    let t = Tools::new("layers-groups");
+    t.checkout();
+    // Only the first name of each path in a group is a use of a module.
+    t.put(
+        "src/open/extra.rs",
+        "use crate::{\n    jsonc::watch,\n    sha256::{self, main, watch as w},\n};\n\
+         use crate::{plist, spelling};\n",
+    );
+    assert_eq!(t.lint(), (true, String::new()));
+
+    t.put(
+        "src/open/extra.rs",
+        "use crate::{\n    sha256::digest,\n    watch::run,\n};\n",
+    );
+    let (passed, said) = t.lint();
+    assert!(
+        !passed && said.contains("src/open/extra.rs:3: open (base) uses watch (commands)"),
+        "{said}"
+    );
+
+    // What main.rs defines is no module: it is a use of `main`.
+    t.put(
+        "src/open/extra.rs",
+        "fn now() -> i64 {\n    crate::now_secs()\n}\n",
+    );
+    let (passed, said) = t.lint();
+    assert!(
+        !passed && said.contains("src/open/extra.rs:2: open (base) uses main (commands)"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_listed_use_of_a_layer_above_no_longer_in_the_code_fails_the_lint_until_its_line_is_taken_off()
+{
+    let t = Tools::new("layers-listed");
+    t.checkout();
+    let layers = std::fs::read_to_string(t.0.join("scripts/layers.txt")).unwrap();
+    let at = layers.lines().count() + 1;
+    t.put("scripts/layers.txt", &format!("{layers}up open watch\n"));
+    t.put(
+        "src/open/extra.rs",
+        "fn up() {\n    crate::watch::run();\n}\n",
+    );
+    assert_eq!(t.lint(), (true, String::new()));
+
+    t.git(&["rm", "-qf", "src/open/extra.rs"]);
+    let (passed, said) = t.lint();
+    assert!(
+        !passed
+            && said.contains(&format!(
+                "scripts/layers.txt:{at}: the use of open watch is listed and is no longer in the code"
+            ))
+            && said.contains("take it off"),
+        "{said}"
+    );
+    t.put("scripts/layers.txt", &layers);
+    assert_eq!(t.lint(), (true, String::new()));
+}
+
+#[test]
+fn a_module_in_no_layer_or_twice_a_layer_of_no_module_a_stray_line_or_no_file_fails_the_lint() {
+    let t = Tools::new("layers-modules");
+    t.checkout();
+    let layers = std::fs::read_to_string(t.0.join("scripts/layers.txt")).unwrap();
+    t.put(
+        "src/invented.rs",
+        "fn e() {\n    crate::sha256::digest();\n}\n",
+    );
+    t.put(
+        "src/codesign/extra.rs",
+        "fn f() {\n    crate::invented::e();\n}\n",
+    );
+    let (passed, said) = t.lint();
+    assert!(
+        !passed && said.contains("src/invented is in no layer of scripts/layers.txt"),
+        "{said}"
+    );
+    // What a module in no layer uses is not judged, nor is a use of it.
+    assert!(!said.contains("uses sha256"), "{said}");
+    let placed = layers.replacen("layer base: ", "layer base: invented ", 1);
+    t.put("scripts/layers.txt", &placed);
+    assert_eq!(t.lint(), (true, String::new()));
+
+    t.git(&["rm", "-qf", "src/invented.rs", "src/codesign/extra.rs"]);
+    let (passed, said) = t.lint();
+    assert!(
+        !passed && said.contains("invented is in a layer and is no module under src/"),
+        "{said}"
+    );
+
+    // A module has one place.
+    let twice = layers.replacen("layer base: ", "layer base: open ", 1);
+    t.put("scripts/layers.txt", &twice);
+    let (passed, said) = t.lint();
+    assert!(
+        !passed && said.contains("open is named in a layer twice"),
+        "{said}"
+    );
+
+    t.put("scripts/layers.txt", &format!("{layers}uses open watch\n"));
+    let (passed, said) = t.lint();
+    assert!(
+        !passed && said.contains("neither a layer nor a listed use: uses open watch"),
+        "{said}"
+    );
+
+    // A file that is not there fails, and is not taken for nothing to check.
+    t.git(&["rm", "-qf", "scripts/layers.txt"]);
+    let (passed, said) = t.lint();
+    assert!(
+        !passed && said.contains("could not read scripts/layers.txt or the sources"),
         "{said}"
     );
 }

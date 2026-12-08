@@ -110,6 +110,82 @@ else
   fail "could not read the sources, whose writes to the store are checked"
 fi
 
+# The modules under src/ are in layers, lowest first, and a module uses its own layer and the
+# layers below (scripts/layers.txt). A module is a file or a folder directly under src/; what
+# main.rs itself defines is the module `main`. Read is every `crate::` path outside a comment,
+# with the tests left out as in the rules above, and the line after a `#[cfg(test)]`. A use of a
+# layer above is refused unless the file lists the pair, as the uses that existed when the rule
+# was made are; a listed pair no longer in the code is refused until it is taken off, so the
+# list only shrinks. A module in no layer and a layer naming no module are refused too.
+if upward=$(printf '%s\n' "$sources" | /usr/bin/grep -vE '^src/.*/tests(\.rs|/.*)$' |
+  /usr/bin/tr '\n' '\0' | /usr/bin/xargs -0 /usr/bin/awk -v map=scripts/layers.txt '
+  function use(what) { uses++; user[uses] = from; used[uses] = what; at[uses] = FILENAME ":" FNR }
+  # The names a `crate::{...}` group starts its paths with; it may run over several lines.
+  function group(text,   i, c) {
+    for (i = 1; i <= length(text) && depth > 0; i++) {
+      c = substr(text, i, 1)
+      if (c ~ /[A-Za-z0-9_]/) { if (depth == 1 && first) word = word c; continue }
+      if (word != "") { use(word); word = ""; first = 0 }
+      if (c == ",") first = 1
+      if (c == "{") depth++
+      if (c == "}") depth--
+    }
+  }
+  FILENAME == map {
+    if ($0 ~ /^(#|[[:space:]]*$)/) next
+    if ($1 == "layer" && $2 ~ /^[a-z]+:$/) {
+      if (!($2 in level)) level[$2] = ++top
+      for (i = 3; i <= NF; i++) {
+        if ($i in layer) print map ":" FNR ": " $i " is named in a layer twice"
+        layer[$i] = level[$2]; of[$i] = substr($2, 1, length($2) - 1)
+      }
+      next
+    }
+    if ($1 == "up" && NF == 3) {
+      listed[$2 " " $3] = FNR
+      next
+    }
+    print map ":" FNR ": neither a layer nor a listed use: " $0
+    next
+  }
+  FNR == 1 {
+    from = FILENAME; sub(/^src\//, "", from); sub(/(\.rs|\/.*)$/, "", from); module[from] = 1
+  }
+  skip { if ($0 ~ /^}/) skip = 0; next }
+  test { test = 0; if ($0 ~ /^(pub(\([a-z]+\))? )?mod [a-z0-9_]+ \{$/) skip = 1; next }
+  /^[[:space:]]*#\[cfg\(test\)\]$/ { test = 1; next }
+  /^[[:space:]]*\/\// { next }
+  {
+    line = $0
+    if (depth > 0) { group(line); next }
+    while (match(line, /crate::(\{|[A-Za-z0-9_]+)/)) {
+      what = substr(line, RSTART + 7, RLENGTH - 7)
+      line = substr(line, RSTART + RLENGTH)
+      if (what == "{") { depth = 1; first = 1; word = ""; group(line); break }
+      use(what)
+    }
+  }
+  END {
+    for (m in module) if (!(m in layer)) print "src/" m " is in no layer of " map ": put it in one"
+    for (m in layer) if (!(m in module))
+      print map ": " m " is in a layer and is no module under src/: take it off"
+    for (i = 1; i <= uses; i++) {
+      a = user[i]; b = (used[i] in module) ? used[i] : "main"
+      if (!(a in layer) || !(b in layer) || layer[b] <= layer[a]) continue
+      found[a " " b] = 1
+      if ((a " " b) in listed || (a " " b) in said) continue
+      said[a " " b] = 1
+      print at[i] ": " a " (" of[a] ") uses " b " (" of[b] "), of a layer above its own"
+    }
+    for (p in listed) if (!(p in found))
+      print map ":" listed[p] ": the use of " p " is listed and is no longer in the code," \
+        " or is not of a layer above: take it off"
+  }' scripts/layers.txt); then
+  [ -z "$upward" ] || fail "the layers of scripts/layers.txt are not kept: $upward"
+else
+  fail "could not read scripts/layers.txt or the sources, whose layers are checked"
+fi
+
 # The rules in the header of the check's workflow. Comments may name what is refused.
 # A pull request from a fork never runs with the base repository's token and secrets.
 absent "pull_request_target in a workflow" -rnE '^[^#]*pull_request_target' .github/workflows

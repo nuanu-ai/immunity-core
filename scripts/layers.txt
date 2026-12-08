@@ -1,0 +1,118 @@
+# The layers of the code under src/, lowest first. scripts/lint.sh reads this file.
+#
+# A module uses modules of its own layer and of the layers below it. A use of a module of a
+# layer above is refused, unless the pair is listed under "up" at the end: those are the uses
+# that existed when the rule was made. That list only shrinks. A pair on it that is no longer
+# in the code is taken off, and a new module is put in a layer in the change that adds it.
+#
+# A module is a file or a folder directly under src/. What main.rs itself defines is the
+# module `main`. Tests are left out: a test may use anything.
+#
+# A layer is the place of its first line: a later line of the same name adds modules to it.
+
+# Helpers over macOS and over formats someone else defines. They know nothing of the store.
+layer base: codesign contract fsevents icu jsonc open plist screen secrets sha256 spelling yarn1
+
+# The store, how an access to it ends, and how a reading becomes live.
+layer store: lifecycle outcome resolver store unchanged
+
+# The readers, and what they share: how a tool is started, what a reading could not look into,
+# and whether what it found is a change.
+layer readers: baseline closed guarded look tools
+layer readers: agent_folders autorun brew checkouts git_hooks indicators integrity known_hosts
+layer readers: lockfiles managers osv processes servers ssh_config sweep tailnet targets threats
+layer readers: traces watched worktrees
+
+# Rules and matchers: what turns facts and events into findings.
+layer rules: events findings parents sequences sigma verdict vulnerabilities
+
+# What a command answers, as messages of the contract, read back from the store.
+layer answers: answer beyond covered fault finding_answer headline known matches owner status
+
+# The text and the pages for a person.
+layer text: after_run answers_text finding_text happens lists not_read_here overview pages text
+layer text: usage view
+
+# The commands, the watcher and the background checks: what runs the rest.
+layer commands: background evaluator machine main program project service watch
+
+# The uses of a layer above that existed when the rule was made, as `up <module> <uses>`.
+up answer main
+up answer text
+up covered main
+up covered pages
+up covered project
+up covered view
+up covered watch
+up events covered
+up events service
+up events status
+up events view
+up events watch
+up findings covered
+up findings known
+up findings view
+up headline lists
+up headline overview
+up headline watch
+up integrity events
+up integrity findings
+up integrity known
+up integrity matches
+up integrity view
+up known main
+up known text
+up look main
+up matches lists
+up matches main
+up matches watch
+up osv background
+up outcome answer
+up outcome main
+up outcome watch
+up overview main
+up overview watch
+up owner machine
+up owner view
+up pages watch
+up plist watched
+up processes findings
+up resolver servers
+up screen known
+up screen view
+up secrets view
+up sigma known
+up sigma matches
+up sigma view
+up status main
+up status service
+up status view
+up status watch
+up store agent_folders
+up store autorun
+up store baseline
+up store covered
+up store events
+up store findings
+up store guarded
+up store main
+up store osv
+up store processes
+up store tailnet
+up store verdict
+up store view
+up store vulnerabilities
+up store watch
+up store watched
+up sweep view
+up text main
+up verdict answer
+up verdict covered
+up verdict known
+up verdict main
+up verdict matches
+up vulnerabilities covered
+up vulnerabilities known
+up vulnerabilities main
+up vulnerabilities status
+up vulnerabilities view
