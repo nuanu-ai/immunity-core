@@ -9,10 +9,10 @@ Apple Silicon, macOS 15 or later · Rust · MIT licence · answers in JSON or pr
 [First run](#first-run) · [What it does not judge](#what-it-does-not-judge) · [With an AI agent](#running-it-from-your-ai-coding-agent) · [Docs](docs/README.md) · [Website](https://immunity.bot)
 
 <p align="center">
-  <img src="docs/img/page-dark.png" width="760" alt="The top of the page immunity view writes: the headline says 5 need you now and 3 to look at (10 findings in all), beside a chart of 4,812,337 program starts in the last day. Under it a grid of watched ATT&amp;CK techniques shows 69 watched, then the first rows of the findings that need the person now and of those to look at.">
+  <img src="docs/img/page-dark.png" width="760" alt="The top of the page immunity view writes: the headline says 4 need you now and 6 to look at (12 findings in all) on a Mac watched live, beside a chart of 8,326 program starts in the last day. Under it, Attack techniques watched shows 69 techniques watched, 3 with an open finding and 4 seen this week, in one column of tactics beside a panel that says how to read it, then the first rows of the findings that need the person now and of those to look at.">
 </p>
 
-The picture is the top of the page `immunity view` writes, here for an invented Mac: the headline with the chart of program starts, a square for each watched attack technique, and the first findings.
+The picture is the top of the page `immunity view` writes, here for an invented Mac: the headline with the chart of program starts, the watched attack techniques by what an attacker is trying to do, and the first findings.
 
 Immunity Core reads the settings, hooks and MCP server lists of coding agents such as Claude Code and Cursor, because those can make a tool run code by itself, and the sessions of Claude Code and Codex CLI, to find your projects. It finds what you have on the Mac: projects and their dependencies, installed apps and packages, the places where persistence lives, the servers your SSH configuration knows. It matches dependencies against published vulnerability data from OSV and CISA, and checks program starts and new files against published rules for macOS from SigmaHQ and Elastic. Each finding says how bad it would be and how sure Immunity Core is, as two separate values, and every answer says what Immunity Core could not see. There is no model inside, and nothing about your Mac is sent anywhere.
 
@@ -36,7 +36,7 @@ Every command is in [the reference](docs/reference.md#commands). Your AI coding 
 - A match is one rule that matched one event. On its own it claims nothing. There are many, and the app does not list them; a program that judges them reads them with `immunity matches`.
 - A finding is what Immunity Core decided a person should look at. There are few, and each stays open until the person answers it. The one exception is a finding about a state, such as a vulnerability attackers use in a lockfile, which Immunity Core clears when the state goes. A malicious package stays a finding until the person answers it, whatever the lockfile or the data say later, since its code may have run when it was installed.
 
-A match of a rule marked below high, or of a rule whose set states no level, stays a match. A match of a rule marked high or critical also raises that rule's finding, or adds to the one it has, so it shows up both in `immunity matches` and in `immunity findings`. Many findings rest on no event at all: a malicious package, or a shell startup file that changed.
+A match of a rule marked high or critical also raises a finding, and many findings rest on no event at all. [The reference](docs/reference.md#events-matches-and-findings) has the exact rules.
 
 ## First run
 
@@ -84,13 +84,9 @@ The reference has [the full list](docs/reference.md#what-this-version-does-not-s
 
 ## Running it from your AI coding agent
 
-Immunity Core is made to be asked by your AI coding agent, such as Claude Code, Cursor or Codex, as well as by you. The agent runs the same commands you do, and they are its whole interface.
+Immunity Core is made to be asked by your AI coding agent, such as Claude Code, Cursor or Codex, as well as by you. The agent runs the same commands you do, with `--json` or `--proto` for machine-readable output and no interactive prompts. Text taken from the Mac or from a feed comes only in fields whose names end in `_text`. An agent should treat it as data, since a file on the Mac may have been written by an attacker for an agent to read. [The contract](docs/reference.md#the-contract) gives the schema, the failure message and the exceptions.
 
-Every command except `immunity servers`, `immunity view` and `immunity watch` answers with one message of a protobuf schema: as JSON with `--json`, as the binary message with `--proto`, and as text for a person without either. A failure is the message `Failure`, in the same forms. No command asks an interactive question.
-
-Text taken from the Mac or from a feed, such as a path or a name, comes only in fields whose names end in `_text`. An agent should treat it as data, since a file on the Mac may have been written by an attacker for an agent to read.
-
-Your agent needs the path of the binary. Once `on` has installed the service, it is the service's copy at `~/Library/Application Support/ai.nuanu.immunity.core/bin/immunity`. Before that it is `target/release/immunity` in the checkout.
+Your agent needs the path of the binary: `~/Library/Application Support/ai.nuanu.immunity.core/bin/immunity` once `on` has installed the service, or `target/release/immunity` before that.
 
 The repository has a skill for agents, [`skill/immunity-core/SKILL.md`](skill/immunity-core/SKILL.md). It tells an agent how to look into a finding without changing anything, and to answer a finding for you only after you have agreed. For Claude Code, copy the folder `skill/immunity-core` to `~/.claude/skills/`. Every command is in [the reference](docs/reference.md#commands).
 
@@ -100,7 +96,7 @@ Detection rules come from SigmaHQ and from Elastic's detection and behaviour rul
 
 ## Status
 
-Immunity Core is early, and so far it has been built and verified on one Mac. It is built and tested only on Apple Silicon with macOS. It has no download of its own: a build of it comes with [the Immunity app's package](https://github.com/nuanu-ai/immunity-releases/releases/latest). The collector rests on `eslogger`, which Apple does not promise as an interface; when a macOS update breaks it, [the status says so](docs/event-level.md#eslogger-is-not-a-promised-interface).
+Immunity Core is early, and so far it has been built and verified on one Mac. It is built and tested only on Apple Silicon with macOS. The collector rests on `eslogger`, which Apple does not promise as an interface; when a macOS update breaks it, [the status says so](docs/event-level.md#eslogger-is-not-a-promised-interface).
 
 Not built yet:
 
