@@ -73,10 +73,11 @@ SENSOR=ai.nuanu.immunity.core.eslogger
 # start that has not taken after a few seconds will not by waiting, and the filter's next start
 # tries again.
 TRIES=3
-# How many seconds stop() waits for eslogger to exit on SIGTERM, looking once a second, before
-# asking launchd for SIGKILL. An eslogger that obeys SIGTERM ends at once, and five seconds is
-# far inside the time launchd gives a job to exit after its own signal (ExitTimeOut in
-# launchd.plist(5)), so the second request is made while this script still runs.
+# How many times stop() sleeps a second and looks again for eslogger to exit on SIGTERM before
+# asking launchd for SIGKILL. An eslogger that obeys SIGTERM ends at once. launchd gives a job
+# 20 seconds to exit after its own signal where the job's file sets no ExitTimeOut
+# (launchd.plist(5)), and the filter's sets none, so five sleeps and six looks leave the second
+# request room while this script still runs, unless launchctl itself is slow to answer.
 GRACE=5
 # The most a log file holds before rotatelogs starts the next one, in MiB: 128 MiB, about ten
 # minutes of a building Mac's writing. The log can pass its cap by about this much.

@@ -24,8 +24,8 @@
 # restart of the collection, which the filter makes by itself, so there is no second look and no
 # wait.
 #
-# The check runs before tidy.sh so an orphaned eslogger is stopped at once and any line written to
-# stderr reaches scripts.err before tidy.sh trims it. A failure of the check never stops tidy.sh
+# The check runs before tidy.sh so the stop of an orphaned eslogger is asked for first and any
+# line written to stderr reaches scripts.err before tidy.sh trims it. A failure of the check never stops tidy.sh
 # from running, and tidy.sh failing cannot undo the check. Then `exec` hands over to tidy.sh in
 # the same process so signals from launchd reach tidy.sh and its lock cleanup directly. rotated.sh
 # calls tidy.sh directly at each new log file, since the filter is running at that call.
