@@ -5733,6 +5733,9 @@ pub struct Looked {
     /// When a log file was last written to.
     pub written: Option<i64>,
     pub collects: bool,
+    /// Whether the collector's record as it is now establishes that each kind in `FILE_KINDS`
+    /// is collected, and why not when it does not.
+    pub kinds: [Result<(), String>; FILE_KINDS.len()],
     /// Whether a whole line waits past where the store says its file was read: a file the store
     /// holds no place for, or holds one for another generation of, from its start.
     pub waiting: bool,
@@ -5779,11 +5782,14 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
         now,
         &Awake::read(conn)?,
     );
+    let collects = opened.collects.create_rename().is_ok();
+    let kinds = opened.collects.0.map(|r| r.map_err(|n| n.reason()));
     Ok(Source::Read(Box::new(Looked {
         state,
         said: said.map(|(by, text)| (by, crate::secrets::Text::source(&text))),
         written: times.iter().copied().max(),
-        collects: opened.collects.create_rename().is_ok(),
+        collects,
+        kinds,
         waiting,
         foreign: opened.foreign,
     })))
