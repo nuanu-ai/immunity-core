@@ -52,20 +52,35 @@
 # again no sooner than its ThrottleInterval. Once the job runs, the script opens a reading end
 # of its own, which returns at once while its first end is open, and closes that first end, so
 # that the end of eslogger is the end of the pipe. jq into rotatelogs then reads that end in the
-# background while the script waits for it, so a stop signal wakes wait at once. Every end of
-# this script (a stop signal, the pipeline ending, or a refusal at the start) asks launchd to
-# stop SENSOR with `launchctl kill SIGTERM` and waits for the pipeline to end by itself, sending
-# no signal to a pid. If the request fails while the sensor still runs, the script notes that
-# once on stderr and stays in wait so jq keeps reading it; launchd ends a job that does not exit
-# within its exit timeout. The script never writes into the pipe. An eslogger that ended between
-# the look and the read leaves no writer, jq reads the end at once, and the script ends. When
-# eslogger stops, the pipe ends and so does this script, with the exit status of rotatelogs;
+# background while the script waits for it, so a stop signal wakes wait at once. Every end of this
+# script (a stop signal, the pipeline ending, or a refusal at the start) asks launchd to stop
+# SENSOR with `launchctl kill SIGTERM`. If SENSOR still runs after GRACE seconds, it asks launchd
+# again with `launchctl kill SIGKILL` and writes one line on stderr (`scripts.err`) with what both
+# requests returned. It then waits for the pipeline to end by itself, sending no signal to a pid.
+# If the second request is refused too, the script stays in wait with jq reading until launchd
+# ends the job at its exit timeout. The script never writes into the pipe. An eslogger that ended
+# between the look and the read leaves no writer, jq reads the end at once, and the script ends.
+# When eslogger stops, the pipe ends and so does this script, with the exit status of rotatelogs;
 # launchd starts it again, no sooner than its ThrottleInterval, and it starts eslogger again.
 # Apple's launchd.plist(5) prefers starting a job on demand to watching the file system; this is
 # that demand.
 umask 077
 # The label of the sensor's job, the eslogger job in the installer's LABELS.
 SENSOR=ai.nuanu.immunity.core.eslogger
+# How many times it asks launchd to start eslogger, a second apart, before it gives up. A job
+# launchd has just started may not show as running yet, and a start can fail; a later try finds
+# the first one running, since a start asked of a running job changes nothing, or starts it. A
+# start that has not taken after a few seconds will not by waiting, and the filter's next start
+# tries again.
+TRIES=3
+# How many seconds stop() waits for eslogger to exit on SIGTERM, looking once a second, before
+# asking launchd for SIGKILL. An eslogger that obeys SIGTERM ends at once, and five seconds is
+# far inside the time launchd gives a job to exit after its own signal (ExitTimeOut in
+# launchd.plist(5)), so the second request is made while this script still runs.
+GRACE=5
+# The most a log file holds before rotatelogs starts the next one, in MiB: 128 MiB, about ten
+# minutes of a building Mac's writing. The log can pass its cap by about this much.
+SEGMENT_MIB=128
 # Whether the sensor's job runs, by the line `state = running` in what `launchctl print` says
 # of it, as install and uninstall ask launchctl print about a job. That is launchd's own text:
 # when it cannot be read, or reads otherwise, the job counts as not running, and after TRIES the
@@ -73,32 +88,36 @@ SENSOR=ai.nuanu.immunity.core.eslogger
 running() {
     /bin/launchctl print "system/$SENSOR" 2>/dev/null | /usr/bin/grep -q '^[[:space:]]*state = running$'
 }
-# Every end of this script asks launchd to stop the sensor's job and then waits for the pipeline
-# to end on EOF, sending no signal to a pid. If the stop is refused while the sensor still runs,
-# the script says so once on stderr and stays in wait so jq keeps reading; launchd ends a job
-# that does not exit within its exit timeout.
+# Every end of this script asks launchd to stop the sensor's job with SIGTERM, then checks
+# whether the job still runs at once and once a second for up to GRACE seconds, stopping as soon
+# as it does not run. If it still runs after five seconds, stop() asks launchd for SIGKILL,
+# writes one line on stderr (scripts.err) with what both requests returned, and then waits for
+# the pipeline to end on EOF, sending no signal to a pid. If the second request is refused too,
+# the script stays in wait with jq reading until launchd ends the job at its exit timeout, which
+# is the limit of what this script can do.
 stop() {
     trap '' HUP INT TERM
-    said=$(/bin/launchctl kill SIGTERM "system/$SENSOR" 2>&1)
-    code=$?
-    if [ "$code" -ne 0 ] && running; then
-        echo "collect.sh: stop of eslogger's job system/$SENSOR was refused; launchctl kill returned $code: $(printf '%s' "$said" | /usr/bin/tr '\n' ' ')" >&2
-    fi
+    first_said=$(/bin/launchctl kill SIGTERM "system/$SENSOR" 2>&1)
+    first_code=$?
+    waited=0
+    while running; do
+        if [ "$waited" -ge "$GRACE" ]; then
+            second_said=$(/bin/launchctl kill SIGKILL "system/$SENSOR" 2>&1)
+            second_code=$?
+            first_said=$(printf '%s' "$first_said" | /usr/bin/tr '\n' ' ')
+            second_said=$(printf '%s' "$second_said" | /usr/bin/tr '\n' ' ')
+            echo "collect.sh: eslogger's job system/$SENSOR did not stop on SIGTERM; launchctl kill SIGTERM returned $first_code${first_said:+: $first_said}; asked for SIGKILL, returned $second_code${second_said:+: $second_said}" >&2
+            break
+        fi
+        /bin/sleep 1
+        waited=$((waited + 1))
+    done
     wait 2>/dev/null
 }
 trap stop EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-# How many times it asks launchd to start eslogger, a second apart, before it gives up. A job
-# launchd has just started may not show as running yet, and a start can fail; a later try finds
-# the first one running, since a start asked of a running job changes nothing, or starts it. A
-# start that has not taken after a few seconds will not by waiting, and the filter's next start
-# tries again.
-TRIES=3
-# The most a log file holds before rotatelogs starts the next one, in MiB: 128 MiB, about ten
-# minutes of a building Mac's writing. The log can pass its cap by about this much.
-SEGMENT_MIB=128
 if [ "$#" -ne 3 ]; then
     echo "collect.sh: usage: collect.sh <folder of the installed scripts> <events FIFO> <log folder>" >&2
     exit 64

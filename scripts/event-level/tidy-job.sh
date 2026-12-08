@@ -11,11 +11,13 @@
 # Each job's state is read from `launchctl print system/<label>`: if `launchctl print` fails,
 # launchd does not have the job so it does not run; if it succeeds with a `state = <words>` line,
 # the job runs only when that value is `running`; if it succeeds with no such line, the state is
-# not known. SENSOR is stopped only when SENSOR is known to run and FILTER is known not to, with
-# `launchctl kill SIGTERM` (never `kickstart -k`, never `bootout`, never a signal to a pid found
-# by the script), writing one line to stderr (`scripts.err`), which Immunity Core shows as the
-# scripts' error file. When SENSOR runs and FILTER's state is not known, SENSOR is left alone and
-# one line on stderr says the filter's state could not be read.
+# not known. When `job_state "$FILTER"` runs, `launchctl print` has just answered for SENSOR, so a
+# failure for FILTER is taken as the job being absent; a wrong stop there costs one restart of the
+# collection, which the filter makes by itself. SENSOR is stopped only when SENSOR is known to run
+# and FILTER is known not to, with `launchctl kill SIGTERM` (never `kickstart -k`, never `bootout`,
+# never a signal to a pid found by the script), writing one line to stderr (`scripts.err`), which
+# Immunity Core shows as the scripts' error file. When SENSOR runs and FILTER's state is not known,
+# SENSOR is left alone and one line on stderr says the filter's state could not be read.
 #
 # An eslogger running without the filter can be seen after a filter was killed, if a stop request
 # failed, or for a moment while launchd starts the filter again. Stopping eslogger then costs one
