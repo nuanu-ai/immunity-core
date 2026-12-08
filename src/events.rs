@@ -2136,6 +2136,8 @@ pub struct Reader {
     parents: crate::parents::Table,
     /// The log files as the latest look listed them, which the memory of processes is placed by.
     listed: Vec<LogFile>,
+    /// The index in `listed` of the next log file for `read_listed` to read.
+    next_file: usize,
     /// The state of the sequences, which stands where the memory of processes stands and is
     /// placed with it (`Walk`).
     sequences: crate::sequences::State,
@@ -2182,6 +2184,7 @@ impl Reader {
             evaluator: None,
             parents: crate::parents::Table::default(),
             listed: Vec::new(),
+            next_file: 0,
             sequences: crate::sequences::State::default(),
         }
     }
@@ -2247,25 +2250,16 @@ impl Reader {
         self.more && !self.concluded
     }
 
-    /// A look at the source, at `now`: whether the collector is installed and records file
-    /// events, the root side's notes of deletions since the last look, the files gone, and then
-    /// every file that holds bytes past its place, in the order they are written, until the batch
-    /// charge reaches `budget` (counted from the last write, or in chunks of `budget` while
-    /// `holds_back` holds the batch). Once the store holds a conclusion, a batch ends at the end
-    /// of a file so earlier files are written before a later file is opened. A file the root side
-    /// deleted or replaced leaves with its rows. A look that fails takes nothing as read until it
-    /// is written (`write`). Before it reads, `watch` is told the log's folder and the file the
-    /// collector writes now, so a line written after the read is a wake for whoever waits on them
-    /// (`evaluator.rs`).
-    pub fn relist(&mut self, now: i64, budget: u64, watch: impl FnOnce(&Path, Option<&str>)) {
+    /// A look at the source: whether the collector is installed and records file events, the root
+    /// side's notes of deletions since the last look, the files gone, and the log folder's listing
+    /// with one open handle per file. Before any file is read, `watch` is told the log's folder
+    /// and the file the collector writes now, so a line written after the look is a wake for
+    /// whoever waits on them (`evaluator.rs`). A look that fails takes nothing as read until it is
+    /// written (`write`).
+    fn look(&mut self, watch: impl FnOnce(&Path, Option<&str>)) {
         if matches!(self.found, Found::Failed(..)) {
             return;
         }
-        let limit = if self.holds_back() {
-            self.batch.charge().saturating_add(budget)
-        } else {
-            budget
-        };
         let opened = match open(&self.root, Some((&mut self.left, &mut self.batch))) {
             Ok(opened) => opened,
             // Every file held leaves with the uninstall, never charged as deleted unread.
@@ -2301,10 +2295,27 @@ impl Reader {
             .or(newest.map(|(_, f)| f.name.as_str()));
         watch(&dir, watched);
         self.listed = files;
+        self.next_file = 0;
         self.found = Found::Read;
-        self.more = false;
         self.waiting = false;
-        for k in 0..self.listed.len() {
+    }
+
+    /// Reads on from the listing held (`self.listed`) through the handles the look opened, in the
+    /// order files are written, until the batch charge reaches `budget` (counted from the last
+    /// write, or in chunks of `budget` while `holds_back` holds the batch). Once the store holds a
+    /// conclusion, a batch ends at the end of a file so earlier files are written before a later
+    /// file is read.
+    fn read_listed(&mut self, now: i64, budget: u64) {
+        if !matches!(self.found, Found::Read) {
+            return;
+        }
+        let limit = if self.holds_back() {
+            self.batch.charge().saturating_add(budget)
+        } else {
+            budget
+        };
+        self.more = false;
+        for k in self.next_file..self.listed.len() {
             // Skip files with nothing unread (including after a join from the previous file read
             // this one to its end) and any file whose previous file still waits for its first
             // newline.
@@ -2314,19 +2325,29 @@ impl Reader {
             // End the batch at the allowance, or at the end of a file once the store holds a
             // conclusion so an earlier file's matches are written before a later file is tried.
             if self.batch.charge() >= limit || (self.concluded && self.batch.bytes > 0) {
+                self.next_file = k;
                 self.more = true;
                 return;
             }
             let name = self.listed[k].name.clone();
             let over = self.listed[k].over;
-            let arrivals = now_written == Some(k);
+            let arrivals = self.writing.as_ref().is_some_and(|(_, n)| *n == name);
             if let Err((why, errno)) = self.read(&name, over, arrivals, now, limit) {
                 return self.fail(why, errno);
             }
             if self.more {
+                self.next_file = k;
                 return;
             }
         }
+        self.next_file = self.listed.len();
+    }
+
+    /// A look at the source (`look`) followed by one batch read from what it listed
+    /// (`read_listed`), as the evaluator reads on each wake (`evaluator.rs`).
+    pub fn relist(&mut self, now: i64, budget: u64, watch: impl FnOnce(&Path, Option<&str>)) {
+        self.look(watch);
+        self.read_listed(now, budget);
     }
 
     fn place(&self, f: &LogFile) -> Option<(u64, u64)> {
@@ -2450,6 +2471,7 @@ impl Reader {
             name.to_string(),
             FileAt::of(read.inode, &read.head, read.to, read.ended),
         );
+        self.listed[k].len = read.len.max(read.to);
         if let Some(n) = read.next {
             self.times.insert(n.name.clone(), n.mtime);
             self.left
@@ -3135,12 +3157,13 @@ fn replay_with_budget(
     let mut r = Reader::at(root, Left::default());
     r.rules = rules;
     r.concluded = true;
+    r.look(|_, _| {});
     let mut tally = Tally::default();
     let mut file_tally = FileTally::default();
     let mut matched: BTreeMap<&'static str, (&'static Meta, i64)> = BTreeMap::new();
     let mut not_judged: BTreeMap<&'static str, (&'static Meta, u64)> = BTreeMap::new();
     loop {
-        r.relist(now, budget, |_, _| {});
+        r.read_listed(now, budget);
         match &r.found {
             Found::Failed(why, _) => return Replay::Failed(why.clone()),
             Found::Read => {}
@@ -3308,6 +3331,12 @@ pub fn read(
     )
 }
 
+/// The error returned when a full check's frontier in the store moved between pieces, which should
+/// not happen inside the check's open write transaction.
+fn frontier_moved() -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure("the event log's frontier moved during a check".into())
+}
+
 /// `read` with explicit rules, batch allowance and a callback given each batch's charge before it
 /// is flushed. Tests pass a smaller allowance to exercise multi-piece draining or `u64::MAX` for
 /// one piece through the same code.
@@ -3324,16 +3353,18 @@ fn read_with_budget(
 ) -> rusqlite::Result<Outcome> {
     let mut r = Reader::load(tx, root)?;
     r.rules = rules;
+    r.look(|_, _| {});
     let mut drain: Option<Drain> = None;
     loop {
-        r.relist(now, budget, |_, _| {});
+        r.read_listed(now, budget);
         observe(r.batch.charge());
         if r.more() {
             let d = match &mut drain {
                 Some(d) => d,
                 None => drain.insert(Drain::start(tx)?),
             };
-            let _ = r.write_as(tx, run_id, machine, now, WriteMode::Piece(d))?;
+            r.write_as(tx, run_id, machine, now, WriteMode::Piece(d))?
+                .ok_or_else(frontier_moved)?;
             r.wrote();
             if state(tx)?.is_none() {
                 r.base.last_seq = None;
@@ -3344,9 +3375,10 @@ fn read_with_budget(
                 Some(d) => WriteMode::Finish(d),
                 None => WriteMode::One { conclude: true },
             };
-            let out = r.write_as(tx, run_id, machine, now, mode)?;
             // The frontier was read in this transaction, which holds the write lock.
-            return Ok(out.unwrap_or_default());
+            return r
+                .write_as(tx, run_id, machine, now, mode)?
+                .ok_or_else(frontier_moved);
         }
     }
 }
@@ -4313,6 +4345,8 @@ struct FileRead {
     head: Vec<u8>,
     /// Every byte before this was read.
     to: u64,
+    /// Its length as the reading saw it through its handle.
+    len: u64,
     /// It stopped at its budget with whole lines left.
     more: bool,
     /// A cut line at its end still waits for the next file's first newline.
@@ -4492,6 +4526,7 @@ fn read_file(
         mtime: meta.mtime(),
         head,
         to,
+        len: meta.len(),
         more: upto.full,
         waiting,
         ended,

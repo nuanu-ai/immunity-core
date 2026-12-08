@@ -181,9 +181,12 @@ fn a_check_over_a_log_much_larger_than_the_allowance_bounds_the_batch_charge() {
 
 #[test]
 fn a_check_over_many_pieces_produces_the_exact_same_store_table_by_table_as_one_piece() {
-    // Reading a rich multi-file log with a small allowance produces the exact same store, table by
-    // table, as reading the same log in one piece (`u64::MAX`), both on a fresh store and on a
-    // store that already holds a conclusion.
+    // Reading a rich multi-file log (including an older `exec-YYYYMMDDTHH.jsonl` name beside
+    // modern `exec-<run>-<start>.jsonl` names) with a small allowance produces the exact same
+    // store, table by table, as reading with `u64::MAX`: on a fresh store that compares many
+    // allowance-split pieces against one whole piece, and on a concluded store it compares many
+    // allowance-split pieces against one piece per file (`u64::MAX` still splits at file ends
+    // once the store holds a conclusion).
     use crate::sequences::tests::{invented, rule_file};
     let seq_rules = invented(&[
         rule_file("sr", &["alpha", "beta"], &["host.id"], "30s"),
@@ -200,9 +203,11 @@ fn a_check_over_many_pieces_produces_the_exact_same_store_table_by_table_as_one_
         ("seq-concluded", seq_rules, true),
     ] {
         let root = installed(&format!("batch-table-eq-{tag}"));
+        let old = "exec-20261003T23.jsonl";
         let f0 = named(0);
         let f1 = named(1);
         let f2 = named(2);
+        write_at(&root, old, &(plain(1) + &high(2)), NOW - 400);
         let mut s0 = String::new();
         s0.push_str(&kept_exec(
             1,
@@ -744,14 +749,15 @@ fn a_row_whose_parent_has_long_arguments_is_charged_without_them_and_evidence_ke
 
 #[test]
 fn an_earlier_file_s_matches_survive_a_later_file_s_failure() {
-    // Matches in an earlier file are written before a later file is opened: when the later file
-    // cannot be read (unknown schema or permission denied), the earlier file's matches and
-    // findings survive, the check concludes failed with no coverage, and files after the bad one
-    // are left unread.
+    // Once a store holds a conclusion, batches end at file ends so an earlier file's matches
+    // survive a later file's failure at any allowance; on a fresh store, they survive once the
+    // earlier file exceeds the allowance (here 1 KiB) so a piece is written before the later file
+    // is read. The check concludes failed with no coverage, and files after the bad one stay
+    // unread.
     for (tag, pre_conclude, budget) in [
         ("concluded-default", true, BATCH_BUDGET),
         ("concluded-small", true, 1_024),
-        ("fresh-small", false, 1_024),
+        ("fresh-over-allowance", false, 1_024),
     ] {
         let root = installed(&format!("batch-survive-{tag}"));
         let mut f0 = String::new();
@@ -900,7 +906,8 @@ fn a_multi_piece_check_does_not_overwrite_findings_of_earlier_rows() {
 fn a_fresh_multi_piece_check_keeps_earlier_version_and_removed_seq_at_conclusion() {
     // On a fresh store with no `event_level` row during non-final pieces, the conclusion keeps
     // `version` from an earlier piece when the final piece has only file events, and keeps
-    // `removed_seq` when a file read in an earlier piece leaves before a later non-final piece.
+    // `removed_seq` when a file partly read in an earlier piece is truncated in place before a
+    // later non-final piece reads on through its open handle.
     let root = installed("batch-fresh-level-cols");
     let f0 = named(0);
     let f1 = named(1);
@@ -939,9 +946,9 @@ fn a_fresh_multi_piece_check_keeps_earlier_version_and_removed_seq_at_conclusion
             pieces += 1;
             assert!(pieces <= 32);
             if pieces == 1 {
-                // Remove f0 before piece 2 while later pieces still remain, before `event_level`
-                // exists in the store.
-                std::fs::remove_file(&p0).unwrap();
+                // Truncate f0 in place (same inode) while unread bytes remain for piece 2, before
+                // `event_level` exists in the store.
+                std::fs::File::create(&p0).unwrap();
             }
         },
     )
@@ -967,12 +974,17 @@ fn a_fresh_multi_piece_check_keeps_earlier_version_and_removed_seq_at_conclusion
 #[test]
 fn a_fresh_multi_piece_check_that_fails_late_keeps_earlier_level_frontier() {
     // On a fresh store, when an earlier file is written in pieces and a later file fails, the
-    // failed conclusion still records the earlier pieces' `last_seq`, `version`, and `counted`.
+    // failed conclusion keeps the earlier pieces' frontier (`last_seq`, `version`, `counted`,
+    // per-kind file `last_seq`, pending markers and tallies) so the next check after the failure
+    // clears counts nothing twice and loses nothing.
     let root = installed("batch-fresh-fail-cols");
     let mut f0 = String::new();
     for seq in 1..=6u64 {
         f0.push_str(&high(seq));
     }
+    f0.push_str(&(created(1, "/Users/example/a") + "\n"));
+    f0.push_str(&(created(3, "/Users/example/b") + "\n"));
+    f0.push_str("{\"unreadable\":true}\n");
     write_at(&root, &named(0), &f0, NOW - 300);
     write_at(
         &root,
@@ -1018,6 +1030,79 @@ fn a_fresh_multi_piece_check_that_fails_late_keeps_earlier_level_frontier() {
     assert_eq!(last_seq, Some(6));
     assert_eq!(version, Some(10));
     assert!(counted.is_some());
+    let create_seq: Option<i64> = conn
+        .query_row(
+            "SELECT last_seq FROM event_files WHERE kind = 'create'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(create_seq, Some(3));
+    let pending: i64 = conn
+        .query_row("SELECT pending FROM event_marks WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(pending, 1);
+
+    // Replace the failing file with valid lines that continue the sequence numbers: exec 6 -> 8
+    // absorbs the one pending marker (0 lost), create 3 -> 5 adds one lost file event, and the
+    // already-counted removal note is not counted again.
+    let f1 = high(8) + &(created(5, "/Users/example/c") + "\n");
+    std::fs::write(root.join(LOG).join(named(1)), &f1).unwrap();
+    let out2 = {
+        let tx = conn.transaction().unwrap();
+        let o = read_with_budget(
+            &tx,
+            "events-2",
+            "machine:mac",
+            &root,
+            NOW + 10,
+            Rules::shipped(),
+            1_024,
+            |_| {},
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        o
+    };
+    assert_eq!(out2.state, RUNNING);
+    assert!(out2.failed.is_none() && out2.caught_up);
+
+    let (last_seq2, version2): (Option<i64>, Option<i64>) = conn
+        .query_row(
+            "SELECT last_seq, version FROM event_level WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(last_seq2, Some(8));
+    assert_eq!(version2, Some(10));
+    let create_seq2: Option<i64> = conn
+        .query_row(
+            "SELECT last_seq FROM event_files WHERE kind = 'create'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(create_seq2, Some(5));
+    let pending2: i64 = conn
+        .query_row("SELECT pending FROM event_marks WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(pending2, 0);
+    let c = counted_between(&[0; TOTALS], &totals(&conn).unwrap());
+    assert_eq!(c.tally.starts, 7);
+    assert_eq!(c.tally.lost, 0);
+    assert_eq!(c.tally.unknown_gaps, 0);
+    assert_eq!(c.tally.unreadable, 1);
+    assert_eq!(c.tally.removed_cap, 1);
+    assert_eq!(c.tally.removed_unread, 1);
+    assert_eq!(c.file_tally.files, 3);
+    assert_eq!(c.file_tally.lost, 2);
+    assert_eq!(c.file_tally.unknown_gaps, 0);
+    assert_eq!(record_rows(&conn).len(), 7);
 }
 
 #[test]
@@ -1075,4 +1160,663 @@ fn a_multi_piece_check_and_replay_sum_file_event_losses_and_unknown_gaps() {
     assert_eq!(file_tally.files, 5);
     assert_eq!(file_tally.lost, 5);
     assert_eq!(file_tally.unknown_gaps, 2);
+}
+
+/// Makes two identical stores (fresh or pre-concluded) with `machine:mac` ready for table-by-table
+/// comparison between one piece and many pieces.
+fn paired_stores(
+    tag: &str,
+    pre_conclude: bool,
+) -> (
+    crate::common::Scratch,
+    Connection,
+    crate::common::Scratch,
+    Connection,
+) {
+    let (d1, mut one) = if pre_conclude {
+        store(&format!("{tag}-one"))
+    } else {
+        fresh(&format!("{tag}-one"))
+    };
+    {
+        let tx = one.transaction().unwrap();
+        crate::store::put_entity(&tx, "machine:mac").unwrap();
+        tx.commit().unwrap();
+    }
+    drop(one);
+    let d2 = crate::common::Scratch::new(&format!("{tag}-many"));
+    std::fs::copy(d1.join("store.db"), d2.join("store.db")).unwrap();
+    let one = crate::store::open(&d1.join("store.db")).unwrap();
+    let many = crate::store::open(&d2.join("store.db")).unwrap();
+    (d1, one, d2, many)
+}
+
+#[test]
+fn a_file_unlinked_between_pieces_without_a_note_is_still_read_and_judged() {
+    // Case 1: files A, B and C are listed by the one look of a check or replay; after piece 1 ends
+    // at A's end, A is removed with its deletion note and B is unlinked before its note is written.
+    // Because the drain reads through the open handles from that one look, B and its matches are
+    // still read and judged, matching one piece over the starting log table by table.
+    let fa = named(0);
+    let fb = named(1);
+    let fc = named(2);
+    let sa = plain(1) + &plain(2);
+    let sb = high(3) + &high(4);
+    let sc = plain(5) + &plain(6);
+
+    let root = installed("batch-case1");
+    write_at(&root, &fa, &sa, NOW - 300);
+    write_at(&root, &fb, &sb, NOW - 200);
+    write_at(&root, &fc, &sc, NOW - 100);
+
+    let (_d1, mut one, _d2, mut many) = paired_stores("batch-case1", false);
+    // Run the one-piece baseline first on the untouched starting log (same files and inodes).
+    let out_one = {
+        let tx = one.transaction().unwrap();
+        let o = read_with_budget(
+            &tx,
+            "events-1",
+            "machine:mac",
+            &root,
+            NOW,
+            Rules::shipped(),
+            u64::MAX,
+            |_| {},
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        o
+    };
+    let Replay::Read {
+        tally: t1,
+        file_tally: ft1,
+        matched: m1,
+        not_judged: nj1,
+    } = replay_with_budget(&root, NOW, Rules::shipped(), u64::MAX, |_| {})
+    else {
+        panic!("expected Replay::Read");
+    };
+
+    let mut pieces = 0usize;
+    let budget = sa.len() as u64;
+    let out_many = {
+        let tx = many.transaction().unwrap();
+        let o = read_with_budget(
+            &tx,
+            "events-1",
+            "machine:mac",
+            &root,
+            NOW,
+            Rules::shipped(),
+            budget,
+            |_| {
+                pieces += 1;
+                if pieces == 1 {
+                    std::fs::remove_file(root.join(LOG).join(&fa)).unwrap();
+                    let note = format!("{} {} {} age\n", NOW - 50, fa, sa.len());
+                    std::fs::write(root.join(LOG).join(REMOVED), note).unwrap();
+                    std::fs::remove_file(root.join(LOG).join(&fb)).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        o
+    };
+
+    assert!(pieces >= 3, "expected at least 3 pieces, got {pieces}");
+    assert_eq!(out_many.state, RUNNING);
+    assert_eq!(out_many.starts, 6);
+    assert_eq!(out_many.opened, 1);
+    assert_eq!(out_many.matches, out_one.matches);
+    assert_eq!(every_table(&many), every_table(&one));
+
+    // The same holds for `immunity rules --over-log`.
+    let root_rep = installed("batch-case1-replay");
+    write_at(&root_rep, &fa, &sa, NOW - 300);
+    write_at(&root_rep, &fb, &sb, NOW - 200);
+    write_at(&root_rep, &fc, &sc, NOW - 100);
+    let mut rep_pieces = 0usize;
+    let Replay::Read {
+        tally: t2,
+        file_tally: ft2,
+        matched: m2,
+        not_judged: nj2,
+    } = replay_with_budget(&root_rep, NOW, Rules::shipped(), budget, |_| {
+        rep_pieces += 1;
+        if rep_pieces == 1 {
+            std::fs::remove_file(root_rep.join(LOG).join(&fa)).unwrap();
+            let note = format!("{} {} {} age\n", NOW - 50, fa, sa.len());
+            std::fs::write(root_rep.join(LOG).join(REMOVED), note).unwrap();
+            std::fs::remove_file(root_rep.join(LOG).join(&fb)).unwrap();
+        }
+    })
+    else {
+        panic!("expected Replay::Read");
+    };
+    assert!(rep_pieces >= 3);
+    assert_eq!(t2, t1);
+    assert_eq!(ft2, ft1);
+    assert_eq!(m2.len(), m1.len());
+    for (id, (_, c1)) in &m1 {
+        assert_eq!(m2[id].1, *c1);
+    }
+    assert_eq!(nj2.len(), nj1.len());
+}
+
+#[test]
+fn a_sequence_across_files_completes_when_the_first_file_is_removed_between_pieces() {
+    // Case 2: file A ends with step 0 of a sequence and file B of the same run begins with step 1.
+    // Removing A with its note after piece 1 leaves the look's listing and pending sequences
+    // intact, so step 1 in piece 2 completes the sequence in both a full check and a replay.
+    use crate::sequences::tests::{invented, rule_file};
+    let rules = invented(&[rule_file("c2", &["alpha", "beta"], &["host.id"], "30s")
+        .replace("level: \"high\"", "level: \"medium\"")
+        .replace("\"severity\": \"high\"", "\"severity\": \"medium\"")]);
+    let fa = named(0);
+    let fb = named(1);
+    let sa = kept_exec(
+        1,
+        1_000,
+        (401, 9401),
+        (1, 1),
+        "/usr/bin/tool",
+        &["tool", "alpha", "x"],
+    );
+    let sb = kept_exec(
+        2,
+        2_000,
+        (402, 9403),
+        (1, 1),
+        "/usr/bin/tool",
+        &["tool", "beta", "x"],
+    );
+
+    let root = installed("batch-case2");
+    write_at(&root, &fa, &sa, NOW - 200);
+    write_at(&root, &fb, &sb, NOW - 100);
+
+    let (_d1, mut one, _d2, mut many) = paired_stores("batch-case2", false);
+    let out_one = {
+        let tx = one.transaction().unwrap();
+        let o = read_with_budget(
+            &tx,
+            "events-1",
+            "machine:mac",
+            &root,
+            NOW,
+            rules,
+            u64::MAX,
+            |_| {},
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        o
+    };
+
+    let mut pieces = 0usize;
+    let budget = sa.len() as u64;
+    let out_many = {
+        let tx = many.transaction().unwrap();
+        let o = read_with_budget(
+            &tx,
+            "events-1",
+            "machine:mac",
+            &root,
+            NOW,
+            rules,
+            budget,
+            |_| {
+                pieces += 1;
+                if pieces == 1 {
+                    std::fs::remove_file(root.join(LOG).join(&fa)).unwrap();
+                    let note = format!("{} {} {} age\n", NOW - 50, fa, sa.len());
+                    std::fs::write(root.join(LOG).join(REMOVED), note).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        o
+    };
+
+    assert_eq!(pieces, 2);
+    assert_eq!(out_one.matches, 1);
+    assert_eq!(out_many.matches, 1);
+    assert_eq!(every_table(&many), every_table(&one));
+
+    // The same holds for `immunity rules --over-log`.
+    let root_rep = installed("batch-case2-replay");
+    write_at(&root_rep, &fa, &sa, NOW - 200);
+    write_at(&root_rep, &fb, &sb, NOW - 100);
+    let mut rep_pieces = 0usize;
+    let Replay::Read { tally, matched, .. } =
+        replay_with_budget(&root_rep, NOW, rules, budget, |_| {
+            rep_pieces += 1;
+            if rep_pieces == 1 {
+                std::fs::remove_file(root_rep.join(LOG).join(&fa)).unwrap();
+                let note = format!("{} {} {} age\n", NOW - 50, fa, sa.len());
+                std::fs::write(root_rep.join(LOG).join(REMOVED), note).unwrap();
+            }
+        })
+    else {
+        panic!("expected Replay::Read");
+    };
+    assert_eq!(rep_pieces, 2);
+    assert_eq!(tally.starts, 2);
+    assert_eq!(matched["c2"].1, 1);
+}
+
+#[test]
+fn a_late_deletion_note_after_a_file_is_unlinked_between_pieces_never_miscounts_unread() {
+    // Case 4: across four pieces of one check, unlinking a fully read file after piece 1 and
+    // appending its deletion note after piece 3 leaves the check identical to one piece over the
+    // starting log, and the next check retires the file with zero unread charged. Likewise, a
+    // partially read file already gone before the check whose note arrives mid-check is charged
+    // unread once and not a second time on the next check.
+    let fa = named(0);
+    let fb = named(1);
+    let fc = named(2);
+    let fd = named(3);
+    let sa = plain(1) + &plain(2);
+    let sb = plain(3) + &plain(4);
+    let sc = plain(5) + &plain(6);
+    let sd = plain(7) + &plain(8);
+
+    // Part A: fully read file unlinked after piece 1, note written after piece 3.
+    let root_a = installed("batch-case4a");
+    write_at(&root_a, &fa, &sa, NOW - 400);
+    write_at(&root_a, &fb, &sb, NOW - 300);
+    write_at(&root_a, &fc, &sc, NOW - 200);
+    write_at(&root_a, &fd, &sd, NOW - 100);
+    let (_d1, mut one, _d2, mut many) = paired_stores("batch-case4a", false);
+    {
+        let tx = one.transaction().unwrap();
+        read_with_budget(
+            &tx,
+            "events-1",
+            "machine:mac",
+            &root_a,
+            NOW,
+            Rules::shipped(),
+            u64::MAX,
+            |_| {},
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    let mut pieces = 0usize;
+    let budget = sa.len() as u64;
+    {
+        let tx = many.transaction().unwrap();
+        read_with_budget(
+            &tx,
+            "events-1",
+            "machine:mac",
+            &root_a,
+            NOW,
+            Rules::shipped(),
+            budget,
+            |_| {
+                pieces += 1;
+                if pieces == 1 {
+                    std::fs::remove_file(root_a.join(LOG).join(&fa)).unwrap();
+                } else if pieces == 3 {
+                    let note = format!("{} {} {} age\n", NOW - 20, fa, sa.len());
+                    std::fs::write(root_a.join(LOG).join(REMOVED), note).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    assert!(pieces >= 4, "expected at least 4 pieces, got {pieces}");
+    assert_eq!(every_table(&many), every_table(&one));
+    assert_eq!(
+        counted_between(&[0; TOTALS], &totals(&many).unwrap())
+            .tally
+            .removed_unread,
+        0
+    );
+    // Next check sees the note for A and retires it with zero unread charged.
+    {
+        let tx = many.transaction().unwrap();
+        read_with_budget(
+            &tx,
+            "events-2",
+            "machine:mac",
+            &root_a,
+            NOW + 10,
+            Rules::shipped(),
+            budget,
+            |_| {},
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    assert_eq!(
+        counted_between(&[0; TOTALS], &totals(&many).unwrap())
+            .tally
+            .removed_unread,
+        0
+    );
+
+    // Part B: partially read file gone before the check, note arrives mid-check.
+    let root_b = installed("batch-case4b");
+    write_at(&root_b, &fa, &plain(1), NOW - 500);
+    let (db1, mut b_one) = fresh("batch-case4b-store-one");
+    reading(&mut b_one, &root_b, NOW - 450);
+    drop(b_one);
+    let db2 = crate::common::Scratch::new("batch-case4b-store-many");
+    std::fs::copy(db1.join("store.db"), db2.join("store.db")).unwrap();
+    let mut b_one = crate::store::open(&db1.join("store.db")).unwrap();
+    let mut b_many = crate::store::open(&db2.join("store.db")).unwrap();
+    // Append an unread line to A, unlink A without a note, and add B, C, D.
+    write_at(&root_b, &fa, &plain(2), NOW - 400);
+    std::fs::remove_file(root_b.join(LOG).join(&fa)).unwrap();
+    write_at(&root_b, &fb, &sb, NOW - 300);
+    write_at(&root_b, &fc, &sc, NOW - 200);
+    write_at(&root_b, &fd, &sd, NOW - 100);
+    {
+        let tx = b_one.transaction().unwrap();
+        read_with_budget(
+            &tx,
+            "events-1",
+            "machine:mac",
+            &root_b,
+            NOW,
+            Rules::shipped(),
+            u64::MAX,
+            |_| {},
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    let mut pieces_b = 0usize;
+    {
+        let tx = b_many.transaction().unwrap();
+        read_with_budget(
+            &tx,
+            "events-1",
+            "machine:mac",
+            &root_b,
+            NOW,
+            Rules::shipped(),
+            sb.len() as u64,
+            |_| {
+                pieces_b += 1;
+                if pieces_b == 2 {
+                    let note = format!("{} {} {} age\n", NOW - 20, fa, sa.len());
+                    std::fs::write(root_b.join(LOG).join(REMOVED), note).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    assert!(pieces_b >= 3, "expected at least 3 pieces, got {pieces_b}");
+    assert_eq!(every_table(&b_many), every_table(&b_one));
+    assert_eq!(
+        counted_between(&[0; TOTALS], &totals(&b_many).unwrap())
+            .tally
+            .removed_unread,
+        1
+    );
+    // Next check reads A's note while A is still marked gone, so it is not charged a second time.
+    {
+        let tx = b_many.transaction().unwrap();
+        read_with_budget(
+            &tx,
+            "events-2",
+            "machine:mac",
+            &root_b,
+            NOW + 10,
+            Rules::shipped(),
+            sb.len() as u64,
+            |_| {},
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    assert_eq!(
+        counted_between(&[0; TOTALS], &totals(&b_many).unwrap())
+            .tally
+            .removed_unread,
+        1
+    );
+}
+
+#[test]
+fn a_multi_piece_check_opens_a_static_log_only_once_under_a_tight_descriptor_limit() {
+    // Case 5: a static log whose file count fits under RLIMIT_NOFILE once and not twice drains
+    // cleanly across many pieces because the check opens the folder's handles once. Runs in an
+    // isolated child process so lowering RLIMIT_NOFILE never affects parallel tests.
+    if std::env::var_os("IMMUNITY_TEST_FD_CHILD").is_none() {
+        let exe = std::env::current_exe().unwrap();
+        let status = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "events::tests::batch::a_multi_piece_check_opens_a_static_log_only_once_under_a_tight_descriptor_limit",
+                "--nocapture",
+            ])
+            .env("IMMUNITY_TEST_FD_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "child test failed under tight fd limit");
+        return;
+    }
+
+    const FILES: usize = 28;
+    let root = installed("batch-case5-fd");
+    for i in 0..FILES {
+        let name = format!("exec-20261004T000013-20261004T0000{i:02}.jsonl");
+        let seq = (i as u64) * 2 + 1;
+        let text = plain(seq) + &high(seq + 1);
+        write_at(&root, &name, &text, NOW - 400 + i as i64);
+    }
+
+    let (_d1, mut one, _d2, mut many) = paired_stores("batch-case5", false);
+    // Run the one-piece baseline first so one-time process setup (`RAISED`, rules) is done.
+    let out_one = {
+        let tx = one.transaction().unwrap();
+        let o = read_with_budget(
+            &tx,
+            "events-1",
+            "machine:mac",
+            &root,
+            NOW,
+            Rules::shipped(),
+            u64::MAX,
+            |_| {},
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        o
+    };
+
+    // Lower both soft and hard NOFILE limits so `FILES` handles fit once (with small headroom)
+    // and `2 * FILES` handles cannot be held at once.
+    let open_fds = std::fs::read_dir("/dev/fd").unwrap().count();
+    let cap = (open_fds + FILES + 10) as libc::rlim_t;
+    assert!((open_fds + FILES * 2) as libc::rlim_t > cap);
+    let tight = libc::rlimit {
+        rlim_cur: cap,
+        rlim_max: cap,
+    };
+    // SAFETY: `tight` is a valid C struct and lowering both limits in this child process is safe.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &tight) }, 0);
+
+    let mut pieces = 0usize;
+    let out_many = {
+        let tx = many.transaction().unwrap();
+        let o = read_with_budget(
+            &tx,
+            "events-1",
+            "machine:mac",
+            &root,
+            NOW,
+            Rules::shipped(),
+            1_024,
+            |_| {
+                pieces += 1;
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        o
+    };
+
+    assert!(
+        pieces >= FILES,
+        "expected at least {FILES} pieces, got {pieces}"
+    );
+    assert_eq!(out_many.state, RUNNING);
+    assert!(out_many.failed.is_none() && out_many.caught_up);
+    assert_eq!(out_many.starts, out_one.starts);
+    assert_eq!(out_many.matches, out_one.matches);
+    assert_eq!(every_table(&many), every_table(&one));
+}
+
+#[test]
+fn a_file_that_grows_during_a_multi_piece_check_is_read_to_its_end_while_a_quiet_later_file_is_not()
+{
+    // A file that had unread bytes at the look and grows while its pieces are drained is read
+    // through EOF, including when a piece stops at the file's original listed length. A later file
+    // that had no unread bytes at the look is skipped in this check even if it grows before its
+    // turn, matching one look before bounded batches.
+    let root = installed("batch-growing");
+    let f0 = named(0);
+    let f1 = named(1);
+    let line_len = plain(1).len() as u64;
+    write_at(&root, &f1, &plain(1), NOW - 200);
+    let (_dir, mut conn) = fresh("batch-growing-store");
+    reading(&mut conn, &root, NOW - 150);
+
+    // f0 has 3 unread lines (length L = 3 * line_len); f1 is at its end.
+    write_at(&root, &f0, &(plain(2) + &plain(3) + &plain(4)), NOW - 100);
+    let mut pieces = 0usize;
+    let out = {
+        let tx = conn.transaction().unwrap();
+        let o = read_with_budget(
+            &tx,
+            "events-2",
+            "machine:mac",
+            &root,
+            NOW,
+            Rules::shipped(),
+            line_len,
+            |_| {
+                pieces += 1;
+                if pieces == 1 {
+                    // Append a 4th line to f0 (past its listed length) and a new line to f1.
+                    write_at(&root, &f0, &plain(5), NOW - 50);
+                    write_at(&root, &f1, &plain(6), NOW - 40);
+                }
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        o
+    };
+    assert_eq!(pieces, 4);
+    assert_eq!(out.state, RUNNING);
+    assert_eq!(out.starts, 4, "all 4 lines of growing f0 read; f1 skipped");
+
+    // The next check picks up the line appended to f1.
+    let out2 = {
+        let tx = conn.transaction().unwrap();
+        let o = read_with_budget(
+            &tx,
+            "events-3",
+            "machine:mac",
+            &root,
+            NOW + 10,
+            Rules::shipped(),
+            line_len,
+            |_| {},
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        o
+    };
+    assert_eq!(out2.starts, 1);
+}
+
+#[test]
+fn a_check_whose_frontier_moves_during_a_piece_fails_and_commits_nothing() {
+    // If the store's frontier no longer matches the reader's base on a non-final piece or on the
+    // final piece, `read_with_budget` returns an error instead of swallowing `Ok(None)`, so the
+    // check rolls back and commits nothing.
+    let root = installed("batch-frontier-moved");
+    let mut text = String::new();
+    for seq in 1..=8u64 {
+        text.push_str(&high(seq));
+    }
+    write_at(&root, &named(0), &text, NOW - 100);
+    let (_dir, mut conn) = store("batch-frontier-moved-store");
+    let before = every_table(&conn);
+
+    // Move the frontier right before a non-final piece writes (`Piece`).
+    let err_piece = {
+        let tx = conn.transaction().unwrap();
+        let mut pieces = 0usize;
+        read_with_budget(
+            &tx,
+            "events-1",
+            "machine:mac",
+            &root,
+            NOW,
+            Rules::shipped(),
+            1_024,
+            |_| {
+                pieces += 1;
+                if pieces == 1 {
+                    tx.execute(
+                        "INSERT INTO event_marks (id, pending) VALUES (1, 99)
+                         ON CONFLICT (id) DO UPDATE SET pending = excluded.pending",
+                        [],
+                    )
+                    .unwrap();
+                }
+            },
+        )
+        .unwrap_err()
+    };
+    assert!(
+        err_piece.to_string().contains("frontier moved"),
+        "unexpected error: {err_piece}"
+    );
+    assert_eq!(every_table(&conn), before);
+
+    // Move the frontier right before the final piece writes (`Finish`).
+    let err_finish = {
+        let tx = conn.transaction().unwrap();
+        let mut pieces = 0usize;
+        read_with_budget(
+            &tx,
+            "events-2",
+            "machine:mac",
+            &root,
+            NOW,
+            Rules::shipped(),
+            u64::MAX,
+            |_| {
+                pieces += 1;
+                if pieces == 1 {
+                    tx.execute(
+                        "INSERT INTO event_marks (id, pending) VALUES (1, 99)
+                         ON CONFLICT (id) DO UPDATE SET pending = excluded.pending",
+                        [],
+                    )
+                    .unwrap();
+                }
+            },
+        )
+        .unwrap_err()
+    };
+    assert!(
+        err_finish.to_string().contains("frontier moved"),
+        "unexpected error: {err_finish}"
+    );
+    assert_eq!(every_table(&conn), before);
 }
