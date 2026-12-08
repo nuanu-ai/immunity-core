@@ -332,10 +332,10 @@ impl Table {
             }
         }
         let start = self.files.len().saturating_sub(1);
-        for (i, f) in files.iter().enumerate().take(k + 1).skip(start) {
+        for i in start..=k {
             let resume = (i + 1 == self.files.len()).then(|| self.files[i].to);
             let upto = (i == k).then_some(from);
-            crate::events::scan(f, resume.unwrap_or(0), upto, self, walk)?;
+            crate::events::scan(files, i, resume.unwrap_or(0), upto, self, walk)?;
         }
         Ok(())
     }

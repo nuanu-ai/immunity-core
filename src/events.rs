@@ -21,12 +21,14 @@
 //! cannot be read is a failed reading with its reason.
 //!
 //! Lines are read whole, from where the last reading stopped in each file, by the file's name
-//! and inode; a line still being written is left for the next reading. A file that is gone is
-//! forgotten, so a deleted file is never read again and one with the same name and another
-//! inode is read from its start. A line that is not a JSON object, such as the two halves of
-//! a line `rotatelogs` split between two files, is counted and skipped, and so is the marker
-//! the filter writes for a message `jq` could not read, which is counted as such and not as a
-//! loss. A message of a kind
+//! and inode; a line still being written is left for the next reading. A line `rotatelogs` cut
+//! at the end of a file that is over is joined with the start of the next file of the same run
+//! of the filter (`exec-<run>-<start>.jsonl`) up to its first newline and read as one line, at
+//! the place where it begins. A file that is gone is forgotten, so a deleted file is never read
+//! again and one with the same name and another inode is read from its start. A line that is
+//! not a JSON object, such as an unfinished end of a file with no next file of the same run or
+//! a joined pair that is not one object, is counted and skipped, and so is the marker the
+//! filter writes for a message `jq` could not read, which is counted as such and not as a loss. A message of a kind
 //! other than `exec`, `create` and `rename` is counted and ignored. A message without a field this reader needs, or
 //! with an unknown `schema_version`, means the format changed: the reading fails with the
 //! reason, never with a default, and nothing is taken as read, so a build that knows the new
@@ -1981,6 +1983,8 @@ pub struct Reader {
     writing: Option<(Key, String)>,
     /// Whole lines were left that the budget of the latest read did not take.
     more: bool,
+    /// A cut line at the end of an over file still waits for the next file's first newline.
+    waiting: bool,
     /// The store holds a conclusion on the level, which a write that reads in part leaves
     /// standing; without one, a reader writes only once it has read every whole line
     /// (`holds_back`), so no conclusion rests on part of the log.
@@ -2040,6 +2044,7 @@ impl Reader {
             times: BTreeMap::new(),
             writing: None,
             more: false,
+            waiting: false,
             concluded: false,
             left_out: None,
             evaluator: None,
@@ -2083,9 +2088,10 @@ impl Reader {
     }
 
     /// Whether what was read since the last write reaches every whole line a look listed and no
-    /// reading failed. A file left out leaves lines to read (`read_keeping`).
+    /// reading failed, with no cut line still waiting for the next file's first newline. A file
+    /// left out leaves lines to read (`read_keeping`).
     fn caught_up(&self) -> bool {
-        !self.more && matches!(self.found, Found::Read | Found::NotInstalled)
+        !self.more && !self.waiting && matches!(self.found, Found::Read | Found::NotInstalled)
     }
 
     /// Whether what was read since the last write is owed to the store, or a look failed and that
@@ -2130,6 +2136,7 @@ impl Reader {
                 self.found = Found::NotInstalled;
                 self.writing = None;
                 self.more = false;
+                self.waiting = false;
                 return;
             }
             Err(Some((why, errno))) => return self.fail(why, errno),
@@ -2149,10 +2156,6 @@ impl Reader {
         let place = |f: &LogFile| left.files.get(&f.name).map(|p| (p.inode, p.offset));
         let told = self.writing.as_ref().map(|(k, _)| *k);
         let now_written = writing(&files, place, told);
-        let todo: Vec<(String, bool, bool)> = (files.iter().enumerate())
-            .filter(|(_, f)| unread(f, place(f)))
-            .map(|(i, f)| (f.name.clone(), f.over, now_written == Some(i)))
-            .collect();
         self.writing = now_written.map(|i| (files[i].key, files[i].name.clone()));
         // Before the collector's file holds a line, the file written last is the one to wake on.
         let newest = (files.iter().enumerate()).max_by_key(|(i, f)| (f.mtime, *i));
@@ -2162,11 +2165,21 @@ impl Reader {
         self.listed = files;
         self.found = Found::Read;
         self.more = false;
-        for (name, over, arrivals) in todo {
+        self.waiting = false;
+        for k in 0..self.listed.len() {
+            // Skip files with nothing unread (including after a join from the previous file read
+            // this one to its end) and any file whose previous file still waits for its first
+            // newline.
+            if !unread(&self.listed[k], self.place(&self.listed[k])) || self.waits_on_previous(k) {
+                continue;
+            }
             if self.batch.bytes >= budget {
                 self.more = true;
                 return;
             }
+            let name = self.listed[k].name.clone();
+            let over = self.listed[k].over;
+            let arrivals = now_written == Some(k);
             if let Err((why, errno)) = self.read_keeping(&name, over, arrivals, now, budget) {
                 return self.fail(why, errno);
             }
@@ -2176,14 +2189,35 @@ impl Reader {
         }
     }
 
+    fn place(&self, f: &LogFile) -> Option<(u64, u64)> {
+        self.left.files.get(&f.name).map(|p| (p.inode, p.offset))
+    }
+
+    /// Whether the file before `self.listed[k]` belongs to the same run, is over before it, and
+    /// still has unread bytes (waiting for `self.listed[k]`'s first newline).
+    fn waits_on_previous(&self, k: usize) -> bool {
+        k > 0
+            && next_of(&self.listed, k - 1).is_some()
+            && unread(&self.listed[k - 1], self.place(&self.listed[k - 1]))
+    }
+
     /// Reads on in the file the collector writes now, as the latest look told it and through the
     /// handle that look opened, until `budget` bytes of whole lines are read. Returns whether a
-    /// look is owed: before the first.
+    /// look is owed: before the first, or while the previous file of the same run still waits for
+    /// this file's first newline.
     pub fn read_on(&mut self, now: i64, budget: u64) -> bool {
         let Some((_, name)) = self.writing.clone() else {
             return true;
         };
         if !matches!(self.found, Found::Read) {
+            return true;
+        }
+        if self
+            .listed
+            .iter()
+            .position(|f| f.name == name)
+            .is_some_and(|k| self.waits_on_previous(k))
+        {
             return true;
         }
         let budget = self.batch.bytes.saturating_add(budget);
@@ -2298,13 +2332,22 @@ impl Reader {
             parents,
             place: Some(Placing { files: listed, k }),
         };
-        let read = read_file(&listed[k], left.files.get(name), over, &mut into)?;
+        let next = next_of(listed, k).map(|g| (g, left.files.get(&g.name)));
+        let read = read_file(&listed[k], left.files.get(name), next, over, &mut into)?;
         self.times.insert(name.to_string(), read.mtime);
         self.left.files.insert(
             name.to_string(),
             FileAt::of(read.inode, &read.head, read.to, read.ended),
         );
+        if let Some(n) = read.next {
+            self.times.insert(n.name.clone(), n.mtime);
+            self.left
+                .files
+                .insert(n.name, FileAt::of(n.inode, &n.head, n.to, n.ended));
+            self.listed[k + 1].len = n.len;
+        }
         self.more = read.more;
+        self.waiting |= read.waiting;
         Ok(true)
     }
 
@@ -3581,6 +3624,17 @@ enum Next {
     End,
 }
 
+/// Appends `chunk` to `buf` while the line stays within `LINE`; once longer, clears `buf` and
+/// marks `long`.
+fn append_chunk(buf: &mut Vec<u8>, chunk: &[u8], long: &mut bool) {
+    *long |= buf.len() + chunk.len() > LINE;
+    if *long {
+        buf.clear();
+    } else {
+        buf.extend_from_slice(chunk);
+    }
+}
+
 /// Reads the next line of `lines` into `buf`, keeping at most `LINE` bytes of it.
 fn next_line(lines: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<Next> {
     buf.clear();
@@ -3594,12 +3648,7 @@ fn next_line(lines: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<Nex
             Some(i) => (i + 1, true),
             None => (available.len(), false),
         };
-        long |= buf.len() + take > LINE;
-        if long {
-            buf.clear();
-        } else {
-            buf.extend_from_slice(&available[..take]);
-        }
+        append_chunk(buf, &available[..take], &mut long);
         n += take;
         lines.consume(take);
         if ends {
@@ -3608,12 +3657,170 @@ fn next_line(lines: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<Nex
     }
 }
 
+/// What a line split across two log files of the same run came to.
+enum Joined {
+    /// A whole line, its newline included, of `head` bytes from the first file and `tail` bytes
+    /// from the next, held in `buf` with its newline.
+    Line { head: u64, tail: u64 },
+    /// A whole line longer than `LINE`, not kept: `head` bytes from the first file and `tail`
+    /// bytes from the next.
+    Long { head: u64, tail: u64 },
+    /// The next file holds no newline yet: `head` bytes from the first file and `tail` bytes from
+    /// the next, not kept.
+    Waiting { head: u64, tail: u64 },
+}
+
+/// Reads from `head_offset` to the end of `head_file` followed by the start of `tail_file` up to
+/// its first newline, keeping at most `LINE` bytes in `buf`.
+fn join_line(
+    head_file: &std::fs::File,
+    head_offset: u64,
+    tail_file: &std::fs::File,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Joined> {
+    buf.clear();
+    let (mut head, mut long) = (0u64, false);
+    let mut r = BufReader::new(At {
+        file: head_file,
+        pos: head_offset,
+    });
+    loop {
+        let avail = r.fill_buf()?;
+        if avail.is_empty() {
+            break;
+        }
+        append_chunk(buf, avail, &mut long);
+        let n = avail.len();
+        head += n as u64;
+        r.consume(n);
+    }
+    let mut tail = 0u64;
+    let mut r = BufReader::new(At {
+        file: tail_file,
+        pos: 0,
+    });
+    loop {
+        let avail = r.fill_buf()?;
+        if avail.is_empty() {
+            buf.clear();
+            return Ok(Joined::Waiting { head, tail });
+        }
+        let (take, ends) = match avail.iter().position(|b| *b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (avail.len(), false),
+        };
+        append_chunk(buf, &avail[..take], &mut long);
+        tail += take as u64;
+        r.consume(take);
+        if ends {
+            return Ok(if long {
+                Joined::Long { head, tail }
+            } else {
+                Joined::Line { head, tail }
+            });
+        }
+    }
+}
+
+/// Whether two log files belong to the same run of the collector's filter: both carry a run id
+/// (`exec-<run>-<start>.jsonl`) and it is the same. Earlier collector files (`run == 0`) carry no
+/// run id and are never joined.
+fn same_run(a: Key, b: Key) -> bool {
+    a.run != 0 && a.run == b.run
+}
+
+/// The next log file in the order files are written when it belongs to the same run as `files[k]`
+/// and was written at or after it (`next.mtime >= f.mtime`): a line cut at the end of `files[k]`
+/// continues at the start of this file.
+fn next_of(files: &[LogFile], k: usize) -> Option<&LogFile> {
+    let f = files.get(k)?;
+    let next = files.get(k + 1)?;
+    (same_run(f.key, next.key) && next.mtime >= f.mtime).then_some(next)
+}
+
 /// What a reading of one file from an offset came to.
 struct Upto {
     /// The offset after the last whole line read.
     to: u64,
     /// It stopped at its budget, before the end of what the file holds.
     full: bool,
+}
+
+/// Judges one whole line `bytes` (its newline left out) that begins at `begins` and took `len`
+/// bytes on disk (its newline included).
+fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<(), Stop> {
+    into.batch.bytes += len;
+    if let Some(w) = into.window {
+        into.seq.begin(w, into.run, &crate::sequences::facts(bytes));
+    }
+    match line(bytes).map_err(Stop::Schema)? {
+        Line::Exec {
+            seq,
+            version: v,
+            mut start,
+        } => {
+            let resolved = into.parents.start(begins, bytes, seq, &start);
+            into.batch.parents.count(resolved.parent.found);
+            start.parent_seen = Some(Box::new(resolved.parent));
+            start.responsible_program = resolved.responsible;
+            let root = into.root;
+            let judged = into
+                .rules
+                .judge_start(&mut start, |s| load_parent_args(root, s))
+                .map_err(Stop::Io)?;
+            let t = &mut into.batch.tally;
+            let counts = (&mut t.lost, &mut t.unknown_gaps);
+            count_seq(seq, into.last_seq, counts, into.pending);
+            t.starts += 1;
+            into.batch.version = v.or(into.batch.version);
+            let kind = crate::sigma::Kind::Process;
+            into.keeps(kind, start.kept, filled_start(&start), &start.timestamp);
+            // A finding's evidence keeps the parent's arguments, which no rule may have read: of
+            // a start that matched a rule that raises, or that may complete a sequence that does.
+            let raises = judged.matched.iter().any(|m| m.meta.raises())
+                || into.rules.may_complete_raising(&judged.steps);
+            if raises && crate::sigma::unknown::readable(&start) {
+                load_parent_args(into.root, &mut start).map_err(Stop::Io)?;
+            }
+            into.add(
+                judged,
+                Subject::Start(&start),
+                begins,
+                bytes,
+                resolved.named,
+            )
+        }
+        Line::File { kind, seq, event } => {
+            let t = &mut into.batch.file_tally;
+            if let Some(seq) = seq {
+                let last = &mut into.file_seq[kind];
+                count_seq(seq, last, (&mut t.lost, &mut t.unknown_gaps), into.pending);
+            }
+            match event {
+                Some(e) => {
+                    t.files += 1;
+                    let kind = crate::sigma::Kind::File;
+                    into.keeps(kind, e.kept, filled_file(&e), &e.timestamp);
+                    let judged = into.rules.judge(&*e);
+                    into.add(judged, Subject::File(&e), begins, bytes, None)
+                }
+                None => {
+                    t.unreadable += 1;
+                    into.unread_line();
+                }
+            }
+        }
+        Line::Other => into.batch.tally.other += 1,
+        Line::Unreadable => {
+            into.batch.tally.unreadable += 1;
+            into.unread_line();
+        }
+        Line::Marker => {
+            into.batch.tally.unreadable += 1;
+            *into.pending += 1;
+        }
+    }
+    Ok(())
 }
 
 /// Reads the whole lines of `file` from `from` on, counts them, and evaluates each program
@@ -3655,82 +3862,12 @@ fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, S
         };
         let begins = at;
         at += n as u64;
-        into.batch.bytes += n as u64;
-        let bytes = &buf[..n - 1];
-        if let Some(w) = into.window {
-            into.seq.begin(w, into.run, &crate::sequences::facts(bytes));
-        }
-        match line(bytes).map_err(Stop::Schema)? {
-            Line::Exec {
-                seq,
-                version: v,
-                mut start,
-            } => {
-                let resolved = into.parents.start(begins, bytes, seq, &start);
-                into.batch.parents.count(resolved.parent.found);
-                start.parent_seen = Some(Box::new(resolved.parent));
-                start.responsible_program = resolved.responsible;
-                let root = into.root;
-                let judged = into
-                    .rules
-                    .judge_start(&mut start, |s| load_parent_args(root, s))
-                    .map_err(Stop::Io)?;
-                let t = &mut into.batch.tally;
-                let counts = (&mut t.lost, &mut t.unknown_gaps);
-                count_seq(seq, into.last_seq, counts, into.pending);
-                t.starts += 1;
-                into.batch.version = v.or(into.batch.version);
-                let kind = crate::sigma::Kind::Process;
-                into.keeps(kind, start.kept, filled_start(&start), &start.timestamp);
-                // A finding's evidence keeps the parent's arguments, which no rule may have read: of
-                // a start that matched a rule that raises, or that may complete a sequence that does.
-                let raises = judged.matched.iter().any(|m| m.meta.raises())
-                    || into.rules.may_complete_raising(&judged.steps);
-                if raises && crate::sigma::unknown::readable(&start) {
-                    load_parent_args(into.root, &mut start).map_err(Stop::Io)?;
-                }
-                into.add(
-                    judged,
-                    Subject::Start(&start),
-                    begins,
-                    bytes,
-                    resolved.named,
-                )
-            }
-            Line::File { kind, seq, event } => {
-                let t = &mut into.batch.file_tally;
-                if let Some(seq) = seq {
-                    let last = &mut into.file_seq[kind];
-                    count_seq(seq, last, (&mut t.lost, &mut t.unknown_gaps), into.pending);
-                }
-                match event {
-                    Some(e) => {
-                        t.files += 1;
-                        let kind = crate::sigma::Kind::File;
-                        into.keeps(kind, e.kept, filled_file(&e), &e.timestamp);
-                        let judged = into.rules.judge(&*e);
-                        into.add(judged, Subject::File(&e), begins, bytes, None)
-                    }
-                    None => {
-                        t.unreadable += 1;
-                        into.unread_line();
-                    }
-                }
-            }
-            Line::Other => into.batch.tally.other += 1,
-            Line::Unreadable => {
-                into.batch.tally.unreadable += 1;
-                into.unread_line();
-            }
-            Line::Marker => {
-                into.batch.tally.unreadable += 1;
-                *into.pending += 1;
-            }
-        }
+        judge_line(into, begins, n as u64, &buf[..n - 1])?;
     }
 }
 
-/// What a reading of one log file came to.
+/// What a reading of one log file came to, and what it took from the next file when a line cut at
+/// its end continued there.
 struct FileRead {
     inode: u64,
     mtime: i64,
@@ -3740,17 +3877,35 @@ struct FileRead {
     to: u64,
     /// It stopped at its budget with whole lines left.
     more: bool,
+    /// A cut line at its end still waits for the next file's first newline.
+    waiting: bool,
     /// Its hour is over and it was read to its length (`FileAt::ended`).
+    ended: bool,
+    /// The next file, when a cut line at the end of this one took bytes from its start.
+    next: Option<NextRead>,
+}
+
+/// The prefix of the next file consumed by a cut line at the end of the previous file.
+struct NextRead {
+    name: String,
+    inode: u64,
+    mtime: i64,
+    head: Vec<u8>,
+    to: u64,
+    /// Its length as the join saw it through its handle.
+    len: u64,
     ended: bool,
 }
 
 /// Reads one log file as the look listed it, through its handle (`LogFile::file`), on from where
 /// `held` says it was read, when it is the same file (`FileAt::goes_on`), else from its start.
-/// `over` says that its hour is over (`LogFile::over`). A failure is the reason, in the program's
-/// words.
+/// `next` is the immediately following file of the same run (`next_of`) with its stored place,
+/// used to join a line cut at the end of an over file. `over` says that its hour is over
+/// (`LogFile::over`). A failure is the reason, in the program's words.
 fn read_file(
     f: &LogFile,
     held: Option<&FileAt>,
+    next: Option<(&LogFile, Option<&FileAt>)>,
     over: bool,
     into: &mut Into,
 ) -> Result<FileRead, (String, Option<i32>)> {
@@ -3780,20 +3935,117 @@ fn read_file(
     // A reading that stops is not written.
     let upto = stop.inspect_err(|_| unwritten(into.parents, into.seq))?;
     let mut to = upto.to;
-    // A file of an hour that is over is not written to again. rotatelogs moves to the next
-    // hour's file at whatever it read from the pipe, so a line can end in the old file without
-    // its newline and go on at the start of the new one: the end left here is counted as a
-    // line that could not be read, once.
+    let mut ended = over && !upto.full;
+    let mut waiting = false;
+    let mut next_read = None;
+    // A file that is over is not written to again. rotatelogs moves to the next file at whatever
+    // it read from the pipe, so a line can end in the old file without its newline and go on at
+    // the start of the next file of the same run: join the two halves and judge them as one line.
+    // Without a next file of the same run, or when the next file was already read past its start,
+    // the trailing bytes are counted as one line that could not be read.
     if !upto.full && to < meta.len() && over {
-        into.batch.tally.unreadable += 1;
-        to = meta.len();
-        // The state of the sequences takes it in where it stands, here, as a walk would.
-        if into.place.is_none() {
+        let mut joined = false;
+        if let Some((g, held_next)) = next {
+            let g_failed = |e: &std::io::Error| {
+                let why = format!("{} in the event level's log: {e}", g.name);
+                (why, e.raw_os_error())
+            };
+            let next_file = g.handle().map_err(|e| {
+                unwritten(into.parents, into.seq);
+                g_failed(&e)
+            })?;
+            let next_meta = next_file.metadata().map_err(|e| {
+                unwritten(into.parents, into.seq);
+                g_failed(&e)
+            })?;
+            let next_head = head_of(next_file, next_meta.len()).map_err(|e| {
+                unwritten(into.parents, into.seq);
+                g_failed(&e)
+            })?;
+            let next_goes_on =
+                held_next.is_some_and(|h| h.goes_on(next_meta.ino(), &next_head, next_meta.len()));
+            let next_started = held_next
+                .filter(|_| next_goes_on)
+                .is_some_and(|h| h.offset > 0);
+            if !next_started {
+                if let Some(h) = held_next.filter(|_| !next_goes_on) {
+                    into.batch.lets_go(&g.name, !h.ended, true);
+                }
+                joined = true;
+                let mut buf = Vec::new();
+                let res = join_line(file, to, next_file, &mut buf).map_err(|e| {
+                    unwritten(into.parents, into.seq);
+                    failed(&e)
+                })?;
+                let consumed = match res {
+                    Joined::Line { head: hlen, tail } => {
+                        let bytes = &buf[..buf.len() - 1];
+                        let judged = into
+                            .placed(to, bytes)
+                            .map_err(Stop::Io)
+                            .and_then(|()| judge_line(into, to, hlen + tail, bytes));
+                        if let Err(stop) = judged {
+                            unwritten(into.parents, into.seq);
+                            return Err(match stop {
+                                Stop::Io(e) => failed(&e),
+                                Stop::Schema(why) => (why, None),
+                            });
+                        }
+                        Some((hlen, tail))
+                    }
+                    Joined::Long { head: hlen, tail } => {
+                        into.placed(to, &[]).map_err(|e| {
+                            unwritten(into.parents, into.seq);
+                            failed(&e)
+                        })?;
+                        into.batch.tally.unreadable += 1;
+                        into.lost_line();
+                        into.batch.bytes += hlen + tail;
+                        Some((hlen, tail))
+                    }
+                    Joined::Waiting { head: hlen, tail } if g.over => {
+                        into.batch.tally.unreadable += 1;
+                        into.batch.bytes += hlen + tail;
+                        into.lost_line();
+                        Some((hlen, tail))
+                    }
+                    Joined::Waiting { .. } => {
+                        ended = false;
+                        waiting = true;
+                        None
+                    }
+                };
+                if let Some((hlen, tail)) = consumed {
+                    to += hlen;
+                    if into.place.is_none() {
+                        into.parents.reached(to, meta.len(), into.seq.clock());
+                        into.parents.enter(g.key, &g.name, next_meta.ino());
+                        into.parents
+                            .reached(tail, next_meta.len(), into.seq.clock());
+                    }
+                    next_read = Some(NextRead {
+                        name: g.name.clone(),
+                        inode: next_meta.ino(),
+                        mtime: next_meta.mtime(),
+                        head: next_head,
+                        to: tail,
+                        len: next_meta.len(),
+                        ended: g.over && tail == next_meta.len(),
+                    });
+                }
+            }
+        }
+        if !joined {
+            into.batch.tally.unreadable += 1;
+            into.batch.bytes += meta.len() - to;
+            to = meta.len();
+            // Always tell the state of sequences, even when no whole line was read in this file:
+            // a reader already standing in a later file may reuse its table without walking here.
             into.lost_line();
         }
     }
     // The memory of processes stands where this reading left the file, as a scan of it would.
-    if into.place.is_none() {
+    if into.place.is_none() && next_read.is_none() {
         into.parents.reached(to, meta.len(), into.seq.clock());
     }
     head.truncate(to.min(HEAD as u64) as usize);
@@ -3803,24 +4055,29 @@ fn read_file(
         head,
         to,
         more: upto.full,
-        ended: over && !upto.full,
+        waiting,
+        ended,
+        next: next_read,
     })
 }
 
-/// Reads the whole lines of `f` from `from` into the memory of processes, up to the line that
-/// begins at `upto`, or to the end of its whole lines, past the unfinished end of a file that is
-/// over as `read_file` passes it: the lines before a reader's place, which it does not evaluate
-/// and whose program starts the table needs (`parents::Table::place`). Lines are taken as a
-/// reading takes them (`next_line`), and only one that may be a program start is parsed
-/// (`parents::Table::scanned`), unless the state of the sequences asks its steps (`Walk`). The
-/// file is read as the look listed it, through its handle (`LogFile::file`).
+/// Reads the whole lines of `files[i]` from `from` into the memory of processes, up to the line
+/// that begins at `upto`, or to the end of its whole lines, joining a cut line at the end of an
+/// over file with the start of `files[i + 1]` as `read_file` does: the lines before a reader's
+/// place, which it does not evaluate and whose program starts the table needs
+/// (`parents::Table::place`). Lines are taken as a reading takes them (`next_line`), and only one
+/// that may be a program start is parsed (`parents::Table::scanned`), unless the state of the
+/// sequences asks its steps (`Walk`). Each file is read as the look listed it, through its handle
+/// (`LogFile::file`).
 pub(crate) fn scan(
-    f: &LogFile,
+    files: &[LogFile],
+    i: usize,
     from: u64,
     upto: Option<u64>,
     table: &mut crate::parents::Table,
     walk: &mut Walk,
 ) -> std::io::Result<()> {
+    let f = &files[i];
     let file = f.handle()?;
     let meta = file.metadata()?;
     table.enter(f.key, &f.name, meta.ino());
@@ -3842,8 +4099,34 @@ pub(crate) fn scan(
         at += n;
     }
     if upto.is_none() && f.over && at < meta.len() {
-        at = meta.len();
-        walk.lost_line();
+        if let Some(g) = next_of(files, i) {
+            let next_file = g.handle()?;
+            let next_meta = next_file.metadata()?;
+            let tail = match join_line(file, at, next_file, &mut buf)? {
+                Joined::Line { tail, .. } => {
+                    walk.line(table, f, meta.ino(), at, &buf[..buf.len() - 1])?;
+                    Some(tail)
+                }
+                Joined::Long { tail, .. } => {
+                    walk.lost_line();
+                    Some(tail)
+                }
+                Joined::Waiting { tail, .. } if g.over => {
+                    walk.lost_line();
+                    Some(tail)
+                }
+                Joined::Waiting { .. } => None,
+            };
+            if let Some(tail) = tail {
+                table.reached(meta.len(), meta.len(), walk.state.clock());
+                table.enter(g.key, &g.name, next_meta.ino());
+                table.reached(tail, next_meta.len(), walk.state.clock());
+                return Ok(());
+            }
+        } else {
+            at = meta.len();
+            walk.lost_line();
+        }
     }
     table.reached(at, meta.len(), walk.state.clock());
     Ok(())
@@ -4081,11 +4364,8 @@ fn open(
             Some((why, e.raw_os_error()))
         })?;
     }
-    let (mut files, foreign) =
+    let (files, foreign) =
         list(&dir).map_err(|e| Some((format!("the event level's log: {e}"), e.raw_os_error())))?;
-    for i in 0..files.len() {
-        files[i].over = files[i + 1..].iter().any(|g| g.mtime >= files[i].mtime);
-    }
     Ok(Opened {
         installed_at: daemon.mtime(),
         collects,
@@ -4139,8 +4419,8 @@ fn open_files_most() -> Option<libc::rlim_t> {
     (r == 0).then_some(most as libc::rlim_t)
 }
 
-/// The collector's log files in the log folder `dir`, in the order of their names, none yet
-/// told over, and how many files there are not the collector's.
+/// The collector's log files in the log folder `dir`, in the order of their names, each told
+/// whether it is over (`LogFile::over`), and how many files there are not the collector's.
 pub(crate) fn list(dir: &Path) -> std::io::Result<(Vec<LogFile>, u64)> {
     static RAISED: std::sync::Once = std::sync::Once::new();
     RAISED.call_once(raise_open_files);
@@ -4182,6 +4462,9 @@ pub(crate) fn list(dir: &Path) -> std::io::Result<(Vec<LogFile>, u64)> {
         });
     }
     files.sort_by_key(|f| f.key);
+    for i in 0..files.len() {
+        files[i].over = files[i + 1..].iter().any(|g| g.mtime >= files[i].mtime);
+    }
     Ok((files, foreign))
 }
 
@@ -4998,11 +5281,15 @@ pub enum Held {
 
 /// Reads the one whole line that begins at `offset` in the log file `file` under `root`, when the
 /// file is the one of `inode`: the one way a line is read again at its place, for a match's own
-/// line (`at_line`) and for its parent's (`parents::arguments`). A failure is the reason, in the
-/// program's words.
+/// line (`at_line`), a sequence step (`in_step_order`, `matches`) and a parent's own start
+/// (`parents::arguments`). When the line has no newline before the end of `file` and the next
+/// file in the order belongs to the same run of the filter and was written at or after `file`,
+/// returns the joined bytes up to its first newline. A failure is the reason, in the program's
+/// words.
 pub fn line_at(root: &Path, file: &str, inode: u64, offset: u64) -> Result<Held, String> {
     let failed = |e: &dyn std::fmt::Display| format!("{file} in the event level's log: {e}");
-    let opened = match std::fs::File::open(root.join(LOG).join(file)) {
+    let dir = root.join(LOG);
+    let opened = match std::fs::File::open(dir.join(file)) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Held::Gone),
         Err(e) => return Err(failed(&e)),
@@ -5015,10 +5302,11 @@ pub fn line_at(root: &Path, file: &str, inode: u64, offset: u64) -> Result<Held,
     if offset >= meta.len() {
         return Ok(Held::NoLine);
     }
-    let mut lines = BufReader::new(opened);
+    let mut lines = BufReader::new(At {
+        file: &opened,
+        pos: offset.saturating_sub(1),
+    });
     // A line begins at the start of the file or right after a newline.
-    let from = offset.saturating_sub(1);
-    lines.seek(SeekFrom::Start(from)).map_err(|e| failed(&e))?;
     if offset > 0 {
         let mut before = [0u8; 1];
         lines.read_exact(&mut before).map_err(|e| failed(&e))?;
@@ -5027,11 +5315,67 @@ pub fn line_at(root: &Path, file: &str, inode: u64, offset: u64) -> Result<Held,
         }
     }
     let mut buf = Vec::new();
-    let Next::Line(n) = next_line(&mut lines, &mut buf).map_err(|e| failed(&e))? else {
-        return Ok(Held::NoLine);
+    match next_line(&mut lines, &mut buf).map_err(|e| failed(&e))? {
+        Next::Line(n) => {
+            buf.truncate(n - 1);
+            Ok(Held::Line(buf))
+        }
+        Next::Long(_) => Ok(Held::NoLine),
+        Next::End => {
+            let Some((next_name, next_file)) =
+                next_file_in(&dir, file, (meta.mtime(), meta.mtime_nsec()))
+                    .map_err(|(n, e)| format!("{n} in the event level's log: {e}"))?
+            else {
+                return Ok(Held::NoLine);
+            };
+            let joined = join_line(&opened, offset, &next_file, &mut buf)
+                .map_err(|e| format!("{next_name} in the event level's log: {e}"))?;
+            match joined {
+                Joined::Line { .. } => {
+                    buf.pop();
+                    Ok(Held::Line(buf))
+                }
+                Joined::Long { .. } | Joined::Waiting { .. } => Ok(Held::NoLine),
+            }
+        }
+    }
+}
+
+/// The next log file in `dir` in the order files are written after `name`, when it belongs to the
+/// same run of the filter and was written at or after `mtime`.
+fn next_file_in(
+    dir: &Path,
+    name: &str,
+    mtime: (i64, i64),
+) -> Result<Option<(String, std::fs::File)>, (String, std::io::Error)> {
+    let Some(key) = key_of(name).filter(|k| k.run != 0) else {
+        return Ok(None);
     };
-    buf.truncate(n - 1);
-    Ok(Held::Line(buf))
+    let mut later = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| (name.to_string(), e))? {
+        let entry = entry.map_err(|e| (name.to_string(), e))?;
+        let entry_name = entry.file_name();
+        let entry_name = entry_name.to_string_lossy();
+        if let Some(k) = key_of(&entry_name).filter(|k| *k > key) {
+            later.push((k, entry_name.into_owned()));
+        }
+    }
+    let Some((next_key, next_name)) = later.into_iter().min_by_key(|(k, _)| *k) else {
+        return Ok(None);
+    };
+    if !same_run(key, next_key) {
+        return Ok(None);
+    }
+    let f = match std::fs::File::open(dir.join(&next_name)) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err((next_name, e)),
+    };
+    let meta = f.metadata().map_err(|e| (next_name.clone(), e))?;
+    if (meta.mtime(), meta.mtime_nsec()) < mtime {
+        return Ok(None);
+    }
+    Ok(Some((next_name, f)))
 }
 
 /// One row of the record, as `immunity matches` lists it and a verdict checks it: its number,
@@ -6347,6 +6691,7 @@ mod tests {
     use super::*;
 
     mod evidence;
+    mod join;
     mod sequences;
     mod steps;
 

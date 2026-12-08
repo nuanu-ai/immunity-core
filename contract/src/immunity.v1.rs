@@ -1494,8 +1494,9 @@ pub struct Evaluated {
     /// Lines read that hold a kind of message the rules are not asked about.
     #[prost(uint64, tag = "7")]
     pub other: u64,
-    /// Lines that are not a message, such as a line split at the turn of an hour, or a line longer
-    /// than the evaluator reads: not evaluated.
+    /// Lines that are not a message, such as an unfinished line at the end of a file with no next
+    /// file of the same run, the filter's marker, or a line longer than the evaluator reads: not
+    /// evaluated.
     #[prost(uint64, tag = "8")]
     pub unreadable_lines: u64,
     /// File events the collector or the core could not make out, such as one whose path eslogger
