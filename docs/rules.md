@@ -39,7 +39,7 @@ A rule of Immunity Core's own reads an event under SigmaHQ's taxonomy. These are
 |---|---|
 | `Image` | the path of the program started |
 | `CommandLine` | its arguments joined by single spaces, the first included, with no quoting; an argument with no characters adds nothing |
-| `ParentImage` | the program the process ran before this start, which after a fork is the parent's program and after an `exec` without a fork is the wrapper |
+| `ParentImage` | the parent's program, as the reader found it from the parent audit token (see [the parent of a program start](event-level.md#the-parent-of-a-program-start)) |
 
 ### A file created or renamed
 

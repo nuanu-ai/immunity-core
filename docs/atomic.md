@@ -40,7 +40,7 @@ One row is one check. `status` is what happened to the test: `executed` when its
 - 27 confirmed checks were matched on the technique's own step and only below high: the 26 marked `technique` among `below_high`, and the one whose finding came from a helper. For 20 of them neither set has a rule marked high, so more rules would not turn them into findings. For 5 Elastic has a high rule that was not taken, because the collector lacks a field it reads.
 - The build held SigmaHQ's rules alone. Elastic's 66 were shipped after it and were not evaluated during the run. Going by the rule files, the remaining 2 of the 27 have a high rule among them.
 - The three checks that restarted or shut the machine down are not in the log: the collector went down with it. Immunity Core reported the gap.
-- Places where a test left persistence and Immunity Core raised nothing: StartupItems, the login window's preferences and the sudoers file are not watched places, and a launchd job with no file on disk is not read.
+- Places where a test left persistence and Immunity Core raised nothing in that build: StartupItems, the login window's preferences and the sudoers file were not watched places, and a launchd job with no file on disk is not read. Login and logout hooks in the login window's preferences are watched now.
 - Not recorded by the collector, and behind most of the checks that matched nothing: connections, a file opened, changes of a file's mode, owner or times, account and group changes, and logins.
 
 Test names and identifiers in the tables are Atomic Red Team's; see [`docs/atomic/NOTICE`](atomic/NOTICE).

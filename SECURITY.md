@@ -8,7 +8,7 @@ Use GitHub's private vulnerability reporting: open the repository's Security tab
 
 Say what you found, which commit you tested, and how to reproduce it on a Mac. Use invented data in your example and leave out anything real from your own machine: paths, host names, addresses, command lines.
 
-There are no releases yet, so reports are taken against the latest commit on the main branch.
+The core has no releases of its own, so reports are taken against the latest commit on the main branch.
 
 ## What counts
 

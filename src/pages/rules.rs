@@ -12,7 +12,7 @@ use crate::view::{FOOT, esc, when};
 
 /// The two places of a rule this version checks, as the rules page names them: its anchor
 /// there, its heading, and what being there means. A rule that cannot be checked is not on the
-/// page: `immunity rules` counts those, and `docs/coverage.md` says what would open them.
+/// page: `immunity rules` counts those.
 const PLACED: [(&str, &str, &str); 2] = [
     (
         "evaluated",
