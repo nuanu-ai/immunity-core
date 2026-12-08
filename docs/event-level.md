@@ -276,7 +276,7 @@ The "As it happens" section of the page `immunity view` writes shows the rules w
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="img/rules-dark.png">
-    <img src="img/rules-light.png" width="700" alt="The As it happens section of the page immunity view writes: updated 4 seconds ago, 222 rules watching now (with 114 file events checked in the last day), 25 matches this week, and the five rules that matched this week, each with the level its authors gave it, its matches and whether it became a finding (four from SigmaHQ's rule set and one with no level stated from Elastic's behaviour rules)">
+    <img src="img/rules-light.png" width="700" alt="The As it happens section of the page immunity view writes: updated 4 seconds ago, 222 rules watching now (with 50,381 file events checked in the last day), 25 matches this week, and the five rules that matched this week, each with the level its authors gave it, its matches and whether it became a finding (four from SigmaHQ's rule set and one with no level stated from Elastic's behaviour rules)">
   </picture>
 </p>
 

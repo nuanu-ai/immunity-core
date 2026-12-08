@@ -9,7 +9,7 @@ Apple Silicon, macOS 15 or later · Rust · MIT licence · answers in JSON or pr
 [First run](#first-run) · [What it does not judge](#what-it-does-not-judge) · [With an AI agent](#running-it-from-your-ai-coding-agent) · [Docs](docs/README.md) · [Website](https://immunity.bot)
 
 <p align="center">
-  <img src="docs/img/page-dark.png" width="760" alt="The top of the page immunity view writes: the headline says 4 need you now and 6 to look at (12 findings in all) on a Mac watched live, beside a chart of 8,326 program starts in the last day. Under it, Attack techniques watched shows 69 techniques watched, 3 with an open finding and 4 seen this week, in one column of tactics beside a panel that says how to read it, then the first rows of the findings that need the person now and of those to look at.">
+  <img src="docs/img/page-dark.png" width="760" alt="The top of the page immunity view writes: the headline says 4 need you now and 4 to look at (9 findings in all) on a Mac watched live, beside a chart of 57,984 events in the last day. Under it, Attack techniques watched shows 69 techniques watched, 3 with an open finding and 4 seen this week, in one column of tactics beside a panel that says how to read it, then the first rows of the findings that need the person now and of those to look at.">
 </p>
 
 The picture is the top of the page `immunity view` writes, here for an invented Mac: the headline with the chart of events, the watched attack techniques by what an attacker is trying to do, and the first findings.
