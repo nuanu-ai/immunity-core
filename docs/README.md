@@ -7,6 +7,7 @@ Immunity Core is the open-source detection core of Artificial Immunity, for one 
 | Build the core and run a first check | [README, first run](../README.md#first-run) |
 | Understand the parts, findings, answers and verdicts | [How it works](how-it-works.md) |
 | Look up a command, a flag, a file the core keeps, or how to update and remove it | [Reference](reference.md) |
+| See what on the Mac is read and watched, when, and what is left out | [Readers and watched places](readers.md) |
 | See where the vulnerability data and the rules come from, and what the core downloads | [Threats](threats.md) |
 | Install the collector that lets rules judge every program start | [The collector](event-level.md) |
 | Add a Sigma rule of the core's own | [Writing a rule](rules.md) |

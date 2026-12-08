@@ -44,8 +44,6 @@ The core has no download of its own. The Immunity app carries a build of it, and
 
 To build the core, you need an Apple Silicon Mac with macOS 15 or later, Apple's Command Line Tools (`xcode-select --install`) and Rust 1.89 or later. An Apple developer account is unnecessary.
 
-If you have a source build with a format 8 store or the 0.2.0 app package, read [updating and removing](docs/reference.md#updating-and-removing) before starting the service or collector.
-
 ```sh
 git clone https://github.com/nuanu-ai/immunity-core
 cd immunity-core
@@ -101,7 +99,8 @@ Immunity Core is in beta. It runs every day on the Macs of the team that builds 
 ## Read on
 
 - [How it works](docs/how-it-works.md): the parts, facts and coverage, findings, answers and verdicts, and what is taken from the industry.
-- [Reference](docs/reference.md): what is watched and read, the limits of this version, every command and the contract, the files Immunity Core keeps, updating and removing.
+- [Reference](docs/reference.md): every command and the contract, the files Immunity Core keeps, updating and removing, the limits of this version.
+- [Readers and watched places](docs/readers.md): what on the Mac is read and watched, when, and what is left out.
 - [Threats](docs/threats.md): vulnerability data and indicators, how they are matched and answered, the network requests, and where rules and data come from.
 - [The collector](docs/event-level.md): installing it, what it records, its log, and the published rules it lets Immunity Core evaluate.
 - [Writing a rule](docs/rules.md): when Immunity Core has a Sigma rule of its own, where it goes, its two samples and the fields it can read.
