@@ -256,8 +256,11 @@ pub fn page(r: &v1::Status, m: Option<&v1::Known>, now: i64) -> String {
     );
     // What could not be read, counted as the band counts it, where the summary tells each thing:
     // a thing of no kind's row has no other place on this page.
-    if let Some(line) = super::not_read::line(r, &format!("../{}#{NOT_READ}", view::SUMMARY)) {
-        let _ = writeln!(out, "<p class=\"meta fault\">{line}</p>");
+    if let Some((standing, line)) =
+        super::not_read::line(r, &format!("../{}#{NOT_READ}", view::SUMMARY))
+    {
+        let class = if standing { "meta fault" } else { "meta" };
+        let _ = writeln!(out, "<p class=\"{class}\">{line}</p>");
     }
     // Then what is read here, kind by kind, each leading to its section.
     let _ = super::read_index(&mut out, r, now);

@@ -8916,11 +8916,7 @@ fn a_unit_read_before_and_unreadable_now_keeps_the_headline_from_calm_whoever_ow
     let mode = |m| std::fs::set_permissions(&zshrc, std::fs::Permissions::from_mode(m)).unwrap();
     let calm = (Vec::new(), Vec::new(), "\"watched\"".to_string());
     let held_in_part = (
-        vec![
-            "this_mac".to_string(),
-            "coverage".to_string(),
-            "not_covered".to_string(),
-        ],
+        vec!["coverage".to_string(), "not_covered".to_string()],
         vec!["not-permitted".to_string()],
         "\"watched_in_part\"".to_string(),
     );
@@ -8981,7 +8977,7 @@ fn a_file_read_before_that_the_guard_of_protected_folders_now_turns_away_is_a_fa
     assert_eq!(
         held(&s),
         (
-            vec!["this_mac".to_string(), "not_covered".to_string()],
+            vec!["not_covered".to_string()],
             vec![lost.clone()],
             "\"watched_in_part\"".to_string()
         )

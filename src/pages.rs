@@ -399,6 +399,15 @@ mod tests {
             part.contains("<h1>No finding is open in what was read</h1>"),
             "{part}"
         );
+        // Catching up: kicker "Catching up" with no alarm colour, calm's heading, never calm's disc.
+        let catching = band(v1::Headline::CatchingUp);
+        assert!(
+            catching.contains(&kicker("", GLYPH_CATCHING_UP, "Catching up"))
+                && catching.contains("<h1>Nothing needs you</h1>")
+                && !catching.contains(GLYPH_CALM)
+                && !catching.contains("kicker calm"),
+            "{catching}"
+        );
         // A value this build does not know is not known, never calm.
         let mut r = calm.clone();
         r.headline = 99;
@@ -487,7 +496,7 @@ mod tests {
                 "{because}: {drawn}"
             );
         }
-        // Routine evaluator delay reads as activity (`…`) in the masthead, not as a fault or unread.
+        // Routine evaluator delay gives `catching_up` with `…` in the masthead, not a fault or unread.
         let mut held = calm.clone();
         held.event_level = Some(v1::EventLevel {
             state: v1::CollectorState::Running as i32,
@@ -498,9 +507,12 @@ mod tests {
         let held = crate::headline::headed(held);
         let drawn = draw(&held);
         assert!(
-            drawn.contains(
-                "<p class=\"sub\">… A check is running and events wait for it to finish</p>"
-            ) && !drawn.contains("could not be read"),
+            drawn.contains(&kicker("", GLYPH_CATCHING_UP, "Catching up"))
+                && drawn.contains("<h1>Nothing needs you</h1>")
+                && drawn.contains(
+                    "<p class=\"sub\">… A check is running and events wait for it to finish</p>"
+                )
+                && !drawn.contains("could not be read"),
             "{drawn}"
         );
         // Not checked: a Mac never checked says so, and one checked before says since when, by
@@ -520,22 +532,22 @@ mod tests {
         );
         // The watcher's case is the message's: one that is not live is never said to be.
         let mut stopped = calm.clone();
-        stopped.headline = v1::Headline::InPart as i32;
         (stopped.this_mac.as_mut().unwrap().live, stopped.watching) = (false, None);
+        let stopped = crate::headline::headed(stopped);
         let stopped = draw(&stopped);
         assert!(
             stopped.contains("No watcher runs") && !stopped.contains("live"),
             "{stopped}"
         );
-        // A watcher's failure is a fault of Immunity Core's own work: said once, under the line,
-        // as the terminal says it; the line says nothing of how much is read or of the failure,
-        // and the failure is never counted as something that could not be read.
-        for (what, words) in [
-            (crate::watch::FULL_CHECK, "full check"),
-            (crate::watch::EVENTS, "reading of program starts"),
+        // A watcher's failure is of Immunity Core's own work: said once, under the line, as the
+        // terminal says it (`…` for a failed full check, `!` for any other); the line says nothing
+        // of how much is read or of the failure, and the failure is never counted as something that
+        // could not be read.
+        for (what, words, passing) in [
+            (crate::watch::FULL_CHECK, "full check", true),
+            (crate::watch::EVENTS, "reading of program starts", false),
         ] {
             let mut r = calm.clone();
-            r.headline = v1::Headline::InPart as i32;
             r.watching = Some(v1::Watcher {
                 failed: vec![v1::WatcherFailure {
                     what: what.to_string(),
@@ -544,8 +556,9 @@ mod tests {
                 }],
                 ..Default::default()
             });
+            let r = crate::headline::headed(r);
             let failed = draw(&r);
-            let sub = failed.split("<p class=\"sub fault\">").next().unwrap();
+            let sub = failed.split("<div class=\"faults\">").next().unwrap();
             assert!(
                 sub.contains("<p class=\"sub\">Watching live · "),
                 "{failed}"
@@ -554,21 +567,40 @@ mod tests {
                 !sub.contains(" failed") && !sub.contains("in part"),
                 "{failed}"
             );
-            let line = format!("<p class=\"sub fault\">! The watcher&#39;s latest {words} failed");
+            let (class, mark) = if passing {
+                ("sub", "…")
+            } else {
+                ("sub fault", "!")
+            };
+            let line =
+                format!("<p class=\"{class}\">{mark} The watcher&#39;s latest {words} failed");
             assert_eq!(failed.matches(&line).count(), 1, "{failed}");
             assert!(!failed.contains("could not be read"), "{failed}");
+            assert!(!failed.contains(GLYPH_CALM), "{failed}");
         }
     }
 
-    /// The band of a page in parts: the line under the headline, each `!` line but the count, in
-    /// order, and the line that counts what could not be read, when there is one.
+    /// The band of a page in parts: the line under the headline, each condition line in the band
+    /// (`!` or `…`) other than the unread count, in order, and the line that counts what could not
+    /// be read, when there is one.
     fn band_drawn(page: &str) -> (String, Vec<String>, Option<String>) {
         let mut sub = page.split("<p class=\"sub\">").nth(1).unwrap().to_string();
         sub.truncate(sub.find("</p>").unwrap());
-        let lines = (page.split("<p class=\"sub fault\">").skip(1))
-            .map(|b| b[..b.find("</p>").unwrap()].to_string());
-        let (count, own): (Vec<String>, Vec<String>) =
-            lines.partition(|l| l.starts_with(&format!("! <a href=\"#{NOT_READ}\">")));
+        let faults_div = page
+            .split("<div class=\"faults\">\n")
+            .nth(1)
+            .and_then(|s| s.split("</div>").next())
+            .unwrap_or("");
+        let lines = faults_div.lines().filter_map(|l| {
+            let body = l
+                .strip_prefix("<p class=\"sub fault\">")
+                .or_else(|| l.strip_prefix("<p class=\"sub\">"))?;
+            Some(body.strip_suffix("</p>")?.to_string())
+        });
+        let (count, own): (Vec<String>, Vec<String>) = lines.partition(|l| {
+            l.starts_with(&format!("! <a href=\"#{NOT_READ}\">"))
+                || l.starts_with(&format!("… <a href=\"#{NOT_READ}\">"))
+        });
         assert!(count.len() <= 1, "{page}");
         (sub, own, count.into_iter().next())
     }
@@ -675,7 +707,7 @@ mod tests {
             "/contract/samples/status-real-size.json"
         ));
         let mut real: v1::Status = serde_json::from_str(sample).unwrap();
-        (real.answered_at, real.headline) = (now, v1::Headline::InPart as i32);
+        real.answered_at = now;
         real.needs_a_look = Some(v1::NeedsALook::default());
         let mut limits = real.clone();
         for u in &mut limits.not_covered {
@@ -684,7 +716,10 @@ mod tests {
         // No download failed either: the text says a failed one by the feeds themselves.
         (limits.watching, limits.threats, limits.vulnerability_data) =
             (Some(v1::Watcher::default()), None, None);
-        limits.headline = v1::Headline::Calm as i32;
+        limits.this_mac.as_mut().unwrap().state = v1::ThisMacState::Watched as i32;
+        if let Some(c) = limits.coverage.as_mut() {
+            (c.failed, c.unreached_total) = (0, 0);
+        }
         // Live as `this_mac` says, with no watcher on the store, is no watcher; a watcher on the
         // store, not live, beside a restart's time is starting, and no restart is said.
         let mut left = calm();
@@ -698,6 +733,7 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(crate::watch::case(&both), Case::Starting);
+        let both = crate::headline::headed(both);
         let mut drawn_both = String::new();
         state(&mut drawn_both, &both, now).unwrap();
         assert!(!drawn_both.contains("restarting"), "{drawn_both}");
@@ -707,33 +743,46 @@ mod tests {
             started_at: now - 600,
             ..Default::default()
         });
-        // Readings that failed of the event level: one that records nothing, and one that lost
-        // program starts since the latest check.
-        let level = |state: v1::CollectorState, lost: u64| {
+        // Readings that failed of the event level: one that records nothing, and two that lost
+        // program starts since the latest check (one passing, one standing).
+        let level = |state: v1::CollectorState, lost: u64, last_day: u64| {
             let mut s = calm();
             s.event_level = Some(v1::EventLevel {
                 state: state as i32,
                 said_text: Some("an invented <line>".to_string()),
                 lost: Some(v1::Span {
                     since_check: lost,
-                    ..Default::default()
+                    last_day,
                 }),
                 ..Default::default()
             });
             s
         };
+        // A `not_covered` cause nobody can act on stands under `!` (`in_part`), never `catching_up`.
+        let mut nobody_cause = calm();
+        nobody_cause.not_covered = vec![v1::Uncovered {
+            id: "could-not-read".to_string(),
+            who: "nothing".to_string(),
+            title: "An invented thing could not be read at the last check.".to_string(),
+            fault: true,
+            count: 1,
+            ..Default::default()
+        }];
         let others = [
-            (None, level(v1::CollectorState::Failing, 0)),
-            (None, level(v1::CollectorState::Running, 3)),
+            (None, level(v1::CollectorState::Failing, 0, 0)),
+            (None, level(v1::CollectorState::Running, 3, 3)),
+            (None, level(v1::CollectorState::Running, 3, 5)),
             (None, died),
             (None, left),
             (None, both),
             (None, stale),
             (None, stale_found),
+            (None, nobody_cause),
             (None, real),
             (None, limits),
         ];
         for (case, s) in cases.into_iter().chain(others) {
+            let s = crate::headline::headed(s);
             if let Some(case) = case {
                 assert_eq!(crate::watch::case(&s), case);
             }
@@ -741,17 +790,24 @@ mod tests {
             state(&mut page, &s, now).unwrap();
             let (sub, lines, count) = band_drawn(&page);
             let told = crate::overview::told(&s, &TERMINAL);
-            // The state under the headline, then each fault of Immunity Core's own work on a `!`
-            // line of its own, in the text's order: its words, what its source said, its command
-            // and its advice, each where it follows.
+            // The state under the headline, then each band line (`Of::State`) in the text's order:
+            // its words, what its source said, its command and its advice.
             let own: Vec<&crate::overview::Fault> = (told.faults.iter())
                 .filter(|f| f.about() == Of::State)
                 .collect();
             assert_eq!(lines.len(), own.len(), "{page}");
             let state = (told.state.iter()).map(|(w, c)| ((w.as_str(), None, "", *c, None), false));
             let parts = own.iter().map(|f| (f.parts(), f.said_is_ours()));
-            let drawn = (told.state.iter().map(|_| sub.as_str()))
-                .chain(lines.iter().map(|l| l.strip_prefix("! ").unwrap()));
+            let stripped: Vec<&str> = lines
+                .iter()
+                .zip(own.iter())
+                .map(|(l, f)| {
+                    let prefix = if f.is_activity() { "… " } else { "! " };
+                    l.strip_prefix(prefix)
+                        .unwrap_or_else(|| panic!("expected {prefix:?} in {l:?}"))
+                })
+                .collect();
+            let drawn = (told.state.iter().map(|_| sub.as_str())).chain(stripped);
             for (((words, said, tail, c, advice), ours), line) in state.chain(parts).zip(drawn) {
                 let said = said.map(|s| match ours {
                     true => esc(s),
@@ -778,35 +834,40 @@ mod tests {
             if let Some((words, _)) = &told.state {
                 assert_eq!(sub.matches(&esc(words)).count(), 1, "{page}");
             }
-            // Every other fault is out of the band's words, and counted under them.
+            // Every other item (`Of::Cause` or `Of::Reading`) is out of the band's words,
+            // and counted under them.
             let failed: Vec<&crate::overview::Fault> = (told.faults.iter())
-                .filter(|f| f.about() != Of::State)
+                .filter(|f| f.about() == Of::Cause || f.about() == Of::Reading)
                 .collect();
             for f in &failed {
                 let (words, ..) = f.parts();
                 assert!(!page.contains(&esc(words)), "{words}: {page}");
             }
             // Counted by the things: a cause as many as its title counts, at least one, and each
-            // other reading one.
+            // reading one; the mark comes from the conditions' `course`, never from `who`.
             let things = |u: &&v1::Uncovered| u.count.max(1);
             let causes: Vec<&v1::Uncovered> = s.not_covered.iter().filter(|u| u.fault).collect();
             let readings = (failed.iter().filter(|f| f.about() == Of::Reading)).count() as u64;
             let n = causes.iter().map(things).sum::<u64>() + readings;
             let yours: u64 = (causes.iter().filter(|u| u.who == YOU)).map(things).sum();
+            let standing = failed.iter().any(|f| !f.is_activity());
+            let mark = if standing { "!" } else { "…" };
             let wanted = (!failed.is_empty()).then(|| {
                 let n = counted(n as i64, "thing", "things");
                 let yours = match yours {
                     0 => String::new(),
                     y => format!(", {y} you can fix"),
                 };
-                format!("! <a href=\"#{NOT_READ}\">{n} could not be read{yours}</a>")
+                format!("{mark} <a href=\"#{NOT_READ}\">{n} could not be read{yours}</a>")
             });
             assert_eq!(count, wanted, "{page}");
-            // Of the status of real size: the ring only while a fault stands, by the headline
-            // that says so.
+            // Of statuses with `not_covered`: the ring only while a standing fault holds, and
+            // never calm's disc while any condition holds.
             if !s.not_covered.is_empty() {
                 let calm = s.headline == v1::Headline::Calm as i32;
-                assert_eq!(page.contains(GLYPH_PART), !calm, "{page}");
+                let in_part = s.headline == v1::Headline::InPart as i32;
+                assert_eq!(page.contains(GLYPH_PART), in_part, "{page}");
+                assert_eq!(page.contains(GLYPH_CALM), calm, "{page}");
                 assert_eq!(own.is_empty() && count.is_none(), calm, "{page}");
             }
             if let Some(case) = case {
@@ -1052,6 +1113,7 @@ mod tests {
             }],
             ..Default::default()
         });
+        let r = crate::headline::headed(r);
         let pages = view::pages(&r, &view::Answers::none(), now).unwrap();
         let page = &pages.iter().find(|(n, _)| n == view::SUMMARY).unwrap().1;
         let Band { faults, unread, .. } = band(&r);
@@ -1079,6 +1141,171 @@ mod tests {
         );
         for u in r.not_covered.iter().filter(|u| u.fault) {
             assert!(not_read.contains(&format!("id=\"{}\"", u.id)), "{}", u.id);
+        }
+    }
+
+    /// The text and the pages give the same mark (`…` for passing, `!` for standing or any course
+    /// this build does not know) for every kind of condition, from `Condition.course` alone and
+    /// never from `who`.
+    #[test]
+    fn the_text_and_the_page_give_the_same_mark_for_every_condition_including_an_unknown_course() {
+        use crate::headline::reason;
+        let now = 1_800_000_000;
+        let base = || v1::Status {
+            answered_at: now,
+            store: Some(v1::StoreFile {
+                exists: true,
+                ..Default::default()
+            }),
+            ..crate::headline::tests::calm()
+        };
+        let text_mark = |s: &v1::Status| -> &'static str {
+            let text = crate::overview::status(s, &crate::screen::Screen::pipe(), false);
+            let line = text
+                .lines()
+                .find(|l| l.starts_with("  ! ") || l.starts_with("  … "))
+                .unwrap_or_else(|| panic!("no condition line in {text}"));
+            if line.starts_with("  … ") {
+                "…"
+            } else {
+                "!"
+            }
+        };
+        let courses = [
+            (v1::Course::Passing as i32, "…", false),
+            (v1::Course::Standing as i32, "!", true),
+            (v1::Course::Unspecified as i32, "!", true),
+            (99, "!", true),
+        ];
+        // A band line (`Of::State`): text and summary band agree for every course.
+        for (course, want, fault_class) in courses {
+            let mut s = base();
+            s.headline = if fault_class {
+                v1::Headline::InPart as i32
+            } else {
+                v1::Headline::CatchingUp as i32
+            };
+            s.conditions = vec![v1::Condition {
+                because: v1::HeadlineBecause::Watcher as i32,
+                reason: "added_later".to_string(),
+                course,
+                words: "A condition added later".to_string(),
+                ..Default::default()
+            }];
+            assert_eq!(text_mark(&s), want, "state course {course}");
+            let b = band(&s);
+            let expected_class = if fault_class { "sub fault" } else { "sub" };
+            assert_eq!(
+                b.faults,
+                [format!(
+                    "<p class=\"{expected_class}\">{want} A condition added later</p>"
+                )],
+                "state course {course}"
+            );
+        }
+        // A reading condition (`Of::Reading`): text, summary band, and this-mac page agree.
+        for (course, want, fault_class) in courses {
+            let mut s = base();
+            s.headline = if fault_class {
+                v1::Headline::InPart as i32
+            } else {
+                v1::Headline::CatchingUp as i32
+            };
+            s.conditions = vec![v1::Condition {
+                because: v1::HeadlineBecause::ThisMac as i32,
+                reason: reason::EVENTS_LOST_SINCE_CHECK.to_string(),
+                course,
+                words: "2 program starts were missed since the latest check".to_string(),
+                ..Default::default()
+            }];
+            assert_eq!(text_mark(&s), want, "reading course {course}");
+            let b = band(&s);
+            let sub = if fault_class { "sub fault" } else { "sub" };
+            assert_eq!(
+                b.unread.as_deref(),
+                Some(
+                    format!("<p class=\"{sub}\">{want} <a href=\"#{NOT_READ}\">1 thing could not be read</a></p>")
+                        .as_str()
+                ),
+                "reading course {course}"
+            );
+            let tm = this_mac::page(&s, None, now);
+            let meta = if fault_class { "meta fault" } else { "meta" };
+            assert!(
+                tm.contains(&format!(
+                    "<p class=\"{meta}\">{want} <a href=\"../{}#{NOT_READ}\">1 thing could not be read</a></p>",
+                    view::SUMMARY
+                )),
+                "reading course {course}: {tm}"
+            );
+        }
+        // A cause condition (`Of::Cause`): mark comes from `course`, never from `who`. Include a
+        // second unrelated condition first so matching by `not_covered_id` is pinned.
+        for who in [YOU, "nothing"] {
+            for (course, want, fault_class) in courses {
+                let mut s = base();
+                s.headline = if fault_class {
+                    v1::Headline::InPart as i32
+                } else {
+                    v1::Headline::CatchingUp as i32
+                };
+                s.not_covered = vec![v1::Uncovered {
+                    id: "invented-cause".to_string(),
+                    who: who.to_string(),
+                    title: "An invented cause.".to_string(),
+                    fault: true,
+                    count: 1,
+                    ..Default::default()
+                }];
+                s.conditions = vec![
+                    v1::Condition {
+                        because: v1::HeadlineBecause::Watcher as i32,
+                        reason: reason::WATCHER_STARTING.to_string(),
+                        course: v1::Course::Passing as i32,
+                        words: "A watcher runs and has not completed its first reading".to_string(),
+                        ..Default::default()
+                    },
+                    v1::Condition {
+                        because: v1::HeadlineBecause::NotCovered as i32,
+                        reason: reason::NOT_READ.to_string(),
+                        course,
+                        words: "An invented cause".to_string(),
+                        not_covered_id: Some("invented-cause".to_string()),
+                        ..Default::default()
+                    },
+                ];
+                let text = crate::overview::status(&s, &crate::screen::Screen::pipe(), false);
+                let cause_line = text
+                    .lines()
+                    .find(|l| l.contains("An invented cause"))
+                    .unwrap_or_else(|| panic!("{text}"));
+                assert!(
+                    cause_line.starts_with(&format!("  {want} ")),
+                    "who={who} course={course}: {cause_line}"
+                );
+                let b = band(&s);
+                let sub = if fault_class { "sub fault" } else { "sub" };
+                let yours = if who == YOU { ", 1 you can fix" } else { "" };
+                assert_eq!(
+                    b.unread.as_deref(),
+                    Some(
+                        format!(
+                            "<p class=\"{sub}\">{want} <a href=\"#{NOT_READ}\">1 thing could not be read{yours}</a></p>"
+                        )
+                        .as_str()
+                    ),
+                    "who={who} course={course}"
+                );
+                let tm = this_mac::page(&s, None, now);
+                let meta = if fault_class { "meta fault" } else { "meta" };
+                assert!(
+                    tm.contains(&format!(
+                        "<p class=\"{meta}\">{want} <a href=\"../{}#{NOT_READ}\">1 thing could not be read{yours}</a></p>",
+                        view::SUMMARY
+                    )),
+                    "who={who} course={course}: {tm}"
+                );
+            }
         }
     }
 }

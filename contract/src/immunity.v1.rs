@@ -4126,8 +4126,8 @@ pub struct Status {
         deserialize_with = "crate::enum_from_name::<Headline, _>"
     )]
     pub headline: i32,
-    /// What keeps a fresh answer with nothing to look at from calm, each named by the section of
-    /// this message that says why. Empty unless `headline` is `in_part`. Since 1.28.0.
+    /// The distinct `because` values of `conditions`, in the enum's order, when `headline` is
+    /// `in_part` or `catching_up`, and empty otherwise. Since 1.28.0.
     #[prost(enumeration = "HeadlineBecause", repeated, tag = "36")]
     #[serde(
         serialize_with = "crate::repeated_enum_name::<HeadlineBecause, _>",
@@ -4138,6 +4138,54 @@ pub struct Status {
     /// there is no store. `headline` and `headline_because` do not read it. Since 1.54.0.
     #[prost(message, optional, tag = "37")]
     pub history: ::core::option::Option<StoreHistory>,
+    /// Everything that stands between this Mac and watched whole, in the order a person acts on
+    /// them, whatever `headline` is: it is filled while a finding is open and while the answer is
+    /// not fresh too. A limit of this version is never one. Since 1.57.0.
+    #[prost(message, repeated, tag = "38")]
+    pub conditions: ::prost::alloc::vec::Vec<Condition>,
+}
+/// One thing that stands between this Mac and watched whole. A client asks for the person (colours
+/// an icon, shows a button) only for an open finding or for a condition that stands and names a
+/// `recovery`. A standing condition with no `recovery` is told in the details and never asks for
+/// the person. Since 1.57.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Condition {
+    /// The part of the status it belongs to, as `headline_because` names it.
+    #[prost(enumeration = "HeadlineBecause", tag = "1")]
+    #[serde(
+        serialize_with = "crate::enum_name::<HeadlineBecause, _>",
+        deserialize_with = "crate::enum_from_name::<HeadlineBecause, _>"
+    )]
+    pub because: i32,
+    /// What it is, as a stable word, such as `watcher_starting`. A reader that does not know the word
+    /// shows `words`.
+    #[prost(string, tag = "2")]
+    pub reason: ::prost::alloc::string::String,
+    #[prost(enumeration = "Course", tag = "3")]
+    #[serde(
+        serialize_with = "crate::enum_name::<Course, _>",
+        deserialize_with = "crate::enum_from_name::<Course, _>"
+    )]
+    pub course: i32,
+    /// When it began, where the core knows.
+    #[prost(int64, optional, tag = "4")]
+    pub since_at: ::core::option::Option<i64>,
+    /// Whether a person has a step, as a stable word. Present only where a step by the person ends
+    /// the condition, or ends a passing one sooner. Absent where no step by the person is known to
+    /// end it, also on a standing condition.
+    #[prost(string, optional, tag = "5")]
+    pub recovery: ::core::option::Option<::prost::alloc::string::String>,
+    /// The core's own sentence for it, with no time relative to now and no text from a source.
+    #[prost(string, tag = "6")]
+    pub words: ::prost::alloc::string::String,
+    /// What a source said, whole, where one said something.
+    #[prost(string, optional, tag = "7")]
+    pub said_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// The `id` of the item of `not_covered` it is, for a condition that is a cause.
+    #[prost(string, optional, tag = "8")]
+    pub not_covered_id: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// The store's file.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -5402,9 +5450,10 @@ pub struct Reset {
 }
 /// The answer in one word, by one rule, in this order: no `needs_a_look` is `unknown`; a finding
 /// is `needs_a_look`; no finished full check is `not_checked`; not fresh is `stale`; a
-/// `this_mac.state` that is neither `watched` nor `watched_in_part` is `unknown`; any
-/// `headline_because` is `in_part`; else `calm`. `UNSPECIFIED`, or a value the reader does not
-/// know, is read as `unknown`: never as calm.
+/// `this_mac.state` that is neither `watched` nor `watched_in_part` is `unknown`; any standing
+/// condition in `conditions` is `in_part`; any passing condition in `conditions` is `catching_up`;
+/// else `calm`. `UNSPECIFIED`, or a value the reader does not know, is read as `unknown`: never as
+/// calm.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
@@ -5423,14 +5472,20 @@ pub enum Headline {
     /// Nothing needed a look at the latest full check, and it is not fresh: `this_mac.fresh`.
     #[serde(rename = "stale")]
     Stale = 4,
-    /// Nothing needs a look in a fresh answer, and `headline_because` names the fault that kept it
-    /// from calm. A limit of this version, such as a kind of file with no reader, never does.
+    /// Nothing needs a look in a fresh answer, and at least one standing condition in `conditions`
+    /// keeps this Mac from watched whole; `headline_because` names their parts. A limit of this
+    /// version, such as a kind of file with no reader, never does.
     #[serde(rename = "in_part")]
     InPart = 5,
-    /// Nothing needs a look, the answer is fresh, this Mac is watched by a live watcher, and no fault
-    /// stands. What is left uncovered is limits alone.
+    /// Nothing needs a look, the answer is fresh, this Mac is watched, and `conditions` is empty.
+    /// What is left uncovered is limits alone.
     #[serde(rename = "calm")]
     Calm = 6,
+    /// Nothing needs a look in a fresh answer, no condition stands, and at least one is passing:
+    /// the core's own work ends what stands between this Mac and watched whole. It is not calm.
+    /// Since 1.57.0.
+    #[serde(rename = "catching_up")]
+    CatchingUp = 7,
 }
 impl Headline {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -5446,6 +5501,7 @@ impl Headline {
             Self::Stale => "HEADLINE_STALE",
             Self::InPart => "HEADLINE_IN_PART",
             Self::Calm => "HEADLINE_CALM",
+            Self::CatchingUp => "HEADLINE_CATCHING_UP",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -5458,6 +5514,48 @@ impl Headline {
             "HEADLINE_STALE" => Some(Self::Stale),
             "HEADLINE_IN_PART" => Some(Self::InPart),
             "HEADLINE_CALM" => Some(Self::Calm),
+            "HEADLINE_CATCHING_UP" => Some(Self::CatchingUp),
+            _ => None,
+        }
+    }
+}
+/// How a condition goes on: `passing` only where the core's own work ends it and the status holds
+/// what bounds that, and `standing` for everything else, including what the core retries with no
+/// knowledge that the retry will succeed. `UNSPECIFIED`, or a value the reader does not know, is
+/// read as standing, never as passing.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum Course {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// The core's own work ends it and the status holds what bounds that. May still carry `recovery`
+    /// when a step by the person ends it sooner.
+    #[serde(rename = "passing")]
+    Passing = 1,
+    /// Everything else, including what stays until a person takes a step and what the core retries
+    /// with no knowledge that the retry will succeed.
+    #[serde(rename = "standing")]
+    Standing = 2,
+}
+impl Course {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "COURSE_UNSPECIFIED",
+            Self::Passing => "COURSE_PASSING",
+            Self::Standing => "COURSE_STANDING",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "COURSE_UNSPECIFIED" => Some(Self::Unspecified),
+            "COURSE_PASSING" => Some(Self::Passing),
+            "COURSE_STANDING" => Some(Self::Standing),
             _ => None,
         }
     }

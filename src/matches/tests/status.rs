@@ -102,13 +102,13 @@ fn a_status_is_not_calm_while_lines_of_the_event_log_wait_unread() {
         (v1::EvaluatorState::Behind, v1::BehindReason::StoreHeld)
     );
 
-    // `immunity status` judges over the watcher's root and reports `in_part` for `evaluator`.
+    // `immunity status` judges over the watcher's root and reports `catching_up` for `evaluator`.
     let status = crate::status_answer(&store, late).unwrap();
     assert!(status.running);
     assert_eq!(
         (status.headline, status.headline_because.clone()),
         (
-            v1::Headline::InPart as i32,
+            v1::Headline::CatchingUp as i32,
             vec![v1::HeadlineBecause::Evaluator as i32]
         )
     );
@@ -316,7 +316,7 @@ fn between_a_checks_commit_and_the_end_of_tidying_a_waiting_line_keeps_status_ou
     assert_eq!(
         (status.headline, status.headline_because.clone()),
         (
-            v1::Headline::InPart as i32,
+            v1::Headline::CatchingUp as i32,
             vec![v1::HeadlineBecause::Evaluator as i32]
         )
     );

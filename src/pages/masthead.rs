@@ -12,13 +12,15 @@ use std::fmt::Write;
 /// The state's glyph, one shape for each state, as the panel draws it, so colour is never the
 /// only sign: a disc with an exclamation mark in `--now` when something needs the person now; a
 /// disc with an eye in `--look` when there are things to look at and none is urgent; a disc with
-/// a tick in `--calm` for nothing to look at; a ring with a tick in `--look` for nothing to look
-/// at while a fault stands (`in_part`); a ring with a clock in `--quiet` for an answer that is old; a
-/// dashed ring with a question mark in `--quiet` when it is not known. The glyph's class names its
-/// state. The colours are the stylesheet's, defined once.
+/// a tick in `--calm` for nothing to look at; a ring with three dots in `--quiet` when catching
+/// up; a ring with a tick in `--look` for nothing to look at while a fault stands (`in_part`); a
+/// ring with a clock in `--quiet` for an answer that is old; a dashed ring with a question mark in
+/// `--quiet` when it is not known. The glyph's class names its state. The colours are the
+/// stylesheet's, defined once.
 pub(super) const GLYPH_NOW: &str = "<svg class=\"glyph now\" viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"20\" style=\"fill:var(--now)\"/><path d=\"M20 10.5v11\" style=\"stroke:var(--on);stroke-width:3.2;stroke-linecap:round\"/><circle cx=\"20\" cy=\"28.5\" r=\"2\" style=\"fill:var(--on)\"/></svg>";
 pub(super) const GLYPH_LOOK: &str = "<svg class=\"glyph look\" viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"20\" style=\"fill:var(--look)\"/><path d=\"M9.5 20c2.8-4.6 6.3-6.9 10.5-6.9s7.7 2.3 10.5 6.9c-2.8 4.6-6.3 6.9-10.5 6.9S12.3 24.6 9.5 20z\" style=\"fill:none;stroke:var(--on);stroke-width:2.4;stroke-linejoin:round\"/><circle cx=\"20\" cy=\"20\" r=\"3.2\" style=\"fill:var(--on)\"/></svg>";
 pub(super) const GLYPH_CALM: &str = "<svg class=\"glyph calm\" viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"20\" style=\"fill:var(--calm)\"/><path d=\"M12.5 20.5l5 5 10-11\" style=\"fill:none;stroke:var(--on);stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round\"/></svg>";
+pub(super) const GLYPH_CATCHING_UP: &str = "<svg class=\"glyph\" viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"19.25\" style=\"fill:none;stroke:var(--quiet);stroke-width:1.5\"/><circle cx=\"13\" cy=\"20\" r=\"2\" style=\"fill:var(--quiet)\"/><circle cx=\"20\" cy=\"20\" r=\"2\" style=\"fill:var(--quiet)\"/><circle cx=\"27\" cy=\"20\" r=\"2\" style=\"fill:var(--quiet)\"/></svg>";
 pub(super) const GLYPH_PART: &str = "<svg class=\"glyph look\" viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"19.25\" style=\"fill:none;stroke:var(--look);stroke-width:1.5\"/><path d=\"M12.5 20.5l5 5 10-11\" style=\"fill:none;stroke:var(--look);stroke-width:3;stroke-linecap:round;stroke-linejoin:round\"/></svg>";
 pub(super) const GLYPH_STALE: &str = "<svg class=\"glyph\" viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"19.25\" style=\"fill:none;stroke:var(--quiet);stroke-width:1.5\"/><circle cx=\"20\" cy=\"20\" r=\"10\" style=\"fill:none;stroke:var(--quiet);stroke-width:2.4\"/><path d=\"M20 14v6.5l4 2.5\" style=\"fill:none;stroke:var(--quiet);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round\"/></svg>";
 pub(super) const GLYPH_UNKNOWN: &str = "<svg class=\"glyph\" viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"19.25\" style=\"fill:none;stroke:var(--quiet);stroke-width:1.5;stroke-dasharray:4 3\"/><path d=\"M15.8 16a4.3 4.3 0 1 1 6.1 3.9c-1.3.6-1.9 1.5-1.9 2.9v.7\" style=\"fill:none;stroke:var(--quiet);stroke-width:2.6;stroke-linecap:round\"/><circle cx=\"20\" cy=\"28.2\" r=\"1.7\" style=\"fill:var(--quiet)\"/></svg>";
@@ -92,6 +94,7 @@ pub(super) fn state(out: &mut String, r: &v1::Status, now: i64) -> Out {
             },
         ),
         Ok(H::Calm) => (GLYPH_CALM, "Nothing needs you".to_string()),
+        Ok(H::CatchingUp) => (GLYPH_CATCHING_UP, "Nothing needs you".to_string()),
         Ok(H::InPart) => (GLYPH_PART, crate::overview::IN_PART.to_string()),
         _ => {
             if why.is_empty() {
@@ -154,6 +157,7 @@ pub(super) fn kicker(headline: Option<v1::Headline>, urgent: u64) -> (&'static s
         Some(H::NeedsALook) => (" look", "Needs a look"),
         Some(H::NotChecked) => ("", "Not checked"),
         Some(H::Stale) => ("", "Not fresh"),
+        Some(H::CatchingUp) => ("", "Catching up"),
         Some(H::InPart) => (" look", "In part"),
         Some(H::Calm) => (" calm", "Calm"),
         _ => ("", "Not known"),
@@ -178,18 +182,18 @@ pub(crate) struct Band {
 
 /// What the band says under its headline, as the default status decides it for the message
 /// (`overview::told`), and nothing of its own. The state is on the line under the headline. Each
-/// fault the text lists is placed by what it is about (`overview::Of`), one rule for every one:
-/// - a fault of Immunity Core's own work (a check that did not finish, a watcher that is off or
-///   a failure of it that stands, an answer that is not fresh) stays in the band as it was, a
-///   line of its own, `!` and the text's words, what its source said and its command;
+/// condition the text lists is placed by what it is about (`overview::Of`), one rule for every one:
+/// - Immunity Core's own work (a check that did not finish, a watcher that is off or starting or
+///   a failure of it that stands, the evaluator behind, an answer that is not fresh) stays in the
+///   band as a line of its own, `!` while standing and `…` while passing, with the text's words,
+///   what its source said and its command;
 /// - a reading that failed (a cause the status calls a fault, the event level and what it lost,
-///   a download) is counted on one line, `!` and a link to "Could not be read", which tells each
-///   whole (`not_read::line`): as many as the things it is about, a cause of a hundred servers a
-///   hundred, with how many of them the person can fix.
+///   a download) is counted on one line, `!` while any item stands and `…` when every item passes,
+///   and a link to "Could not be read", which tells each whole (`not_read::line`): as many as the
+///   things it is about, a cause of a hundred servers a hundred, with how many of them the person
+///   can fix.
 ///
-/// So the band says less than the text of nothing and reads no calmer than a line for each: every
-/// state and fault of its own work in its words, every reading that failed in the count, each
-/// under the mark and in the ink a fault had.
+/// So the band says less than the text of nothing and reads no calmer than a line for each.
 pub(crate) fn band(r: &v1::Status) -> Band {
     let told = crate::overview::told(r, &TERMINAL);
     let state = (told.state.as_ref()).map(|(w, c)| fault_html(w, None, "", *c));
@@ -209,8 +213,10 @@ pub(crate) fn band(r: &v1::Status) -> Band {
             )
         })
         .collect();
-    let unread = not_read::line(r, &format!("#{NOT_READ}"))
-        .map(|line| format!("<p class=\"sub fault\">{line}</p>"));
+    let unread = not_read::line(r, &format!("#{NOT_READ}")).map(|(standing, line)| {
+        let class = if standing { "sub fault" } else { "sub" };
+        format!("<p class=\"{class}\">{line}</p>")
+    });
     Band {
         state,
         faults,

@@ -765,10 +765,17 @@ mod tests {
         );
     }
 
-    /// The text of a run and of the status of the same store, each without its first line.
+    /// The text of a run and of the status of the same store, each without its headline lines
+    /// (including a right-edge time wrapped onto a second line on a narrow screen).
     fn after_headline(s: &v1::Status, screen: &Screen) -> (String, String) {
         let s = crate::headline::headed(s.clone());
-        let rest = |t: String| t.lines().skip(1).collect::<Vec<_>>().join("\n");
+        let rest = |t: String| {
+            t.lines()
+                .skip(1)
+                .skip_while(|l| visible(l).starts_with("   "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         (
             rest(run(&s, screen)),
             rest(overview::status(&s, screen, false)),
