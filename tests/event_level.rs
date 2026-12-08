@@ -447,10 +447,11 @@ fn files(dir: &Path) -> Vec<String> {
 
 /// The scripts the install copies into the folder the daemons run them from, each with the mode
 /// it gives it.
-const INSTALLED: [(&str, u32); 6] = [
+const INSTALLED: [(&str, u32); 7] = [
     ("collect.sh", 0o644),
     ("filter.jq", 0o644),
     ("tidy.sh", 0o644),
+    ("tidy-job.sh", 0o644),
     ("rotated.sh", 0o755),
     ("immunity-event-filter", 0o755),
     ("immunity-log-cleanup", 0o755),
@@ -487,6 +488,7 @@ fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
     .unwrap();
     with_cap(&tidy, cap);
     stand_in(&lib);
+    stand_in_tidy(&lib);
     (lib, log)
 }
 
@@ -495,7 +497,7 @@ fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
 /// starts and waits is recorded.
 ///
 /// The stand-in for launchctl plays launchd and the sensor's job, as a launch daemon whose
-/// `StandardOutPath` is a pipe was seen to behave. `print` says `state = running` while the job
+/// `StandardOutPath` is a pipe was seen to behave in one trial. `print` says `state = running` while the job
 /// runs and `state = not running` otherwise. `kickstart` adds its arguments as a line to
 /// `lib/launchctl` and returns 0, and changes nothing while the job runs. Otherwise it starts the
 /// job only when a reader is on the pipe, which it finds by opening the pipe for writing without
@@ -507,20 +509,30 @@ fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
 /// writes into the pipe itself. `LOSE` is how many kickstarts are lost first, as a start that
 /// failed; with `NEVER` none starts anything, and each prints two lines and returns what
 /// `RETURNS` gives. With `LIVE` the job runs already at the first `print`; with `GONE` it reads
-/// as running and nothing writes the pipe, as an eslogger that ended after the look. `print` of any other job, or any job with
-/// `UNREADABLE`, says on stderr that it cannot and fails, as launchctl does for a job it does
-/// not have.
-/// The stand-in for mkfifo fails when `MKFIFO_FAILS` is set, and otherwise runs mkfifo. The
-/// stand-in for sleep adds `sleep` and its arguments as a line to `lib/launchctl`, brings up a job
-/// started with `LATE`, and yields briefly (50 ms) when `HOLD` is set instead of sleeping real
-/// seconds.
+/// as running on the first `print` and nothing writes the pipe, as an eslogger that ended after
+/// the look. `print` of any other job, or any job with `UNREADABLE`, says on stderr that it cannot
+/// and fails, as launchctl does for a job it does not have; when `RECORD_PRINTS` is set it also
+/// adds its arguments as a line to `lib/launchctl`. `kill` adds its arguments as a line to
+/// `lib/launchctl`; when the job does not run or the target is another job it prints an error on
+/// stderr and fails; when `KILL_REFUSED` is set while the job runs it leaves the sensor running,
+/// prints two lines on stderr naming the requested signal and returns `KILL_REFUSED` (or
+/// `KILL_REFUSED_KILL` for `SIGKILL`, when set); when `TERM_IGNORED` is set and the signal is
+/// `SIGTERM` it sends `SIGTERM` to the stand-in sensor (which ignores it), leaves the job running
+/// and returns 0; otherwise it stops the stand-in sensor process. When `EMIT_ON_TERM` is set
+/// (without `TERM_IGNORED`), the stand-in sensor writes that file on SIGTERM before exiting; when
+/// `EMIT_AFTER` and `EMIT_MORE` are set, it writes `EMIT_MORE` once `EMIT_AFTER` appears while
+/// staying open until `HOLD`. The stand-in for mkfifo fails when `MKFIFO_FAILS` is set, and
+/// otherwise runs mkfifo. The stand-in for sleep adds `sleep` and its arguments as a line to
+/// `lib/launchctl`, brings up a job started with `LATE`, stops the stand-in sensor when
+/// `STOP_ON_SLEEP` is set, waits for `SLEEP_HOLD` to appear (bounded) when set, and otherwise
+/// yields briefly (50 ms) when `HOLD` is set instead of sleeping real seconds.
 fn stand_in(lib: &Path) {
     let path = lib.join("collect.sh");
     let mut script = std::fs::read_to_string(&path).unwrap();
     for (call, by, times) in [
-        ("/bin/launchctl ", "launchctl_ ", 2),
+        ("/bin/launchctl ", "launchctl_ ", 4),
         ("/usr/bin/mkfifo ", "mkfifo_ ", 1),
-        ("/bin/sleep ", "sleep_ ", 1),
+        ("/bin/sleep ", "sleep_ ", 2),
     ] {
         assert_eq!(script.matches(call).count(), times, "{script}");
         script = script.replace(call, by);
@@ -532,14 +544,19 @@ fn stand_in(lib: &Path) {
 launchctl_() {{
     case $1 in
     print)
+        if [ -n "${{RECORD_PRINTS:-}}" ]; then echo "$*" >>'{calls}'; fi
         if [ -n "${{UNREADABLE:-}}" ] || [ "$2" != system/ai.nuanu.immunity.core.eslogger ]; then
             echo "Could not find service \"$2\" in domain for system" >&2
             return 113
         fi
-        if [ -n "${{LIVE:-}}" ] && [ ! -e '{state}' ]; then
+        if [ -n "${{LIVE:-}}" ] && [ ! -e '{live_done}' ]; then
+            : >'{live_done}'
             writer_ '{state}'
         fi
-        if [ -n "${{GONE:-}}" ] || [ -e '{state}' ]; then
+        if [ -n "${{GONE:-}}" ] && [ ! -e '{gone_seen}' ]; then
+            : >'{gone_seen}'
+            printf '%s\n' "system/$SENSOR = {{" '	state = running' '}}'
+        elif [ -e '{state}' ]; then
             printf '%s\n' "system/$SENSOR = {{" '	state = running' '}}'
         else
             printf '%s\n' "system/$SENSOR = {{" '	state = not running' '}}'
@@ -555,29 +572,92 @@ launchctl_() {{
         [ ! -e '{state}' ] || return 0
         if [ -n "${{LATE:-}}" ]; then writer_ '{late}'; else writer_ '{state}'; fi || return 0
         ;;
+    kill)
+        echo "$*" >>'{calls}'
+        if [ "$3" != system/ai.nuanu.immunity.core.eslogger ]; then
+            echo "Could not find service \"$3\" in domain for system" >&2
+            return 113
+        fi
+        pid=$(/bin/cat '{state}' 2>/dev/null)
+        if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+            /bin/rm -f '{state}'
+            echo "No such process" >&2
+            return 3
+        fi
+        if [ -n "${{KILL_REFUSED:-}}" ]; then
+            printf 'an invented refusal for %s\non two lines\n' "$2" >&2
+            if [ "$2" = SIGKILL ] && [ -n "${{KILL_REFUSED_KILL:-}}" ]; then
+                return "${{KILL_REFUSED_KILL}}"
+            fi
+            return "${{KILL_REFUSED}}"
+        fi
+        if [ "$2" = SIGTERM ] && [ -n "${{TERM_IGNORED:-}}" ]; then
+            kill -TERM "$pid" 2>/dev/null || true
+            return 0
+        fi
+        /bin/rm -f '{state}'
+        kill -"${{2#SIG}}" "$pid" 2>/dev/null || true
+        ;;
     esac
 }}
 writer_() {{
     /usr/bin/perl -MFcntl -e '
         sysopen(my $f, $ARGV[0], O_WRONLY|O_NONBLOCK) or exit 1;
         fcntl($f, F_SETFL, 0) or exit 2;
-        open(my $m, ">", $ARGV[1]) or exit 2;
-        close $m;
         my $pid = fork;
         exit 2 unless defined $pid;
-        exit 0 if $pid;
-        if (length($ENV{{EMIT}} // "")) {{
-            open(my $e, "<", $ENV{{EMIT}}) or exit 2;
-            local $/;
-            syswrite($f, <$e>);
+        if ($pid) {{
+            open(my $m, ">", $ARGV[1]) or exit 2;
+            print $m "$pid\n";
+            close $m;
+            exit 0;
         }}
-        select(undef, undef, undef, 0.01) until !length($ENV{{HOLD}} // "") || -e $ENV{{HOLD}};
+        my $emit_file = sub {{
+            my ($p) = @_;
+            open(my $e, "<", $p) or exit 2;
+            local $/;
+            my $data = <$e>;
+            syswrite($f, $data) if defined $data;
+        }};
+        if (length($ENV{{TERM_IGNORED}} // "")) {{
+            $SIG{{TERM}} = "IGNORE";
+        }} elsif (length($ENV{{EMIT_ON_TERM}} // "")) {{
+            $SIG{{TERM}} = sub {{
+                select(undef, undef, undef, 0.05);
+                $emit_file->($ENV{{EMIT_ON_TERM}});
+                close($f);
+                exit 0;
+            }};
+        }}
+        $emit_file->($ENV{{EMIT}}) if length($ENV{{EMIT}} // "");
+        my $end = time + 60;
+        my $more_sent = 0;
+        until (time >= $end || !length($ENV{{HOLD}} // "") || -e $ENV{{HOLD}}) {{
+            if (!$more_sent && length($ENV{{EMIT_AFTER}} // "") && -e $ENV{{EMIT_AFTER}}) {{
+                $emit_file->($ENV{{EMIT_MORE}});
+                $more_sent = 1;
+            }}
+            select(undef, undef, undef, 0.01);
+        }}
     ' -- "$fifo" "$1" </dev/null >/dev/null 2>&1 3>&- 4<&-
 }}
 sleep_() {{
     echo "sleep $*" >>'{calls}'
     [ ! -e '{late}' ] || /bin/mv '{late}' '{state}'
-    if [ -n "${{HOLD:-}}" ]; then /bin/sleep 0.05; fi
+    if [ -n "${{STOP_ON_SLEEP:-}}" ] && [ -e '{state}' ]; then
+        pid_=$(/bin/cat '{state}' 2>/dev/null)
+        /bin/rm -f '{state}'
+        [ -z "$pid_" ] || kill -TERM "$pid_" 2>/dev/null || true
+    fi
+    if [ -n "${{SLEEP_HOLD:-}}" ]; then
+        waited_=0
+        while [ ! -e "$SLEEP_HOLD" ] && [ "$waited_" -lt 200 ]; do
+            /bin/sleep 0.05
+            waited_=$((waited_ + 1))
+        done
+    elif [ -n "${{HOLD:-}}" ]; then
+        /bin/sleep 0.05
+    fi
 }}
 mkfifo_() {{
     [ -z "${{MKFIFO_FAILS:-}}" ] || {{ echo 'mkfifo: an invented failure' >&2; return 1; }}
@@ -587,8 +667,135 @@ mkfifo_() {{
         calls = lib.join("launchctl").display(),
         state = lib.join("running").display(),
         late = lib.join("running-late").display(),
+        live_done = lib.join("live-done").display(),
+        gone_seen = lib.join("gone-seen").display(),
     );
     std::fs::write(&path, script.replacen("umask 077\n", &stand_ins, 1)).unwrap();
+}
+
+/// Makes tidy-job.sh in `lib` call a stand-in in place of /bin/launchctl, so no test ever runs
+/// launchctl and each test controls what `launchctl print` and `launchctl kill` answer.
+fn stand_in_tidy(lib: &Path) {
+    let path = lib.join("tidy-job.sh");
+    let mut script = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(script.matches("/bin/launchctl ").count(), 2, "{script}");
+    script = script.replace("/bin/launchctl ", "launchctl_ ");
+    assert!(!script.contains("/bin/launchctl"), "{script}");
+    let stand_ins = format!(
+        r#"umask 077
+launchctl_() {{
+    case $1 in
+    print)
+        echo "$*" >>'{calls}'
+        case $2 in
+        system/ai.nuanu.immunity.core.eslogger) state="${{SENSOR_STATE:-not_running}}" ;;
+        system/ai.nuanu.immunity.core.event-filter) state="${{FILTER_STATE:-not_running}}" ;;
+        *) state=not_loaded ;;
+        esac
+        case $state in
+        running)
+            printf '%s\n' "$2 = {{" '	state = running' '}}'
+            ;;
+        not_running)
+            printf '%s\n' "$2 = {{" '	state = not running' '}}'
+            ;;
+        waiting)
+            printf '%s\n' "$2 = {{" '	state = waiting' '}}'
+            ;;
+        not_loaded)
+            echo "Could not find service \"$2\" in domain for system" >&2
+            return 113
+            ;;
+        unreadable)
+            echo "launchctl: an invented failure" >&2
+            return 1
+            ;;
+        garbled)
+            printf '%s\n' "$2 = {{" '	state = running (unexpected)' '	other state = running' '}}'
+            ;;
+        no_state)
+            printf '%s\n' "$2 = {{" '	active count = 1' '}}'
+            ;;
+        empty)
+            ;;
+        duplicate)
+            printf '%s\n' "$2 = {{" '	state = running' '	state = not running' '}}'
+            ;;
+        punct)
+            printf '%s\n' "$2 = {{" '	state = bad_state' '}}'
+            ;;
+        esac
+        ;;
+    kill)
+        echo "$*" >>'{calls}'
+        if [ -n "${{KILL_FAILS:-}}" ]; then
+            printf 'an invented failure\non two lines\n' >&2
+            return "${{KILL_FAILS}}"
+        fi
+        ;;
+    *)
+        echo "$*" >>'{calls}'
+        return 99
+        ;;
+    esac
+}}
+"#,
+        calls = lib.join("launchctl-tidy").display(),
+    );
+    assert!(script.contains("umask 077\n"), "{script}");
+    std::fs::write(&path, script.replacen("umask 077\n", &stand_ins, 1)).unwrap();
+}
+
+/// Runs tidy-job.sh through immunity-log-cleanup in a process group of its own with a time bound,
+/// returning `(exit code, stdout, stderr, recorded launchctl calls)`.
+fn run_tidy_job(
+    lib: &Path,
+    log: &Path,
+    cap: &str,
+    env: &[(&str, &str)],
+) -> (Option<i32>, String, String, String) {
+    use std::os::unix::process::CommandExt;
+    let calls = lib.join("launchctl-tidy");
+    let _ = std::fs::remove_file(&calls);
+    let mut child = Command::new(lib.join("immunity-log-cleanup"))
+        .process_group(0)
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .envs(env.iter().copied())
+        .arg(lib.join("tidy-job.sh"))
+        .arg(log)
+        .arg(cap)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let group = child.id() as libc::pid_t;
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > end {
+            // SAFETY: killpg tears down the child's own process group on timeout.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+            let out = child.wait_with_output().unwrap();
+            panic!(
+                "tidy-job.sh did not end: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (sent, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sent.send(child.wait_with_output().unwrap()));
+    let Ok(out) = got.recv_timeout(Duration::from_secs(20)) else {
+        // SAFETY: killpg tears down the child's own process group on timeout.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+        panic!("something tidy-job.sh started held stdout or stderr open");
+    };
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+        std::fs::read_to_string(calls).unwrap_or_default(),
+    )
 }
 
 /// Makes the tidy job's launch daemon at `path` give tidy.sh `cap`: its arguments become the
@@ -653,7 +860,7 @@ fn collect(dir: &Dir, lines: &[String]) -> String {
     );
     assert_eq!(
         std::fs::read_to_string(lib.join("launchctl")).unwrap(),
-        format!("{KICKSTART}\n")
+        format!("{KICKSTART}\n{KILL}\n")
     );
     assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
     assert_eq!(std::fs::metadata(&fifo).unwrap().ino(), ino);
@@ -832,6 +1039,18 @@ fn collect_where(
 /// which would end an eslogger the reader already takes.
 const KICKSTART: &str = "kickstart system/ai.nuanu.immunity.core.eslogger";
 
+/// The first way collect.sh stops the sensor's job, as the stand-in records it: SIGTERM to the
+/// service, never bootout.
+const KILL: &str = "kill SIGTERM system/ai.nuanu.immunity.core.eslogger";
+
+/// The second way collect.sh stops the sensor's job when SIGTERM did not stop it within GRACE:
+/// SIGKILL to the service.
+const KILL_FORCE: &str = "kill SIGKILL system/ai.nuanu.immunity.core.eslogger";
+
+/// How collect.sh checks the sensor's job state, as the stand-in records it when `RECORD_PRINTS`
+/// is set.
+const PRINT: &str = "print system/ai.nuanu.immunity.core.eslogger";
+
 #[test]
 fn with_nothing_at_its_pipe_the_collector_makes_it_with_mode_600_says_so_and_then_starts_eslogger()
 {
@@ -850,7 +1069,7 @@ fn with_nothing_at_its_pipe_the_collector_makes_it_with_mode_600_says_so_and_the
                 "collect.sh: nothing is at {name}, where eslogger's pipe belongs; making the pipe\n"
             )
         );
-        assert_eq!(r.started, format!("{KICKSTART}\n"));
+        assert_eq!(r.started, format!("{KICKSTART}\n{KILL}\n"));
         let meta = std::fs::metadata(dir.0.join("run").join(name)).unwrap();
         assert!(meta.file_type().is_fifo(), "{name}");
         assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{name}");
@@ -865,9 +1084,9 @@ fn with_nothing_at_its_pipe_the_collector_makes_it_with_mode_600_says_so_and_the
 #[test]
 fn anything_but_a_pipe_or_nothing_at_its_pipe_is_refused_and_nothing_changed_or_started() {
     // An ordinary file, a link, a folder or anything else where the pipe belongs is not the
-    // collector's, and it runs as root: it changes nothing there, starts no reader, does not ask
-    // launchctl, and says to install again. A device cannot be made without root, and a socket
-    // cannot be bound at a path as long as the temporary folder's.
+    // collector's, and it runs as root: it changes nothing there, starts no reader, asks launchd
+    // to stop any sensor left running, and says to install again. A device cannot be made without
+    // root, and a socket cannot be bound at a path as long as the temporary folder's.
     let refused = "collect.sh: events.fifo is not a FIFO; install the event level again\n";
     let place = |what: &str, fifo: &Path| match what {
         "an ordinary file" => std::fs::write(fifo, "x").unwrap(),
@@ -889,7 +1108,8 @@ fn anything_but_a_pipe_or_nothing_at_its_pipe_is_refused_and_nothing_changed_or_
         let dir = Dir::new("pipe-refused");
         let r = collect_where(&dir, "events.fifo", |f| place(what, f), &[], "", false);
         assert_eq!((r.code, r.said.as_str()), (Some(66), refused), "{what}");
-        assert_eq!((r.started.as_str(), r.written.as_str()), ("", ""), "{what}");
+        assert_eq!(r.started, format!("{KILL}\n"), "{what}");
+        assert_eq!(r.written, "", "{what}");
         let fifo = dir.0.join("run/events.fifo");
         let kind = fifo.symlink_metadata().unwrap().file_type();
         match what {
@@ -917,7 +1137,10 @@ fn when_the_first_start_of_eslogger_is_lost_the_collector_asks_again_and_collect
     let sent = full(1, &["ls"], token(402)).to_string();
     let r = collect_where(&dir, "events.fifo", a_pipe, &[("LOSE", "1")], &sent, true);
     assert_eq!((r.code, r.said.as_str()), (Some(0), ""));
-    assert_eq!(r.started, format!("{KICKSTART}\nsleep 1\n{KICKSTART}\n"));
+    assert_eq!(
+        r.started,
+        format!("{KICKSTART}\nsleep 1\n{KICKSTART}\n{KILL}\n")
+    );
     assert_eq!(
         r.written,
         format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT))
@@ -934,7 +1157,7 @@ fn a_start_is_asked_for_only_right_after_a_look_so_an_eslogger_that_came_up_duri
     let sent = full(1, &["ls"], token(402)).to_string();
     let r = collect_where(&dir, "events.fifo", a_pipe, &[("LATE", "1")], &sent, true);
     assert_eq!((r.code, r.said.as_str()), (Some(0), ""));
-    assert_eq!(r.started, format!("{KICKSTART}\nsleep 1\n"));
+    assert_eq!(r.started, format!("{KICKSTART}\nsleep 1\n{KILL}\n"));
     assert_eq!(
         r.written,
         format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT))
@@ -964,10 +1187,8 @@ fn an_eslogger_that_runs_already_is_left_alone_its_output_collected_and_the_filt
     let dir = Dir::new("pipe-live");
     let sent = full(1, &["ls"], token(402)).to_string();
     let r = collect_where(&dir, "events.fifo", a_pipe, &[("LIVE", "1")], &sent, true);
-    assert_eq!(
-        (r.code, r.said.as_str(), r.started.as_str()),
-        (Some(0), "", "")
-    );
+    assert_eq!((r.code, r.said.as_str()), (Some(0), ""));
+    assert_eq!(r.started, format!("{KILL}\n"));
     assert_eq!(
         r.written,
         format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT))
@@ -999,7 +1220,10 @@ fn when_eslogger_never_starts_the_collector_gives_up_after_its_tries_a_second_ap
             r.said,
             "collect.sh: eslogger's job system/ai.nuanu.immunity.core.eslogger did not start after 3 tries; launchctl kickstart last returned 5: an invented note on two lines; the next start of the filter tries again; if this goes on, install the event level again\n"
         );
-        assert_eq!(r.started, format!("{KICKSTART}\nsleep 1\n").repeat(3));
+        assert_eq!(
+            r.started,
+            format!("{}{KILL}\n", format!("{KICKSTART}\nsleep 1\n").repeat(3))
+        );
         assert_eq!(r.written, "");
         let after = fifo.symlink_metadata().unwrap();
         assert!(after.file_type().is_fifo());
@@ -1017,33 +1241,47 @@ fn when_the_job_reads_as_running_and_nothing_writes_the_pipe_the_filter_ends_by_
     let dir = Dir::new("pipe-gone");
     let r = collect_where(&dir, "events.fifo", a_pipe, &[("GONE", "1")], "", false);
     assert_eq!(
-        (
-            r.code,
-            r.said.as_str(),
-            r.started.as_str(),
-            r.written.as_str()
-        ),
-        (Some(0), "", "", "")
+        (r.code, r.said.as_str(), r.written.as_str()),
+        (Some(0), "", "")
     );
+    assert_eq!(r.started, format!("{KILL}\n"));
 }
 
 #[test]
-fn kickstart_is_never_sent_with_k_so_an_eslogger_the_reader_takes_is_never_ended() {
+fn kickstart_is_never_sent_with_k_bootout_is_never_called_and_no_signal_is_sent_to_a_pid_by_collect_sh()
+ {
     let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
-    let calls: Vec<&str> = collect
+    let code: Vec<&str> = collect
         .lines()
-        .filter(|l| !l.trim_start().starts_with('#') && l.contains("kickstart"))
+        .filter(|l| !l.trim_start().starts_with('#'))
         .collect();
-    assert!(!calls.is_empty());
-    for l in calls {
+    for l in &code {
+        assert!(!l.contains("bootout"), "{l}");
+        assert!(!l.contains("jobs"), "{l}");
+        assert!(!l.contains("$pipe"), "{l}");
+        assert!(
+            !l.replace("launchctl kill", "").contains("kill"),
+            "collect.sh must not signal a pid directly: {l}"
+        );
+    }
+    let calls: Vec<&str> = code
+        .into_iter()
+        .filter(|l| l.contains("/bin/launchctl"))
+        .collect();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    for l in &calls {
         assert!(!l.contains("-k"), "{l}");
     }
+    assert!(calls.iter().any(|l| l.contains("launchctl print")));
+    assert!(calls.iter().any(|l| l.contains("launchctl kickstart")));
+    assert!(calls.iter().any(|l| l.contains("launchctl kill SIGTERM")));
+    assert!(calls.iter().any(|l| l.contains("launchctl kill SIGKILL")));
 }
 
 #[test]
 fn when_the_pipe_cannot_be_made_or_opened_the_collector_says_so_and_starts_nothing() {
-    // As on a full disk: mkfifo fails. Nothing is started, launchctl is not asked, and the next
-    // start tries again.
+    // As on a full disk: mkfifo fails. Nothing is started, launchctl is still asked to stop any
+    // sensor left running, and the next start tries again.
     let dir = Dir::new("pipe-mkfifo-fails");
     let r = collect_where(
         &dir,
@@ -1058,7 +1296,8 @@ fn when_the_pipe_cannot_be_made_or_opened_the_collector_says_so_and_starts_nothi
         r.said,
         "collect.sh: nothing is at events.fifo, where eslogger's pipe belongs; making the pipe\nmkfifo: an invented failure\ncollect.sh: events.fifo could not be made a FIFO; install the event level again\n"
     );
-    assert_eq!((r.started.as_str(), r.written.as_str()), ("", ""));
+    assert_eq!(r.started, format!("{KILL}\n"));
+    assert_eq!(r.written, "");
     assert!(dir.0.join("run/events.fifo").symlink_metadata().is_err());
     // A pipe it may not open, as one no one may read: the reason is the last line.
     let dir = Dir::new("pipe-unopened");
@@ -1079,7 +1318,784 @@ fn when_the_pipe_cannot_be_made_or_opened_the_collector_says_so_and_starts_nothi
         "{}",
         r.said
     );
-    assert_eq!((r.started.as_str(), r.written.as_str()), ("", ""));
+    assert_eq!(r.started, format!("{KILL}\n"));
+    assert_eq!(r.written, "");
+}
+
+/// Waits until `state` holds the stand-in sensor's pid, within the bound.
+fn read_sensor_pid(state: &Path) -> libc::pid_t {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(state)
+            && let Ok(pid) = text.trim().parse::<libc::pid_t>()
+        {
+            return pid;
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "stand-in sensor never wrote its pid to {}",
+            state.display()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Waits until process `pid` no longer exists, within the bound; kills it on timeout so no test
+/// leaves a process behind.
+fn wait_gone(pid: libc::pid_t) {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        // SAFETY: kill with signal 0 only checks whether the process exists.
+        if unsafe { libc::kill(pid, 0) } == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            return;
+        }
+        if std::time::Instant::now() >= end {
+            // SAFETY: last-resort cleanup of a stand-in process started by this test.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            panic!("stand-in sensor pid {pid} was still running");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Waits until `log` holds at least one non-empty log file, within the bound.
+fn wait_logged(log: &Path) {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let ready = files(log).iter().any(|n| {
+            n.starts_with("exec-") && std::fs::metadata(log.join(n)).is_ok_and(|m| m.len() > 0)
+        });
+        if ready {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "collector never wrote a line into {}",
+            log.display()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Reads all `exec-*` log files under `log` concatenated in name order.
+fn read_logged(log: &Path) -> String {
+    files(log)
+        .into_iter()
+        .filter(|n| n.starts_with("exec-"))
+        .map(|n| std::fs::read_to_string(log.join(n)).unwrap())
+        .collect()
+}
+
+/// Waits until `needle` appears in the `exec-*` log files under `log`, within the bound.
+fn wait_log_contains(log: &Path, needle: &str) {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let text = read_logged(log);
+        if text.contains(needle) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "collector never wrote {needle:?} into {}: {text}",
+            log.display()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Waits until `path` exists and contains `needle`, within the bound.
+fn wait_file_contains(path: &Path, needle: &str) {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if std::fs::read_to_string(path).is_ok_and(|t| t.contains(needle)) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "{} never contained {needle:?}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn when_the_filter_is_told_to_stop_while_collecting_it_stops_eslogger_drains_the_last_lines_and_leaves_no_process_behind()
+ {
+    // A sensor that stops on the first request: launchd stops or disables a job with SIGTERM (and
+    // a terminal or reload can send SIGINT or SIGHUP). Signaling only collect.sh itself asks
+    // launchd for SIGTERM, looks once and sees the job not running, makes no grace sleep and no
+    // second request, prints nothing on stderr, drains the last line, and leaves no process
+    // behind.
+    let first = format!("{}\n", full(1, &["ls"], token(402)));
+    let last = format!("{}\n", full(2, &["pwd"], token(402)));
+    let expected = format!(
+        "{}\n{}\n",
+        kept_with(1, &["ls"], KEPT_OBJECT),
+        kept_with(2, &["pwd"], KEPT_OBJECT)
+    );
+    for (name, sig, expected_code) in [
+        ("term", libc::SIGTERM, 143),
+        ("hup", libc::SIGHUP, 129),
+        ("int", libc::SIGINT, 130),
+    ] {
+        let dir = Dir::new(&format!("stop-{name}"));
+        let (lib, log) = collector_at(&dir.0.join("collector"), CAP);
+        let fifo = dir.0.join("events.fifo");
+        a_pipe(&fifo);
+        let emit = dir.0.join("emit");
+        let emit_on_term = dir.0.join("emit-on-term");
+        std::fs::write(&emit, &first).unwrap();
+        std::fs::write(&emit_on_term, &last).unwrap();
+        let hold = dir.0.join("hold");
+        let mut cmd = Command::new("/bin/sh");
+        alone(&mut cmd)
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .env("EMIT", &emit)
+            .env("EMIT_ON_TERM", &emit_on_term)
+            .env("HOLD", &hold)
+            .env("RECORD_PRINTS", "1")
+            .arg(lib.join("collect.sh"))
+            .arg(&lib)
+            .arg(&fifo)
+            .arg(&log);
+        // SAFETY: signal(3) is async-signal-safe; reset HUP/INT/TERM to SIG_DFL as launchd starts
+        // daemons, so a test runner that inherited SIG_IGN for SIGHUP still delivers it.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cmd.pre_exec(|| {
+                for s in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+                    libc::signal(s, libc::SIG_DFL);
+                }
+                Ok(())
+            });
+        }
+        let child = cmd.spawn().unwrap();
+        let pid = child.id() as libc::pid_t;
+        wait_logged(&log);
+        let sensor_pid = read_sensor_pid(&lib.join("running"));
+        // SAFETY: sending the stop signal to the child shell we spawned.
+        assert_eq!(unsafe { libc::kill(pid, sig) }, 0, "{name}");
+        let out = ended(child);
+        assert_eq!(
+            (
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).as_ref()
+            ),
+            (Some(expected_code), ""),
+            "{name}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(lib.join("launchctl")).unwrap(),
+            format!("{PRINT}\n{KICKSTART}\n{PRINT}\n{PRINT}\n{KILL}\n{PRINT}\n"),
+            "{name}"
+        );
+        assert_eq!(read_logged(&log), expected, "{name}");
+        wait_gone(sensor_pid);
+    }
+
+    // A sensor that stops during the grace looks ends the loop at once with no more sleeps, no
+    // SIGKILL request, and nothing on stderr even when the first request returned non-zero.
+    {
+        let dir = Dir::new("stop-during-grace");
+        let (lib, log) = collector_at(&dir.0.join("collector"), CAP);
+        let fifo = dir.0.join("events.fifo");
+        a_pipe(&fifo);
+        let emit = dir.0.join("emit");
+        std::fs::write(&emit, &first).unwrap();
+        let hold = dir.0.join("hold");
+        let child = alone(
+            Command::new("/bin/sh")
+                .env_clear()
+                .env("PATH", "/nonexistent")
+                .env("EMIT", &emit)
+                .env("HOLD", &hold)
+                .env("KILL_REFUSED", "5")
+                .env("STOP_ON_SLEEP", "1")
+                .env("RECORD_PRINTS", "1")
+                .arg(lib.join("collect.sh"))
+                .arg(&lib)
+                .arg(&fifo)
+                .arg(&log),
+        )
+        .spawn()
+        .unwrap();
+        let pid = child.id() as libc::pid_t;
+        wait_logged(&log);
+        let sensor_pid = read_sensor_pid(&lib.join("running"));
+        // SAFETY: sending SIGTERM to the child shell we spawned.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+        let out = ended(child);
+        wait_gone(sensor_pid);
+        assert_eq!(
+            (
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).as_ref()
+            ),
+            (Some(143), "")
+        );
+        assert_eq!(
+            std::fs::read_to_string(lib.join("launchctl")).unwrap(),
+            format!("{PRINT}\n{KICKSTART}\n{PRINT}\n{PRINT}\n{KILL}\n{PRINT}\nsleep 1\n{PRINT}\n")
+        );
+        assert_eq!(
+            read_logged(&log),
+            format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT))
+        );
+    }
+}
+
+#[test]
+fn when_the_sensor_ignores_sigterm_the_filter_asks_for_sigkill_after_five_seconds_notes_both_and_keeps_every_line()
+ {
+    // A sensor that ignores SIGTERM and ends on SIGKILL: after the immediate look and five
+    // one-second looks, collect.sh asks launchd once for SIGKILL, writes one line on stderr naming
+    // both requests, ends once the pipeline drains, and leaves every line read in the log.
+    let first = format!("{}\n", full(1, &["ls"], token(402)));
+    let second = format!("{}\n", full(2, &["pwd"], token(402)));
+    let expected = format!(
+        "{}\n{}\n",
+        kept_with(1, &["ls"], KEPT_OBJECT),
+        kept_with(2, &["pwd"], KEPT_OBJECT)
+    );
+    let dir = Dir::new("stop-sigkill");
+    let (lib, log) = collector_at(&dir.0.join("collector"), CAP);
+    let fifo = dir.0.join("events.fifo");
+    a_pipe(&fifo);
+    let emit = dir.0.join("emit");
+    let emit_more = dir.0.join("emit-more");
+    let trigger = dir.0.join("emit-after");
+    let hold = dir.0.join("hold");
+    let sleep_hold = dir.0.join("sleep-hold");
+    std::fs::write(&emit, &first).unwrap();
+    std::fs::write(&emit_more, &second).unwrap();
+    let child = alone(
+        Command::new("/bin/sh")
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .env("EMIT", &emit)
+            .env("EMIT_AFTER", &trigger)
+            .env("EMIT_MORE", &emit_more)
+            .env("HOLD", &hold)
+            .env("SLEEP_HOLD", &sleep_hold)
+            .env("TERM_IGNORED", "1")
+            .env("RECORD_PRINTS", "1")
+            .arg(lib.join("collect.sh"))
+            .arg(&lib)
+            .arg(&fifo)
+            .arg(&log),
+    )
+    .spawn()
+    .unwrap();
+    let pid = child.id() as libc::pid_t;
+    wait_logged(&log);
+    let sensor_pid = read_sensor_pid(&lib.join("running"));
+    // SAFETY: sending SIGTERM to the child shell we spawned.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    // While collect.sh is inside the grace looks, write another line and verify jq reads it before
+    // letting the looks finish and send SIGKILL.
+    wait_file_contains(&lib.join("launchctl"), "sleep 1");
+    std::fs::write(&trigger, "").unwrap();
+    wait_log_contains(&log, r#""seq_num":2"#);
+    std::fs::write(&sleep_hold, "").unwrap();
+    let out = ended(child);
+    wait_gone(sensor_pid);
+    assert_eq!(
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).as_ref()
+        ),
+        (
+            Some(143),
+            "collect.sh: eslogger's job system/ai.nuanu.immunity.core.eslogger did not stop on SIGTERM; launchctl kill SIGTERM returned 0; asked for SIGKILL, returned 0\n"
+        )
+    );
+    let looks = format!("{PRINT}\n") + &format!("sleep 1\n{PRINT}\n").repeat(5);
+    assert_eq!(
+        std::fs::read_to_string(lib.join("launchctl")).unwrap(),
+        format!("{PRINT}\n{KICKSTART}\n{PRINT}\n{PRINT}\n{KILL}\n{looks}{KILL_FORCE}\n")
+    );
+    assert_eq!(read_logged(&log), expected);
+}
+
+#[test]
+fn when_told_to_stop_and_the_sensor_job_does_not_run_and_nothing_writes_the_pipe_the_filter_ends_silently()
+ {
+    // A first request that fails while the sensor's job does not run (the job was already down):
+    // nothing on stderr, no grace sleeps, no second request, both when stopped by SIGTERM while
+    // the pipe is closing and when stopped before the pipeline starts.
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+        let dir = Dir::new("stop-sensor-absent");
+        let (lib, log) = collector_at(&dir.0.join("collector"), CAP);
+        let fifo = dir.0.join("events.fifo");
+        a_pipe(&fifo);
+        let emit = dir.0.join("emit");
+        std::fs::write(&emit, format!("{}\n", full(1, &["ls"], token(402)))).unwrap();
+        let hold = dir.0.join("hold");
+        let child = alone(
+            Command::new("/bin/sh")
+                .env_clear()
+                .env("PATH", "/nonexistent")
+                .env("EMIT", &emit)
+                .env("HOLD", &hold)
+                .env("RECORD_PRINTS", "1")
+                .arg(lib.join("collect.sh"))
+                .arg(&lib)
+                .arg(&fifo)
+                .arg(&log),
+        )
+        .spawn()
+        .unwrap();
+        let pid = child.id() as libc::pid_t;
+        wait_logged(&log);
+        let sensor_pid = read_sensor_pid(&lib.join("running"));
+        // Hold the FIFO open briefly while the sensor exits, so SIGTERM reaches collect.sh after
+        // the sensor job is already gone; then release the pipe so nothing writes it.
+        let w = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+        // SAFETY: clearing O_NONBLOCK on our own write descriptor.
+        assert_eq!(unsafe { libc::fcntl(w.as_raw_fd(), libc::F_SETFL, 0) }, 0);
+        std::fs::write(&hold, "").unwrap();
+        wait_gone(sensor_pid);
+        // SAFETY: sending SIGTERM to the child shell we spawned.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+        wait_file_contains(&lib.join("launchctl"), KILL);
+        drop(w);
+        let out = ended(child);
+        assert_eq!(
+            (
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).as_ref()
+            ),
+            (Some(143), "")
+        );
+        assert_eq!(
+            std::fs::read_to_string(lib.join("launchctl")).unwrap(),
+            format!("{PRINT}\n{KICKSTART}\n{PRINT}\n{PRINT}\n{KILL}\n{PRINT}\n")
+        );
+    }
+
+    // Stopped during startup retries before any sensor ran: launchctl kill fails because no job
+    // runs, nothing is printed, no second request is made, and wait returns at once.
+    {
+        let dir = Dir::new("stop-during-start");
+        let (lib, log) = collector_at(&dir.0.join("collector"), CAP);
+        let fifo = dir.0.join("events.fifo");
+        a_pipe(&fifo);
+        let child = alone(
+            Command::new("/bin/sh")
+                .env_clear()
+                .env("PATH", "/nonexistent")
+                .env("NEVER", "1")
+                .env("HOLD", dir.0.join("hold"))
+                .arg(lib.join("collect.sh"))
+                .arg(&lib)
+                .arg(&fifo)
+                .arg(&log),
+        )
+        .spawn()
+        .unwrap();
+        let pid = child.id() as libc::pid_t;
+        wait_file_contains(&lib.join("launchctl"), KICKSTART);
+        // SAFETY: sending SIGTERM to the child shell we spawned.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+        let out = ended(child);
+        assert_eq!(
+            (
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).as_ref()
+            ),
+            (Some(143), "")
+        );
+        assert!(
+            std::fs::read_to_string(lib.join("launchctl"))
+                .unwrap()
+                .ends_with(&format!("{KILL}\n"))
+        );
+    }
+}
+
+#[test]
+fn when_both_stop_requests_are_refused_while_the_sensor_writes_the_filter_notes_both_once_and_keeps_reading()
+ {
+    // Both SIGTERM and SIGKILL are refused while the sensor still writes: collect.sh writes one
+    // line on stderr naming both requests, stays in wait with jq still reading and ignores later
+    // stop signals, sends no signal to any pid, and ends once the sensor closes the pipe.
+    let first = format!("{}\n", full(1, &["ls"], token(402)));
+    let second = format!("{}\n", full(2, &["pwd"], token(402)));
+    let expected = format!(
+        "{}\n{}\n",
+        kept_with(1, &["ls"], KEPT_OBJECT),
+        kept_with(2, &["pwd"], KEPT_OBJECT)
+    );
+    let dir = Dir::new("stop-both-refused");
+    let (lib, log) = collector_at(&dir.0.join("collector"), CAP);
+    let fifo = dir.0.join("events.fifo");
+    a_pipe(&fifo);
+    let emit = dir.0.join("emit");
+    let emit_more = dir.0.join("emit-more");
+    let trigger = dir.0.join("emit-after");
+    let hold = dir.0.join("hold");
+    std::fs::write(&emit, &first).unwrap();
+    std::fs::write(&emit_more, &second).unwrap();
+    let mut cmd = Command::new("/bin/sh");
+    alone(&mut cmd)
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .env("EMIT", &emit)
+        .env("EMIT_AFTER", &trigger)
+        .env("EMIT_MORE", &emit_more)
+        .env("HOLD", &hold)
+        .env("KILL_REFUSED", "5")
+        .env("KILL_REFUSED_KILL", "7")
+        .env("RECORD_PRINTS", "1")
+        .arg(lib.join("collect.sh"))
+        .arg(&lib)
+        .arg(&fifo)
+        .arg(&log);
+    // SAFETY: signal(3) is async-signal-safe; reset HUP/INT/TERM to SIG_DFL so SIGHUP is delivered.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            for s in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+                libc::signal(s, libc::SIG_DFL);
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().unwrap();
+    let pid = child.id() as libc::pid_t;
+    wait_logged(&log);
+    let sensor_pid = read_sensor_pid(&lib.join("running"));
+    // SAFETY: sending SIGTERM to the child shell we spawned.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    wait_file_contains(&lib.join("launchctl"), KILL_FORCE);
+    // Signals arriving while stop() is in wait are ignored.
+    // SAFETY: sending signals to the child shell we spawned.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGHUP) }, 0);
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "collect.sh exited while sensor still ran"
+    );
+    // Write another line while collect.sh is in wait: jq must still read it into the log.
+    std::fs::write(&trigger, "").unwrap();
+    wait_log_contains(&log, r#""seq_num":2"#);
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "collect.sh exited before the sensor closed the pipe"
+    );
+    // Create the hold file so the stand-in sensor closes the pipe and exits, letting the pipeline
+    // drain.
+    std::fs::write(&hold, "").unwrap();
+    let out = ended(child);
+    wait_gone(sensor_pid);
+    assert_eq!(
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).as_ref()
+        ),
+        (
+            Some(143),
+            "collect.sh: eslogger's job system/ai.nuanu.immunity.core.eslogger did not stop on SIGTERM; launchctl kill SIGTERM returned 5: an invented refusal for SIGTERM on two lines; asked for SIGKILL, returned 7: an invented refusal for SIGKILL on two lines\n"
+        )
+    );
+    let looks = format!("{PRINT}\n") + &format!("sleep 1\n{PRINT}\n").repeat(5);
+    assert_eq!(
+        std::fs::read_to_string(lib.join("launchctl")).unwrap(),
+        format!("{PRINT}\n{KICKSTART}\n{PRINT}\n{PRINT}\n{KILL}\n{looks}{KILL_FORCE}\n")
+    );
+    assert_eq!(read_logged(&log), expected);
+}
+
+#[test]
+fn a_second_stop_signal_during_the_looks_does_not_end_the_filter_before_sigkill_is_requested() {
+    // A second HUP, INT or TERM arriving while stop() is looking and sleeping is ignored: the
+    // script does not exit before finishing its looks and requesting SIGKILL, and every line
+    // reaches the log.
+    let first = format!("{}\n", full(1, &["ls"], token(402)));
+    let expected = format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT));
+    for (name, sig) in [
+        ("hup", libc::SIGHUP),
+        ("int", libc::SIGINT),
+        ("term", libc::SIGTERM),
+    ] {
+        let dir = Dir::new(&format!("stop-twice-{name}"));
+        let (lib, log) = collector_at(&dir.0.join("collector"), CAP);
+        let fifo = dir.0.join("events.fifo");
+        a_pipe(&fifo);
+        let emit = dir.0.join("emit");
+        let hold = dir.0.join("hold");
+        let sleep_hold = dir.0.join("sleep-hold");
+        std::fs::write(&emit, &first).unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        alone(&mut cmd)
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .env("EMIT", &emit)
+            .env("HOLD", &hold)
+            .env("SLEEP_HOLD", &sleep_hold)
+            .env("TERM_IGNORED", "1")
+            .arg(lib.join("collect.sh"))
+            .arg(&lib)
+            .arg(&fifo)
+            .arg(&log);
+        // SAFETY: signal(3) is async-signal-safe; reset HUP/INT/TERM to SIG_DFL so SIGHUP and
+        // SIGINT are delivered even if the test runner inherited SIG_IGN.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cmd.pre_exec(|| {
+                for s in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+                    libc::signal(s, libc::SIG_DFL);
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id() as libc::pid_t;
+        wait_logged(&log);
+        let sensor_pid = read_sensor_pid(&lib.join("running"));
+        // First SIGTERM enters stop(); pause on the first sleep inside the looks so the second
+        // signal is guaranteed to arrive during the looks, before SIGKILL.
+        // SAFETY: sending signals to the child shell we spawned.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0, "{name}");
+        wait_file_contains(&lib.join("launchctl"), "sleep 1");
+        assert_eq!(unsafe { libc::kill(pid, sig) }, 0, "{name}");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "{name}: second signal ended collect.sh during the looks"
+        );
+        assert!(
+            !std::fs::read_to_string(lib.join("launchctl"))
+                .unwrap()
+                .contains(KILL_FORCE),
+            "{name}: SIGKILL was sent while sleep_hold held the looks"
+        );
+        std::fs::write(&sleep_hold, "").unwrap();
+        let out = ended(child);
+        wait_gone(sensor_pid);
+        assert_eq!(
+            (
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).as_ref()
+            ),
+            (
+                Some(143),
+                "collect.sh: eslogger's job system/ai.nuanu.immunity.core.eslogger did not stop on SIGTERM; launchctl kill SIGTERM returned 0; asked for SIGKILL, returned 0\n"
+            ),
+            "{name}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(lib.join("launchctl")).unwrap(),
+            format!(
+                "{KICKSTART}\n{KILL}\n{}{KILL_FORCE}\n",
+                "sleep 1\n".repeat(5)
+            ),
+            "{name}"
+        );
+        assert_eq!(read_logged(&log), expected, "{name}");
+    }
+}
+
+#[test]
+fn when_the_pipeline_ends_by_itself_the_filter_stops_eslogger_and_keeps_its_exit_status() {
+    // Case 1: jq fails (broken filter.jq). rotatelogs reads EOF and exits 0, the status the
+    // foreground pipeline had before this change, and the filter stops eslogger.
+    {
+        let dir = Dir::new("pipe-jq-fails");
+        let (lib, log) = collector_at(&dir.0.join("collector"), CAP);
+        std::fs::write(lib.join("filter.jq"), "not valid jq {{{\n").unwrap();
+        let fifo = dir.0.join("events.fifo");
+        a_pipe(&fifo);
+        let hold = dir.0.join("hold");
+        let child = alone(
+            Command::new("/bin/sh")
+                .env_clear()
+                .env("PATH", "/nonexistent")
+                .env("HOLD", &hold)
+                .arg(lib.join("collect.sh"))
+                .arg(&lib)
+                .arg(&fifo)
+                .arg(&log),
+        )
+        .spawn()
+        .unwrap();
+        let sensor_pid = read_sensor_pid(&lib.join("running"));
+        let out = ended(child);
+        wait_gone(sensor_pid);
+        assert_eq!(out.status.code(), Some(0));
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("jq:"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(lib.join("launchctl")).unwrap(),
+            format!("{KICKSTART}\n{KILL}\n")
+        );
+    }
+
+    // Case 2: the log folder goes away after collect.sh starts. rotatelogs fails to open its log
+    // file and exits 2, jq hits SIGPIPE on the next line, the filter exits 2 (the status the
+    // foreground pipeline had before this change), and eslogger is stopped.
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+        let dir = Dir::new("pipe-log-gone");
+        let (lib, log) = collector_at(&dir.0.join("collector"), CAP);
+        let fifo = dir.0.join("events.fifo");
+        a_pipe(&fifo);
+        let hold = dir.0.join("hold");
+        let child = alone(
+            Command::new("/bin/sh")
+                .env_clear()
+                .env("PATH", "/nonexistent")
+                .env("HOLD", &hold)
+                .arg(lib.join("collect.sh"))
+                .arg(&lib)
+                .arg(&fifo)
+                .arg(&log),
+        )
+        .spawn()
+        .unwrap();
+        let sensor_pid = read_sensor_pid(&lib.join("running"));
+        // Remove the log folder once the sensor is up and the filter holds the FIFO open.
+        let mut w = {
+            let end = std::time::Instant::now() + Duration::from_secs(10);
+            let w = loop {
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&fifo)
+                {
+                    Ok(w) => break w,
+                    Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {
+                        assert!(std::time::Instant::now() < end, "pipe was never opened");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            // SAFETY: clearing O_NONBLOCK on our own write descriptor.
+            assert_eq!(unsafe { libc::fcntl(w.as_raw_fd(), libc::F_SETFL, 0) }, 0);
+            w
+        };
+        std::fs::remove_dir(&log).unwrap();
+        let line = format!("{}\n", full(1, &["ls"], token(402)));
+        // Write lines until jq hits SIGPIPE after rotatelogs exits 2 (the first line triggers
+        // rotatelogs's open failure; a subsequent line triggers SIGPIPE in jq).
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        for _ in 0..20 {
+            if w.write_all(line.as_bytes()).is_err() {
+                break;
+            }
+            if std::time::Instant::now() >= end {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(w);
+        let out = ended(child);
+        wait_gone(sensor_pid);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(lib.join("launchctl")).unwrap(),
+            format!("{KICKSTART}\n{KILL}\n")
+        );
+    }
+}
+
+#[test]
+fn refusals_for_missing_log_folder_and_usage_stop_any_running_eslogger_and_refused_stops_are_silent()
+ {
+    // A missing log folder exits 66 and asks launchd to stop eslogger, stopping a sensor left
+    // from an earlier run.
+    {
+        let dir = Dir::new("refuse-no-log");
+        let (lib, log) = collector_at(&dir.0.join("collector"), CAP);
+        std::fs::remove_dir(&log).unwrap();
+        let fifo = dir.0.join("events.fifo");
+        a_pipe(&fifo);
+        // Simulate an eslogger left running from an earlier run.
+        let mut stray = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let stray_pid = stray.id() as libc::pid_t;
+        std::fs::write(lib.join("running"), format!("{stray_pid}\n")).unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.env_clear()
+            .env("PATH", "/nonexistent")
+            .arg(lib.join("collect.sh"))
+            .arg(&lib)
+            .arg(&fifo)
+            .arg(&log);
+        let out = run_alone(cmd, None);
+        let _ = stray.wait();
+        wait_gone(stray_pid);
+        assert_eq!(out.status.code(), Some(66));
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            format!(
+                "collect.sh: {} is not a folder; install the event level again\n",
+                log.display()
+            )
+        );
+        assert_eq!(
+            std::fs::read_to_string(lib.join("launchctl")).unwrap(),
+            format!("{KILL}\n")
+        );
+    }
+
+    // Wrong argument count exits 64 and asks launchd to stop eslogger; a refused stop prints
+    // nothing and keeps exit code 64.
+    {
+        let dir = Dir::new("refuse-usage");
+        let (lib, _) = collector_at(&dir.0.join("collector"), CAP);
+        let mut cmd = Command::new("/bin/sh");
+        cmd.env_clear()
+            .env("PATH", "/nonexistent")
+            .env("KILL_REFUSED", "1")
+            .arg(lib.join("collect.sh"));
+        let out = run_alone(cmd, None);
+        assert_eq!(out.status.code(), Some(64));
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            "collect.sh: usage: collect.sh <folder of the installed scripts> <events FIFO> <log folder>\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(lib.join("launchctl")).unwrap(),
+            format!("{KILL}\n")
+        );
+    }
+
+    // A refused stop on a normal exit keeps exit code 0 and prints nothing.
+    {
+        let dir = Dir::new("refused-stop-normal");
+        let sent = full(1, &["ls"], token(402)).to_string();
+        let r = collect_where(
+            &dir,
+            "events.fifo",
+            a_pipe,
+            &[("KILL_REFUSED", "1")],
+            &sent,
+            true,
+        );
+        assert_eq!((r.code, r.said.as_str()), (Some(0), ""));
+        assert_eq!(r.started, format!("{KICKSTART}\n{KILL}\n"));
+    }
 }
 
 #[test]
@@ -2242,6 +3258,367 @@ fn two_tidy_runs_at_once_never_both_delete_and_a_lock_a_killed_run_left_is_taken
 }
 
 #[test]
+fn when_eslogger_runs_without_the_filter_the_tidy_job_asks_launchd_to_stop_it_says_so_and_still_tidies()
+ {
+    // When eslogger's job runs while the filter's job does not (not running, waiting, or not
+    // loaded), the ten-minute tidy job asks launchd once to stop eslogger with SIGTERM, prints
+    // one line on stderr, and still runs tidy.sh (with a space in the log folder's path).
+    let expected_line = "tidy-job.sh: eslogger's job system/ai.nuanu.immunity.core.eslogger was running without system/ai.nuanu.immunity.core.event-filter; asked launchd to stop it\n";
+    let expected_calls = format!(
+        "print system/ai.nuanu.immunity.core.eslogger\nprint system/ai.nuanu.immunity.core.event-filter\n{KILL}\n"
+    );
+    for filter_state in ["not_running", "waiting", "not_loaded"] {
+        let dir = Dir::new(&format!("tidy-guard-stop-{filter_state}"));
+        let (lib, _) = collector_at(&dir.0.join("root"), CAP);
+        let log = dir.0.join("log dir");
+        std::fs::create_dir_all(&log).unwrap();
+        let from = now_secs();
+        aged(&log, "exec-20261004T01.jsonl", 10, 25);
+        aged(&log, "exec-20261004T02.jsonl", 20, 1);
+        let (code, stdout, stderr, calls) = run_tidy_job(
+            &lib,
+            &log,
+            CAP,
+            &[("SENSOR_STATE", "running"), ("FILTER_STATE", filter_state)],
+        );
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (Some(0), "", expected_line),
+            "{filter_state}"
+        );
+        assert_eq!(calls, expected_calls, "{filter_state}");
+        assert_eq!(
+            notes(&log, from),
+            ["exec-20261004T01.jsonl 10 age"],
+            "{filter_state}"
+        );
+    }
+}
+
+#[test]
+fn when_both_jobs_run_or_eslogger_does_not_the_tidy_job_asks_for_no_stop_and_prints_nothing() {
+    // Both running, or eslogger not running, waiting, or not loaded: no stop is asked for,
+    // nothing is printed on stderr, and tidying still runs.
+    let sensor_print = "print system/ai.nuanu.immunity.core.eslogger\n";
+    let both_prints = "print system/ai.nuanu.immunity.core.eslogger\nprint system/ai.nuanu.immunity.core.event-filter\n";
+    for (sensor_state, filter_state, expected_calls) in [
+        ("running", "running", both_prints),
+        ("not_running", "not_running", sensor_print),
+        ("not_running", "running", sensor_print),
+        ("waiting", "not_running", sensor_print),
+        ("not_loaded", "not_running", sensor_print),
+    ] {
+        let dir = Dir::new(&format!("tidy-guard-quiet-{sensor_state}-{filter_state}"));
+        let (lib, log) = collector_at(&dir.0.join("root"), CAP);
+        let from = now_secs();
+        aged(&log, "exec-20261004T01.jsonl", 10, 25);
+        aged(&log, "exec-20261004T02.jsonl", 20, 1);
+        let (code, stdout, stderr, calls) = run_tidy_job(
+            &lib,
+            &log,
+            CAP,
+            &[
+                ("SENSOR_STATE", sensor_state),
+                ("FILTER_STATE", filter_state),
+            ],
+        );
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (Some(0), "", ""),
+            "{sensor_state} {filter_state}"
+        );
+        assert_eq!(calls, expected_calls, "{sensor_state} {filter_state}");
+        assert!(!calls.contains("kill"), "{calls}");
+        assert_eq!(notes(&log, from), ["exec-20261004T01.jsonl 10 age"]);
+    }
+}
+
+#[test]
+fn when_launchctl_print_fails_the_job_counts_as_not_running_and_when_it_succeeds_without_a_state_line_the_sensor_is_left_alone()
+ {
+    // Three distinct answers of the state helper:
+    // 1. launchctl print fails: launchd does not have the job, so it counts as not running.
+    // 2. launchctl print succeeds with a `state = <words>` line: running only when `running`.
+    // 3. launchctl print succeeds with no valid `state = <words>` line: not known; the sensor is
+    //    left alone, and when the filter's state is not known one line on stderr says so.
+    // launchctl print's own stderr never leaks into scripts.err.
+    for state in [
+        "unreadable",
+        "garbled",
+        "no_state",
+        "empty",
+        "duplicate",
+        "punct",
+    ] {
+        let dir = Dir::new(&format!("tidy-guard-sensor-{state}"));
+        let (lib, log) = collector_at(&dir.0.join("root"), CAP);
+        let from = now_secs();
+        aged(&log, "exec-20261004T01.jsonl", 10, 25);
+        aged(&log, "exec-20261004T02.jsonl", 20, 1);
+        let (code, stdout, stderr, calls) = run_tidy_job(
+            &lib,
+            &log,
+            CAP,
+            &[("SENSOR_STATE", state), ("FILTER_STATE", "not_running")],
+        );
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (Some(0), "", ""),
+            "{state}"
+        );
+        assert_eq!(
+            calls, "print system/ai.nuanu.immunity.core.eslogger\n",
+            "{state}"
+        );
+        assert_eq!(
+            notes(&log, from),
+            ["exec-20261004T01.jsonl 10 age"],
+            "{state}"
+        );
+    }
+    // Filter's launchctl print fails (unreadable, exit 1): filter counts as not running, sensor
+    // is stopped.
+    {
+        let dir = Dir::new("tidy-guard-filter-unreadable");
+        let (lib, log) = collector_at(&dir.0.join("root"), CAP);
+        let from = now_secs();
+        aged(&log, "exec-20261004T01.jsonl", 10, 25);
+        aged(&log, "exec-20261004T02.jsonl", 20, 1);
+        let (code, stdout, stderr, calls) = run_tidy_job(
+            &lib,
+            &log,
+            CAP,
+            &[("SENSOR_STATE", "running"), ("FILTER_STATE", "unreadable")],
+        );
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (
+                Some(0),
+                "",
+                "tidy-job.sh: eslogger's job system/ai.nuanu.immunity.core.eslogger was running without system/ai.nuanu.immunity.core.event-filter; asked launchd to stop it\n"
+            )
+        );
+        assert_eq!(
+            calls,
+            format!(
+                "print system/ai.nuanu.immunity.core.eslogger\nprint system/ai.nuanu.immunity.core.event-filter\n{KILL}\n"
+            )
+        );
+        assert_eq!(notes(&log, from), ["exec-20261004T01.jsonl 10 age"]);
+    }
+    // Filter's launchctl print succeeds with no valid `state = <words>` line: state is not known,
+    // sensor is left alone, one line on stderr says so, and tidying still runs.
+    let expected_unknown = "tidy-job.sh: could not read the state of system/ai.nuanu.immunity.core.event-filter; leaving system/ai.nuanu.immunity.core.eslogger alone\n";
+    let both_prints = "print system/ai.nuanu.immunity.core.eslogger\nprint system/ai.nuanu.immunity.core.event-filter\n";
+    for state in ["garbled", "no_state", "empty", "duplicate", "punct"] {
+        let dir = Dir::new(&format!("tidy-guard-filter-{state}"));
+        let (lib, log) = collector_at(&dir.0.join("root"), CAP);
+        let from = now_secs();
+        aged(&log, "exec-20261004T01.jsonl", 10, 25);
+        aged(&log, "exec-20261004T02.jsonl", 20, 1);
+        let (code, stdout, stderr, calls) = run_tidy_job(
+            &lib,
+            &log,
+            CAP,
+            &[("SENSOR_STATE", "running"), ("FILTER_STATE", state)],
+        );
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (Some(0), "", expected_unknown),
+            "{state}"
+        );
+        assert_eq!(calls, both_prints, "{state}");
+        assert!(!calls.contains("kill"), "{state}: {calls}");
+        assert_eq!(
+            notes(&log, from),
+            ["exec-20261004T01.jsonl 10 age"],
+            "{state}"
+        );
+    }
+}
+
+#[test]
+fn a_failure_of_the_sensor_check_does_not_stop_tidying_and_a_failure_of_tidying_does_not_stop_the_sensor_check()
+ {
+    // When launchctl kill fails, the tidy job reports the exit code and text in one line on
+    // stderr and still tidies the log.
+    {
+        let dir = Dir::new("tidy-guard-kill-fails");
+        let (lib, log) = collector_at(&dir.0.join("root"), CAP);
+        let from = now_secs();
+        aged(&log, "exec-20261004T01.jsonl", 10, 25);
+        aged(&log, "exec-20261004T02.jsonl", 20, 1);
+        let (code, stdout, stderr, calls) = run_tidy_job(
+            &lib,
+            &log,
+            CAP,
+            &[
+                ("SENSOR_STATE", "running"),
+                ("FILTER_STATE", "not_running"),
+                ("KILL_FAILS", "3"),
+            ],
+        );
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (
+                Some(0),
+                "",
+                "tidy-job.sh: eslogger's job system/ai.nuanu.immunity.core.eslogger was running without system/ai.nuanu.immunity.core.event-filter; launchctl kill returned 3: an invented failure on two lines\n"
+            )
+        );
+        assert!(calls.contains(&format!("{KILL}\n")), "{calls}");
+        assert_eq!(notes(&log, from), ["exec-20261004T01.jsonl 10 age"]);
+    }
+    // When tidy.sh fails (bad cap or missing log folder), the sensor check still ran and asked
+    // launchd to stop eslogger, and tidy.sh's exit code is kept.
+    for (label, bad_log, cap) in [("bad-cap", false, "not-a-cap"), ("missing-log", true, CAP)] {
+        let dir = Dir::new(&format!("tidy-guard-tidy-fails-{label}"));
+        let (lib, log) = collector_at(&dir.0.join("root"), CAP);
+        let target = if bad_log {
+            dir.0.join("no-such-log")
+        } else {
+            log
+        };
+        let (code, stdout, stderr, calls) = run_tidy_job(
+            &lib,
+            &target,
+            cap,
+            &[("SENSOR_STATE", "running"), ("FILTER_STATE", "not_running")],
+        );
+        assert_eq!(code, Some(64), "{label}: {stderr}");
+        assert_eq!(stdout, "", "{label}");
+        assert!(
+            stderr.starts_with("tidy-job.sh: eslogger's job system/ai.nuanu.immunity.core.eslogger was running without system/ai.nuanu.immunity.core.event-filter; asked launchd to stop it\ntidy.sh: "),
+            "{label}: {stderr}"
+        );
+        assert!(calls.contains(&format!("{KILL}\n")), "{label}: {calls}");
+    }
+    // tidy-job.sh hands over to tidy.sh with exec in the same process so launchd signals reach
+    // tidy.sh and its lock cleanup directly.
+    {
+        let dir = Dir::new("tidy-guard-exec");
+        let (lib, log) = collector_at(&dir.0.join("root"), CAP);
+        std::fs::write(lib.join("tidy.sh"), "printf '%s\\n' \"$$\"\n").unwrap();
+        let child = Command::new(lib.join("immunity-log-cleanup"))
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .env("SENSOR_STATE", "running")
+            .env("FILTER_STATE", "running")
+            .arg(lib.join("tidy-job.sh"))
+            .arg(&log)
+            .arg(CAP)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{pid}\n"));
+    }
+}
+
+#[test]
+fn rotated_sh_runs_only_tidy_sh_and_never_runs_the_sensor_check() {
+    // At a new log file the filter is running by definition, so rotated.sh calls tidy.sh
+    // directly and never runs tidy-job.sh or launchctl.
+    let dir = Dir::new("rotated-no-guard");
+    let (lib, log) = collector_at(&dir.0.join("root"), CAP);
+    let from = now_secs();
+    aged(&log, "exec-20261004T01.jsonl", 10, 25);
+    aged(&log, "exec-20261004T02.jsonl", 20, 1);
+    let out = Command::new(lib.join("rotated.sh"))
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .env("SENSOR_STATE", "running")
+        .env("FILTER_STATE", "not_running")
+        .arg(log.join("exec-20261004T02.jsonl"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success() && out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(notes(&log, from), ["exec-20261004T01.jsonl 10 age"]);
+    assert!(!lib.join("launchctl-tidy").exists());
+    let rotated = std::fs::read_to_string(Path::new(SCRIPTS).join("rotated.sh")).unwrap();
+    let tidy = std::fs::read_to_string(Path::new(SCRIPTS).join("tidy.sh")).unwrap();
+    for text in [&rotated, &tidy] {
+        for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            assert!(!line.contains("launchctl"), "{line}");
+            assert!(!line.contains("tidy-job.sh"), "{line}");
+        }
+    }
+}
+
+#[test]
+fn the_labels_in_tidy_job_sh_are_the_shipped_launch_daemons_labels_and_launchctl_never_uses_kickstart_k_or_bootout()
+ {
+    // The two labels tidy-job.sh queries and stops match the shipped launch daemons, collect.sh,
+    // and the installer's LABELS. The script parses cleanly with /bin/sh -n and only ever calls
+    // launchctl print and launchctl kill SIGTERM: never kickstart, never -k, never bootout, and
+    // never kill on a pid.
+    let path = Path::new(SCRIPTS).join("tidy-job.sh");
+    let parsed = Command::new("/bin/sh")
+        .arg("-n")
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(parsed.success());
+    let tidy_job = std::fs::read_to_string(&path).unwrap();
+    let sensor = tidy_job
+        .lines()
+        .find_map(|l| l.strip_prefix("SENSOR="))
+        .unwrap();
+    let filter = tidy_job
+        .lines()
+        .find_map(|l| l.strip_prefix("FILTER="))
+        .unwrap();
+    let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
+    let collect_sensor = collect
+        .lines()
+        .find_map(|l| l.strip_prefix("SENSOR="))
+        .unwrap();
+    assert_eq!(sensor, collect_sensor);
+    assert_eq!(plist(sensor)["Label"], sensor);
+    assert_eq!(plist(sensor)["ProgramArguments"][0], "/usr/bin/eslogger");
+    assert_eq!(plist(filter)["Label"], filter);
+    assert!(
+        plist(filter)["ProgramArguments"][1]
+            .as_str()
+            .unwrap()
+            .ends_with("/collect.sh")
+    );
+    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
+    let labels: Vec<&str> = install
+        .lines()
+        .find_map(|l| l.strip_prefix("LABELS="))
+        .unwrap()
+        .trim_matches('\'')
+        .split(' ')
+        .collect();
+    assert!(labels.contains(&sensor), "{labels:?}");
+    assert!(labels.contains(&filter), "{labels:?}");
+    let code: Vec<&str> = tidy_job
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect();
+    for l in &code {
+        assert!(!l.contains("bootout"), "{l}");
+        assert!(!l.contains("kickstart"), "{l}");
+        assert!(!l.contains("-k"), "{l}");
+    }
+    let calls: Vec<&str> = code
+        .into_iter()
+        .filter(|l| l.contains("/bin/launchctl"))
+        .collect();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.iter().any(|l| l.contains("launchctl print")));
+    assert!(calls.iter().any(|l| l.contains("launchctl kill SIGTERM")));
+}
+
+#[test]
 fn no_program_the_periodic_scripts_start_is_matched_by_a_shipped_rule() {
     // The tidy job runs every ten minutes and at each new log file, and what its scripts start
     // is in the log like any other start: a rule that matched one would raise matches from the
@@ -2250,7 +3627,7 @@ fn no_program_the_periodic_scripts_start_is_matched_by_a_shipped_rule() {
     let dir = Dir::new("own-starts");
     dir.install();
     let (mut lines, mut seq) = (String::new(), 0);
-    for script in ["tidy.sh", "rotated.sh", "collect.sh"] {
+    for script in ["tidy.sh", "tidy-job.sh", "rotated.sh", "collect.sh"] {
         let text = std::fs::read_to_string(Path::new(SCRIPTS).join(script)).unwrap();
         for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
             let words: Vec<&str> = line.split_whitespace().collect();
@@ -2401,7 +3778,7 @@ fn each_job_that_runs_a_script_names_a_program_of_the_core_s_own_named_for_it_an
                 // The script is one the install copies there, from this folder.
                 assert!(Path::new(SCRIPTS).join(script).is_file(), "{script}");
                 assert!(listed.split(['\'', ' ']).any(|w| w == script), "{script}");
-                if script == "tidy.sh" {
+                if script == "tidy-job.sh" {
                     assert_eq!(args[2..], [format!("{LIB}/log").as_str(), CAP]);
                 } else {
                     assert!(args[2..].iter().all(|a| a.starts_with(LIB)), "{args:?}");
@@ -2423,8 +3800,9 @@ fn each_job_that_runs_a_script_names_a_program_of_the_core_s_own_named_for_it_an
             assert_eq!(p["StartInterval"], 600, "{label}");
         }
     }
-    // What collect.sh reads is installed beside it.
+    // What collect.sh and tidy-job.sh read or call is installed beside them.
     assert!(listed.split(['\'', ' ']).any(|w| w == "filter.jq"));
+    assert!(listed.split(['\'', ' ']).any(|w| w == "tidy.sh"));
 }
 
 #[test]
@@ -5142,6 +6520,12 @@ fn the_install_leaves_its_removal_script_and_run_from_there_it_removes_everythin
     assert_eq!((code, err.as_str()), (0, ""), "{log}");
     assert!(
         log.contains(&format!(
+            "/usr/bin/install -o root -g wheel -m 644 {t}/here/tidy-job.sh {t}/top/event-level/tidy-job.sh\n"
+        )),
+        "{log}"
+    );
+    assert!(
+        log.contains(&format!(
             "/usr/bin/install -o root -g wheel -m 755 {t}/here/uninstall {t}/top/event-level/uninstall\n"
         )),
         "{log}"
@@ -5557,9 +6941,9 @@ fn the_ten_minute_job_the_install_installs_runs_the_retention_with_the_cap_the_i
         let mut want = shipped[..3].to_vec();
         want.push(GIB.to_string());
         assert_eq!(args, want);
-        // The job's command line as launchd runs it, its folders moved into the test's own.
-        let log = dir.0.join("log");
-        std::fs::create_dir_all(&log).unwrap();
+        // The job's command line as launchd runs it, its folders moved into a temporary root with
+        // the launchctl stand-in so the test never runs real launchctl.
+        let (lib, log) = collector_at(&dir.0.join("run-root"), &GIB.to_string());
         aged(
             &log,
             "exec-20261004T010000-20261004T010000.jsonl",
@@ -5574,13 +6958,14 @@ fn the_ten_minute_job_the_install_installs_runs_the_retention_with_the_cap_the_i
         );
         let moved: Vec<String> = args
             .iter()
-            .map(|a| a.replace(&format!("{LIB}/log"), &log.display().to_string()))
-            .map(|a| a.replace(LIB, SCRIPTS))
+            .map(|a| a.replace(LIB, &lib.display().to_string()))
             .collect();
         let from = now_secs();
         let ran = Command::new(&moved[0])
             .env_clear()
             .env("PATH", "/nonexistent")
+            .env("SENSOR_STATE", "running")
+            .env("FILTER_STATE", "running")
             .args(&moved[1..])
             .output()
             .unwrap();
@@ -5596,7 +6981,7 @@ fn the_ten_minute_job_the_install_installs_runs_the_retention_with_the_cap_the_i
                 GIB * 6 / 10
             )]
         );
-        std::fs::remove_dir_all(&log).unwrap();
+        std::fs::remove_dir_all(dir.0.join("run-root")).unwrap();
     }
     // What is written is read back, whatever plutil did, and only the three arguments the job
     // ships with and the cap, with no fifth, pass.
@@ -5868,12 +7253,19 @@ step() {{
     )
 }
 
-/// Lays the launch daemons out under the system root `root` as an install before the jobs named
-/// programs of their own did: the filter and the tidy job start /bin/sh, and the tidy job holds
-/// `cap`.
+/// Lays the launch daemons and scripts out under the system root `root` as an earlier install did:
+/// the filter and the tidy job start /bin/sh, the tidy job names tidy.sh and holds `cap`, and
+/// collect.sh has no stop trap.
 fn earlier(root: &Path, cap: &str) {
     let daemons = root.join("Library/LaunchDaemons");
     std::fs::create_dir_all(&daemons).unwrap();
+    let lib = root.join(LIB.trim_start_matches('/'));
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("collect.sh"),
+        "# earlier collect.sh with no stop trap\n",
+    )
+    .unwrap();
     for label in LABELS {
         let path = daemons.join(format!("{label}.plist"));
         std::fs::copy(Path::new(SCRIPTS).join(format!("{label}.plist")), &path).unwrap();
@@ -5882,6 +7274,7 @@ fn earlier(root: &Path, cap: &str) {
             args[0] = "/bin/sh".to_string();
         }
         if label.ends_with("event-tidy") {
+            args[1] = format!("{LIB}/tidy.sh");
             args[3] = cap.to_string();
         }
         with_args(&path, &args);
@@ -5911,7 +7304,7 @@ fn the_cap_is_the_tidy_job_s_fourth_argument_after_an_install_one_with_log_gib_a
             tidy_args(&dir.root().join(TIDY)),
             [
                 format!("{LIB}/immunity-log-cleanup"),
-                format!("{LIB}/tidy.sh"),
+                format!("{LIB}/tidy-job.sh"),
                 format!("{LIB}/log"),
                 cap.to_string()
             ],
@@ -5945,6 +7338,18 @@ fn an_install_over_the_layout_before_leaves_no_job_starting_through_bin_sh() {
         let mode = std::fs::metadata(&installed).unwrap().permissions().mode();
         assert_eq!(mode & 0o7777, 0o755, "{program}");
     }
+    let lib = root.join(LIB.trim_start_matches('/'));
+    assert_eq!(
+        tidy_args(&root.join(TIDY))[1],
+        format!("{LIB}/tidy-job.sh"),
+        "tidy plist was not updated from tidy.sh to tidy-job.sh"
+    );
+    assert!(lib.join("tidy-job.sh").is_file());
+    assert_eq!(
+        std::fs::read_to_string(lib.join("collect.sh")).unwrap(),
+        std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap(),
+        "collect.sh was not replaced with the shipped script"
+    );
 }
 
 #[test]
