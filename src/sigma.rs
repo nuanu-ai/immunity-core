@@ -3845,12 +3845,8 @@ mod tests {
             text.push('\n');
         }
         std::fs::write(log.join("exec-20260115T090000-20260115T090000.jsonl"), text).unwrap();
-        let crate::events::Replay::Read { matched, .. } =
-            crate::events::replay(&root, 1_791_090_000)
-        else {
-            panic!("the log is read");
-        };
-        (matched.order.iter())
+        let rows = crate::events::replay_rows(&root, 1_791_090_000, Rules::shipped());
+        (rows.iter())
             .filter(|j| j.meta.name == rule && j.not_judged.is_none())
             .map(|j| {
                 let mut places: Vec<usize> = j.steps.iter().map(|p| at[&p.offset]).collect();
