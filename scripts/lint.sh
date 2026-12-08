@@ -68,9 +68,9 @@ else
   fail "could not read the sources, whose reads of files are checked"
 fi
 
-# Every tool the core starts and waits for goes through src/tools.rs, with a time limit, output
-# caps and a process group. Left out: src/background.rs (the long-lived hourly full check, which
-# has its own process group, awake time limit and lifetime pipe) and tests.
+# Every tool the core starts and waits for goes through src/tools.rs, with a time limit and output
+# caps, staying in its caller's process group. Left out: src/background.rs (the long-lived hourly
+# full check, which has its own process group, awake time limit and lifetime pipe) and tests.
 if tools=$(printf '%s\n' "$sources" | /usr/bin/grep -vxE \
   'src/(tools|background)\.rs|src/.*/tests(\.rs|/.*)' | /usr/bin/tr '\n' '\0' |
   /usr/bin/xargs -0 /usr/bin/awk '

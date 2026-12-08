@@ -1838,7 +1838,7 @@ fn view(args: &ViewArgs) -> Result<(), Box<dyn Error>> {
             .output()
             .map_err(|e| format!("open failed: {e}"))?;
         if !out.status.success() {
-            return Err(format!("open failed, {}", out.status).into());
+            return Err(open_failed(out.status, &out.stderr).into());
         }
     }
     Ok(())
@@ -1963,6 +1963,19 @@ fn write_view_file_with(
         return Err(e);
     }
     Ok(())
+}
+
+/// Formats a failed `open` invocation, carrying the first non-empty line of stderr as data after
+/// the exit status, cut to a short length.
+fn open_failed(status: std::process::ExitStatus, stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    match text.lines().map(str::trim).find(|l| !l.is_empty()) {
+        Some(line) => format!(
+            "open failed, {status}: {}",
+            secrets::said_within(line, status::TEXT_CAP)
+        ),
+        None => format!("open failed, {status}"),
+    }
 }
 
 /// Writes every page of the view, or with `if_stale` only those that are not current, and
@@ -7897,5 +7910,23 @@ mod tests {
                 "{code:?}"
             );
         }
+    }
+
+    #[test]
+    fn open_failed_carries_the_first_stderr_line_as_cut_data_after_the_status() {
+        use std::os::unix::process::ExitStatusExt;
+        let status = std::process::ExitStatus::from_raw(1 << 8);
+        assert_eq!(open_failed(status, b""), format!("open failed, {status}"));
+        assert_eq!(
+            open_failed(status, b"\n  no application knows\nsecond line\n"),
+            format!("open failed, {status}: no application knows")
+        );
+        let long = "x".repeat(status::TEXT_CAP + 40);
+        let msg = open_failed(status, long.as_bytes());
+        let after = msg
+            .strip_prefix(&format!("open failed, {status}: "))
+            .unwrap();
+        assert_eq!(after.chars().count(), status::TEXT_CAP);
+        assert!(after.ends_with('…'));
     }
 }

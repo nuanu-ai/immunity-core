@@ -460,7 +460,9 @@ enum LaunchctlOutcome {
 enum JobState {
     /// launchd has the job (`print` exited 0).
     Loaded,
-    /// launchd answered that it has no such job (`print` answered with a failure status).
+    /// launchd answered that it has no such job (`print` answered with a failure status): the
+    /// domain was asked first and answered, so an answer of failure about the job is launchd
+    /// saying it does not have it.
     NotLoaded(String),
     /// launchd did not answer (`print` did not answer within bounds or could not be run).
     Unknown(String),
@@ -540,8 +542,12 @@ impl<'a> Launchctl<'a> {
 enum StopFailed {
     /// launchd answered `bootout` (accepted or refused), and `print` confirmed the job stayed.
     StillLoaded(String),
-    /// `bootout` did not answer; a single follow-up `print` gave `after`.
-    BootoutNoAnswer { bootout: String, after: JobState },
+    /// `bootout` did not answer; a single follow-up `print` either found the job still loaded
+    /// (`print_no_answer: None`) or also did not answer (`Some`).
+    BootoutNoAnswer {
+        bootout: String,
+        print_no_answer: Option<String>,
+    },
     /// `bootout` answered, then `print` did not answer while checking whether the job left.
     PrintNoAnswer(String),
 }
@@ -551,15 +557,25 @@ enum StopFailed {
 /// launchd can answer a stop before the job is gone, and can refuse a stop that is already under
 /// way; a job registered while the old one is still there is refused. So a stop is judged by
 /// whether the job left and not by what `bootout` returned. A `bootout` that did not answer has
-/// an unknown outcome: `print` is asked once and its answer is reported. A `print` that did not
-/// answer is never treated as "the job is gone".
+/// an unknown outcome: `print` is asked once; if the job is not loaded, the job is gone and the
+/// stop succeeds, otherwise what was seen is reported. A `print` that did not answer is never
+/// treated as "the job is gone".
 fn stop(launchctl: Launchctl<'_>, job: &str) -> Result<(), StopFailed> {
     let (within, refused) = match launchctl.bootout(job) {
         LaunchctlOutcome::Succeeded => (launchctl.leaves_within, None),
         LaunchctlOutcome::Refused(said) => (launchctl.refused_leaves_within, Some(said)),
         LaunchctlOutcome::NoAnswer(bootout) => {
-            let after = launchctl.job_state(job);
-            return Err(StopFailed::BootoutNoAnswer { bootout, after });
+            return match launchctl.job_state(job) {
+                JobState::NotLoaded(_) => Ok(()),
+                JobState::Loaded => Err(StopFailed::BootoutNoAnswer {
+                    bootout,
+                    print_no_answer: None,
+                }),
+                JobState::Unknown(print_said) => Err(StopFailed::BootoutNoAnswer {
+                    bootout,
+                    print_no_answer: Some(print_said),
+                }),
+            };
         }
     };
     let until = Instant::now() + within;
@@ -1031,23 +1047,22 @@ fn on_with(
                 "could not see the core job stop in time: the core and its property list are in place, and launchd still has the previous job, which it was told to stop. Run immunity on again",
                 said,
             ),
-            StopFailed::BootoutNoAnswer { bootout, after } => match after {
-                JobState::Loaded => failed(
-                    "stop_failed",
-                    "launchd did not answer the stop request, and a follow-up check found the previous job is still loaded: the core and its property list are in place, and nothing was removed or changed from that point. Run immunity on again",
-                    bootout,
-                ),
-                JobState::NotLoaded(_) => failed(
-                    "stop_failed",
-                    "launchd did not answer the stop request; a follow-up check found the previous job is not loaded: the core and its property list are in place, and nothing was removed or changed from that point. Run immunity on again",
-                    bootout,
-                ),
-                JobState::Unknown(print_said) => failed(
-                    "stop_failed",
-                    "launchd did not answer the stop request or the follow-up check, so the previous job may still be loaded: the core and its property list are in place, and nothing was removed or changed from that point. Run immunity on again",
-                    format!("bootout: {bootout}; print: {print_said}"),
-                ),
-            },
+            StopFailed::BootoutNoAnswer {
+                bootout,
+                print_no_answer: None,
+            } => failed(
+                "stop_failed",
+                "launchd did not answer the stop request, and a follow-up check found the previous job is still loaded: the core and its property list are in place, and nothing was removed or changed from that point. Run immunity on again",
+                bootout,
+            ),
+            StopFailed::BootoutNoAnswer {
+                bootout,
+                print_no_answer: Some(print_said),
+            } => failed(
+                "stop_failed",
+                "launchd did not answer the stop request or the follow-up check, so the previous job may still be loaded: the core and its property list are in place, and nothing was removed or changed from that point. Run immunity on again",
+                format!("bootout: {bootout}; print: {print_said}"),
+            ),
             StopFailed::PrintNoAnswer(said) => failed(
                 "stop_failed",
                 "launchd did not answer while checking whether the previous job stopped, so the previous job may still be loaded: the core and its property list are in place, and nothing was removed or changed from that point. Run immunity on again",
@@ -1086,41 +1101,34 @@ fn on_with(
         }
     }
     let plist = places.plist.to_string_lossy().into_owned();
-    match launchctl.call(&["bootstrap", &places.domain, &plist]) {
-        LaunchctlOutcome::Succeeded => {}
+    let bootstrap_no_answer = match launchctl.call(&["bootstrap", &places.domain, &plist]) {
+        LaunchctlOutcome::Succeeded => None,
         LaunchctlOutcome::Refused(said) => {
             return Err(after("not_loaded", "load the core job", said));
         }
-        LaunchctlOutcome::NoAnswer(boot_said) => {
-            return Err(match launchctl.job_state(&places.job) {
-                JobState::Loaded => failed(
-                    "not_loaded",
-                    "launchd did not answer the load request; a follow-up check found the core job is loaded. The store was kept. The core and its property list are in place. Run immunity on again to recover",
-                    boot_said,
-                ),
-                JobState::NotLoaded(_) => failed(
-                    "not_loaded",
-                    "launchd did not answer the load request; a follow-up check found the core job is not loaded. The store was kept. The core and its property list are in place. Run immunity on again to recover",
-                    boot_said,
-                ),
-                JobState::Unknown(print_said) => failed(
-                    "not_loaded",
-                    "launchd did not answer the load request or the follow-up check, so the core job may be loaded. The store was kept. The core and its property list are in place. Run immunity on again to recover",
-                    format!("bootstrap: {boot_said}; print: {print_said}"),
-                ),
-            });
-        }
-    }
+        LaunchctlOutcome::NoAnswer(said) => Some(said),
+    };
     match launchctl.job_state(&places.job) {
         JobState::Loaded => {}
         JobState::NotLoaded(said) => {
-            return Err(after("not_loaded", "find the core job loaded", said));
+            return Err(match bootstrap_no_answer {
+                Some(boot_said) => failed(
+                    "not_loaded",
+                    "launchd did not answer the load request, and the core job is not loaded. The store was kept. The core and its property list are in place. Run immunity on again to recover",
+                    boot_said,
+                ),
+                None => after("not_loaded", "find the core job loaded", said),
+            });
         }
         JobState::Unknown(said) => {
+            let detail = match bootstrap_no_answer {
+                Some(boot_said) => format!("bootstrap: {boot_said}; print: {said}"),
+                None => said,
+            };
             return Err(failed(
                 "not_loaded",
                 "launchd did not answer when checking whether the core job loaded, so the core job may be loaded. The store was kept. The core and its property list are in place. Run immunity on again to recover",
-                said,
+                detail,
             ));
         }
     }
@@ -1176,23 +1184,22 @@ fn off_with(
                 "could not stop the core job; its property list and the installed core were kept",
                 said,
             ),
-            StopFailed::BootoutNoAnswer { bootout, after } => match after {
-                JobState::Loaded => failed(
-                    "stop_failed",
-                    "launchd did not answer the stop request, and a follow-up check found the core job is still loaded; its property list and the installed core were kept",
-                    bootout,
-                ),
-                JobState::NotLoaded(_) => failed(
-                    "stop_failed",
-                    "launchd did not answer the stop request; a follow-up check found the core job is not loaded, and its property list and the installed core were kept",
-                    bootout,
-                ),
-                JobState::Unknown(print_said) => failed(
-                    "stop_failed",
-                    "launchd did not answer the stop request or the follow-up check, so the core job may still be loaded; its property list and the installed core were kept",
-                    format!("bootout: {bootout}; print: {print_said}"),
-                ),
-            },
+            StopFailed::BootoutNoAnswer {
+                bootout,
+                print_no_answer: None,
+            } => failed(
+                "stop_failed",
+                "launchd did not answer the stop request, and a follow-up check found the core job is still loaded; its property list and the installed core were kept",
+                bootout,
+            ),
+            StopFailed::BootoutNoAnswer {
+                bootout,
+                print_no_answer: Some(print_said),
+            } => failed(
+                "stop_failed",
+                "launchd did not answer the stop request or the follow-up check, so the core job may still be loaded; its property list and the installed core were kept",
+                format!("bootout: {bootout}; print: {print_said}"),
+            ),
             StopFailed::PrintNoAnswer(said) => failed(
                 "stop_failed",
                 "launchd did not answer while checking whether the core job stopped, so the core job may still be loaded; its property list and the installed core were kept",
@@ -1645,10 +1652,9 @@ esac
         let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
         done(|| on(&launchctl, Some(&home), |_| false));
 
-        // 1. bootout does not answer; follow-up print says: Loaded, NotLoaded, Unknown.
+        // 1. bootout does not answer; follow-up print says: Loaded or Unknown.
         for (mode, want_on, want_off) in [
             ("loaded", "still loaded", "still loaded"),
-            ("not_loaded", "is not loaded", "is not loaded"),
             ("unknown", "may still be loaded", "may still be loaded"),
         ] {
             let calls = dir.join(format!("calls-bootout-{mode}"));
@@ -1662,7 +1668,6 @@ esac
                          if [ -f '{}/bootout-seen' ]; then\n\
                            case '{mode}' in\n\
                              loaded) exit 0 ;;\n\
-                             not_loaded) exit 1 ;;\n\
                              unknown) kill -9 $$ ;;\n\
                            esac\n\
                          fi\n\
@@ -1689,6 +1694,13 @@ esac
                 "{mode}: {}",
                 err_off.message
             );
+            if mode == "unknown" {
+                assert!(
+                    err_off.detail.contains("bootout:") && err_off.detail.contains("print:"),
+                    "{}",
+                    err_off.detail
+                );
+            }
             assert!(plist.is_file() && copy.is_file());
             // Verify print was called once after bootout (print domain, print job, bootout, print job).
             let log = fs::read_to_string(&calls).unwrap();
@@ -1708,6 +1720,13 @@ esac
                 "{mode}: {}",
                 err_on.message
             );
+            if mode == "unknown" {
+                assert!(
+                    err_on.detail.contains("bootout:") && err_on.detail.contains("print:"),
+                    "{}",
+                    err_on.detail
+                );
+            }
             let log = fs::read_to_string(&calls).unwrap();
             assert_eq!(log.lines().count(), 4, "{mode}: {log}");
         }
@@ -1750,9 +1769,8 @@ esac
             err_on.message
         );
 
-        // 3. bootstrap does not answer; follow-up print says: Loaded, NotLoaded, Unknown.
+        // 3. bootstrap does not answer; the job_state check that follows says NotLoaded or Unknown.
         for (mode, want) in [
-            ("loaded", "is loaded"),
             ("not_loaded", "is not loaded"),
             ("unknown", "may be loaded"),
         ] {
@@ -1766,8 +1784,7 @@ esac
                        print:*/*/*)\n\
                          if [ -f '{0}/boot-seen' ]; then\n\
                            case '{mode}' in\n\
-                             loaded) exit 0 ;;\n\
-                             not_loaded) exit 1 ;;\n\
+                             not_loaded) printf 'could not find service\\n' >&2; exit 1 ;;\n\
                              unknown) kill -9 $$ ;;\n\
                            esac\n\
                          fi\n\
@@ -1785,6 +1802,19 @@ esac
             assert_eq!(err.code, "not_loaded");
             assert!(err.message.contains(want), "{mode}: {}", err.message);
             assert!(!err.message.contains("was told"), "{mode}: {}", err.message);
+            if mode == "not_loaded" {
+                assert!(
+                    err.detail.contains("did not answer"),
+                    "expected bootstrap detail, got: {}",
+                    err.detail
+                );
+            } else {
+                assert!(
+                    err.detail.contains("bootstrap:") && err.detail.contains("print:"),
+                    "{}",
+                    err.detail
+                );
+            }
             // print domain, print job (not loaded), enable, bootstrap, print job (once).
             let log = fs::read_to_string(&calls).unwrap();
             assert_eq!(log.lines().count(), 5, "{mode}: {log}");
@@ -1827,12 +1857,9 @@ esac
         assert_eq!(err.code, "not_loaded");
         assert!(err.message.contains("may be loaded"), "{}", err.message);
 
-        // 5. Bootout limit arithmetic (20 s ExitTimeOut + 10 s margin = 30 s), output caps, and
-        // `stop` waiting across multiple polls until the job leaves.
+        // 5. Bootout limit arithmetic (20 s ExitTimeOut + 10 s margin = 30 s) and `stop` waiting
+        // across multiple polls until the job leaves.
         assert_eq!(BOOTOUT_LIMIT, Duration::from_secs(30));
-        assert_eq!(LAUNCHCTL_STDOUT_CAP, 8 * 1024 * 1024);
-        assert_eq!(LAUNCHCTL_STDERR_CAP, 64 * 1024);
-        assert_eq!(PLUTIL_CAP, 64 * 1024);
         let delayed = dir.join("launchctl-delayed");
         write_stand_in(
             &delayed,
@@ -1848,5 +1875,95 @@ esac
             ),
         );
         assert!(stop(fast(&delayed), &format!("gui/501/{LABEL}")).is_ok());
+    }
+
+    #[test]
+    fn a_bootout_that_does_not_answer_succeeds_when_the_follow_up_print_finds_the_job_gone() {
+        let dir = crate::common::Scratch::new("service-bootout-no-answer-gone");
+        let (launchctl, home) = stand_in(&dir);
+        let folder = home.join(crate::STORE_FOLDER);
+        fs::create_dir_all(&folder).unwrap();
+        crate::store::open_or_make(&folder.join(crate::STORE_FILE)).unwrap();
+        let mut lock = crate::store::lock_watch(&folder).unwrap().unwrap();
+        use std::io::Write;
+        write!(lock, "{}\nheartbeat\nready", crate::now_secs() - 1).unwrap();
+        let copy = folder.join(BIN).join(PROGRAM);
+        let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
+        done(|| on(&launchctl, Some(&home), |_| false));
+
+        // bootout hangs (timed out by fast()), while removing the loaded marker; the one
+        // follow-up print sees NotLoaded and treats the job as gone.
+        let calls = dir.join("calls");
+        let fake = dir.join("launchctl-bootout-gone");
+        write_stand_in(
+            &fake,
+            &format!(
+                "printf '%s\\n' \"$1:$2\" >> '{1}'\n\
+                 case \"$1:$2\" in\n\
+                   print:*/*/*) [ -f '{0}/loaded' ] ;;\n\
+                   print:*) exit 0 ;;\n\
+                   bootout:*) rm -f '{0}/loaded'; exec /bin/sleep 5 ;;\n\
+                   enable:*) exit 0 ;;\n\
+                   bootstrap:*) cp \"$3\" '{0}/loaded' ;;\n\
+                 esac",
+                dir.display(),
+                calls.display(),
+            ),
+        );
+
+        // `on` continues past the silent bootout, reloads the job, and succeeds.
+        let m = done(|| on_with(fast(&fake), Some(&home), |_| false));
+        assert!(m.installed && m.loaded && m.replaced);
+        assert!(dir.join("loaded").is_file());
+        // print domain, print job (loaded), bootout, print job (gone), enable, bootstrap, print job (loaded).
+        let log = fs::read_to_string(&calls).unwrap();
+        assert_eq!(log.lines().count(), 7, "{log}");
+
+        // `off` continues past the silent bootout, removes plist and copy, and succeeds.
+        let _ = fs::remove_file(&calls);
+        let m = done(|| off_with(fast(&fake), Some(&home), |_| false));
+        assert!(!m.installed && !m.loaded);
+        assert!(!plist.exists() && !copy.exists() && !dir.join("loaded").exists());
+        // print domain, print job (loaded), bootout, print job (gone).
+        let log = fs::read_to_string(&calls).unwrap();
+        assert_eq!(log.lines().count(), 4, "{log}");
+    }
+
+    #[test]
+    fn a_bootstrap_that_does_not_answer_succeeds_when_the_job_state_check_finds_it_loaded() {
+        let dir = crate::common::Scratch::new("service-bootstrap-no-answer-loaded");
+        let (_, home) = stand_in(&dir);
+        let folder = home.join(crate::STORE_FOLDER);
+        fs::create_dir_all(&folder).unwrap();
+        crate::store::open_or_make(&folder.join(crate::STORE_FILE)).unwrap();
+        let mut lock = crate::store::lock_watch(&folder).unwrap().unwrap();
+        use std::io::Write;
+        write!(lock, "{}\nheartbeat\nready", crate::now_secs() - 1).unwrap();
+
+        // bootstrap loads the job and then hangs past the limit; `on` goes straight to the
+        // job_state check that already follows bootstrap, sees Loaded, and succeeds.
+        let calls = dir.join("calls");
+        let fake = dir.join("launchctl-bootstrap-loaded");
+        write_stand_in(
+            &fake,
+            &format!(
+                "printf '%s\\n' \"$1:$2\" >> '{1}'\n\
+                 case \"$1:$2\" in\n\
+                   print:*/*/*) [ -f '{0}/loaded' ] ;;\n\
+                   print:*) exit 0 ;;\n\
+                   enable:*) exit 0 ;;\n\
+                   bootstrap:*) cp \"$3\" '{0}/loaded'; exec /bin/sleep 5 ;;\n\
+                 esac",
+                dir.display(),
+                calls.display(),
+            ),
+        );
+
+        let m = done(|| on_with(fast(&fake), Some(&home), |_| false));
+        assert!(m.installed && m.loaded);
+        assert!(dir.join("loaded").is_file());
+        // print domain, print job (not loaded), enable, bootstrap, print job (once, loaded).
+        let log = fs::read_to_string(&calls).unwrap();
+        assert_eq!(log.lines().count(), 5, "{log}");
     }
 }

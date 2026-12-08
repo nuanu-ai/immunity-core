@@ -10,38 +10,34 @@
 //! whoever starts the check, and a program in the current folder or anywhere on PATH is
 //! never run.
 //!
-//! Every tool the core starts and waits for runs in its own process group (`process_group(0)`),
-//! with a time limit and byte caps on the output streams it reads (`scripts/lint.sh` fails
-//! `Command::new` outside this module, `src/background.rs` and tests). Standard input,
-//! standard output and standard error are moved without blocking through `poll(2)`, so reading
-//! both output streams never deadlocks.
+//! Every tool the core starts and waits for goes through `Run`, with a time limit and byte
+//! caps on the output streams it reads (`scripts/lint.sh` fails `Command::new` outside this
+//! module, `src/background.rs` and tests). Standard input, standard output and standard error
+//! are moved without blocking through `poll(2)`, so reading both output streams never
+//! deadlocks.
 //!
-//! Rules kept by `Run`:
-//! - Answered means exited and read to the end: `Answered` is returned only after the tool has
-//!   exited and every captured output stream has reached end of file inside the limit.
-//!   `WouldBlock` is never treated as end of file. If something the tool left still holds an
-//!   output open when the limit expires, the result is `Failed::TimedOut` with
-//!   `output_held_open: true`, never `Answered` with a partial prefix.
-//! - Nothing is signalled on a good answer: once the tool has exited and its captured outputs
-//!   have ended, the child is reaped without sending any signal. Signals are sent only on
-//!   failure paths (timeout, cap overflow, system error, or drop while running).
-//! - On a failure path while the direct child is not yet reaped, `Child::kill()` is sent to
-//!   the direct child first (so a tool that left its process group is still stopped) and
-//!   `SIGKILL` is sent to its original process group second, then the child is reaped.
-//! - No signal without a child known to be waiting: if `waitid(2)` reports `ECHILD`, the child
-//!   is marked gone and unregistered, and nothing is signalled.
-//! - One deadline: taken before the tool starts with `Instant::checked_add` (a limit too large
-//!   to add is refused as `Failed::Start`, never a panic). Every wait and read of `output` /
-//!   `output_with_stdin` is measured against that deadline. The longest a caller can wait is
-//!   `limit + END_MARGIN` (`END_MARGIN` = 2 seconds for ending and reaping).
-//! - `Run::stream`: `limit` bounds a single wait by the consumer without a byte (and the final
-//!   exit and stderr drain after the consumer returns), not the consumer's own work between
-//!   reads; `stdout(cap)` is enforced when set; once the supervisor stops the tool,
+//! `Run` follows Go's `os/exec` model (`Cmd.Cancel` and `Cmd.WaitDelay`):
+//! - Caller's process group: a tool stays in its caller's process group, never a group of its
+//!   own, so outer stops (Ctrl-C, launchd stopping a job, the watcher stopping a background
+//!   check) reach the tool and anything it started.
+//! - Answered means exited and read to the end: `Answered` is returned only after the tool
+//!   has exited and every captured output stream has reached end of file inside the limit.
+//!   An output only empty for the moment (`WouldBlock`) is never end of file. If the tool
+//!   exited while something still holds an output open until the limit runs out, the result
+//!   is `Failed::TimedOut` with `output_held_open: true`, never `Answered` with a prefix.
+//! - Failure path: on a time limit, a cap overflow, a system error, a consumer error or drop
+//!   while running, the tool itself is killed (`Child::kill`), waited for within `END_MARGIN`
+//!   (2 seconds), and the pipes are dropped before returning the failure. Descendants are not
+//!   hunted: anything the tool left running loses its pipe reader and ends with the caller's
+//!   group. Nothing else is signalled.
+//! - One deadline: taken before the tool starts with `Instant::checked_add` (an
+//!   unrepresentable limit is refused as `Failed::Start`, never a panic). The longest a
+//!   caller of `output` or `output_with_stdin` can wait is `limit + END_MARGIN`.
+//! - `Run::stream`: `limit` bounds one wait by the consumer without a byte and the final
+//!   exit and stderr drain after the consumer returns, not consumer work between reads;
+//!   `stdout(cap)` is enforced in `StreamReader`; once the supervisor stops the tool,
 //!   `StreamReader` returns an error and never more bytes; the consumer's own error wins over
 //!   a tool failure unless the consumer failed because `StreamReader` reported the stop.
-//! - Active tool process groups are kept in a set under one lock (added at start, removed
-//!   before the leader is reaped) so `background::supervise` stops every running tool group
-//!   before ending its own, without ever signalling a group after its leader was reaped.
 //!
 //! This does not protect against a process running as the owner, which can replace a tool in
 //! any folder the owner can write, the Homebrew prefix included.
@@ -51,11 +47,11 @@ use crate::store::{Cause, Gap, NotRead};
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How the reason of a reading goes on after a tool's name when the tool is not at the places
@@ -126,7 +122,7 @@ const POLL_SLICE: Duration = Duration::from_millis(20);
 const CLOSED_SLICE: Duration = Duration::from_millis(5);
 /// Most bytes read per `poll` turn from one pipe, so neither stream nor a timeout is starved.
 const READ_CHUNK: usize = 16 * 1024;
-/// Fixed margin past `limit` for ending the tool and its group and reaping the direct child.
+/// Fixed margin past `limit` for ending and reaping the tool.
 /// The longest a caller of `output` / `output_with_stdin` can wait is `limit + END_MARGIN`.
 pub(crate) const END_MARGIN: Duration = Duration::from_secs(2);
 
@@ -161,14 +157,14 @@ pub struct Answered {
 pub enum Failed {
     /// The tool could not be started.
     Start(io::Error),
-    /// The tool did not finish within its time limit and its process group was stopped.
+    /// The tool did not finish within its time limit and was stopped.
     /// `output_held_open` is true when the tool itself exited but something still held an output
     /// open until the limit ran out.
     TimedOut {
         limit: Duration,
         output_held_open: bool,
     },
-    /// The tool wrote more than `cap` bytes to `stream` and its process group was stopped.
+    /// The tool wrote more than `cap` bytes to `stream` and was stopped.
     Over { stream: Stream, cap: u64 },
     /// The tool was ended by this signal.
     Signaled(i32),
@@ -236,8 +232,8 @@ pub enum StreamFailed<E> {
     Consumer(E),
 }
 
-/// One bounded invocation of an external tool. Every tool runs in its own process group with a
-/// time limit; each output stream is `/dev/null` unless capped by `stdout` or `stderr`.
+/// One bounded invocation of an external tool. Every tool stays in its caller's process group
+/// with a time limit; each output stream is `/dev/null` unless capped by `stdout` or `stderr`.
 pub struct Run {
     command: Command,
     limit: Duration,
@@ -332,10 +328,11 @@ impl Run {
             } else {
                 Stdio::null()
             });
-        let mut group = ChildGroup::spawn(&mut self.command)?;
-        let mut stdin_pipe = group.child.stdin.take();
-        let mut stdout_pipe = group.child.stdout.take();
-        let mut stderr_pipe = group.child.stderr.take();
+        let mut child = self.command.spawn().map_err(Failed::Start)?;
+        let mut stdin_pipe = child.stdin.take();
+        let mut stdout_pipe = child.stdout.take();
+        let mut stderr_pipe = child.stderr.take();
+        let mut guard = ChildGuard::new(child);
         if let Some(p) = &stdin_pipe {
             set_nonblocking(p.as_raw_fd()).map_err(Failed::Io)?;
         }
@@ -350,31 +347,29 @@ impl Run {
         let mut stderr_buf = Vec::new();
         let mut stdin_pos = 0usize;
         let mut stdin_written = input.is_none();
-        let mut child_exited = false;
 
         loop {
-            if !child_exited {
-                match group.poll_exited() {
-                    Ok(true) => child_exited = true,
-                    Ok(false) => {}
-                    Err(e) => {
-                        group.kill_and_wait();
-                        return Err(Failed::Io(e));
-                    }
+            let status = match guard.try_wait() {
+                Ok(status) => status,
+                Err(e) => {
+                    guard.kill_and_wait();
+                    return Err(Failed::Io(e));
                 }
-            }
+            };
 
-            if child_exited && stdout_pipe.is_none() && stderr_pipe.is_none() {
-                let status = group.reap().map_err(Failed::Io)?;
+            if let Some(status) = status
+                && stdout_pipe.is_none()
+                && stderr_pipe.is_none()
+            {
                 return classify(status, stdout_buf, stderr_buf, stdin_written);
             }
 
             let now = Instant::now();
             if now >= deadline {
-                group.kill_and_wait();
+                guard.kill_and_wait();
                 return Err(Failed::TimedOut {
                     limit: self.limit,
-                    output_held_open: child_exited,
+                    output_held_open: status.is_some(),
                 });
             }
             let slice = deadline.saturating_duration_since(now).min(POLL_SLICE);
@@ -419,7 +414,7 @@ impl Run {
                 continue;
             }
             if let Err(e) = poll_fds(&mut fds[..nfds], slice) {
-                group.kill_and_wait();
+                guard.kill_and_wait();
                 return Err(Failed::Io(e));
             }
 
@@ -438,7 +433,7 @@ impl Run {
                     WriteOutcome::Again => {}
                     WriteOutcome::Closed => stdin_pipe = None,
                     WriteOutcome::Err(e) => {
-                        group.kill_and_wait();
+                        guard.kill_and_wait();
                         return Err(Failed::Io(e));
                     }
                 }
@@ -453,14 +448,14 @@ impl Run {
                     ReadOutcome::Read | ReadOutcome::WouldBlock => {}
                     ReadOutcome::Eof => stdout_pipe = None,
                     ReadOutcome::Over => {
-                        group.kill_and_wait();
+                        guard.kill_and_wait();
                         return Err(Failed::Over {
                             stream: Stream::Stdout,
                             cap,
                         });
                     }
                     ReadOutcome::Err(e) => {
-                        group.kill_and_wait();
+                        guard.kill_and_wait();
                         return Err(Failed::Io(e));
                     }
                 }
@@ -475,14 +470,14 @@ impl Run {
                     ReadOutcome::Read | ReadOutcome::WouldBlock => {}
                     ReadOutcome::Eof => stderr_pipe = None,
                     ReadOutcome::Over => {
-                        group.kill_and_wait();
+                        guard.kill_and_wait();
                         return Err(Failed::Over {
                             stream: Stream::Stderr,
                             cap,
                         });
                     }
                     ReadOutcome::Err(e) => {
-                        group.kill_and_wait();
+                        guard.kill_and_wait();
                         return Err(Failed::Io(e));
                     }
                 }
@@ -492,7 +487,8 @@ impl Run {
 
     /// Start the tool and pass its standard output to `consume` as a `Read` stream while
     /// enforcing the per-wait limit, optional stdout cap, bounded stderr, and failure-path
-    /// process-group cleanup.
+    /// stop of the tool. The answer covers what the consumer read, so a consumer that needs
+    /// the whole output reads to end of file, as the vulnerability feed's does.
     pub fn stream<T, E>(
         &mut self,
         consume: impl FnOnce(StreamReader) -> Result<T, E>,
@@ -506,13 +502,13 @@ impl Run {
             } else {
                 Stdio::null()
             });
-        let mut group = ChildGroup::spawn(&mut self.command).map_err(StreamFailed::Tool)?;
-        let stdout_pipe = group
-            .child
-            .stdout
-            .take()
-            .expect("stdout is piped for streaming");
-        let stderr_pipe = group.child.stderr.take();
+        let mut child = self
+            .command
+            .spawn()
+            .map_err(|e| StreamFailed::Tool(Failed::Start(e)))?;
+        let stdout_pipe = child.stdout.take().expect("stdout is piped for streaming");
+        let stderr_pipe = child.stderr.take();
+        let guard = ChildGuard::new(child);
         set_nonblocking(stdout_pipe.as_raw_fd()).map_err(|e| StreamFailed::Tool(Failed::Io(e)))?;
         if let Some(p) = &stderr_pipe {
             set_nonblocking(p.as_raw_fd()).map_err(|e| StreamFailed::Tool(Failed::Io(e)))?;
@@ -539,7 +535,7 @@ impl Run {
         let (consumed, supervised) = std::thread::scope(|scope| {
             let supervisor = scope.spawn(move || {
                 supervise_stream(
-                    group,
+                    guard,
                     stderr_pipe,
                     stdout_cap,
                     stderr_cap,
@@ -634,7 +630,7 @@ enum SupervisorOutcome {
 }
 
 fn supervise_stream(
-    mut group: ChildGroup,
+    mut guard: ChildGuard,
     mut stderr_pipe: Option<std::process::ChildStderr>,
     stdout_cap: Option<u64>,
     stderr_cap: Option<u64>,
@@ -642,12 +638,11 @@ fn supervise_stream(
     control: &StreamControl,
 ) -> SupervisorOutcome {
     let mut stderr_buf = Vec::new();
-    let mut child_exited = false;
     let mut finish_deadline: Option<Instant> = None;
 
-    let stop = |control: &StreamControl, group: &mut ChildGroup, outcome: SupervisorOutcome| {
+    let stop = |control: &StreamControl, guard: &mut ChildGuard, outcome: SupervisorOutcome| {
         control.stopped.store(true, Ordering::Release);
-        group.kill_and_wait();
+        guard.kill_and_wait();
         outcome
     };
 
@@ -655,7 +650,7 @@ fn supervise_stream(
         if control.stdout_over.load(Ordering::Acquire) {
             return stop(
                 control,
-                &mut group,
+                &mut guard,
                 SupervisorOutcome::Failed(Failed::Over {
                     stream: Stream::Stdout,
                     cap: stdout_cap.unwrap_or(0),
@@ -664,32 +659,26 @@ fn supervise_stream(
         }
         let consumer_state = control.consumer.load(Ordering::Acquire);
         if consumer_state == CONSUMER_ABORT {
-            return stop(control, &mut group, SupervisorOutcome::Aborted);
+            return stop(control, &mut guard, SupervisorOutcome::Aborted);
         }
         let consumer_done = consumer_state == CONSUMER_DONE;
 
-        if !child_exited {
-            match group.poll_exited() {
-                Ok(true) => child_exited = true,
-                Ok(false) => {}
-                Err(e) => {
-                    return stop(
-                        control,
-                        &mut group,
-                        SupervisorOutcome::Failed(Failed::Io(e)),
-                    );
-                }
+        let status = match guard.try_wait() {
+            Ok(status) => status,
+            Err(e) => {
+                return stop(
+                    control,
+                    &mut guard,
+                    SupervisorOutcome::Failed(Failed::Io(e)),
+                );
             }
-        }
+        };
 
-        if consumer_done && child_exited && stderr_pipe.is_none() {
-            return match group.reap() {
-                Ok(status) => SupervisorOutcome::Exited(status, stderr_buf),
-                Err(e) => {
-                    control.stopped.store(true, Ordering::Release);
-                    SupervisorOutcome::Failed(Failed::Io(e))
-                }
-            };
+        if consumer_done
+            && let Some(status) = status
+            && stderr_pipe.is_none()
+        {
+            return SupervisorOutcome::Exited(status, stderr_buf);
         }
 
         let active_deadline = if consumer_done {
@@ -712,10 +701,10 @@ fn supervise_stream(
         {
             return stop(
                 control,
-                &mut group,
+                &mut guard,
                 SupervisorOutcome::Failed(Failed::TimedOut {
                     limit,
-                    output_held_open: child_exited,
+                    output_held_open: status.is_some(),
                 }),
             );
         }
@@ -734,7 +723,7 @@ fn supervise_stream(
             if let Err(e) = poll_fds(&mut fds, slice) {
                 return stop(
                     control,
-                    &mut group,
+                    &mut guard,
                     SupervisorOutcome::Failed(Failed::Io(e)),
                 );
             }
@@ -746,7 +735,7 @@ fn supervise_stream(
                     ReadOutcome::Over => {
                         return stop(
                             control,
-                            &mut group,
+                            &mut guard,
                             SupervisorOutcome::Failed(Failed::Over {
                                 stream: Stream::Stderr,
                                 cap,
@@ -756,7 +745,7 @@ fn supervise_stream(
                     ReadOutcome::Err(e) => {
                         return stop(
                             control,
-                            &mut group,
+                            &mut guard,
                             SupervisorOutcome::Failed(Failed::Io(e)),
                         );
                     }
@@ -831,31 +820,6 @@ impl Read for StreamReader {
     }
 }
 
-/// Process groups of currently running tools whose leaders have not yet been reaped.
-/// Entries are added at spawn and removed before reaping under this lock, so
-/// `stop_active_groups_and` never signals a group after its leader was reaped.
-static ACTIVE_GROUPS: Mutex<Vec<libc::pid_t>> = Mutex::new(Vec::new());
-
-fn active_groups() -> MutexGuard<'static, Vec<libc::pid_t>> {
-    ACTIVE_GROUPS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Stops every active tool's direct child and process group while holding `ACTIVE_GROUPS`,
-/// then runs `after` under the same lock. Used by `background::supervise` before ending its
-/// own process group so no tool survives a stopped background check.
-pub(crate) fn stop_active_groups_and(after: impl FnOnce()) {
-    let groups = active_groups();
-    for &pgid in groups.iter() {
-        // SAFETY: every pgid in ACTIVE_GROUPS belongs to an unreaped direct child started
-        // with process_group(0), and holding the lock keeps any leader from being reaped.
-        unsafe {
-            libc::kill(pgid, libc::SIGKILL);
-            libc::kill(-pgid, libc::SIGKILL);
-        }
-    }
-    after();
-}
-
 fn deadline_for(limit: Duration) -> Result<Instant, Failed> {
     Instant::now().checked_add(limit).ok_or_else(|| {
         Failed::Start(io::Error::new(
@@ -882,98 +846,47 @@ fn wait_bounded(margin: Duration, mut try_reap: impl FnMut() -> bool) -> bool {
     }
 }
 
-/// A child running as leader of its own process group, stopped and reaped on failure or drop.
-struct ChildGroup {
-    child: Child,
-    pgid: libc::pid_t,
-    reaped: bool,
-    registered: bool,
+enum ChildState {
+    Running(Child),
+    Exited(ExitStatus),
+    Stopped,
 }
 
-impl ChildGroup {
-    fn spawn(command: &mut Command) -> Result<Self, Failed> {
-        command.process_group(0);
-        let mut groups = active_groups();
-        let child = command.spawn().map_err(Failed::Start)?;
-        let pgid = child.id() as libc::pid_t;
-        groups.push(pgid);
-        Ok(Self {
-            child,
-            pgid,
-            reaped: false,
-            registered: true,
-        })
+/// A spawned tool, killed and reaped within `END_MARGIN` if stopped or dropped while running.
+struct ChildGuard(ChildState);
+
+impl ChildGuard {
+    fn new(child: Child) -> Self {
+        Self(ChildState::Running(child))
     }
 
-    fn unregister(&mut self) {
-        if self.registered {
-            let mut groups = active_groups();
-            if let Some(pos) = groups.iter().position(|&p| p == self.pgid) {
-                groups.swap_remove(pos);
-            }
-            self.registered = false;
+    fn status(&self) -> Option<ExitStatus> {
+        match self.0 {
+            ChildState::Exited(status) => Some(status),
+            ChildState::Running(_) | ChildState::Stopped => None,
         }
     }
 
-    /// Checks without blocking whether the direct child has exited, keeping it unreaped
-    /// (`WNOWAIT`) so its PID stays reserved until either a good-answer reap or a failure-path
-    /// kill. On `ECHILD`, marks the child gone and unregisters its group so nothing is signalled.
-    fn poll_exited(&mut self) -> io::Result<bool> {
-        if self.reaped {
-            return Ok(true);
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        if let ChildState::Running(child) = &mut self.0
+            && let Some(status) = child.try_wait()?
+        {
+            self.0 = ChildState::Exited(status);
         }
-        // SAFETY: initialized siginfo_t written by waitid. WNOWAIT keeps the child's pid
-        // reserved until we either reap it on a good answer or stop its group on failure.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let rc = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                self.child.id(),
-                &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            )
-        };
-        if rc == -1 {
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                return Ok(false);
-            }
-            if err.raw_os_error() == Some(libc::ECHILD) {
-                self.unregister();
-                self.reaped = true;
-            }
-            return Err(err);
-        }
-        // SAFETY: waitid succeeded; si_pid is 0 when WNOHANG found no exited child.
-        Ok(unsafe { info.si_pid() } != 0)
+        Ok(self.status())
     }
 
-    /// Reaps an already-exited direct child without sending any signal.
-    fn reap(&mut self) -> io::Result<ExitStatus> {
-        self.unregister();
-        let status = self.child.wait();
-        self.reaped = true;
-        status
-    }
-
-    /// Ends the direct child first (in case it moved to another process group), then its
-    /// original process group while the leader's PID is still reserved, then reaps the child
-    /// within `END_MARGIN`.
     fn kill_and_wait(&mut self) {
-        if self.reaped {
+        let ChildState::Running(mut child) = std::mem::replace(&mut self.0, ChildState::Stopped)
+        else {
             return;
-        }
-        let _ = self.child.kill();
-        // SAFETY: this unreaped child heads the private group made by process_group(0),
-        // so its pid is reserved in the process table and cannot have been reused.
-        unsafe { libc::kill(-self.pgid, libc::SIGKILL) };
-        self.unregister();
-        wait_bounded(END_MARGIN, || !matches!(self.child.try_wait(), Ok(None)));
-        self.reaped = true;
+        };
+        let _ = child.kill();
+        wait_bounded(END_MARGIN, || !matches!(child.try_wait(), Ok(None)));
     }
 }
 
-impl Drop for ChildGroup {
+impl Drop for ChildGuard {
     fn drop(&mut self) {
         self.kill_and_wait();
     }
@@ -1071,21 +984,18 @@ fn read_once(pipe: &mut impl Read, buf: &mut Vec<u8>, cap: u64) -> ReadOutcome {
     let left = limit.saturating_sub(buf.len() as u64);
     let want = (left as usize).min(READ_CHUNK);
     let mut tmp = [0u8; READ_CHUNK];
-    loop {
-        match pipe.read(&mut tmp[..want]) {
-            Ok(0) => return ReadOutcome::Eof,
-            Ok(n) => {
-                buf.extend_from_slice(&tmp[..n]);
-                return if buf.len() as u64 > cap {
-                    ReadOutcome::Over
-                } else {
-                    ReadOutcome::Read
-                };
+    match read_chunk(pipe, &mut tmp[..want]) {
+        Ok(Some(0)) => ReadOutcome::Eof,
+        Ok(Some(n)) => {
+            buf.extend_from_slice(&tmp[..n]);
+            if buf.len() as u64 > cap {
+                ReadOutcome::Over
+            } else {
+                ReadOutcome::Read
             }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return ReadOutcome::WouldBlock,
-            Err(e) => return ReadOutcome::Err(e),
         }
+        Ok(None) => ReadOutcome::WouldBlock,
+        Err(e) => ReadOutcome::Err(e),
     }
 }
 
@@ -1175,13 +1085,22 @@ mod tests {
         path
     }
 
-    /// Creates a FIFO-backed `PipeWatch` and a script that starts a background child holding the
-    /// FIFO open (signalling 'R' and sleeping 5 s), waits until it is ready, then runs `tail`.
-    fn bg_script(dir: &Path, name: &str, tail: &str) -> (PathBuf, PipeWatch) {
+    /// Creates a FIFO-backed `PipeWatch` and a script whose own process holds the FIFO open
+    /// (signalling 'R'), then runs `body`, so `expect_eof` observes when the tool itself exits.
+    fn watched_script(dir: &Path, name: &str, body: &str) -> (PathBuf, PipeWatch) {
+        let pipe = PipeWatch::new(dir.join(format!("{name}.fifo")));
+        let full = format!("exec 3>'{}'; printf 'R' >&3\n{body}", pipe.path().display());
+        (script(dir, name, &full), pipe)
+    }
+
+    /// Creates a FIFO-backed `PipeWatch` and a script that starts a short-lived background child
+    /// holding stdout and the FIFO open for 1.5 s (self-ending), waits until it is ready, then
+    /// runs `tail`.
+    fn held_script(dir: &Path, name: &str, tail: &str) -> (PathBuf, PipeWatch) {
         let pipe = PipeWatch::new(dir.join(format!("{name}.fifo")));
         let ready = dir.join(format!("{name}.ready"));
         let body = format!(
-            "(exec 3>'{}'; printf 'R' >&3; : > '{}'; exec /bin/sleep 5) &\n\
+            "(exec 3>'{}'; printf 'R' >&3; : > '{}'; exec /bin/sleep 1.5) &\n\
              while [ ! -f '{}' ]; do /bin/sleep 0.01; done\n\
              {tail}",
             pipe.path().display(),
@@ -1346,17 +1265,40 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_that_never_answers_is_stopped_with_its_children_within_the_limit() {
+    fn a_tool_started_by_run_is_in_its_callers_process_group() {
+        let dir = crate::common::Scratch::new("tools-caller-pgid");
+        let tool = script(&dir, "pgid", "exec /bin/ps -o pgid= -p $$");
+        // SAFETY: getpgrp has no preconditions and cannot fail.
+        let caller_pgid = unsafe { libc::getpgrp() };
+
+        let out = Run::new(&tool, Duration::from_secs(5))
+            .stdout(64)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let tool_pgid: libc::pid_t = String::from_utf8(out.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(tool_pgid, caller_pgid);
+
+        let streamed = Run::new(&tool, Duration::from_secs(5))
+            .stream(read_all)
+            .unwrap();
+        assert!(streamed.status.success());
+        let streamed_pgid: libc::pid_t = String::from_utf8(streamed.value)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(streamed_pgid, caller_pgid);
+    }
+
+    #[test]
+    fn a_tool_that_never_answers_is_stopped_within_the_limit() {
         let dir = crate::common::Scratch::new("tools-timeout");
-        let mut pipe = PipeWatch::new(dir.join("hang.fifo"));
-        let hang = script(
-            &dir,
-            "hang",
-            &format!(
-                "(exec 3>'{}'; printf 'R' >&3; exec /bin/sleep 5) & wait",
-                pipe.path().display()
-            ),
-        );
+        let (hang, mut pipe) = watched_script(&dir, "hang", "exec /bin/sleep 5");
         let limit = Duration::from_secs(1);
         let start = Instant::now();
         let err = Run::new(&hang, limit)
@@ -1385,10 +1327,13 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_that_floods_stdout_or_stderr_stops_at_the_cap_with_its_children() {
+    fn a_tool_that_floods_stdout_or_stderr_stops_at_the_cap() {
         let dir = crate::common::Scratch::new("tools-flood");
-        let (flood_out, mut pipe) =
-            bg_script(&dir, "flood-out", "/usr/bin/head -c 262144 /dev/zero; wait");
+        let (flood_out, mut pipe) = watched_script(
+            &dir,
+            "flood-out",
+            "/usr/bin/head -c 262144 /dev/zero; exec /bin/sleep 5",
+        );
         let err = Run::new(&flood_out, Duration::from_secs(5))
             .stdout(4096)
             .stderr(4096)
@@ -1436,9 +1381,10 @@ mod tests {
     #[test]
     fn a_wrapper_that_prints_a_prefix_leaves_a_writer_and_exits_zero_is_a_failure_not_an_answer() {
         let dir = crate::common::Scratch::new("tools-prefix-held");
-        // Wrapper prints a valid prefix, leaves a child holding stdout open past the limit, and
-        // exits 0. `WouldBlock` must not be taken as EOF; this fails as output held open.
-        let (wrapper, mut pipe) = bg_script(&dir, "wrapper", "printf 'valid-prefix'; exit 0");
+        // Wrapper prints a valid prefix, leaves a short-lived child holding stdout open past the
+        // limit, and exits 0. `WouldBlock` must not be taken as EOF; this fails as output held
+        // open without waiting for the child.
+        let (wrapper, mut pipe) = held_script(&dir, "wrapper", "printf 'valid-prefix'; exit 0");
         let limit = Duration::from_secs(1);
         let start = Instant::now();
         let err = Run::new(&wrapper, limit)
@@ -1452,7 +1398,7 @@ mod tests {
             "{err}"
         );
         assert!(start.elapsed() < limit + END_MARGIN);
-        pipe.expect_eof(Duration::from_secs(3));
+        pipe.expect_eof(Duration::from_secs(4));
 
         // By contrast, a wrapper that hands the rest of stdout to a child that finishes within
         // the limit returns the complete output from both.
@@ -1467,123 +1413,6 @@ mod tests {
             .unwrap();
         assert!(out.status.success());
         assert_eq!(out.stdout, b"prefix:suffix");
-    }
-
-    #[test]
-    fn nothing_is_signalled_after_a_good_answer() {
-        let dir = crate::common::Scratch::new("tools-no-signal-good");
-        let mut pipe = PipeWatch::new(dir.join("alive.fifo"));
-        let ready = dir.join("ready");
-        let go = dir.join("go");
-        // Child stays in the tool's process group, closes stdout/stderr, and waits for `go`
-        // (self-bounded to 3 s) before writing 'A' to the FIFO.
-        let tool = script(
-            &dir,
-            "good-with-bg",
-            &format!(
-                "(\n\
-                 exec >/dev/null 2>&1\n\
-                 exec 3>'{}'\n\
-                 printf 'R' >&3\n\
-                 : > '{}'\n\
-                 i=0\n\
-                 while [ ! -f '{}' ] && [ \"$i\" -lt 60 ]; do /bin/sleep 0.05; i=$((i + 1)); done\n\
-                 if [ -f '{}' ]; then printf 'A' >&3; fi\n\
-                 ) &\n\
-                 while [ ! -f '{}' ]; do /bin/sleep 0.01; done\n\
-                 printf 'good-answer'; exit 0",
-                pipe.path().display(),
-                ready.display(),
-                go.display(),
-                go.display(),
-                ready.display(),
-            ),
-        );
-        let out = Run::new(&tool, Duration::from_secs(5))
-            .stdout(64)
-            .stderr(64)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        assert_eq!(out.stdout, b"good-answer");
-        // Signal the child via a file AFTER Run::output() returned: receiving 'A' proves the
-        // child in the tool's group survived the good answer without sending any signal.
-        pipe.expect_byte(b'R', Duration::from_secs(3));
-        std::fs::write(&go, "").unwrap();
-        pipe.expect_byte(b'A', Duration::from_secs(3));
-        pipe.expect_eof(Duration::from_secs(3));
-    }
-
-    #[test]
-    fn a_tool_that_leaves_its_group_and_sleeps_is_ended_inside_the_limit_plus_the_margin() {
-        let dir = crate::common::Scratch::new("tools-left-group");
-        let mut pipe = PipeWatch::new(dir.join("moved.fifo"));
-        // The tool forks a short-lived helper that starts a new process group, moves itself into
-        // that new group with setpgid(0, $c), then sleeps 5 s. Only Child::kill() hits it; a
-        // group-only kill(-orig_pgid) would miss it and block for 5 s.
-        let mover = dir.join("mover.pl");
-        std::fs::write(
-            &mover,
-            format!(
-                "#!/usr/bin/perl\n\
-                 use POSIX;\n\
-                 open(my $f, '>', '{}') or die $!;\n\
-                 select($f); $| = 1;\n\
-                 my $c = fork();\n\
-                 if ($c == 0) {{\n\
-                     close($f); close(STDOUT); close(STDERR);\n\
-                     POSIX::setpgid(0, 0);\n\
-                     select(undef, undef, undef, 1.5);\n\
-                     exit 0;\n\
-                 }}\n\
-                 for (1..50) {{\n\
-                     last if defined POSIX::setpgid(0, $c);\n\
-                     select(undef, undef, undef, 0.01);\n\
-                 }}\n\
-                 print $f 'R';\n\
-                 sleep 5;\n",
-                pipe.path().display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&mover, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let limit = Duration::from_secs(1);
-        let start = Instant::now();
-        let err = Run::new(&mover, limit)
-            .stdout(64)
-            .stderr(64)
-            .output()
-            .unwrap_err();
-        let elapsed = start.elapsed();
-        assert_timed_out(&err, limit, false);
-        assert!(elapsed >= limit, "returned before limit: {elapsed:?}");
-        assert!(
-            elapsed < limit + END_MARGIN,
-            "tool that left its group was not stopped within limit + END_MARGIN: {elapsed:?}"
-        );
-        pipe.expect_eof(Duration::from_secs(3));
-    }
-
-    #[test]
-    fn echild_from_waitid_marks_the_child_gone_and_sends_nothing() {
-        let mut cmd = Command::new("/usr/bin/true");
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut group = ChildGroup::spawn(&mut cmd).unwrap();
-        let pgid = group.pgid;
-        assert!(active_groups().contains(&pgid));
-        // Reap our own direct child outside ChildGroup so waitid reports ECHILD.
-        let mut status: libc::c_int = 0;
-        // SAFETY: pgid is our own unreaped direct child.
-        assert_eq!(unsafe { libc::waitpid(pgid, &mut status, 0) }, pgid);
-        let err = group.poll_exited().unwrap_err();
-        assert_eq!(err.raw_os_error(), Some(libc::ECHILD));
-        assert!(group.reaped);
-        assert!(!group.registered);
-        assert!(!active_groups().contains(&pgid));
-        drop(group);
     }
 
     #[test]
@@ -1674,7 +1503,8 @@ mod tests {
             .unwrap();
         assert!(res.status.success() && res.value == b"stream-data" && res.stderr == b"warn");
 
-        let (out_flood, mut out_pipe) = bg_script(&dir, "out-flood", "printf '0123456789X'; wait");
+        let (out_flood, mut out_pipe) =
+            watched_script(&dir, "out-flood", "printf '0123456789X'; exec /bin/sleep 5");
         let f = tool_err(
             Run::new(&out_flood, Duration::from_secs(5))
                 .stdout(10)
@@ -1712,7 +1542,8 @@ mod tests {
     fn a_stream_consumer_error_wins_over_tool_failure_and_aborts_the_tool() {
         let dir = crate::common::Scratch::new("tools-stream-consumer-err");
 
-        let (abort_tool, mut pipe) = bg_script(&dir, "abort", "printf 'first'; wait");
+        let (abort_tool, mut pipe) =
+            watched_script(&dir, "abort", "printf 'first'; exec /bin/sleep 5");
         let err = Run::new(&abort_tool, Duration::from_secs(5))
             .stderr(64)
             .stream(|mut r| -> Result<(), &'static str> {
@@ -1726,7 +1557,8 @@ mod tests {
         pipe.expect_eof(Duration::from_secs(3));
 
         // Consumer's own store error wins even when the tool has already failed on stderr cap.
-        let both_fail = script(
+        // The FIFO EOF proves the supervisor stopped the tool before the consumer returns.
+        let (both_fail, mut both_pipe) = watched_script(
             &dir,
             "both-fail",
             "printf 'rec1'; /usr/bin/head -c 262144 /dev/zero >&2; exec /bin/sleep 5",
@@ -1737,8 +1569,7 @@ mod tests {
                 let mut b = [0u8; 4];
                 r.read_exact(&mut b).unwrap();
                 assert_eq!(&b, b"rec1");
-                // Give supervisor time to hit stderr cap and stop the tool.
-                std::thread::sleep(Duration::from_millis(150));
+                both_pipe.expect_eof(Duration::from_secs(3));
                 // Consumer hits its own store error without calling read() again.
                 Err("store error")
             })
@@ -1778,7 +1609,8 @@ mod tests {
         assert_eq!(res.value, b"part1part2");
 
         // A tool that goes silent while the consumer waits is ended at the limit.
-        let (silent, mut hang_pipe) = bg_script(&dir, "silent", "printf 'start'; wait");
+        let (silent, mut hang_pipe) =
+            watched_script(&dir, "silent", "printf 'start'; exec /bin/sleep 5");
         let limit = Duration::from_secs(1);
         let start = Instant::now();
         let f = tool_err(
@@ -1791,9 +1623,9 @@ mod tests {
         assert_timed_out(&f, limit, false);
         hang_pipe.expect_eof(Duration::from_secs(3));
 
-        // A wrapper in a stream that prints a prefix, leaves a child holding stdout open and
-        // exits 0 fails with output_held_open: true instead of returning EOF.
-        let (held, mut held_pipe) = bg_script(&dir, "stream-held", "printf 'prefix'; exit 0");
+        // A wrapper in a stream that prints a prefix, leaves a short-lived child holding stdout
+        // open and exits 0 fails with output_held_open: true instead of returning EOF.
+        let (held, mut held_pipe) = held_script(&dir, "stream-held", "printf 'prefix'; exit 0");
         let f = tool_err(
             Run::new(&held, limit)
                 .stderr(64)
@@ -1801,13 +1633,13 @@ mod tests {
                 .unwrap_err(),
         );
         assert_timed_out(&f, limit, true);
-        held_pipe.expect_eof(Duration::from_secs(3));
+        held_pipe.expect_eof(Duration::from_secs(4));
 
         // After stdout EOF, a tool that keeps running or leaves stderr open past `limit` is ended.
-        let after_eof = script(
+        let (after_eof, mut after_pipe) = watched_script(
             &dir,
             "after-eof",
-            "printf 'done'; exec >&- 2>&-; /bin/sleep 5",
+            "printf 'done'; exec >&- 2>&-; exec /bin/sleep 5",
         );
         let start = Instant::now();
         let f = tool_err(
@@ -1818,46 +1650,54 @@ mod tests {
         );
         assert!(start.elapsed() < limit + END_MARGIN);
         assert_timed_out(&f, limit, false);
+        after_pipe.expect_eof(Duration::from_secs(3));
 
-        let err_held = script(
-            &dir,
-            "err-held",
-            "(/bin/sleep 5 >/dev/null) & printf 'done'; exit 0",
-        );
+        let (err_held, mut err_pipe) = held_script(&dir, "err-held", "printf 'done'; exit 0");
         let f = tool_err(
             Run::new(&err_held, limit)
                 .stderr(64)
-                .stream(read_all)
+                .stream(|mut r| -> io::Result<()> {
+                    let mut b = [0u8; 4];
+                    r.read_exact(&mut b)?;
+                    assert_eq!(&b, b"done");
+                    Ok(())
+                })
                 .unwrap_err(),
         );
         assert_timed_out(&f, limit, true);
+        err_pipe.expect_eof(Duration::from_secs(4));
     }
 
     #[test]
     fn stream_reader_gives_no_bytes_after_the_supervisor_ends_the_tool() {
         let dir = crate::common::Scratch::new("tools-stream-no-bytes-after-stop");
-        let mut pipe = PipeWatch::new(dir.join("detached.fifo"));
-        // A detached child (`set -m`) survives the tool's group kill and keeps writing bytes to
-        // stdout for ~1 s (self-ending), while the tool itself immediately floods stderr past
-        // the cap so the supervisor stops it. Once stopped, StreamReader must return an error
-        // and never any of the surviving writer's bytes.
+        let mut tool_pipe = PipeWatch::new(dir.join("tool.fifo"));
+        let mut child_pipe = PipeWatch::new(dir.join("child.fifo"));
+        let ready = dir.join("ready");
+        // A short-lived child writes bytes into stdout before the tool floods stderr past the
+        // cap, then survives the tool's kill for 1 s (self-ending). Waiting for tool_pipe EOF
+        // proves the supervisor has stopped the tool while stdout holds unread bytes;
+        // StreamReader must return an error and never those bytes.
         let leaky = script(
             &dir,
             "leaky",
             &format!(
-                "set -m\n\
-                 (exec 3>'{}'; printf 'R' >&3; i=0; while [ \"$i\" -lt 25 ]; do /bin/sleep 0.04; printf 'leaked'; i=$((i + 1)); done) &\n\
+                "(exec 2>/dev/null; exec 4>'{}'; printf 'leaked'; printf 'R' >&4; : > '{}'; exec /bin/sleep 1) &\n\
+                 while [ ! -f '{}' ]; do /bin/sleep 0.01; done\n\
+                 exec 3>'{}'; printf 'R' >&3\n\
                  /usr/bin/head -c 262144 /dev/zero >&2\n\
                  exec /bin/sleep 5",
-                pipe.path().display()
+                child_pipe.path().display(),
+                ready.display(),
+                ready.display(),
+                tool_pipe.path().display(),
             ),
         );
         let err = Run::new(&leaky, Duration::from_secs(5))
             .stderr(4096)
             .stream(|mut r| -> Result<(), io::Error> {
-                // Wait for the supervisor to stop the tool on stderr cap while the detached
-                // writer is actively pushing bytes into stdout.
-                std::thread::sleep(Duration::from_millis(200));
+                tool_pipe.expect_eof(Duration::from_secs(3));
+                child_pipe.expect_byte(b'R', Duration::from_secs(3));
                 let mut buf = [0u8; 64];
                 for _ in 0..5 {
                     let res = r.read(&mut buf);
@@ -1873,33 +1713,32 @@ mod tests {
             panic!("{err:?}")
         };
         assert_over(&f, Stream::Stderr, 4096);
-        // Wait for the self-ending detached writer to finish cleanly.
-        pipe.expect_eof(Duration::from_secs(5));
+        child_pipe.expect_eof(Duration::from_secs(3));
     }
 
     #[test]
-    fn dropping_a_running_child_group_stops_the_tool_and_its_children() {
-        let dir = crate::common::Scratch::new("tools-drop-group");
-        let mut pipe = PipeWatch::new(dir.join("drop.fifo"));
-        let hang = script(
-            &dir,
-            "hang",
-            &format!(
-                "(exec 3>'{}'; printf 'R' >&3; exec /bin/sleep 5) & wait",
-                pipe.path().display()
-            ),
-        );
+    fn dropping_a_running_child_guard_stops_and_reaps_the_tool() {
+        let dir = crate::common::Scratch::new("tools-drop-guard");
+        let (hang, mut pipe) = watched_script(&dir, "hang", "exec /bin/sleep 5");
         let mut cmd = Command::new(&hang);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let group = ChildGroup::spawn(&mut cmd).unwrap();
-        let pgid = group.pgid;
-        assert!(active_groups().contains(&pgid));
+        let child = cmd.spawn().unwrap();
+        let pid = child.id() as libc::pid_t;
+        let guard = ChildGuard::new(child);
         pipe.expect_byte(b'R', Duration::from_secs(3));
-        drop(group);
-        assert!(!active_groups().contains(&pgid));
+        drop(guard);
         pipe.expect_eof(Duration::from_secs(3));
+        // The child must already be reaped when `drop(guard)` returns, leaving no zombie.
+        let mut status: libc::c_int = 0;
+        // SAFETY: waitpid with WNOHANG only checks our own direct child and sends no signal.
+        let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        assert_eq!(rc, -1, "dropped ChildGuard left child unreaped");
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
     }
 
     #[test]

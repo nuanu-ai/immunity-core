@@ -930,17 +930,12 @@ mod tests {
             .open(&fifo)
             .unwrap();
 
-        let ready = dir.join("ready");
         let git = stand_in(
             &dir,
             "git",
             &format!(
-                "(exec 3>'{}'; printf 'R' >&3; : > '{}'; exec /bin/sleep 5) &\n\
-                 while [ ! -f '{}' ]; do /bin/sleep 0.01; done\n\
-                 wait",
-                fifo.display(),
-                ready.display(),
-                ready.display(),
+                "exec 3>'{}'; printf 'R' >&3; exec /bin/sleep 5",
+                fifo.display()
             ),
         );
 
@@ -954,7 +949,7 @@ mod tests {
         assert!(matches!(r1, Err(Unread::Failed(ref s)) if s.contains("did not answer")));
         assert_eq!(starts(&git), 1);
 
-        // Verify the hanging child process exited via FIFO EOF without sending any signal.
+        // Verify the hanging git process exited via FIFO EOF without sending any signal.
         let end = std::time::Instant::now() + Duration::from_secs(3);
         let mut b = [0u8; 1];
         loop {
@@ -965,10 +960,7 @@ mod tests {
                     break;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    assert!(
-                        std::time::Instant::now() < end,
-                        "child never signalled ready"
-                    );
+                    assert!(std::time::Instant::now() < end, "git never signalled ready");
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 other => panic!("unexpected fifo read: {other:?}"),
@@ -980,10 +972,7 @@ mod tests {
                 Ok(0) => break,
                 Ok(_) => continue,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    assert!(
-                        std::time::Instant::now() < end,
-                        "hung git left its child running"
-                    );
+                    assert!(std::time::Instant::now() < end, "hung git was not stopped");
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 other => panic!("unexpected fifo read: {other:?}"),
@@ -1065,7 +1054,7 @@ mod tests {
 
         // Exiting while a child still holds stdout open past the limit fails instead of
         // returning a partial parse.
-        let holder = stand_in(&dir, "git-holder", "/bin/sleep 5 &");
+        let holder = stand_in(&dir, "git-holder", "/bin/sleep 1.5 &");
         let runner = Git::with_limit(Ok(holder), Parsed::default(), Duration::from_secs(1));
         let res = config(&file, &dir, &[&dir], &[], &runner);
         match res {

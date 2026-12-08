@@ -1,7 +1,7 @@
 //! End-to-end CLI promises for bounded external tools: hung tools fail within their limit and
-//! leave no process behind, flooding tools stop at their cap, a wrapper that prints a prefix and
-//! leaves a writer holding output open fails instead of returning a partial reading, a stopped
-//! background check leaves no tool behind, and normal tools give the same reading as before.
+//! are stopped, flooding tools stop at their cap, a wrapper that prints a prefix and leaves a
+//! writer holding output open fails instead of returning a partial reading, a stopped background
+//! check leaves no tool behind, and normal tools give the same reading as before.
 
 use serde_json::Value;
 use std::ffi::CString;
@@ -134,7 +134,11 @@ fn set_nonblocking(fd: std::os::fd::RawFd) {
     assert!(unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } >= 0);
 }
 
-/// Owns a spawned test child in its own process group and kills+reaps it on drop if not yet reaped.
+/// Bound on reaping a killed test subprocess in `OwnedChild::drop`.
+const DROP_WAIT: Duration = Duration::from_secs(2);
+
+/// Owns a spawned test child leading its own process group (`process_group(0)`) and kills+reaps
+/// it within `DROP_WAIT` on drop if not yet reaped.
 struct OwnedChild {
     child: std::process::Child,
     pgid: libc::pid_t,
@@ -142,6 +146,15 @@ struct OwnedChild {
 }
 
 impl OwnedChild {
+    fn wrap(child: std::process::Child) -> Self {
+        let pgid = child.id() as libc::pid_t;
+        Self {
+            child,
+            pgid,
+            reaped: false,
+        }
+    }
+
     fn spawn(cmd: &mut Command) -> Self {
         let child = cmd
             .stdin(Stdio::null())
@@ -150,12 +163,7 @@ impl OwnedChild {
             .process_group(0)
             .spawn()
             .unwrap();
-        let pgid = child.id() as libc::pid_t;
-        Self {
-            child,
-            pgid,
-            reaped: false,
-        }
+        Self::wrap(child)
     }
 
     fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
@@ -173,14 +181,18 @@ impl Drop for OwnedChild {
             let _ = self.child.kill();
             // SAFETY: `child` is an unreaped direct child leading its own process group.
             unsafe { libc::kill(-self.pgid, libc::SIGKILL) };
-            let _ = self.child.wait();
+            let end = Instant::now() + DROP_WAIT;
+            while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             self.reaped = true;
         }
     }
 }
 
 /// Runs `cmd` in its own process group with a strict `limit`, reading stdout and stderr without
-/// blocking. If `limit` expires, kills the child and its group and panics so no test can hang.
+/// blocking. If `limit` expires, `OwnedChild::drop` kills the child and its group and waits
+/// within `DROP_WAIT` while the assertion panics, so no test can hang or leak a subprocess.
 fn run_bounded(cmd: &mut Command, limit: Duration) -> Output {
     let deadline = Instant::now() + limit;
     let mut owned = OwnedChild::spawn(cmd);
@@ -194,15 +206,11 @@ fn run_bounded(cmd: &mut Command, limit: Duration) -> Output {
     }
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    let mut status = None;
 
     loop {
-        if status.is_none() {
-            status = owned.try_wait();
-        }
-        if let Some(st) = status
-            && out_pipe.is_none()
+        if out_pipe.is_none()
             && err_pipe.is_none()
+            && let Some(st) = owned.try_wait()
         {
             return Output {
                 status: st,
@@ -366,19 +374,14 @@ const VALID_TAILSCALE: &str = r#"{"BackendState":"Running","Peer":{"nodekey:inve
 #[test]
 fn a_hung_tool_fails_the_reading_within_its_limit_and_leaves_no_process() {
     let dir = Scratch::new("hung");
-    let mut child_pipe = PipeWatch::new(dir.join("child.fifo"));
-    let ready = dir.join("ready");
+    let mut tool_pipe = PipeWatch::new(dir.join("tool.fifo"));
     let brew = dir.tool("brew", &format!("printf '%s\\n' '{VALID_BREW}'"));
     let tailscale = dir.tool(
         "tailscale",
         &format!(
             "case \"$1\" in --socket=*) exit 1 ;; esac\n\
-             (exec 3>'{}'; printf 'R' >&3; : > '{}'; exec /bin/sleep 20) &\n\
-             while [ ! -f '{}' ]; do /bin/sleep 0.01; done\n\
-             wait",
-            child_pipe.path().display(),
-            ready.display(),
-            ready.display(),
+             exec 3>'{}'; printf 'R' >&3; exec /bin/sleep 20",
+            tool_pipe.path().display(),
         ),
     );
 
@@ -395,7 +398,7 @@ fn a_hung_tool_fails_the_reading_within_its_limit_and_leaves_no_process() {
         elapsed < Duration::from_secs(18),
         "run took too long past tailnet's 10 s limit: {elapsed:?}"
     );
-    child_pipe.expect_eof(Duration::from_secs(3));
+    tool_pipe.expect_eof(Duration::from_secs(3));
 
     let status = status_json(&dir);
     assert!(
@@ -425,18 +428,14 @@ fn a_hung_tool_fails_the_reading_within_its_limit_and_leaves_no_process() {
 #[test]
 fn a_tool_that_floods_output_fails_the_reading_in_bounded_time() {
     let dir = Scratch::new("flood");
-    let mut brew_pipe = PipeWatch::new(dir.join("brew-child.fifo"));
-    let ready = dir.join("ready");
+    let mut brew_pipe = PipeWatch::new(dir.join("brew.fifo"));
     // 33 MiB exceeds brew's 32 MiB stdout cap; stops immediately without reading all of /dev/zero.
     let brew = dir.tool(
         "brew",
         &format!(
-            "(exec 3>'{}'; printf 'R' >&3; : > '{}'; exec /bin/sleep 20) &\n\
-             while [ ! -f '{}' ]; do /bin/sleep 0.01; done\n\
-             /usr/bin/head -c 35000000 /dev/zero; wait",
+            "exec 3>'{}'; printf 'R' >&3\n\
+             /usr/bin/head -c 35000000 /dev/zero; exec /bin/sleep 20",
             brew_pipe.path().display(),
-            ready.display(),
-            ready.display(),
         ),
     );
     // 256 KiB on stderr exceeds tailscale's 64 KiB stderr cap.
@@ -484,14 +483,14 @@ fn a_wrapper_that_prints_a_prefix_leaves_a_writer_and_exits_zero_fails_the_readi
     let mut writer_pipe = PipeWatch::new(dir.join("writer.fifo"));
     let ready = dir.join("ready");
     let brew = dir.tool("brew", &format!("printf '%s\\n' '{VALID_BREW}'"));
-    // tailscale prints a valid JSON prefix, leaves a child holding stdout open past the 10 s
-    // limit, and exits 0. The reading must fail with "still held open" instead of accepting the
-    // prefix, and the child must be stopped.
+    // tailscale prints a valid JSON prefix, leaves a short-lived child holding stdout open past
+    // the 10 s limit (self-ending after 12 s), and exits 0. The reading must fail with "still
+    // held open" instead of accepting the prefix.
     let tailscale = dir.tool(
         "tailscale",
         &format!(
             "case \"$1\" in --socket=*) exit 1 ;; esac\n\
-             (exec 3>'{}'; printf 'R' >&3; : > '{}'; exec /bin/sleep 20) &\n\
+             (exec 3>'{}'; printf 'R' >&3; : > '{}'; exec /bin/sleep 12) &\n\
              while [ ! -f '{}' ]; do /bin/sleep 0.01; done\n\
              printf '%s\\n' '{VALID_TAILSCALE}'; exit 0",
             writer_pipe.path().display(),
@@ -507,7 +506,7 @@ fn a_wrapper_that_prints_a_prefix_leaves_a_writer_and_exits_zero_fails_the_readi
         elapsed >= Duration::from_secs(10) && elapsed < Duration::from_secs(18),
         "unexpected duration for held-open output: {elapsed:?}"
     );
-    writer_pipe.expect_eof(Duration::from_secs(3));
+    writer_pipe.expect_eof(Duration::from_secs(5));
 
     let status = status_json(&dir);
     let row = coverage_problem(&status, "tailnet")
@@ -532,44 +531,46 @@ fn a_stopped_background_check_leaves_no_tool_behind() {
         ),
     );
     let parent = std::process::id().to_string();
-    let mut check = immunity_cmd(&dir.0)
-        .args([
-            "--background-check",
-            &parent,
-            "run",
-            "--machine-name",
-            "invented-mac",
-            "--store",
-        ])
-        .arg(dir.join("store.db"))
-        .arg("--curl")
-        .arg(&curl)
-        .arg("--brew")
-        .arg(dir.join("no-brew"))
-        .arg("--tailscale")
-        .arg(dir.join("no-tailscale"))
-        .arg("--servers-input")
-        .arg(dir.join("no-servers"))
-        .arg("--checkouts-root")
-        .arg(dir.join("no-checkouts"))
-        .arg("--system-root")
-        .arg(dir.join("no-system"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .unwrap();
-    let lifetime = check.stdin.take().unwrap();
+    let mut check = OwnedChild::wrap(
+        immunity_cmd(&dir.0)
+            .args([
+                "--background-check",
+                &parent,
+                "run",
+                "--machine-name",
+                "invented-mac",
+                "--store",
+            ])
+            .arg(dir.join("store.db"))
+            .arg("--curl")
+            .arg(&curl)
+            .arg("--brew")
+            .arg(dir.join("no-brew"))
+            .arg("--tailscale")
+            .arg(dir.join("no-tailscale"))
+            .arg("--servers-input")
+            .arg(dir.join("no-servers"))
+            .arg("--checkouts-root")
+            .arg(dir.join("no-checkouts"))
+            .arg("--system-root")
+            .arg(dir.join("no-system"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    );
+    let lifetime = check.child.stdin.take().unwrap();
     // Wait until the background check has started our stand-in curl.
     tool_pipe.expect_byte(b'R', Duration::from_secs(10));
-    // Close the lifetime pipe as a dying watcher does: background::supervise must stop curl's
-    // own process group and then end the background check.
+    // Close the lifetime pipe as a dying watcher does: background::supervise ends the check's
+    // process group, which stops curl and its child because Run keeps tools in the caller's group.
     drop(lifetime);
     tool_pipe.expect_eof(Duration::from_secs(5));
     let end = Instant::now() + Duration::from_secs(5);
     loop {
-        if check.try_wait().unwrap().is_some() {
+        if check.try_wait().is_some() {
             break;
         }
         assert!(Instant::now() < end, "background check did not exit");
