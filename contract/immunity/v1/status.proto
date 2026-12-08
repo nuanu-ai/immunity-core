@@ -14,8 +14,8 @@
 //   it, in `not_covered`, and is never counted in it.
 //
 // Values that will be added. A reader meets values of `ThisMacState`, `FeedOutcome`, `Judged`,
-// `NotWatchingReason`, `ReadingClass`, `CheckStage`, `Headline` and `HeadlineBecause`, and those
-// the other files name, that it does not know:
+// `NotWatchingReason`, `ReadingClass`, `CheckStage`, `Headline`, `HeadlineBecause` and `Course`,
+// and those the other files name, that it does not know:
 // the core adds them within version 1. It treats one it does not know as each enum's comment
 // says.
 
@@ -135,19 +135,24 @@ message Status {
   // The answer in one word, computed by the core from this message alone, so that every surface
   // says calm by one rule. Since 1.28.0.
   Headline headline = 35;
-  // What keeps a fresh answer with nothing to look at from calm, each named by the section of
-  // this message that says why. Empty unless `headline` is `in_part`. Since 1.28.0.
+  // The distinct `because` values of `conditions`, in the enum's order, when `headline` is
+  // `in_part` or `catching_up`, and empty otherwise. Since 1.28.0.
   repeated HeadlineBecause headline_because = 36;
   // When this store's history begins, and whether `immunity reset` made it. Absent when
   // there is no store. `headline` and `headline_because` do not read it. Since 1.54.0.
   StoreHistory history = 37;
+  // Everything that stands between this Mac and watched whole, in the order a person acts on
+  // them, whatever `headline` is: it is filled while a finding is open and while the answer is
+  // not fresh too. A limit of this version is never one. Since 1.57.0.
+  repeated Condition conditions = 38;
 }
 
 // The answer in one word, by one rule, in this order: no `needs_a_look` is `unknown`; a finding
 // is `needs_a_look`; no finished full check is `not_checked`; not fresh is `stale`; a
-// `this_mac.state` that is neither `watched` nor `watched_in_part` is `unknown`; any
-// `headline_because` is `in_part`; else `calm`. `UNSPECIFIED`, or a value the reader does not
-// know, is read as `unknown`: never as calm.
+// `this_mac.state` that is neither `watched` nor `watched_in_part` is `unknown`; any standing
+// condition in `conditions` is `in_part`; any passing condition in `conditions` is `catching_up`;
+// else `calm`. `UNSPECIFIED`, or a value the reader does not know, is read as `unknown`: never as
+// calm.
 enum Headline {
   HEADLINE_UNSPECIFIED = 0;
   // No run of this build has looked for findings, or whether this Mac is watched is not known.
@@ -158,12 +163,56 @@ enum Headline {
   HEADLINE_NEEDS_A_LOOK = 3;
   // Nothing needed a look at the latest full check, and it is not fresh: `this_mac.fresh`.
   HEADLINE_STALE = 4;
-  // Nothing needs a look in a fresh answer, and `headline_because` names the fault that kept it
-  // from calm. A limit of this version, such as a kind of file with no reader, never does.
+  // Nothing needs a look in a fresh answer, and at least one standing condition in `conditions`
+  // keeps this Mac from watched whole; `headline_because` names their parts. A limit of this
+  // version, such as a kind of file with no reader, never does.
   HEADLINE_IN_PART = 5;
-  // Nothing needs a look, the answer is fresh, this Mac is watched by a live watcher, and no fault
-  // stands. What is left uncovered is limits alone.
+  // Nothing needs a look, the answer is fresh, this Mac is watched, and `conditions` is empty.
+  // What is left uncovered is limits alone.
   HEADLINE_CALM = 6;
+  // Nothing needs a look in a fresh answer, no condition stands, and at least one is passing:
+  // the core is acting on what stands between this Mac and watched whole by itself. It is not
+  // calm. Since 1.57.0.
+  HEADLINE_CATCHING_UP = 7;
+}
+
+// How a condition goes on, by one rule:
+// 1. Standing: it stays until a person takes a step, and `recovery` names that step.
+// 2. Passing: the core is acting on it by itself and knows that, so it ends without a step by
+//    the person. A passing condition may still name a `recovery`, a step that brings the end
+//    sooner.
+// 3. Where the core cannot tell whether it will pass, it stands, with `check_now` (or the step
+//    for its part). `UNSPECIFIED`, or a value the reader does not know, is read as standing,
+//    never as passing.
+enum Course {
+  COURSE_UNSPECIFIED = 0;
+  // The core is acting on it by itself and knows that, so it ends without a step by the person.
+  // May still carry `recovery` for a step that brings the end sooner.
+  COURSE_PASSING = 1;
+  // It stays until a person takes the step `recovery` names, or because the core cannot tell
+  // whether it will pass.
+  COURSE_STANDING = 2;
+}
+
+// One thing that stands between this Mac and watched whole. Since 1.57.0.
+message Condition {
+  // The part of the status it belongs to, as `headline_because` names it.
+  HeadlineBecause because = 1;
+  // What it is, as a stable word, such as `watcher_starting`. A reader that does not know the word
+  // shows `words`.
+  string reason = 2;
+  Course course = 3;
+  // When it began, where the core knows.
+  optional int64 since_at = 4;
+  // The one step that ends a standing condition, as a stable word. Absent while it passes by
+  // itself, unless a step can end it sooner.
+  optional string recovery = 5;
+  // The core's own sentence for it, with no time relative to now and no text from a source.
+  string words = 6;
+  // What a source said, whole, where one said something.
+  optional string said_text = 7;
+  // The `id` of the item of `not_covered` it is, for a condition that is a cause.
+  optional string not_covered_id = 8;
 }
 
 // What keeps a fresh answer with nothing to look at from calm. `UNSPECIFIED`, or a value the

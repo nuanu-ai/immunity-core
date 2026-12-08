@@ -28,7 +28,7 @@ impl<'a> NotRead<'a> {
         causes.extend(others);
         let told = crate::overview::told(r, &TERMINAL);
         let readings = (told.faults.into_iter())
-            .filter(|f| f.about() == Of::Reading)
+            .filter(|f| f.about() == Of::Reading && !f.is_activity())
             .collect();
         NotRead { causes, readings }
     }
@@ -53,6 +53,12 @@ impl<'a> NotRead<'a> {
             y => format!("{n}{and}{} you can fix", grouped(y as i64)),
         }
     }
+
+    /// Whether any item here stands until the person acts: a cause the person can fix, or a
+    /// standing reading failure. When false, every item is tried again at every check (`…`).
+    pub(super) fn standing(&self) -> bool {
+        self.causes.iter().any(|u| u.who == YOU) || !self.readings.is_empty()
+    }
 }
 
 /// The things a cause is about, as its title counts them, and one where it counts none.
@@ -60,18 +66,24 @@ fn things(u: &v1::Uncovered) -> u64 {
     u.count.max(1)
 }
 
-/// The words of the line that counts what could not be read, while something could not: `!` and
-/// a link to `href`, where "Could not be read" tells each thing. The band and the page of this Mac
-/// draw these words, each in its own line, so the two never count apart.
-pub(super) fn line(r: &v1::Status, href: &str) -> Option<String> {
+/// The words of the line that counts what could not be read, while something could not: `!` while
+/// any item stands and `…` when every item is tried again at every check, followed by a link to
+/// `href`, where "Could not be read" tells each thing. The band and the page of this Mac draw
+/// these words, each in its own line, so the two never count apart.
+pub(super) fn line(r: &v1::Status, href: &str) -> Option<(bool, String)> {
     let n = NotRead::of(r);
     (n.len() > 0).then(|| {
-        format!(
-            "! <a href=\"{href}\">{}</a>",
-            esc(&n.counted(
-                ("thing could not be read", "things could not be read"),
-                ", "
-            ))
+        let standing = n.standing();
+        let mark = if standing { "!" } else { "…" };
+        (
+            standing,
+            format!(
+                "{mark} <a href=\"{href}\">{}</a>",
+                esc(&n.counted(
+                    ("thing could not be read", "things could not be read"),
+                    ", "
+                ))
+            ),
         )
     })
 }
@@ -179,37 +191,28 @@ mod tests {
                 && !body.contains("could not be read"),
             "{body}"
         );
-        // A reading that failed of each kind: the event level records nothing, it lost program
-        // starts since the latest check, a download failed.
-        let level = |state: v1::CollectorState, lost: u64| {
+        // A standing reading failure of each kind: the event level records nothing, or the
+        // evaluator could not read the log.
+        let level_failing = {
             let mut r = calm.clone();
             r.event_level = Some(v1::EventLevel {
-                state: state as i32,
+                state: v1::CollectorState::Failing as i32,
                 said_text: Some("an invented <line>".to_string()),
-                lost: Some(v1::Span {
-                    since_check: lost,
-                    ..Default::default()
-                }),
                 ..Default::default()
             });
             r
         };
-        let mut download = calm.clone();
-        download.vulnerability_data = Some(v1::VulnerabilityData {
-            feeds: vec![v1::FeedState {
-                source: "OSV".to_string(),
-                ecosystem: "npm".to_string(),
-                outcome: v1::FeedOutcome::Failed as i32,
-                read_at: Some(now - 600),
+        let eval_failed = {
+            let mut r = calm.clone();
+            r.event_level = Some(v1::EventLevel {
+                state: v1::CollectorState::Running as i32,
+                evaluator_state: Some(v1::EvaluatorState::Failed as i32),
+                evaluator_reason_text: Some("an invented <line>".to_string()),
                 ..Default::default()
-            }],
-            ..Default::default()
-        });
-        for mut r in [
-            level(v1::CollectorState::Failing, 0),
-            level(v1::CollectorState::Running, 4),
-            download,
-        ] {
+            });
+            r
+        };
+        for mut r in [level_failing, eval_failed] {
             // Two causes, the one the person cannot fix first in the status.
             r.not_covered = vec![
                 v1::Uncovered {
@@ -235,6 +238,7 @@ mod tests {
                     ..Default::default()
                 },
             ];
+            let r = crate::headline::headed(r);
             let page = summary(&r);
             let at = |id: &str| page.find(&format!("<section id=\"{id}\"")).unwrap();
             assert!(
@@ -259,7 +263,7 @@ mod tests {
             assert!(at("not-permitted") < at("tried-again"), "{section}");
             let told = crate::overview::told(&r, &TERMINAL);
             let failed: Vec<&crate::overview::Fault> = (told.faults.iter())
-                .filter(|f| f.about() == Of::Reading)
+                .filter(|f| f.about() == Of::Reading && !f.is_activity())
                 .collect();
             assert_eq!(failed.len(), 1, "{page}");
             for f in failed {
@@ -294,6 +298,27 @@ mod tests {
                 assert!(cause.contains(piece), "{piece}: {cause}");
             }
         }
+        // A failed download alone is passing: shown as a `…` line in the band under "Catching up",
+        // never calm and not counted under "Could not be read".
+        let mut download = calm.clone();
+        download.vulnerability_data = Some(v1::VulnerabilityData {
+            feeds: vec![v1::FeedState {
+                source: "OSV".to_string(),
+                ecosystem: "npm".to_string(),
+                outcome: v1::FeedOutcome::Failed as i32,
+                read_at: Some(now - 600),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let download = crate::headline::headed(download);
+        let page = summary(&download);
+        assert!(
+            page.contains("<span>Catching up</span>")
+                && page.contains("<p class=\"sub\">… OSV data for npm not downloaded")
+                && page.contains(&format!("<div id=\"{NOT_READ}\"></div>")),
+            "{page}"
+        );
     }
 
     /// The count says how many things could not be read, not how many causes: a cause about a
@@ -359,12 +384,10 @@ mod tests {
         }];
         r.event_level = Some(v1::EventLevel {
             state: v1::CollectorState::Running as i32,
-            lost: Some(v1::Span {
-                since_check: 4,
-                ..Default::default()
-            }),
+            evaluator_state: Some(v1::EvaluatorState::Failed as i32),
             ..Default::default()
         });
+        let r = crate::headline::headed(r);
         let page = this_mac(&r);
         let band = summary(&r, &view::Answers::none(), now).unwrap();
         assert!(
@@ -376,6 +399,31 @@ mod tests {
         assert!(
             page.contains(&format!(
                 "<p class=\"meta fault\">! <a href=\"../{}#{NOT_READ}\">2 things could not be read</a></p>",
+                view::SUMMARY
+            )),
+            "{page}"
+        );
+        // When only a passing cause holds, both pages mark the count `…` without `.fault`.
+        let mut passing = calm;
+        passing.not_covered = vec![v1::Uncovered {
+            id: "vulnerability-data-old".to_string(),
+            who: "nothing".to_string(),
+            fault: true,
+            count: 1,
+            ..Default::default()
+        }];
+        let passing = crate::headline::headed(passing);
+        let band = summary(&passing, &view::Answers::none(), now).unwrap();
+        let page = this_mac(&passing);
+        assert!(
+            band.contains(&format!(
+                "<p class=\"sub\">… <a href=\"#{NOT_READ}\">1 thing could not be read</a></p>"
+            )) && band.contains("<span>Catching up</span>"),
+            "{band}"
+        );
+        assert!(
+            page.contains(&format!(
+                "<p class=\"meta\">… <a href=\"../{}#{NOT_READ}\">1 thing could not be read</a></p>",
                 view::SUMMARY
             )),
             "{page}"

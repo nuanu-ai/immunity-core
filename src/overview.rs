@@ -273,70 +273,10 @@ pub(crate) fn watching(s: &v1::Status, screen: &Screen) -> (String, Style) {
     (format!("{state}; {watcher}"), style)
 }
 
-/// The downloads of OSV data that failed at the last check and are faults, in two sentences:
-/// those whose data read before is no longer current, and those of which nothing is known yet;
-/// none when none is a fault. A failed download is a fault only while its feed's data is not
-/// current now, as the status's `FeedFreshness.current` says by the rule for a failed download
-/// (`vulnerabilities::read_not_current`); a feed the status gives no freshness for is taken as
-/// not current. The catalogue is not here: its failed download is a fault only as its cause of
-/// `not_covered`, raised by the same rule. A feed that answers rest on and that was never read
-/// is left out while the cause that says their data is not current is there (`data_said`). An
-/// outcome this build does not know is read as failed, as the schema says.
-fn downloads_failed(s: &v1::Status, data_said: bool) -> Vec<String> {
-    let failed = |outcome: i32| {
-        !matches!(
-            v1::FeedOutcome::try_from(outcome),
-            Ok(v1::FeedOutcome::Read | v1::FeedOutcome::Unchanged | v1::FeedOutcome::NeverRead)
-        )
-    };
-    let current = |source: &str| {
-        s.vulnerabilities
-            .iter()
-            .flat_map(|v| &v.feeds)
-            .any(|f| f.source == source && f.current)
-    };
-    let (kept, none): (Vec<&v1::FeedState>, Vec<&v1::FeedState>) = s
-        .vulnerability_data
-        .iter()
-        .flat_map(|d| &d.feeds)
-        .filter(|f| failed(f.outcome) && !current(&f.source))
-        .filter(|f| !(data_said && f.matched && f.read_at.is_none()))
-        .partition(|f| f.read_at.is_some());
-    let named = |feeds: &[&v1::FeedState]| {
-        let ecosystems: Vec<&str> = feeds.iter().map(|f| f.ecosystem.as_str()).collect();
-        format!("OSV data for {}", ecosystems.join(", "))
-    };
-    let mut said = Vec::new();
-    if !kept.is_empty() {
-        said.push(format!(
-            "{} not downloaded at the last check, the data read before is not current",
-            named(&kept)
-        ));
-    }
-    if !none.is_empty() {
-        said.push(format!(
-            "{} not downloaded, nothing of it is known yet",
-            named(&none)
-        ));
-    }
-    said
-}
-
-/// The causes of `not_covered` the event level's own line says when none of them is there.
-const EVENT_CAUSES: [&str; 3] = [
-    crate::covered::EVENTS_REFUSED.id,
-    crate::covered::EVENTS_FAILING.id,
-    crate::covered::EVENTS_SILENT.id,
-];
-/// The causes of `not_covered` that say the vulnerability data answers rest on is not current.
-const DATA_CAUSES: [&str; 2] = [
-    crate::covered::VULNERABILITY_DATA_OLD.id,
-    crate::covered::VULNERABILITY_DATA_FIXABLE.id,
-];
-
-/// Something that should work on this Mac and does not now, as one line of the default status,
-/// marked `!`: the core's words, what a source said of it, the core's words after that, and the
-/// command that ends it, with what the person can do on a line of its own under it.
+/// Something that stands between this Mac and watched whole, as one line of the default status,
+/// marked `…` while passing and `!` while standing: the core's words, what a source said of it,
+/// the core's words after that, and the command its recovery names, with what the person can do
+/// on a line of its own under it.
 pub(crate) struct Fault {
     words: String,
     /// What a source said, as printed (`Said::quoted`), cut on a terminal to a line: a sentence
@@ -434,274 +374,113 @@ impl Fault {
     }
 }
 
-/// A sentence of the core's own with its first letter a capital.
-fn sentence(s: &str) -> String {
-    let mut chars = s.chars();
-    chars
-        .next()
-        .map(|c| c.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
-
-/// How often, in words: once, twice, or a count of times.
-fn times(n: u64) -> String {
-    match n {
-        1 => "once".to_string(),
-        2 => "twice".to_string(),
-        n => count(n, "time", "times"),
+/// The command shown at the right for a condition's `recovery` word.
+fn command_of(recovery: Option<&str>) -> Option<&'static str> {
+    match recovery {
+        Some(crate::headline::recovery::CHECK_NOW) => Some("immunity run"),
+        Some(crate::headline::recovery::TURN_ON) => Some("immunity on"),
+        _ => None,
     }
 }
 
-/// Every fault the message holds, in the order a person acts on them: a check that died, the
-/// watcher, the event level, every cause with `fault` (only `with_causes`, as `--coverage` lists
-/// them whole on their own), the downloads that failed while their data is not current. A limit
-/// of this version is none of them.
+/// One line for each condition the message carries, in the message's order, with `…` for a
+/// passing condition and `!` for a standing one (or an unknown course), and the command its
+/// `recovery` names. Without `with_causes`, conditions backed by an item of `not_covered` are
+/// omitted, since `--coverage` prints those causes whole on their own.
 fn faults(s: &v1::Status, screen: &Screen, with_causes: bool) -> Vec<Fault> {
-    let now = s.answered_at;
-    let mut out = Vec::new();
-    // The core says `running` only of the latest start, by that run's own lock.
-    if let Some(l) = s
-        .last_run
-        .as_ref()
-        .filter(|l| l.finished_at.is_none() && !s.running)
-    {
-        let tail = stage_words(l.stopped_in)
-            .map(|where_| format!(" (last noted: {where_})"))
-            .unwrap_or_default();
-        out.push(
-            Fault::new(format!(
-                "The check started {} did not finish{tail}",
-                screen.time(l.started_at, now),
-            ))
-            .run("immunity run"),
-        );
-    }
-    out.extend(watcher_faults(s, screen));
-    let failed: Vec<&v1::Uncovered> = s.not_covered.iter().filter(|u| u.fault).collect();
-    let any = |ids: &[&str]| failed.iter().any(|u| ids.contains(&u.id.as_str()));
-    if let Some(l) = &s.event_level {
-        out.extend(event_faults(l, any(&EVENT_CAUSES)));
-    }
-    if with_causes {
-        out.extend(failed.iter().map(|u| cause_fault(u).of(Of::Cause)));
-    }
-    out.extend(
-        downloads_failed(s, any(&DATA_CAUSES))
-            .into_iter()
-            .map(|said| Fault::new(said).of(Of::Reading)),
-    );
-    out
-}
-
-/// The watcher when it does not watch live: each failure that stands, with when and what it
-/// said; or, with none, why no watcher watches live and the command that starts one. None while
-/// a watcher watches live, as the headline's rule has it: `this_mac.live`, a watcher on the store
-/// and no failure.
-fn watcher_faults(s: &v1::Status, screen: &Screen) -> Vec<Fault> {
-    let now = s.answered_at;
-    let out: Vec<Fault> = s
-        .watching
+    s.conditions
         .iter()
-        .flat_map(|w| &w.failed)
-        .map(|f| {
-            let fault = Fault::new(format!(
-                "The watcher's latest {} failed {}",
-                crate::watch::failed_words(&f.what),
-                screen.time(f.at, now)
-            ))
-            .said(Some(&Said::given(&f.detail_text).quoted()), Cut::End);
-            match f.what == crate::watch::FULL_CHECK {
-                true => fault.run("immunity run"),
-                false => fault,
+        .filter(|c| with_causes || c.not_covered_id.is_none())
+        .map(|c| format_condition(s, c, screen))
+        .collect()
+}
+
+/// Format one `Condition` into a terminal/page line, keeping the present sentences with their
+/// times and counts built from the reason and the message's fields.
+fn format_condition(s: &v1::Status, c: &v1::Condition, screen: &Screen) -> Fault {
+    use crate::headline::reason;
+    let now = s.answered_at;
+    let passing = crate::headline::is_passing(c);
+    let command = command_of(c.recovery.as_deref());
+    if let Some(id) = c.not_covered_id.as_deref()
+        && let Some(u) = s.not_covered.iter().find(|u| u.id == id)
+    {
+        let mut fault = cause_fault(u).of(Of::Cause);
+        fault.activity = passing;
+        fault.command = command;
+        return fault;
+    }
+    let mut not_live = false;
+    let mut of = Of::State;
+    let words = match c.reason.as_str() {
+        reason::CHECK_DIED => match &s.last_run {
+            Some(l) => {
+                let tail = stage_words(l.stopped_in)
+                    .map(|where_| format!(" (last noted: {where_})"))
+                    .unwrap_or_default();
+                format!(
+                    "The check started {} did not finish{tail}",
+                    screen.time(l.started_at, now)
+                )
             }
-        })
-        .collect();
-    // Every sentence of the watcher is its case's (`watch::case`), as on the pages.
-    use crate::watch::Case;
-    let fault = match crate::watch::case(s) {
-        // Each failure that stands is said above.
-        Case::Live | Case::LiveFailed | Case::Failing => return out,
-        Case::Restarting => Fault::new(sentence(crate::watch::RESTARTING_WORDS)),
-        Case::Starting => Fault::new(sentence(crate::watch::STARTING_WORDS)),
-        Case::OffNotByCommand { on, job } => Fault::new(match job {
-            Some(false) => format!(
-                "Immunity Core is off: its job, turned on {}, is gone, and immunity off did not turn it off",
-                screen.time(on, now)
-            ),
-            Some(true) => format!(
-                "Immunity Core is off: its job, turned on {}, is in place and not running, and immunity off did not turn it off",
-                screen.time(on, now)
-            ),
-            None => format!(
-                "Immunity Core is off: turned on {}, and immunity off did not turn it off",
-                screen.time(on, now)
-            ),
-        })
-        .run("immunity on"),
-        Case::OffByCommand { off } => Fault::new(format!(
-            "Immunity Core is off: turned off {} with immunity off",
-            screen.time(off, now)
-        ))
-        .run("immunity on"),
-        // Read from the property list alone: whether launchd has the job is not asked.
-        Case::JobInPlace => {
-            Fault::new("The watcher is not running: its login job is in place").run("immunity on")
+            None => c.words.clone(),
+        },
+        reason::WATCHER_FAILED => match c.since_at {
+            Some(at) => format!("{} {}", c.words, screen.time(at, now)),
+            None => c.words.clone(),
+        },
+        reason::WATCHER_OFF => {
+            not_live = true;
+            match crate::watch::case(s) {
+                crate::watch::Case::OffNotByCommand { on, job } => match job {
+                    Some(false) => format!(
+                        "Immunity Core is off: its job, turned on {}, is gone, and immunity off did not turn it off",
+                        screen.time(on, now)
+                    ),
+                    Some(true) => format!(
+                        "Immunity Core is off: its job, turned on {}, is in place and not running, and immunity off did not turn it off",
+                        screen.time(on, now)
+                    ),
+                    None => format!(
+                        "Immunity Core is off: turned on {}, and immunity off did not turn it off",
+                        screen.time(on, now)
+                    ),
+                },
+                _ => c.words.clone(),
+            }
         }
-        Case::NotInstalled | Case::NoWatcher => {
-            Fault::new("No watcher runs: changes are seen only at a check you run").run("immunity on")
+        reason::TURNED_OFF => {
+            not_live = true;
+            match c.since_at {
+                Some(off) => format!(
+                    "Immunity Core is off: turned off {} with immunity off",
+                    screen.time(off, now)
+                ),
+                None => c.words.clone(),
+            }
         }
+        reason::WATCHER_RESTARTING | reason::WATCHER_STARTING => {
+            not_live = true;
+            c.words.clone()
+        }
+        reason::COLLECTOR_REFUSED
+        | reason::COLLECTOR_NOT_RECORDING
+        | reason::EVENTS_LOST_SINCE_CHECK
+        | reason::EVALUATOR_FAILED
+        | reason::DOWNLOAD_FAILED
+        | reason::READING_FAILED => {
+            of = Of::Reading;
+            c.words.clone()
+        }
+        _ => c.words.clone(),
     };
-    vec![Fault {
-        not_live: true,
-        ..fault
-    }]
-}
-
-/// The event level when it is installed and records nothing, unless a cause of `not_covered`
-/// says so (`said_by_cause`); or, while it records, what it lost since the latest full check, by
-/// the counts the message gives. Not installed is a limit and says nothing.
-fn event_faults(l: &v1::EventLevel, said_by_cause: bool) -> Vec<Fault> {
-    use v1::CollectorState as C;
-    match C::try_from(l.state) {
-        Ok(C::NotInstalled) => return Vec::new(),
-        Ok(C::Running) => {}
-        _ if said_by_cause => return Vec::new(),
-        _ => {
-            let state = l.in_words.as_ref().map_or("", |w| w.state.as_str());
-            let state = if state.is_empty() {
-                "not running"
-            } else {
-                state
-            };
-            let said = (l.said_text.as_deref().or(l.reason_text.as_deref()))
-                .map(|t| Said::given(t).quoted());
-            return vec![
-                Fault::new(format!("Program starts are not seen; event level: {state}"))
-                    .said(said.as_deref(), Cut::End)
-                    .of(Of::Reading),
-            ];
-        }
-    }
-    // Each loss since the latest full check, which a check that finishes reads past.
-    let since = |s: &Option<v1::Span>| s.as_ref().map_or(0, |s| s.since_check);
-    let file_events = l.file_events.as_ref().filter(|f| f.collected);
-    let unreadable = l.unreadable_lines.unwrap_or_default();
-    let counted =
-        |n: u64, one: &str, many: &str| format!("{} since the latest check", count(n, one, many));
-    let restarted = |n: u64, what: &str, after: &str| {
-        format!("{what} {} since the latest check{after}", times(n))
-    };
-    let losses = [
-        (
-            since(&l.lost),
-            counted(
-                since(&l.lost),
-                "program start was missed",
-                "program starts were missed",
-            ),
-        ),
-        (
-            since(&l.unknown_losses),
-            restarted(
-                since(&l.unknown_losses),
-                "The collector restarted",
-                ", and program starts in those moments were not seen",
-            ),
-        ),
-        (
-            unreadable.since_check,
-            counted(
-                unreadable.since_check,
-                "line of the event log could not be read",
-                "lines of the event log could not be read",
-            ),
-        ),
-        (
-            since(&l.files_removed_unread),
-            counted(
-                since(&l.files_removed_unread),
-                "file of the event log was deleted before it was read",
-                "files of the event log were deleted before they were read",
-            ),
-        ),
-        (
-            file_events.map_or(0, |f| since(&f.lost) + since(&f.unreadable_events)),
-            counted(
-                file_events.map_or(0, |f| since(&f.lost) + since(&f.unreadable_events)),
-                "file event was missed",
-                "file events were missed",
-            ),
-        ),
-        (
-            file_events.map_or(0, |f| since(&f.unknown_losses)),
-            restarted(
-                file_events.map_or(0, |f| since(&f.unknown_losses)),
-                "The numbering of file events started again",
-                "",
-            ),
-        ),
-    ];
-    let mut out: Vec<Fault> = losses
-        .into_iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(_, said)| Fault::new(said).run("immunity run").of(Of::Reading))
-        .collect();
-    if let Some(f) = evaluator_fault(l) {
-        out.push(f);
-    }
-    out
-}
-
-/// The evaluator while the event level runs and the evaluator is not current: routine delay
-/// (`store_held`, `catching_up`) reads as activity (`…`), and the rest as faults (`!`). No
-/// sentence tells anyone to run something.
-fn evaluator_fault(l: &v1::EventLevel) -> Option<Fault> {
-    use v1::{BehindReason as Why, EvaluatorState as State};
-    let state = l.evaluator_state?;
-    match State::try_from(state) {
-        Ok(State::Current) => None,
-        Ok(State::Behind) => {
-            let (words, activity) = match l.evaluator_behind.and_then(|b| Why::try_from(b).ok()) {
-                Some(Why::StoreHeld) => (
-                    "A check is running and events wait for it to finish".to_string(),
-                    true,
-                ),
-                Some(Why::CatchingUp) => (
-                    sentence(crate::lists::behind_reason(Why::CatchingUp as i32)),
-                    true,
-                ),
-                Some(Why::NoWatcher) => (
-                    sentence(crate::lists::behind_reason(Why::NoWatcher as i32)),
-                    false,
-                ),
-                Some(Why::NotAdvancing) => (
-                    sentence(crate::lists::behind_reason(Why::NotAdvancing as i32)),
-                    false,
-                ),
-                _ => (
-                    "The evaluator is behind for a reason this version cannot judge".to_string(),
-                    false,
-                ),
-            };
-            Some(Fault {
-                activity,
-                ..Fault::new(words)
-            })
-        }
-        Ok(State::Failed) => {
-            let said = l
-                .evaluator_reason_text
-                .as_deref()
-                .map(|t| Said::given(t).quoted());
-            Some(
-                Fault::new("The event log could not be read")
-                    .said(said.as_deref(), Cut::End)
-                    .of(Of::Reading),
-            )
-        }
-        _ => Some(Fault::new(
-            "The evaluator is in a state this version cannot judge",
-        )),
+    let said = c.said_text.as_deref().map(|t| Said::given(t).quoted());
+    Fault {
+        activity: passing,
+        not_live,
+        of,
+        command,
+        ..Fault::new(words).said(said.as_deref(), Cut::End)
     }
 }
 
@@ -1013,7 +792,7 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
             Some(format!("turned off {}", screen.time(at, now))),
         )
     } else if s.running && !finished {
-        state = stage(s, screen).map(|said| (sentence(&said), None));
+        state = stage(s, screen).map(|said| (crate::headline::sentence(&said), None));
         (
             "… The first check is running".to_string(),
             YELLOW.bold(),
@@ -1043,7 +822,7 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
                 .stale_reason
                 .as_deref()
                 .unwrap_or("the core does not say why");
-            Some((sentence(why), Some("immunity run")))
+            Some((crate::headline::sentence(why), Some("immunity run")))
         });
         let since = m
             .checked_at
@@ -1057,6 +836,13 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
         (
             "✓ Nothing needs a look".to_string(),
             GREEN.bold(),
+            checking(checked(screen, s)),
+        )
+    } else if headline == Ok(H::CatchingUp) {
+        (
+            "… Nothing needed a look at the latest check, and Immunity Core is catching up"
+                .to_string(),
+            BOLD,
             checking(checked(screen, s)),
         )
     } else if headline == Ok(H::InPart) {
@@ -1083,7 +869,7 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
         crate::watch::case(s),
         crate::watch::Case::Live | crate::watch::Case::LiveFailed
     );
-    let calm = said.starts_with('✓');
+    let calm = said.starts_with('✓') || headline == Ok(H::CatchingUp);
     if state.is_none() && live && (findings || calm) {
         let projects = s.estate.as_ref().map_or(0, |e| e.checkouts);
         let what = match projects {
@@ -3646,6 +3432,26 @@ pub(crate) mod tests {
         out
     }
 
+    /// Both standing (`!`) and passing (`…`) condition lines of the default status of `s` in a pipe.
+    fn condition_lines_of(text: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for l in text.lines().map(visible) {
+            if l.starts_with("  ! ") || l.starts_with("  … ") {
+                out.push(l.trim().to_string());
+            } else if l.starts_with("    ")
+                && let Some(last) = out.last_mut()
+            {
+                last.push(' ');
+                last.push_str(l.trim());
+            }
+        }
+        out
+    }
+
+    fn conditions_in(s: &v1::Status) -> Vec<String> {
+        condition_lines_of(&status(s, &Screen::pipe(), false))
+    }
+
     /// The fault lines of the default status of `s` in a pipe.
     fn faults_in(s: &v1::Status) -> Vec<String> {
         fault_lines_of(&status(s, &Screen::pipe(), false))
@@ -3718,7 +3524,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_check_that_died_is_a_fault_line_with_the_command_that_runs_one() {
+    fn a_check_that_died_is_passing_with_a_live_watcher_and_standing_without_one() {
         let mut s = calm_status();
         s.last_run = Some(v1::CheckMark {
             id: "run-3".to_string(),
@@ -3726,17 +3532,30 @@ pub(crate) mod tests {
             finished_at: None,
             ..Default::default()
         });
-        let said = format!(
+        let passing = format!(
+            "… The check started {} did not finish   immunity run",
+            view::utc(NOW - 600)
+        );
+        assert_eq!(conditions_in(&s), [passing]);
+        assert!(status(&s, &Screen::pipe(), false).starts_with(
+            "… Nothing needed a look at the latest check, and Immunity Core is catching up"
+        ));
+        // Without a live watcher it stands (`!`) and holds the headline in part.
+        let mut off = s.clone();
+        off.watching = None;
+        off.this_mac.as_mut().unwrap().live = false;
+        let standing = format!(
             "! The check started {} did not finish   immunity run",
             view::utc(NOW - 600)
         );
-        assert_eq!(faults_in(&s), [said]);
+        assert_eq!(faults_in(&off)[0], standing);
         assert!(
-            status(&s, &Screen::pipe(), false).starts_with("✓ No finding is open in what was read")
+            status(&off, &Screen::pipe(), false)
+                .starts_with("✓ No finding is open in what was read")
         );
         // While it runs, it has not died: the headline says it is checking now.
         s.running = true;
-        assert!(faults_in(&s).is_empty());
+        assert!(conditions_in(&s).is_empty());
         assert!(
             status(&s, &Screen::terminal(80, false), false)
                 .lines()
@@ -3757,13 +3576,19 @@ pub(crate) mod tests {
             text,
             "? Not checked for 3 h\n  The latest full check finished more than 2 hours ago              immunity run\n"
         );
-        // With no watcher, the watcher is the reason, said once.
+        // With no watcher, or one restarting or starting, the watcher is the reason, said once.
         s.watching = None;
         s.this_mac.as_mut().unwrap().live = false;
         let text = status(&s, &Screen::terminal(80, false), false);
         assert_eq!(
             text,
             "? Not checked for 3 h\n  No watcher runs: changes are seen only at a check you run          immunity on\n"
+        );
+        s.watcher_restarting_since_at = Some(NOW - 10);
+        let text = status(&s, &Screen::terminal(80, false), false);
+        assert_eq!(
+            text,
+            "? Not checked for 3 h\n  The watcher is restarting on a new core\n"
         );
         assert!(!text.contains('✓'));
         // Yellow on a screen with colour.
@@ -3795,8 +3620,14 @@ pub(crate) mod tests {
             )]
         );
         assert_eq!(
-            not_running(|s| s.watcher_restarting_since_at = Some(NOW - 5)),
-            ["! The watcher is restarting on a new core"]
+            {
+                let mut s = calm_status();
+                s.watching = None;
+                s.this_mac.as_mut().unwrap().live = false;
+                s.watcher_restarting_since_at = Some(NOW - 5);
+                conditions_in(&s)
+            },
+            ["… The watcher is restarting on a new core"]
         );
         // Gone after `immunity on`, by something other than `immunity off`.
         assert_eq!(
@@ -3809,12 +3640,12 @@ pub(crate) mod tests {
                 view::utc(NOW - 60)
             )]
         );
-        // A watcher that holds the store and has not read yet.
+        // A watcher that holds the store and has not read yet: passing (`…`).
         let mut s = calm_status();
         s.this_mac.as_mut().unwrap().live = false;
         assert_eq!(
-            faults_in(&s),
-            ["! A watcher runs and has not completed its first reading"]
+            conditions_in(&s),
+            ["… A watcher runs and has not completed its first reading"]
         );
         // Live, as the message says, but no watcher holds the store: not live.
         let mut s = calm_status();
@@ -3828,7 +3659,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn each_failure_of_the_watcher_is_a_fault_line_with_when_and_what_it_said() {
+    fn a_watcher_failure_of_a_full_check_is_passing_and_any_other_stands_with_when_and_what_it_said()
+     {
         let mut s = calm_status();
         s.this_mac.as_mut().unwrap().live = false;
         s.watching.as_mut().unwrap().failed = vec![
@@ -3844,14 +3676,14 @@ pub(crate) mod tests {
             },
         ];
         assert_eq!(
-            faults_in(&s),
+            conditions_in(&s),
             [
                 format!(
-                    "! The watcher's latest full check failed {}: \"the store was busy\"   immunity run",
+                    "… The watcher's latest full check failed {}: \"the store was busy\"   immunity run",
                     view::utc(NOW - 3600)
                 ),
                 format!(
-                    "! The watcher's latest reading of the watched places failed {}: \"could not be read: {LONG}\"",
+                    "! The watcher's latest reading of the watched places failed {}: \"could not be read: {LONG}\"   immunity on",
                     view::utc(NOW - 120)
                 ),
             ]
@@ -3859,14 +3691,20 @@ pub(crate) mod tests {
         // On a terminal what the source said is cut to a line, from its start, and the time is
         // how long ago.
         let text = status(&s, &Screen::terminal(80, false), false);
-        let lines = fault_lines_of(&text);
+        let lines = condition_lines_of(&text);
         assert!(
             lines[0].starts_with(
-                "! The watcher's latest full check failed 1 h ago: \"the store was busy\""
+                "… The watcher's latest full check failed 1 h ago: \"the store was busy\""
             ) && lines[0].ends_with("immunity run"),
             "{text}"
         );
-        assert!(lines[1].ends_with("…\"") && !text.contains(LONG), "{text}");
+        assert!(
+            lines[1].starts_with("! ")
+                && lines[1].contains("…\"")
+                && lines[1].ends_with("immunity on")
+                && !text.contains(LONG),
+            "{text}"
+        );
     }
 
     #[test]
@@ -3944,13 +3782,13 @@ pub(crate) mod tests {
         s.watcher_restarting_since_at = Some(NOW - 30);
         let text = super::status(&s, &Screen::pipe(), false);
         assert!(fault_lines_of(&text).is_empty(), "{text}");
-        // With none on the store, the restart is the case.
+        // With none on the store, the restart is the case: passing (`…`).
         s.this_mac.as_mut().unwrap().live = false;
         s.watching = None;
-        let text = super::status(&s, &Screen::pipe(), false);
+        let text = status(&s, &Screen::pipe(), false);
         assert_eq!(
-            fault_lines_of(&text),
-            ["! The watcher is restarting on a new core"],
+            condition_lines_of(&text),
+            ["… The watcher is restarting on a new core"],
             "{text}"
         );
     }
@@ -4025,14 +3863,19 @@ pub(crate) mod tests {
     fn in_part_never_shows_a_bare_check_mark_unless_only_a_limit_the_design_accepts_holds_it() {
         let line = ["! Something was not read in full   immunity status --coverage"];
         let pipe = |s: &v1::Status| super::status(s, &Screen::pipe(), false);
-        // This Mac watched in part with nothing else to say it.
+        // This Mac watched in part with nothing else to say it: gets a `reading_failed` condition.
         let mut in_part = calm_status();
         in_part.this_mac.as_mut().unwrap().state = v1::ThisMacState::WatchedInPart as i32;
         let s = crate::headline::headed(in_part);
         assert_eq!(s.headline, v1::Headline::InPart as i32);
         assert!(pipe(&s).starts_with("✓ No finding is open in what was read"));
-        assert_eq!(fault_lines_of(&pipe(&s)), line, "{}", pipe(&s));
-        // A reason, or a state of this Mac, this build does not know.
+        assert_eq!(
+            fault_lines_of(&pipe(&s)),
+            ["! Something on this Mac was not read in full   immunity run"],
+            "{}",
+            pipe(&s)
+        );
+        // A reason, or a state of this Mac, this build does not know, with no conditions.
         let mut s = calm_status();
         s.headline = v1::Headline::InPart as i32;
         s.headline_because = vec![99];
@@ -4041,17 +3884,20 @@ pub(crate) mod tests {
         s.this_mac.as_mut().unwrap().state = 99;
         assert_eq!(fault_lines_of(&pipe(&s)), line);
         // Readings counted as failed and machines not reached with no fault that names them, as
-        // the core heads it: in part, and the one line.
+        // the core heads it: in part, with a `reading_failed` condition.
         let mut s = calm_status();
         let c = s.coverage.as_mut().unwrap();
         (c.failed, c.unreached_total) = (3, 2);
         let s = crate::headline::headed(s);
         assert_eq!(s.headline, v1::Headline::InPart as i32);
-        assert_eq!(fault_lines_of(&pipe(&s)), line, "{}", pipe(&s));
-        // Deleted unread as well as by the cap: said as its own fault, not as unexplained.
+        assert_eq!(
+            fault_lines_of(&pipe(&s)),
+            ["! A reading failed at the last check   immunity run"],
+            "{}",
+            pipe(&s)
+        );
+        // Deleted unread as well as by the cap: said as a passing `events_lost_since_check` line.
         let mut s = calm_status();
-        s.headline = v1::Headline::InPart as i32;
-        s.headline_because = vec![v1::HeadlineBecause::ThisMac as i32];
         let span = Some(v1::Span {
             since_check: 1,
             last_day: 1,
@@ -4062,10 +3908,12 @@ pub(crate) mod tests {
             files_removed_unread: span,
             ..Default::default()
         });
+        let s = crate::headline::headed(s);
+        assert_eq!(s.headline, v1::Headline::CatchingUp as i32);
         assert_eq!(
-            fault_lines_of(&pipe(&s)),
+            condition_lines_of(&pipe(&s)),
             [
-                "! 1 file of the event log was deleted before it was read since the latest check   immunity run"
+                "… 1 file of the event log was deleted before it was read since the latest check   immunity run"
             ]
         );
     }
@@ -4103,6 +3951,23 @@ pub(crate) mod tests {
         s.not_covered.push(v1::Uncovered {
             scope: "this_mac".to_string(),
             ..uncovered(
+                "not-permitted",
+                "you",
+                false,
+                "1 file could not be opened.",
+                &[("~/a", None)],
+            )
+        });
+        let s = crate::headline::headed(s);
+        assert_eq!(
+            condition_lines_of(&super::status(&s, &Screen::pipe(), false)),
+            [r#"! Could not read: "~/a"   immunity run"#]
+        );
+        // A cause nobody can act on says itself as passing (`…`), with no fallback line.
+        let mut s = status(&[m, B::NotCovered as i32]);
+        s.not_covered.push(v1::Uncovered {
+            scope: "this_mac".to_string(),
+            ..uncovered(
                 "could-not-read",
                 "nothing",
                 false,
@@ -4110,9 +3975,10 @@ pub(crate) mod tests {
                 &[("~/a", None)],
             )
         });
+        let s = crate::headline::headed(s);
         assert_eq!(
-            fault_lines_of(&super::status(&s, &Screen::pipe(), false)),
-            [r#"! Could not read: "~/a""#]
+            condition_lines_of(&super::status(&s, &Screen::pipe(), false)),
+            [r#"… Could not read: "~/a"   immunity run"#]
         );
     }
 
@@ -4164,7 +4030,7 @@ pub(crate) mod tests {
         assert_eq!(
             faults_in(&s),
             [
-                "! 3 of your servers were not checked last time: \"staging-api\"; \"db-2\", and 1 more"
+                "! 3 of your servers were not checked last time: \"staging-api\"; \"db-2\", and 1 more   immunity run"
             ]
         );
     }
@@ -4258,23 +4124,15 @@ pub(crate) mod tests {
         });
         let run = "   immunity run";
         assert_eq!(
-            faults_in(&s),
-            [
-                format!("! 3 program starts were missed since the latest check{run}"),
-                format!(
-                    "! The collector restarted once since the latest check, and program starts in those moments were not seen{run}"
-                ),
-                format!(
-                    "! 1,234,567 lines of the event log could not be read since the latest check{run}"
-                ),
-                format!(
-                    "! 2 files of the event log were deleted before they were read since the latest check{run}"
-                ),
-                format!("! 5 file events were missed since the latest check{run}"),
-                format!(
-                    "! The numbering of file events started again twice since the latest check{run}"
-                ),
-            ]
+            conditions_in(&s),
+            [format!(
+                "… 3 program starts were missed since the latest check; \
+                 The collector restarted once since the latest check, and program starts in those moments were not seen; \
+                 1,234,567 lines of the event log could not be read since the latest check; \
+                 2 files of the event log were deleted before they were read since the latest check; \
+                 5 file events were missed since the latest check; \
+                 The numbering of file events started again twice since the latest check{run}"
+            )]
         );
         // Losses of the last day that a finished check has covered, a line that could not be
         // read among them, files the cap deleted once they were read, and file events not
@@ -4290,21 +4148,22 @@ pub(crate) mod tests {
             }),
             ..running
         });
-        assert!(faults_in(&s).is_empty(), "{:?}", faults_in(&s));
-        // The same line read since the latest check is said, with what ends it.
+        assert!(conditions_in(&s).is_empty(), "{:?}", conditions_in(&s));
+        // The same line read since the latest check is said as a passing condition, with what ends it.
         if let Some(l) = s.event_level.as_mut() {
             l.unreadable_lines = span(1, 1);
         }
         assert_eq!(
-            faults_in(&s),
+            conditions_in(&s),
             [format!(
-                "! 1 line of the event log could not be read since the latest check{run}"
+                "… 1 line of the event log could not be read since the latest check{run}"
             )]
         );
     }
 
     #[test]
-    fn every_cause_with_fault_is_a_fault_line_whoever_can_fix_it_and_a_limit_never_is() {
+    fn every_cause_with_fault_is_standing_when_you_can_fix_it_and_passing_otherwise_and_a_limit_never_is()
+     {
         let screen = Screen::terminal(400, true);
         // Every cause the core can raise, alone in that status, a fault and a limit, whatever its
         // class, and a class this build does not know, or none.
@@ -4326,18 +4185,34 @@ pub(crate) mod tests {
             )
         });
         for u in causes.chain([later(0), later(99)]) {
+            let standing = u.who == crate::covered::YOU;
             for fault in [true, false] {
                 let mut s = calm_status();
                 s.not_covered.push(v1::Uncovered { fault, ..u.clone() });
-                let faults = faults_in(&s);
-                match fault {
-                    true => assert_eq!(faults, [format!("! {}", unstopped(&u.title))], "{}", u.id),
-                    false => assert!(faults.is_empty(), "{}: {faults:?}", u.id),
+                let lines = conditions_in(&s);
+                match (fault, standing) {
+                    (true, true) => assert_eq!(
+                        lines,
+                        [format!("! {}   immunity run", unstopped(&u.title))],
+                        "{}",
+                        u.id
+                    ),
+                    (true, false) => assert_eq!(
+                        lines,
+                        [format!("… {}   immunity run", unstopped(&u.title))],
+                        "{}",
+                        u.id
+                    ),
+                    (false, _) => assert!(lines.is_empty(), "{}: {lines:?}", u.id),
                 }
-                // The headline stays as the status's rule has it: a fault holds it in part.
-                let head = match fault {
-                    true => "\u{1b}[1;33m✓ No finding is open in what was read",
-                    false => "\u{1b}[1;32m✓ Nothing needs a look",
+                // The headline stays as the status's rule has it: a standing fault holds it in
+                // part, a passing one in catching up, and a limit leaves it calm.
+                let head = match (fault, standing) {
+                    (true, true) => "\u{1b}[1;33m✓ No finding is open in what was read",
+                    (true, false) => {
+                        "\u{1b}[1m… Nothing needed a look at the latest check, and Immunity Core is catching up"
+                    }
+                    (false, _) => "\u{1b}[1;32m✓ Nothing needs a look",
                 };
                 assert!(status(&s, &screen, false).starts_with(head), "{}", u.id);
                 // In the full account a fault is red and a limit is not.
@@ -4379,34 +4254,36 @@ pub(crate) mod tests {
         };
         s.not_covered = vec![one, many];
         assert_eq!(
-            faults_in(&s),
+            conditions_in(&s),
             [
                 r#"! Could not read: "~/Library/LaunchAgents/com.example.sync.plist": "Permission denied" If they are yours, make them readable again."#,
                 // A name holding ", " never passes for two; only the person's own advice is said.
-                r#"! Could not read: "~/a, b", "~/.zshrc", and 1,234,565 more"#,
+                r#"… Could not read: "~/a, b", "~/.zshrc", and 1,234,565 more   immunity run"#,
             ]
         );
         // Where a source said why of one, each name has what its source said after it.
         s.not_covered[1].examples[1].reason_text = Some("Is a directory".to_string());
         assert_eq!(
-            faults_in(&s)[1],
-            r#"! Could not read: "~/a, b"; "~/.zshrc": "Is a directory", and 1,234,565 more"#
+            conditions_in(&s)[1],
+            r#"… Could not read: "~/a, b"; "~/.zshrc": "Is a directory", and 1,234,565 more   immunity run"#
         );
         // On a terminal a long path is cut in its middle, and the count of the rest is whole.
         s.not_covered[1].examples_text = vec![format!("{LONG}/poetry.lock")];
         s.not_covered[1].examples.clear();
         let text = status(&s, &Screen::terminal(60, false), false);
-        let line = &fault_lines_of(&text)[1];
+        let line = &condition_lines_of(&text)[1];
         assert!(
-            line.contains('…') && line.ends_with(".lock\", and 1,234,566 more"),
+            line.starts_with("… ")
+                && line.contains(".lock\", and 1,234,566 more")
+                && line.ends_with("immunity run"),
             "{text}"
         );
     }
 
     #[test]
-    fn a_failed_download_is_a_fault_line_only_while_its_data_is_not_current() {
+    fn a_failed_download_is_a_passing_condition_only_while_its_data_is_not_current() {
         let mut s = calm_status();
-        assert!(faults_in(&s).is_empty());
+        assert!(conditions_in(&s).is_empty());
         let feed =
             |ecosystem: &str, outcome: v1::FeedOutcome, read_at: Option<i64>| v1::FeedState {
                 source: format!("osv-{ecosystem}"),
@@ -4429,29 +4306,33 @@ pub(crate) mod tests {
         let freshness = &mut s.vulnerabilities.as_mut().unwrap().feeds;
         freshness.push(fresh("osv-npm", true));
         s.threats.as_mut().unwrap().outcome = v1::FeedOutcome::Failed as i32;
-        assert!(faults_in(&s).is_empty(), "{:?}", faults_in(&s));
-        // A feed whose data is not current is a fault, judged by its own freshness alone.
+        assert!(conditions_in(&s).is_empty(), "{:?}", conditions_in(&s));
+        // A feed whose data is not current is a passing condition, judged by its own freshness
+        // alone, and keeps the headline in catching up, never calm.
         let feeds = &mut s.vulnerability_data.as_mut().unwrap().feeds;
         feeds.push(feed("PyPI", v1::FeedOutcome::Failed, Some(CHECKED - 3600)));
         let freshness = &mut s.vulnerabilities.as_mut().unwrap().feeds;
         freshness.push(fresh("osv-PyPI", false));
         assert_eq!(
-            faults_in(&s),
+            conditions_in(&s),
             [
-                "! OSV data for PyPI not downloaded at the last check, the data read before is not current"
+                "… OSV data for PyPI not downloaded at the last check, the data read before is not current   immunity run"
             ]
         );
-        // Once npm's data is not current, its download is a fault too. So is a feed the status
-        // gives no freshness for, here one never read; an outcome this build does not know is a
-        // failure.
+        assert!(status(&s, &Screen::pipe(), false).starts_with(
+            "… Nothing needed a look at the latest check, and Immunity Core is catching up"
+        ));
+        // Once npm's data is not current, its download is a passing condition too. So is a feed
+        // the status gives no freshness for, here one never read; an outcome this build does not
+        // know is a failure.
         s.vulnerabilities.as_mut().unwrap().feeds[0].current = false;
         let feeds = &mut s.vulnerability_data.as_mut().unwrap().feeds;
         feeds.push(feed("crates.io", v1::FeedOutcome::Unspecified, None));
         assert_eq!(
-            faults_in(&s),
+            conditions_in(&s),
             [
-                "! OSV data for npm, PyPI not downloaded at the last check, the data read before is not current",
-                "! OSV data for crates.io not downloaded, nothing of it is known yet",
+                "… OSV data for npm, PyPI not downloaded at the last check, the data read before is not current   immunity run",
+                "… OSV data for crates.io not downloaded, nothing of it is known yet   immunity run",
             ]
         );
         // As the core gives them, with the causes that say the same: each said once.
@@ -4470,18 +4351,18 @@ pub(crate) mod tests {
             &[],
         ));
         assert_eq!(
-            faults_in(&s),
+            conditions_in(&s),
             [
-                "! The list of vulnerabilities attackers are using could not be downloaded since the first check",
-                "! The list of known vulnerabilities could not be updated since the first check",
-                "! OSV data for npm, PyPI not downloaded at the last check, the data read before is not current",
+                "… The list of vulnerabilities attackers are using could not be downloaded since the first check   immunity run",
+                "… The list of known vulnerabilities could not be updated since the first check   immunity run",
+                "… OSV data for npm, PyPI not downloaded at the last check, the data read before is not current   immunity run",
             ]
         );
         // What was read whole, or never asked for, is no failure.
         let mut s = calm_status();
         let feeds = &mut s.vulnerability_data.as_mut().unwrap().feeds;
         feeds.push(feed("PyPI", v1::FeedOutcome::NeverRead, None));
-        assert!(faults_in(&s).is_empty());
+        assert!(conditions_in(&s).is_empty());
     }
 
     #[test]
@@ -4495,6 +4376,21 @@ pub(crate) mod tests {
                 .to_string()
         };
         assert!(first(&calm_status()).starts_with("\u{1b}[1;32m✓ Nothing needs a look\u{1b}[0m"));
+        // Catching up: `…` with no colour of alarm, and never calm's words.
+        let mut s = calm_status();
+        s.this_mac.as_mut().unwrap().live = false;
+        assert_eq!(
+            crate::headline::headed(s.clone()).headline,
+            v1::Headline::CatchingUp as i32
+        );
+        assert!(
+            first(&s).starts_with(
+                "\u{1b}[1m… Nothing needed a look at the latest check, and Immunity Core is catching up\u{1b}[0m"
+            ),
+            "{}",
+            first(&s)
+        );
+        assert!(!status(&s, &screen, false).contains("Nothing needs a look"));
         // In part: the claim is only of what was read, in yellow, and never calm's words.
         let mut s = calm_status();
         s.coverage.as_mut().unwrap().unreached_total = 1;
@@ -4672,7 +4568,7 @@ pub(crate) mod tests {
         let narrow = status(&s, &Screen::terminal(50, false), false);
         assert!(
             narrow.ends_with(&format!(
-                "  ! The check started 10 min ago did not finish\n{}immunity run\n",
+                "  … The check started 10 min ago did not finish\n{}immunity run\n",
                 " ".repeat(38)
             )),
             "{narrow}"
@@ -5083,36 +4979,36 @@ pub(crate) mod tests {
                 stopped_in_since: stopped_in.map(|_| NOW - 500),
             });
             let text = status(&s, &Screen::pipe(), false);
-            fault_lines_of(&text).into_iter().next().unwrap()
+            condition_lines_of(&text).into_iter().next().unwrap()
         };
         assert_eq!(
             check_line(None),
-            format!("! The check started {when} did not finish   immunity run")
+            format!("… The check started {when} did not finish   immunity run")
         );
         assert_eq!(
             check_line(Some(v1::CheckStage::Unspecified as i32)),
-            format!("! The check started {when} did not finish   immunity run")
+            format!("… The check started {when} did not finish   immunity run")
         );
         assert_eq!(
             check_line(Some(99)),
-            format!("! The check started {when} did not finish   immunity run")
+            format!("… The check started {when} did not finish   immunity run")
         );
         assert_eq!(
             check_line(Some(v1::CheckStage::Lockfiles as i32)),
             format!(
-                "! The check started {when} did not finish (last noted: reading lockfiles)   immunity run"
+                "… The check started {when} did not finish (last noted: reading lockfiles)   immunity run"
             )
         );
         assert_eq!(
             check_line(Some(v1::CheckStage::Events as i32)),
             format!(
-                "! The check started {when} did not finish (last noted: reading events)   immunity run"
+                "… The check started {when} did not finish (last noted: reading events)   immunity run"
             )
         );
     }
 
     #[test]
-    fn evaluator_delay_reads_as_activity_and_faults_read_as_faults_with_no_command() {
+    fn evaluator_delay_reads_as_activity_and_faults_read_as_faults_with_their_recovery_command() {
         use v1::{BehindReason as Why, CollectorState as C, EvaluatorState as State};
         let with = |state: i32, behind: Option<i32>, reason: Option<&str>| {
             let mut s = calm_status();
@@ -5133,7 +5029,8 @@ pub(crate) mod tests {
         );
         assert!(cur.starts_with("✓ Nothing needs a look"), "{cur}");
         assert!(!cur.contains("  !") && !cur.contains("  …"), "{cur}");
-        // Routine delay (`store_held`, `catching_up`) reads with `…`, never `!`, and no command.
+        // Routine delay (`store_held`, `catching_up`) reads with `…`, never `!`, no command,
+        // and the catching up headline.
         for (behind, expected) in [
             (
                 Why::StoreHeld,
@@ -5150,40 +5047,153 @@ pub(crate) mod tests {
                 false,
             );
             assert!(
-                text.starts_with("✓ No finding is open in what was read"),
+                text.starts_with(
+                    "… Nothing needed a look at the latest check, and Immunity Core is catching up"
+                ),
                 "{text}"
             );
             assert!(text.lines().any(|l| l == expected), "{text}");
             assert!(fault_lines_of(&text).is_empty(), "{text}");
             assert!(!text.contains("immunity "), "{text}");
         }
-        // Faults (`no_watcher`, `not_advancing`, unknown behind, failed, unknown state) read with
-        // `!` and no command.
+        // Standing faults read with `!` and the command their recovery names.
         for (s, expected) in [
             (
                 with(State::Behind as i32, Some(Why::NoWatcher as i32), None),
-                "! No watcher runs, so lines written since the latest full check are not read",
+                "! No watcher runs, so lines written since the latest full check are not read   immunity on",
             ),
             (
                 with(State::Behind as i32, Some(Why::NotAdvancing as i32), None),
-                "! Lines have waited in the log and the evaluator has not read them",
+                "! Lines have waited in the log and the evaluator has not read them   immunity on",
             ),
             (
                 with(State::Behind as i32, Some(99), None),
-                "! The evaluator is behind for a reason this version cannot judge",
+                "! The evaluator is behind for a reason this version cannot judge   immunity on",
             ),
             (
                 with(State::Failed as i32, None, Some("Permission denied")),
-                "! The event log could not be read: \"Permission denied\"",
+                "! The event log could not be read: \"Permission denied\"   immunity run",
             ),
             (
                 with(99, None, None),
-                "! The evaluator is in a state this version cannot judge",
+                "! The evaluator is in a state this version cannot judge   immunity on",
             ),
         ] {
             let text = status(&s, &Screen::pipe(), false);
             assert_eq!(fault_lines_of(&text), [expected], "{text}");
-            assert!(!text.contains("immunity "), "{text}");
+        }
+    }
+
+    /// The terminal prints exactly one line for each condition, in the message's order, `…` for
+    /// passing and `!` for standing, with the command its recovery names.
+    #[test]
+    fn the_terminal_prints_one_line_per_condition_in_order_with_its_course_mark_and_recovery_command()
+     {
+        use crate::headline::{reason, recovery};
+        let mut s = calm_status();
+        s.headline = v1::Headline::InPart as i32;
+        s.not_covered = vec![v1::Uncovered {
+            id: "not-permitted".to_string(),
+            who: "you".to_string(),
+            title: "1 file could not be opened.".to_string(),
+            advice: "Make it readable again.".to_string(),
+            fault: true,
+            ..Default::default()
+        }];
+        s.conditions = vec![
+            v1::Condition {
+                because: v1::HeadlineBecause::Watcher as i32,
+                reason: reason::WATCHER_STARTING.to_string(),
+                course: v1::Course::Passing as i32,
+                words: "A watcher runs and has not completed its first reading".to_string(),
+                ..Default::default()
+            },
+            v1::Condition {
+                because: v1::HeadlineBecause::LastRun as i32,
+                reason: reason::CHECK_DIED.to_string(),
+                course: v1::Course::Standing as i32,
+                recovery: Some(recovery::CHECK_NOW.to_string()),
+                words: "The latest check did not finish".to_string(),
+                ..Default::default()
+            },
+            v1::Condition {
+                because: v1::HeadlineBecause::ThisMac as i32,
+                reason: reason::EVENTS_LOST_SINCE_CHECK.to_string(),
+                course: v1::Course::Passing as i32,
+                recovery: Some(recovery::CHECK_NOW.to_string()),
+                words: "2 program starts were missed since the latest check".to_string(),
+                ..Default::default()
+            },
+            v1::Condition {
+                because: v1::HeadlineBecause::Evaluator as i32,
+                reason: reason::EVALUATOR_NOT_ADVANCING.to_string(),
+                course: v1::Course::Standing as i32,
+                recovery: Some(recovery::TURN_ON.to_string()),
+                words: "Lines have waited in the log and the evaluator has not read them"
+                    .to_string(),
+                ..Default::default()
+            },
+            v1::Condition {
+                because: v1::HeadlineBecause::NotCovered as i32,
+                reason: reason::NOT_READ.to_string(),
+                course: v1::Course::Standing as i32,
+                recovery: Some(recovery::FOLLOW_ADVICE.to_string()),
+                words: "1 file could not be opened".to_string(),
+                not_covered_id: Some("not-permitted".to_string()),
+                ..Default::default()
+            },
+        ];
+        // Render without re-heading so the message's own order and conditions are checked directly.
+        let text = super::status(&s, &Screen::pipe(), false);
+        assert_eq!(
+            condition_lines_of(&text),
+            [
+                "… A watcher runs and has not completed its first reading",
+                "! The latest check did not finish   immunity run",
+                "… 2 program starts were missed since the latest check   immunity run",
+                "! Lines have waited in the log and the evaluator has not read them   immunity on",
+                "! 1 file could not be opened Make it readable again.",
+            ],
+            "{text}"
+        );
+    }
+
+    /// An unknown `course` value read back (unspecified, a future word in JSON, or an unknown
+    /// protobuf number) is treated as standing (`!`), never as passing (`…`).
+    #[test]
+    fn an_unknown_course_value_read_back_is_treated_as_standing_in_the_terminal() {
+        let mut s = calm_status();
+        s.headline = v1::Headline::InPart as i32;
+        s.conditions = vec![v1::Condition {
+            because: v1::HeadlineBecause::Watcher as i32,
+            reason: "added_later".to_string(),
+            course: v1::Course::Passing as i32,
+            recovery: Some("turn_on".to_string()),
+            words: "A condition added later".to_string(),
+            ..Default::default()
+        }];
+        let mut json: serde_json::Value = serde_json::to_value(&s).unwrap();
+        json["conditions"][0]["course"] = serde_json::json!("added_later_course");
+        let from_json: v1::Status = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            from_json.conditions[0].course,
+            v1::Course::Unspecified as i32
+        );
+        for mut msg in [from_json, s] {
+            if msg.conditions[0].course != v1::Course::Unspecified as i32 {
+                msg.conditions[0].course = 99;
+            }
+            let text = super::status(&msg, &Screen::pipe(), false);
+            assert_eq!(
+                condition_lines_of(&text),
+                ["! A condition added later   immunity on"],
+                "{text}"
+            );
+            assert_eq!(
+                fault_lines_of(&text),
+                ["! A condition added later   immunity on"],
+                "{text}"
+            );
         }
     }
 
@@ -5218,5 +5228,5 @@ pub(crate) mod tests {
     }
 
     /// The JSON of the status above, as this build gives it and gave it before its text changed.
-    const JSON_GOLDEN: &str = r#"{"format":0,"answered_at":1794807960,"store_id":null,"running":false,"store":null,"cannot_judge":[],"rules":null,"watching":{"since_at":null,"last_read_at":null,"failed":[{"what":"read","at":1794807780,"detail_text":"busy"}],"cannot_see":[]},"this_mac":{"state":"watched","live":true,"checked_at":1794807780,"live_read_at":null,"watched":[],"fresh":true,"stale_reason":null,"fresh_for_seconds":0,"id_text":null,"name_text":null,"latest_sample":null},"event_level":null,"not_covered":[{"id":"could-not-read","who":"nothing","scope":"","kind":"","title":"1 thing.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["~/a"],"holds_on":"this_mac","examples":[{"name_text":"~/a","reason_text":null}],"class":"failed","fault":true,"watched_kinds":[]},{"id":"not-understood","who":"nothing","scope":"","kind":"","title":"Some files.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["x.lock"],"holds_on":"this_mac","examples":[{"name_text":"x.lock","reason_text":null}],"class":"no_reader","fault":false,"watched_kinds":[]}],"last_run":null,"last_finished_run":null,"estate":null,"watched":null,"threats":null,"vulnerability_data":null,"vulnerabilities":null,"integrity":null,"no_reader_for":null,"coverage":null,"needs_a_look":{"items":[],"total":0,"urgent_total":0,"by_rule":[],"grouped_total":null,"urgent_grouped_total":null},"answers_note":"","answered_outside_app":null,"statements_outside_app":null,"not_computed":[],"journal_seq":null,"login_job_installed":null,"watcher_restarting_since_at":null,"turned_on_at":null,"turned_off_at":null,"turned_on_latest":null,"check_stage":null,"check_stage_started_at":null,"headline":"in_part","headline_because":["watcher","not_covered"],"history":null}"#;
+    const JSON_GOLDEN: &str = r#"{"format":0,"answered_at":1794807960,"store_id":null,"running":false,"store":null,"cannot_judge":[],"rules":null,"watching":{"since_at":null,"last_read_at":null,"failed":[{"what":"read","at":1794807780,"detail_text":"busy"}],"cannot_see":[]},"this_mac":{"state":"watched","live":true,"checked_at":1794807780,"live_read_at":null,"watched":[],"fresh":true,"stale_reason":null,"fresh_for_seconds":0,"id_text":null,"name_text":null,"latest_sample":null},"event_level":null,"not_covered":[{"id":"could-not-read","who":"nothing","scope":"","kind":"","title":"1 thing.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["~/a"],"holds_on":"this_mac","examples":[{"name_text":"~/a","reason_text":null}],"class":"failed","fault":true,"watched_kinds":[]},{"id":"not-understood","who":"nothing","scope":"","kind":"","title":"Some files.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["x.lock"],"holds_on":"this_mac","examples":[{"name_text":"x.lock","reason_text":null}],"class":"no_reader","fault":false,"watched_kinds":[]}],"last_run":null,"last_finished_run":null,"estate":null,"watched":null,"threats":null,"vulnerability_data":null,"vulnerabilities":null,"integrity":null,"no_reader_for":null,"coverage":null,"needs_a_look":{"items":[],"total":0,"urgent_total":0,"by_rule":[],"grouped_total":null,"urgent_grouped_total":null},"answers_note":"","answered_outside_app":null,"statements_outside_app":null,"not_computed":[],"journal_seq":null,"login_job_installed":null,"watcher_restarting_since_at":null,"turned_on_at":null,"turned_off_at":null,"turned_on_latest":null,"check_stage":null,"check_stage_started_at":null,"headline":"in_part","headline_because":["watcher","not_covered"],"history":null,"conditions":[{"because":"watcher","reason":"watcher_failed","course":"standing","since_at":1794807780,"recovery":"turn_on","words":"The watcher's latest reading of the watched places failed","said_text":"busy","not_covered_id":null},{"because":"not_covered","reason":"not_read","course":"passing","since_at":null,"recovery":"check_now","words":"1 thing","said_text":null,"not_covered_id":"could-not-read"}]}"#;
 }
