@@ -26,7 +26,7 @@ detection:
   s3: {"process.executable|cased": ["/usr/bin/crontab"]}
   s4: {"file.path|cased": ["/private/var/at/tabs/root"]}
   condition: "(not s1 and s2 and s3 and not s4)"
-elastic: {"rule_id": "51b1f628-4c92-5140-bbc0-0cc828003db7", "query_sha256": "2a71e38d916dbb54282907d1f2ffa8c9a0e91cc4d2cb16cf5347e06232e4e2d8", "kinds": ["create", "rename"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+elastic: {"rule_id": "51b1f628-4c92-5140-bbc0-0cc828003db7", "query_sha256": "2a71e38d916dbb54282907d1f2ffa8c9a0e91cc4d2cb16cf5347e06232e4e2d8", "kinds": ["create", "rename", "deleteextattr"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
 ---
 title: "Cron Tab Creation or Modification via Shell Command"
 id: "e5fc1285-d312-4b45-9e6b-e6c037276c17"

@@ -26,7 +26,7 @@ detection:
   s2: {"process.name": ["python*"]}
   s3: {"file.name": ["rot_??.cpython-*.pyc*"]}
   condition: "(not s1 and s2 and s3)"
-elastic: {"rule_id": "ccb93c63-007c-5940-a82a-79df3548e4ba", "query_sha256": "c8897aee409713b658b5bd56e241986da36f1a3691506efdd6647d5f4e7b5ce2", "kinds": ["create", "rename"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+elastic: {"rule_id": "ccb93c63-007c-5940-a82a-79df3548e4ba", "query_sha256": "c8897aee409713b658b5bd56e241986da36f1a3691506efdd6647d5f4e7b5ce2", "kinds": ["create", "rename", "deleteextattr"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
 ---
 title: "ROT Encoded Python Script Execution"
 id: "5ab49127-b1b3-46e6-8a38-9e8512a2a363"

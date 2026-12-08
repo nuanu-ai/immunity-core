@@ -173,6 +173,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/credential_access_systemkey_dumping.yml",
     "macos/defense_evasion_apple_softupdates_modification.yml",
     "macos/defense_evasion_attempt_to_disable_gatekeeper.yml",
+    "macos/defense_evasion_gatekeeper_override_and_execution.yml",
     "macos/defense_evasion_install_root_certificate.yml",
     "macos/defense_evasion_privacy_controls_tcc_database_modification.yml",
     "macos/defense_evasion_privilege_escalation_privacy_pref_sshd_fulldiskaccess.yml",
@@ -259,6 +260,7 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/defense_evasion_potential_masquerading_as_system_binary.yml",
     "macos/defense_evasion_potential_privacy_control_bypass_via_localhost_secure_copy.yml",
     "macos/defense_evasion_potential_tcc_bypass_via_electron_web_inspector_api.yml",
+    "macos/defense_evasion_quarantine_attribute_removal_via_textedit.yml",
     "macos/defense_evasion_quarantine_cleared_via_xattr_followed_by_ad_hoc_codesign.yml",
     "macos/defense_evasion_suspicious_crypto_wallet_process_termination.yml",
     "macos/defense_evasion_suspicious_dmg_file_creation_in_tmp_directory.yml",
@@ -3548,22 +3550,22 @@ mod tests {
             ]
         };
         assert_eq!(totals("sigma"), [75, 0, 74, 1, 0]);
-        // Of Elastic's 185 rules for macOS, 86 translated, 7 of them sequences: 17 of them with
+        // Of Elastic's 185 rules for macOS, 87 translated, 7 of them sequences: 17 of them with
         // an alternative the translation left out, a field or a kind of event, one of those a
-        // sequence, and 99 not taken.
-        assert_eq!(totals("elastic"), [86, 99, 69, 17, 99]);
-        // Of Elastic's 278 behaviour rules for macOS, 96 translated, 20 of them sequences: 17
+        // sequence, and 98 not taken.
+        assert_eq!(totals("elastic"), [87, 98, 70, 17, 98]);
+        // Of Elastic's 278 behaviour rules for macOS, 97 translated, 20 of them sequences: 17
         // of them with an alternative the translation left out, three of those sequences, and
-        // 182 not taken.
-        assert_eq!(totals("elastic-behaviour"), [96, 182, 79, 17, 182]);
+        // 181 not taken.
+        assert_eq!(totals("elastic-behaviour"), [97, 181, 80, 17, 181]);
         assert_eq!(
             s.totals,
             Some(v1::RuleTotals {
-                shipped: 257,
-                not_taken: 281,
-                evaluated: 222,
+                shipped: 259,
+                not_taken: 279,
+                evaluated: 224,
                 in_part: 35,
-                not_evaluated: 281
+                not_evaluated: 279
             })
         );
         let ids = |key: &str, source: &str, events: &str| -> Vec<String> {
@@ -3586,15 +3588,15 @@ mod tests {
         assert_eq!(ids("evaluated", "sigma", FILE_CATEGORY), FILE_RULES);
         // A sequence with a step over file events is listed with the rules for file events.
         assert_eq!(ids("evaluated", "elastic", CATEGORY).len(), 64);
-        assert_eq!(ids("evaluated", "elastic", FILE_CATEGORY).len(), 5);
+        assert_eq!(ids("evaluated", "elastic", FILE_CATEGORY).len(), 6);
         assert_eq!(ids("evaluated", "elastic-behaviour", CATEGORY).len(), 74);
         assert_eq!(
             ids("evaluated", "elastic-behaviour", FILE_CATEGORY).len(),
-            5
+            6
         );
         assert_eq!(
             (rules.evaluated(Kind::Process), rules.evaluated(Kind::File)),
-            (69 + 64 + 74, 5 + 5 + 5)
+            (69 + 64 + 74, 5 + 6 + 6)
         );
         // No two rules share an id: the store counts matches by a rule's id.
         let all: Vec<&str> = rules
@@ -3715,7 +3717,7 @@ mod tests {
         let starts = samples_match_as_the_reference_said(
             &ELASTIC,
             include_str!("../tests/elastic/samples.jsonl"),
-            79,
+            80,
         );
         assert_eq!(starts, (424, 9));
     }
@@ -3728,7 +3730,7 @@ mod tests {
         let starts = samples_match_as_the_reference_said(
             &ELASTIC_BEHAVIOUR,
             include_str!("../tests/elastic-behaviour/samples.jsonl"),
-            76,
+            77,
         );
         assert_eq!(starts, (428, 10));
     }
@@ -5761,10 +5763,10 @@ mod tests {
             .iter()
             .filter(|r| level(r) == "not_stated")
             .collect();
-        assert_eq!(none.len(), 79);
+        assert_eq!(none.len(), 80);
         assert!(none.iter().all(|r| r["source"] == "elastic-behaviour"));
         assert!(
-            evaluated[evaluated.len() - 79..]
+            evaluated[evaluated.len() - 80..]
                 .iter()
                 .all(|r| level(r) == "not_stated")
         );
@@ -5806,12 +5808,12 @@ mod tests {
         assert_eq!(
             lines[..6],
             [
-                "Immunity Core evaluates 222 published rules in full and 35 in part; 281 it cannot yet",
+                "Immunity Core evaluates 224 published rules in full and 35 in part; 279 it cannot yet",
                 "",
                 "  Source                     In full  In part  Not evaluated",
                 "  SigmaHQ's rule set              74        1              0",
-                "  Elastic's detection rules       69       17             99",
-                "  Elastic's behaviour rules       79       17            182",
+                "  Elastic's detection rules       70       17             98",
+                "  Elastic's behaviour rules       80       17            181",
             ],
             "{text}"
         );
@@ -5834,12 +5836,12 @@ mod tests {
             })
             .filter(|r| r.contains(&"in full"))
             .collect();
-        assert_eq!(full.len(), 222);
+        assert_eq!(full.len(), 224);
         let first_silent = full
             .iter()
             .position(|r| r[0] == "not stated")
             .expect("rules of a set that states no level");
-        assert_eq!(full.len() - first_silent, 79);
+        assert_eq!(full.len() - first_silent, 80);
         assert!(full[first_silent..].iter().all(|r| r[0] == "not stated"));
         assert!(
             full.iter()
@@ -7002,26 +7004,46 @@ mod tests {
     }
 
     #[test]
-    fn shipped_file_rules_never_match_rare_file_event_kinds_and_a_rule_on_a_rare_kind_judges_only_its_kind()
-     {
+    fn shipped_file_rules_judge_only_the_file_kinds_they_name() {
         let shipped = Rules::shipped();
-        // Every shipped file rule reads only create and/or rename, never the rare kinds.
+        // Every shipped evaluated file rule or step names at least one file kind. SigmaHQ's rules
+        // read only create and rename; only rules that name a rare kind in `elastic.kinds` hold
+        // its bit.
         let rare = crate::events::FILE_DELETEEXTATTR | crate::events::FILE_GATEKEEPER_OVERRIDE;
+        let mut with_deleteextattr = 0;
+        let mut with_gatekeeper = 0;
         for l in shipped.rules.iter().chain(&shipped.steps) {
             if l.kind == Some(Kind::File) && !matches!(l.placement, Placement::NotEvaluated(_)) {
                 assert_ne!(l.file_kinds, 0, "{}", l.file);
-                assert_eq!(l.file_kinds & rare, 0, "{}", l.file);
+                if std::ptr::eq(l.source, &SIGMAHQ) {
+                    assert_eq!(
+                        l.file_kinds,
+                        crate::events::FILE_CREATE_RENAME,
+                        "{}",
+                        l.file
+                    );
+                }
             }
         }
+        for l in &shipped.rules {
+            if l.kind == Some(Kind::File) && !matches!(l.placement, Placement::NotEvaluated(_)) {
+                if l.file_kinds & crate::events::FILE_DELETEEXTATTR != 0 {
+                    with_deleteextattr += 1;
+                }
+                if l.file_kinds & crate::events::FILE_GATEKEEPER_OVERRIDE != 0 {
+                    with_gatekeeper += 1;
+                }
+            }
+        }
+        // The TextEdit rule and eleven rules that also match deleteextattr; and the Gatekeeper
+        // Override rule alone for gatekeeper_user_override.
+        assert_eq!(with_deleteextattr, 12);
+        assert_eq!(with_gatekeeper, 1);
 
-        // Paths that match shipped create/rename rules must NEVER match on deleteextattr or
+        // A rule that does not name a rare kind is never asked or matched on it: paths that match
+        // SigmaHQ's create/rename rules do not match them on deleteextattr or
         // gatekeeper_user_override.
         for (action, path, attr) in [
-            (
-                "deleteextattr",
-                "/Users/example/Library/LaunchAgents/.hidden.plist",
-                Some("com.apple.quarantine"),
-            ),
             (
                 "deleteextattr",
                 "/private/tmp/6202033",
@@ -7034,10 +7056,9 @@ mod tests {
             ),
             (
                 "gatekeeper_user_override",
-                "/Users/example/Library/LaunchAgents/.hidden.plist",
+                "/etc/emond.d/rules/a.plist",
                 None,
             ),
-            ("gatekeeper_user_override", "/private/tmp/6202033", None),
         ] {
             let ev = crate::events::FileEvent {
                 timestamp: "2026-10-04T00:00:00Z".into(),
@@ -7058,8 +7079,9 @@ mod tests {
                     .rules
                     .iter()
                     .chain(&shipped.steps)
+                    .filter(|l| l.file_kinds & rare == 0)
                     .all(|l| !l.asked_about(Subject::File(&ev))),
-                "shipped rule asked about {action} on {path}"
+                "create/rename-only rule asked about {action} on {path}"
             );
             assert!(
                 shipped.judge(&ev).matched.is_empty(),
@@ -7362,5 +7384,264 @@ mod tests {
         assert_eq!(no_kinds.judge(&ev_of("create")).matched.len(), 1);
         assert_eq!(no_kinds.judge(&ev_of("rename")).matched.len(), 1);
         assert!(no_kinds.judge(&ev_of("deleteextattr")).matched.is_empty());
+    }
+
+    #[test]
+    fn gatekeeper_override_rule_matches_each_named_place_raises_high_and_is_silent_elsewhere_or_on_other_kinds()
+     {
+        const GATEKEEPER_RULE: &str = "8154d01d-04d1-4695-bcbb-95a1bb606355";
+        let rules = Rules::shipped();
+        let make = |action: &'static str, path: &str| FileEvent {
+            timestamp: "2026-10-04T00:00:00Z".into(),
+            action,
+            path: path.into(),
+            source: (action == "rename").then(|| "/Users/example/old".into()),
+            attribute: (action == "deleteextattr").then(|| "com.apple.quarantine".into()),
+            executable: "/usr/sbin/spctl".into(),
+            signing_id: Some("com.apple.spctl".into()),
+            kept: crate::events::ALL_KEPT,
+            ..FileEvent::default()
+        };
+
+        // Every kind of place the rule names matches on gatekeeper_user_override and raises high.
+        let matching_places = [
+            "/Volumes/Example/App.app/Contents/MacOS/App",
+            "/Users/example/Applications/Example.app/Contents/MacOS/Example",
+            "/Applications/Example.app/Contents/MacOS/Example",
+            "/tmp/example-tool",
+            "/private/tmp/example-tool",
+            "/var/tmp/example-tool",
+            "/private/var/tmp/example-tool",
+            "/Users/Shared/Example.app/Contents/MacOS/Example",
+            "/Users/example/Downloads/Example.app/Contents/MacOS/Example",
+            "/Users/example/Desktop/Example.app/Contents/MacOS/Example",
+            "/Users/example/Documents/Example.app/Contents/MacOS/Example",
+        ];
+        for path in matching_places {
+            let hits = rules.evaluate(&make("gatekeeper_user_override", path));
+            let hit = hits
+                .iter()
+                .find(|m| m.meta.id == GATEKEEPER_RULE)
+                .unwrap_or_else(|| panic!("expected Gatekeeper rule match on {path}"));
+            assert_eq!(hit.meta.level, Some(Level::High));
+            assert!(hit.meta.raises());
+        }
+
+        // Files outside those places stay silent.
+        for elsewhere in [
+            "/opt/example/tool",
+            "/Users/example/Library/Application Support/Example/tool",
+        ] {
+            assert!(
+                !fires(
+                    rules,
+                    GATEKEEPER_RULE,
+                    &make("gatekeeper_user_override", elsewhere)
+                ),
+                "unexpected match on {elsewhere}"
+            );
+        }
+
+        // The same matching path on create, rename and deleteextattr stays silent for this rule.
+        let app = "/Applications/Example.app/Contents/MacOS/Example";
+        for other in ["create", "rename", "deleteextattr"] {
+            assert!(
+                !fires(rules, GATEKEEPER_RULE, &make(other, app)),
+                "unexpected match on {other}"
+            );
+        }
+    }
+
+    #[test]
+    fn textedit_quarantine_rule_matches_deleteextattr_by_textedit_and_is_silent_for_other_processes_or_create()
+     {
+        const TEXTEDIT_RULE: &str = "0c33446f-8d07-41c3-805f-885df2bc60ed";
+        let rules = Rules::shipped();
+        let make = |action: &'static str, executable: &str| FileEvent {
+            timestamp: "2026-10-04T00:00:00Z".into(),
+            action,
+            path: "/Users/example/Documents/notes.txt".into(),
+            attribute: (action == "deleteextattr").then(|| "com.apple.quarantine".into()),
+            executable: executable.into(),
+            kept: crate::events::ALL_KEPT,
+            ..FileEvent::default()
+        };
+
+        let textedit = "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit";
+        let hits = rules.evaluate(&make("deleteextattr", textedit));
+        let hit = hits
+            .iter()
+            .find(|m| m.meta.id == TEXTEDIT_RULE)
+            .expect("expected TextEdit rule match on deleteextattr");
+        assert_eq!(hit.meta.level, None);
+        assert!(!hit.meta.raises());
+
+        assert!(!fires(
+            rules,
+            TEXTEDIT_RULE,
+            &make("deleteextattr", "/usr/bin/xattr")
+        ));
+        assert!(!fires(rules, TEXTEDIT_RULE, &make("create", textedit)));
+        assert!(!fires(rules, TEXTEDIT_RULE, &make("rename", textedit)));
+        assert!(!fires(
+            rules,
+            TEXTEDIT_RULE,
+            &make("gatekeeper_user_override", textedit)
+        ));
+    }
+
+    #[test]
+    fn crontab_rule_now_matches_deleteextattr_like_create_and_not_gatekeeper_user_override() {
+        const CRONTAB_RULE: &str = "530178da-92ea-43ce-94c2-8877a826783d";
+        let rules = Rules::shipped();
+        let make = |action: &'static str, executable: &str| FileEvent {
+            timestamp: "2026-10-04T00:00:00Z".into(),
+            action,
+            path: "/private/var/at/tabs/example".into(),
+            attribute: (action == "deleteextattr").then(|| "com.apple.quarantine".into()),
+            executable: executable.into(),
+            kept: crate::events::ALL_KEPT,
+            ..FileEvent::default()
+        };
+
+        assert!(fires(
+            rules,
+            CRONTAB_RULE,
+            &make("create", "/usr/bin/python3")
+        ));
+        assert!(fires(
+            rules,
+            CRONTAB_RULE,
+            &make("deleteextattr", "/usr/bin/python3")
+        ));
+        assert!(!fires(
+            rules,
+            CRONTAB_RULE,
+            &make("deleteextattr", "/usr/bin/crontab")
+        ));
+        assert!(!fires(
+            rules,
+            CRONTAB_RULE,
+            &make("gatekeeper_user_override", "/usr/bin/python3")
+        ));
+    }
+
+    #[test]
+    fn gatekeeper_override_gives_no_event_type_outcome_or_process_fields_and_deleteextattr_gives_change_action_and_process()
+     {
+        let layout = Layout::new(&ECS);
+        let values = |ev: &FileEvent| -> BTreeMap<String, Option<String>> {
+            let forms = layout.forms(Subject::File(ev));
+            assert_eq!(forms.len(), 1);
+            layout
+                .names(Kind::File)
+                .iter()
+                .zip(&forms[0][layout.file_at..])
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        };
+        let del = FileEvent {
+            timestamp: "2026-10-04T00:00:00Z".into(),
+            action: "deleteextattr",
+            path: "/Users/example/Documents/report.pdf".into(),
+            attribute: Some("com.apple.quarantine".into()),
+            executable: "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit".into(),
+            signing_id: Some("com.apple.TextEdit".into()),
+            kept: crate::events::ALL_KEPT,
+            ..FileEvent::default()
+        };
+        let del_fields = values(&del);
+        assert_eq!(del_fields["event.type"].as_deref(), Some("change"));
+        assert_eq!(
+            del_fields["event.action"].as_deref(),
+            Some("extended_attributes_delete")
+        );
+        assert_eq!(del_fields["event.outcome"].as_deref(), Some("success"));
+        assert_eq!(
+            del_fields["file.path"].as_deref(),
+            Some("/Users/example/Documents/report.pdf")
+        );
+        assert_eq!(del_fields["file.name"].as_deref(), Some("report.pdf"));
+        assert_eq!(del_fields["file.extension"].as_deref(), Some("pdf"));
+        assert_eq!(
+            del_fields["process.executable"].as_deref(),
+            Some("/System/Applications/TextEdit.app/Contents/MacOS/TextEdit")
+        );
+        assert_eq!(del_fields["process.name"].as_deref(), Some("TextEdit"));
+        assert_eq!(
+            del_fields["process.code_signature.signing_id"].as_deref(),
+            Some("com.apple.TextEdit")
+        );
+
+        let gk = FileEvent {
+            timestamp: "2026-10-04T00:00:00Z".into(),
+            action: "gatekeeper_user_override",
+            path: "/Applications/Example.app/Contents/MacOS/Example".into(),
+            executable: "/usr/sbin/spctl".into(),
+            signing_id: Some("com.apple.spctl".into()),
+            kept: crate::events::ALL_KEPT,
+            ..FileEvent::default()
+        };
+        let gk_fields = values(&gk);
+        assert_eq!(gk_fields["event.type"], None);
+        assert_eq!(
+            gk_fields["event.action"].as_deref(),
+            Some("gatekeeper_override")
+        );
+        assert_eq!(gk_fields["event.outcome"], None);
+        assert_eq!(
+            gk_fields["file.path"].as_deref(),
+            Some("/Applications/Example.app/Contents/MacOS/Example")
+        );
+        assert_eq!(gk_fields["file.name"].as_deref(), Some("Example"));
+        assert_eq!(gk_fields["file.extension"], None);
+        assert_eq!(gk_fields["process.executable"], None);
+        assert_eq!(gk_fields["process.name"], None);
+        assert_eq!(gk_fields["process.code_signature.signing_id"], None);
+
+        // Rules reading any of the absent fields on a Gatekeeper override are never judged true,
+        // while a rule reading event.action matches `gatekeeper_override`.
+        let gk_rule = |id: &str, detection: &str| -> &'static str {
+            let rec = testing::record_of(&ELASTIC, "\"high\"", "").replace(
+                "\"kinds\": [\"create\", \"rename\"]",
+                "\"kinds\": [\"gatekeeper_user_override\"]",
+            );
+            Box::leak(
+                format!(
+                    "title: Invented {id}\nid: {id}\nstatus: test\nlevel: high\n\
+                     logsource: {{\"product\": \"macos\", \"category\": \"file_event\"}}\n\
+                     detection:\n  s1: {{{detection}}}\n  condition: s1\n{rec}"
+                )
+                .into_boxed_str(),
+            )
+        };
+        for (idx, detection) in [
+            "\"event.type|exists\": true",
+            "\"event.outcome|exists\": true",
+            "\"process.executable|exists\": true",
+            "\"process.name|exists\": true",
+            "\"process.code_signature.signing_id|exists\": true",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("00000000-0000-4000-8000-00000000003{idx}");
+            let r = Rules::load_as(&ELASTIC, &[("gk.yml", gk_rule(&id, detection))]);
+            assert!(
+                r.evaluate(&gk).is_empty(),
+                "expected {detection} not to match on gatekeeper_user_override"
+            );
+        }
+        let action_rule = Rules::load_as(
+            &ELASTIC,
+            &[(
+                "gk_action.yml",
+                gk_rule(
+                    "00000000-0000-4000-8000-000000000039",
+                    "\"event.action|cased\": [\"gatekeeper_override\"]",
+                ),
+            )],
+        );
+        assert_eq!(action_rule.evaluate(&gk).len(), 1);
     }
 }

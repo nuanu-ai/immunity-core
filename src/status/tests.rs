@@ -912,3 +912,160 @@ fn a_rule_for_a_rare_file_kind_watches_only_when_that_kind_is_collected() {
     assert_eq!(r.watching_file_rules, Some(3));
     assert!(r.not_watching.is_empty());
 }
+
+#[test]
+fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reason_and_the_mac_stays_watched()
+ {
+    use crate::contract::v1;
+    use crate::events::{FILE_KINDS, KindCollected};
+
+    let now = 1_791_090_000;
+    let dir = crate::common::Scratch::new("no-gk-status");
+    let store = dir.join("store.db");
+    let mut conn = store::open_or_make(&store).unwrap();
+    let tx = conn.transaction().unwrap();
+    store::put_entity(&tx, "machine:mac").unwrap();
+    store::journal_note(&tx, now - 10, "run-1", "run_started", "").unwrap();
+    let put = |reader: &str, kind: &str| {
+        tx.execute(
+            "INSERT OR IGNORE INTO coverage_kind (name) VALUES (?1)",
+            [kind],
+        )
+        .unwrap();
+        let r = store::Reading {
+            run_id: "run-1",
+            reader,
+            scope: "machine:mac",
+            kind,
+            at: now - 5,
+            observed_at: now - 5,
+        };
+        store::put_coverage(&tx, &r, "full", None, &store::Gap::default()).unwrap();
+    };
+    put(crate::watched::READER, crate::watched::HOOK);
+    put(crate::events::READER, crate::events::KIND);
+    put(crate::events::READER, crate::events::KIND_FILES);
+    tx.execute(
+        "INSERT INTO event_level (id, read_at, state, written, removed_seq) VALUES (1, ?1, ?2, ?1, 0)",
+        rusqlite::params![now - 5, RUNNING],
+    )
+    .unwrap();
+    for (i, kind) in FILE_KINDS.iter().enumerate() {
+        let collected = i < 3;
+        let why = (!collected).then_some(crate::events::KIND_NOT_COLLECTED);
+        tx.execute(
+            "INSERT INTO event_files (kind, collected, why, last_seq) VALUES (?1, ?2, ?3, NULL)",
+            rusqlite::params![kind, i64::from(collected), why],
+        )
+        .unwrap();
+    }
+    for (kind, keep) in [
+        ("program_start", "identity"),
+        ("program_start", "script"),
+        ("program_start", "signature"),
+        ("file_event", "identity"),
+        ("file_event", "signature"),
+    ] {
+        tx.execute(
+            "INSERT INTO event_arrival (kind, keep, kept, filled, stopped, quiet, quiet_from) \
+             VALUES (?1, ?2, 1, ?3, NULL, 0, 0)",
+            rusqlite::params![kind, keep, now - 5],
+        )
+        .unwrap();
+    }
+    store::journal_note(&tx, now - 2, "run-1", "run_finished", "").unwrap();
+    tx.commit().unwrap();
+
+    let st = state(&conn, &dir, now).unwrap();
+    let msg = message(Some(&conn), Some(&st), false, &store, now).unwrap();
+    assert_eq!(
+        msg.this_mac.as_ref().unwrap().state,
+        v1::ThisMacState::Watched as i32
+    );
+    let limit = msg
+        .not_covered
+        .iter()
+        .find(|u| u.id == crate::covered::FILE_KINDS_NOT_COLLECTED.id)
+        .expect("file-event-kinds-not-seen limit expected");
+    assert!(!limit.fault);
+    assert!(
+        limit
+            .examples
+            .iter()
+            .any(|e| e.name_text == "gatekeeper_user_override")
+    );
+
+    let r = msg.rules.as_ref().unwrap();
+    assert_eq!(r.file_events_collected, Some(true));
+    assert_eq!(r.not_watching.len(), 1);
+    assert_eq!(
+        r.not_watching[0].rule.as_ref().unwrap().id_text,
+        "8154d01d-04d1-4695-bcbb-95a1bb606355"
+    );
+    assert_eq!(
+        r.not_watching[0].reason,
+        v1::NotWatchingReason::FileEventsNotCollected as i32
+    );
+
+    // Rules page of `immunity view` gives the rare-kind reason and way out, never "program starts only".
+    let mut rules_msg = Rules::shipped().message(None);
+    rules_msg.now = msg.rules.clone();
+    let html = crate::pages::rules::page(&rules_msg, &msg, now);
+    assert!(
+        html.contains("Not watching on this Mac: a kind of file event it looks for is not recorded here. Installing the event level again adds the kinds this macOS names."),
+        "{html}"
+    );
+    assert!(
+        html.contains("1 rule for file events is not watching because a kind of file event it looks for is not recorded here; installing the event level again adds the kinds this macOS names."),
+        "{html}"
+    );
+    assert!(!html.contains("records program starts only"), "{html}");
+    assert!(!html.contains("adds files created and renamed"), "{html}");
+
+    // `immunity rules` text gives the rare-kind reason and way out, never "program starts only".
+    let text = crate::lists::rules(&rules_msg, false, &crate::screen::Screen::pipe());
+    assert!(
+        text.contains("; 1 rule for files is not watching, since a kind of file event it looks for is not recorded here; installing the event level again adds the kinds this macOS names"),
+        "{text}"
+    );
+    assert!(!text.contains("records program starts only"), "{text}");
+
+    // Also verify plural wording when both rare kinds are missing (`create` and `rename` only).
+    let mut earlier = running(Arrivals::from([Arrival::Kept(Some(now)); 5]));
+    earlier.read_at = now;
+    earlier.stored = (RUNNING.to_string(), now);
+    earlier.files.collected = true;
+    earlier.files.kinds = std::array::from_fn(|i| KindCollected {
+        collected: i < 2,
+        why: (i >= 2).then(|| crate::events::KIND_NOT_COLLECTED.to_string()),
+    });
+    let r_earlier = rules_now_of(Rules::shipped(), Some(&earlier));
+    assert!(r_earlier.not_watching.len() > 1);
+    let said = crate::text::rules_said("", &r_earlier);
+    assert!(
+        said.contains("rules for file events are not watching because a kind of file event they look for is not recorded here; installing the event level again adds the kinds this macOS names."),
+        "{said}"
+    );
+    let mut earlier_msg = Rules::shipped().message(None);
+    earlier_msg.now = Some(r_earlier);
+    let text_earlier = crate::lists::rules(&earlier_msg, false, &crate::screen::Screen::pipe());
+    assert!(
+        text_earlier.contains("rules for files are not watching, since a kind of file event they look for is not recorded here; installing the event level again adds the kinds this macOS names"),
+        "{text_earlier}"
+    );
+
+    // When every kind is collected, neither summary says a file kind is not recorded.
+    let mut full = earlier;
+    full.files.kinds = std::array::from_fn(|_| KindCollected {
+        collected: true,
+        why: None,
+    });
+    let r_full = rules_now_of(Rules::shipped(), Some(&full));
+    assert!(r_full.not_watching.is_empty());
+    let said_full = crate::text::rules_said("", &r_full);
+    assert!(!said_full.contains("not recorded here"), "{said_full}");
+    let mut full_msg = Rules::shipped().message(None);
+    full_msg.now = Some(r_full);
+    let text_full = crate::lists::rules(&full_msg, false, &crate::screen::Screen::pipe());
+    assert!(!text_full.contains("not recorded here"), "{text_full}");
+}

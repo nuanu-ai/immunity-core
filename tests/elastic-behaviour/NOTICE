@@ -8,7 +8,7 @@ checked against a reference that follows Elasticsearch's documented meaning of t
 query, over 18,656 such events, and the two disagreed on none. No event matched a rule other
 than the one it was made for.
 
-`samples.jsonl` keeps 455 of them, one per line, with keys sorted. `event` is the event as the
+`samples.jsonl` keeps 455 of them and two more, one per line, with keys sorted. `event` is the event as the
 translator wrote it; where it has `parent_args`, those are the arguments of its parent, as read
 from the parent's own start; where it has
 `effective_parent`, that is the program of the process macOS holds responsible for it, the
@@ -20,7 +20,9 @@ Of the events made for each of the 76 rules, three it matches and three it does 
 spread over the order they were made in. The three it does not match are each one field away
 from an event made for it that it matches. One rule, Potential Privilege Escalation via Root
 Crontab File Modification, matched only 2 of the events made for it when its samples were
-chosen, and both are kept.
+chosen, and both are kept. The last two lines were written by hand for Quarantine Attribute Removal
+via TextEdit: one `deleteextattr` by TextEdit that it matches, and one by another process that it
+does not.
 
 `sequences.jsonl` holds what the translator made for the 20 sequences, one object per line. A
 line with `step` is an event for one step of the sequence `rule`, with `matches` naming the steps

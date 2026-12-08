@@ -453,3 +453,5 @@
 {"event":{"args":["dscl","-aut_honly"],"effective_parent":"/Users/someone/Tools/agent","executable":"/Applications/dscl.app/Contents/MacOS/dscl","kind":"exec","parent_executable":"/bin/zsh","user_id":501,"working_directory":"/Users/someone"},"matches":[]}
 {"event":{"args":["dscl","-authonly"],"effective_parent":"/Users/someone/Tools/agent","executable":"/Applications/dscl.ap_p/Contents/MacOS/dscl","kind":"exec","parent_executable":"/usr/bin/zsh","user_id":501,"working_directory":"/Users/someone"},"matches":["elastic-behaviour:4c0a820c-fe42-400b-8b20-57bc7d256f36"]}
 {"event":{"args":["dscl","-authonly"],"effective_parent":"/Users/someone/Tools/agent","executable":"/Applications/dscl.app/Contents/MacOS/ds_cl","kind":"exec","parent_executable":"/usr/bin/zsh","user_id":501,"working_directory":"/Users/someone"},"matches":[]}
+{"event":{"executable":"/System/Applications/TextEdit.app/Contents/MacOS/TextEdit","kind":"deleteextattr","path":"/Users/example/Documents/notes.txt"},"matches":["elastic-behaviour:0c33446f-8d07-41c3-805f-885df2bc60ed"]}
+{"event":{"executable":"/usr/bin/xattr","kind":"deleteextattr","path":"/Users/example/Documents/notes.txt"},"matches":[]}

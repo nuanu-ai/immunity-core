@@ -1854,13 +1854,12 @@ fn no_collector_and_no_log_is_an_answer_that_says_so_and_names_the_rules_that_ju
         .iter()
         .filter(|u| u["reason"] == "not_collected")
         .collect();
-    // 15 rules over file events and 7 sequences with a step over them.
-    assert_eq!(not_collected.len(), 22, "{m:#}");
-    assert!(
-        not_collected
-            .iter()
-            .all(|u| u["detail_text"] == "the event level is not installed")
-    );
+    // 17 rules over file events and 7 sequences with a step over them.
+    assert_eq!(not_collected.len(), 24, "{m:#}");
+    assert!(not_collected.iter().all(|u| {
+        let d = u["detail_text"].as_str().unwrap_or("");
+        d == "the event level is not installed" || d.ends_with(": the event level is not installed")
+    }));
     // Uninstalling deletes the log. A place in an empty log lost nothing with it; a place in a
     // file still being written did, since lines may have come that no reading read.
     dir.install();
@@ -2257,10 +2256,19 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
                 "the collector installed here records program starts only; installing the event level again adds files created and renamed"
             ),
             by_detail(
+                "create, rename, deleteextattr: the collector installed here records program starts only; installing the event level again adds files created and renamed"
+            ),
+            by_detail(
+                "deleteextattr: the collector installed here is an earlier one and installing the event level again adds it, or this macOS does not give it"
+            ),
+            by_detail(
+                "gatekeeper_user_override: the collector installed here is an earlier one and installing the event level again adds it, or this macOS does not give it"
+            ),
+            by_detail(
                 "the lines the collector installed here writes do not carry it: it is an earlier collector, and installing the event level again adds it"
             ),
         ),
-        (22 + 115, 22, 115),
+        (24 + 115, 11, 11, 1, 1, 115),
         "{not_collected:#?}"
     );
     // Installed as today, the rules for file events judge, and only the rules in part, the
@@ -2281,8 +2289,8 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
             ("backslash_in_wildcard", 4),
             ("function", 1),
             ("in_part", 11),
-            ("needs_events", 23 + 42),
-            ("needs_fields", 7 + 40),
+            ("needs_events", 21 + 41),
+            ("needs_fields", 8 + 40),
             ("never_true", 4),
             ("not_collected", 120),
             ("not_eql", 40),

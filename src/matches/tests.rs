@@ -1189,6 +1189,7 @@ fn a_start_not_judged_keeps_the_collector_from_running_for_a_reader_that_reads_o
         said: None,
         written: None,
         collects: true,
+        kinds: std::array::from_fn(|_| Ok(())),
         waiting: false,
         foreign: 0,
     };
@@ -1849,6 +1850,63 @@ fn rare_file_kind_rules_are_unevaluated_with_their_kind_named_until_collected_an
         "{:?}",
         a.unevaluated
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_rule_for_a_file_kind_dropped_from_the_collector_since_the_last_reading_is_named_unevaluated() {
+    // No false calm. The stored level says every file kind is collected, and before the next
+    // reading the collector's record on disk names only exec, create and rename: rules on the
+    // dropped rare kinds must appear in `unevaluated` with `not_collected` and their kind named,
+    // while `file_events_collected` stays true for create and rename.
+    let (dir, root) = installed_root("dropped-file-kinds");
+    let _watcher = watching(&dir, &root);
+    let full = r#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#;
+    std::fs::write(root.join(events::COLLECTS), full).unwrap();
+    log_file(&root, NAME, &(git(1, "kept") + &created("kept")), 300);
+    core_reads(&dir.join("store.db"), &root);
+
+    let gatekeeper = "elastic:8154d01d-04d1-4695-bcbb-95a1bb606355";
+    let textedit = "elastic-behaviour:0c33446f-8d07-41c3-805f-885df2bc60ed";
+    let create_only = "sigma:e710a880-1f18-4417-b6a0-b5afdf7e3023";
+
+    let before = asked(&dir, &root, None, LIMIT, NOW);
+    assert!(before.collector.as_ref().unwrap().file_events_collected);
+    assert!(
+        before
+            .unevaluated
+            .iter()
+            .all(|u| u.name.as_deref() != Some(gatekeeper) && u.name.as_deref() != Some(textedit)),
+        "{:?}",
+        before.unevaluated
+    );
+
+    let earlier = r#"["/usr/bin/eslogger","exec","create","rename"]"#;
+    std::fs::write(root.join(events::COLLECTS), earlier).unwrap();
+
+    let after = asked(&dir, &root, None, LIMIT, NOW);
+    assert!(after.collector.as_ref().unwrap().file_events_collected);
+    assert!(
+        after
+            .unevaluated
+            .iter()
+            .all(|u| u.name.as_deref() != Some(create_only))
+    );
+    for (name, kind) in [
+        (gatekeeper, "gatekeeper_user_override"),
+        (textedit, "deleteextattr"),
+    ] {
+        let entry = after
+            .unevaluated
+            .iter()
+            .find(|u| u.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("missing {name} in unevaluated"));
+        assert_eq!(entry.reason, v1::UnevaluatedReason::NotCollected as i32);
+        assert_eq!(
+            entry.detail_text.as_deref(),
+            Some(format!("{kind}: {}", events::KIND_NOT_COLLECTED).as_str())
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

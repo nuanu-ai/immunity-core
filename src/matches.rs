@@ -463,13 +463,22 @@ fn answered(
                 .transpose()?
                 .flatten()
                 .flatten();
+            let now_kinds = match &source {
+                events::Source::Read(s) => Some(&s.kinds),
+                _ => None,
+            };
             let collects: [Result<(), String>; events::FILE_KINDS.len()] =
-                std::array::from_fn(|k| match l.files.kinds[k].collected {
-                    true => Ok(()),
-                    false => Err(failed_files
-                        .clone()
-                        .or_else(|| l.files.kinds[k].why.clone())
-                        .unwrap_or_default()),
+                std::array::from_fn(|k| {
+                    if let Some(Err(why)) = now_kinds.map(|ks| &ks[k]) {
+                        return Err(why.clone());
+                    }
+                    match l.files.kinds[k].collected {
+                        true => Ok(()),
+                        false => Err(failed_files
+                            .clone()
+                            .or_else(|| l.files.kinds[k].why.clone())
+                            .unwrap_or_default()),
+                    }
                 });
             unevaluated(rules, &collects, Some(&l.arrivals), Some(&lacked))
         }

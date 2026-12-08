@@ -1,0 +1,13 @@
+title: "Quarantine Attribute Removal via TextEdit"
+id: "0c33446f-8d07-41c3-805f-885df2bc60ed"
+status: "test"
+description: "Detects when TextEdit is used to remove the quarantine attribute on a file. Based on research by Jeff Johnson that uses\nTextEdit to remove the quarantine attribute from files."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_quarantine_attribute_removal_via_textedit.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1553.001", "attack.t1562.001"]
+logsource: {"product": "macos", "category": "file_event"}
+detection:
+  s1: {"event.action|cased": ["extended_attributes_delete"]}
+  s2: {"process.name|cased": ["TextEdit"]}
+  condition: "(s1 and s2)"
+elastic: {"rule_id": "0c33446f-8d07-41c3-805f-885df2bc60ed", "severity": null, "risk_score": null, "query_sha256": "646b91ebf87488822c22e43ce9feda2c24dd0071d5e546cb79645ce0b99b8d2d", "kinds": ["deleteextattr"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "version": "1.0.5", "actions_ignored": ["kill_process Effective_process.executable", "kill_process process.entity_id"], "elastic_also_evaluates_on": []}

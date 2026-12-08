@@ -24,7 +24,7 @@ detection:
   s2: {"file.path|cased": ["/private/var/at/jobs/*"]}
   s3: {"file.path|cased": ["/private/var/at/jobs/root"]}
   condition: "(not s1 and s2 and not s3)"
-elastic: {"rule_id": "ce64e989-70f3-51d0-9637-6d2bd97f531f", "query_sha256": "3f8f953fb903c08c5209987207f7449c50c6c34b1135d8017beab5f53770e9aa", "kinds": ["create", "rename"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+elastic: {"rule_id": "ce64e989-70f3-51d0-9637-6d2bd97f531f", "query_sha256": "3f8f953fb903c08c5209987207f7449c50c6c34b1135d8017beab5f53770e9aa", "kinds": ["create", "rename", "deleteextattr"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
 ---
 title: "At Job Creation or Modification via Shell Command"
 id: "779f18ce-1457-457c-80e1-3a5d146c2dc0"
