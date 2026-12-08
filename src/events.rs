@@ -4200,12 +4200,16 @@ fn count_seq(
 ) {
     if let Some(l) = *last {
         if seq > l {
-            // None when the number is the next one. A gap past what the count can hold, which
-            // only a line not written by the collector can make, is counted as the most it holds.
+            // None when the number is the next one. A gap the count cannot hold, which only a
+            // line the collector did not write can make, is a loss of unknown size.
             let gap = seq - l - 1;
             let markers = gap.min(*pending);
             *pending -= markers;
-            *lost = lost.saturating_add(i64::try_from(gap - markers).unwrap_or(i64::MAX));
+            let counted = i64::try_from(gap - markers).ok();
+            match counted.and_then(|n| lost.checked_add(n)) {
+                Some(sum) => *lost = sum,
+                None => *unknown += 1,
+            }
         } else {
             *unknown += 1;
             *pending = 0;
@@ -7866,8 +7870,8 @@ mod tests {
             &mut pending,
         );
         assert_eq!((t.lost, t.unknown_gaps, last), (0, 0, Some(40)));
-        // A number far past the last one is counted as the most the count holds, never as a
-        // loss below zero, and the largest number is read like any other.
+        // A number so far past the last one that the count cannot hold the gap is a loss of
+        // unknown size, never one below zero, and the largest number is read like any other.
         let (mut t, mut last) = (Tally::default(), Some(1));
         for seq in [u64::MAX, u64::MAX, 3, 9] {
             count_seq(
@@ -7877,7 +7881,17 @@ mod tests {
                 &mut pending,
             );
         }
-        assert_eq!((t.lost, t.unknown_gaps, last), (i64::MAX, 2, Some(9)));
+        assert_eq!((t.lost, t.unknown_gaps, last), (5, 3, Some(9)));
+        // Nor does a gap that fits take a count already at its end past it.
+        let (mut t, mut last) = (Tally::default(), Some(1));
+        t.lost = i64::MAX;
+        count_seq(
+            4,
+            &mut last,
+            (&mut t.lost, &mut t.unknown_gaps),
+            &mut pending,
+        );
+        assert_eq!((t.lost, t.unknown_gaps), (i64::MAX, 1));
     }
 
     #[test]

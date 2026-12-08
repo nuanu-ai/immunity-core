@@ -232,8 +232,17 @@ fn stat(
 /// by something else can hold, counts as none and never takes from the other kind's.
 fn lost_shown(d: &events::Tally, f: &events::FileTally) -> String {
     let lost = d.lost.max(0).saturating_add(f.lost.max(0));
-    let unknown =
-        d.unknown_gaps + d.unreadable + d.removed_unread + f.unknown_gaps + f.unreadable > 0;
+    // Any of these that is not none says something was lost that nobody counted: they are
+    // never added, so one cannot take from another.
+    let unknown = [
+        d.unknown_gaps,
+        d.unreadable,
+        d.removed_unread,
+        f.unknown_gaps,
+        f.unreadable,
+    ]
+    .iter()
+    .any(|n| *n != 0);
     match (lost, unknown) {
         (0, false) => "0".to_string(),
         (0, true) => "some".to_string(),

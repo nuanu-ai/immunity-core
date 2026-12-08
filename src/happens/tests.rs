@@ -347,6 +347,16 @@ fn lost_reads_zero_only_when_every_event_of_the_day_was_read() {
         ..Tally::default()
     };
     assert_eq!(big(four, below), "4");
+    // Nor does a count of restarts below zero hide lines that could not be read.
+    let unread = crate::events::FileTally {
+        unreadable: 1,
+        ..no_files()
+    };
+    let minus = Tally {
+        unknown_gaps: -1,
+        ..Tally::default()
+    };
+    assert_eq!(big(minus, unread), "some");
 }
 
 #[test]

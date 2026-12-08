@@ -2099,6 +2099,15 @@ fn write_view_with(
         Ok((current, pages, basis, events_basis, until))
     })?;
     std::fs::create_dir_all(folder.join(view::DETAILS))?;
+    // The script goes first: a page of this build is never left beside the script of another,
+    // which would draw a watcher's file by other rules. A page of another build beside this
+    // script draws nothing from the file.
+    if matches!(current, Current::No) {
+        write_view_file(
+            &folder.join(happens::SCRIPT_FILE),
+            happens::SCRIPT.as_bytes(),
+        )?;
+    }
     let mut written = Vec::new();
     let mut names = Vec::new();
     for (rel, html) in pages {
@@ -2128,10 +2137,6 @@ fn write_view_with(
         }
         Current::No => {}
     }
-    write_view_file(
-        &folder.join(happens::SCRIPT_FILE),
-        happens::SCRIPT.as_bytes(),
-    )?;
     // Every page is written: what the previous full write listed and this one did not write
     // goes, by the manifest it left; without one, nothing does.
     let previous = open::read(&folder.join(view::MADE), open::Reach::Own, open::UNCAPPED);
@@ -7284,6 +7289,23 @@ mod tests {
         assert_eq!(std::fs::read(&page).unwrap(), b"new");
         let mode = std::fs::metadata(&page).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn a_page_is_never_written_before_the_script_it_runs() {
+        // A page of this build beside another build's script would draw the watcher's file by
+        // that script's rules: a view stopped after its first page has already left its script.
+        let dir = crate::common::Scratch::new("view-script-first");
+        let path = dir.join("store.db");
+        let conn = store::open_or_make(&path).unwrap();
+        store::journal_note(&conn, now_secs() - 60, "run-1", "run_started", "").unwrap();
+        store::journal_note(&conn, now_secs() - 50, "run-1", "run_finished", "").unwrap();
+        drop(conn);
+        assert!(write_view_with(&path, false, &mut |stop| stop != ViewStop::AfterPage(0)).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(happens::SCRIPT_FILE)).unwrap(),
+            happens::SCRIPT
+        );
     }
 
     #[test]
