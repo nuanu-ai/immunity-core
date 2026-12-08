@@ -13,8 +13,8 @@ mod measure;
 
 use env::{
     FeedInputs, StandMac, StandWatcher, benign_exec_line, build_osv_zip, matching_exec_line,
-    now_secs, run_lock_held, write_backlog, write_cargo_lock, write_kev_file, write_npm_lock,
-    write_uv_lock,
+    now_secs, run_lock_held, write_backlog, write_backlog_parts, write_cargo_lock, write_kev_file,
+    write_long_parent_backlog, write_npm_lock, write_uv_lock,
 };
 use measure::{
     BusyLoops, Figures, Rng, Sampler, Usage, is_small, median_and_worst, mode_name, store_sizes,
@@ -775,7 +775,7 @@ fn log_left_unread() {
             .unwrap_or_else(|| panic!("immunity run timed out on {size_mib} MiB backlog"));
         let run_usage = sampler.finish();
         run_status_stop.store(true, Ordering::Relaxed);
-        let (run_status_ok, run_status_times) = run_status_handle.join().unwrap();
+        let (run_status_ok, run_status_times, run_status_said) = run_status_handle.join().unwrap();
         assert!(
             status.success(),
             "immunity run failed on {size_mib} MiB backlog: {status:?}"
@@ -808,6 +808,7 @@ fn log_left_unread() {
             "status_ok": run_status_ok,
             "status_median_ms": run_st_med,
             "status_worst_ms": run_st_max,
+            "status_said": run_status_said,
             "note": format!(
                 "lines={written_lines} status(n={} med={run_st_med}ms max={run_st_max}ms {})",
                 run_status_times.len(),
@@ -829,7 +830,8 @@ fn log_left_unread() {
             ready && wait_for_log_offset(&store_watch, written_bytes, Duration::from_secs(30));
         let watch_usage = w_sampler.finish();
         watch_status_stop.store(true, Ordering::Relaxed);
-        let (watch_status_ok, watch_status_times) = watch_status_handle.join().unwrap();
+        let (watch_status_ok, watch_status_times, watch_status_said) =
+            watch_status_handle.join().unwrap();
         let _ = watcher.stop(Duration::from_secs(15));
         assert!(
             at_end,
@@ -864,10 +866,149 @@ fn log_left_unread() {
             "status_ok": watch_status_ok,
             "status_median_ms": w_st_med,
             "status_worst_ms": w_st_max,
+            "status_said": watch_status_said,
             "note": format!(
                 "lines={written_lines} status(n={} med={w_st_med}ms max={w_st_max}ms {})",
                 watch_status_times.len(),
                 if watch_status_ok { "ok" } else { "ERR" }
+            ),
+        }));
+    }
+
+    // (c) Concluded store with unread backlog spread over four files.
+    {
+        let size_mib = sizes_mib[2];
+        let mac = StandMac::new("stand-backlog-concluded");
+        mac.install_event_level();
+        let init_line = benign_exec_line(1, &common::utc_iso(now_secs()), 4000, 1, 1);
+        fs::write(mac.log_dir().join("exec-20261207T00.jsonl"), &init_line).unwrap();
+        mac.run_ok(&FeedInputs::default());
+
+        let target = size_mib << 20;
+        let (written_bytes, written_lines, _) =
+            write_backlog_parts(&mac.log_dir(), target, target / 4, 1, 1);
+        let (st_stop, st_handle) = spawn_status_poller(&mac, &mac.store());
+        let mut cmd = mac.run_cmd(&mac.store(), &mac.sys(), &FeedInputs::default(), false);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().expect("failed to spawn concluded immunity run");
+        let sampler = Sampler::start(child.id());
+        let status =
+            wait_measured(&mut child, timeout, &sampler).expect("concluded immunity run timed out");
+        let usage = sampler.finish();
+        st_stop.store(true, Ordering::Relaxed);
+        let (st_ok, st_times, st_said) = st_handle.join().unwrap();
+        assert!(
+            status.success(),
+            "concluded immunity run failed: {status:?}"
+        );
+        let (db_bytes, wal_bytes) = store_sizes(&mac.store());
+        let (st_med, st_max) = median_and_worst(&st_times);
+        total_usage.accumulate(usage);
+
+        figs.write(&json!({
+            "case": "log_left_unread",
+            "kind": "run",
+            "item": format!("{size_mib} MiB concluded"),
+            "mode": mode_name(),
+            "size_mib": size_mib,
+            "runner": "run_concluded",
+            "files": 4,
+            "backlog_bytes": written_bytes,
+            "backlog_lines": written_lines,
+            "wall_ms": usage.wall_ms,
+            "user_ms": usage.user_ms,
+            "sys_ms": usage.sys_ms,
+            "curr_footprint_bytes": usage.curr_footprint_bytes,
+            "peak_footprint_bytes": usage.peak_footprint_bytes,
+            "disk_read_bytes": usage.disk_read_bytes,
+            "disk_write_bytes": usage.disk_write_bytes,
+            "store_bytes": db_bytes,
+            "wal_bytes": wal_bytes,
+            "status_count": st_times.len(),
+            "status_ok": st_ok,
+            "status_median_ms": st_med,
+            "status_worst_ms": st_max,
+            "status_said": st_said,
+            "note": format!(
+                "lines={written_lines} files=4 status(n={} med={st_med}ms max={st_max}ms {})",
+                st_times.len(),
+                if st_ok { "ok" } else { "ERR" }
+            ),
+        }));
+    }
+
+    // (d) Matches whose parents carry ~16 KiB arguments.
+    {
+        let size_mib = if is_small() {
+            sizes_mib[2]
+        } else {
+            sizes_mib[0]
+        };
+        let mac = StandMac::new("stand-backlog-long-parent");
+        mac.install_event_level();
+        let (written_bytes, written_lines) =
+            write_long_parent_backlog(&mac.log_dir(), size_mib << 20);
+        let (st_stop, st_handle) = spawn_status_poller(&mac, &mac.store());
+        let mut cmd = mac.run_cmd(&mac.store(), &mac.sys(), &FeedInputs::default(), false);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .expect("failed to spawn long-parent immunity run");
+        let sampler = Sampler::start(child.id());
+        let status = wait_measured(&mut child, timeout, &sampler)
+            .expect("long-parent immunity run timed out");
+        let usage = sampler.finish();
+        st_stop.store(true, Ordering::Relaxed);
+        let (st_ok, st_times, st_said) = st_handle.join().unwrap();
+        assert!(
+            status.success(),
+            "long-parent immunity run failed: {status:?}"
+        );
+        let conn = Connection::open_with_flags(mac.store(), OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("open long-parent store");
+        let with_parent_args: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM rule_evidence WHERE parent_args IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(with_parent_args > 0, "expected evidence with parent_args");
+        let (db_bytes, wal_bytes) = store_sizes(&mac.store());
+        let (st_med, st_max) = median_and_worst(&st_times);
+        total_usage.accumulate(usage);
+
+        figs.write(&json!({
+            "case": "log_left_unread",
+            "kind": "run",
+            "item": format!("{size_mib} MiB long-parent"),
+            "mode": mode_name(),
+            "size_mib": size_mib,
+            "runner": "run_long_parent",
+            "backlog_bytes": written_bytes,
+            "backlog_lines": written_lines,
+            "wall_ms": usage.wall_ms,
+            "user_ms": usage.user_ms,
+            "sys_ms": usage.sys_ms,
+            "curr_footprint_bytes": usage.curr_footprint_bytes,
+            "peak_footprint_bytes": usage.peak_footprint_bytes,
+            "disk_read_bytes": usage.disk_read_bytes,
+            "disk_write_bytes": usage.disk_write_bytes,
+            "store_bytes": db_bytes,
+            "wal_bytes": wal_bytes,
+            "status_count": st_times.len(),
+            "status_ok": st_ok,
+            "status_median_ms": st_med,
+            "status_worst_ms": st_max,
+            "status_said": st_said,
+            "note": format!(
+                "lines={written_lines} ev={with_parent_args} status(n={} med={st_med}ms max={st_max}ms {})",
+                st_times.len(),
+                if st_ok { "ok" } else { "ERR" }
             ),
         }));
     }
@@ -915,10 +1056,12 @@ fn log_left_unread() {
     }));
 }
 
+type StatusPoll = (bool, Vec<u64>, Vec<Value>);
+
 fn spawn_status_poller(
     mac: &StandMac,
     store: &Path,
-) -> (Arc<AtomicBool>, std::thread::JoinHandle<(bool, Vec<u64>)>) {
+) -> (Arc<AtomicBool>, std::thread::JoinHandle<StatusPoll>) {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_bg = Arc::clone(&stop);
     let home = mac.home();
@@ -926,6 +1069,7 @@ fn spawn_status_poller(
     let handle = std::thread::spawn(move || {
         let mut all_ok = true;
         let mut times = Vec::new();
+        let mut said = Vec::new();
         while !stop_bg.load(Ordering::Relaxed) {
             let t0 = Instant::now();
             let out = std::process::Command::new(env!("CARGO_BIN_EXE_immunity"))
@@ -936,15 +1080,33 @@ fn spawn_status_poller(
                 .output()
                 .unwrap();
             let ms = t0.elapsed().as_millis() as u64;
-            all_ok &= out.status.success();
+            let ok = out.status.success();
+            all_ok &= ok;
             times.push(ms);
+            let parsed: Option<Value> = serde_json::from_slice(&out.stdout).ok();
+            said.push(match &parsed {
+                Some(v) => json!({
+                    "ok": ok,
+                    "ms": ms,
+                    "running": v["running"],
+                    "check_stage": v["check_stage"],
+                    "headline": v["headline"],
+                    "event_state": v["event_level"]["state"],
+                    "evaluator_state": v["event_level"]["evaluator_state"],
+                }),
+                None => json!({
+                    "ok": ok,
+                    "ms": ms,
+                    "parse_error": true,
+                }),
+            });
             // Sleep until ~1 s after this call began, waking early if stopped.
             let next = t0 + Duration::from_secs(1);
             while !stop_bg.load(Ordering::Relaxed) && Instant::now() < next {
                 std::thread::sleep(Duration::from_millis(25));
             }
         }
-        (all_ok, times)
+        (all_ok, times, said)
     });
     (stop, handle)
 }

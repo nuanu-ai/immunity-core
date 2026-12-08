@@ -79,6 +79,20 @@ fn commit_reader(conn: &mut Connection, r: &mut Reader, now: i64, conclude: bool
     out
 }
 
+fn drain_reader(conn: &mut Connection, r: &mut Reader, now: i64) -> (Outcome, u64) {
+    let mut bytes = 0;
+    for _ in 0..32 {
+        r.relist(now, u64::MAX, |_, _| {});
+        bytes += r.batch.bytes;
+        let more = r.more();
+        let out = commit_reader(conn, r, now, !more);
+        if !more {
+            return (out, bytes);
+        }
+    }
+    panic!("reader did not finish within 32 passes");
+}
+
 fn offsets(conn: &Connection) -> BTreeMap<String, (u64, bool)> {
     let mut q = conn
         .prepare("SELECT name, offset, ended FROM event_file ORDER BY name")
@@ -144,13 +158,12 @@ fn a_program_start_or_file_event_cut_across_files_of_one_run_is_read_once_at_any
         write_bytes_at(&root, &f1, &second, NOW - 200);
         let (_dir, mut conn) = store(&format!("join-start-store-{tag}"));
         let mut r = Reader::load(&conn, &root).unwrap();
-        r.relist(NOW, u64::MAX, |_, _| {});
+        let (_, bytes) = drain_reader(&mut conn, &mut r, NOW);
         assert_eq!(
-            r.batch.bytes,
+            bytes,
             (first.len() + second.len()) as u64,
             "{tag}: byte tally covers both files exactly"
         );
-        commit_reader(&mut conn, &mut r, NOW, true);
         let l = level(&conn, NOW).unwrap().unwrap();
         let expected_starts = if prefix { 3 } else { 2 };
         assert_eq!(
@@ -256,9 +269,8 @@ fn two_halves_that_do_not_make_a_line_are_one_unreadable_line() {
         write_bytes_at(&root, &f1, second.as_bytes(), NOW - 100);
         let (_dir, mut conn) = store("join-bad-json-store");
         let mut r = Reader::load(&conn, &root).unwrap();
-        r.relist(NOW, u64::MAX, |_, _| {});
-        assert_eq!(r.batch.bytes, (first.len() + second.len()) as u64);
-        commit_reader(&mut conn, &mut r, NOW, true);
+        let (_, bytes) = drain_reader(&mut conn, &mut r, NOW);
+        assert_eq!(bytes, (first.len() + second.len()) as u64);
         let l = level(&conn, NOW).unwrap().unwrap();
         assert_eq!(
             (l.last_day.starts, l.last_day.lost, l.last_day.unreadable),
@@ -292,9 +304,8 @@ fn two_halves_that_do_not_make_a_line_are_one_unreadable_line() {
         write_bytes_at(&root, &f1, second.as_bytes(), NOW - 100);
         let (_dir, mut conn) = store("join-over-line-store");
         let mut r = Reader::load(&conn, &root).unwrap().with_rules(rules);
-        r.relist(NOW, u64::MAX, |_, _| {});
-        assert_eq!(r.batch.bytes, (first.len() + second.len()) as u64);
-        commit_reader(&mut conn, &mut r, NOW, true);
+        let (_, bytes) = drain_reader(&mut conn, &mut r, NOW);
+        assert_eq!(bytes, (first.len() + second.len()) as u64);
         let l = level(&conn, NOW).unwrap().unwrap();
         assert_eq!(
             (l.last_day.starts, l.last_day.lost, l.last_day.unreadable),
@@ -376,12 +387,8 @@ fn two_halves_that_do_not_make_a_line_are_one_unreadable_line() {
         write_bytes_at(&root, &f2, third.as_bytes(), NOW - 100);
         let (_dir, mut conn) = store("join-over-no-nl-store");
         let mut r = Reader::load(&conn, &root).unwrap();
-        r.relist(NOW, u64::MAX, |_, _| {});
-        assert_eq!(
-            r.batch.bytes,
-            (first.len() + mid.len() + third.len()) as u64
-        );
-        commit_reader(&mut conn, &mut r, NOW, true);
+        let (_, bytes) = drain_reader(&mut conn, &mut r, NOW);
+        assert_eq!(bytes, (first.len() + mid.len() + third.len()) as u64);
         let l = level(&conn, NOW).unwrap().unwrap();
         assert_eq!(
             (
@@ -461,9 +468,8 @@ fn files_of_two_runs_earlier_collector_files_and_clock_setback_files_are_never_j
         write_bytes_at(&root, &f1, second.as_bytes(), NOW - 100);
         let (_dir, mut conn) = store("join-two-runs-store");
         let mut r = Reader::load(&conn, &root).unwrap();
-        r.relist(NOW, u64::MAX, |_, _| {});
-        assert_eq!(r.batch.bytes, (first.len() + second.len()) as u64);
-        commit_reader(&mut conn, &mut r, NOW, true);
+        let (_, bytes) = drain_reader(&mut conn, &mut r, NOW);
+        assert_eq!(bytes, (first.len() + second.len()) as u64);
         let l = level(&conn, NOW).unwrap().unwrap();
         assert_eq!(
             (l.last_day.starts, l.last_day.lost, l.last_day.unreadable),
@@ -739,6 +745,10 @@ fn a_cut_line_waits_while_the_next_file_has_no_newline_yet_and_read_on_relists()
     );
     // read_on sees f0 still waits on f1 and asks the caller to relist instead of reading f1 from 0.
     assert!(r.read_on(NOW - 50, u64::MAX));
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(r.more());
+    let out = commit_reader(&mut conn, &mut r, NOW, false);
+    assert!(!out.caught_up);
     r.relist(NOW, u64::MAX, |_, _| {});
     assert!(!r.more());
     let out = commit_reader(&mut conn, &mut r, NOW, true);
@@ -1108,8 +1118,7 @@ fn a_sequence_with_either_step_on_a_cut_line_completes_and_reads_back_whole() {
                 NOW - 200,
             );
             let mut r = Reader::load(&conn, &root).unwrap().with_rules(rules);
-            r.relist(NOW, u64::MAX, |_, _| {});
-            commit_reader(&mut conn, &mut r, NOW, true);
+            drain_reader(&mut conn, &mut r, NOW);
         }
         let rows = recorded_after(&conn, 0, 10).unwrap();
         assert_eq!(rows.len(), 1, "split_read={split_read}");
@@ -1241,6 +1250,10 @@ fn a_pass_that_joins_reads_on_in_the_next_file_when_it_grew_after_the_listing() 
         r.relist(NOW, u64::MAX, |_, _| {
             write_bytes_at(&root, &f1, added.as_bytes(), NOW - 100);
         });
+        assert!(r.more(), "{tag}");
+        let out = commit_reader(&mut conn, &mut r, NOW, false);
+        assert!(!out.caught_up, "{tag}");
+        r.relist(NOW, u64::MAX, |_, _| {});
         assert!(!r.more(), "{tag}");
         let out = commit_reader(&mut conn, &mut r, NOW, true);
         assert!(out.caught_up, "{tag}");
@@ -1338,14 +1351,12 @@ fn an_unreadable_file_end_tells_the_state_of_sequences_even_when_the_reader_stan
         write_bytes_at(&root, &f1, s1.as_bytes(), NOW - 200);
         let (_dir, mut conn) = store("join-lost-past-unjoined-store");
         let mut r = Reader::load(&conn, &root).unwrap().with_rules(rules);
-        r.relist(NOW - 80, u64::MAX, |_, _| {});
-        commit_reader(&mut conn, &mut r, NOW - 80, true);
+        drain_reader(&mut conn, &mut r, NOW - 80);
         // s0 is in the initial shadow; s1 (20_000 > 16_000) is clear. r now stands in f1.
         assert_eq!(totals(&conn).unwrap()[COUNTS - 1], 1);
         // f1 receives s2 and s3 at a newer mtime, making f0 over while f1 is already started.
         write_bytes_at(&root, &f1, (s2.clone() + &s3).as_bytes(), NOW - 50);
-        r.relist(NOW, u64::MAX, |_, _| {});
-        commit_reader(&mut conn, &mut r, NOW, true);
+        drain_reader(&mut conn, &mut r, NOW);
         let l = level(&conn, NOW).unwrap().unwrap();
         assert_eq!(
             (l.last_day.starts, l.last_day.lost, l.last_day.unreadable),
@@ -1365,15 +1376,13 @@ fn an_unreadable_file_end_tells_the_state_of_sequences_even_when_the_reader_stan
         write_bytes_at(&root, &f2, s1.as_bytes(), NOW - 200);
         let (_dir, mut conn) = store("join-lost-past-over-waiting-store");
         let mut r = Reader::load(&conn, &root).unwrap().with_rules(rules);
-        r.relist(NOW - 80, u64::MAX, |_, _| {});
-        let out = commit_reader(&mut conn, &mut r, NOW - 80, true);
-        // f0 still waits on f1 even after f2 was read in the same pass.
+        let (out, _) = drain_reader(&mut conn, &mut r, NOW - 80);
+        // f0 still waits on f1 even after f2 was read.
         assert!(!out.caught_up);
         assert_eq!(totals(&conn).unwrap()[COUNTS - 1], 1);
         // f2 receives s2 and s3 at a newer mtime, making f1 over.
         write_bytes_at(&root, &f2, (s2 + &s3).as_bytes(), NOW - 50);
-        r.relist(NOW, u64::MAX, |_, _| {});
-        let out = commit_reader(&mut conn, &mut r, NOW, true);
+        let (out, _) = drain_reader(&mut conn, &mut r, NOW);
         assert!(out.caught_up);
         let l = level(&conn, NOW).unwrap().unwrap();
         assert_eq!(

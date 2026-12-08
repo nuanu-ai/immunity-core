@@ -1320,6 +1320,7 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
             tally,
             file_tally,
             matched,
+            not_judged,
         } => {
             // From the most severe down, then by count; the rules of a set that states no level
             // after them as a group of their own, by count, never ranked among the levels.
@@ -1332,17 +1333,13 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
                 )
             };
             let n = |x: i64| x.max(0) as u64;
-            let mut hits: Vec<&events::Hits> = matched.rules.values().collect();
-            hits.sort_by_key(|h| order(h.meta, n(h.count)));
-            let mut undecided: BTreeMap<&'static str, (&'static sigma::Meta, u64)> =
-                BTreeMap::new();
-            for j in matched.order.iter().filter(|j| j.not_judged.is_some()) {
-                undecided
-                    .entry(j.meta.name.as_str())
-                    .or_insert((j.meta, 0))
-                    .1 += 1;
-            }
-            let mut undecided: Vec<(&'static sigma::Meta, u64)> = undecided.into_values().collect();
+            let mut hits: Vec<(&'static sigma::Meta, u64)> = matched
+                .into_values()
+                .map(|(meta, count)| (meta, n(count)))
+                .collect();
+            hits.sort_by_key(|(meta, count)| order(meta, *count));
+            let mut undecided: Vec<(&'static sigma::Meta, u64)> =
+                not_judged.into_values().collect();
             undecided.sort_by_key(|(meta, c)| order(meta, *c));
             let file_of = |meta: &sigma::Meta| {
                 sigma::Rules::shipped()
@@ -1357,13 +1354,13 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
             m.file_events = Some(n(file_tally.files));
             m.file_events_lost = Some(n(file_tally.lost));
             m.unreadable_file_events = Some(n(file_tally.unreadable));
-            m.matches_total = Some(hits.iter().map(|h| n(h.count)).sum());
+            m.matches_total = Some(hits.iter().map(|(_, c)| *c).sum());
             m.matched = hits
                 .iter()
-                .map(|h| v1::ReplayMatch {
-                    rule: Some(matches::rule(file_of(h.meta), h.meta)),
-                    status: h.meta.status.as_str().to_string(),
-                    matches: n(h.count),
+                .map(|(meta, count)| v1::ReplayMatch {
+                    rule: Some(matches::rule(file_of(meta), meta)),
+                    status: meta.status.as_str().to_string(),
+                    matches: *count,
                 })
                 .collect();
             m.not_judged_total = Some(undecided.iter().map(|(_, c)| *c).sum());
@@ -6515,6 +6512,22 @@ fn grouped(n: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_cmd_returns_failure_on_unreadable_log() {
+        let dir = common::Scratch::new("main-replay-fail");
+        let plist = dir.join(events::PLIST);
+        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        std::fs::write(&plist, "<plist/>").unwrap();
+        let log = dir.join(events::LOG);
+        std::fs::create_dir_all(&log).unwrap();
+        std::fs::write(
+            log.join("exec-20261004T000013-20261004T000000.jsonl"),
+            "{\"schema_version\":99,\"seq_num\":1}\n",
+        )
+        .unwrap();
+        assert_eq!(replay_cmd(&dir, answer::Form::Json), ExitCode::from(1));
+    }
 
     #[test]
     fn a_check_committed_and_then_not_read_back_is_never_a_skip_or_a_failed_check() {

@@ -470,13 +470,27 @@ pub fn long_args_exec_line(
 ///
 /// Returns `(total_bytes_written, total_lines_written)`.
 pub fn write_backlog(log_dir: &Path, target_bytes: u64) -> (u64, u64) {
+    let (bytes, lines, _) = write_backlog_parts(log_dir, target_bytes, 128 << 20, 0, 0);
+    (bytes, lines)
+}
+
+/// Like `write_backlog`, splitting into files of at most `file_cap` bytes starting at
+/// `first_file_idx` and `seq = start_seq + 1`. Returns `(bytes_written, lines_written, last_seq)`.
+pub fn write_backlog_parts(
+    log_dir: &Path,
+    target_bytes: u64,
+    file_cap: u64,
+    first_file_idx: u32,
+    start_seq: u64,
+) -> (u64, u64, u64) {
     fs::create_dir_all(log_dir).unwrap();
     let time_iso = common::utc_iso(now_secs());
-    const FILE_CAP: u64 = 128 << 20;
-    let mut file_idx: u32 = 0;
+    let file_cap = file_cap.max(1);
+    let mut file_idx: u32 = first_file_idx;
     let mut file_bytes: u64 = 0;
     let mut total_bytes: u64 = 0;
-    let mut seq: u64 = 0;
+    let mut seq: u64 = start_seq;
+    let mut lines: u64 = 0;
 
     let open_part = |idx: u32| -> BufWriter<File> {
         let name = format!("exec-20261207T{idx:02}.jsonl");
@@ -491,8 +505,10 @@ pub fn write_backlog(log_dir: &Path, target_bytes: u64) -> (u64, u64) {
 
     let mut w = open_part(file_idx);
     // Seed a few parent starts at the beginning of the log so some lines resolve to OwnStart.
+    let seed_base = start_seq;
     for seed_pid in 500..516u64 {
         seq += 1;
+        lines += 1;
         let line = exec_line(
             seq,
             &time_iso,
@@ -510,13 +526,14 @@ pub fn write_backlog(log_dir: &Path, target_bytes: u64) -> (u64, u64) {
 
     while total_bytes < target_bytes {
         seq += 1;
+        lines += 1;
         let pid = 2000 + (seq % 8000);
         // 20% of lines reference a parent whose start is never in the log.
         let (ppid, parent_ver) = if seq.is_multiple_of(5) {
             (900_000 + (seq % 50_000), 100 + (seq % 500))
         } else {
             let seed = 500 + (seq % 16);
-            (seed, 10_000 + (seed - 499))
+            (seed, 10_000 + seed_base + (seed - 499))
         };
         let line = if seq.is_multiple_of(1000) {
             multi_match_exec_line(seq, &time_iso, pid, ppid, parent_ver)
@@ -528,7 +545,7 @@ pub fn write_backlog(log_dir: &Path, target_bytes: u64) -> (u64, u64) {
             benign_exec_line(seq, &time_iso, pid, ppid, parent_ver)
         };
         let len = line.len() as u64;
-        if file_bytes + len > FILE_CAP && file_bytes > 0 {
+        if file_bytes + len > file_cap && file_bytes > 0 {
             w.flush().unwrap();
             file_idx += 1;
             file_bytes = 0;
@@ -537,6 +554,51 @@ pub fn write_backlog(log_dir: &Path, target_bytes: u64) -> (u64, u64) {
         w.write_all(line.as_bytes()).unwrap();
         file_bytes += len;
         total_bytes += len;
+    }
+    w.flush().unwrap();
+    (total_bytes, lines, seq)
+}
+
+/// Generates an invented backlog of `target_bytes` bytes where parent processes have ~16 KiB of
+/// arguments and matching child starts (single-rule and multi-rule) resolve to those parents.
+/// Returns `(total_bytes_written, total_lines_written)`.
+pub fn write_long_parent_backlog(log_dir: &Path, target_bytes: u64) -> (u64, u64) {
+    fs::create_dir_all(log_dir).unwrap();
+    let time_iso = common::utc_iso(now_secs());
+    let mut w = BufWriter::with_capacity(
+        256 * 1024,
+        OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(log_dir.join("exec-20261207T00.jsonl"))
+            .unwrap(),
+    );
+    let mut total_bytes: u64 = 0;
+    let mut seq: u64 = 0;
+
+    // Seed 16 parent starts with ~16 KiB arguments each.
+    for seed_pid in 600..616u64 {
+        seq += 1;
+        let line = long_args_exec_line(seq, &time_iso, seed_pid, 1, 1);
+        w.write_all(line.as_bytes()).unwrap();
+        total_bytes += line.len() as u64;
+    }
+
+    while total_bytes < target_bytes {
+        seq += 1;
+        let pid = 3000 + (seq % 8000);
+        let seed = 600 + (seq % 16);
+        let parent_ver = 10_000 + (seed - 599);
+        let line = if seq.is_multiple_of(5) {
+            multi_match_exec_line(seq, &time_iso, pid, seed, parent_ver)
+        } else if seq.is_multiple_of(2) {
+            matching_exec_line(seq, &time_iso, pid, seed, parent_ver)
+        } else {
+            benign_exec_line(seq, &time_iso, pid, seed, parent_ver)
+        };
+        w.write_all(line.as_bytes()).unwrap();
+        total_bytes += line.len() as u64;
     }
     w.flush().unwrap();
     (total_bytes, seq)
