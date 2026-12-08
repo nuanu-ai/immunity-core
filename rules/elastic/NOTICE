@@ -23,7 +23,7 @@ Suspicious File Creation via Pkg Install Script, is evaluated in part: an altern
 step 2 reads `file.Ext.header_bytes`, which the log does not give, and never matches.
 
 Each translation was checked against a reference that follows Elasticsearch's documented
-meaning of the upstream query, on 39,578 invented events evaluated by `sigma-rust` 0.7.0, the
+meaning of the upstream query, on 41,646 invented events evaluated by `sigma-rust` 0.7.0, the
 evaluator this program uses, over events built as this program builds them. They disagreed on
 none. The 7 sequences were checked against a reference that follows Elasticsearch's documented
 matching of a sequence (the newest partial match of a step for each key, `maxspan` from the

@@ -28,7 +28,7 @@ Every one of the 278 upstream rules carries actions that stop a process. The tra
 them in `actions_ignored`, and Immunity Core takes none of them: it never stops a process.
 
 Each translation was checked against a reference that follows Elasticsearch's documented
-meaning of the upstream query, on 18,656 invented events evaluated by `sigma-rust` 0.7.0, the
+meaning of the upstream query, on 19,454 invented events evaluated by `sigma-rust` 0.7.0, the
 evaluator this program uses, over events built as this program builds them. The 77 agreed with
 the reference on every event. The 20 sequences were checked against a reference that follows
 Elasticsearch's documented matching of a sequence on 275 invented streams of events run through
