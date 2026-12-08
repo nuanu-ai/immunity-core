@@ -337,6 +337,16 @@ fn lost_reads_zero_only_when_every_event_of_the_day_was_read() {
         ..no_files()
     };
     assert_eq!(big(Tally::default(), file_unreadable), "some");
+    // A tally below zero never takes from the other kind's loss.
+    let below = crate::events::FileTally {
+        lost: -4,
+        ..no_files()
+    };
+    let four = Tally {
+        lost: 4,
+        ..Tally::default()
+    };
+    assert_eq!(big(four, below), "4");
 }
 
 #[test]
@@ -700,6 +710,7 @@ var sec = el();
 sec.a["data-state"] = "{state}";
 sec.a["data-matched"] = "";
 sec.a["data-made"] = String(Date.now() / 1000 - {made_age});
+sec.a["data-shape"] = "{shape}";
 made.said = el();
 made.said.textContent = "as made, 12:00";
 sec.querySelector = function (sel) {{
@@ -726,6 +737,7 @@ for (var k in made) out[k] = {{ text: made[k].textContent, hidden: made[k].hidde
 print(JSON.stringify(out));
 "#,
         live.map_or("null".to_string(), |v| v.to_string()),
+        shape = LIVE_SHAPE,
     );
     run_js(&stand_in)
 }
@@ -810,6 +822,42 @@ fn a_file_written_before_the_page_was_made_never_replaces_the_page_s_numbers() {
 }
 
 #[test]
+fn a_file_from_a_watcher_of_another_build_is_never_drawn_as_the_page_s_numbers() {
+    // A watcher left running across an update writes fresh numbers that may mean other things
+    // under the same names: before this shape its count of what was lost left file events out,
+    // so drawing it could turn a loss into "0". The page keeps its own numbers and says why.
+    let mut section = String::new();
+    let r = charted(Some(vec![1; 24]), None, Tally::default());
+    let (rules, found) = (v1::Rules::default(), v1::Findings::default());
+    draw(&mut section, &r, &rules, &found, 1_791_000_123).unwrap();
+    assert!(
+        section.contains(&format!(" data-shape=\"{LIVE_SHAPE}\" ")),
+        "{section}"
+    );
+    assert_eq!(running_live()["shape"], LIVE_SHAPE);
+    assert_eq!(live(None, 0, None)["shape"], LIVE_SHAPE);
+    let mut earlier = running_live();
+    earlier["shape"] = serde_json::json!(LIVE_SHAPE - 1);
+    let mut unmarked = running_live();
+    unmarked.as_object_mut().unwrap().remove("shape");
+    for other in [earlier, unmarked] {
+        let page = page_after(events::RUNNING, Some(other), 5);
+        assert_eq!(
+            page["said"]["text"],
+            "not updating: the watcher is of another version of Immunity Core",
+            "{page}"
+        );
+        assert!(page.get("last_day").is_none(), "{page}");
+        assert!(page.get("lost").is_none(), "{page}");
+    }
+    // One that is also a minute old is no watcher at all.
+    let mut old = running_live();
+    old["shape"] = serde_json::json!(LIVE_SHAPE - 1);
+    let page = page_after(events::RUNNING, Some(old), 61);
+    assert_eq!(page["said"]["text"], "not updating: no watcher is running");
+}
+
+#[test]
 fn a_page_whose_numbers_are_dated_ahead_of_the_clock_says_so_and_gives_them_no_age() {
     let ahead = page_after(events::RUNNING, Some(running_live()), -301);
     assert_eq!(
@@ -872,7 +920,7 @@ fn the_file_for_an_open_page_holds_numbers_ids_of_shipped_rules_and_fixed_words_
     );
     assert_eq!(
         live(None, 5, None),
-        serde_json::json!({ "written_at_seconds": 5, "state": "none", "behind": null })
+        serde_json::json!({ "written_at_seconds": 5, "shape": LIVE_SHAPE, "state": "none", "behind": null })
     );
     assert_eq!(live(Some(&l), 0, Some(CATCHING_UP))["behind"], CATCHING_UP);
 }
@@ -905,7 +953,7 @@ plot.kids[".pt:not(.at)"] = el();
 svg.parentNode = plot;
 plot.closest = function () {{ return chart; }};
 plot.getBoundingClientRect = function () {{ return {{ left: 10, width: 300 }}; }};
-var sec = el({{ "data-state": "running", "data-matched": "", "data-made": "0" }});
+var sec = el({{ "data-state": "running", "data-matched": "", "data-made": "0", "data-shape": "{shape}" }});
 var found = {{ "svg[data-series]": [svg], ".plot": [plot], ".chart[data-lost]": [chart] }};
 var document = {{
   querySelectorAll: function (s) {{ return found[s] || []; }}, addEventListener: function () {{}},
@@ -928,6 +976,7 @@ print(JSON.stringify({{ points: svg.kids[".line"].a.points || null, last: [last.
         live.map_or("null".to_string(), |v| v.to_string()),
         at.map_or("null".to_string(), |a| a.to_string()),
         counts = joined.join(" "),
+        shape = LIVE_SHAPE,
     );
     run_js(&stand_in)
 }

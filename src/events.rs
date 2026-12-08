@@ -4199,12 +4199,14 @@ fn count_seq(
     pending: &mut u64,
 ) {
     if let Some(l) = *last {
-        if seq > l + 1 {
+        if seq > l {
+            // None when the number is the next one. A gap past what the count can hold, which
+            // only a line not written by the collector can make, is counted as the most it holds.
             let gap = seq - l - 1;
             let markers = gap.min(*pending);
             *pending -= markers;
-            *lost += (gap - markers) as i64;
-        } else if seq <= l {
+            *lost = lost.saturating_add(i64::try_from(gap - markers).unwrap_or(i64::MAX));
+        } else {
             *unknown += 1;
             *pending = 0;
         }
@@ -7864,6 +7866,18 @@ mod tests {
             &mut pending,
         );
         assert_eq!((t.lost, t.unknown_gaps, last), (0, 0, Some(40)));
+        // A number far past the last one is counted as the most the count holds, never as a
+        // loss below zero, and the largest number is read like any other.
+        let (mut t, mut last) = (Tally::default(), Some(1));
+        for seq in [u64::MAX, u64::MAX, 3, 9] {
+            count_seq(
+                seq,
+                &mut last,
+                (&mut t.lost, &mut t.unknown_gaps),
+                &mut pending,
+            );
+        }
+        assert_eq!((t.lost, t.unknown_gaps, last), (i64::MAX, 2, Some(9)));
     }
 
     #[test]

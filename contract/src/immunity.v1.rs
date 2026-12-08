@@ -4487,11 +4487,11 @@ pub struct EventLevel {
     #[prost(string, optional, tag = "31")]
     pub evaluator_reason_text: ::core::option::Option<::prost::alloc::string::String>,
     /// Events read (program starts plus file events) in each hour of the last day, oldest first.
-    /// Equal to `program_starts_by_hour` where file events are not collected. Since 1.56.0.
+    /// Equal to `program_starts_by_hour` where no file event was recorded in that time. Since 1.56.0.
     #[prost(message, optional, tag = "32")]
     pub events_by_hour: ::core::option::Option<Series>,
     /// Events read (program starts plus file events) in each minute of the last hour, oldest first.
-    /// Equal to `program_starts_by_minute` where file events are not collected. Since 1.56.0.
+    /// Equal to `program_starts_by_minute` where no file event was recorded in that time. Since 1.56.0.
     #[prost(message, optional, tag = "33")]
     pub events_by_minute: ::core::option::Option<Series>,
 }

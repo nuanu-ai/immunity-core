@@ -51,6 +51,11 @@ pub const SCRIPT_FILE: &str = "view/happens.js";
 pub const SCRIPT_TAG: &str = "<script src=\"view/happens.js\"></script>";
 /// What a running watcher writes after each reading of events, for the script.
 pub const LIVE_FILE: &str = "view/live.js";
+/// What the numbers of `view/live.js` mean, as a number the file and the page both carry. It goes
+/// up when a field of the file changes its meaning under the same name, so that a page never
+/// draws the file of another build's watcher as its own: 2 since the counts and the losses are of
+/// program starts and file events together.
+pub const LIVE_SHAPE: u32 = 2;
 
 /// A rule as the section draws it: from the answer of `immunity rules`, with what the status
 /// says the rules do now (`RulesNow`). Whether it watches is the status's word: checked in full,
@@ -161,7 +166,7 @@ pub fn draw(
         .collect();
     writeln!(
         out,
-        "<section id=\"{ANCHOR}\" data-state=\"{}\" data-matched=\"{}\" data-made=\"{now}\">\n<div class=\"wsh\"><h2>{TITLE}</h2><span class=\"n\">every event, checked against published rules</span><span class=\"live\" data-live=\"said\">as made, {}</span></div>\n<p class=\"first\" data-live=\"moved\" hidden></p>",
+        "<section id=\"{ANCHOR}\" data-state=\"{}\" data-matched=\"{}\" data-shape=\"{LIVE_SHAPE}\" data-made=\"{now}\">\n<div class=\"wsh\"><h2>{TITLE}</h2><span class=\"n\">every event, checked against published rules</span><span class=\"live\" data-live=\"said\">as made, {}</span></div>\n<p class=\"first\" data-live=\"moved\" hidden></p>",
         known_of(level),
         matched_ids.join(" "),
         crate::view::when(now, now)
@@ -223,9 +228,10 @@ fn stat(
 /// What was lost over the last day as the number says it. "0" only when nothing of either kind
 /// was lost, unreadable or deleted before it was read; a restart of the collector or unreadable
 /// input is a loss of unknown size, said as "some" or as "at least". A file the size cap deleted
-/// after it was read lost nothing (`Tally::gaps`).
+/// after it was read lost nothing (`Tally::gaps`). A tally below zero, which only a store written
+/// by something else can hold, counts as none and never takes from the other kind's.
 fn lost_shown(d: &events::Tally, f: &events::FileTally) -> String {
-    let lost = d.lost + f.lost;
+    let lost = d.lost.max(0).saturating_add(f.lost.max(0));
     let unknown =
         d.unknown_gaps + d.unreadable + d.removed_unread + f.unknown_gaps + f.unreadable > 0;
     match (lost, unknown) {
@@ -297,7 +303,7 @@ pub const CATCHING_UP: &str = "catching up on the log";
 pub fn live(l: Option<&Level>, now: i64, behind: Option<&str>) -> Value {
     let series = |s: &events::Series| serde_json::json!({ "ends_at_seconds": s.ends_at, "step": s.step, "counts": s.counts });
     let Some(level) = l else {
-        return serde_json::json!({ "written_at_seconds": now, "state": known(None), "behind": behind });
+        return serde_json::json!({ "written_at_seconds": now, "shape": LIVE_SHAPE, "state": known(None), "behind": behind });
     };
     let said = events::words(level);
     let rules = Rules::shipped();
@@ -308,6 +314,7 @@ pub fn live(l: Option<&Level>, now: i64, behind: Option<&str>) -> Value {
         .collect();
     serde_json::json!({
         "written_at_seconds": now,
+        "shape": LIVE_SHAPE,
         "behind": behind,
         "state": known(l),
         "state_words": said.state,
