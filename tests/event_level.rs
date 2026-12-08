@@ -6456,7 +6456,8 @@ fn filter_jq_keeps_deleteextattr_and_gatekeeper_user_override_in_accepted_shapes
 }
 
 #[test]
-fn installer_chooses_the_optional_kinds_eslogger_names_and_only_the_required_ones_when_it_cannot_tell() {
+fn installer_chooses_the_optional_kinds_eslogger_names_and_only_the_required_ones_when_it_cannot_tell()
+ {
     // All five named.
     let (code, out, err) = cap_code(
         "printf 'exec\\ncreate\\nrename\\ndeleteextattr\\ngatekeeper_user_override\\n' | choose_events",
@@ -6500,7 +6501,10 @@ fn installer_chooses_the_optional_kinds_eslogger_names_and_only_the_required_one
         let (code, out, err) = cap_code(&format!("printf '{listed}' | choose_events"));
         assert_eq!(code, 0, "{listed}: {err}");
         assert_eq!(out.trim(), "exec create rename", "{listed}");
-        assert!(err.contains("asks only for: exec create rename"), "{listed}: {err}");
+        assert!(
+            err.contains("asks only for: exec create rename"),
+            "{listed}: {err}"
+        );
     }
 
     // End-to-end installer placement when eslogger does not name gatekeeper_user_override:
