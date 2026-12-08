@@ -18,12 +18,14 @@
 use crate::contract::v1::CheckStage;
 use crate::sha256;
 use crate::threats::{self, Answer};
+use crate::tools::{Failed, Run, Stream, StreamFailed};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::ExitStatus;
+use std::time::Duration;
 
 /// The tables of the vulnerability data. Advisories are not facts: like threats they live in
 /// their own tables and never touch assertions. Part of the store's schema (`store::schema`). Text in them is the
@@ -373,20 +375,18 @@ pub fn get(
     }
     let part = dir.join(format!("{}.zip.part", feed.source));
     let _ = std::fs::remove_file(&part);
-    let child = Command::new(curl)
+    // Grace past curl's own `--max-time` (`feed.max_time`: 120 s / 900 s / 180 s) so curl exits 28
+    // on a slow server while a wedged curl is stopped. Stdout is `/dev/null` (body goes to
+    // `--output <part>`); stderr is capped at `SAID_CAP` (64 KiB). Never run by the watcher.
+    const CURL_GRACE_SECS: u64 = 15;
+    let limit = Duration::from_secs(u64::from(feed.max_time) + CURL_GRACE_SECS);
+    let out = Run::new(curl, limit)
         .args(request(feed, &part, etag.as_deref()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
-        Err(e) => return Ok(Got::Failed(format!("cannot run {}: {e}", curl.display()))),
-    };
-    let said = said(&mut child);
-    let got = match child.wait() {
-        Err(e) => Got::Failed(format!("curl did not finish: {e}")),
-        Ok(status) => match threats::answer(status, &said, etag.is_some()) {
+        .stderr(SAID_CAP)
+        .output();
+    let got = match out {
+        Err(e) => Got::Failed(threats::curl_failed(curl, e)),
+        Ok(out) => match threats::answer(out.status, &out.stderr, etag.is_some()) {
             Answer::Body(etag) => Got::Archive {
                 path: part.clone(),
                 etag,
@@ -400,21 +400,6 @@ pub fn get(
         let _ = std::fs::remove_file(&part);
     }
     Ok(got)
-}
-
-/// What a process wrote to stderr, up to `SAID_CAP` bytes.
-fn said(child: &mut Child) -> Vec<u8> {
-    drain(child.stderr.take())
-}
-
-fn drain(stderr: Option<std::process::ChildStderr>) -> Vec<u8> {
-    let mut said = Vec::new();
-    if let Some(mut stderr) = stderr {
-        let _ = (&mut stderr).take(SAID_CAP).read_to_end(&mut said);
-        // Whatever is past the cap is drained, so the child can finish.
-        let _ = std::io::copy(&mut stderr, &mut std::io::sink());
-    }
-    said
 }
 
 /// What reading a feed changed in the advisories it holds. The first reading is a baseline.
@@ -945,36 +930,43 @@ pub fn normalized(ecosystem: &str, name: &str) -> String {
 
 /// bsdtar with an empty environment, so that nothing such as `TAR_READER_OPTIONS` changes how
 /// it reads, and nothing to read on stdin.
-fn bsdtar(args: &[&str], archive: &Path) -> Command {
-    let mut cmd = Command::new(BSDTAR);
-    cmd.env_clear()
+fn bsdtar(args: &[&str], archive: &Path, limit: Duration) -> Run {
+    let mut run = Run::new(BSDTAR, limit);
+    run.env_clear()
         .args(args)
         .arg("-f")
         .arg(archive)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    cmd
-}
-
-/// Reads stderr of a child on a thread, so that a child that says much is never stuck.
-pub fn stderr_of(child: &mut Child) -> std::thread::JoinHandle<Vec<u8>> {
-    let stderr = child.stderr.take();
-    std::thread::spawn(move || drain(stderr))
+        .stderr(SAID_CAP);
+    run
 }
 
 /// That bsdtar finished cleanly: exit 0 and nothing said. A warning is a failure too.
-fn finished(child: &mut Child, said: std::thread::JoinHandle<Vec<u8>>) -> Result<(), String> {
-    let status = child
-        .wait()
-        .map_err(|e| format!("bsdtar did not finish: {e}"))?;
-    let said = said.join().unwrap_or_default();
-    let first = String::from_utf8_lossy(&said);
+fn finished(status: ExitStatus, said: &[u8]) -> Result<(), String> {
+    let first = String::from_utf8_lossy(said);
     let first = first.lines().map(str::trim).find(|l| !l.is_empty());
     match (status.success(), first) {
         (true, None) => Ok(()),
         (_, Some(line)) => Err(format!("bsdtar said: {}", cut(line))),
         (false, None) => Err(format!("bsdtar failed, {status}")),
+    }
+}
+
+fn bsdtar_failed(err: Failed) -> String {
+    match err {
+        Failed::Start(e) => format!("cannot run {BSDTAR}: {e}"),
+        Failed::TimedOut {
+            limit,
+            output_held_open: false,
+        } => format!("bsdtar did not finish in {} seconds", limit.as_secs()),
+        Failed::TimedOut { .. } | Failed::Signaled(_) => format!("bsdtar {err}"),
+        Failed::Over { stream, cap } => {
+            let what = match stream {
+                Stream::Stdout => "the archive's listing",
+                Stream::Stderr => "bsdtar's error output",
+            };
+            format!("{what} is larger than the cap of {cap} bytes")
+        }
+        Failed::Io(e) => format!("bsdtar did not finish: {e}"),
     }
 }
 
@@ -1000,26 +992,16 @@ fn valid_id(id: &str) -> bool {
 
 /// The archive's own listing, under `LISTING_CAP` bytes.
 fn listing(archive: &Path) -> Result<Vec<u8>, String> {
-    let mut child = bsdtar(&["-t"], archive)
-        .spawn()
-        .map_err(|e| format!("cannot run {BSDTAR}: {e}"))?;
-    let said = stderr_of(&mut child);
-    let mut listing = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .expect("stdout is piped")
-        .take(LISTING_CAP + 1)
-        .read_to_end(&mut listing);
-    if read.is_err() || listing.len() as u64 > LISTING_CAP {
-        let _ = child.kill();
-        let _ = finished(&mut child, said);
-        return Err(format!(
-            "the archive's listing is larger than the cap of {LISTING_CAP} bytes"
-        ));
-    }
-    finished(&mut child, said)?;
-    Ok(listing)
+    // Reading the central directory of a local zip up to 512 MiB takes seconds; 30 s covers a
+    // busy disk inside the 240 s check-reader budget. Stdout is capped at `LISTING_CAP` (64 MiB),
+    // stderr at `SAID_CAP` (64 KiB). Never run by the watcher.
+    const LISTING_LIMIT: Duration = Duration::from_secs(30);
+    let out = bsdtar(&["-t"], archive, LISTING_LIMIT)
+        .stdout(LISTING_CAP)
+        .output()
+        .map_err(bsdtar_failed)?;
+    finished(out.status, &out.stderr)?;
+    Ok(out.stdout)
 }
 
 /// Calls `each` with every record of the archive, its text and its parsed form, one record in
@@ -1051,29 +1033,33 @@ pub fn each_record(
     if ids.is_empty() {
         return Err(Stop::Feed("the archive holds no records".to_string()));
     }
-    let mut child = bsdtar(&["-x", "-O"], archive)
-        .spawn()
-        .map_err(|e| format!("cannot run {BSDTAR}: {e}"))?;
-    let said = stderr_of(&mut child);
-    let stdout = child.stdout.take().expect("stdout is piped");
-    let mut seen = 0usize;
-    let streamed = stream(stdout, stream_cap, record_cap, |text, value| {
-        let record = parse(&value).map_err(Stop::Feed)?;
-        let Some(hit) = ids.get_mut(record.id.as_str()) else {
-            return Err(format!("record {} is not the record its entry names", record.id).into());
-        };
-        if std::mem::replace(hit, true) {
-            return Err(format!("record {} is in the archive more than once", record.id).into());
-        }
-        seen += 1;
-        each(text, record)
-    });
-    if streamed.is_err() {
-        let _ = child.kill();
-    }
-    let ended = finished(&mut child, said);
-    streamed?;
-    ended?;
+    // Per-wait limit on `bsdtar -x` delivering the next byte (consumer JSON parsing and SQLite
+    // writes between reads are not counted). Total work is bounded by `stream_cap` (1 GiB,
+    // 391 MB for npm in 2026) and `record_cap` (4 MiB); stderr by `SAID_CAP` (64 KiB). Never run
+    // by the watcher.
+    const EXTRACT_LIMIT: Duration = Duration::from_secs(120);
+    let streamed = bsdtar(&["-x", "-O"], archive, EXTRACT_LIMIT)
+        .stream(|stdout| {
+            let mut seen = 0usize;
+            stream(stdout, stream_cap, record_cap, |text, value| {
+                let r = parse(&value).map_err(Stop::Feed)?;
+                let Some(hit) = ids.get_mut(r.id.as_str()) else {
+                    return Err(format!("record {} is not the record its entry names", r.id).into());
+                };
+                if std::mem::replace(hit, true) {
+                    return Err(format!("record {} is in the archive more than once", r.id).into());
+                }
+                seen += 1;
+                each(text, r)
+            })?;
+            Ok(seen)
+        })
+        .map_err(|e| match e {
+            StreamFailed::Tool(f) => Stop::Feed(bsdtar_failed(f)),
+            StreamFailed::Consumer(stop) => stop,
+        })?;
+    let seen = streamed.value;
+    finished(streamed.status, &streamed.stderr)?;
     let missing = ids.len() - seen;
     if missing > 0 {
         return Err(Stop::Feed(format!(
@@ -1760,6 +1746,20 @@ mod tests {
                 largest - 1
             ))
         );
+        use super::{Duration, Failed as F, Stream::Stdout, bsdtar_failed as bf};
+        let to = |h| F::TimedOut {
+            limit: Duration::from_secs(30),
+            output_held_open: h,
+        };
+        assert!(bf(to(false)).contains("30 seconds") && bf(to(true)).contains("held open"));
+        assert!(
+            bf(F::Over {
+                stream: Stdout,
+                cap: 8
+            })
+            .contains("8 bytes")
+        );
+        assert!(bf(F::Signaled(9)).contains("signal 9"));
     }
 
     /// A reader that gives at most a few bytes at a time, as a pipe may.

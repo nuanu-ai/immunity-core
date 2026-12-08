@@ -62,13 +62,14 @@
 use crate::answer::{self, Form, Options};
 use crate::contract::v1;
 use crate::known::whole;
+use crate::tools::{Answered, Failed as ToolFailed, Run};
 use std::ffi::{CStr, OsStr};
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The job's label in launchd.
@@ -97,10 +98,20 @@ const FALLBACK_BUNDLE_ID: &str = "ai.nuanu.immunity.core";
 const WATCHER_WITHIN: Duration = Duration::from_secs(5);
 const WATCHER_ASKED_EVERY: Duration = Duration::from_millis(200);
 
+/// Default `ExitTimeOut` from launchd.plist(5), used because `write_plist` sets no
+/// `ExitTimeOut`: launchd waits 20 seconds after SIGTERM before sending SIGKILL to a stopping job.
+const EXIT_TIMEOUT_SECS: u64 = 20;
+/// Margin past `EXIT_TIMEOUT_SECS` for a slow Mac and launchctl IPC teardown.
+const BOOTOUT_MARGIN_SECS: u64 = 10;
+/// Time limit for `launchctl bootout`: 20 s (`ExitTimeOut` default) + 10 s margin = 30 s.
+const BOOTOUT_LIMIT: Duration = Duration::from_secs(EXIT_TIMEOUT_SECS + BOOTOUT_MARGIN_SECS);
+/// Time limit for short `launchctl` IPC calls (`print`, `enable`, `bootstrap`).
+const LAUNCHCTL_LIMIT: Duration = Duration::from_secs(15);
+
 /// How long a job that was told to stop is given to leave launchd, and how long one whose stop
 /// launchd refused; how often launchd is asked meanwhile. launchd gives a job 20 seconds after
-/// it is told to stop before it kills it, so 30 is past that.
-const LEAVES_WITHIN: Duration = Duration::from_secs(30);
+/// it is told to stop before it kills it (`EXIT_TIMEOUT_SECS`), so 30 is past that.
+const LEAVES_WITHIN: Duration = BOOTOUT_LIMIT;
 const REFUSED_LEAVES_WITHIN: Duration = Duration::from_secs(2);
 const ASKED_EVERY: Duration = Duration::from_millis(100);
 
@@ -274,7 +285,7 @@ pub(crate) fn user_database(
 /// folder, another of the two commands running, the login session, and what stands at the
 /// property list's place and at `bin` and `bin/immunity`. Returns the places, with the lock that
 /// lets one command run at a time, and whether the property list is there.
-fn refusals(launchctl: &Path, home: Option<&Path>) -> Result<(Places, bool), Failed> {
+fn refusals(launchctl: Launchctl<'_>, home: Option<&Path>) -> Result<(Places, bool), Failed> {
     // SAFETY: geteuid has no preconditions and cannot fail.
     let uid = unsafe { libc::geteuid() };
     if uid == 0 {
@@ -322,12 +333,22 @@ fn refusals(launchctl: &Path, home: Option<&Path>) -> Result<(Places, bool), Fai
         folder: store_folder,
         home,
     };
-    if let Err(said) = launchctl_run(launchctl, &["print", &places.domain]) {
-        return Err(failed(
-            "no_login_session",
-            "this user's login session is not available to launchd; nothing was changed",
-            said,
-        ));
+    match launchctl.call(&["print", &places.domain]) {
+        LaunchctlOutcome::Succeeded => {}
+        LaunchctlOutcome::Refused(said) => {
+            return Err(failed(
+                "no_login_session",
+                "this user's login session is not available to launchd; nothing was changed",
+                said,
+            ));
+        }
+        LaunchctlOutcome::NoAnswer(said) => {
+            return Err(failed(
+                "launchd_no_answer",
+                "launchd did not answer; nothing was changed",
+                said,
+            ));
+        }
     }
     let plist_there = match fs::symlink_metadata(&places.plist) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -411,7 +432,7 @@ fn plist_string(path: &Path, key: &str) -> Result<String, Failed> {
 }
 
 /// What a tool said when it failed, stderr first.
-fn said(out: &std::process::Output) -> String {
+fn said(out: &Answered) -> String {
     let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if !err.is_empty() {
         return err;
@@ -424,46 +445,153 @@ fn said(out: &std::process::Output) -> String {
     }
 }
 
-/// Runs launchctl with `args`; what it said when it did not succeed.
-fn launchctl_run(launchctl: &Path, args: &[&str]) -> Result<(), String> {
-    let out = Command::new(launchctl)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("{}: {e}", launchctl.display()))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(said(&out))
+/// What one invocation of `launchctl` produced.
+enum LaunchctlOutcome {
+    /// launchctl exited 0.
+    Succeeded,
+    /// launchctl answered with a non-zero exit status and this diagnostic.
+    Refused(String),
+    /// launchctl did not answer (could not start, timed out, passed a cap, signaled, or I/O error).
+    NoAnswer(String),
+}
+
+/// What asking launchd whether it has the job answered.
+#[derive(Debug, PartialEq, Eq)]
+enum JobState {
+    /// launchd has the job (`print` exited 0).
+    Loaded,
+    /// launchd answered that it has no such job (`print` answered with a failure status): the
+    /// domain was asked first and answered, so an answer of failure about the job is launchd
+    /// saying it does not have it.
+    NotLoaded(String),
+    /// launchd did not answer (`print` did not answer within bounds or could not be run).
+    Unknown(String),
+}
+
+/// How `service.rs` runs `launchctl` and waits for a stopping job. Production uses the module's
+/// fixed limits (`Launchctl::new`); tests may use shorter limits to exercise timeouts quickly.
+#[derive(Clone, Copy)]
+struct Launchctl<'a> {
+    path: &'a Path,
+    call_limit: Duration,
+    bootout_limit: Duration,
+    leaves_within: Duration,
+    refused_leaves_within: Duration,
+}
+
+/// Output caps for `launchctl` and `plutil`: `launchctl print gui/<uid>` dumps the whole GUI
+/// domain (typically 100-500 KiB), so 8 MiB gives wide headroom; diagnostics on stderr (and
+/// `plutil` streams) use 64 KiB.
+const LAUNCHCTL_STDOUT_CAP: u64 = 8 * 1024 * 1024;
+const LAUNCHCTL_STDERR_CAP: u64 = 64 * 1024;
+const PLUTIL_CAP: u64 = 64 * 1024;
+
+impl<'a> Launchctl<'a> {
+    fn new(path: &'a Path) -> Self {
+        Self {
+            path,
+            call_limit: LAUNCHCTL_LIMIT,
+            bootout_limit: BOOTOUT_LIMIT,
+            leaves_within: LEAVES_WITHIN,
+            refused_leaves_within: REFUSED_LEAVES_WITHIN,
+        }
     }
+
+    /// Runs launchctl with `args` under `limit`, keeping "launchd refused" apart from "launchctl
+    /// did not answer".
+    fn run(&self, args: &[&str], limit: Duration) -> LaunchctlOutcome {
+        let out = match Run::new(self.path, limit)
+            .args(args)
+            .stdout(LAUNCHCTL_STDOUT_CAP)
+            .stderr(LAUNCHCTL_STDERR_CAP)
+            .output()
+        {
+            Ok(out) => out,
+            Err(ToolFailed::Start(err)) => {
+                return LaunchctlOutcome::NoAnswer(format!("{}: {err}", self.path.display()));
+            }
+            Err(other) => {
+                return LaunchctlOutcome::NoAnswer(format!("{}: {other}", self.path.display()));
+            }
+        };
+        if out.status.success() {
+            LaunchctlOutcome::Succeeded
+        } else {
+            LaunchctlOutcome::Refused(said(&out))
+        }
+    }
+
+    fn call(&self, args: &[&str]) -> LaunchctlOutcome {
+        self.run(args, self.call_limit)
+    }
+
+    fn bootout(&self, job: &str) -> LaunchctlOutcome {
+        self.run(&["bootout", job], self.bootout_limit)
+    }
+
+    fn job_state(&self, job: &str) -> JobState {
+        match self.call(&["print", job]) {
+            LaunchctlOutcome::Succeeded => JobState::Loaded,
+            LaunchctlOutcome::Refused(said) => JobState::NotLoaded(said),
+            LaunchctlOutcome::NoAnswer(said) => JobState::Unknown(said),
+        }
+    }
+}
+
+/// Why stopping a loaded job did not confirm it gone.
+enum StopFailed {
+    /// launchd answered `bootout` (accepted or refused), and `print` confirmed the job stayed.
+    StillLoaded(String),
+    /// `bootout` did not answer; a single follow-up `print` either found the job still loaded
+    /// (`print_no_answer: None`) or also did not answer (`Some`).
+    BootoutNoAnswer {
+        bootout: String,
+        print_no_answer: Option<String>,
+    },
+    /// `bootout` answered, then `print` did not answer while checking whether the job left.
+    PrintNoAnswer(String),
 }
 
 /// Stops the loaded job and waits until launchd no longer has it.
 ///
 /// launchd can answer a stop before the job is gone, and can refuse a stop that is already under
 /// way; a job registered while the old one is still there is refused. So a stop is judged by
-/// whether the job left and not by what `bootout` returned. One that launchd refused is given a
-/// short time, one it took a longer one. What is returned when the job stayed is what launchd
-/// said, or that it still has the job.
-fn stop(launchctl: &Path, job: &str) -> Result<(), String> {
-    let asked = launchctl_run(launchctl, &["bootout", job]);
-    let within = if asked.is_ok() {
-        LEAVES_WITHIN
-    } else {
-        REFUSED_LEAVES_WITHIN
+/// whether the job left and not by what `bootout` returned. A `bootout` that did not answer has
+/// an unknown outcome: `print` is asked once; if the job is not loaded, the job is gone and the
+/// stop succeeds, otherwise what was seen is reported. A `print` that did not answer is never
+/// treated as "the job is gone".
+fn stop(launchctl: Launchctl<'_>, job: &str) -> Result<(), StopFailed> {
+    let (within, refused) = match launchctl.bootout(job) {
+        LaunchctlOutcome::Succeeded => (launchctl.leaves_within, None),
+        LaunchctlOutcome::Refused(said) => (launchctl.refused_leaves_within, Some(said)),
+        LaunchctlOutcome::NoAnswer(bootout) => {
+            return match launchctl.job_state(job) {
+                JobState::NotLoaded(_) => Ok(()),
+                JobState::Loaded => Err(StopFailed::BootoutNoAnswer {
+                    bootout,
+                    print_no_answer: None,
+                }),
+                JobState::Unknown(print_said) => Err(StopFailed::BootoutNoAnswer {
+                    bootout,
+                    print_no_answer: Some(print_said),
+                }),
+            };
+        }
     };
     let until = Instant::now() + within;
     loop {
-        if launchctl_run(launchctl, &["print", job]).is_err() {
-            return Ok(());
+        match launchctl.job_state(job) {
+            JobState::NotLoaded(_) => return Ok(()),
+            JobState::Unknown(said) => return Err(StopFailed::PrintNoAnswer(said)),
+            JobState::Loaded => {}
         }
         if Instant::now() >= until {
-            return Err(asked.err().unwrap_or_else(|| {
+            return Err(StopFailed::StillLoaded(refused.unwrap_or_else(|| {
                 format!(
                     "launchd still had the job {} seconds after it took the stop; it may leave later",
                     within.as_secs()
                 )
-            }));
+            })));
         }
         std::thread::sleep(ASKED_EVERY);
     }
@@ -471,12 +599,19 @@ fn stop(launchctl: &Path, job: &str) -> Result<(), String> {
 
 /// Runs the system's plutil with `args` and then `path`.
 fn plutil(args: &[&str], path: &Path) -> Result<(), String> {
-    let out = Command::new(PLUTIL)
+    // Editing or linting a < 2 KiB login-job property list takes milliseconds; 10 s bounds a
+    // wedged tool. Never run by the watcher.
+    const LIMIT: Duration = Duration::from_secs(10);
+    let out = Run::new(PLUTIL, LIMIT)
         .args(args)
         .arg(path)
-        .stdin(Stdio::null())
+        .stdout(PLUTIL_CAP)
+        .stderr(PLUTIL_CAP)
         .output()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| match e {
+            ToolFailed::Start(err) => err.to_string(),
+            other => other.to_string(),
+        })?;
     if out.status.success() {
         Ok(())
     } else {
@@ -812,6 +947,14 @@ fn on(
     home: Option<&Path>,
     root_only: impl Fn(&Path) -> bool,
 ) -> Result<v1::Service, Failed> {
+    on_with(Launchctl::new(launchctl), home, root_only)
+}
+
+fn on_with(
+    launchctl: Launchctl<'_>,
+    home: Option<&Path>,
+    root_only: impl Fn(&Path) -> bool,
+) -> Result<v1::Service, Failed> {
     let (places, plist_there) = refusals(launchctl, home)?;
     let (exe, same) = source(&places.program)?;
     let program_there = places.program.is_file();
@@ -886,13 +1029,46 @@ fn on(
     })?;
 
     // Stop the job that runs and wait until launchd no longer has it.
-    let loaded_before = launchctl_run(launchctl, &["print", &places.job]).is_ok();
-    if loaded_before && let Err(said) = stop(launchctl, &places.job) {
-        return Err(failed(
-            "stop_failed",
-            "could not see the core job stop in time: the core and its property list are in place, and launchd still has the previous job, which it was told to stop. Run immunity on again",
-            said,
-        ));
+    let loaded_before = match launchctl.job_state(&places.job) {
+        JobState::Loaded => true,
+        JobState::NotLoaded(_) => false,
+        JobState::Unknown(said) => {
+            return Err(failed(
+                "launchd_no_answer",
+                "launchd did not answer whether the core job is loaded: the core and its property list are in place, and nothing was stopped, removed or changed from that point. Run immunity on again",
+                said,
+            ));
+        }
+    };
+    if loaded_before && let Err(why) = stop(launchctl, &places.job) {
+        return Err(match why {
+            StopFailed::StillLoaded(said) => failed(
+                "stop_failed",
+                "could not see the core job stop in time: the core and its property list are in place, and launchd still has the previous job, which it was told to stop. Run immunity on again",
+                said,
+            ),
+            StopFailed::BootoutNoAnswer {
+                bootout,
+                print_no_answer: None,
+            } => failed(
+                "stop_failed",
+                "launchd did not answer the stop request, and a follow-up check found the previous job is still loaded: the core and its property list are in place, and nothing was removed or changed from that point. Run immunity on again",
+                bootout,
+            ),
+            StopFailed::BootoutNoAnswer {
+                bootout,
+                print_no_answer: Some(print_said),
+            } => failed(
+                "stop_failed",
+                "launchd did not answer the stop request or the follow-up check, so the previous job may still be loaded: the core and its property list are in place, and nothing was removed or changed from that point. Run immunity on again",
+                format!("bootout: {bootout}; print: {print_said}"),
+            ),
+            StopFailed::PrintNoAnswer(said) => failed(
+                "stop_failed",
+                "launchd did not answer while checking whether the previous job stopped, so the previous job may still be loaded: the core and its property list are in place, and nothing was removed or changed from that point. Run immunity on again",
+                said,
+            ),
+        });
     }
     let replaced = loaded_before || plist_there || program_there;
 
@@ -911,13 +1087,51 @@ fn on(
             )
         })?;
     }
-    launchctl_run(launchctl, &["enable", &places.job])
-        .map_err(|said| after("not_loaded", "enable the core job", said))?;
+    match launchctl.call(&["enable", &places.job]) {
+        LaunchctlOutcome::Succeeded => {}
+        LaunchctlOutcome::Refused(said) => {
+            return Err(after("not_loaded", "enable the core job", said));
+        }
+        LaunchctlOutcome::NoAnswer(said) => {
+            return Err(failed(
+                "not_loaded",
+                format!("launchd did not answer when asked to enable the core job{RECOVER}"),
+                said,
+            ));
+        }
+    }
     let plist = places.plist.to_string_lossy().into_owned();
-    launchctl_run(launchctl, &["bootstrap", &places.domain, &plist])
-        .map_err(|said| after("not_loaded", "load the core job", said))?;
-    launchctl_run(launchctl, &["print", &places.job])
-        .map_err(|said| after("not_loaded", "find the core job loaded", said))?;
+    let bootstrap_no_answer = match launchctl.call(&["bootstrap", &places.domain, &plist]) {
+        LaunchctlOutcome::Succeeded => None,
+        LaunchctlOutcome::Refused(said) => {
+            return Err(after("not_loaded", "load the core job", said));
+        }
+        LaunchctlOutcome::NoAnswer(said) => Some(said),
+    };
+    match launchctl.job_state(&places.job) {
+        JobState::Loaded => {}
+        JobState::NotLoaded(said) => {
+            return Err(match bootstrap_no_answer {
+                Some(boot_said) => failed(
+                    "not_loaded",
+                    "launchd did not answer the load request, and the core job is not loaded. The store was kept. The core and its property list are in place. Run immunity on again to recover",
+                    boot_said,
+                ),
+                None => after("not_loaded", "find the core job loaded", said),
+            });
+        }
+        JobState::Unknown(said) => {
+            let detail = match bootstrap_no_answer {
+                Some(boot_said) => format!("bootstrap: {boot_said}; print: {said}"),
+                None => said,
+            };
+            return Err(failed(
+                "not_loaded",
+                "launchd did not answer when checking whether the core job loaded, so the core job may be loaded. The store was kept. The core and its property list are in place. Run immunity on again to recover",
+                detail,
+            ));
+        }
+    }
     let seen = watcher_after_load(&places.store);
     Ok(answer(
         &places,
@@ -940,17 +1154,58 @@ fn off(
     home: Option<&Path>,
     root_only: impl Fn(&Path) -> bool,
 ) -> Result<v1::Service, Failed> {
+    off_with(Launchctl::new(launchctl), home, root_only)
+}
+
+fn off_with(
+    launchctl: Launchctl<'_>,
+    home: Option<&Path>,
+    root_only: impl Fn(&Path) -> bool,
+) -> Result<v1::Service, Failed> {
     let (places, plist_there) = refusals(launchctl, home)?;
     let program_there = places.program.is_file();
     let exe = std::env::current_exe().and_then(fs::canonicalize).ok();
     let in_place = exe.as_deref().filter(|exe| root_only(exe));
-    let loaded_before = launchctl_run(launchctl, &["print", &places.job]).is_ok();
-    if loaded_before && let Err(said) = stop(launchctl, &places.job) {
-        return Err(failed(
-            "stop_failed",
-            "could not stop the core job; its property list and the installed core were kept",
-            said,
-        ));
+    let loaded_before = match launchctl.job_state(&places.job) {
+        JobState::Loaded => true,
+        JobState::NotLoaded(_) => false,
+        JobState::Unknown(said) => {
+            return Err(failed(
+                "launchd_no_answer",
+                "launchd did not answer whether the core job is loaded; nothing was stopped, removed or changed",
+                said,
+            ));
+        }
+    };
+    if loaded_before && let Err(why) = stop(launchctl, &places.job) {
+        return Err(match why {
+            StopFailed::StillLoaded(said) => failed(
+                "stop_failed",
+                "could not stop the core job; its property list and the installed core were kept",
+                said,
+            ),
+            StopFailed::BootoutNoAnswer {
+                bootout,
+                print_no_answer: None,
+            } => failed(
+                "stop_failed",
+                "launchd did not answer the stop request, and a follow-up check found the core job is still loaded; its property list and the installed core were kept",
+                bootout,
+            ),
+            StopFailed::BootoutNoAnswer {
+                bootout,
+                print_no_answer: Some(print_said),
+            } => failed(
+                "stop_failed",
+                "launchd did not answer the stop request or the follow-up check, so the core job may still be loaded; its property list and the installed core were kept",
+                format!("bootout: {bootout}; print: {print_said}"),
+            ),
+            StopFailed::PrintNoAnswer(said) => failed(
+                "stop_failed",
+                "launchd did not answer while checking whether the core job stopped, so the core job may still be loaded; its property list and the installed core were kept",
+                said,
+            ),
+        });
     }
     let removed = |what: &Path, e: io::Error| {
         failed(
@@ -1043,7 +1298,10 @@ mod tests {
     fn the_account_s_home_is_the_one_in_the_user_database() {
         // SAFETY: geteuid has no preconditions and cannot fail.
         let uid = unsafe { libc::geteuid() };
-        let out = Command::new("/usr/bin/id").arg("-P").output().unwrap();
+        let out = std::process::Command::new("/usr/bin/id")
+            .arg("-P")
+            .output()
+            .unwrap();
         let entry = String::from_utf8(out.stdout).unwrap();
         // name:password:uid:gid:class:change:expire:gecos:home:shell
         let home = entry.trim_end().split(':').nth(8).unwrap();
@@ -1262,5 +1520,450 @@ esac
         fs::write(&own, "invented core").unwrap();
         assert!(!root_only(&own));
         assert!(!root_only(&dir.join("absent")));
+    }
+
+    fn fast(path: &Path) -> Launchctl<'_> {
+        Launchctl {
+            path,
+            call_limit: Duration::from_secs(1),
+            bootout_limit: Duration::from_secs(1),
+            leaves_within: Duration::from_secs(2),
+            refused_leaves_within: Duration::from_secs(1),
+        }
+    }
+
+    fn write_stand_in(path: &Path, body: &str) {
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn job_state_tells_loaded_not_loaded_and_not_known_apart_and_off_removes_nothing_on_not_known()
+    {
+        let dir = crate::common::Scratch::new("service-job-state");
+        let (launchctl, home) = stand_in(&dir);
+        // Install once cleanly with a live watcher so plist, copy, and loaded marker all exist.
+        let folder = home.join(crate::STORE_FOLDER);
+        fs::create_dir_all(&folder).unwrap();
+        crate::store::open_or_make(&folder.join(crate::STORE_FILE)).unwrap();
+        let mut lock = crate::store::lock_watch(&folder).unwrap().unwrap();
+        use std::io::Write;
+        write!(lock, "{}\nheartbeat\nready", crate::now_secs() - 1).unwrap();
+        let copy = folder.join(BIN).join(PROGRAM);
+        let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
+        done(|| on(&launchctl, Some(&home), |_| false));
+        assert!(plist.is_file() && copy.is_file() && dir.join("loaded").is_file());
+
+        // Three answers of job_state: Loaded, NotLoaded (non-zero exit), Unknown (no answer).
+        let job = format!("gui/501/{LABEL}");
+        assert_eq!(fast(&launchctl).job_state(&job), JobState::Loaded);
+        fs::remove_file(dir.join("loaded")).unwrap();
+        assert!(matches!(
+            fast(&launchctl).job_state(&job),
+            JobState::NotLoaded(_)
+        ));
+        fs::write(dir.join("loaded"), "1").unwrap();
+
+        // Missing binary, signaled, and timed-out print all answer Unknown (never NotLoaded).
+        assert!(matches!(
+            fast(&dir.join("no-such-launchctl")).job_state(&job),
+            JobState::Unknown(_)
+        ));
+        let sig_tool = dir.join("launchctl-sig");
+        write_stand_in(
+            &sig_tool,
+            "case \"$1:$2\" in print:*/*/*) kill -9 $$ ;; print:*) exit 0 ;; esac",
+        );
+        assert!(matches!(
+            fast(&sig_tool).job_state(&job),
+            JobState::Unknown(_)
+        ));
+        let hang_tool = dir.join("launchctl-hang");
+        write_stand_in(
+            &hang_tool,
+            "case \"$1:$2\" in print:*/*/*) exec /bin/sleep 5 ;; print:*) exit 0 ;; esac",
+        );
+        assert!(matches!(
+            fast(&hang_tool).job_state(&job),
+            JobState::Unknown(_)
+        ));
+
+        // On Unknown from `print <job>`, `off` fails, says launchd did not answer and removes
+        // nothing (plist, installed copy, and loaded marker all stay).
+        let err = off_with(fast(&hang_tool), Some(&home), |_| false)
+            .err()
+            .unwrap();
+        assert_eq!(err.code, "launchd_no_answer");
+        assert!(
+            err.message.contains("launchd did not answer")
+                && err
+                    .message
+                    .contains("nothing was stopped, removed or changed"),
+            "{}",
+            err.message
+        );
+        assert!(plist.is_file() && copy.is_file() && dir.join("loaded").is_file());
+
+        // Same for `on` when `print <job>` does not answer: does not skip stop, does not remove
+        // an earlier copy (even with in_place = true), and does not call bootstrap.
+        let err = on_with(fast(&sig_tool), Some(&home), |_| true)
+            .err()
+            .unwrap();
+        assert_eq!(err.code, "launchd_no_answer");
+        assert!(
+            err.message.contains("launchd did not answer")
+                && err
+                    .message
+                    .contains("nothing was stopped, removed or changed from that point"),
+            "{}",
+            err.message
+        );
+        assert!(plist.is_file() && copy.is_file() && dir.join("loaded").is_file());
+
+        // When `print <domain>` does not answer, both `on` and `off` refuse with launchd_no_answer.
+        let hang_domain = dir.join("launchctl-hang-domain");
+        write_stand_in(&hang_domain, "exec /bin/sleep 5");
+        for err in [
+            on_with(fast(&hang_domain), Some(&home), |_| false)
+                .err()
+                .unwrap(),
+            off_with(fast(&hang_domain), Some(&home), |_| false)
+                .err()
+                .unwrap(),
+        ] {
+            assert_eq!(err.code, "launchd_no_answer");
+            assert!(err.message.contains("launchd did not answer"));
+        }
+        assert!(plist.is_file() && copy.is_file() && dir.join("loaded").is_file());
+    }
+
+    #[test]
+    fn a_bootout_or_bootstrap_that_does_not_answer_asks_print_once_and_never_claims_launchd_was_told()
+     {
+        let dir = crate::common::Scratch::new("service-no-answer-outcome");
+        let (launchctl, home) = stand_in(&dir);
+        let folder = home.join(crate::STORE_FOLDER);
+        fs::create_dir_all(&folder).unwrap();
+        crate::store::open_or_make(&folder.join(crate::STORE_FILE)).unwrap();
+        let mut lock = crate::store::lock_watch(&folder).unwrap().unwrap();
+        use std::io::Write;
+        write!(lock, "{}\nheartbeat\nready", crate::now_secs() - 1).unwrap();
+        let copy = folder.join(BIN).join(PROGRAM);
+        let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
+        done(|| on(&launchctl, Some(&home), |_| false));
+
+        // 1. bootout does not answer; follow-up print says: Loaded or Unknown.
+        for (mode, want_on, want_off) in [
+            ("loaded", "still loaded", "still loaded"),
+            ("unknown", "may still be loaded", "may still be loaded"),
+        ] {
+            let calls = dir.join(format!("calls-bootout-{mode}"));
+            let fake = dir.join(format!("launchctl-bootout-{mode}"));
+            write_stand_in(
+                &fake,
+                &format!(
+                    "printf '%s\\n' \"$1:$2\" >> '{}'\n\
+                     case \"$1:$2\" in\n\
+                       print:*/*/*)\n\
+                         if [ -f '{}/bootout-seen' ]; then\n\
+                           case '{mode}' in\n\
+                             loaded) exit 0 ;;\n\
+                             unknown) kill -9 $$ ;;\n\
+                           esac\n\
+                         fi\n\
+                         exit 0 ;;\n\
+                       print:*) exit 0 ;;\n\
+                       bootout:*) : > '{}/bootout-seen'; exec /bin/sleep 5 ;;\n\
+                       *) exit 0 ;;\n\
+                     esac",
+                    calls.display(),
+                    dir.display(),
+                    dir.display(),
+                ),
+            );
+            let _ = fs::remove_file(dir.join("bootout-seen"));
+            let err_off = off_with(fast(&fake), Some(&home), |_| false).err().unwrap();
+            assert_eq!(err_off.code, "stop_failed");
+            assert!(
+                err_off.message.contains(want_off),
+                "{mode}: {}",
+                err_off.message
+            );
+            assert!(
+                !err_off.message.contains("was told"),
+                "{mode}: {}",
+                err_off.message
+            );
+            if mode == "unknown" {
+                assert!(
+                    err_off.detail.contains("bootout:") && err_off.detail.contains("print:"),
+                    "{}",
+                    err_off.detail
+                );
+            }
+            assert!(plist.is_file() && copy.is_file());
+            // Verify print was called once after bootout (print domain, print job, bootout, print job).
+            let log = fs::read_to_string(&calls).unwrap();
+            assert_eq!(log.lines().count(), 4, "{mode}: {log}");
+
+            let _ = fs::remove_file(dir.join("bootout-seen"));
+            let _ = fs::remove_file(&calls);
+            let err_on = on_with(fast(&fake), Some(&home), |_| false).err().unwrap();
+            assert_eq!(err_on.code, "stop_failed");
+            assert!(
+                err_on.message.contains(want_on),
+                "{mode}: {}",
+                err_on.message
+            );
+            assert!(
+                !err_on.message.contains("was told"),
+                "{mode}: {}",
+                err_on.message
+            );
+            if mode == "unknown" {
+                assert!(
+                    err_on.detail.contains("bootout:") && err_on.detail.contains("print:"),
+                    "{}",
+                    err_on.detail
+                );
+            }
+            let log = fs::read_to_string(&calls).unwrap();
+            assert_eq!(log.lines().count(), 4, "{mode}: {log}");
+        }
+
+        // 2. bootout answers 0, then print stops answering during the wait loop -> never treated
+        // as stopped; off keeps plist and copy.
+        let print_dies = dir.join("launchctl-print-dies");
+        write_stand_in(
+            &print_dies,
+            &format!(
+                "case \"$1:$2\" in\n\
+                   print:*/*/*)\n\
+                     if [ -f '{0}/bootout-done' ]; then kill -9 $$; fi\n\
+                     exit 0 ;;\n\
+                   print:*) exit 0 ;;\n\
+                   bootout:*) : > '{0}/bootout-done'; exit 0 ;;\n\
+                 esac",
+                dir.display(),
+            ),
+        );
+        let _ = fs::remove_file(dir.join("bootout-done"));
+        let err_off = off_with(fast(&print_dies), Some(&home), |_| false)
+            .err()
+            .unwrap();
+        assert_eq!(err_off.code, "stop_failed");
+        assert!(
+            err_off.message.contains("may still be loaded"),
+            "{}",
+            err_off.message
+        );
+        assert!(plist.is_file() && copy.is_file());
+        let _ = fs::remove_file(dir.join("bootout-done"));
+        let err_on = on_with(fast(&print_dies), Some(&home), |_| false)
+            .err()
+            .unwrap();
+        assert_eq!(err_on.code, "stop_failed");
+        assert!(
+            err_on.message.contains("may still be loaded"),
+            "{}",
+            err_on.message
+        );
+
+        // 3. bootstrap does not answer; the job_state check that follows says NotLoaded or Unknown.
+        for (mode, want) in [
+            ("not_loaded", "is not loaded"),
+            ("unknown", "may be loaded"),
+        ] {
+            let calls = dir.join(format!("calls-boot-{mode}"));
+            let fake = dir.join(format!("launchctl-boot-{mode}"));
+            write_stand_in(
+                &fake,
+                &format!(
+                    "printf '%s\\n' \"$1:$2\" >> '{1}'\n\
+                     case \"$1:$2\" in\n\
+                       print:*/*/*)\n\
+                         if [ -f '{0}/boot-seen' ]; then\n\
+                           case '{mode}' in\n\
+                             not_loaded) printf 'could not find service\\n' >&2; exit 1 ;;\n\
+                             unknown) kill -9 $$ ;;\n\
+                           esac\n\
+                         fi\n\
+                         exit 1 ;;\n\
+                       print:*) exit 0 ;;\n\
+                       enable:*) exit 0 ;;\n\
+                       bootstrap:*) : > '{0}/boot-seen'; exec /bin/sleep 5 ;;\n\
+                     esac",
+                    dir.display(),
+                    calls.display(),
+                ),
+            );
+            let _ = fs::remove_file(dir.join("boot-seen"));
+            let err = on_with(fast(&fake), Some(&home), |_| false).err().unwrap();
+            assert_eq!(err.code, "not_loaded");
+            assert!(err.message.contains(want), "{mode}: {}", err.message);
+            assert!(!err.message.contains("was told"), "{mode}: {}", err.message);
+            if mode == "not_loaded" {
+                assert!(
+                    err.detail.contains("did not answer"),
+                    "expected bootstrap detail, got: {}",
+                    err.detail
+                );
+            } else {
+                assert!(
+                    err.detail.contains("bootstrap:") && err.detail.contains("print:"),
+                    "{}",
+                    err.detail
+                );
+            }
+            // print domain, print job (not loaded), enable, bootstrap, print job (once).
+            let log = fs::read_to_string(&calls).unwrap();
+            assert_eq!(log.lines().count(), 5, "{mode}: {log}");
+        }
+
+        // 4. enable or post-bootstrap print not answering fails cleanly.
+        let enable_hang = dir.join("launchctl-enable-hang");
+        write_stand_in(
+            &enable_hang,
+            "case \"$1:$2\" in print:*/*/*) exit 1 ;; print:*) exit 0 ;; enable:*) kill -9 $$ ;; esac",
+        );
+        let err = on_with(fast(&enable_hang), Some(&home), |_| false)
+            .err()
+            .unwrap();
+        assert_eq!(err.code, "not_loaded");
+        assert!(
+            err.message.contains("launchd did not answer"),
+            "{}",
+            err.message
+        );
+
+        let confirm_hang = dir.join("launchctl-confirm-hang");
+        write_stand_in(
+            &confirm_hang,
+            &format!(
+                "case \"$1:$2\" in\n\
+                   print:*/*/*)\n\
+                     if [ -f '{0}/bootstrapped' ]; then kill -9 $$; fi\n\
+                     exit 1 ;;\n\
+                   print:*) exit 0 ;;\n\
+                   enable:*) exit 0 ;;\n\
+                   bootstrap:*) : > '{0}/bootstrapped'; exit 0 ;;\n\
+                 esac",
+                dir.display(),
+            ),
+        );
+        let err = on_with(fast(&confirm_hang), Some(&home), |_| false)
+            .err()
+            .unwrap();
+        assert_eq!(err.code, "not_loaded");
+        assert!(err.message.contains("may be loaded"), "{}", err.message);
+
+        // 5. Bootout limit arithmetic (20 s ExitTimeOut + 10 s margin = 30 s) and `stop` waiting
+        // across multiple polls until the job leaves.
+        assert_eq!(BOOTOUT_LIMIT, Duration::from_secs(30));
+        let delayed = dir.join("launchctl-delayed");
+        write_stand_in(
+            &delayed,
+            &format!(
+                "case \"$1\" in\n\
+                   bootout) echo 2 > '{0}/left'; exit 0 ;;\n\
+                   print)\n\
+                     n=$(cat '{0}/left')\n\
+                     if [ \"$n\" -gt 0 ]; then echo $((n - 1)) > '{0}/left'; printf 'still here\\n'; exit 0; fi\n\
+                     exit 1 ;;\n\
+                 esac",
+                dir.display(),
+            ),
+        );
+        assert!(stop(fast(&delayed), &format!("gui/501/{LABEL}")).is_ok());
+    }
+
+    #[test]
+    fn a_bootout_that_does_not_answer_succeeds_when_the_follow_up_print_finds_the_job_gone() {
+        let dir = crate::common::Scratch::new("service-bootout-no-answer-gone");
+        let (launchctl, home) = stand_in(&dir);
+        let folder = home.join(crate::STORE_FOLDER);
+        fs::create_dir_all(&folder).unwrap();
+        crate::store::open_or_make(&folder.join(crate::STORE_FILE)).unwrap();
+        let mut lock = crate::store::lock_watch(&folder).unwrap().unwrap();
+        use std::io::Write;
+        write!(lock, "{}\nheartbeat\nready", crate::now_secs() - 1).unwrap();
+        let copy = folder.join(BIN).join(PROGRAM);
+        let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
+        done(|| on(&launchctl, Some(&home), |_| false));
+
+        // bootout hangs (timed out by fast()), while removing the loaded marker; the one
+        // follow-up print sees NotLoaded and treats the job as gone.
+        let calls = dir.join("calls");
+        let fake = dir.join("launchctl-bootout-gone");
+        write_stand_in(
+            &fake,
+            &format!(
+                "printf '%s\\n' \"$1:$2\" >> '{1}'\n\
+                 case \"$1:$2\" in\n\
+                   print:*/*/*) [ -f '{0}/loaded' ] ;;\n\
+                   print:*) exit 0 ;;\n\
+                   bootout:*) rm -f '{0}/loaded'; exec /bin/sleep 5 ;;\n\
+                   enable:*) exit 0 ;;\n\
+                   bootstrap:*) cp \"$3\" '{0}/loaded' ;;\n\
+                 esac",
+                dir.display(),
+                calls.display(),
+            ),
+        );
+
+        // `on` continues past the silent bootout, reloads the job, and succeeds.
+        let m = done(|| on_with(fast(&fake), Some(&home), |_| false));
+        assert!(m.installed && m.loaded && m.replaced);
+        assert!(dir.join("loaded").is_file());
+        // print domain, print job (loaded), bootout, print job (gone), enable, bootstrap, print job (loaded).
+        let log = fs::read_to_string(&calls).unwrap();
+        assert_eq!(log.lines().count(), 7, "{log}");
+
+        // `off` continues past the silent bootout, removes plist and copy, and succeeds.
+        let _ = fs::remove_file(&calls);
+        let m = done(|| off_with(fast(&fake), Some(&home), |_| false));
+        assert!(!m.installed && !m.loaded);
+        assert!(!plist.exists() && !copy.exists() && !dir.join("loaded").exists());
+        // print domain, print job (loaded), bootout, print job (gone).
+        let log = fs::read_to_string(&calls).unwrap();
+        assert_eq!(log.lines().count(), 4, "{log}");
+    }
+
+    #[test]
+    fn a_bootstrap_that_does_not_answer_succeeds_when_the_job_state_check_finds_it_loaded() {
+        let dir = crate::common::Scratch::new("service-bootstrap-no-answer-loaded");
+        let (_, home) = stand_in(&dir);
+        let folder = home.join(crate::STORE_FOLDER);
+        fs::create_dir_all(&folder).unwrap();
+        crate::store::open_or_make(&folder.join(crate::STORE_FILE)).unwrap();
+        let mut lock = crate::store::lock_watch(&folder).unwrap().unwrap();
+        use std::io::Write;
+        write!(lock, "{}\nheartbeat\nready", crate::now_secs() - 1).unwrap();
+
+        // bootstrap loads the job and then hangs past the limit; `on` goes straight to the
+        // job_state check that already follows bootstrap, sees Loaded, and succeeds.
+        let calls = dir.join("calls");
+        let fake = dir.join("launchctl-bootstrap-loaded");
+        write_stand_in(
+            &fake,
+            &format!(
+                "printf '%s\\n' \"$1:$2\" >> '{1}'\n\
+                 case \"$1:$2\" in\n\
+                   print:*/*/*) [ -f '{0}/loaded' ] ;;\n\
+                   print:*) exit 0 ;;\n\
+                   enable:*) exit 0 ;;\n\
+                   bootstrap:*) cp \"$3\" '{0}/loaded'; exec /bin/sleep 5 ;;\n\
+                 esac",
+                dir.display(),
+                calls.display(),
+            ),
+        );
+
+        let m = done(|| on_with(fast(&fake), Some(&home), |_| false));
+        assert!(m.installed && m.loaded);
+        assert!(dir.join("loaded").is_file());
+        // print domain, print job (not loaded), enable, bootstrap, print job (once, loaded).
+        let log = fs::read_to_string(&calls).unwrap();
+        assert_eq!(log.lines().count(), 5, "{log}");
     }
 }
