@@ -981,10 +981,7 @@ fn main() -> ExitCode {
             // `immunity servers` and `immunity view` fail in the one form of an error, with the
             // outcome of an access to the store as every command gives it; what the failure
             // repeats of what it was given is cut.
-            let o = match e.downcast_ref::<Outcome>() {
-                Some(o) => o.clone(),
-                None => Outcome::new(Code::Failed, e.to_string()),
-            };
+            let o = top_outcome(&*e);
             let mut error = o.error(op.unwrap_or_default(), "");
             error.detail_text = error
                 .detail_text
@@ -1543,13 +1540,27 @@ fn run_cmd(args: &Args) -> ExitCode {
     }
 }
 
-/// The failure of `immunity run` whose check did not commit. An outcome the run made itself, and
-/// a skip wherever in the run it was met (`outcome::of`), its commit included, are said as that
-/// outcome with its exit code, so a store held past the check's wait is asked again soon and
-/// never said as a failed check. Anything else is a failed run.
+/// Classifies a failure of `immunity servers` or `immunity view`: an `Outcome` already made,
+/// a full disk reported as an `io::Error`, or a general failure of the work.
+fn top_outcome(e: &(dyn Error + 'static)) -> Outcome {
+    if let Some(o) = e.downcast_ref::<Outcome>() {
+        return o.clone();
+    }
+    if e.downcast_ref::<std::io::Error>()
+        .is_some_and(outcome::is_disk_full)
+    {
+        return Outcome::new(Code::DiskFull, e.to_string());
+    }
+    Outcome::new(Code::Failed, e.to_string())
+}
+
+/// The failure of `immunity run` whose check did not commit. An outcome the run made itself, a
+/// skip, or a full disk wherever in the run it was met (`outcome::of`), its commit included, are
+/// said as that outcome with its exit code, so a store held past the check's wait is asked again
+/// soon and a full disk is named `disk_full`. Anything else is a failed run.
 fn not_run(e: &(dyn Error + 'static)) -> (contract::v1::Error, u8) {
     let o = outcome::of(e);
-    if e.is::<Outcome>() || o.kind == outcome::Kind::Skip {
+    if e.is::<Outcome>() || o.kind == outcome::Kind::Skip || o.code == Code::DiskFull {
         return (o.error("run", "immunity run --json"), o.exit());
     }
     let error = answer::error(
@@ -1818,13 +1829,150 @@ fn view(args: &ViewArgs) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Stages inside `write_view` where a test may simulate a crash between two writes or before a
+/// rename, as `store::reset::Stage` does.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewStop {
+    BeforeRename(usize),
+    AfterPage(usize),
+}
+
+const VIEW_TMP_PREFIX: &str = ".immunity-view-";
+const VIEW_TMP_SUFFIX: &str = ".tmp";
+static VIEW_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Parses the process id from a temporary file name written by `write_view_file`.
+fn parse_view_tmp_pid(name: &str) -> Option<u32> {
+    let middle = name
+        .strip_prefix(VIEW_TMP_PREFIX)?
+        .strip_suffix(VIEW_TMP_SUFFIX)?;
+    let (pid, seq) = middle.split_once('-')?;
+    seq.parse::<u64>().ok()?;
+    pid.parse::<u32>().ok()
+}
+
+/// Whether no live process owns `pid`: our own pid (called before this run opens any temporary
+/// file, so any match is from an interrupted earlier call in this process), or a positive pid
+/// `kill(pid, 0)` reports absent (`ESRCH`).
+fn pid_dead(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: kill(2) with signal 0 sends no signal and only tests whether `pid` exists.
+    let missing = unsafe { libc::kill(pid, 0) != 0 };
+    missing && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Removes stray temporary files left in `dir` by interrupted `immunity view` runs whose process is
+/// no longer running.
+fn clean_view_temps_in(dir: &Path, is_dead: &dyn Fn(u32) -> bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if let Some(name) = entry.file_name().to_str()
+            && let Some(pid) = parse_view_tmp_pid(name)
+            && is_dead(pid)
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Writes `content` to a new temporary file in `path`'s folder and renames it over `path`,
+/// keeping `path`'s permissions when it already exists. On any write or rename error, removes the
+/// temporary file before returning the error.
+fn write_view_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    write_view_file_with(
+        path,
+        content,
+        #[cfg(test)]
+        || true,
+    )
+}
+
+fn write_view_file_with(
+    path: &Path,
+    content: &[u8],
+    #[cfg(test)] before_rename: impl FnOnce() -> bool,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let pid = std::process::id();
+    let existing_perms = match std::fs::metadata(path) {
+        Ok(m) if m.is_file() => Some(m.permissions()),
+        Ok(_) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let tmp = loop {
+        let seq = VIEW_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let candidate = dir.join(format!("{VIEW_TMP_PREFIX}{pid}-{seq}{VIEW_TMP_SUFFIX}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut f) => {
+                if let Some(ref perms) = existing_perms
+                    && let Err(e) = f.set_permissions(perms.clone())
+                {
+                    drop(f);
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(e);
+                }
+                if let Err(e) = f.write_all(content) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(e);
+                }
+                break candidate;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    #[cfg(test)]
+    if !before_rename() {
+        return Err(std::io::Error::other("stopped before rename in test"));
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Writes every page of the view, or with `if_stale` only those that are not current, and
 /// returns every page's path, the summary first: the path given first is the page to open. Every
 /// link of the summary leads to a page written here. The pages and what tells whether they are
-/// current are read in one read of the store, so a page set is of one state of it.
+/// current are read in one read of the store, so a page set is of one state of it. Each page is
+/// written to a new file in its folder and renamed into place, with the manifest written last.
 fn write_view(store: &Path, if_stale: bool) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    write_view_with(
+        store,
+        if_stale,
+        #[cfg(test)]
+        &mut |_| true,
+    )
+}
+
+fn write_view_with(
+    store: &Path,
+    if_stale: bool,
+    #[cfg(test)] hook: &mut dyn FnMut(ViewStop) -> bool,
+) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     let now = now_secs();
     let folder = home(store);
+    clean_view_temps_in(&folder, &pid_dead);
+    clean_view_temps_in(&folder.join(view::DETAILS), &pid_dead);
     // Where ids name paths, for `immunity machine` (`known::known_of`).
     let home_folder = user_home().unwrap_or_default();
     let (current, pages, basis, events_basis, until) = store::read(store, |tx| {
@@ -1927,9 +2075,18 @@ fn write_view(store: &Path, if_stale: bool) -> Result<Vec<PathBuf>, Box<dyn Erro
     let mut names = Vec::new();
     for (rel, html) in pages {
         let path = std::path::absolute(folder.join(&rel))?;
-        std::fs::write(&path, html)?;
+        write_view_file_with(
+            &path,
+            html.as_bytes(),
+            #[cfg(test)]
+            || hook(ViewStop::BeforeRename(written.len())),
+        )?;
         written.push(path);
         names.push(rel);
+        #[cfg(test)]
+        if !hook(ViewStop::AfterPage(written.len() - 1)) {
+            return Err(std::io::Error::other("stopped after page in test").into());
+        }
     }
     match current {
         Current::Yes(all) => return Ok(all),
@@ -1938,12 +2095,15 @@ fn write_view(store: &Path, if_stale: bool) -> Result<Vec<PathBuf>, Box<dyn Erro
             let made = open::read(&folder.join(view::MADE), open::Reach::Own, open::UNCAPPED)?;
             let mut made: serde_json::Value = serde_json::from_slice(&made)?;
             made["events"] = events_basis.into();
-            std::fs::write(folder.join(view::MADE), made.to_string())?;
+            write_view_file(&folder.join(view::MADE), made.to_string().as_bytes())?;
             return Ok(all);
         }
         Current::No => {}
     }
-    std::fs::write(folder.join(happens::SCRIPT_FILE), happens::SCRIPT)?;
+    write_view_file(
+        &folder.join(happens::SCRIPT_FILE),
+        happens::SCRIPT.as_bytes(),
+    )?;
     // Every page is written: what the previous full write listed and this one did not write
     // goes, by the manifest it left; without one, nothing does.
     let previous = open::read(&folder.join(view::MADE), open::Reach::Own, open::UNCAPPED);
@@ -1956,7 +2116,7 @@ fn write_view(store: &Path, if_stale: bool) -> Result<Vec<PathBuf>, Box<dyn Erro
         "pages": names,
         "until": until,
     });
-    std::fs::write(folder.join(view::MADE), made.to_string())?;
+    write_view_file(&folder.join(view::MADE), made.to_string().as_bytes())?;
     Ok(written)
 }
 
@@ -6394,6 +6554,44 @@ mod tests {
             (exit, error.code.as_str(), error.outcome.as_deref()),
             (4, "run_in_progress", Some("store_busy"))
         );
+        // A full disk reaches the answer as `disk_full`, whether SQLite or the OS reported it.
+        for e in [
+            Box::new(std::io::Error::from_raw_os_error(libc::ENOSPC)) as Box<dyn Error>,
+            Box::new(std::io::Error::from_raw_os_error(libc::EDQUOT)),
+            Box::new(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+                None,
+            )),
+        ] {
+            let (error, exit) = not_run(&*e);
+            assert_eq!(
+                (
+                    exit,
+                    error.code.as_str(),
+                    error.outcome.as_deref(),
+                    error.recovery.as_deref()
+                ),
+                (3, "store_unreadable", Some("disk_full"), Some("free_space")),
+                "{e}"
+            );
+        }
+        // `immunity view` / `immunity servers` classify a full disk as `disk_full` too.
+        assert_eq!(
+            top_outcome(&std::io::Error::from_raw_os_error(libc::ENOSPC)).code,
+            Code::DiskFull
+        );
+        assert_eq!(
+            top_outcome(&std::io::Error::from_raw_os_error(libc::EDQUOT)).code,
+            Code::DiskFull
+        );
+        assert_eq!(
+            top_outcome(&std::io::Error::from_raw_os_error(libc::EIO)).code,
+            Code::Failed
+        );
+        assert_eq!(
+            top_outcome(&Outcome::new(Code::NoStore, "x")).code,
+            Code::NoStore
+        );
     }
 
     #[test]
@@ -7045,6 +7243,160 @@ mod tests {
         written["until"] = "later".into();
         std::fs::write(&made, written.to_string()).unwrap();
         assert!(!current(now_secs() + 60));
+    }
+
+    #[test]
+    fn replacing_a_view_page_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::common::Scratch::new("view-perms");
+        let page = dir.join("summary.html");
+        std::fs::write(&page, "old").unwrap();
+        std::fs::set_permissions(&page, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_view_file(&page, b"new").unwrap();
+        assert_eq!(std::fs::read(&page).unwrap(), b"new");
+        let mode = std::fs::metadata(&page).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn a_view_killed_between_pages_leaves_every_page_whole_and_the_next_view_leaves_no_stray_file()
+    {
+        let dir = crate::common::Scratch::new("view-atomic");
+        let path = dir.join("store.db");
+        let conn = store::open_or_make(&path).unwrap();
+        store::journal_note(&conn, now_secs() - 60, "run-1", "run_started", "").unwrap();
+        store::journal_note(&conn, now_secs() - 50, "run-1", "run_finished", "").unwrap();
+        drop(conn);
+
+        let is_whole_html = |bytes: &[u8]| {
+            let s = std::str::from_utf8(bytes).unwrap();
+            s.starts_with("<!doctype html>\n") && s.ends_with("</html>\n")
+        };
+        let strays = |folder: &Path| -> Vec<String> {
+            let mut out = Vec::new();
+            for d in [folder.to_path_buf(), folder.join(view::DETAILS)] {
+                if let Ok(entries) = std::fs::read_dir(d) {
+                    for e in entries.flatten() {
+                        if let Some(name) = e.file_name().to_str()
+                            && parse_view_tmp_pid(name).is_some()
+                        {
+                            out.push(name.to_string());
+                        }
+                    }
+                }
+            }
+            out
+        };
+
+        let first = write_view(&path, false).unwrap();
+        assert!(first.len() >= 2);
+        assert!(strays(&dir).is_empty());
+        let old_pages: Vec<Vec<u8>> = first.iter().map(|p| std::fs::read(p).unwrap()).collect();
+        for (i, page) in old_pages.iter().enumerate() {
+            assert!(is_whole_html(page), "initial page {i} not whole");
+        }
+        let old_made = std::fs::read(dir.join(view::MADE)).unwrap();
+
+        // Advance the store so the next view produces genuinely different pages.
+        let conn = store::open(&path).unwrap();
+        store::journal_note(&conn, now_secs() - 20, "run-2", "run_started", "").unwrap();
+        store::journal_note(&conn, now_secs() - 10, "run-2", "run_finished", "").unwrap();
+        drop(conn);
+
+        // Simulate a kill right before renaming page 1 (after writing its temporary file):
+        // page 0 is whole new, page 1 and later are still whole old, manifest is still old,
+        // and a stray temporary file was left behind.
+        assert!(
+            write_view_with(&path, false, &mut |stop| stop != ViewStop::BeforeRename(1)).is_err()
+        );
+        let after_first_kill_page0 = std::fs::read(&first[0]).unwrap();
+        assert!(is_whole_html(&after_first_kill_page0));
+        assert_ne!(after_first_kill_page0, old_pages[0]);
+        for (i, p) in first.iter().enumerate().skip(1) {
+            assert_eq!(std::fs::read(p).unwrap(), old_pages[i], "page {i} torn");
+        }
+        assert_eq!(std::fs::read(dir.join(view::MADE)).unwrap(), old_made);
+        assert_eq!(strays(&dir).len(), 1);
+
+        // Next `view --if-stale` sees the manifest is still stale, writes every page whole,
+        // and cleans up the stray temporary file.
+        let second = write_view(&path, true).unwrap();
+        assert_eq!(second, first);
+        assert!(strays(&dir).is_empty());
+        let new_pages: Vec<Vec<u8>> = first.iter().map(|p| std::fs::read(p).unwrap()).collect();
+        for (i, page) in new_pages.iter().enumerate() {
+            assert!(is_whole_html(page), "recovered page {i} not whole");
+        }
+        assert_ne!(new_pages[0], old_pages[0]);
+        assert_ne!(std::fs::read(dir.join(view::MADE)).unwrap(), old_made);
+
+        // Simulate a kill right between page 0 and page 1 on another update.
+        let mid_made = std::fs::read(dir.join(view::MADE)).unwrap();
+        let conn = store::open(&path).unwrap();
+        store::journal_note(&conn, now_secs() - 5, "run-3", "run_started", "").unwrap();
+        store::journal_note(&conn, now_secs() - 1, "run-3", "run_finished", "").unwrap();
+        drop(conn);
+        assert!(write_view_with(&path, false, &mut |stop| stop != ViewStop::AfterPage(0)).is_err());
+        let page0_v3 = std::fs::read(&first[0]).unwrap();
+        assert!(is_whole_html(&page0_v3));
+        assert_ne!(page0_v3, new_pages[0]);
+        for (i, p) in first.iter().enumerate().skip(1) {
+            assert_eq!(std::fs::read(p).unwrap(), new_pages[i], "page {i} torn");
+        }
+        assert_eq!(std::fs::read(dir.join(view::MADE)).unwrap(), mid_made);
+        assert!(strays(&dir).is_empty());
+        write_view(&path, true).unwrap();
+        assert!(strays(&dir).is_empty());
+        for (i, p) in first.iter().enumerate() {
+            assert!(
+                is_whole_html(&std::fs::read(p).unwrap()),
+                "page {i} not whole after second recovery"
+            );
+        }
+        assert_ne!(std::fs::read(&first[0]).unwrap(), new_pages[0]);
+        assert_ne!(std::fs::read(dir.join(view::MADE)).unwrap(), mid_made);
+
+        // When a rename fails (a folder sits at a page's path), the failed run leaves no stray
+        // temporary file behind.
+        let blocked = &first[1];
+        std::fs::remove_file(blocked).unwrap();
+        std::fs::create_dir(blocked).unwrap();
+        assert!(write_view(&path, false).is_err());
+        assert!(strays(&dir).is_empty());
+        std::fs::remove_dir(blocked).unwrap();
+        write_view(&path, false).unwrap();
+        assert!(strays(&dir).is_empty());
+
+        // Stray cleanup removes files of dead processes, keeps files of live processes, and
+        // ignores unrelated files and pid 0.
+        assert!(!pid_dead(0));
+        assert!(!pid_dead(1));
+        assert!(pid_dead(std::process::id()));
+        assert!(pid_dead(999_999));
+        let dead_tmp = dir.join(".immunity-view-42-0.tmp");
+        let live_tmp = dir.join(".immunity-view-43-1.tmp");
+        let other = dir.join("live.js.part");
+        for f in [&dead_tmp, &live_tmp, &other] {
+            std::fs::write(f, "x").unwrap();
+        }
+        clean_view_temps_in(&dir, &|pid| pid == 42);
+        assert!(!dead_tmp.exists());
+        assert!(live_tmp.exists());
+        assert!(other.exists());
+
+        // `write_view_file` skips an already-existing candidate temporary file and fails
+        // immediately on a non-collision open error.
+        let next_seq = VIEW_TMP_SEQ.load(std::sync::atomic::Ordering::Relaxed);
+        let collided = dir.join(format!(
+            "{VIEW_TMP_PREFIX}{}-{next_seq}{VIEW_TMP_SUFFIX}",
+            std::process::id()
+        ));
+        std::fs::write(&collided, "occupied").unwrap();
+        let target = dir.join("collision-check.html");
+        write_view_file(&target, b"fresh").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"fresh");
+        assert!(collided.exists());
+        assert!(write_view_file(&dir.join("no-such-folder/page.html"), b"x").is_err());
     }
 
     #[test]

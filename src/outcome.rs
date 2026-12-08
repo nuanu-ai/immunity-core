@@ -53,7 +53,7 @@ pub enum Code {
     NotWritable,
     /// `SQLITE_READONLY_DBMOVED`, and a store replaced while it was read.
     Moved,
-    /// `SQLITE_FULL`.
+    /// `SQLITE_FULL`, and an `std::io::Error` with `ENOSPC`, `EDQUOT` or `StorageFull`.
     DiskFull,
     /// `SQLITE_IOERR` and its extended codes, and an `std::io::Error` met on the store.
     Io,
@@ -217,8 +217,8 @@ impl Code {
         }
     }
 
-    /// What happened, in the core's own words, with what was done after "; nothing was ". A
-    /// failure of the work is worded by its command (`Outcome::error`).
+    /// What happened, in the core's own words, with what was done after "; nothing was " when
+    /// nothing was. A failure of the work is worded by its command (`Outcome::error`).
     pub(crate) fn words(self) -> &'static str {
         match self {
             Code::StoreBusy => {
@@ -243,7 +243,7 @@ impl Code {
             Code::Damaged => "the store is damaged; nothing was changed",
             Code::NotWritable => "the store cannot be written; nothing was changed",
             Code::Moved => "the store was moved or replaced; nothing was changed",
-            Code::DiskFull => "the disk holding the store is full; nothing was changed",
+            Code::DiskFull => "the disk holding the store is full",
             Code::Io => "the system failed to access the store; nothing was changed",
             Code::CannotOpen => "the store could not be opened; nothing was changed",
             Code::Folder => "the store's folder could not be made; nothing was changed",
@@ -283,6 +283,9 @@ impl Outcome {
     }
 
     pub fn of_io(code: Code, e: &std::io::Error, detail: impl Into<String>) -> Outcome {
+        if is_disk_full(e) {
+            return Outcome::new(Code::DiskFull, detail);
+        }
         Outcome {
             cause: Cause::of_io(e),
             ..Outcome::new(code, detail)
@@ -344,6 +347,13 @@ impl From<Box<dyn Error>> for Outcome {
     fn from(e: Box<dyn Error>) -> Outcome {
         of(&*e)
     }
+}
+
+/// Whether the operating system reported no space left or quota exceeded (`ENOSPC`, `EDQUOT`),
+/// or Rust's `StorageFull` kind.
+pub fn is_disk_full(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT))
+        || e.kind() == std::io::ErrorKind::StorageFull
 }
 
 /// The outcome of an error met on the store. An `Outcome` already made passes as it is.
@@ -1082,5 +1092,61 @@ mod tests {
                 "review_replacement",
             ])
         );
+    }
+
+    #[test]
+    fn a_no_space_or_quota_exceeded_io_error_reaches_the_answer_as_disk_full() {
+        let cases = [
+            ("ENOSPC", std::io::Error::from_raw_os_error(libc::ENOSPC)),
+            ("EDQUOT", std::io::Error::from_raw_os_error(libc::EDQUOT)),
+            (
+                "StorageFull",
+                std::io::Error::from(std::io::ErrorKind::StorageFull),
+            ),
+        ];
+        for (name, io) in cases {
+            assert!(is_disk_full(&io), "{name}");
+            let boxed: Box<dyn Error> = Box::new(std::io::Error::new(io.kind(), io.to_string()));
+            let via = [
+                ("of", of(&io)),
+                ("of_io(Io)", Outcome::of_io(Code::Io, &io, io.to_string())),
+                (
+                    "of_io(Folder)",
+                    Outcome::of_io(Code::Folder, &io, io.to_string()),
+                ),
+            ];
+            for (path, got) in via {
+                assert_eq!(
+                    (got.code, got.kind, got.cause, got.exit()),
+                    (Code::DiskFull, Kind::StoreFailed, None, 3),
+                    "{name} via {path}: {got}"
+                );
+                let err = got.error("status", "immunity status --json");
+                assert_eq!(
+                    (
+                        err.code.as_str(),
+                        err.outcome.as_deref(),
+                        err.cause.as_deref(),
+                        err.recovery.as_deref(),
+                    ),
+                    (
+                        "store_unreadable",
+                        Some("disk_full"),
+                        None,
+                        Some("free_space")
+                    ),
+                    "{name} via {path}"
+                );
+            }
+            if io.kind() == std::io::ErrorKind::StorageFull {
+                let from_boxed = Outcome::from(boxed);
+                assert_eq!(from_boxed.code, Code::DiskFull, "{name}");
+            }
+        }
+        // Unrelated I/O errors keep their own code and cause.
+        let eio = std::io::Error::from_raw_os_error(libc::EIO);
+        assert!(!is_disk_full(&eio));
+        assert_eq!(of(&eio).code, Code::Io);
+        assert_eq!(Outcome::of_io(Code::Folder, &eio, "eio").code, Code::Folder);
     }
 }

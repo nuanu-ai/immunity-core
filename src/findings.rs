@@ -15,6 +15,7 @@
 use crate::{autorun, indicators, integrity, sha256, watched};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 /// Part of the store's schema (`store::schema`).
 pub const SCHEMA: &str = "
@@ -61,13 +62,29 @@ pub const SHORT_MAX: usize = 44;
 
 /// The three sentences for a person: what happened, when it is normal, what to do; and the
 /// first of them in a few words, for a list.
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Words {
-    pub title: &'static str,
+    pub title: Cow<'static, str>,
     /// The title in a few words, at most `SHORT_MAX` characters, for a list.
-    pub short: &'static str,
-    pub meaning: &'static str,
-    pub advice: &'static str,
+    pub short: Cow<'static, str>,
+    pub meaning: Cow<'static, str>,
+    pub advice: Cow<'static, str>,
+}
+
+impl Words {
+    pub const fn fixed(
+        title: &'static str,
+        short: &'static str,
+        meaning: &'static str,
+        advice: &'static str,
+    ) -> Words {
+        Words {
+            title: Cow::Borrowed(title),
+            short: Cow::Borrowed(short),
+            meaning: Cow::Borrowed(meaning),
+            advice: Cow::Borrowed(advice),
+        }
+    }
 }
 
 /// What a run saw in a watched place, as the rules read it.
@@ -115,12 +132,12 @@ fn autostart() -> Rule {
         severity: "medium",
         confidence: "low",
         finds: "event",
-        words: Words {
-            title: "A program set to start by itself on this Mac was added, changed or removed.",
-            short: "Program set to start by itself changed",
-            meaning: "This is normal right after you install, update or remove an app that works in the background.",
-            advice: "If you did not just do that, look at the file named here and find out which app it belongs to.",
-        },
+        words: Words::fixed(
+            "A program set to start by itself on this Mac was added, changed or removed.",
+            "Program set to start by itself changed",
+            "This is normal right after you install, update or remove an app that works in the background.",
+            "If you did not just do that, look at the file named here and find out which app it belongs to.",
+        ),
         fires: |o| changed_in(o, watched::AUTOSTART),
     }
 }
@@ -137,12 +154,12 @@ fn login_hook() -> Rule {
         severity: "high",
         confidence: "medium",
         finds: "event",
-        words: Words {
-            title: "A script that this Mac runs with full control every time someone logs in or out was added, changed or removed.",
-            short: "Script run at every login changed",
-            meaning: "Apple replaced this way of running a script at login years ago, so apps rarely use it now; it is a known way for something unwanted to stay on a Mac.",
-            advice: "If neither you nor whoever manages this Mac set it, find out where its script came from before you next log out or restart; the script is named here, under Runs, when the hook gave its full path.",
-        },
+        words: Words::fixed(
+            "A script that this Mac runs with full control every time someone logs in or out was added, changed or removed.",
+            "Script run at every login changed",
+            "Apple replaced this way of running a script at login years ago, so apps rarely use it now; it is a known way for something unwanted to stay on a Mac.",
+            "If neither you nor whoever manages this Mac set it, find out where its script came from before you next log out or restart; the script is named here, under Runs, when the hook gave its full path.",
+        ),
         fires: |o| changed_in(o, watched::LOGIN_HOOK),
     }
 }
@@ -156,12 +173,12 @@ fn shell_profile() -> Rule {
         severity: "medium",
         confidence: "low",
         finds: "event",
-        words: Words {
-            title: "A file your terminal runs every time it starts was added, changed or removed.",
-            short: "File your terminal runs at start changed",
-            meaning: "This is normal when you or an installer just edited it; many tools add a line there.",
-            advice: "If you did not, read the whole file and compare it with what you expect it to hold, since a line can be added anywhere. A tool's installer adding a line is the usual cause.",
-        },
+        words: Words::fixed(
+            "A file your terminal runs every time it starts was added, changed or removed.",
+            "File your terminal runs at start changed",
+            "This is normal when you or an installer just edited it; many tools add a line there.",
+            "If you did not, read the whole file and compare it with what you expect it to hold, since a line can be added anywhere. A tool's installer adding a line is the usual cause.",
+        ),
         fires: |o| changed_in(o, watched::PROFILE),
     }
 }
@@ -176,12 +193,12 @@ fn ssh_access() -> Rule {
         severity: "high",
         confidence: "low",
         finds: "event",
-        words: Words {
-            title: "An SSH file that decides who can log in to this Mac, or how it connects to other machines, was added, changed or removed.",
-            short: "SSH file that decides who logs in changed",
-            meaning: "This is normal when you just added a key, a server or a setting.",
-            advice: "If you did not, look at the file now, before you next connect anywhere.",
-        },
+        words: Words::fixed(
+            "An SSH file that decides who can log in to this Mac, or how it connects to other machines, was added, changed or removed.",
+            "SSH file that decides who logs in changed",
+            "This is normal when you just added a key, a server or a setting.",
+            "If you did not, look at the file now, before you next connect anywhere.",
+        ),
         fires: |o| changed_in(o, watched::SSH),
     }
 }
@@ -199,12 +216,12 @@ fn authentication() -> Rule {
         severity: "high",
         confidence: "low",
         finds: "event",
-        words: Words {
-            title: "A file that decides how you log in to this Mac, or how your password is checked, was added, changed or removed.",
-            short: "File that decides how you log in changed",
-            meaning: "This is normal after an update of macOS, after you turn on Touch ID for the terminal, or after you install software that changes how you log in; otherwise it can let someone in without your password or record it.",
-            advice: "If none of those just happened, look at the file named here before you next type your password.",
-        },
+        words: Words::fixed(
+            "A file that decides how you log in to this Mac, or how your password is checked, was added, changed or removed.",
+            "File that decides how you log in changed",
+            "This is normal after an update of macOS, after you turn on Touch ID for the terminal, or after you install software that changes how you log in; otherwise it can let someone in without your password or record it.",
+            "If none of those just happened, look at the file named here before you next type your password.",
+        ),
         fires: |o| changed_in(o, watched::AUTH),
     }
 }
@@ -218,12 +235,12 @@ fn git_hook() -> Rule {
         severity: "medium",
         confidence: "low",
         finds: "event",
-        words: Words {
-            title: "A script that git runs by itself in one of your projects was added, changed or removed.",
-            short: "Script git runs by itself changed",
-            meaning: "This is normal when you just set up a tool for that project, such as a formatter or a linter.",
-            advice: "If you did not, read the script before your next commit in that project.",
-        },
+        words: Words::fixed(
+            "A script that git runs by itself in one of your projects was added, changed or removed.",
+            "Script git runs by itself changed",
+            "This is normal when you just set up a tool for that project, such as a formatter or a linter.",
+            "If you did not, read the script before your next commit in that project.",
+        ),
         // A file of a project or of the home folder that a hook hands on to is told as a
         // project's other files are, its removal not told.
         fires: |o| {
@@ -244,12 +261,12 @@ fn startup_target() -> Rule {
         severity: "medium",
         confidence: "low",
         finds: "event",
-        words: Words {
-            title: "A program that starts by itself on this Mac was replaced, while the item that starts it stayed the same.",
-            short: "Program started by itself was replaced",
-            meaning: "This is normal when an app just updated itself and its new program is not signed the way the old one was; it is also how code is slipped in behind a startup item that nobody looks at again.",
-            advice: "Find out which app the program named here belongs to and whether it just updated itself; if not, do not restart until you know where it came from.",
-        },
+        words: Words::fixed(
+            "A program that starts by itself on this Mac was replaced, while the item that starts it stayed the same.",
+            "Program started by itself was replaced",
+            "This is normal when an app just updated itself and its new program is not signed the way the old one was; it is also how code is slipped in behind a startup item that nobody looks at again.",
+            "Find out which app the program named here belongs to and whether it just updated itself; if not, do not restart until you know where it came from.",
+        ),
         // A change of what it holds or where its path leads, and losing sight of it. An update
         // by its publisher is never observed (`targets::by_publisher`); a program newly named
         // or no longer named is the item's own change, told by the item's rule.
@@ -274,12 +291,12 @@ fn first_read_rule() -> Rule {
         severity: "informational",
         confidence: "low",
         finds: "event",
-        words: Words {
-            title: "Some places on this Mac were read for the first time, and what runs by itself in them was taken as their starting point.",
-            short: "Places read for the first time",
-            meaning: "They could not be read before, or were not known, so a change in them before today would have gone unseen; this is normal after a permission was fixed, a folder was checked for the first time or a project was found later.",
-            advice: "Look once at the places named here and what runs by itself in them; from now on only changes there are shown.",
-        },
+        words: Words::fixed(
+            "Some places on this Mac were read for the first time, and what runs by itself in them was taken as their starting point.",
+            "Places read for the first time",
+            "They could not be read before, or were not known, so a change in them before today would have gone unseen; this is normal after a permission was fixed, a folder was checked for the first time or a project was found later.",
+            "Look once at the places named here and what runs by itself in them; from now on only changes there are shown.",
+        ),
         fires: |_| false,
     }
 }
@@ -370,12 +387,12 @@ fn app_seal() -> Rule {
         severity: "high",
         confidence: "medium",
         finds: "event",
-        words: Words {
-            title: "An app's files were changed after its developer signed it, while its version stayed the same.",
-            short: "App files changed after signing",
-            meaning: "This happens when something writes code into an app so that it runs whenever you open the app; some apps that update themselves in place cause it too.",
-            advice: "An app that updates itself in place is the usual cause. To see which files no longer verify, run codesign --verify --deep --strict --verbose=2 <the app>. If the app did not just update itself, do not open it, and reinstall it from its developer.",
-        },
+        words: Words::fixed(
+            "An app's files were changed after its developer signed it, while its version stayed the same.",
+            "App files changed after signing",
+            "This happens when something writes code into an app so that it runs whenever you open the app; some apps that update themselves in place cause it too.",
+            "An app that updates itself in place is the usual cause. To see which files no longer verify, run codesign --verify --deep --strict --verbose=2 <the app>. If the app did not just update itself, do not open it, and reinstall it from its developer.",
+        ),
         fires: |o| o.place == integrity::SEAL_BROKEN,
     }
 }
@@ -389,12 +406,12 @@ fn app_signer() -> Rule {
         severity: "high",
         confidence: "low",
         finds: "event",
-        words: Words {
-            title: "An app is now signed by someone other than before, while its version stayed the same.",
-            short: "App now signed by someone else",
-            meaning: "This is normal for an app you build yourself; otherwise it can mean that someone changed the app and signed it again to hide it.",
-            advice: "If you did not just build or reinstall this app, reinstall it from its developer and look for what else changed.",
-        },
+        words: Words::fixed(
+            "An app is now signed by someone other than before, while its version stayed the same.",
+            "App now signed by someone else",
+            "This is normal for an app you build yourself; otherwise it can mean that someone changed the app and signed it again to hide it.",
+            "If you did not just build or reinstall this app, reinstall it from its developer and look for what else changed.",
+        ),
         fires: |o| o.place == integrity::SIGNER_CHANGED,
     }
 }
@@ -407,12 +424,12 @@ fn package_files() -> Rule {
         severity: "high",
         confidence: "medium",
         finds: "event",
-        words: Words {
-            title: "Files of an installed command-line tool or package were changed in place, while its version stayed the same.",
-            short: "Program files changed in place",
-            meaning: "Package managers put in a new version rather than change an installed one, so this is rare; it happens when something adds code to a tool you run.",
-            advice: "If you did not edit it yourself, reinstall that package and look for what else changed.",
-        },
+        words: Words::fixed(
+            "Files of an installed command-line tool or package were changed in place, while its version stayed the same.",
+            "Program files changed in place",
+            "Package managers put in a new version rather than change an installed one, so this is rare; it happens when something adds code to a tool you run.",
+            "If you did not edit it yourself, reinstall that package and look for what else changed.",
+        ),
         fires: |o| o.place == integrity::FILES_CHANGED,
     }
 }
@@ -425,12 +442,12 @@ fn app_code_outside() -> Rule {
         severity: "medium",
         confidence: "low",
         finds: "event",
-        words: Words {
-            title: "Code an app keeps in your Library folder, outside the app itself, changed while the app's version stayed the same.",
-            short: "App code in your Library folder changed",
-            meaning: "Many apps download parts of themselves there and update them on their own, so this is often normal; it is also where code can be added so that it runs inside the app.",
-            advice: "Apps update the code in this folder by themselves without changing their version, and the folder also holds the app's settings and data. Check, or ask your agent to check, whether the app changed the code named here itself: through its own updater, or signed by its developer where it is signed. If nobody can tell, reinstall the app and remove the code that changed, never the whole folder.",
-        },
+        words: Words::fixed(
+            "Code an app keeps in your Library folder, outside the app itself, changed while the app's version stayed the same.",
+            "App code in your Library folder changed",
+            "Many apps download parts of themselves there and update them on their own, so this is often normal; it is also where code can be added so that it runs inside the app.",
+            "Apps update the code in this folder by themselves without changing their version, and the folder also holds the app's settings and data. Check, or ask your agent to check, whether the app changed the code named here itself: through its own updater, or signed by its developer where it is signed. If nobody can tell, reinstall the app and remove the code that changed, never the whole folder.",
+        ),
         fires: |o| o.place == integrity::CODE_OUTSIDE_CHANGED,
     }
 }
@@ -451,12 +468,12 @@ fn folder_open_task() -> Rule {
         severity,
         confidence,
         finds: "event",
-        words: Words {
-            title: "A project on this Mac now has a task that runs by itself when its folder is opened in the editor.",
-            short: "Project task that runs when it is opened",
-            meaning: "Some projects use this to start a build or a server when you open them; it is also how code was planted in projects, so that it runs as soon as anyone opens the folder.",
-            advice: "Do not open that folder in the editor until you have read the task file named here and know who added the task.",
-        },
+        words: Words::fixed(
+            "A project on this Mac now has a task that runs by itself when its folder is opened in the editor.",
+            "Project task that runs when it is opened",
+            "Some projects use this to start a build or a server when you open them; it is also how code was planted in projects, so that it runs as soon as anyone opens the folder.",
+            "Do not open that folder in the editor until you have read the task file named here and know who added the task.",
+        ),
         fires: |o| autorun::fires(&o.place, o.change, autorun::RUNS_ON_OPEN),
     }
 }
@@ -473,12 +490,12 @@ fn editor_open() -> Rule {
         severity,
         confidence,
         finds: "event",
-        words: Words {
-            title: "A project on this Mac now tells your editor to run a program or a command by itself.",
-            short: "Project tells your editor to run a program",
-            meaning: "Projects set this to use their own tools, such as a linter or a container; it is also how a project was made to run code as soon as it was opened in an editor.",
-            advice: "Do not open that folder in the editor until you have read what the file named here sets and know who added it. If you did not add it and no tool you use did, ask your agent to look into it.",
-        },
+        words: Words::fixed(
+            "A project on this Mac now tells your editor to run a program or a command by itself.",
+            "Project tells your editor to run a program",
+            "Projects set this to use their own tools, such as a linter or a container; it is also how a project was made to run code as soon as it was opened in an editor.",
+            "Do not open that folder in the editor until you have read what the file named here sets and know who added it. If you did not add it and no tool you use did, ask your agent to look into it.",
+        ),
         fires: |o| autorun::fires(&o.place, o.change, autorun::EDITOR_OPEN.0),
     }
 }
@@ -493,12 +510,12 @@ fn package_install() -> Rule {
         severity,
         confidence,
         finds: "event",
-        words: Words {
-            title: "A project file that can run code during package installation was added or changed.",
-            short: "Project package install script or hook",
-            meaning: "Projects use install scripts and hooks to build themselves or set up their tools. A change can make a later install run different code.",
-            advice: "Read the file named here before installing the project's packages again. If you did not expect the change, ask your agent to look into it.",
-        },
+        words: Words::fixed(
+            "A project file that can run code during package installation was added or changed.",
+            "Project package install script or hook",
+            "Projects use install scripts and hooks to build themselves or set up their tools. A change can make a later install run different code.",
+            "Read the file named here before installing the project's packages again. If you did not expect the change, ask your agent to look into it.",
+        ),
         fires: |o| autorun::fires(&o.place, o.change, autorun::PACKAGE_INSTALL.0),
     }
 }
@@ -513,12 +530,12 @@ fn agent_start() -> Rule {
         severity,
         confidence,
         finds: "event",
-        words: Words {
-            title: "A project on this Mac now tells your coding agent to run a program or a tool by itself.",
-            short: "Project tells your agent to run a program",
-            meaning: "Projects use this to give the agent tools and to run checks; it is also how a project was made to run code as soon as an agent was started in its folder.",
-            advice: "Do not start your agent in that folder again until you have read what the file named here starts. If you did not add it and no tool you use did, do not start the agent there.",
-        },
+        words: Words::fixed(
+            "A project on this Mac now tells your coding agent to run a program or a tool by itself.",
+            "Project tells your agent to run a program",
+            "Projects use this to give the agent tools and to run checks; it is also how a project was made to run code as soon as an agent was started in its folder.",
+            "Do not start your agent in that folder again until you have read what the file named here starts. If you did not add it and no tool you use did, do not start the agent there.",
+        ),
         fires: |o| autorun::fires(&o.place, o.change, autorun::AGENT_START.0),
     }
 }
@@ -535,12 +552,12 @@ fn agent_allowed() -> Rule {
         severity: "medium",
         confidence: "low",
         finds: "event",
-        words: Words {
-            title: "The list of what your coding agent may do in a project without asking you has changed.",
-            short: "Agent allow list in a project changed",
-            meaning: "Your own choice not to be asked again writes this list. It is also how an agent that was tricked lets itself run a command later without your yes.",
-            advice: "Read the entries allowed in the file named here. If you did not approve one of them, remove it.",
-        },
+        words: Words::fixed(
+            "The list of what your coding agent may do in a project without asking you has changed.",
+            "Agent allow list in a project changed",
+            "Your own choice not to be asked again writes this list. It is also how an agent that was tricked lets itself run a command later without your yes.",
+            "Read the entries allowed in the file named here. If you did not approve one of them, remove it.",
+        ),
         fires: |o| autorun::fires(&o.place, o.change, autorun::AGENT_ALLOWED.0),
     }
 }
@@ -556,12 +573,12 @@ fn agent_settings() -> Rule {
         severity,
         confidence,
         finds: "event",
-        words: Words {
-            title: "The settings of a coding agent on this Mac now tell it to run a program or a tool by itself.",
-            short: "Coding agent set to run a program",
-            meaning: "You or a tool you installed may have added it; it is also how malware made agents run its code in every project, by adding its own tool to the agent's settings.",
-            advice: "Read what was added in the file named here. If you did not add it, do not start that agent until the entry is removed, and ask an agent started in a clean folder to look into where it came from.",
-        },
+        words: Words::fixed(
+            "The settings of a coding agent on this Mac now tell it to run a program or a tool by itself.",
+            "Coding agent set to run a program",
+            "You or a tool you installed may have added it; it is also how malware made agents run its code in every project, by adding its own tool to the agent's settings.",
+            "Read what was added in the file named here. If you did not add it, do not start that agent until the entry is removed, and ask an agent started in a clean folder to look into where it came from.",
+        ),
         fires: |o| autorun::fires(&o.place, o.change, autorun::AGENT_SETTINGS.0),
     }
 }
@@ -578,12 +595,12 @@ fn editor_extension() -> Rule {
         severity,
         confidence,
         finds: "event",
-        words: Words {
-            title: "An extension was added to an editor on this Mac.",
-            short: "Editor extension added",
-            meaning: "Extensions run with your access as soon as the editor starts; this is normal when you just installed one, and it is also how code was planted through extension stores.",
-            advice: "If you did not install it, remove it in the editor and ask your agent to look into it.",
-        },
+        words: Words::fixed(
+            "An extension was added to an editor on this Mac.",
+            "Editor extension added",
+            "Extensions run with your access as soon as the editor starts; this is normal when you just installed one, and it is also how code was planted through extension stores.",
+            "If you did not install it, remove it in the editor and ask your agent to look into it.",
+        ),
         fires: |o| autorun::fires(&o.place, o.change, autorun::EDITOR_EXTENSION.0),
     }
 }
@@ -597,12 +614,12 @@ fn indicator_match() -> Rule {
         severity: "high",
         confidence: "high",
         finds: "event",
-        words: Words {
-            title: "Something on this Mac matches a sign of a known attack from the list you gave.",
-            short: "Matches a sign of attack from your list",
-            meaning: "The list names files, sites and addresses that the attack is known to use, so a match is rarely chance; it is wrong only when the list itself is wrong.",
-            advice: "Do not open or run what is named here; find out how it got there, and treat this Mac as affected until you know.",
-        },
+        words: Words::fixed(
+            "Something on this Mac matches a sign of a known attack from the list you gave.",
+            "Matches a sign of attack from your list",
+            "The list names files, sites and addresses that the attack is known to use, so a match is rarely chance; it is wrong only when the list itself is wrong.",
+            "Do not open or run what is named here; find out how it got there, and treat this Mac as affected until you know.",
+        ),
         fires: |o| o.place == indicators::MATCHED,
     }
 }
@@ -630,12 +647,12 @@ fn detached_inline_code() -> Rule {
         severity: "high",
         confidence: "medium",
         finds: "event",
-        words: Words {
-            title: "A program that runs scripts has been running code it was handed when it started, on its own in the background, for at least a minute.",
-            short: "Script running hidden in the background",
-            meaning: "Tools and agents do this for a moment while they work; staying alive on its own, with no terminal or app it belongs to, is how some malware keeps hidden code running.",
-            advice: "Read the command it ran, shown here with secrets cut, and the folder it ran in. If it is your own command or one a tool or an agent of yours runs, mark it seen; if nobody knows it, ask your agent to look into it.",
-        },
+        words: Words::fixed(
+            "A program that runs scripts has been running code it was handed when it started, on its own in the background, for at least a minute.",
+            "Script running hidden in the background",
+            "Tools and agents do this for a moment while they work; staying alive on its own, with no terminal or app it belongs to, is how some malware keeps hidden code running.",
+            "Read the command it ran, shown here with secrets cut, and the folder it ran in. If it is your own command or one a tool or an agent of yours runs, mark it seen; if nobody knows it, ask your agent to look into it.",
+        ),
         fires: |o| o.place == crate::processes::DETACHED_INLINE,
     }
 }
@@ -665,12 +682,12 @@ fn malicious_package() -> Rule {
         severity: "critical",
         confidence: "high",
         finds: "state",
-        words: Words {
-            title: "A project on this Mac depends on a package that is known to be malicious.",
-            short: "Malicious package in a project",
-            meaning: "The package, or this release of it, was reported as carrying harmful code. If the project's packages were installed on this Mac, that code may have run here.",
-            advice: "Do not install or run that project again. Ask your agent to look into it; if its packages were installed here, treat the tokens and keys this Mac could reach as exposed.",
-        },
+        words: Words::fixed(
+            "A project on this Mac depends on a package that is known to be malicious.",
+            "Malicious package in a project",
+            "The package, or this release of it, was reported as carrying harmful code. If the project's packages were installed on this Mac, that code may have run here.",
+            "Do not install or run that project again. Ask your agent to look into it; if its packages were installed here, treat the tokens and keys this Mac could reach as exposed.",
+        ),
         fires: |_| false,
     }
 }
@@ -683,12 +700,12 @@ fn malicious_name_removed() -> Rule {
         severity: "high",
         confidence: "low",
         finds: "state",
-        words: Words {
-            title: "A project on this Mac depends on a package name that was removed from the registry as malicious.",
-            short: "Package name removed as malicious",
-            meaning: "The registry now serves a harmless placeholder under that name, so installing it does nothing harmful today. But the project asks for a name that carried harmful code, often through a misspelt dependency.",
-            advice: "Find how that name got into the project and remove it.",
-        },
+        words: Words::fixed(
+            "A project on this Mac depends on a package name that was removed from the registry as malicious.",
+            "Package name removed as malicious",
+            "The registry now serves a harmless placeholder under that name, so installing it does nothing harmful today. But the project asks for a name that carried harmful code, often through a misspelt dependency.",
+            "Find how that name got into the project and remove it.",
+        ),
         fires: |_| false,
     }
 }
@@ -702,12 +719,12 @@ fn exploited_vulnerability() -> Rule {
         severity: "critical",
         confidence: "medium",
         finds: "state",
-        words: Words {
-            title: "A project on this Mac depends on a package with a vulnerability that attackers are using.",
-            short: "Vulnerability that attackers are using",
-            meaning: "The vulnerability is on the list of those known to be used in real attacks. Whether this project can be reached that way is not known.",
-            advice: "Update the package to a release that fixes it; the finding names one where the record gives it.",
-        },
+        words: Words::fixed(
+            "A project on this Mac depends on a package with a vulnerability that attackers are using.",
+            "Vulnerability that attackers are using",
+            "The vulnerability is on the list of those known to be used in real attacks. Whether this project can be reached that way is not known.",
+            "Update the package to a release that fixes it; the finding names one where the record gives it.",
+        ),
         fires: |_| false,
     }
 }
@@ -2081,52 +2098,44 @@ const SEQUENCE_ADVICE: &str = "Look at the events of the sequence, each step in 
 
 /// The words for a finding of a rule of this set: for a rule about program starts, then for
 /// one about file events. They differ between sets only in the set's name, `Source::set`, which
-/// a person reads in the meaning, so no set can be given another's name. Each set's meanings are
-/// made once and kept for as long as the program runs.
+/// a person reads in the meaning, so no set can be given another's name.
 pub fn published_words(source: &crate::sigma::Source) -> (Words, Words) {
     let [starts, files, _] = meanings(source);
     (
         Words {
-            title: START_TITLE,
-            short: "Program start a published rule marks risky",
+            title: Cow::Borrowed(START_TITLE),
+            short: Cow::Borrowed("Program start a published rule marks risky"),
             meaning: starts,
-            advice: START_ADVICE,
+            advice: Cow::Borrowed(START_ADVICE),
         },
         Words {
-            title: FILE_TITLE,
-            short: "File a published rule marks as risky",
+            title: Cow::Borrowed(FILE_TITLE),
+            short: Cow::Borrowed("File a published rule marks as risky"),
             meaning: files,
-            advice: FILE_ADVICE,
+            advice: Cow::Borrowed(FILE_ADVICE),
         },
     )
 }
 
 /// The words for a finding of a sequence rule of this set, whatever the kinds of its steps.
 pub fn sequence_words(source: &crate::sigma::Source) -> Words {
+    let [_, _, sequence] = meanings(source);
     Words {
-        title: SEQUENCE_TITLE,
-        short: "Sequence a published rule marks risky",
-        meaning: meanings(source)[2],
-        advice: SEQUENCE_ADVICE,
+        title: Cow::Borrowed(SEQUENCE_TITLE),
+        short: Cow::Borrowed("Sequence a published rule marks risky"),
+        meaning: sequence,
+        advice: Cow::Borrowed(SEQUENCE_ADVICE),
     }
 }
 
 /// The meanings of a set's findings, for a rule about program starts, about file events and
-/// a sequence rule, each naming the set, made once and kept for as long as the program runs.
-fn meanings(source: &crate::sigma::Source) -> [&'static str; 3] {
-    type Made = std::collections::BTreeMap<&'static str, [&'static str; 3]>;
-    static MADE: std::sync::Mutex<Made> = std::sync::Mutex::new(Made::new());
-    let mut made = MADE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *made.entry(source.set).or_insert_with(|| {
-        [START_ORDINARY, FILE_ORDINARY, SEQUENCE_ORDINARY].map(|ordinary| {
-            let meaning = format!(
-                "The rule, named with this finding, comes from {} and was written from attacks seen elsewhere. {ordinary}",
-                source.set
-            );
-            &*Box::leak(meaning.into_boxed_str())
-        })
+/// a sequence rule, each naming the set.
+fn meanings(source: &crate::sigma::Source) -> [Cow<'static, str>; 3] {
+    [START_ORDINARY, FILE_ORDINARY, SEQUENCE_ORDINARY].map(|ordinary| {
+        Cow::Owned(format!(
+            "The rule, named with this finding, comes from {} and was written from attacks seen elsewhere. {ordinary}",
+            source.set
+        ))
     })
 }
 
@@ -2218,12 +2227,9 @@ fn verdict_item(f: &Found, subject: &str) -> Item {
         Some(l) => l.meta.as_ref().map(published_value),
         // What the judged finding says, the not-read words when it is of a place that could
         // not be read (`judged_as_read`).
-        None => rule(subject).map(|r| {
-            match f.unread_at {
-                Some(at) => not_read_words(r.kind, at).title,
-                None => r.words.title,
-            }
-            .to_string()
+        None => rule(subject).map(|r| match f.unread_at {
+            Some(at) => not_read_words(r.kind, at).title.into_owned(),
+            None => r.words.title.into_owned(),
         }),
     }
     .unwrap_or_else(|| subject.to_string());
@@ -2258,12 +2264,12 @@ fn verdict_item(f: &Found, subject: &str) -> Item {
 pub const KEPT_KIND: &str = "finding of a rule not in this version";
 
 /// Immunity Core's words for such a finding: nothing a rule would say, since the rule is not here.
-const KEPT_WORDS: Words = Words {
-    title: "This finding was raised by a rule that is not in this version of Immunity Core.",
-    short: "Raised by a rule not in this version",
-    meaning: "The rule that raised it is not among those that raise findings in this version, so Immunity Core can say no more about it than what it kept, and the finding stays until you answer it.",
-    advice: "Look at where it is and at what it rests on; once you know what it was, mark it seen or expected.",
-};
+const KEPT_WORDS: Words = Words::fixed(
+    "This finding was raised by a rule that is not in this version of Immunity Core.",
+    "Raised by a rule not in this version",
+    "The rule that raised it is not among those that raise findings in this version, so Immunity Core can say no more about it than what it kept, and the finding stays until you answer it.",
+    "Look at where it is and at what it rests on; once you know what it was, mark it seen or expected.",
+);
 
 /// A finding of a rule this build does not have, or that this build raises no finding with: a
 /// published rule that left the shipped set, a rule renamed. The store keeps where it is, its
@@ -2303,31 +2309,18 @@ fn kept_item(f: &Found) -> Item {
 /// stays a finding at the rule's levels, since a place that cannot be read can hide a change.
 /// `kind` is the rule's kind of place, and `at` the time of the finding's own `not_read` entry
 /// latest in the journal's order, whatever the clock said: a later check that reads it again unchanged
-/// is no event, so the title never says "the last check". Made once for each kind and time and
-/// kept while the program runs: a watcher makes one more for each such reading it shows.
+/// is no event, so the title never says "the last check". Owned per call so nothing is leaked as
+/// readings accumulate.
 pub fn not_read_words(kind: &'static str, at: i64) -> Words {
-    type Made = std::collections::BTreeMap<(&'static str, i64), (&'static str, &'static str)>;
-    static MADE: std::sync::Mutex<Made> = std::sync::Mutex::new(Made::new());
-    let mut made = MADE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (title, short) = *made.entry((kind, at)).or_insert_with(|| {
-        let title = format!(
+    Words {
+        title: Cow::Owned(format!(
             "At {} Immunity Core could not read a watched {kind}, so it is not known whether it was added, changed or removed.",
             crate::view::utc(at)
-        );
+        )),
         // The kind as a person reads it, so that each kind's short title is its own and fits.
-        let short = format!("Not read: {}", kind_title(kind));
-        (
-            &*Box::leak(title.into_boxed_str()),
-            &*Box::leak(short.into_boxed_str()),
-        )
-    });
-    Words {
-        title,
-        short,
-        meaning: NOT_READ_MEANING,
-        advice: NOT_READ_ADVICE,
+        short: Cow::Owned(format!("Not read: {}", kind_title(kind))),
+        meaning: Cow::Borrowed(NOT_READ_MEANING),
+        advice: Cow::Borrowed(NOT_READ_ADVICE),
     }
 }
 
@@ -2364,7 +2357,7 @@ pub fn item(f: &Found) -> Item {
             not_read_words(r.kind, at)
         } else if r.kind == indicators::MATCHED && f.sampled.is_some() {
             Words {
-                advice: CONNECTION_ADVICE,
+                advice: Cow::Borrowed(CONNECTION_ADVICE),
                 ..r.words
             }
         } else {
@@ -2548,7 +2541,15 @@ mod tests {
         let said = super::sequence_words(source);
         for l in &sequences.rules {
             let kind = super::PUBLISHED_FILE_KIND;
-            assert_eq!(words(l), (kind, said.title, said.meaning, said.advice));
+            assert_eq!(
+                words(l),
+                (
+                    kind,
+                    said.title.clone(),
+                    said.meaning.clone(),
+                    said.advice.clone()
+                )
+            );
         }
         assert!(said.meaning.contains("one after another"));
         assert!(
@@ -2565,17 +2566,21 @@ mod tests {
         let (starts, files) = super::published_words(single(crate::sigma::Kind::Process).source);
         let start = (
             super::PUBLISHED_KIND,
-            starts.title,
-            starts.meaning,
-            starts.advice,
+            starts.title.clone(),
+            starts.meaning.clone(),
+            starts.advice.clone(),
         );
         assert_eq!(words(single(crate::sigma::Kind::Process)), start);
         let (_, files_too) = super::published_words(single(crate::sigma::Kind::File).source);
-        let (title, meaning, advice) = (files_too.title, files_too.meaning, files_too.advice);
-        let file = (super::PUBLISHED_FILE_KIND, title, meaning, advice);
+        let file = (
+            super::PUBLISHED_FILE_KIND,
+            files_too.title.clone(),
+            files_too.meaning.clone(),
+            files_too.advice.clone(),
+        );
         assert_eq!(words(single(crate::sigma::Kind::File)), file);
         assert_eq!(files.title, files_too.title);
-        for w in [starts, files] {
+        for w in [&starts, &files] {
             assert!(!w.title.contains("order") && !w.advice.contains("completions"));
         }
     }
@@ -2827,7 +2832,7 @@ mod tests {
         assert_eq!(value(&all[2]), not_read);
         // A verdict about a closed verdict finding takes the words of the first finding down
         // the chain that is not a verdict finding, however long the chain.
-        for (unread, words) in [(true, not_read), (false, changed)] {
+        for (unread, words) in [(true, &not_read), (false, &changed)] {
             let mut all = vec![
                 found("f1", rule, unread),
                 super::Found {
@@ -2845,8 +2850,8 @@ mod tests {
                 },
             ];
             super::judged_as_read(&mut all);
-            assert_eq!(value(&all[2]), words, "{unread}");
-            assert_eq!(value(&all[3]), words, "{unread}");
+            assert_eq!(value(&all[2]), words.as_ref(), "{unread}");
+            assert_eq!(value(&all[3]), words.as_ref(), "{unread}");
         }
         // A late verdict, raised with the words of an event it could not check, names a finding
         // of a place not read: its value and a verdict about it still take the not-read words.
@@ -2985,7 +2990,7 @@ mod tests {
         // read as one in a list.
         let set = &crate::sigma::SOURCES[0];
         let (starts, files) = super::published_words(set);
-        let mut all: Vec<super::Words> = super::rules().iter().map(|r| r.words).collect();
+        let mut all: Vec<super::Words> = super::rules().into_iter().map(|r| r.words).collect();
         all.extend([
             starts,
             files,
@@ -3001,7 +3006,7 @@ mod tests {
         all.extend(kinds.into_iter().map(|k| super::not_read_words(k, 1)));
         let mut seen = std::collections::BTreeSet::new();
         for w in &all {
-            let short = w.short;
+            let short = w.short.as_ref();
             assert!(
                 !short.is_empty() && short.chars().count() <= super::SHORT_MAX,
                 "{short:?} for {:?}",
@@ -3015,15 +3020,68 @@ mod tests {
 
     #[test]
     fn a_place_not_read_is_titled_by_the_time_of_its_own_reading_each_time_it_is_asked() {
-        // Made once and kept: a title made for one reading is never given for another.
+        // Owned per call: a title made for one reading is never given for another, and showing
+        // many failed readings never interns or leaks strings in global state.
         let kind = crate::watched::PROFILE;
         for at in [0, 86_400, 0] {
-            let title = super::not_read_words(kind, at).title;
+            let w = super::not_read_words(kind, at);
+            assert!(matches!(w.title, std::borrow::Cow::Owned(_)));
+            assert!(matches!(w.short, std::borrow::Cow::Owned(_)));
             assert!(
-                title.starts_with(&format!("At {} ", crate::view::utc(at))),
-                "{title}"
+                w.title
+                    .starts_with(&format!("At {} ", crate::view::utc(at))),
+                "{}",
+                w.title
             );
         }
+        // Two calls for the same kind and time return independent owned allocations, proving
+        // nothing is cached or leaked globally.
+        let a = super::not_read_words(kind, 86_400);
+        let b = super::not_read_words(kind, 86_400);
+        assert_eq!(a, b);
+        assert_ne!(a.title.as_ptr(), b.title.as_ptr());
+        assert_ne!(a.short.as_ptr(), b.short.as_ptr());
+    }
+
+    #[test]
+    fn showing_a_failed_reading_many_times_does_not_hold_or_leak_its_titles() {
+        let mut f = super::Found {
+            id: "f-unread".into(),
+            rule: "watched.shell-profile".into(),
+            about: "file:machine:mac/.zshrc".into(),
+            state: "open".into(),
+            change: Some(super::NOT_READ.into()),
+            first_seen: (1, "run-1".into()),
+            last_seen: (1, "run-1".into()),
+            checkout: None,
+            project_gone_at: None,
+            answered_at: None,
+            reason: None,
+            until: None,
+            via: None,
+            in_force: false,
+            became: None,
+            place: "~/.zshrc".into(),
+            thing: None,
+            sampled: None,
+            unread_at: Some(0),
+            verdicts: None,
+            superseded: false,
+        };
+        for at in 0..1_000 {
+            f.unread_at = Some(at);
+            let shown = super::item(&f);
+            assert!(matches!(shown.words.title, std::borrow::Cow::Owned(_)));
+            assert!(matches!(shown.words.short, std::borrow::Cow::Owned(_)));
+            assert!(shown.words.title.contains(&crate::view::utc(at)));
+        }
+        // Dropping each `Item` frees its owned strings; two live items for the same reading hold
+        // separate heap allocations rather than references into a growing static cache.
+        f.unread_at = Some(42);
+        let one = super::item(&f);
+        let two = super::item(&f);
+        assert_ne!(one.words.title.as_ptr(), two.words.title.as_ptr());
+        assert_ne!(one.words.short.as_ptr(), two.words.short.as_ptr());
     }
 
     #[test]
