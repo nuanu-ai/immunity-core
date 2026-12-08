@@ -23,39 +23,61 @@
 #
 # Only programs macOS ships run here, by absolute path, from files the installer copied into
 # a folder only root can write. It collects, and acts on two things of its own and nothing
-# else: its pipe, at the path it is given, and the sensor's job, SENSOR, which it starts.
+# else: its pipe, at the path it is given, and the sensor's job, SENSOR, which it starts and
+# stops.
 #
 # launchd does not start eslogger by itself: its job has neither RunAtLoad nor KeepAlive. This
-# script starts it, once its pipe is there and the script holds it open. launchd opens the
-# job's StandardOutPath when it starts eslogger. Where nothing is there it makes an ordinary
-# file, and eslogger would write its whole messages into it, environments included, with no
-# cap; a pipe there it leaves a pipe. It does not wait for a reader on that pipe: a job started
-# with none is gone at once, and launchctl kickstart says 0 all the same, so only the job's
-# state tells whether it started.
+# script starts it, once its pipe is there and the script holds it open, and stops it whenever
+# this script ends: an eslogger with no reader was seen to keep its output in memory without
+# bound, so it is never left running without the filter. launchd opens the job's StandardOutPath
+# when it starts eslogger. Where nothing is there it makes an ordinary file, and eslogger would
+# write its whole messages into it, environments included, with no cap; a pipe there it leaves a
+# pipe. What it does with a job started onto a pipe nobody reads was seen two ways: in one trial
+# the job did not run and launchctl kickstart said 0 all the same, and on another Mac an
+# eslogger started so ran and grew. The script rests on neither: it holds the pipe open before
+# it asks for a start, and only the job's state tells whether it started.
 #
 # So at its start the script makes the pipe where nothing is there, and refuses anything else
 # that is not a pipe (an ordinary file, a link, a folder, a device), changing nothing. Then the
 # shell opens the pipe for reading and writing. An open for reading alone waits for a writer,
-# and launchd starts no job without a reader, so neither would ever come; an open of a FIFO for
-# both never waits. From then a reader is on the pipe: launchd can start eslogger, and an
-# eslogger left from an earlier run writes on with no broken pipe. While the job does not run,
-# the script asks launchd to start it, without -k, and looks again at once; when the job does
-# not run yet, it waits a second and looks again before another try, so every start follows a
-# look that found the job not running. An eslogger that runs already is left alone; no start is
-# asked for.
+# and no writer comes before this script asks for one; an open of a FIFO for both never
+# waits. From then a reader is on the pipe: launchd can start eslogger, and an
+# eslogger left from an earlier run, as when the filter was killed without a chance to stop it,
+# has a reader again. While the job does not run, the script asks launchd to start it, without
+# -k, and looks again at once; when the job does not run yet, it waits a second and looks again
+# before another try, so every start follows a look that found the job not running. An eslogger
+# that runs already is left alone; no start is asked for.
 # When the job has not started after TRIES, the script says so and exits; launchd starts it
 # again no sooner than its ThrottleInterval. Once the job runs, the script opens a reading end
 # of its own, which returns at once while its first end is open, and closes that first end, so
-# that the end of eslogger is the end of the pipe. jq into rotatelogs then reads that end, in
-# the foreground. The script never writes into the pipe. No state can make it wait for good: an
-# eslogger that ended between the look and the read leaves no writer, jq reads the end at once,
-# and the script ends. When eslogger stops, the pipe ends and so does this script, with the exit
-# status of rotatelogs; launchd starts it again, no sooner than its ThrottleInterval, and it
-# starts eslogger again. Apple's launchd.plist(5) prefers starting a job on demand to watching
-# the file system; this is that demand.
+# that the end of eslogger is the end of the pipe. jq into rotatelogs then reads that end in the
+# background while the script waits for it, so a stop signal wakes wait at once. Every end of
+# this script (a stop signal, the pipeline ending, or a refusal at the start) asks launchd to
+# stop SENSOR with `launchctl kill SIGTERM` and ends jq and rotatelogs if they run. The script
+# never writes into the pipe. No state can make it wait for good: an eslogger that ended between
+# the look and the read leaves no writer, jq reads the end at once, and the script ends. When
+# eslogger stops, the pipe ends and so does this script, with the exit status of rotatelogs;
+# launchd starts it again, no sooner than its ThrottleInterval, and it starts eslogger again.
+# Apple's launchd.plist(5) prefers starting a job on demand to watching the file system; this is
+# that demand.
 umask 077
 # The label of the sensor's job, the eslogger job in the installer's LABELS.
 SENSOR=ai.nuanu.immunity.core.eslogger
+# Every end of this script asks launchd to stop the sensor's job, and ends the pipeline when it
+# still runs, so eslogger never runs without the filter and nothing of the filter's stays behind.
+stop() {
+    trap '' HUP INT TERM
+    /bin/launchctl kill SIGTERM "system/$SENSOR" >/dev/null 2>&1
+    jp=$(jobs -p 2>/dev/null)
+    if [ -n "$jp" ]; then
+        kill -TERM $jp $pipe 2>/dev/null
+        wait 2>/dev/null
+    fi
+}
+trap stop EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 # How many times it asks launchd to start eslogger, a second apart, before it gives up. A job
 # launchd has just started may not show as running yet, and a start can fail; a later try finds
 # the first one running, since a start asked of a running job changes nothing, or starts it. A
@@ -107,13 +129,17 @@ while ! running; do
     said=$(/bin/launchctl kickstart "system/$SENSOR" 2>&1)
     code=$?
     tried=$((tried + 1))
-    # The pipe holds little and eslogger waits while it is full, so the first look after a
-    # start comes at once. The wait comes before the next look, never between a look and a
-    # start: an eslogger that came up in that second would record the start.
+    # An eslogger with no reader was seen to keep its output in memory without bound, so the
+    # first look after a start comes at once and reading begins as soon as the job runs. The
+    # wait comes before the next look, never between a look and a start: an eslogger that came
+    # up in that second would record the start.
     running || /bin/sleep 1
 done
 # A reading end alone, opened while the first end still makes the open return at once; then
-# the first end is closed, so that eslogger's end is the pipe's.
+# the first end is closed, so that eslogger's end is the pipe's. The pipeline runs in the
+# background so a stop signal wakes wait at once and runs the trap.
 exec 4<"$fifo" 3>&-
 /usr/bin/jq --raw-input --compact-output --unbuffered -f "$lib/filter.jq" <&4 |
-    /usr/sbin/rotatelogs -p "$lib/rotated.sh" "$log/exec-$run-%Y%m%dT%H%M%S.jsonl" 3600 "${SEGMENT_MIB}M"
+    /usr/sbin/rotatelogs -p "$lib/rotated.sh" "$log/exec-$run-%Y%m%dT%H%M%S.jsonl" 3600 "${SEGMENT_MIB}M" &
+pipe=$!
+wait "$pipe"
