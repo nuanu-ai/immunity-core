@@ -1,5 +1,5 @@
-//! The summary's section "As it happens": every program start on this Mac, checked against the
-//! published rules. The program starts themselves are the chart at the top of the page (`chart`):
+//! The summary's section "As it happens": every event on this Mac, checked against the
+//! published rules. The events themselves are the chart at the top of the page (`chart`):
 //! a line through the count of each hour of the last day, or of each minute of the last hour.
 //! The section has two numbers first: how many rules watch here now, and the matches of this
 //! week; a line of what was lost, only when something was. Then the rules that matched this week,
@@ -7,8 +7,8 @@
 //! rules watch are a section of their own (`pages/techniques.rs`), which reads the rules as this
 //! one does (`drawn`).
 //!
-//! Alive while open. A running watcher writes `view/live.js` after every reading of program
-//! starts (`live`): numbers, rule ids of shipped rules and fixed words, nothing from an event,
+//! Alive while open. A running watcher writes `view/live.js` after every reading of events
+//! (`live`): numbers, rule ids of shipped rules and fixed words, nothing from an event,
 //! a rule's text or the store's free text. One fixed script, `src/happens.js`, written beside
 //! the pages, loads it every ten seconds and redraws the numbers in place; the header says how
 //! fresh they are, or "not updating: no watcher is running" once the file is a minute old. A file
@@ -49,8 +49,13 @@ const ROWS_SHOWN: usize = 10;
 pub const SCRIPT: &str = include_str!("happens.js");
 pub const SCRIPT_FILE: &str = "view/happens.js";
 pub const SCRIPT_TAG: &str = "<script src=\"view/happens.js\"></script>";
-/// What a running watcher writes after each reading of program starts, for the script.
+/// What a running watcher writes after each reading of events, for the script.
 pub const LIVE_FILE: &str = "view/live.js";
+/// What the numbers of `view/live.js` mean, as a number the file and the page both carry. It goes
+/// up when a field of the file changes its meaning under the same name, so that a page never
+/// draws the file of another build's watcher as its own: 2 since the counts and the losses are of
+/// program starts and file events together.
+pub const LIVE_SHAPE: u32 = 2;
 
 /// A rule as the section draws it: from the answer of `immunity rules`, with what the status
 /// says the rules do now (`RulesNow`). Whether it watches is the status's word: checked in full,
@@ -161,7 +166,7 @@ pub fn draw(
         .collect();
     writeln!(
         out,
-        "<section id=\"{ANCHOR}\" data-state=\"{}\" data-matched=\"{}\" data-made=\"{now}\">\n<div class=\"wsh\"><h2>{TITLE}</h2><span class=\"n\">every program start, checked against published rules</span><span class=\"live\" data-live=\"said\">as made, {}</span></div>\n<p class=\"first\" data-live=\"moved\" hidden></p>",
+        "<section id=\"{ANCHOR}\" data-state=\"{}\" data-matched=\"{}\" data-shape=\"{LIVE_SHAPE}\" data-made=\"{now}\">\n<div class=\"wsh\"><h2>{TITLE}</h2><span class=\"n\">every event, checked against published rules</span><span class=\"live\" data-live=\"said\">as made, {}</span></div>\n<p class=\"first\" data-live=\"moved\" hidden></p>",
         known_of(level),
         matched_ids.join(" "),
         crate::view::when(now, now)
@@ -170,7 +175,7 @@ pub fn draw(
         let (state, notes) = off_words(level);
         writeln!(
             out,
-            "<p class=\"first\"><strong>Program starts: {}.</strong> {} No rule is watching now.</p>\n<p class=\"first\"><a href=\"{DETAILS}/{}.html\">Published rules, each with what it looks for</a></p>\n{SCRIPT_TAG}\n</section>",
+            "<p class=\"first\"><strong>Events: {}.</strong> {} No rule is watching now.</p>\n<p class=\"first\"><a href=\"{DETAILS}/{}.html\">Published rules, each with what it looks for</a></p>\n{SCRIPT_TAG}\n</section>",
             esc(state),
             esc(&notes),
             crate::pages::RULES,
@@ -220,26 +225,36 @@ fn stat(
     Ok(())
 }
 
-/// What was lost over the last day as the number says it. "0" only when nothing was lost,
-/// unreadable or deleted before it was read; a restart of the collector is a loss of unknown
-/// size, said as "some" or as "at least". A file the size cap deleted after it was read lost
-/// nothing (`Tally::gaps`).
-fn lost_shown(d: &events::Tally) -> String {
-    if d.whole() {
-        return "0".to_string();
-    }
-    let unknown = d.unknown_gaps + d.unreadable + d.removed_unread > 0;
-    match (d.lost, unknown) {
-        (0, _) => "some".to_string(),
+/// What was lost over the last day as the number says it. "0" only when nothing of either kind
+/// was lost, unreadable or deleted before it was read; a restart of the collector or unreadable
+/// input is a loss of unknown size, said as "some" or as "at least". A file the size cap deleted
+/// after it was read lost nothing (`Tally::gaps`). A tally below zero, which only a store written
+/// by something else can hold, counts as none and never takes from the other kind's.
+fn lost_shown(d: &events::Tally, f: &events::FileTally) -> String {
+    let lost = d.lost.max(0).saturating_add(f.lost.max(0));
+    // Any of these that is not none says something was lost that nobody counted: they are
+    // never added, so one cannot take from another.
+    let unknown = [
+        d.unknown_gaps,
+        d.unreadable,
+        d.removed_unread,
+        f.unknown_gaps,
+        f.unreadable,
+    ]
+    .iter()
+    .any(|n| *n != 0);
+    match (lost, unknown) {
+        (0, false) => "0".to_string(),
+        (0, true) => "some".to_string(),
         (n, true) => format!("{}+", num(n as u64)),
         (n, false) => num(n as u64),
     }
 }
 
-/// The last day's counts of program starts as the message gives them.
-fn last_day(l: &v1::EventLevel) -> events::Tally {
+/// The last day's counts of program starts and file events as the message gives them.
+fn last_day(l: &v1::EventLevel) -> (events::Tally, events::FileTally) {
     let day = |s: &Option<v1::Span>| s.as_ref().map_or(0, |s| s.last_day as i64);
-    events::Tally {
+    let starts = events::Tally {
         starts: day(&l.program_starts),
         lost: day(&l.lost),
         unknown_gaps: day(&l.unknown_losses),
@@ -247,15 +262,26 @@ fn last_day(l: &v1::EventLevel) -> events::Tally {
         other: day(&l.other_messages),
         removed_cap: day(&l.files_removed_by_cap),
         removed_unread: day(&l.files_removed_unread),
-    }
+    };
+    let files = l
+        .file_events
+        .as_ref()
+        .map_or_else(events::FileTally::default, |f| events::FileTally {
+            files: day(&f.events),
+            lost: day(&f.lost),
+            unknown_gaps: day(&f.unknown_losses),
+            unreadable: day(&f.unreadable_events),
+        });
+    (starts, files)
 }
 
 /// What was lost over the last day, in one line with the reader's own caveats, shown only when
 /// something was; the script shows it when a loss comes later. What the collector does not
 /// keep is said in a line of its own even when nothing was lost.
 fn lost(out: &mut String, l: &v1::EventLevel) -> Out {
-    let day = last_day(l);
-    let whole = day.whole();
+    let (starts, files) = last_day(l);
+    let shown = lost_shown(&starts, &files);
+    let whole = shown == "0";
     let mut notes = (l.in_words.as_ref()).map_or(String::new(), |w| w.notes.join(" "));
     if whole {
         if !notes.is_empty() {
@@ -265,9 +291,9 @@ fn lost(out: &mut String, l: &v1::EventLevel) -> Out {
     }
     writeln!(
         out,
-        "<p class=\"first\" data-live=\"lostline\"{}>Program starts lost in the last day: <span data-live=\"lost\">{}</span>. <span data-live=\"lost-note\">{}</span></p>",
+        "<p class=\"first\" data-live=\"lostline\"{}>Events lost in the last day: <span data-live=\"lost\">{}</span>. <span data-live=\"lost-note\">{}</span></p>",
         if whole { " hidden" } else { "" },
-        esc(&lost_shown(&day)),
+        esc(&shown),
         esc(&notes)
     )?;
     Ok(())
@@ -280,13 +306,13 @@ pub const CATCHING_UP: &str = "catching up on the log";
 
 /// What a running watcher writes to `LIVE_FILE` at each conclusion of its evaluator, at `now`:
 /// the level's numbers, its state as a fixed word, the caveats in their few words, how many
-/// program starts matched each shipped rule this week, by id, and why it is behind the log,
+/// events matched each shipped rule this week, by id, and why it is behind the log,
 /// when it is. Nothing else: a title or anything read from an event stays in the page as it was
 /// made.
 pub fn live(l: Option<&Level>, now: i64, behind: Option<&str>) -> Value {
     let series = |s: &events::Series| serde_json::json!({ "ends_at_seconds": s.ends_at, "step": s.step, "counts": s.counts });
     let Some(level) = l else {
-        return serde_json::json!({ "written_at_seconds": now, "state": known(None), "behind": behind });
+        return serde_json::json!({ "written_at_seconds": now, "shape": LIVE_SHAPE, "state": known(None), "behind": behind });
     };
     let said = events::words(level);
     let rules = Rules::shipped();
@@ -297,14 +323,15 @@ pub fn live(l: Option<&Level>, now: i64, behind: Option<&str>) -> Value {
         .collect();
     serde_json::json!({
         "written_at_seconds": now,
+        "shape": LIVE_SHAPE,
         "behind": behind,
         "state": known(l),
         "state_words": said.state,
-        "last_day": level.last_day.starts,
-        "last_hour": level.starts_by_minute.counts.iter().sum::<i64>(),
-        "by_hour": series(&level.starts_by_hour),
-        "by_minute": series(&level.starts_by_minute),
-        "lost": lost_shown(&level.last_day),
+        "last_day": level.last_day.starts + level.files.last_day.files,
+        "last_hour": level.events_by_minute.counts.iter().sum::<i64>(),
+        "by_hour": series(&level.events_by_hour),
+        "by_minute": series(&level.events_by_minute),
+        "lost": lost_shown(&level.last_day, &level.files.last_day),
         "caveats": said.caveats.iter().map(|c| serde_json::json!({ "kind": c.kind, "short": c.short })).collect::<Vec<_>>(),
         "matches_last_week": week,
         // File events of the last day while the rules for them watch, else null.
@@ -336,8 +363,7 @@ pub fn write_live(
 /// each rule with what it needs, and the status gives the counts.
 fn watching(out: &mut String, r: &v1::RulesNow, l: &v1::EventLevel) -> Out {
     let files_watched = r.file_events_collected == Some(true);
-    let mut notes: Vec<String> =
-        vec!["published rules, each checking every program start".to_string()];
+    let mut notes: Vec<String> = vec!["published rules, each checking every event".to_string()];
     if !files_watched {
         // Named on the rules page and in the status; here, how many and why, quietly.
         notes.push(format!(
@@ -387,13 +413,13 @@ fn files_said(n: u64) -> String {
 }
 
 /// The event level as the status gives it, while the status says the rules watch; else `None`,
-/// and nothing of program starts is drawn as watched.
+/// and nothing of events is drawn as watched.
 pub(crate) fn watched(r: &v1::Status) -> Option<&v1::EventLevel> {
     let on = r.rules.as_ref().and_then(|n| n.watching) == Some(true);
     r.event_level.as_ref().filter(|_| on)
 }
 
-/// What a page says of program starts while no rule watches them: the level's state and its
+/// What a page says of events while no rule watches them: the level's state and its
 /// notes in the core's words, or that it was not looked for yet.
 pub(crate) fn off_words(level: Option<&v1::EventLevel>) -> (&str, String) {
     match level.and_then(|l| l.in_words.as_ref()) {
@@ -434,9 +460,9 @@ const RANGES: [(&str, &str, &str, &str); 2] = [
     ("r60", "by_minute", "minute", "the last 60 minutes"),
 ];
 
-/// The chart at the top of the summary: program starts read in each hour of the last day, or in
-/// each minute of the last hour, drawn as a line through the counts the status gives
-/// (`program_starts_by_hour` and `program_starts_by_minute`), straight from one count to the
+/// The chart at the top of the summary: events (program starts plus file events) read in each
+/// hour of the last day, or in each minute of the last hour, drawn as a line through the counts
+/// the status gives (`events_by_hour` and `events_by_minute`), straight from one count to the
 /// next, so it never shows a count between two that nobody counted. Above it, the count of the
 /// range and the two ranges, the day first; under it, what was lost in the last day, "0" only
 /// when nothing was (`lost_shown`), and a dashed line while something was. A range the status
@@ -449,18 +475,19 @@ pub fn chart(out: &mut String, r: &v1::Status) -> Out {
         let (state, _) = off_words(r.event_level.as_ref());
         writeln!(
             out,
-            "<div class=\"chart off\"><p>Program starts: {}. No rule is watching now. <a href=\"#{ANCHOR}\">{TITLE}</a></p></div>",
+            "<div class=\"chart off\"><p>Events: {}. No rule is watching now. <a href=\"#{ANCHOR}\">{TITLE}</a></p></div>",
             esc(state)
         )?;
         return Ok(());
     };
-    let series = [&l.program_starts_by_hour, &l.program_starts_by_minute];
-    let day = l.program_starts.as_ref().map_or(0, |s| s.last_day);
+    let series = [&l.events_by_hour, &l.events_by_minute];
+    let (starts, files) = last_day(l);
+    let day = (starts.starts + files.files) as u64;
     let hour: u64 = (series[1].iter()).flat_map(|s| &s.counts).sum();
-    let lost = lost_shown(&last_day(l));
+    let lost = lost_shown(&starts, &files);
     writeln!(
         out,
-        "<div class=\"chart\" data-lost=\"{}\"><input type=\"radio\" name=\"range\" id=\"range-24h\" class=\"hidden\" checked><input type=\"radio\" name=\"range\" id=\"range-60m\" class=\"hidden\">\n<div class=\"ch\"><span class=\"ct r24\"><span class=\"n\" data-live=\"last_day\">{}</span> program starts</span><span class=\"ct r60\"><span class=\"n\" data-live=\"last_hour\">{}</span> program starts</span><span class=\"cx\"><span class=\"n\"></span><span></span></span><span class=\"cr\"><label for=\"range-24h\">24h</label><label for=\"range-60m\">60m</label></span></div>",
+        "<div class=\"chart\" data-lost=\"{}\"><input type=\"radio\" name=\"range\" id=\"range-24h\" class=\"hidden\" checked><input type=\"radio\" name=\"range\" id=\"range-60m\" class=\"hidden\">\n<div class=\"ch\"><span class=\"ct r24\"><span class=\"n\" data-live=\"last_day\">{}</span> events</span><span class=\"ct r60\"><span class=\"n\" data-live=\"last_hour\">{}</span> events</span><span class=\"cx\"><span class=\"n\"></span><span></span></span><span class=\"cr\"><label for=\"range-24h\">24h</label><label for=\"range-60m\">60m</label></span></div>",
         if lost == "0" { "no" } else { "yes" },
         num(day),
         num(hour)
@@ -487,7 +514,7 @@ fn plot(
     let Some(s) = s.filter(|s| !s.counts.is_empty()) else {
         writeln!(
             out,
-            "<div class=\"plot {class}\"><p class=\"none\">No counts of program starts for {span}.</p></div>"
+            "<div class=\"plot {class}\"><p class=\"none\">No counts of events for {span}.</p></div>"
         )?;
         return Ok(());
     };
@@ -500,7 +527,7 @@ fn plot(
     let (x, y) = at.last().copied().unwrap_or((100.0, base));
     writeln!(
         out,
-        "<div class=\"plot {class}\"><svg data-series=\"{name}\" data-ends=\"{}\" data-step=\"{}\" data-counts=\"{}\" viewBox=\"0 0 100 {CHART_H}\" preserveAspectRatio=\"none\" role=\"img\" aria-label=\"Program starts by {step} over {span}; the most in one {step}: {}\"><line class=\"top\" x1=\"0\" y1=\"{ROOM_TOP}\" x2=\"100\" y2=\"{ROOM_TOP}\" vector-effect=\"non-scaling-stroke\"/><line class=\"base\" x1=\"0\" y1=\"{base}\" x2=\"100\" y2=\"{base}\" vector-effect=\"non-scaling-stroke\"/><polygon class=\"area\" points=\"0,{base} {line} 100,{base}\"/><polyline class=\"line\" points=\"{line}\" vector-effect=\"non-scaling-stroke\"/></svg><span class=\"pt\" style=\"left:{x:.2}%;top:{y:.1}px\"></span><span class=\"scrub\" hidden></span><span class=\"pt at\" hidden></span></div>",
+        "<div class=\"plot {class}\"><svg data-series=\"{name}\" data-ends=\"{}\" data-step=\"{}\" data-counts=\"{}\" viewBox=\"0 0 100 {CHART_H}\" preserveAspectRatio=\"none\" role=\"img\" aria-label=\"Events by {step} over {span}; the most in one {step}: {}\"><line class=\"top\" x1=\"0\" y1=\"{ROOM_TOP}\" x2=\"100\" y2=\"{ROOM_TOP}\" vector-effect=\"non-scaling-stroke\"/><line class=\"base\" x1=\"0\" y1=\"{base}\" x2=\"100\" y2=\"{base}\" vector-effect=\"non-scaling-stroke\"/><polygon class=\"area\" points=\"0,{base} {line} 100,{base}\"/><polyline class=\"line\" points=\"{line}\" vector-effect=\"non-scaling-stroke\"/></svg><span class=\"pt\" style=\"left:{x:.2}%;top:{y:.1}px\"></span><span class=\"scrub\" hidden></span><span class=\"pt at\" hidden></span></div>",
         s.ends_at,
         s.step_seconds,
         counts.join(" "),

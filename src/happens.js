@@ -1,6 +1,6 @@
 // "As it happens", alive while the page is open: `src/happens.rs` says what it promises.
 //
-// A running watcher writes view/live.js after every reading of program starts: one object of
+// A running watcher writes view/live.js after every reading of events: one object of
 // numbers, rule ids and fixed words, never text from an event or a rule. This loads it again
 // every ten seconds, as a script because a browser refuses to fetch a local file, and redraws
 // the numbers in place: the chart at the top of the page, its line through each hour's and each
@@ -77,6 +77,9 @@
   // When the page was made, in seconds. A file written before it holds older numbers than the
   // page's own, so it is never drawn, and the header keeps the page's words while it is fresh.
   var made = Number(sec.getAttribute("data-made"));
+  // What the file's numbers mean in this build. A watcher of another build may count other
+  // things under the same names, so its file is never drawn.
+  var shape = Number(sec.getAttribute("data-shape"));
   var asMade = (one("said") || {}).textContent;
 
   function all(sel) {
@@ -174,7 +177,7 @@
         var end = Number(svg.getAttribute("data-ends")) - (n - 1 - k) * step;
         read.firstChild.textContent = num(c[k]);
         read.lastChild.textContent =
-          (c[k] === 1 ? " program start · " : " program starts · ") +
+          (c[k] === 1 ? " event · " : " events · ") +
           hhmm(end - step) + "–" + hhmm(end) + " UTC";
         chart.setAttribute("data-scrub", "yes");
       }
@@ -193,6 +196,8 @@
     var age = live ? now - live.written_at_seconds : NaN;
     if (age < -AHEAD) return "updated at a time ahead of this Mac's clock";
     if (!(age <= STALE)) return "not updating: no watcher is running";
+    if (live.shape !== shape)
+      return "not updating: the watcher is of another version of Immunity Core";
     if (!(live.written_at_seconds >= made)) return asMade;
     var s = Math.max(0, Math.round(age));
     var behind = live.behind ? ", " + live.behind : "";
@@ -234,7 +239,7 @@
     var note = set(
       "moved",
       moved
-        ? "Program starts are " + live.state_words +
+        ? "Events are " + live.state_words +
             " now. The rest of this section is as the page was made; open it again from the app."
         : ""
     );
@@ -283,7 +288,7 @@
       if (window.immunityLive) {
         latest = window.immunityLive;
         window.immunityLive = undefined;
-        if (latest.written_at_seconds >= made) draw(latest);
+        if (latest.written_at_seconds >= made && latest.shape === shape) draw(latest);
       }
       tell();
     };

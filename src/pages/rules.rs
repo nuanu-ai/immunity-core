@@ -368,6 +368,8 @@ mod tests {
             matches_last_week: BTreeMap::new(),
             starts_by_hour: Series::default(),
             starts_by_minute: Series::default(),
+            events_by_hour: Series::default(),
+            events_by_minute: Series::default(),
             files: Files {
                 collected,
                 ..Files::default()

@@ -107,7 +107,7 @@ fn grouped(n: i64) -> String {
 /// open, answered and all, each row opening in place to its evidence as `immunity finding` gives
 /// it; what is read, group by group, with the table of every kind under them (`read.rs`); right
 /// under it each thing that could not be read, in full (`not_read`); "As it happens", every
-/// program start checked against published rules (`happens.rs`); once, collapsed, what this
+/// event checked against published rules (`happens.rs`); once, collapsed, what this
 /// version does not read here (`not_read_here.rs`); and a line of links to the other pages.
 /// Drawn from what the commands answer alone, the status first, so the two agree.
 pub fn summary(
@@ -991,11 +991,13 @@ mod tests {
         let mut r: v1::Status = serde_json::from_str(sample).unwrap();
         r.answered_at = now;
         let l = r.event_level.as_mut().unwrap();
-        l.program_starts_by_hour = Some(v1::Series {
+        let series = Some(v1::Series {
             ends_at: now,
             step_seconds: 3600,
             counts: (0..24).map(|i| 40_000 + i * 1_000).collect(),
         });
+        l.program_starts_by_hour = series.clone();
+        l.events_by_hour = series;
         r
     }
 

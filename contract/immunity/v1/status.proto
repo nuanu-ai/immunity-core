@@ -479,6 +479,12 @@ message EventLevel {
   optional EvaluatorState evaluator_state = 29;
   optional BehindReason evaluator_behind = 30;
   optional string evaluator_reason_text = 31;
+  // Events read (program starts plus file events) in each hour of the last day, oldest first.
+  // Equal to `program_starts_by_hour` where no file event was recorded in that time. Since 1.56.0.
+  Series events_by_hour = 32;
+  // Events read (program starts plus file events) in each minute of the last hour, oldest first.
+  // Equal to `program_starts_by_minute` where no file event was recorded in that time. Since 1.56.0.
+  Series events_by_minute = 33;
 }
 
 // A count since the latest finished full check, and over the last day. `last_day` is summed from

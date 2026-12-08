@@ -4199,12 +4199,18 @@ fn count_seq(
     pending: &mut u64,
 ) {
     if let Some(l) = *last {
-        if seq > l + 1 {
+        if seq > l {
+            // None when the number is the next one. A gap the count cannot hold, which only a
+            // line the collector did not write can make, is a loss of unknown size.
             let gap = seq - l - 1;
             let markers = gap.min(*pending);
             *pending -= markers;
-            *lost += (gap - markers) as i64;
-        } else if seq <= l {
+            let counted = i64::try_from(gap - markers).ok();
+            match counted.and_then(|n| lost.checked_add(n)) {
+                Some(sum) => *lost = sum,
+                None => *unknown += 1,
+            }
+        } else {
             *unknown += 1;
             *pending = 0;
         }
@@ -5646,6 +5652,10 @@ pub struct Level {
     pub starts_by_hour: Series,
     /// Program starts read over the last hour, minute by minute.
     pub starts_by_minute: Series,
+    /// Events read (program starts plus file events) over the last day, hour by hour.
+    pub events_by_hour: Series,
+    /// Events read (program starts plus file events) over the last hour, minute by minute.
+    pub events_by_minute: Series,
     pub files: Files,
     /// What the lines read say of each of `KEEPS`, as the latest reading left it: nothing is
     /// known before any reading of a collector's lines, or while none is installed.
@@ -5763,36 +5773,59 @@ pub struct Series {
     pub counts: Vec<i64>,
 }
 
-/// Program starts read hour by hour over the day before `now`, see `Series`.
-pub fn starts_by_hour(conn: &Connection, now: i64) -> rusqlite::Result<Series> {
-    series(conn, now, HOUR, HOURS, now - DAY)
+/// Program starts and all events (program starts plus file events) read hour by hour over the day
+/// before `now`, see `Series`.
+fn by_hour(conn: &Connection, now: i64) -> rusqlite::Result<(Series, Series)> {
+    series_pair(conn, now, HOUR, HOURS, now - DAY)
 }
 
-/// Program starts read minute by minute over the hour before `now`, see `Series`: the readings
-/// less than an hour old, which are the last hour's by the hour.
-pub fn starts_by_minute(conn: &Connection, now: i64) -> rusqlite::Result<Series> {
-    series(conn, now, MINUTE, MINUTES, now - HOUR + 1)
+/// Program starts and all events (program starts plus file events) read minute by minute over the
+/// hour before `now`, see `Series`: the readings less than an hour old, which are the last hour's
+/// by the hour.
+fn by_minute(conn: &Connection, now: i64) -> rusqlite::Result<(Series, Series)> {
+    series_pair(conn, now, MINUTE, MINUTES, now - HOUR + 1)
 }
 
-/// Program starts read since `from`, in `n` steps of `step` seconds ending at `now`.
-fn series(conn: &Connection, now: i64, step: i64, n: usize, from: i64) -> rusqlite::Result<Series> {
-    let mut counts = vec![0; n];
+/// Program starts and all events read since `from`, in `n` steps of `step` seconds ending at
+/// `now`.
+fn series_pair(
+    conn: &Connection,
+    now: i64,
+    step: i64,
+    n: usize,
+    from: i64,
+) -> rusqlite::Result<(Series, Series)> {
+    let mut starts = vec![0; n];
+    let mut events = vec![0; n];
     let last = n as i64 - 1;
     let mut stmt = conn.prepare(
-        "SELECT MIN(MAX((?1 - at) / ?2, 0), ?3), SUM(starts) FROM event_count
-         WHERE at >= ?4 GROUP BY 1",
+        "SELECT MIN(MAX((?1 - at) / ?2, 0), ?3), SUM(starts), SUM(starts + files)
+         FROM event_count WHERE at >= ?4 GROUP BY 1",
     )?;
     for row in stmt.query_map(params![now, step, last, from], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
     })? {
-        let (ago, n) = row?;
-        counts[(last - ago) as usize] += n;
+        let (ago, s, e) = row?;
+        let at = (last - ago) as usize;
+        starts[at] = s;
+        events[at] = e;
     }
-    Ok(Series {
-        ends_at: now,
-        step,
-        counts,
-    })
+    Ok((
+        Series {
+            ends_at: now,
+            step,
+            counts: starts,
+        },
+        Series {
+            ends_at: now,
+            step,
+            counts: events,
+        },
+    ))
 }
 
 /// The level, or `None` before any reading of it.
@@ -5829,6 +5862,8 @@ pub fn level(conn: &Connection, now: i64) -> rusqlite::Result<Option<Level>> {
         since_check: since_check.1,
         last_day: last_day.1,
     };
+    let (starts_by_hour, events_by_hour) = by_hour(conn, now)?;
+    let (starts_by_minute, events_by_minute) = by_minute(conn, now)?;
     Ok(Some(Level {
         files,
         arrivals: arrivals(conn)?,
@@ -5845,8 +5880,10 @@ pub fn level(conn: &Connection, now: i64) -> rusqlite::Result<Option<Level>> {
         last_day: last_day.0,
         matches_last_day: matches_since(conn, now - DAY)?,
         matches_last_week: matches_since(conn, now - KEEP_MATCHES)?,
-        starts_by_hour: starts_by_hour(conn, now)?,
-        starts_by_minute: starts_by_minute(conn, now)?,
+        starts_by_hour,
+        starts_by_minute,
+        events_by_hour,
+        events_by_minute,
     }))
 }
 
@@ -6080,6 +6117,8 @@ pub fn message(l: &Level) -> crate::contract::v1::EventLevel {
         }),
         program_starts_by_hour: Some(series(&l.starts_by_hour)),
         program_starts_by_minute: Some(series(&l.starts_by_minute)),
+        events_by_hour: Some(series(&l.events_by_hour)),
+        events_by_minute: Some(series(&l.events_by_minute)),
         in_words: Some(v1::EventLevelWords {
             state: said.state.to_string(),
             notes: said.notes.clone(),
@@ -7523,6 +7562,8 @@ mod tests {
             matches_last_week: BTreeMap::new(),
             starts_by_hour: Series::default(),
             starts_by_minute: Series::default(),
+            events_by_hour: Series::default(),
+            events_by_minute: Series::default(),
             files: Files::default(),
             arrivals: Default::default(),
             cap: None,
@@ -7580,6 +7621,16 @@ mod tests {
                 step: MINUTE,
                 counts: vec![2, 0, 3],
             },
+            events_by_hour: Series {
+                ends_at: 1_791_000_000,
+                step: HOUR,
+                counts: vec![19],
+            },
+            events_by_minute: Series {
+                ends_at: 1_791_000_000,
+                step: MINUTE,
+                counts: vec![5, 1, 6],
+            },
             files: Files::default(),
             arrivals: Default::default(),
             cap: None,
@@ -7592,6 +7643,14 @@ mod tests {
         assert_eq!(
             v["program_starts_by_minute"],
             json!({ "ends_at": 1_791_000_000, "step_seconds": 60, "counts": [2, 0, 3] })
+        );
+        assert_eq!(
+            v["events_by_hour"],
+            json!({ "ends_at": 1_791_000_000, "step_seconds": 3600, "counts": [19] })
+        );
+        assert_eq!(
+            v["events_by_minute"],
+            json!({ "ends_at": 1_791_000_000, "step_seconds": 60, "counts": [5, 1, 6] })
         );
         assert_eq!(
             v["in_words"],
@@ -7630,6 +7689,8 @@ mod tests {
             matches_last_week: BTreeMap::new(),
             starts_by_hour: Series::default(),
             starts_by_minute: Series::default(),
+            events_by_hour: Series::default(),
+            events_by_minute: Series::default(),
             files: Files::default(),
             arrivals: Default::default(),
             cap: None,
@@ -7687,7 +7748,7 @@ mod tests {
         ] {
             counted(&conn, at, [starts, 0, 0, 0]);
         }
-        let h = starts_by_hour(&conn, now).unwrap();
+        let h = by_hour(&conn, now).unwrap().0;
         assert_eq!(h.ends_at, now);
         assert_eq!(h.counts.len(), HOURS);
         assert_eq!(
@@ -7715,12 +7776,75 @@ mod tests {
         ] {
             counted(&conn, at, [starts, 0, 0, 0]);
         }
-        let m = starts_by_minute(&conn, now).unwrap();
-        let h = starts_by_hour(&conn, now).unwrap();
+        let m = by_minute(&conn, now).unwrap().0;
+        let h = by_hour(&conn, now).unwrap().0;
         assert_eq!((m.ends_at, m.step, m.counts.len()), (now, MINUTE, MINUTES));
         assert_eq!(m.counts.iter().sum::<i64>(), h.counts[HOURS - 1]);
         assert_eq!((m.counts[0], m.counts[1]), (5, 3));
         assert_eq!((m.counts[58], m.counts[59]), (2, 11));
+    }
+
+    #[test]
+    fn the_status_s_event_series_add_program_starts_and_file_events_and_equal_starts_without_file_events()
+     {
+        // The status serves both program starts alone and all events (program starts plus file
+        // events), hour by hour and minute by minute. Where no file event was read, the new
+        // series equal the old ones; with file events, each step is their sum.
+        let dir = crate::common::Scratch::new("events-series-all");
+        let conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let now = 1_791_000_000;
+        conn.execute(
+            "INSERT INTO event_level (id, read_at, state) VALUES (1, ?1, 'running')",
+            [now],
+        )
+        .unwrap();
+        counted(&conn, now - DAY, [7, 0, 0, 0]);
+        counted(&conn, now - 2 * HOUR, [11, 0, 0, 0]);
+        counted(&conn, now - HOUR + 1, [5, 0, 0, 0]);
+        counted(&conn, now - 59, [2, 0, 0, 0]);
+        let no_files = message(&level(&conn, now).unwrap().unwrap());
+        assert_eq!(no_files.events_by_hour, no_files.program_starts_by_hour);
+        assert_eq!(no_files.events_by_minute, no_files.program_starts_by_minute);
+
+        // Add file events in the same steps and in a step with no program starts.
+        counted(&conn, now - DAY, [0, 0, 13, 0]);
+        counted(&conn, now - 3 * HOUR, [0, 0, 19, 0]);
+        counted(&conn, now - HOUR + 61, [3, 0, 29, 0]);
+        counted(&conn, now - 59, [0, 0, 31, 0]);
+        let both = message(&level(&conn, now).unwrap().unwrap());
+        let sh = both.program_starts_by_hour.as_ref().unwrap();
+        let eh = both.events_by_hour.as_ref().unwrap();
+        let sm = both.program_starts_by_minute.as_ref().unwrap();
+        let em = both.events_by_minute.as_ref().unwrap();
+        assert_eq!(
+            (eh.ends_at, eh.step_seconds, eh.counts.len()),
+            (now, 3600, HOURS)
+        );
+        assert_eq!(
+            (em.ends_at, em.step_seconds, em.counts.len()),
+            (now, 60, MINUTES)
+        );
+        assert_eq!(
+            (sh.counts[0], sh.counts[20], sh.counts[21], sh.counts[23]),
+            (7, 0, 11, 10)
+        );
+        assert_eq!(
+            (eh.counts[0], eh.counts[20], eh.counts[21], eh.counts[23]),
+            (20, 19, 11, 70)
+        );
+        assert_eq!((sm.counts[0], sm.counts[1], sm.counts[59]), (5, 3, 2));
+        assert_eq!((em.counts[0], em.counts[1], em.counts[59]), (5, 32, 33));
+        assert_eq!(em.counts.iter().sum::<u64>(), eh.counts[HOURS - 1]);
+        let day_total = both.program_starts.as_ref().unwrap().last_day
+            + both
+                .file_events
+                .as_ref()
+                .unwrap()
+                .events
+                .as_ref()
+                .unwrap()
+                .last_day;
+        assert_eq!(eh.counts.iter().sum::<u64>(), day_total);
     }
 
     #[test]
@@ -7746,6 +7870,28 @@ mod tests {
             &mut pending,
         );
         assert_eq!((t.lost, t.unknown_gaps, last), (0, 0, Some(40)));
+        // A number so far past the last one that the count cannot hold the gap is a loss of
+        // unknown size, never one below zero, and the largest number is read like any other.
+        let (mut t, mut last) = (Tally::default(), Some(1));
+        for seq in [u64::MAX, u64::MAX, 3, 9] {
+            count_seq(
+                seq,
+                &mut last,
+                (&mut t.lost, &mut t.unknown_gaps),
+                &mut pending,
+            );
+        }
+        assert_eq!((t.lost, t.unknown_gaps, last), (5, 3, Some(9)));
+        // Nor does a gap that fits take a count already at its end past it.
+        let (mut t, mut last) = (Tally::default(), Some(1));
+        t.lost = i64::MAX;
+        count_seq(
+            4,
+            &mut last,
+            (&mut t.lost, &mut t.unknown_gaps),
+            &mut pending,
+        );
+        assert_eq!((t.lost, t.unknown_gaps), (i64::MAX, 1));
     }
 
     #[test]
