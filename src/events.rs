@@ -347,7 +347,7 @@ pub const FAILED: &str = "failed";
 /// does not record.
 pub const CANNOT_SEE: [&str; 6] = [
     "connections: eslogger gives no network event",
-    "changes to files that already exist, and files removed: only files created and renamed, extended attributes removed and Gatekeeper overrides are collected",
+    "changes to files that already exist, and files removed: the only file events are files created and renamed, extended attributes removed and Gatekeeper overrides, each where the collector installed here records it",
     "program starts and file events while the level is not running",
     "program starts and file events the kernel dropped: counted, not seen",
     "program starts and file events deleted to keep the log under its size cap before they were read: counted, not seen",
