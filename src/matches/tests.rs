@@ -1674,8 +1674,10 @@ fn process_instance_joins_same_image_within_one_run_and_is_absent_without_run_or
 fn rare_file_kind_rules_are_unevaluated_with_their_kind_named_until_collected_and_events_carry_action_and_attribute()
  {
     let make_rule = |id: &str, kind: &str| -> &'static str {
-        let rec = crate::sigma::testing::record_of(&crate::sigma::ELASTIC, "\"high\"", "")
-            .replace("\"kinds\": null", &format!("\"kinds\": [\"{kind}\"]"));
+        let rec = crate::sigma::testing::record_of(&crate::sigma::ELASTIC, "\"high\"", "").replace(
+            "\"kinds\": [\"create\", \"rename\"]",
+            &format!("\"kinds\": [\"{kind}\"]"),
+        );
         let text = format!(
             "title: Invented {id}\nid: {id}\nstatus: test\nlevel: high\n\
              logsource: {{\"product\": \"macos\", \"category\": \"file_event\"}}\n\
@@ -1758,6 +1760,23 @@ fn rare_file_kind_rules_are_unevaluated_with_their_kind_named_until_collected_an
 
     // Full collector: none unevaluated.
     assert!(unevaluated(&rules, &ok_all, Some(&none), None).is_empty());
+
+    // A translated file rule with an unknown kind is reported in `unevaluated` as `not_parsed`
+    // even when every file kind is collected.
+    let bad = crate::sigma::Rules::load_as(
+        &crate::sigma::ELASTIC,
+        &[(
+            "bad.yml",
+            make_rule("00000000-0000-4000-8000-000000000034", "open"),
+        )],
+    );
+    let bad_list = unevaluated(&bad, &ok_all, Some(&none), None);
+    assert_eq!(bad_list.len(), 1, "{bad_list:?}");
+    assert_eq!(bad_list[0].reason, v1::UnevaluatedReason::NotParsed as i32);
+    assert_eq!(
+        bad_list[0].detail_text.as_deref(),
+        Some("the translation's `kinds` names a kind this build does not know: open")
+    );
 
     // Event conversion carries FileAction::Deleteextattr + attribute_text and GatekeeperUserOverride.
     let del_ev = Evidence::File(events::FileEvent {

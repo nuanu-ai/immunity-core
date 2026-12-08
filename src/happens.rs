@@ -367,7 +367,7 @@ fn watching(out: &mut String, r: &v1::RulesNow, l: &v1::EventLevel) -> Out {
     if !files_watched {
         // Named on the rules page and in the status; here, how many and why, quietly.
         notes.push(format!(
-            "{} for files created or renamed do not watch: the collector here records program starts only",
+            "{} for file events do not watch: the collector here records program starts only",
             r.file_rules
         ));
     }

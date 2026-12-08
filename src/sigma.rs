@@ -2178,9 +2178,10 @@ fn load(
         };
         let meta = meta(&yaml, source, 0)?;
         let left = left_of(&yaml, source)?;
+        let loaded = built(source, file, text, &yaml, rule, n, layout, texts, left)?;
         Ok(Loaded {
             meta: Some(meta),
-            ..built(source, file, text, &yaml, rule, n, layout, texts, left)
+            ..loaded
         })
     })();
     read.unwrap_or_else(|said| Loaded::not_read(file, source, n, Reason::NotParsed(said)))
@@ -2228,9 +2229,9 @@ fn built(
     layout: &Layout,
     texts: &mut Wanted,
     left: Vec<Branch>,
-) -> Loaded {
+) -> Result<Loaded, String> {
     let kind = Kind::of(yaml["logsource"]["category"].as_str().unwrap_or_default());
-    let file_kinds = file_kinds_of(yaml, source, kind);
+    let file_kinds = file_kinds_of(yaml, source, kind)?;
     let (needs, needs_fields) = kind.map_or((0, Vec::new()), |k| kept_needs(yaml, source, k));
     let fields = kind.map_or(0, |k| detection_fields(yaml, layout, k));
     let placement = place(yaml, layout, left);
@@ -2245,7 +2246,7 @@ fn built(
             },
         }
     };
-    Loaded {
+    Ok(Loaded {
         placement,
         kind,
         file_kinds,
@@ -2256,27 +2257,49 @@ fn built(
         needs_fields,
         open: unknown::Open::of(yaml, source.schema, text),
         ..Loaded::bare(file, source, n)
-    }
+    })
 }
 
-/// Which kinds in `crate::events::FILE_KINDS` a rule or step reads. A translated rule carries
-/// its kinds in its translation record's `kinds` list; a SigmaHQ `file_event` rule (or a rule
-/// without a `kinds` list) reads files created and renamed.
-fn file_kinds_of(yaml: &Value, source: &Source, kind: Option<Kind>) -> crate::events::FileKinds {
+/// Which kinds in `crate::events::FILE_KINDS` a rule or step reads. A translated file rule carries
+/// its kinds in its translation record's `kinds` list, which must be a non-empty list of strings
+/// naming only kinds in `crate::events::FILE_KINDS`. A file rule without a `kinds` key (such as a
+/// SigmaHQ `file_event` rule) reads files created and renamed.
+fn file_kinds_of(
+    yaml: &Value,
+    source: &Source,
+    kind: Option<Kind>,
+) -> Result<crate::events::FileKinds, String> {
     if kind != Some(Kind::File) {
-        return 0;
+        return Ok(0);
     }
-    match source
+    let Some(raw) = source
         .translation
         .as_ref()
-        .and_then(|t| yaml[t.record]["kinds"].as_sequence())
-    {
-        Some(seq) => seq
-            .iter()
-            .filter_map(Value::as_str)
-            .fold(0, |mask, name| mask | crate::events::file_kind_bit(name)),
-        None => crate::events::FILE_CREATE_RENAME,
+        .and_then(|t| yaml[t.record].as_mapping())
+        .and_then(|m| m.get(Value::String("kinds".into())))
+    else {
+        return Ok(crate::events::FILE_CREATE_RENAME);
+    };
+    let Some(seq) = raw.as_sequence() else {
+        return Err("the translation's `kinds` is not a list of strings".into());
+    };
+    if seq.is_empty() {
+        return Err("the translation's `kinds` is empty".into());
     }
+    let mut mask = 0;
+    for item in seq {
+        let Some(name) = item.as_str() else {
+            return Err("the translation's `kinds` is not a list of strings".into());
+        };
+        let bit = crate::events::file_kind_bit(name);
+        if bit == 0 {
+            return Err(format!(
+                "the translation's `kinds` names a kind this build does not know: {name}"
+            ));
+        }
+        mask |= bit;
+    }
+    Ok(mask)
 }
 
 /// What a document of a rule file is, for the shape the translator gives it (`shape`).
@@ -2399,7 +2422,7 @@ fn sequence(
             };
             let keys = step_keys(&yaml, source)?;
             let left = left_of(&yaml, source)?;
-            let step = built(source, file, text, &yaml, rule, n, layout, texts, left);
+            let step = built(source, file, text, &yaml, rule, n, layout, texts, left)?;
             Ok((id, keys, step))
         })();
         match step {
@@ -3318,8 +3341,8 @@ pub(crate) mod testing {
 
     /// The translation's record as the translator writes one for a rule of `source`: every key
     /// of its record, with `severity` as given (a quoted level, or `null`), a risk score that
-    /// is null with it, and `left_out` as the list of what it left out. The other keys, which
-    /// nothing here reads, are null.
+    /// is null with it, `kinds` as `["create", "rename"]`, and `left_out` as the list of what it
+    /// left out. The other keys, which nothing here reads, are null.
     pub fn record_of(source: &Source, severity: &str, left_out: &str) -> String {
         let t = source.translation.as_ref().unwrap();
         let fields: Vec<String> = t
@@ -3329,6 +3352,7 @@ pub(crate) mod testing {
                 "severity" => format!("\"severity\": {severity}"),
                 "risk_score" if severity == "null" => "\"risk_score\": null".to_string(),
                 "risk_score" => "\"risk_score\": 47".to_string(),
+                "kinds" => "\"kinds\": [\"create\", \"rename\"]".to_string(),
                 "in_part_missing_fields" => format!("\"in_part_missing_fields\": [{left_out}]"),
                 k => format!("\"{k}\": null"),
             })
@@ -7046,8 +7070,10 @@ mod tests {
         // Invented rules naming `deleteextattr` and `gatekeeper_user_override` in `elastic.kinds`
         // are asked and judged ONLY on their own kind.
         let rec = |kind: &str| {
-            testing::record_of(&ELASTIC, "\"high\"", "")
-                .replace("\"kinds\": null", &format!("\"kinds\": [\"{kind}\"]"))
+            testing::record_of(&ELASTIC, "\"high\"", "").replace(
+                "\"kinds\": [\"create\", \"rename\"]",
+                &format!("\"kinds\": [\"{kind}\"]"),
+            )
         };
         let del_rule = format!(
             "title: Invented DeleteExtAttr\nid: 00000000-0000-4000-8000-000000000011\n\
@@ -7114,7 +7140,7 @@ mod tests {
 
         // Duplicate kinds in a rule's `kinds` list or across two steps of a sequence keep the bit.
         let dup_rec = testing::record_of(&ELASTIC, "\"high\"", "").replace(
-            "\"kinds\": null",
+            "\"kinds\": [\"create\", \"rename\"]",
             "\"kinds\": [\"deleteextattr\", \"deleteextattr\"]",
         );
         let dup_rule: &'static str = Box::leak(
@@ -7140,5 +7166,201 @@ mod tests {
             two_file_steps.rules[0].file_kinds,
             crate::events::FILE_CREATE_RENAME
         );
+    }
+
+    #[test]
+    fn a_translated_file_rule_with_empty_unknown_or_non_string_kinds_is_not_evaluated_and_never_counted_as_watching()
+     {
+        let translated_file = |id: &str, kinds_json: &str| -> &'static str {
+            let rec = testing::record_of(&ELASTIC, "\"high\"", "").replace(
+                "\"kinds\": [\"create\", \"rename\"]",
+                &format!("\"kinds\": {kinds_json}"),
+            );
+            let text = format!(
+                "title: Invented {id}\nid: {id}\nstatus: test\nlevel: high\n\
+                 tags: [\"attack.t1553.001\"]\n\
+                 logsource: {{\"product\": \"macos\", \"category\": \"file_event\"}}\n\
+                 detection:\n  s1: {{\"file.path|cased\": [\"/Users/example/a\"]}}\n  condition: s1\n{rec}"
+            );
+            Box::leak(text.into_boxed_str())
+        };
+        let sigma_no_kinds: &'static str = "title: Invented Sigma File\nid: 00000000-0000-4000-8000-000000000025\n\
+             status: test\nlevel: high\ntags:\n  - attack.t1553.001\n\
+             logsource:\n  product: macos\n  category: file_event\n\
+             detection:\n  s1:\n    TargetFilename: '/Users/example/a'\n  condition: s1\n";
+
+        let running_all = || crate::events::Level {
+            state: crate::events::RUNNING.to_string(),
+            read_at: 1,
+            stored: (crate::events::RUNNING.to_string(), 1),
+            written: None,
+            said_by: None,
+            said: None,
+            reason: None,
+            version: None,
+            since_check: crate::events::Tally::default(),
+            last_day: crate::events::Tally::default(),
+            matches_last_day: BTreeMap::new(),
+            matches_last_week: BTreeMap::new(),
+            starts_by_hour: crate::events::Series::default(),
+            starts_by_minute: crate::events::Series::default(),
+            events_by_hour: crate::events::Series::default(),
+            events_by_minute: crate::events::Series::default(),
+            files: crate::events::Files::with_collected(true),
+            arrivals: crate::events::Arrivals::from([crate::events::Arrival::Kept(Some(1)); 5]),
+            cap: None,
+        };
+        let level = running_all();
+        let ev_of = |action: &'static str| crate::events::FileEvent {
+            timestamp: "2026-10-04T00:00:00Z".into(),
+            action,
+            path: "/Users/example/a".into(),
+            source: None,
+            attribute: (action == "deleteextattr").then(|| "com.apple.quarantine".into()),
+            executable: "/usr/bin/xattr".into(),
+            ..crate::events::FileEvent::default()
+        };
+
+        // 1. Translated file rules with empty, unknown, non-list, or non-string `kinds` are not
+        //    evaluated, carry their reason in `said_text`, are never counted in status or
+        //    techniques, and never match any event.
+        for (file, kinds_json, expected_said) in [
+            ("empty.yml", "[]", "the translation's `kinds` is empty"),
+            (
+                "unknown.yml",
+                "[\"create\", \"open\"]",
+                "the translation's `kinds` names a kind this build does not know: open",
+            ),
+            (
+                "not_list.yml",
+                "\"create\"",
+                "the translation's `kinds` is not a list of strings",
+            ),
+            (
+                "null_kinds.yml",
+                "null",
+                "the translation's `kinds` is not a list of strings",
+            ),
+            (
+                "non_string.yml",
+                "[\"create\", 7]",
+                "the translation's `kinds` is not a list of strings",
+            ),
+        ] {
+            let rules = Rules::load_as(
+                &ELASTIC,
+                &[(
+                    file,
+                    translated_file("00000000-0000-4000-8000-000000000021", kinds_json),
+                )],
+            );
+            let msg = rules.message(None);
+            assert!(msg.evaluated.is_empty(), "{file}: {:?}", msg.evaluated);
+            assert_eq!(msg.not_evaluated.len(), 1, "{file}");
+            assert_eq!(
+                msg.not_evaluated[0].reason,
+                Some(v1::UnevaluatedReason::NotParsed as i32),
+                "{file}"
+            );
+            assert_eq!(
+                msg.not_evaluated[0].said_text.as_deref(),
+                Some(expected_said),
+                "{file}"
+            );
+            let now = crate::status::rules_now_of(&rules, Some(&level));
+            assert_eq!(
+                (
+                    now.evaluated,
+                    now.not_evaluated,
+                    now.file_rules,
+                    now.watching_rules,
+                    now.watching_file_rules,
+                ),
+                (0, 1, 0, Some(0), Some(0)),
+                "{file}"
+            );
+            assert!(now.not_watching.is_empty(), "{file}");
+            assert!(crate::happens::drawn(&msg, &now).is_empty(), "{file}");
+            assert!(rules.judge(&ev_of("create")).matched.is_empty(), "{file}");
+            assert!(
+                rules.judge(&ev_of("deleteextattr")).matched.is_empty(),
+                "{file}"
+            );
+        }
+
+        // 2. A sequence rule whose file step has bad `kinds` is also not evaluated.
+        let bad_seq =
+            crate::sequences::tests::rule_file("bad-kinds", &["f:a.txt", "b"], &["host.id"], "9s")
+                .replace(
+                    "\"kinds\": [\"create\", \"rename\"]",
+                    "\"kinds\": [\"open\"]",
+                );
+        let bad_seq_rules = Rules::load_as(
+            &ELASTIC,
+            &[("bad_seq.yml", Box::leak(bad_seq.into_boxed_str()))],
+        );
+        assert!(matches!(
+            &bad_seq_rules.rules[0].placement,
+            Placement::NotEvaluated(Reason::NotParsed(said)) if said.contains("open")
+        ));
+        assert!(bad_seq_rules.steps.is_empty());
+
+        // 3. A translated rule with only known kinds is evaluated and counted as watching.
+        let known = Rules::load_as(
+            &ELASTIC,
+            &[(
+                "known.yml",
+                translated_file(
+                    "00000000-0000-4000-8000-000000000024",
+                    "[\"deleteextattr\"]",
+                ),
+            )],
+        );
+        let msg = known.message(None);
+        assert_eq!(msg.evaluated.len(), 1);
+        assert!(msg.not_evaluated.is_empty());
+        assert_eq!(known.rules[0].file_kinds, crate::events::FILE_DELETEEXTATTR);
+        let now = crate::status::rules_now_of(&known, Some(&level));
+        assert_eq!(
+            (
+                now.evaluated,
+                now.not_evaluated,
+                now.file_rules,
+                now.watching_rules,
+                now.watching_file_rules,
+            ),
+            (1, 0, 1, Some(1), Some(1))
+        );
+        assert!(
+            crate::happens::drawn(&msg, &now)
+                .iter()
+                .all(|d| d.watching && d.rule.techniques_text == ["T1553.001"])
+        );
+        assert_eq!(known.judge(&ev_of("deleteextattr")).matched.len(), 1);
+        assert!(known.judge(&ev_of("create")).matched.is_empty());
+
+        // 4. A file rule with no `kinds` key keeps the default of `create` and `rename`.
+        let no_kinds = Rules::load_as(&SIGMAHQ, &[("sigma_file.yml", sigma_no_kinds)]);
+        let msg = no_kinds.message(None);
+        assert_eq!(msg.evaluated.len(), 1);
+        assert!(msg.not_evaluated.is_empty());
+        assert_eq!(
+            no_kinds.rules[0].file_kinds,
+            crate::events::FILE_CREATE_RENAME
+        );
+        let now = crate::status::rules_now_of(&no_kinds, Some(&level));
+        assert_eq!(
+            (
+                now.evaluated,
+                now.not_evaluated,
+                now.file_rules,
+                now.watching_rules,
+                now.watching_file_rules,
+            ),
+            (1, 0, 1, Some(1), Some(1))
+        );
+        assert_eq!(no_kinds.judge(&ev_of("create")).matched.len(), 1);
+        assert_eq!(no_kinds.judge(&ev_of("rename")).matched.len(), 1);
+        assert!(no_kinds.judge(&ev_of("deleteextattr")).matched.is_empty());
     }
 }

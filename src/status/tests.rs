@@ -831,8 +831,10 @@ fn a_rule_for_a_rare_file_kind_watches_only_when_that_kind_is_collected() {
     // A rule reading `deleteextattr` or `gatekeeper_user_override` watches only when that exact
     // kind is collected, never merely because `create` and `rename` are collected.
     let make_rule = |id: &str, kind: &str| -> &'static str {
-        let rec = crate::sigma::testing::record_of(&ELASTIC, "\"high\"", "")
-            .replace("\"kinds\": null", &format!("\"kinds\": [\"{kind}\"]"));
+        let rec = crate::sigma::testing::record_of(&ELASTIC, "\"high\"", "").replace(
+            "\"kinds\": [\"create\", \"rename\"]",
+            &format!("\"kinds\": [\"{kind}\"]"),
+        );
         let text = format!(
             "title: Invented {id}\nid: {id}\nstatus: test\nlevel: high\n\
              logsource: {{\"product\": \"macos\", \"category\": \"file_event\"}}\n\

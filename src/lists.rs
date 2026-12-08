@@ -743,7 +743,7 @@ fn watching_said(r: &v1::RulesNow) -> (String, Style) {
         (Some(true), Some(n)) => {
             let files = r.watching_file_rules.unwrap_or(0);
             let mut s = format!(
-                "{} this Mac: {} every program start and {} every file created or renamed; {} more in part",
+                "{} this Mac: {} every program start and {} every file event; {} more in part",
                 count(n, "rule watches", "rules watch"),
                 grouped(n.saturating_sub(files)),
                 grouped(files),
@@ -2420,7 +2420,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("3 rules watch this Mac: 2 every program start and 1 every file"),
+            text.contains("3 rules watch this Mac: 2 every program start and 1 every file event"),
             "{text}"
         );
         assert!(

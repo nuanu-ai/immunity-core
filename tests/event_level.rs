@@ -6554,8 +6554,10 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
         full["headline"].clone(),
         full["headline_because"].clone(),
         full["this_mac"]["state"].clone(),
+        full["conditions"].clone(),
     );
     assert_eq!(full_headline.2, json!("watched"), "{full:#}");
+    assert_eq!(not_covered(&full, "file-event-kinds-not-seen"), None);
     let fe = &full["event_level"]["file_events"];
     assert_eq!(
         (&fe["collected"], &fe["not_collected_reason"]),
@@ -6582,6 +6584,10 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
     );
     let full_cov = dir.immunity(&["status", "--coverage"]);
     assert!(!full_cov.contains("Not recorded here:"), "{full_cov}");
+    assert!(
+        !full_cov.contains("kinds of file event are not recorded on this Mac"),
+        "{full_cov}"
+    );
 
     // 2. Earlier 3-kind collector (`exec create rename`): missing rare kinds are a limit only.
     let collects = dir.root().join(COLLECTS);
@@ -6597,9 +6603,10 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
             earlier["headline"].clone(),
             earlier["headline_because"].clone(),
             earlier["this_mac"]["state"].clone(),
+            earlier["conditions"].clone(),
         ),
         full_headline,
-        "missing rare kinds must never change headline or this_mac.state: {earlier:#}"
+        "missing rare kinds must never change headline, conditions or this_mac.state: {earlier:#}"
     );
     let fe = &earlier["event_level"]["file_events"];
     assert_eq!(
@@ -6614,6 +6621,29 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
             {"kind": "deleteextattr", "reason": why},
             {"kind": "gatekeeper_user_override", "reason": why},
         ])
+    );
+    let limit = not_covered(&earlier, "file-event-kinds-not-seen")
+        .unwrap_or_else(|| panic!("expected file-event-kinds-not-seen in {earlier:#}"));
+    assert_eq!(
+        (
+            &limit["fault"],
+            &limit["who"],
+            &limit["class"],
+            &limit["count"],
+            &limit["examples_text"],
+        ),
+        (
+            &json!(false),
+            &json!("nothing"),
+            &json!("not_given"),
+            &json!(2),
+            &json!(["deleteextattr", "gatekeeper_user_override"]),
+        ),
+        "{limit:#}"
+    );
+    assert!(
+        limit["meaning"].as_str().unwrap().contains(why),
+        "{limit:#}"
     );
     let earlier_cannot = earlier["event_level"]["cannot_see"].as_array().unwrap();
     assert!(
@@ -6635,6 +6665,15 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
         ),
         "{cov_text}"
     );
+    let limits_section = cov_text
+        .split("Limits of this version here")
+        .nth(1)
+        .unwrap_or_else(|| panic!("expected Limits of this version here in {cov_text}"));
+    assert!(
+        limits_section.contains("2 kinds of file event are not recorded on this Mac")
+            && limits_section.contains(r#""deleteextattr"; "gatekeeper_user_override""#),
+        "{limits_section}"
+    );
 
     // 3. Collector without `gatekeeper_user_override` (e.g. macOS without that event).
     std::fs::write(
@@ -6649,6 +6688,7 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
             no_gk["headline"].clone(),
             no_gk["headline_because"].clone(),
             no_gk["this_mac"]["state"].clone(),
+            no_gk["conditions"].clone(),
         ),
         full_headline
     );
@@ -6657,6 +6697,17 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
     assert_eq!(
         fe["kinds_not_collected"],
         json!([{"kind": "gatekeeper_user_override", "reason": why}])
+    );
+    let limit = not_covered(&no_gk, "file-event-kinds-not-seen")
+        .unwrap_or_else(|| panic!("expected file-event-kinds-not-seen in {no_gk:#}"));
+    assert_eq!(
+        (&limit["fault"], &limit["count"], &limit["examples_text"]),
+        (
+            &json!(false),
+            &json!(1),
+            &json!(["gatekeeper_user_override"]),
+        ),
+        "{limit:#}"
     );
     let no_gk_cannot = no_gk["event_level"]["cannot_see"].as_array().unwrap();
     assert!(
@@ -6668,5 +6719,14 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
     assert!(
         cov_text.contains("Not recorded here: gatekeeper_user_override ("),
         "{cov_text}"
+    );
+    let limits_section = cov_text
+        .split("Limits of this version here")
+        .nth(1)
+        .unwrap_or_else(|| panic!("expected Limits of this version here in {cov_text}"));
+    assert!(
+        limits_section.contains("1 kind of file event is not recorded on this Mac")
+            && limits_section.contains(r#""gatekeeper_user_override""#),
+        "{limits_section}"
     );
 }

@@ -682,7 +682,7 @@ fn as_it_happens_says_every_event_in_its_subtitle_and_under_rules_watching_now()
     .unwrap();
     assert!(
         starts_only.contains(
-            "15 for files created or renamed do not watch: the collector here records program starts only"
+            "15 for file events do not watch: the collector here records program starts only"
         ),
         "{starts_only}"
     );

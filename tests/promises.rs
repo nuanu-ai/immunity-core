@@ -14269,7 +14269,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         .unwrap()
         .1;
     let told = format!(
-        "The event level is on, so {watching_before} of them are watching every program start on this Mac, and {in_part_n} more are checked in part. The {file_rules_n} rules for files created or renamed are not watching: the collector installed here records program starts only, and installing the event level again adds file events. In the last day they matched 3 times."
+        "The event level is on, so {watching_before} of them are watching every program start on this Mac, and {in_part_n} more are checked in part. The {file_rules_n} rules for file events are not watching: the collector installed here records program starts only, and installing the event level again adds file events. In the last day they matched 3 times."
     );
     let text = &page[page.find("<main>").unwrap()..];
     assert!(text.contains(&told), "{text}");
@@ -14424,7 +14424,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         .1;
     let exec_rules_n = evaluated_n - file_rules_n;
     let told = format!(
-        "The event level is on, so {evaluated_n} of them are watching this Mac: {exec_rules_n} every program start and {file_rules_n} every file created or renamed; {in_part_n} more are checked in part."
+        "The event level is on, so {evaluated_n} of them are watching this Mac: {exec_rules_n} every program start and {file_rules_n} every file event; {in_part_n} more are checked in part."
     );
     assert!(page.contains(&told), "{page}");
     assert!(!page.contains(unwatched), "{page}");

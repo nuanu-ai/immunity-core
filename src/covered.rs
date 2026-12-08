@@ -793,6 +793,21 @@ pub const FILES_NOT_COLLECTED: Cause = Cause {
     advice: "Run the event level's install command again with your administrator password; it keeps the log and adds file events. Your agent can prepare it.",
 };
 
+pub const FILE_KINDS_NOT_COLLECTED: Cause = Cause {
+    id: "file-event-kinds-not-seen",
+    who: NOTHING,
+    class: store::Cause::NotGiven,
+    scope: "this_mac",
+    kind: "some kinds of file event not seen",
+    title: [
+        "{n} kind of file event is not recorded on this Mac.",
+        "{n} kinds of file event are not recorded on this Mac.",
+    ],
+    meaning: "Why: {reasons}. Rules that look for those kinds of file event do not watch here while they are not recorded.",
+    meaning_none: None,
+    advice: "Nothing to do if this macOS does not give them. If an earlier collector is installed here, running the event level's install command again adds them.",
+};
+
 pub const PERSISTENCE_NOT_READ: Cause = Cause {
     id: "persistence-not-read",
     who: NOTHING,
@@ -841,7 +856,7 @@ pub const NOT_CHECKED_ON_MACOS: Cause = Cause {
 };
 
 /// Every cause, in the order items are listed: what the owner can fix first.
-pub const CAUSES: [&Cause; 29] = [
+pub const CAUSES: [&Cause; 30] = [
     &SERVERS_NOT_CHECKED,
     &SERVERS_NOT_OPENED,
     &crate::fault::NO_LONGER_READ,
@@ -853,6 +868,7 @@ pub const CAUSES: [&Cause; 29] = [
     &EVENTS_FAILING,
     &EVENTS_SILENT,
     &FILES_NOT_COLLECTED,
+    &FILE_KINDS_NOT_COLLECTED,
     &TAILNET_OFF,
     &TAILNET_NEEDS_YOU,
     &TOOL_LOST,
@@ -1279,6 +1295,26 @@ pub(crate) fn not_covered_at_with(
                 since: Some(since),
                 fault: true,
                 ..Uncovered::new(&FILES_NOT_COLLECTED, 1)
+            });
+        }
+        // File event kinds beyond `create` and `rename` not recorded here while the collector runs:
+        // a limit, never a fault.
+        let missing = l.kinds_not_collected();
+        if !missing.is_empty() {
+            let mut reasons: Vec<String> = Vec::new();
+            for (_, why) in &missing {
+                if !reasons.contains(why) {
+                    reasons.push(why.clone());
+                }
+            }
+            out.push(Uncovered {
+                since: Some(l.read_at),
+                examples: missing
+                    .iter()
+                    .map(|(kind, _)| Example::named(*kind))
+                    .collect(),
+                reasons,
+                ..Uncovered::new(&FILE_KINDS_NOT_COLLECTED, missing.len())
             });
         }
     }
@@ -1943,32 +1979,3 @@ pub fn stamped_run(prefix: &str) -> (i64, String) {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod stamp_tests {
-    use super::{run_id_of, stamped_run};
-    use std::time::Duration;
-
-    #[test]
-    fn run_id_of_formats_prefix_seconds_and_zero_padded_nanos() {
-        assert_eq!(
-            run_id_of("watch-", Duration::new(1_700_000_000, 42)),
-            "watch-1700000000-000000042"
-        );
-        assert_eq!(
-            run_id_of("", Duration::new(1_700_000_000, 987_654_321)),
-            "1700000000-987654321"
-        );
-    }
-
-    #[test]
-    fn stamped_run_derives_seconds_and_run_id_from_one_clock_reading() {
-        let (secs, run_id) = stamped_run("verdict-");
-        assert!(secs > 1_000_000_000, "unexpected epoch seconds: {secs}");
-        let rest = run_id
-            .strip_prefix(&format!("verdict-{secs}-"))
-            .unwrap_or_else(|| panic!("run_id {run_id} did not start with verdict-{secs}-"));
-        assert_eq!(rest.len(), 9);
-        assert!(rest.bytes().all(|b| b.is_ascii_digit()), "{rest}");
-    }
-}

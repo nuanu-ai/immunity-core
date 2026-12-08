@@ -1,7 +1,10 @@
-//! The event level: every program start, and every file created or renamed, on this Mac, as
+//! The event level: every program start, every file created or renamed, every extended attribute
+//! removed from a file and every Gatekeeper user override (where macOS gives them) on this Mac, as
 //! Apple's `eslogger` records them. This is the level of access "Apple's `eslogger` as
 //! administrator" in `docs/how-it-works.md`. The collecting side runs as root and is data in
-//! `scripts/event-level/`: launchd runs `/usr/bin/eslogger exec create rename` into a FIFO,
+//! `scripts/event-level/`: launchd runs `/usr/bin/eslogger exec create rename` (plus
+//! `deleteextattr` and `gatekeeper_user_override` when `eslogger --list-events` names them) into a
+//! FIFO,
 //! Apple's `jq` keeps of each message only what this reader uses, under `eslogger`'s own
 //! names, and Apple's `rotatelogs` writes that into a new file at each hour and at 128 MiB, in a
 //! folder only root and the installing account can read; the root side deletes files older
@@ -28,8 +31,10 @@
 //! again and one with the same name and another inode is read from its start. A line that is
 //! not a JSON object, such as an unfinished end of a file with no next file of the same run or
 //! a joined pair that is not one object, is counted and skipped, and so is the marker the
-//! filter writes for a message `jq` could not read, which is counted as such and not as a loss. A message of a kind
-//! other than `exec`, `create` and `rename` is counted and ignored. A message without a field this reader needs, or
+//! filter writes for a message `jq` could not read, which is counted as such and not as a loss. A
+//! message of a kind other than `exec`, `create`, `rename`, `deleteextattr` and
+//! `gatekeeper_user_override` is counted and ignored. A message without a field this reader needs,
+//! or
 //! with an unknown `schema_version`, means the format changed: the reading fails with the
 //! reason, never with a default, and nothing is taken as read, so a build that knows the new
 //! format reads the same lines. The message `version` alone fails nothing: Apple raises it
@@ -61,7 +66,8 @@
 //! reading's transaction, so a reading that fails or is rolled back has matched nothing and a
 //! start read again after it is matched once.
 //!
-//! File events. The same collector subscribes to `create` and `rename` as well, and its filter
+//! File events. The same collector subscribes to `create` and `rename` (and `deleteextattr` and
+//! `gatekeeper_user_override` where macOS names them) as well, and its filter
 //! writes each as one line in the same files, `exec-…` though they hold more than
 //! `exec` now: the name stays, so the files an older collector wrote are read and deleted as
 //! before and nothing else changes. A file event is the file's path, a rename's source too,
@@ -6172,6 +6178,27 @@ impl Level {
     /// reading by the watcher (`served`) never hides it.
     pub fn files_not_collected(&self) -> Option<i64> {
         (self.stored.0 == RUNNING && !self.files.collected).then_some(self.stored.1)
+    }
+
+    /// The file event kinds beyond `create` and `rename` not recorded here while the collector
+    /// runs, with why in the program's words, in their order.
+    pub fn kinds_not_collected(&self) -> Vec<(&'static str, String)> {
+        if self.state != RUNNING {
+            return Vec::new();
+        }
+        FILE_KINDS
+            .iter()
+            .enumerate()
+            .skip(2)
+            .filter(|(i, _)| !self.files.kinds[*i].collected)
+            .map(|(i, kind)| {
+                let reason = self.files.kinds[i]
+                    .why
+                    .clone()
+                    .unwrap_or_else(|| KIND_NOT_COLLECTED.to_string());
+                (*kind, reason)
+            })
+            .collect()
     }
 
     /// The rules for file events watch: the level runs and its collector records file events.

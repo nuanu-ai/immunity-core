@@ -441,7 +441,7 @@ mod tests {
         let r = crate::status::rules_now_of(&rules, Some(&level(sig(Arrival::NotKept))));
         let said_now = crate::text::rules_said("", &r);
         assert!(
-            said_now.contains("0 every program start and 0 every file created or renamed"),
+            said_now.contains("0 every program start and 0 every file event"),
             "{said_now}"
         );
         let now = page(&level(sig(on)));
