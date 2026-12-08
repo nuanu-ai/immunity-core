@@ -1820,3 +1820,20 @@ fn a_check_whose_frontier_moves_during_a_piece_fails_and_commits_nothing() {
     );
     assert_eq!(every_table(&conn), before);
 }
+
+/// A piece that stops at its allowance with a byte seen past its place leaves the file listed
+/// longer than that place, so the next piece reads on in it and the check does not conclude over
+/// an unread line. The file's length as the reading took it at its start may be that very place:
+/// the collector appends while a piece is read.
+#[test]
+fn a_file_whose_reading_stopped_with_a_byte_left_is_never_listed_as_read_to_its_end() {
+    // The file was 10 bytes when the reading began, the reading stopped at 10 and saw a byte.
+    assert_eq!(listed_len(10, 10, true), 11);
+    // Read to its end with nothing seen past it: listed where it ended.
+    assert_eq!(listed_len(10, 10, false), 10);
+    // A file that grew past where the reading stopped is listed at its own length.
+    assert_eq!(listed_len(20, 10, true), 20);
+    assert_eq!(listed_len(20, 10, false), 20);
+    // A file read past the length taken at the start of the reading is listed where it stopped.
+    assert_eq!(listed_len(10, 14, false), 14);
+}

@@ -2471,7 +2471,7 @@ impl Reader {
             name.to_string(),
             FileAt::of(read.inode, &read.head, read.to, read.ended),
         );
-        self.listed[k].len = read.len.max(read.to);
+        self.listed[k].len = listed_len(read.len, read.to, read.more);
         if let Some(n) = read.next {
             self.times.insert(n.name.clone(), n.mtime);
             self.left
@@ -4798,6 +4798,14 @@ fn writing(
         .filter(|(_, f)| unread(f, read(f)) || Some(f.key) == told)
         .max_by_key(|(i, f)| (f.mtime, *i))
         .map(|(i, _)| i)
+}
+
+/// The length a file is listed at after a reading of it: at least where the reading stopped, and
+/// past that place when the reading saw a byte there (`more`), whatever length the file had when
+/// the reading began. The collector appends while a piece is read, and a file listed as read to
+/// its end is passed over by the pieces that follow (`unread`).
+fn listed_len(len: u64, to: u64, more: bool) -> u64 {
+    len.max(to + u64::from(more))
 }
 
 /// Whether `f` holds bytes past `read`, where a reading left it, by inode and offset; a file of
