@@ -124,4 +124,6 @@ Not built yet:
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and propose a change. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not in a public issue.
 
+Questions about installing or using Immunity, and reports of noisy or false alerts, go to the [Nuanu AI Lab community on Discord](https://discord.gg/rg8PnmVbba).
+
 Immunity Core is under the [MIT licence](LICENSE), copyright Nuanu AI Lab. Rules and data taken from others keep their own licences, given in the NOTICE file beside them.

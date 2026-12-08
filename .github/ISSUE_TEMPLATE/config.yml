@@ -3,3 +3,6 @@ contact_links:
   - name: Report a vulnerability
     url: https://github.com/nuanu-ai/immunity-core/security/advisories/new
     about: Private report, as SECURITY.md describes. Do not open a public issue for a flaw.
+  - name: Ask the community
+    url: https://discord.gg/rg8PnmVbba
+    about: Questions about installing or using Immunity, and reports of noisy or false alerts.
