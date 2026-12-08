@@ -160,9 +160,11 @@ fn backlog(tag: &str) -> crate::common::Scratch {
     let root = installed(tag);
     let marker = "{\"unreadable\":true}\n";
     let file = |seq| created(seq, "/Users/example/a") + "\n";
-    let first = high(1) + &plain(3) + marker + &file(1) + "{\"schema_version\":1,";
+    let split = plain(6);
+    let (head, tail) = split.split_at(40);
+    let first = high(1) + &plain(3) + marker + &file(1) + head;
     write_at(&root, &named(0), &first, NOW - 400);
-    let second = plain(6) + "not a line of eslogger\n" + &high(7);
+    let second = tail.to_string() + "not a line of eslogger\n" + &high(7);
     write_at(&root, &named(1), &second, NOW - 300);
     write_at(&root, &named(2), &(plain(2) + &file(2)), NOW - 200);
     let writing = high(3) + &kept_start(4, NOW - 100, true, false) + "{\"schema";
@@ -189,7 +191,7 @@ fn a_backlog_read_in_steps_gives_the_matches_counts_losses_and_places_of_one_rea
     let t = &l.last_day;
     assert_eq!(
         (t.starts, t.lost, t.unknown_gaps, t.unreadable),
-        (7, 2, 1, 3)
+        (7, 2, 1, 2)
     );
     assert_eq!((t.removed_cap, t.removed_unread), (1, 1));
     assert_eq!(l.matches_last_day[HIGH], 3);

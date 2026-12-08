@@ -184,8 +184,9 @@ message Evaluated {
   uint64 file_events = 6;
   // Lines read that hold a kind of message the rules are not asked about.
   uint64 other = 7;
-  // Lines that are not a message, such as a line split at the turn of an hour, or a line longer
-  // than the evaluator reads: not evaluated.
+  // Lines that are not a message, such as an unfinished line at the end of a file with no next
+  // file of the same run, the filter's marker, or a line longer than the evaluator reads: not
+  // evaluated.
   uint64 unreadable_lines = 8;
   // File events the collector or the core could not make out, such as one whose path eslogger
   // marked as cut short: not evaluated.
