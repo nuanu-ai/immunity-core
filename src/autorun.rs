@@ -12,7 +12,7 @@
 //! `.gemini/settings.json` and the `.env` files Gemini CLI loads as two rows, since one part is
 //! read and one is not. The home rows are developer tools' own configuration in the home
 //! folder, each at the path its tool documents; one not documented for macOS is not a row.
-//! `docs/reference.md` lists what is read.
+//! `docs/readers.md` lists what is read.
 //!
 //! A row that is read goes through the watched places reader like any other watched file,
 //! one reading per row scoped to the machine and, for a project row, covering every checkout.
@@ -2006,7 +2006,7 @@ mod tests {
     #[test]
     fn every_row_names_the_source_it_was_taken_from_except_those_no_record_establishes() {
         // A row whose source is not known says so with none; these are they, named in
-        // `docs/reference.md`, and a new row without one is a choice made here.
+        // `docs/readers.md`, and a new row without one is a choice made here.
         let none: Vec<String> = POINTS
             .iter()
             .filter(|p| p.source.is_empty())

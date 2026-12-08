@@ -167,7 +167,7 @@ pub fn has_reader(ecosystem: &str) -> bool {
 /// `bun.lock`. The
 /// manifests that page lists beside the lockfiles (`go.mod`, `pom.xml`, `deps.json` and the
 /// like) are not lockfiles and are not here. A lockfile of a name on no list is not known to be
-/// one and cannot be said (docs/reference.md).
+/// one and cannot be said (docs/threats.md).
 const NOT_SUPPORTED: [(&str, Option<&str>); 17] = [
     ("bun.lockb", Some("npm")),
     ("composer.lock", Some("Packagist")),

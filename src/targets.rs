@@ -3,7 +3,7 @@
 //! A target is a watched file of its own kind, `TARGET`, and goes through the lifecycle of
 //! watched files (`read_watched` in `main.rs`), with `started_by` naming each item that runs it.
 //! What is read, what is counted as not read and what is adopted from the industry is in
-//! `docs/reference.md` and `docs/how-it-works.md`.
+//! `docs/readers.md` and `docs/how-it-works.md`.
 
 use crate::autorun::{self, Runs};
 use crate::baseline::Unit;
