@@ -5,8 +5,9 @@
      jq and rotatelogs into the log, a new file at each hour and at 128 MiB; at each new file
      rotatelogs runs rotated.sh, which runs tidy.sh. collect.sh also starts eslogger's job,
      which launchd does not start by itself, once the FIFO is there and its reader waits on it,
-     and stops eslogger's job whenever collect.sh ends, so eslogger never runs without the
-     filter. Every file named here was copied by the installer into a folder only root can
+     and asks launchd to stop eslogger's job whenever collect.sh ends; the ten-minute tidy job
+     asks again when it finds eslogger running with the filter gone. Every file named here was
+     copied by the installer into a folder only root can
      write. launchd starts it again when it stops, no sooner than ThrottleInterval seconds. -->
 <plist version="1.0">
 <dict>

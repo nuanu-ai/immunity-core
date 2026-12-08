@@ -14,10 +14,10 @@ export PATH
 LIB='/Library/Application Support/ai.nuanu.immunity.core/event-level'
 TOP='/Library/Application Support/ai.nuanu.immunity.core'
 DAEMONS=/Library/LaunchDaemons
-# The reverse of the order install loads them in: the filter, which starts and stops eslogger,
-# is stopped before eslogger's job. Stopping the filter stops eslogger while leaving its job
-# loaded; launchctl print shows a job that is loaded and not running, so eslogger's job is still
-# found and unloaded.
+# The reverse of the order install loads them in: the filter, which starts and asks launchd to
+# stop eslogger, is stopped before eslogger's job. Stopping the filter asks launchd to stop
+# eslogger while leaving its job loaded; launchctl print shows a job that is loaded and not
+# running, so eslogger's job is still found and unloaded.
 LABELS='ai.nuanu.immunity.core.event-tidy ai.nuanu.immunity.core.event-filter ai.nuanu.immunity.core.eslogger'
 
 here=$(

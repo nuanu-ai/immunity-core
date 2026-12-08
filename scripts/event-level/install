@@ -26,8 +26,8 @@
 # ours is executed from a place the owner's account can change once it is installed. This
 # script itself runs as root what the checkout it is in holds, so it is run from a checkout the
 # owner trusts. It collects, and acts on no process, file or connection but its own pipe and
-# its sensor's job: collect.sh makes the pipe when it is gone and starts and stops eslogger,
-# and tidy-job.sh stops eslogger if it runs without the filter. The log is
+# its sensor's job: collect.sh makes the pipe when it is gone and starts and asks launchd to
+# stop eslogger, and tidy-job.sh asks launchd to stop eslogger if it runs without the filter. The log is
 # readable by root and by one account, the one --reader names or else the one that ran this
 # through sudo, and by no other account: an access-control entry for that one account, narrower
 # than a group.

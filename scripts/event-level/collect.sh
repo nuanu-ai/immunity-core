@@ -27,9 +27,10 @@
 # stops.
 #
 # launchd does not start eslogger by itself: its job has neither RunAtLoad nor KeepAlive. This
-# script starts it, once its pipe is there and the script holds it open, and stops it whenever
-# this script ends: an eslogger with no reader was seen to keep its output in memory without
-# bound, so it is never left running without the filter. launchd opens the job's StandardOutPath
+# script starts it, once its pipe is there and the script holds it open, and asks launchd to
+# stop it whenever this script ends: an eslogger with no reader was seen to keep its output in
+# memory without bound, and tidy-job.sh asks again every ten minutes when it finds eslogger
+# running with the filter gone. launchd opens the job's StandardOutPath
 # when it starts eslogger. Where nothing is there it makes an ordinary file, and eslogger would
 # write its whole messages into it, environments included, with no cap; a pipe there it leaves a
 # pipe. What it does with a job started onto a pipe nobody reads was seen two ways: in one trial
@@ -53,8 +54,10 @@
 # that the end of eslogger is the end of the pipe. jq into rotatelogs then reads that end in the
 # background while the script waits for it, so a stop signal wakes wait at once. Every end of
 # this script (a stop signal, the pipeline ending, or a refusal at the start) asks launchd to
-# stop SENSOR with `launchctl kill SIGTERM` and ends jq and rotatelogs if they run. The script
-# never writes into the pipe. No state can make it wait for good: an eslogger that ended between
+# stop SENSOR with `launchctl kill SIGTERM` and waits for the pipeline to end by itself, sending
+# no signal to a pid. If the request fails while the sensor still runs, the script notes that
+# once on stderr and stays in wait so jq keeps reading it; launchd ends a job that does not exit
+# within its exit timeout. The script never writes into the pipe. An eslogger that ended between
 # the look and the read leaves no writer, jq reads the end at once, and the script ends. When
 # eslogger stops, the pipe ends and so does this script, with the exit status of rotatelogs;
 # launchd starts it again, no sooner than its ThrottleInterval, and it starts eslogger again.
@@ -63,16 +66,25 @@
 umask 077
 # The label of the sensor's job, the eslogger job in the installer's LABELS.
 SENSOR=ai.nuanu.immunity.core.eslogger
-# Every end of this script asks launchd to stop the sensor's job, and ends the pipeline when it
-# still runs, so eslogger never runs without the filter and nothing of the filter's stays behind.
+# Whether the sensor's job runs, by the line `state = running` in what `launchctl print` says
+# of it, as install and uninstall ask launchctl print about a job. That is launchd's own text:
+# when it cannot be read, or reads otherwise, the job counts as not running, and after TRIES the
+# filter fails with 66 and says so, never quietly.
+running() {
+    /bin/launchctl print "system/$SENSOR" 2>/dev/null | /usr/bin/grep -q '^[[:space:]]*state = running$'
+}
+# Every end of this script asks launchd to stop the sensor's job and then waits for the pipeline
+# to end on EOF, sending no signal to a pid. If the stop is refused while the sensor still runs,
+# the script says so once on stderr and stays in wait so jq keeps reading; launchd ends a job
+# that does not exit within its exit timeout.
 stop() {
     trap '' HUP INT TERM
-    /bin/launchctl kill SIGTERM "system/$SENSOR" >/dev/null 2>&1
-    jp=$(jobs -p 2>/dev/null)
-    if [ -n "$jp" ]; then
-        kill -TERM $jp $pipe 2>/dev/null
-        wait 2>/dev/null
+    said=$(/bin/launchctl kill SIGTERM "system/$SENSOR" 2>&1)
+    code=$?
+    if [ "$code" -ne 0 ] && running; then
+        echo "collect.sh: stop of eslogger's job system/$SENSOR was refused; launchctl kill returned $code: $(printf '%s' "$said" | /usr/bin/tr '\n' ' ')" >&2
     fi
+    wait 2>/dev/null
 }
 trap stop EXIT
 trap 'exit 129' HUP
@@ -113,13 +125,6 @@ exec 3<>"$fifo" || {
     echo "collect.sh: $fifo could not be opened; install the event level again" >&2
     exit 66
 }
-# Whether the sensor's job runs, by the line `state = running` in what `launchctl print` says
-# of it, as install and uninstall ask launchctl print about a job. That is launchd's own text:
-# when it cannot be read, or reads otherwise, the job counts as not running, and after TRIES the
-# filter fails with 66 and says so, never quietly.
-running() {
-    /bin/launchctl print "system/$SENSOR" 2>/dev/null | /usr/bin/grep -q '^[[:space:]]*state = running$'
-}
 tried=0
 while ! running; do
     if [ "$tried" -ge "$TRIES" ]; then
@@ -141,5 +146,4 @@ done
 exec 4<"$fifo" 3>&-
 /usr/bin/jq --raw-input --compact-output --unbuffered -f "$lib/filter.jq" <&4 |
     /usr/sbin/rotatelogs -p "$lib/rotated.sh" "$log/exec-$run-%Y%m%dT%H%M%S.jsonl" 3600 "${SEGMENT_MIB}M" &
-pipe=$!
-wait "$pipe"
+wait "$!"
