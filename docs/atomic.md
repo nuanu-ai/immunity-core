@@ -16,7 +16,7 @@ One row is one check. `status` is what happened to the test: `executed` when its
 | `not_in_log` | The event did not reach the log |
 | `not_confirmed` | The test's own effect did not happen, so nothing is measured |
 
-`matched_on` says whether the matches were on the technique's own step, on a `helper` step around it, or `unclear`: the run's results name rules, not events, so this is read from the rules' conditions. `published_matches` lists every published rule that matched with its level. For a check that raised no finding on the technique, `cause` says what stood in the way:
+`matched_on` says whether the matches were on the technique's own step, on a `helper` step around it, or `unclear`. `published_matches` lists every published rule that matched with its level. For a check that raised no finding on the technique, `cause` says what stood in the way:
 
 | Cause | Meaning |
 |---|---|
@@ -41,7 +41,7 @@ One row is one check. `status` is what happened to the test: `executed` when its
 - The build held SigmaHQ's rules alone. Elastic's 66 were shipped after it and were not evaluated during the run. Going by the rule files, the remaining 2 of the 27 have a high rule among them.
 - The three checks that restarted or shut the machine down are not in the log: the collector went down with it. Immunity Core reported the gap.
 - Places where a test left persistence and Immunity Core raised nothing in that build: StartupItems, the login window's preferences and the sudoers file were not watched places, and a launchd job with no file on disk is not read. Login and logout hooks in the login window's preferences are watched now.
-- Not recorded by the collector, and behind most of the checks that matched nothing: connections, a file opened, changes of a file's mode, owner or times, account and group changes, and logins.
+- Not recorded by the collector, and behind most of the checks that matched nothing: connections, a file opened, changes of a file's mode, owner or times, account and group changes, and logins ([what is recorded](event-level.md#what-is-recorded-and-what-never-is)).
 
 Test names and identifiers in the tables are Atomic Red Team's; see [`docs/atomic/NOTICE`](atomic/NOTICE).
 
@@ -63,8 +63,6 @@ The four controls are outside the Atomic Red Team totals. The exact-name Axios c
 
 The table also gives windows for the 15 checks whose effects were unconfirmed. `window_matches` lists space-separated `set:rule-id/level/count` entries. `none` means the window had zero matches. The `collector_down` rows have blank counts and `not_replayed` in `window_matches`.
 
-The replay covers only saved program starts and file creations and renames. Its loss counts cover gaps within those slices. It cannot measure live collection or state readers, recover events the collector missed, or establish which findings a live run would raise.
-
 ### Parent arguments in the saved log
 
 Elastic's SUID/SGID Bit Set rule excludes events by the parent's executable and its arguments, and it was not evaluated then; it is evaluated in part since the parent's arguments are given ([the collector's page](event-level.md#parent-arguments)). In the VM archive of that day, the final runs for `T1548.001` tests 1, 3 and 5 each contain one candidate between their begin and end byte offsets. All three meet the rule's positive conditions for the started program through a symbolic mode argument. For each, the only earlier `exec` in the saved log with the candidate's `ppid` is within that window. Its target executable path matches the candidate's image before `exec`. The four snapshots are cumulative, and the last holds 5,003 `exec` records. None has inline parent arguments, a parent audit token or a pid version for the target. The PID and path guesses leave all three joins unverified.
@@ -74,3 +72,8 @@ Elastic's SUID/SGID Bit Set rule excludes events by the parent's executable and 
 1. For each check with a saved window, use the final `stage` in the archived `vm-results.tsv`. In `vm-inbox/<stage>/analysis.json`, find the matching `test` under `results` and take the `begin` and `end` entries in `markers`. The two offsets are byte positions in that stage's `log/exec-20261112T17.jsonl`. Check that both offsets fall on line boundaries, then copy the bytes strictly between the marker lines. The slice starts after the newline of `begin` and ends at the byte offset of `end`.
 2. In a temporary system root, copy the repository's `scripts/event-level/ai.nuanu.immunity.core.eslogger.plist` to `Library/LaunchDaemons/`. Under `Library/Application Support/ai.nuanu.immunity.core/event-level/`, write the plist's `ProgramArguments` as a JSON array in `collects`, then place the slice in `log/exec-20261112T17.jsonl`. Keep just that window in the log. The files are read as data without loading the daemon.
 3. Run `immunity rules --over-log --system-root "$replay_root" --json` for each window. The `Replay` message gives event and loss counts and the published rule IDs, levels and counts. [Command reference](reference.md#commands)
+
+## Limits
+
+- A run's results record matched rules, not the underlying events, so `matched_on` is read from each rule's conditions.
+- The replay covers only saved program starts and file creations and renames, and its loss counts cover gaps within those slices. It cannot measure live collection or state readers, recover events the collector missed, or establish which findings a live run would raise.
