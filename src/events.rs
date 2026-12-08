@@ -1983,6 +1983,8 @@ pub struct Reader {
     writing: Option<(Key, String)>,
     /// Whole lines were left that the budget of the latest read did not take.
     more: bool,
+    /// A cut line at the end of an over file still waits for the next file's first newline.
+    waiting: bool,
     /// The store holds a conclusion on the level, which a write that reads in part leaves
     /// standing; without one, a reader writes only once it has read every whole line
     /// (`holds_back`), so no conclusion rests on part of the log.
@@ -2042,6 +2044,7 @@ impl Reader {
             times: BTreeMap::new(),
             writing: None,
             more: false,
+            waiting: false,
             concluded: false,
             left_out: None,
             evaluator: None,
@@ -2085,9 +2088,10 @@ impl Reader {
     }
 
     /// Whether what was read since the last write reaches every whole line a look listed and no
-    /// reading failed. A file left out leaves lines to read (`read_keeping`).
+    /// reading failed, with no cut line still waiting for the next file's first newline. A file
+    /// left out leaves lines to read (`read_keeping`).
     fn caught_up(&self) -> bool {
-        !self.more && matches!(self.found, Found::Read | Found::NotInstalled)
+        !self.more && !self.waiting && matches!(self.found, Found::Read | Found::NotInstalled)
     }
 
     /// Whether what was read since the last write is owed to the store, or a look failed and that
@@ -2132,6 +2136,7 @@ impl Reader {
                 self.found = Found::NotInstalled;
                 self.writing = None;
                 self.more = false;
+                self.waiting = false;
                 return;
             }
             Err(Some((why, errno))) => return self.fail(why, errno),
@@ -2151,10 +2156,6 @@ impl Reader {
         let place = |f: &LogFile| left.files.get(&f.name).map(|p| (p.inode, p.offset));
         let told = self.writing.as_ref().map(|(k, _)| *k);
         let now_written = writing(&files, place, told);
-        let todo: Vec<(String, bool, bool)> = (files.iter().enumerate())
-            .filter(|(_, f)| unread(f, place(f)))
-            .map(|(i, f)| (f.name.clone(), f.over, now_written == Some(i)))
-            .collect();
         self.writing = now_written.map(|i| (files[i].key, files[i].name.clone()));
         // Before the collector's file holds a line, the file written last is the one to wake on.
         let newest = (files.iter().enumerate()).max_by_key(|(i, f)| (f.mtime, *i));
@@ -2164,20 +2165,21 @@ impl Reader {
         self.listed = files;
         self.found = Found::Read;
         self.more = false;
-        for (name, over, arrivals) in todo {
-            if let Some(k) = self.listed.iter().position(|f| f.name == name) {
-                // A joined line at the end of the previous file may have read this file to its
-                // end, or may still wait for this file's first newline.
-                if !unread(&self.listed[k], self.place(&self.listed[k]))
-                    || self.waits_on_previous(k)
-                {
-                    continue;
-                }
+        self.waiting = false;
+        for k in 0..self.listed.len() {
+            // Skip files with nothing unread (including after a join from the previous file read
+            // this one to its end) and any file whose previous file still waits for its first
+            // newline.
+            if !unread(&self.listed[k], self.place(&self.listed[k])) || self.waits_on_previous(k) {
+                continue;
             }
             if self.batch.bytes >= budget {
                 self.more = true;
                 return;
             }
+            let name = self.listed[k].name.clone();
+            let over = self.listed[k].over;
+            let arrivals = now_written == Some(k);
             if let Err((why, errno)) = self.read_keeping(&name, over, arrivals, now, budget) {
                 return self.fail(why, errno);
             }
@@ -2342,8 +2344,10 @@ impl Reader {
             self.left
                 .files
                 .insert(n.name, FileAt::of(n.inode, &n.head, n.to, n.ended));
+            self.listed[k + 1].len = n.len;
         }
         self.more = read.more;
+        self.waiting |= read.waiting;
         Ok(true)
     }
 
@@ -3873,6 +3877,8 @@ struct FileRead {
     to: u64,
     /// It stopped at its budget with whole lines left.
     more: bool,
+    /// A cut line at its end still waits for the next file's first newline.
+    waiting: bool,
     /// Its hour is over and it was read to its length (`FileAt::ended`).
     ended: bool,
     /// The next file, when a cut line at the end of this one took bytes from its start.
@@ -3886,6 +3892,8 @@ struct NextRead {
     mtime: i64,
     head: Vec<u8>,
     to: u64,
+    /// Its length as the join saw it through its handle.
+    len: u64,
     ended: bool,
 }
 
@@ -3928,6 +3936,7 @@ fn read_file(
     let upto = stop.inspect_err(|_| unwritten(into.parents, into.seq))?;
     let mut to = upto.to;
     let mut ended = over && !upto.full;
+    let mut waiting = false;
     let mut next_read = None;
     // A file that is over is not written to again. rotatelogs moves to the next file at whatever
     // it read from the pipe, so a line can end in the old file without its newline and go on at
@@ -3997,13 +4006,12 @@ fn read_file(
                     Joined::Waiting { head: hlen, tail } if g.over => {
                         into.batch.tally.unreadable += 1;
                         into.batch.bytes += hlen + tail;
-                        if into.place.is_none() {
-                            into.lost_line();
-                        }
+                        into.lost_line();
                         Some((hlen, tail))
                     }
                     Joined::Waiting { .. } => {
                         ended = false;
+                        waiting = true;
                         None
                     }
                 };
@@ -4021,6 +4029,7 @@ fn read_file(
                         mtime: next_meta.mtime(),
                         head: next_head,
                         to: tail,
+                        len: next_meta.len(),
                         ended: g.over && tail == next_meta.len(),
                     });
                 }
@@ -4030,10 +4039,9 @@ fn read_file(
             into.batch.tally.unreadable += 1;
             into.batch.bytes += meta.len() - to;
             to = meta.len();
-            // The state of the sequences takes it in where it stands, here, as a walk would.
-            if into.place.is_none() {
-                into.lost_line();
-            }
+            // Always tell the state of sequences, even when no whole line was read in this file:
+            // a reader already standing in a later file may reuse its table without walking here.
+            into.lost_line();
         }
     }
     // The memory of processes stands where this reading left the file, as a scan of it would.
@@ -4047,6 +4055,7 @@ fn read_file(
         head,
         to,
         more: upto.full,
+        waiting,
         ended,
         next: next_read,
     })

@@ -266,42 +266,62 @@ fn two_halves_that_do_not_make_a_line_are_one_unreadable_line() {
         );
     }
 
-    // 2. Two halves each <= LINE, together LINE + 1 bytes -> 1 unreadable line (not 2, not 0).
-    // Also test scan across it (rebuilding parents table from f0 when starting at f1).
+    // 2. Two halves each <= LINE, together LINE + 1 bytes: one unreadable line (neither two nor
+    // zero). Also tests a fresh reader rebuilding parents and sequence state across it: the
+    // oversized joined line opens a shadow in both the reading and the rebuild.
     {
         let root = installed("join-over-line");
         let (f0, f1) = (run_file(0, 0), run_file(0, 1));
+        let rules = invented(&[rule_file(
+            "over-seq",
+            &["a", "b"],
+            &["process.working_directory"],
+            "5s",
+        )]);
+        let s0 = seq_start(1, 10_000, &[], "/Users/example/w").line() + "\n";
+        let s1 = seq_start(2, 20_000, &[], "/Users/example/w").line() + "\n";
+        let s2 = seq_start(3, 30_000, &[], "/Users/example/w").line() + "\n";
+        let s3 = seq_start(4, 32_000, &[], "/Users/example/w").line() + "\n";
+        let s4 = seq_start(5, 40_000, &[], "/Users/example/w").line() + "\n";
         let half = "x".repeat(LINE / 2);
         let tail = "y".repeat(LINE - half.len()) + "\n"; // half + tail == LINE + 1
         assert_eq!(half.len() + tail.len(), LINE + 1);
-        let first = plain(1) + &half;
-        let second = tail.clone() + &plain(3);
+        let first = s0.clone() + &s1 + &half;
+        let second = tail.clone() + &s2;
         write_bytes_at(&root, &f0, first.as_bytes(), NOW - 200);
         write_bytes_at(&root, &f1, second.as_bytes(), NOW - 100);
         let (_dir, mut conn) = store("join-over-line-store");
-        let mut r = Reader::load(&conn, &root).unwrap();
+        let mut r = Reader::load(&conn, &root).unwrap().with_rules(rules);
         r.relist(NOW, u64::MAX, |_, _| {});
         assert_eq!(r.batch.bytes, (first.len() + second.len()) as u64);
         commit_reader(&mut conn, &mut r, NOW, true);
         let l = level(&conn, NOW).unwrap().unwrap();
         assert_eq!(
             (l.last_day.starts, l.last_day.lost, l.last_day.unreadable),
-            (2, 1, 1)
+            (3, 0, 1)
         );
+        // s0 is in the initial shadow (to 16_000); s1 is clear; half+tail opens a shadow at s2
+        // (30_000 to 36_000), so s2 is shadowed too.
+        assert_eq!(totals(&conn).unwrap()[COUNTS - 1], 2);
         // line_at on a joined line over LINE returns NoLine.
         let ino0 = std::fs::metadata(root.join(LOG).join(&f0)).unwrap().ino();
         assert!(matches!(
-            line_at(&root, &f0, ino0, plain(1).len() as u64),
+            line_at(&root, &f0, ino0, (s0.len() + s1.len()) as u64),
             Ok(Held::NoLine)
         ));
-        // A fresh reader scanning over the long joined line places cleanly at f1.
-        write_bytes_at(&root, &f1, plain(4).as_bytes(), NOW - 50);
-        reading(&mut conn, &root, NOW);
+        // A fresh reader rebuilds across the oversized joined line into f1. Because s2 has no seq
+        // gap from s1, s3 (at 32_000 <= 36_000) is shadowed only if scan told sequences the line
+        // was lost; s4 (at 40_000) is outside that shadow.
+        write_bytes_at(&root, &f1, (s3 + &s4).as_bytes(), NOW - 50);
+        let mut r2 = Reader::load(&conn, &root).unwrap().with_rules(rules);
+        r2.relist(NOW, u64::MAX, |_, _| {});
+        commit_reader(&mut conn, &mut r2, NOW, true);
         let l = level(&conn, NOW).unwrap().unwrap();
         assert_eq!(
             (l.last_day.starts, l.last_day.lost, l.last_day.unreadable),
-            (3, 1, 1)
+            (5, 0, 1)
         );
+        assert_eq!(totals(&conn).unwrap()[COUNTS - 1], 3);
     }
 
     // 3. Two halves together of exactly LINE bytes (including '\n') are NOT too long.
@@ -699,8 +719,14 @@ fn a_cut_line_waits_while_the_next_file_has_no_newline_yet_and_read_on_relists()
     write_bytes_at(&root, &f1, mid.as_bytes(), NOW - 200);
     let (_dir, mut conn) = store("join-wait-next-store");
     let mut r = Reader::load(&conn, &root).unwrap();
+    r.by_evaluator(1);
     r.relist(NOW - 150, u64::MAX, |_, _| {});
-    commit_reader(&mut conn, &mut r, NOW - 150, true);
+    // While waiting on f1's first newline, more stays false so the evaluator does not spin, and
+    // caught_up stays false so nothing reports the log read to its end.
+    assert!(!r.more());
+    let out = commit_reader(&mut conn, &mut r, NOW - 150, true);
+    assert!(!out.caught_up);
+    assert_eq!(evaluator(&conn).unwrap(), Some((1, false, NOW - 150)));
     let l = level(&conn, NOW - 150).unwrap().unwrap();
     assert_eq!((l.last_day.starts, l.last_day.unreadable), (1, 0));
     assert_eq!(offsets(&conn)[&f0], (plain(1).len() as u64, false));
@@ -714,7 +740,10 @@ fn a_cut_line_waits_while_the_next_file_has_no_newline_yet_and_read_on_relists()
     // read_on sees f0 still waits on f1 and asks the caller to relist instead of reading f1 from 0.
     assert!(r.read_on(NOW - 50, u64::MAX));
     r.relist(NOW, u64::MAX, |_, _| {});
-    commit_reader(&mut conn, &mut r, NOW, true);
+    assert!(!r.more());
+    let out = commit_reader(&mut conn, &mut r, NOW, true);
+    assert!(out.caught_up);
+    assert_eq!(evaluator(&conn).unwrap(), Some((1, true, NOW)));
     let l = level(&conn, NOW).unwrap().unwrap();
     assert_eq!(
         (l.last_day.starts, l.last_day.lost, l.last_day.unreadable),
@@ -1185,4 +1214,172 @@ fn line_at_finds_the_immediate_next_file_of_the_same_run_and_reports_errors() {
     // If f1 is deleted, line_at returns Gone.
     std::fs::remove_file(root.join(LOG).join(&f1)).unwrap();
     assert!(matches!(line_at(&root, &f1, ino1, 0), Ok(Held::Gone)));
+}
+
+#[test]
+fn a_pass_that_joins_reads_on_in_the_next_file_when_it_grew_after_the_listing() {
+    // When the look lists B before B finishes receiving the cut line and a following whole event,
+    // what is left of B after the join is judged from B's handle as the join saw it, never from
+    // the stale length in the listing. Covers B initially empty, holding part of the cut line,
+    // and holding only the cut line with its newline, with both unbounded and bounded budgets.
+    let split = high(2);
+    let (head, tail) = split.split_at(60);
+    let (mid, end) = tail.split_at(25);
+    let (f0, f1) = (run_file(0, 0), run_file(0, 1));
+
+    for (tag, initial, added) in [
+        ("empty", "", format!("{tail}{}", plain(3))),
+        ("mid-no-nl", mid, format!("{end}{}", plain(3))),
+        ("only-tail", tail, plain(3)),
+    ] {
+        let root = installed(&format!("join-grew-{tag}"));
+        write_bytes_at(&root, &f0, (plain(1) + head).as_bytes(), NOW - 300);
+        write_bytes_at(&root, &f1, initial.as_bytes(), NOW - 200);
+        let (_dir, mut conn) = store(&format!("join-grew-store-{tag}"));
+        let mut r = Reader::load(&conn, &root).unwrap();
+        r.by_evaluator(1);
+        r.relist(NOW, u64::MAX, |_, _| {
+            write_bytes_at(&root, &f1, added.as_bytes(), NOW - 100);
+        });
+        assert!(!r.more(), "{tag}");
+        let out = commit_reader(&mut conn, &mut r, NOW, true);
+        assert!(out.caught_up, "{tag}");
+        assert_eq!(evaluator(&conn).unwrap(), Some((1, true, NOW)), "{tag}");
+        let l = level(&conn, NOW).unwrap().unwrap();
+        assert_eq!(
+            (l.last_day.starts, l.last_day.lost, l.last_day.unreadable),
+            (3, 0, 0),
+            "{tag}"
+        );
+        assert_eq!(
+            offsets(&conn),
+            BTreeMap::from([
+                (f0.clone(), ((plain(1).len() + head.len()) as u64, true)),
+                (f1.clone(), ((tail.len() + plain(3).len()) as u64, false)),
+            ]),
+            "{tag}"
+        );
+    }
+
+    // With a small budget hit on the joined line: when B grew past the cut line after the look,
+    // more is true and caught_up is false until the next pass reads the following event.
+    {
+        let root = installed("join-grew-budget-more");
+        write_bytes_at(&root, &f0, head.as_bytes(), NOW - 300);
+        write_bytes_at(&root, &f1, tail.as_bytes(), NOW - 200);
+        let (_dir, mut conn) = store("join-grew-budget-more-store");
+        let mut r = Reader::load(&conn, &root).unwrap();
+        r.by_evaluator(1);
+        r.relist(NOW - 50, 1, |_, _| {
+            write_bytes_at(&root, &f1, plain(3).as_bytes(), NOW - 100);
+        });
+        assert!(r.more());
+        let out = commit_reader(&mut conn, &mut r, NOW - 50, false);
+        assert!(!out.caught_up);
+        assert_eq!(evaluator(&conn).unwrap(), Some((1, false, NOW - 50)));
+        r.relist(NOW, u64::MAX, |_, _| {});
+        assert!(!r.more());
+        let out = commit_reader(&mut conn, &mut r, NOW, true);
+        assert!(out.caught_up);
+        let l = level(&conn, NOW).unwrap().unwrap();
+        assert_eq!(
+            (l.last_day.starts, l.last_day.lost, l.last_day.unreadable),
+            (2, 0, 0)
+        );
+    }
+
+    // With a small budget hit on the joined line: when B grew only to finish the cut line's
+    // newline with no bytes after it, more stays false and caught_up is true.
+    {
+        let root = installed("join-grew-budget-end");
+        write_bytes_at(&root, &f0, head.as_bytes(), NOW - 300);
+        write_bytes_at(&root, &f1, mid.as_bytes(), NOW - 200);
+        let (_dir, mut conn) = store("join-grew-budget-end-store");
+        let mut r = Reader::load(&conn, &root).unwrap();
+        r.by_evaluator(1);
+        r.relist(NOW, 1, |_, _| {
+            write_bytes_at(&root, &f1, end.as_bytes(), NOW - 100);
+        });
+        assert!(!r.more());
+        let out = commit_reader(&mut conn, &mut r, NOW, true);
+        assert!(out.caught_up);
+        assert_eq!(evaluator(&conn).unwrap(), Some((1, true, NOW)));
+        assert_eq!(offsets(&conn)[&f1], (tail.len() as u64, false));
+    }
+}
+
+#[test]
+fn an_unreadable_file_end_tells_the_state_of_sequences_even_when_the_reader_stands_past_it() {
+    // When a kept reader already stands in a later file, counting an earlier file's trailing
+    // bytes as unreadable (without reading any whole line in that file) still opens a shadow in
+    // the state of sequences, even though the next placement reuses the later file without
+    // walking the earlier file again.
+    let rules = invented(&[rule_file(
+        "lost-seq",
+        &["a", "b"],
+        &["process.working_directory"],
+        "5s",
+    )]);
+    let s0 = seq_start(1, 10_000, &[], "/Users/example/w").line() + "\n";
+    let s1 = seq_start(2, 20_000, &[], "/Users/example/w").line() + "\n";
+    let s2 = seq_start(3, 30_000, &[], "/Users/example/w").line() + "\n";
+    let s3 = seq_start(4, 40_000, &[], "/Users/example/w").line() + "\n";
+
+    // 1. The !joined arm: A becomes over after B was already read past offset 0.
+    {
+        let root = installed("join-lost-past-unjoined");
+        let (f0, f1) = (run_file(0, 0), run_file(0, 1));
+        write_bytes_at(
+            &root,
+            &f0,
+            (s0.clone() + "{\"partial").as_bytes(),
+            NOW - 100,
+        );
+        write_bytes_at(&root, &f1, s1.as_bytes(), NOW - 200);
+        let (_dir, mut conn) = store("join-lost-past-unjoined-store");
+        let mut r = Reader::load(&conn, &root).unwrap().with_rules(rules);
+        r.relist(NOW - 80, u64::MAX, |_, _| {});
+        commit_reader(&mut conn, &mut r, NOW - 80, true);
+        // s0 is in the initial shadow; s1 (20_000 > 16_000) is clear. r now stands in f1.
+        assert_eq!(totals(&conn).unwrap()[COUNTS - 1], 1);
+        // f1 receives s2 and s3 at a newer mtime, making f0 over while f1 is already started.
+        write_bytes_at(&root, &f1, (s2.clone() + &s3).as_bytes(), NOW - 50);
+        r.relist(NOW, u64::MAX, |_, _| {});
+        commit_reader(&mut conn, &mut r, NOW, true);
+        let l = level(&conn, NOW).unwrap().unwrap();
+        assert_eq!(
+            (l.last_day.starts, l.last_day.lost, l.last_day.unreadable),
+            (4, 0, 1)
+        );
+        // s2 (at 30_000, consecutive seq 3) is shadowed by f0's unreadable end; s3 (40_000) is not.
+        assert_eq!(totals(&conn).unwrap()[COUNTS - 1], 2);
+    }
+
+    // 2. The Joined::Waiting if g.over arm: A waited on B while the reader moved on to C, then C
+    // makes B over and A+B are counted as one unreadable line while the reader already stands in C.
+    {
+        let root = installed("join-lost-past-over-waiting");
+        let (f0, f1, f2) = (run_file(0, 0), run_file(0, 1), run_file(0, 2));
+        write_bytes_at(&root, &f0, (s0 + "{\"partial").as_bytes(), NOW - 150);
+        write_bytes_at(&root, &f1, "still-writing".as_bytes(), NOW - 100);
+        write_bytes_at(&root, &f2, s1.as_bytes(), NOW - 200);
+        let (_dir, mut conn) = store("join-lost-past-over-waiting-store");
+        let mut r = Reader::load(&conn, &root).unwrap().with_rules(rules);
+        r.relist(NOW - 80, u64::MAX, |_, _| {});
+        let out = commit_reader(&mut conn, &mut r, NOW - 80, true);
+        // f0 still waits on f1 even after f2 was read in the same pass.
+        assert!(!out.caught_up);
+        assert_eq!(totals(&conn).unwrap()[COUNTS - 1], 1);
+        // f2 receives s2 and s3 at a newer mtime, making f1 over.
+        write_bytes_at(&root, &f2, (s2 + &s3).as_bytes(), NOW - 50);
+        r.relist(NOW, u64::MAX, |_, _| {});
+        let out = commit_reader(&mut conn, &mut r, NOW, true);
+        assert!(out.caught_up);
+        let l = level(&conn, NOW).unwrap().unwrap();
+        assert_eq!(
+            (l.last_day.starts, l.last_day.lost, l.last_day.unreadable),
+            (4, 0, 1)
+        );
+        assert_eq!(totals(&conn).unwrap()[COUNTS - 1], 2);
+    }
 }
