@@ -1322,45 +1322,61 @@ mod tests {
         assert!(parsed(&["--home", "/Users/example"]).is_err());
     }
 
+    fn write_stand_in(path: &Path, body: &str) {
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     /// A stand-in launchctl and a temporary home folder: the stand-in keeps whether the job is
     /// loaded in a file beside itself, and runs nothing.
     fn stand_in(dir: &Path) -> (PathBuf, PathBuf) {
         let launchctl = dir.join("launchctl");
-        fs::write(
+        write_stand_in(
             &launchctl,
-            r#"#!/bin/sh
-dir=$(dirname "$0")
+            r#"dir=$(dirname "$0")
 case "$1" in
     print) case "$2" in */*/*) [ -f "$dir/loaded" ] ;; *) true ;; esac ;;
     bootout) rm -f "$dir/loaded" ;;
     enable) true ;;
     bootstrap) cp "$3" "$dir/loaded" ;;
     *) exit 2 ;;
-esac
-"#,
-        )
-        .unwrap();
-        fs::set_permissions(&launchctl, fs::Permissions::from_mode(0o755)).unwrap();
+esac"#,
+        );
         let home = dir.join("home");
         fs::create_dir(&home).unwrap();
         (launchctl, home)
     }
 
-    /// The answer of `call`, asked again for a while when it is refused as busy. Nothing opens a
-    /// test's own home but the test, so what holds its lock then is the test's own lock of a
-    /// call before: a child that another test's thread is starting holds every descriptor of
-    /// this process until it execs, and a flock belongs to the open file. A busy refusal changes
-    /// nothing, so asking again weakens no promise.
-    fn done(mut call: impl FnMut() -> Result<v1::Service, Failed>) -> v1::Service {
-        let until = Instant::now() + Duration::from_secs(10);
+    /// Runs `call` again for a while when it is refused as busy. Nothing opens a test's own home
+    /// but the test, so what holds its lock then is the test's own lock of a call before: a child
+    /// that another test's thread is starting holds every descriptor of this process until it
+    /// execs, and a flock belongs to the open file. A busy refusal changes nothing, so asking
+    /// again weakens no promise.
+    fn settled(
+        mut call: impl FnMut() -> Result<v1::Service, Failed>,
+    ) -> Result<v1::Service, Failed> {
+        let until = Instant::now() + Duration::from_secs(30);
         loop {
             match call() {
-                Ok(m) => return m,
                 Err(f) if f.code == "busy" && Instant::now() < until => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                Err(f) => panic!("{}: {} {}", f.code, f.message, f.detail),
+                other => return other,
             }
+        }
+    }
+
+    fn done(call: impl FnMut() -> Result<v1::Service, Failed>) -> v1::Service {
+        match settled(call) {
+            Ok(m) => m,
+            Err(f) => panic!("{}: {} {}", f.code, f.message, f.detail),
+        }
+    }
+
+    fn refused(call: impl FnMut() -> Result<v1::Service, Failed>) -> Failed {
+        match settled(call) {
+            Ok(m) => panic!("expected failure, got {m:?}"),
+            Err(f) => f,
         }
     }
 
@@ -1522,19 +1538,39 @@ esac
         assert!(!root_only(&dir.join("absent")));
     }
 
-    fn fast(path: &Path) -> Launchctl<'_> {
+    /// Limits for stand-ins meant to answer or end themselves with a signal after setup: far above
+    /// what a slow runner needs, and fast on a quick machine because each call ends as soon as the
+    /// stand-in exits.
+    fn answering(path: &Path) -> Launchctl<'_> {
         Launchctl {
             path,
-            call_limit: Duration::from_secs(1),
-            bootout_limit: Duration::from_secs(1),
-            leaves_within: Duration::from_secs(2),
-            refused_leaves_within: Duration::from_secs(1),
+            call_limit: Duration::from_secs(60),
+            bootout_limit: Duration::from_secs(60),
+            leaves_within: Duration::from_secs(60),
+            refused_leaves_within: Duration::from_secs(60),
         }
     }
 
-    fn write_stand_in(path: &Path, body: &str) {
-        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    /// Short limit for a stand-in whose first call is meant to hang and hit the timeout directly,
+    /// with no setup required before it sleeps.
+    fn hanging(path: &Path) -> Launchctl<'_> {
+        Launchctl {
+            call_limit: Duration::from_millis(200),
+            bootout_limit: Duration::from_millis(200),
+            ..answering(path)
+        }
+    }
+
+    /// Holds the store's watcher lock as a live watcher does, so `on` answers without waiting
+    /// `WATCHER_WITHIN`.
+    fn watch_live(home: &Path) -> File {
+        use std::io::Write;
+        let folder = home.join(crate::STORE_FOLDER);
+        fs::create_dir_all(&folder).unwrap();
+        crate::store::open_or_make(&folder.join(crate::STORE_FILE)).unwrap();
+        let mut lock = crate::store::lock_watch(&folder).unwrap().unwrap();
+        write!(lock, "{}\nheartbeat\nready", crate::now_secs() - 1).unwrap();
+        lock
     }
 
     #[test]
@@ -1543,30 +1579,25 @@ esac
         let dir = crate::common::Scratch::new("service-job-state");
         let (launchctl, home) = stand_in(&dir);
         // Install once cleanly with a live watcher so plist, copy, and loaded marker all exist.
-        let folder = home.join(crate::STORE_FOLDER);
-        fs::create_dir_all(&folder).unwrap();
-        crate::store::open_or_make(&folder.join(crate::STORE_FILE)).unwrap();
-        let mut lock = crate::store::lock_watch(&folder).unwrap().unwrap();
-        use std::io::Write;
-        write!(lock, "{}\nheartbeat\nready", crate::now_secs() - 1).unwrap();
-        let copy = folder.join(BIN).join(PROGRAM);
+        let _watcher = watch_live(&home);
+        let copy = home.join(crate::STORE_FOLDER).join(BIN).join(PROGRAM);
         let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
-        done(|| on(&launchctl, Some(&home), |_| false));
+        done(|| on_with(answering(&launchctl), Some(&home), |_| false));
         assert!(plist.is_file() && copy.is_file() && dir.join("loaded").is_file());
 
         // Three answers of job_state: Loaded, NotLoaded (non-zero exit), Unknown (no answer).
         let job = format!("gui/501/{LABEL}");
-        assert_eq!(fast(&launchctl).job_state(&job), JobState::Loaded);
+        assert_eq!(answering(&launchctl).job_state(&job), JobState::Loaded);
         fs::remove_file(dir.join("loaded")).unwrap();
         assert!(matches!(
-            fast(&launchctl).job_state(&job),
+            answering(&launchctl).job_state(&job),
             JobState::NotLoaded(_)
         ));
         fs::write(dir.join("loaded"), "1").unwrap();
 
         // Missing binary, signaled, and timed-out print all answer Unknown (never NotLoaded).
         assert!(matches!(
-            fast(&dir.join("no-such-launchctl")).job_state(&job),
+            answering(&dir.join("no-such-launchctl")).job_state(&job),
             JobState::Unknown(_)
         ));
         let sig_tool = dir.join("launchctl-sig");
@@ -1575,24 +1606,19 @@ esac
             "case \"$1:$2\" in print:*/*/*) kill -9 $$ ;; print:*) exit 0 ;; esac",
         );
         assert!(matches!(
-            fast(&sig_tool).job_state(&job),
+            answering(&sig_tool).job_state(&job),
             JobState::Unknown(_)
         ));
         let hang_tool = dir.join("launchctl-hang");
-        write_stand_in(
-            &hang_tool,
-            "case \"$1:$2\" in print:*/*/*) exec /bin/sleep 5 ;; print:*) exit 0 ;; esac",
-        );
+        write_stand_in(&hang_tool, "exec /bin/sleep 30");
         assert!(matches!(
-            fast(&hang_tool).job_state(&job),
-            JobState::Unknown(_)
+            hanging(&hang_tool).job_state(&job),
+            JobState::Unknown(ref said) if said.contains("did not answer")
         ));
 
         // On Unknown from `print <job>`, `off` fails, says launchd did not answer and removes
         // nothing (plist, installed copy, and loaded marker all stay).
-        let err = off_with(fast(&hang_tool), Some(&home), |_| false)
-            .err()
-            .unwrap();
+        let err = refused(|| off_with(answering(&sig_tool), Some(&home), |_| false));
         assert_eq!(err.code, "launchd_no_answer");
         assert!(
             err.message.contains("launchd did not answer")
@@ -1606,9 +1632,7 @@ esac
 
         // Same for `on` when `print <job>` does not answer: does not skip stop, does not remove
         // an earlier copy (even with in_place = true), and does not call bootstrap.
-        let err = on_with(fast(&sig_tool), Some(&home), |_| true)
-            .err()
-            .unwrap();
+        let err = refused(|| on_with(answering(&sig_tool), Some(&home), |_| true));
         assert_eq!(err.code, "launchd_no_answer");
         assert!(
             err.message.contains("launchd did not answer")
@@ -1622,17 +1646,14 @@ esac
 
         // When `print <domain>` does not answer, both `on` and `off` refuse with launchd_no_answer.
         let hang_domain = dir.join("launchctl-hang-domain");
-        write_stand_in(&hang_domain, "exec /bin/sleep 5");
+        write_stand_in(&hang_domain, "exec /bin/sleep 30");
         for err in [
-            on_with(fast(&hang_domain), Some(&home), |_| false)
-                .err()
-                .unwrap(),
-            off_with(fast(&hang_domain), Some(&home), |_| false)
-                .err()
-                .unwrap(),
+            refused(|| on_with(hanging(&hang_domain), Some(&home), |_| false)),
+            refused(|| off_with(hanging(&hang_domain), Some(&home), |_| false)),
         ] {
             assert_eq!(err.code, "launchd_no_answer");
             assert!(err.message.contains("launchd did not answer"));
+            assert!(err.detail.contains("did not answer"), "{}", err.detail);
         }
         assert!(plist.is_file() && copy.is_file() && dir.join("loaded").is_file());
     }
@@ -1642,15 +1663,10 @@ esac
      {
         let dir = crate::common::Scratch::new("service-no-answer-outcome");
         let (launchctl, home) = stand_in(&dir);
-        let folder = home.join(crate::STORE_FOLDER);
-        fs::create_dir_all(&folder).unwrap();
-        crate::store::open_or_make(&folder.join(crate::STORE_FILE)).unwrap();
-        let mut lock = crate::store::lock_watch(&folder).unwrap().unwrap();
-        use std::io::Write;
-        write!(lock, "{}\nheartbeat\nready", crate::now_secs() - 1).unwrap();
-        let copy = folder.join(BIN).join(PROGRAM);
+        let _watcher = watch_live(&home);
+        let copy = home.join(crate::STORE_FOLDER).join(BIN).join(PROGRAM);
         let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
-        done(|| on(&launchctl, Some(&home), |_| false));
+        done(|| on_with(answering(&launchctl), Some(&home), |_| false));
 
         // 1. bootout does not answer; follow-up print says: Loaded or Unknown.
         for (mode, want_on, want_off) in [
@@ -1673,7 +1689,7 @@ esac
                          fi\n\
                          exit 0 ;;\n\
                        print:*) exit 0 ;;\n\
-                       bootout:*) : > '{}/bootout-seen'; exec /bin/sleep 5 ;;\n\
+                       bootout:*) : > '{}/bootout-seen'; kill -9 $$ ;;\n\
                        *) exit 0 ;;\n\
                      esac",
                     calls.display(),
@@ -1682,7 +1698,7 @@ esac
                 ),
             );
             let _ = fs::remove_file(dir.join("bootout-seen"));
-            let err_off = off_with(fast(&fake), Some(&home), |_| false).err().unwrap();
+            let err_off = refused(|| off_with(answering(&fake), Some(&home), |_| false));
             assert_eq!(err_off.code, "stop_failed");
             assert!(
                 err_off.message.contains(want_off),
@@ -1708,7 +1724,7 @@ esac
 
             let _ = fs::remove_file(dir.join("bootout-seen"));
             let _ = fs::remove_file(&calls);
-            let err_on = on_with(fast(&fake), Some(&home), |_| false).err().unwrap();
+            let err_on = refused(|| on_with(answering(&fake), Some(&home), |_| false));
             assert_eq!(err_on.code, "stop_failed");
             assert!(
                 err_on.message.contains(want_on),
@@ -1748,9 +1764,7 @@ esac
             ),
         );
         let _ = fs::remove_file(dir.join("bootout-done"));
-        let err_off = off_with(fast(&print_dies), Some(&home), |_| false)
-            .err()
-            .unwrap();
+        let err_off = refused(|| off_with(answering(&print_dies), Some(&home), |_| false));
         assert_eq!(err_off.code, "stop_failed");
         assert!(
             err_off.message.contains("may still be loaded"),
@@ -1759,9 +1773,7 @@ esac
         );
         assert!(plist.is_file() && copy.is_file());
         let _ = fs::remove_file(dir.join("bootout-done"));
-        let err_on = on_with(fast(&print_dies), Some(&home), |_| false)
-            .err()
-            .unwrap();
+        let err_on = refused(|| on_with(answering(&print_dies), Some(&home), |_| false));
         assert_eq!(err_on.code, "stop_failed");
         assert!(
             err_on.message.contains("may still be loaded"),
@@ -1791,20 +1803,21 @@ esac
                          exit 1 ;;\n\
                        print:*) exit 0 ;;\n\
                        enable:*) exit 0 ;;\n\
-                       bootstrap:*) : > '{0}/boot-seen'; exec /bin/sleep 5 ;;\n\
+                       bootstrap:*) : > '{0}/boot-seen'; kill -9 $$ ;;\n\
                      esac",
                     dir.display(),
                     calls.display(),
                 ),
             );
             let _ = fs::remove_file(dir.join("boot-seen"));
-            let err = on_with(fast(&fake), Some(&home), |_| false).err().unwrap();
+            let err = refused(|| on_with(answering(&fake), Some(&home), |_| false));
             assert_eq!(err.code, "not_loaded");
             assert!(err.message.contains(want), "{mode}: {}", err.message);
             assert!(!err.message.contains("was told"), "{mode}: {}", err.message);
             if mode == "not_loaded" {
                 assert!(
-                    err.detail.contains("did not answer"),
+                    err.detail.contains("ended by signal 9")
+                        && !err.detail.contains("could not find service"),
                     "expected bootstrap detail, got: {}",
                     err.detail
                 );
@@ -1826,9 +1839,7 @@ esac
             &enable_hang,
             "case \"$1:$2\" in print:*/*/*) exit 1 ;; print:*) exit 0 ;; enable:*) kill -9 $$ ;; esac",
         );
-        let err = on_with(fast(&enable_hang), Some(&home), |_| false)
-            .err()
-            .unwrap();
+        let err = refused(|| on_with(answering(&enable_hang), Some(&home), |_| false));
         assert_eq!(err.code, "not_loaded");
         assert!(
             err.message.contains("launchd did not answer"),
@@ -1851,15 +1862,27 @@ esac
                 dir.display(),
             ),
         );
-        let err = on_with(fast(&confirm_hang), Some(&home), |_| false)
-            .err()
-            .unwrap();
+        let err = refused(|| on_with(answering(&confirm_hang), Some(&home), |_| false));
         assert_eq!(err.code, "not_loaded");
         assert!(err.message.contains("may be loaded"), "{}", err.message);
 
-        // 5. Bootout limit arithmetic (20 s ExitTimeOut + 10 s margin = 30 s) and `stop` waiting
-        // across multiple polls until the job leaves.
+        // 5. Bootout limit arithmetic (20 s ExitTimeOut + 10 s margin = 30 s), `bootout` hitting
+        // `bootout_limit`, and `stop` waiting across multiple polls until the job leaves.
         assert_eq!(BOOTOUT_LIMIT, Duration::from_secs(30));
+        let bootout_hang = dir.join("launchctl-bootout-hang");
+        write_stand_in(
+            &bootout_hang,
+            "case \"$1\" in bootout) exec /bin/sleep 30 ;; print) exit 0 ;; esac",
+        );
+        let bootout_short = Launchctl {
+            bootout_limit: Duration::from_millis(200),
+            ..answering(&bootout_hang)
+        };
+        assert!(matches!(
+            stop(bootout_short, &format!("gui/501/{LABEL}")),
+            Err(StopFailed::BootoutNoAnswer { bootout, print_no_answer: None })
+                if bootout.contains("did not answer")
+        ));
         let delayed = dir.join("launchctl-delayed");
         write_stand_in(
             &delayed,
@@ -1874,25 +1897,20 @@ esac
                 dir.display(),
             ),
         );
-        assert!(stop(fast(&delayed), &format!("gui/501/{LABEL}")).is_ok());
+        assert!(stop(answering(&delayed), &format!("gui/501/{LABEL}")).is_ok());
     }
 
     #[test]
     fn a_bootout_that_does_not_answer_succeeds_when_the_follow_up_print_finds_the_job_gone() {
         let dir = crate::common::Scratch::new("service-bootout-no-answer-gone");
         let (launchctl, home) = stand_in(&dir);
-        let folder = home.join(crate::STORE_FOLDER);
-        fs::create_dir_all(&folder).unwrap();
-        crate::store::open_or_make(&folder.join(crate::STORE_FILE)).unwrap();
-        let mut lock = crate::store::lock_watch(&folder).unwrap().unwrap();
-        use std::io::Write;
-        write!(lock, "{}\nheartbeat\nready", crate::now_secs() - 1).unwrap();
-        let copy = folder.join(BIN).join(PROGRAM);
+        let _watcher = watch_live(&home);
+        let copy = home.join(crate::STORE_FOLDER).join(BIN).join(PROGRAM);
         let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
-        done(|| on(&launchctl, Some(&home), |_| false));
+        done(|| on_with(answering(&launchctl), Some(&home), |_| false));
 
-        // bootout hangs (timed out by fast()), while removing the loaded marker; the one
-        // follow-up print sees NotLoaded and treats the job as gone.
+        // bootout removes the loaded marker and then stops answering; the one follow-up print sees
+        // NotLoaded and treats the job as gone.
         let calls = dir.join("calls");
         let fake = dir.join("launchctl-bootout-gone");
         write_stand_in(
@@ -1902,7 +1920,7 @@ esac
                  case \"$1:$2\" in\n\
                    print:*/*/*) [ -f '{0}/loaded' ] ;;\n\
                    print:*) exit 0 ;;\n\
-                   bootout:*) rm -f '{0}/loaded'; exec /bin/sleep 5 ;;\n\
+                   bootout:*) rm -f '{0}/loaded'; kill -9 $$ ;;\n\
                    enable:*) exit 0 ;;\n\
                    bootstrap:*) cp \"$3\" '{0}/loaded' ;;\n\
                  esac",
@@ -1912,7 +1930,7 @@ esac
         );
 
         // `on` continues past the silent bootout, reloads the job, and succeeds.
-        let m = done(|| on_with(fast(&fake), Some(&home), |_| false));
+        let m = done(|| on_with(answering(&fake), Some(&home), |_| false));
         assert!(m.installed && m.loaded && m.replaced);
         assert!(dir.join("loaded").is_file());
         // print domain, print job (loaded), bootout, print job (gone), enable, bootstrap, print job (loaded).
@@ -1921,7 +1939,7 @@ esac
 
         // `off` continues past the silent bootout, removes plist and copy, and succeeds.
         let _ = fs::remove_file(&calls);
-        let m = done(|| off_with(fast(&fake), Some(&home), |_| false));
+        let m = done(|| off_with(answering(&fake), Some(&home), |_| false));
         assert!(!m.installed && !m.loaded);
         assert!(!plist.exists() && !copy.exists() && !dir.join("loaded").exists());
         // print domain, print job (loaded), bootout, print job (gone).
@@ -1933,15 +1951,10 @@ esac
     fn a_bootstrap_that_does_not_answer_succeeds_when_the_job_state_check_finds_it_loaded() {
         let dir = crate::common::Scratch::new("service-bootstrap-no-answer-loaded");
         let (_, home) = stand_in(&dir);
-        let folder = home.join(crate::STORE_FOLDER);
-        fs::create_dir_all(&folder).unwrap();
-        crate::store::open_or_make(&folder.join(crate::STORE_FILE)).unwrap();
-        let mut lock = crate::store::lock_watch(&folder).unwrap().unwrap();
-        use std::io::Write;
-        write!(lock, "{}\nheartbeat\nready", crate::now_secs() - 1).unwrap();
+        let _watcher = watch_live(&home);
 
-        // bootstrap loads the job and then hangs past the limit; `on` goes straight to the
-        // job_state check that already follows bootstrap, sees Loaded, and succeeds.
+        // bootstrap loads the job and then stops answering; `on` goes straight to the job_state
+        // check that already follows bootstrap, sees Loaded, and succeeds.
         let calls = dir.join("calls");
         let fake = dir.join("launchctl-bootstrap-loaded");
         write_stand_in(
@@ -1952,14 +1965,14 @@ esac
                    print:*/*/*) [ -f '{0}/loaded' ] ;;\n\
                    print:*) exit 0 ;;\n\
                    enable:*) exit 0 ;;\n\
-                   bootstrap:*) cp \"$3\" '{0}/loaded'; exec /bin/sleep 5 ;;\n\
+                   bootstrap:*) cp \"$3\" '{0}/loaded'; kill -9 $$ ;;\n\
                  esac",
                 dir.display(),
                 calls.display(),
             ),
         );
 
-        let m = done(|| on_with(fast(&fake), Some(&home), |_| false));
+        let m = done(|| on_with(answering(&fake), Some(&home), |_| false));
         assert!(m.installed && m.loaded);
         assert!(dir.join("loaded").is_file());
         // print domain, print job (not loaded), enable, bootstrap, print job (once, loaded).
