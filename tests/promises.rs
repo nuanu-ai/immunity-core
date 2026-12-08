@@ -10147,7 +10147,12 @@ fn the_report_line_and_status_json_say_the_same_numbers_and_run_json_is_that_ans
     for v in [&mut ran, &mut after] {
         let generated_at = v.as_object_mut().unwrap().remove("answered_at").unwrap();
         // Each answer ends its event histograms at its own generation time.
-        for histogram in ["program_starts_by_hour", "program_starts_by_minute"] {
+        for histogram in [
+            "program_starts_by_hour",
+            "program_starts_by_minute",
+            "events_by_hour",
+            "events_by_minute",
+        ] {
             let ends_at = v["event_level"][histogram]
                 .as_object_mut()
                 .unwrap()
@@ -14151,8 +14156,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         "{quiet_summary}"
     );
     assert!(
-        quiet_summary
-            .contains("<p class=\"first\"><strong>Program starts: not installed.</strong>")
+        quiet_summary.contains("<p class=\"first\"><strong>Events: not installed.</strong>")
             && quiet_summary.contains(" No rule is watching now.</p>"),
         "{quiet_summary}"
     );
@@ -14323,10 +14327,10 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     let earlier =
         "<p class=\"first note\">The collector installed here is an earlier one and does not keep ";
     assert!(
-        top.contains("<span class=\"n\" data-live=\"last_day\">4</span> program starts")
+        top.contains("<span class=\"n\" data-live=\"last_day\">4</span> events")
             && top.contains("<span data-live=\"lost\">0</span> lost in the last day")
             && first.contains(earlier)
-            && first.contains("<p class=\"first\" data-live=\"lostline\" hidden>Program starts lost in the last day: <span data-live=\"lost\">0</span>.")
+            && first.contains("<p class=\"first\" data-live=\"lostline\" hidden>Events lost in the last day: <span data-live=\"lost\">0</span>.")
             && !first.contains("restart"),
         "{first}"
     );
@@ -14382,7 +14386,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     assert!(
         top.contains("data-live=\"last_day\">5</span>")
             && top.contains("data-lost=\"yes\"")
-            && second.contains("<p class=\"first\" data-live=\"lostline\">Program starts lost in the last day: <span data-live=\"lost\">some</span>. <span data-live=\"lost-note\">The collector restarted once; ")
+            && second.contains("<p class=\"first\" data-live=\"lostline\">Events lost in the last day: <span data-live=\"lost\">some</span>. <span data-live=\"lost-note\">The collector restarted once; ")
             && second.contains("The collector installed here is an earlier one"),
         "{second}"
     );
@@ -14425,12 +14429,14 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     assert!(page.contains(&told), "{page}");
     assert!(!page.contains(unwatched), "{page}");
     let summary = section(&pages[0].1, "as-it-happens");
+    let top = section(&pages[0].1, "this-mac");
     assert!(
-        summary.contains(&format!("data-live=\"watching\">{evaluated_n}</span>"))
+        top.contains("<span class=\"n\" data-live=\"last_day\">7</span> events")
+            && summary.contains(&format!("data-live=\"watching\">{evaluated_n}</span>"))
             && summary.contains(
                 "<span class=\"ss\" data-live=\"files\">1 file event checked in the last day</span>"
             ),
-        "{summary}"
+        "{top}\n{summary}"
     );
 }
 

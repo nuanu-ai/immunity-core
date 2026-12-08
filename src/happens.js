@@ -1,6 +1,6 @@
 // "As it happens", alive while the page is open: `src/happens.rs` says what it promises.
 //
-// A running watcher writes view/live.js after every reading of program starts: one object of
+// A running watcher writes view/live.js after every reading of events: one object of
 // numbers, rule ids and fixed words, never text from an event or a rule. This loads it again
 // every ten seconds, as a script because a browser refuses to fetch a local file, and redraws
 // the numbers in place: the chart at the top of the page, its line through each hour's and each
@@ -174,7 +174,7 @@
         var end = Number(svg.getAttribute("data-ends")) - (n - 1 - k) * step;
         read.firstChild.textContent = num(c[k]);
         read.lastChild.textContent =
-          (c[k] === 1 ? " program start · " : " program starts · ") +
+          (c[k] === 1 ? " event · " : " events · ") +
           hhmm(end - step) + "–" + hhmm(end) + " UTC";
         chart.setAttribute("data-scrub", "yes");
       }
@@ -234,7 +234,7 @@
     var note = set(
       "moved",
       moved
-        ? "Program starts are " + live.state_words +
+        ? "Events are " + live.state_words +
             " now. The rest of this section is as the page was made; open it again from the app."
         : ""
     );

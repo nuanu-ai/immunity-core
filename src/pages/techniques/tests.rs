@@ -151,7 +151,7 @@ fn only_watched_or_active_techniques_are_drawn_in_mitres_tactic_order() {
     );
     assert!(!empty_page.contains("<ul class=\"tql\">"));
     assert!(!empty_page.contains("<div class=\"tqp\""));
-    assert!(empty_page.contains("Program starts: not installed."));
+    assert!(empty_page.contains("Events: not installed."));
     // MITRE's file as made: the matrix's order, and a name for every technique drawn.
     let a = attack();
     assert_eq!(a.release, "v20.1");
@@ -389,7 +389,7 @@ fn while_no_published_rule_watches_one_line_says_so_in_the_status_s_words_above_
     // the rules watch but gives no level, no published rule is drawn as watching.
     let a = with_findings(Vec::new(), BTreeMap::new(), None);
     let off = section_for(None, &a);
-    let line = off.find("<p class=\"tqo\"><strong>Program starts: not looked for yet.</strong>");
+    let line = off.find("<p class=\"tqo\"><strong>Events: not looked for yet.</strong>");
     assert!(
         line.unwrap() < off.find("<div class=\"tqg\">").unwrap(),
         "{off}"
@@ -422,7 +422,7 @@ fn while_no_published_rule_watches_one_line_says_so_in_the_status_s_words_above_
     let mut named = String::new();
     section(&mut named, &r, &a).unwrap();
     assert!(
-        named.contains("<strong>Program starts: not installed.</strong>"),
+        named.contains("<strong>Events: not installed.</strong>"),
         "{named}"
     );
 }

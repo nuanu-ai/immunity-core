@@ -402,7 +402,7 @@ pub(crate) fn draw(out: &mut String, known: &BTreeMap<&str, Known<'_>>, ctx: &Co
     if let Some(state) = ctx.off {
         writeln!(
             out,
-            "<p class=\"tqo\"><strong>Program starts: {}.</strong> No published rule is watching now, so only techniques Immunity Core's own rules watch, recent matches or open findings are shown.</p>",
+            "<p class=\"tqo\"><strong>Events: {}.</strong> No published rule is watching now, so only techniques Immunity Core's own rules watch, recent matches or open findings are shown.</p>",
             esc(state)
         )?;
     }

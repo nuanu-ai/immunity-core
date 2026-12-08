@@ -199,6 +199,8 @@ pub(crate) fn level(last_day: Tally) -> Level {
         matches_last_week: BTreeMap::new(),
         starts_by_hour: Series::default(),
         starts_by_minute: Series::default(),
+        events_by_hour: Series::default(),
+        events_by_minute: Series::default(),
         files: crate::events::Files::default(),
         arrivals: Default::default(),
         cap: None,
@@ -251,37 +253,50 @@ fn rules_watching_now_is_the_status_s_number_leaving_out_a_rule_that_reads_what_
 }
 
 #[test]
-fn lost_reads_zero_only_when_every_start_of_the_day_was_read() {
-    // "0 lost" is calm. A restart of the collector, a line that could not be read or an
-    // hour deleted before it was read lose starts nobody counted: never zero, and the line
-    // that says it is shown.
-    let big = |t: Tally| {
+fn lost_reads_zero_only_when_every_event_of_the_day_was_read() {
+    // "0 lost" is calm. A restart of the collector, an unreadable line or file event, or a file
+    // deleted before it was read lose events nobody counted: never zero, and the line that says
+    // it is shown.
+    let big = |t: Tally, f: crate::events::FileTally| {
+        let mut l = level(t);
+        l.files.last_day = f;
         let mut out = String::new();
-        lost(&mut out, &crate::events::message(&level(t))).unwrap();
+        lost(&mut out, &crate::events::message(&l)).unwrap();
         let hidden = out.contains("<p class=\"first\" data-live=\"lostline\" hidden>");
+        assert!(
+            out.contains("Events lost in the last day: <span data-live=\"lost\">"),
+            "{out}"
+        );
         let tag = "<span data-live=\"lost\">";
         let at = out.find(tag).unwrap() + tag.len();
         let said = out[at..at + out[at..].find('<').unwrap()].to_string();
         assert_eq!(hidden, said == "0", "{out}");
+        assert_eq!(live(Some(&l), 0, None)["lost"], said);
         said
     };
-    assert_eq!(big(Tally::default()), "0");
+    let no_files = crate::events::FileTally::default;
+    assert_eq!(big(Tally::default(), no_files()), "0");
     let restart = Tally {
         unknown_gaps: 1,
         ..Tally::default()
     };
-    assert_eq!(big(restart), "some");
+    assert_eq!(big(restart, no_files()), "some");
+    let unreadable = Tally {
+        unreadable: 1,
+        ..Tally::default()
+    };
+    assert_eq!(big(unreadable, no_files()), "some");
     let deleted = Tally {
         removed_unread: 1,
         ..Tally::default()
     };
-    assert_eq!(big(deleted), "some");
+    assert_eq!(big(deleted, no_files()), "some");
     let both = Tally {
         lost: 1_204,
         unknown_gaps: 1,
         ..Tally::default()
     };
-    assert_eq!(big(both), "1,204+");
+    assert_eq!(big(both, no_files()), "1,204+");
     // Files the cap deleted after they were read lost nothing: neither a loss nor an
     // unknown one.
     let counted = Tally {
@@ -289,12 +304,39 @@ fn lost_reads_zero_only_when_every_start_of_the_day_was_read() {
         removed_cap: 3,
         ..Tally::default()
     };
-    assert_eq!(big(counted), "12");
+    assert_eq!(big(counted, no_files()), "12");
     let capped = Tally {
         removed_cap: 3,
         ..Tally::default()
     };
-    assert_eq!(big(capped), "0");
+    assert_eq!(big(capped, no_files()), "0");
+    // Losses of file events count alongside losses of program starts, and unknown or unreadable
+    // file events never read as "0".
+    let file_lost = crate::events::FileTally {
+        lost: 5,
+        ..no_files()
+    };
+    assert_eq!(big(Tally::default(), file_lost.clone()), "5");
+    assert_eq!(
+        big(
+            Tally {
+                lost: 12,
+                ..Tally::default()
+            },
+            file_lost
+        ),
+        "17"
+    );
+    let file_restart = crate::events::FileTally {
+        unknown_gaps: 1,
+        ..no_files()
+    };
+    assert_eq!(big(Tally::default(), file_restart), "some");
+    let file_unreadable = crate::events::FileTally {
+        unreadable: 2,
+        ..no_files()
+    };
+    assert_eq!(big(Tally::default(), file_unreadable), "some");
 }
 
 #[test]
@@ -321,8 +363,8 @@ fn charted(hours: Option<Vec<u64>>, minutes: Option<Vec<u64>>, t: Tally) -> v1::
         counts,
     };
     let mut l = crate::events::message(&level(t));
-    l.program_starts_by_hour = hours.map(|c| series(3600, c));
-    l.program_starts_by_minute = minutes.map(|c| series(60, c));
+    l.events_by_hour = hours.map(|c| series(3600, c));
+    l.events_by_minute = minutes.map(|c| series(60, c));
     v1::Status {
         event_level: Some(l),
         rules: Some(v1::RulesNow {
@@ -438,9 +480,7 @@ fn a_range_with_no_counts_or_with_losses_is_said_so_and_never_drawn_as_none() {
             "{page}"
         );
         assert!(
-            page.contains(
-                "<p class=\"none\">No counts of program starts for the last 60 minutes.</p>"
-            ),
+            page.contains("<p class=\"none\">No counts of events for the last 60 minutes.</p>"),
             "{page}"
         );
     }
@@ -468,7 +508,7 @@ fn a_range_with_no_counts_or_with_losses_is_said_so_and_never_drawn_as_none() {
     let not_yet = drawn(&off);
     assert!(
         !not_yet.contains("<svg")
-            && not_yet.contains("Program starts: not looked for yet. No rule is watching now."),
+            && not_yet.contains("Events: not looked for yet. No rule is watching now."),
         "{not_yet}"
     );
     off.event_level.as_mut().unwrap().in_words = Some(v1::EventLevelWords {
@@ -486,11 +526,148 @@ fn a_range_with_no_counts_or_with_losses_is_said_so_and_never_drawn_as_none() {
     )
     .unwrap();
     assert!(
-        drawn(&off).contains("Program starts: not installed. No rule is watching now.")
+        drawn(&off).contains("Events: not installed. No rule is watching now.")
             && section.contains(
-                "<strong>Program starts: not installed.</strong> The collector is not installed. No rule is watching now."
+                "<strong>Events: not installed.</strong> The collector is not installed. No rule is watching now."
             ),
         "{section}"
+    );
+}
+
+#[test]
+fn the_chart_and_live_file_count_program_starts_plus_file_events_and_agree() {
+    // The page as written and the page redrawn from `view/live.js` show the same totals, series
+    // and lost count for the same moment: program starts plus file events.
+    let mut l = all_arriving();
+    l.last_day = Tally {
+        starts: 1_200,
+        lost: 2,
+        ..Tally::default()
+    };
+    l.files.last_day = crate::events::FileTally {
+        files: 3_400,
+        lost: 5,
+        ..Default::default()
+    };
+    let mut starts_h = vec![0; events::HOURS];
+    starts_h[23] = 1_200;
+    let mut events_h = vec![0; events::HOURS];
+    (events_h[0], events_h[23]) = (400, 4_200);
+    let mut starts_m = vec![0; events::MINUTES];
+    starts_m[59] = 10;
+    let mut events_m = vec![0; events::MINUTES];
+    (events_m[0], events_m[59]) = (25, 45);
+    l.starts_by_hour = Series {
+        ends_at: 1_791_000_000,
+        step: 3600,
+        counts: starts_h,
+    };
+    l.events_by_hour = Series {
+        ends_at: 1_791_000_000,
+        step: 3600,
+        counts: events_h.clone(),
+    };
+    l.starts_by_minute = Series {
+        ends_at: 1_791_000_000,
+        step: 60,
+        counts: starts_m,
+    };
+    l.events_by_minute = Series {
+        ends_at: 1_791_000_000,
+        step: 60,
+        counts: events_m.clone(),
+    };
+    let status = v1::Status {
+        event_level: Some(crate::events::message(&l)),
+        rules: Some(v1::RulesNow {
+            watching: Some(true),
+            file_events_collected: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut page = String::new();
+    chart(&mut page, &status).unwrap();
+    assert!(
+        page.contains("<span class=\"n\" data-live=\"last_day\">4,600</span> events")
+            && page.contains("<span class=\"n\" data-live=\"last_hour\">70</span> events")
+            && page.contains("data-lost=\"yes\"")
+            && page.contains("<span data-live=\"lost\">7</span> lost in the last day")
+            && page.contains(
+                "aria-label=\"Events by hour over the last 24 hours; the most in one hour: 4,200\""
+            )
+            && page.contains(
+                "aria-label=\"Events by minute over the last 60 minutes; the most in one minute: 45\""
+            ),
+        "{page}"
+    );
+    let eh: Vec<u64> = events_h.iter().map(|c| *c as u64).collect();
+    let em: Vec<u64> = events_m.iter().map(|c| *c as u64).collect();
+    assert!(
+        page.contains(&format!(
+            "<polyline class=\"line\" points=\"{}\"",
+            written(&eh)
+        )) && page.contains(&format!(
+            "<polyline class=\"line\" points=\"{}\"",
+            written(&em)
+        )),
+        "{page}"
+    );
+
+    let v = live(Some(&l), 1_791_000_000, None);
+    assert_eq!(v["last_day"], 4_600);
+    assert_eq!(v["last_hour"], 70);
+    assert_eq!(v["lost"], "7");
+    assert_eq!(v["by_hour"]["counts"], serde_json::json!(events_h));
+    assert_eq!(v["by_minute"]["counts"], serde_json::json!(events_m));
+}
+
+#[test]
+fn as_it_happens_says_every_event_in_its_subtitle_and_under_rules_watching_now() {
+    // Rules check both program starts and file events, so "As it happens" says "every event";
+    // where the collector records program starts only, that note stays exact.
+    let status_with = |file_events_collected: bool| v1::Status {
+        event_level: Some(crate::events::message(&all_arriving())),
+        rules: Some(v1::RulesNow {
+            watching: Some(true),
+            watching_rules: Some(42),
+            file_rules: 15,
+            file_events_collected: Some(file_events_collected),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut both = String::new();
+    draw(
+        &mut both,
+        &status_with(true),
+        &v1::Rules::default(),
+        &v1::Findings::default(),
+        0,
+    )
+    .unwrap();
+    assert!(
+        both.contains("<span class=\"n\">every event, checked against published rules</span>")
+            && both.contains(
+                "<span class=\"ss\" data-live=\"watching-note\">published rules, each checking every event</span>"
+            )
+            && !both.contains("program start"),
+        "{both}"
+    );
+    let mut starts_only = String::new();
+    draw(
+        &mut starts_only,
+        &status_with(false),
+        &v1::Rules::default(),
+        &v1::Findings::default(),
+        0,
+    )
+    .unwrap();
+    assert!(
+        starts_only.contains(
+            "15 for files created or renamed do not watch: the collector here records program starts only"
+        ),
+        "{starts_only}"
     );
 }
 
@@ -579,7 +756,7 @@ fn running_live() -> Value {
         unknown_gaps: 2,
         ..Tally::default()
     });
-    l.starts_by_hour = Series {
+    l.events_by_hour = Series {
         ends_at: 1_791_000_000,
         step: 3600,
         counts: vec![0; events::HOURS],
@@ -659,7 +836,7 @@ fn a_page_made_while_the_level_ran_never_shows_its_numbers_as_current_once_it_st
     let page = page_after(events::RUNNING, Some(live(Some(&l), 0, None)), 5);
     assert_eq!(
         page["moved"],
-        serde_json::json!({ "text": "Program starts are refused by macOS now. The rest of this section is as the page was made; open it again from the app.", "hidden": false }),
+        serde_json::json!({ "text": "Events are refused by macOS now. The rest of this section is as the page was made; open it again from the app.", "hidden": false }),
         "{page}"
     );
     assert!(page.get("last_day").is_none(), "{page}");
@@ -718,7 +895,7 @@ querySelectorAll: function () {{ return []; }},
 addEventListener: function (t, f) {{ this.on[t] = f; }} }};
 }}
 var svg = el({{ "data-series": "by_hour", "data-ends": "1791000000", "data-step": "3600",
-  "data-counts": "{counts}", "aria-label": "Program starts by hour over the last 24 hours; the most in one hour: 9" }});
+  "data-counts": "{counts}", "aria-label": "Events by hour over the last 24 hours; the most in one hour: 9" }});
 svg.kids[".line"] = el(); svg.kids[".area"] = el();
 var plot = el(), chart = el({{ "data-lost": "no" }}), read = el();
 read.firstChild = el(); read.lastChild = el();
@@ -775,7 +952,7 @@ fn the_script_draws_the_chart_from_the_watcher_s_file_through_the_same_points_th
     let counts: Vec<i64> = (0..events::HOURS as i64)
         .map(|i| (i * 37) % 11 * 1_000)
         .collect();
-    l.starts_by_hour = Series {
+    l.events_by_hour = Series {
         ends_at: 1_791_000_000,
         step: 3600,
         counts: counts.clone(),
@@ -790,7 +967,7 @@ fn the_script_draws_the_chart_from_the_watcher_s_file_through_the_same_points_th
     );
     assert_eq!(
         v["label"],
-        "Program starts by hour over the last 24 hours; the most in one hour: 10,000"
+        "Events by hour over the last 24 hours; the most in one hour: 10,000"
     );
     // Lost program starts dash the line.
     assert_eq!(v["lost"], "yes", "{v}");
@@ -804,15 +981,12 @@ fn the_pointer_reads_out_the_count_under_it_with_the_hour_it_was_counted_in() {
     let mut counts = vec![5; 24];
     (counts[0], counts[12], counts[23]) = (1, 1_234_567, 2);
     let v = chart_after(&counts, Some(0.0), None);
-    assert_eq!(v["read"], "1 program start · 04:00–05:00 UTC", "{v}");
+    assert_eq!(v["read"], "1 event · 04:00–05:00 UTC", "{v}");
     assert_eq!((&v["scrub"], &v["line"]), (&"yes".into(), &"0.00%".into()));
     let v = chart_after(&counts, Some(0.51), None);
-    assert_eq!(
-        v["read"], "1,234,567 program starts · 16:00–17:00 UTC",
-        "{v}"
-    );
+    assert_eq!(v["read"], "1,234,567 events · 16:00–17:00 UTC", "{v}");
     let v = chart_after(&counts, Some(1.2), None);
-    assert_eq!(v["read"], "2 program starts · 03:00–04:00 UTC", "{v}");
+    assert_eq!(v["read"], "2 events · 03:00–04:00 UTC", "{v}");
     assert_eq!(v["line"], "100.00%");
     // Without a file, the line is the page's own.
     assert_eq!(v["points"], Value::Null);
