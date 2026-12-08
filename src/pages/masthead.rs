@@ -182,24 +182,24 @@ pub(crate) struct Band {
 
 /// What the band says under its headline, as the default status decides it for the message
 /// (`overview::told`), and nothing of its own. The state is on the line under the headline. Each
-/// fault the text lists is placed by what it is about (`overview::Of`), one rule for every one:
-/// - a fault of Immunity Core's own work (a check that did not finish, a watcher that is off or
-///   a failure of it that stands, an answer that is not fresh) stays in the band as it was, a
-///   line of its own, `!` and the text's words, what its source said and its command;
+/// condition the text lists is placed by what it is about (`overview::Of`), one rule for every one:
+/// - Immunity Core's own work (a check that did not finish, a watcher that is off or starting or
+///   a failure of it that stands, the evaluator behind, an answer that is not fresh) stays in the
+///   band as a line of its own, `!` while standing and `…` while passing, with the text's words,
+///   what its source said and its command;
 /// - a reading that failed (a cause the status calls a fault, the event level and what it lost,
-///   a download) is counted on one line, `!` and a link to "Could not be read", which tells each
-///   whole (`not_read::line`): as many as the things it is about, a cause of a hundred servers a
-///   hundred, with how many of them the person can fix.
+///   a download) is counted on one line, `!` while any item stands and `…` when every item passes,
+///   and a link to "Could not be read", which tells each whole (`not_read::line`): as many as the
+///   things it is about, a cause of a hundred servers a hundred, with how many of them the person
+///   can fix.
 ///
-/// So the band says less than the text of nothing and reads no calmer than a line for each: every
-/// state and fault of its own work in its words, every reading that failed in the count, each
-/// under the mark and in the ink a fault had.
+/// So the band says less than the text of nothing and reads no calmer than a line for each.
 pub(crate) fn band(r: &v1::Status) -> Band {
     let told = crate::overview::told(r, &TERMINAL);
     let state = (told.state.as_ref()).map(|(w, c)| fault_html(w, None, "", *c));
     // Only a cause carries advice (`overview::cause_fault`), and a cause is never a state.
     let faults = (told.faults.iter())
-        .filter(|f| f.about() == Of::State || (f.about() == Of::Reading && f.is_activity()))
+        .filter(|f| f.about() == Of::State)
         .map(|f| {
             let (words, said, tail, c, _) = f.parts();
             let said = said.map(|s| (s, f.said_is_ours()));

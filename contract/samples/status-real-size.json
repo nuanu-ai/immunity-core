@@ -47,30 +47,30 @@
     },
     {
       "because": "coverage",
-      "course": "passing",
+      "course": "standing",
       "not_covered_id": "could-not-read",
       "reason": "not_read",
-      "recovery": "check_now",
+      "recovery": null,
       "said_text": null,
       "since_at": null,
       "words": "1 thing could not be read at the last check"
     },
     {
       "because": "not_covered",
-      "course": "passing",
+      "course": "standing",
       "not_covered_id": "vulnerability-list-not-downloaded",
       "reason": "not_read",
-      "recovery": "check_now",
+      "recovery": null,
       "said_text": "cannot read none: No such file or directory (os error 2)",
       "since_at": null,
       "words": "The list of vulnerabilities attackers are using could not be downloaded since the first check"
     },
     {
       "because": "not_covered",
-      "course": "passing",
+      "course": "standing",
       "not_covered_id": "vulnerability-data-old",
       "reason": "not_read",
-      "recovery": "check_now",
+      "recovery": null,
       "said_text": "crates.io: cannot read none: No such file or directory (os error 2); PyPI: cannot read none: No such file or directory (os error 2)",
       "since_at": null,
       "words": "The list of known vulnerabilities could not be updated since 2026-11-26 07:25 UTC"

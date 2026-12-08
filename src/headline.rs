@@ -166,6 +166,8 @@ pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
         out.push(Condition {
             because: B::LastRun as i32,
             reason: reason::CHECK_DIED.to_string(),
+            // Passing under a live watcher because it starts the next check, and when checks stop
+            // finishing the status stops being fresh and the headline is stale.
             course: if watcher_live {
                 Course::Passing as i32
             } else {
@@ -194,24 +196,17 @@ pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
             continue;
         }
         let because = cause_because(u, cov_failed, cov_unreached);
-        let (course, rec) = if u.who == crate::covered::YOU {
-            (
-                Course::Standing,
-                if !u.advice.is_empty() {
-                    recovery::FOLLOW_ADVICE
-                } else {
-                    recovery::CHECK_NOW
-                },
-            )
+        let rec = (u.who == crate::covered::YOU).then_some(if !u.advice.is_empty() {
+            recovery::FOLLOW_ADVICE
         } else {
-            (Course::Passing, recovery::CHECK_NOW)
-        };
+            recovery::CHECK_NOW
+        });
         out.push(Condition {
             because: because as i32,
             reason: reason::NOT_READ.to_string(),
-            course: course as i32,
+            course: Course::Standing as i32,
             since_at: None,
-            recovery: Some(rec.to_string()),
+            recovery: rec.map(str::to_string),
             words: crate::overview::unstopped(&u.title).to_string(),
             said_text: non_empty(u.value_text.as_deref()),
             not_covered_id: Some(u.id.clone()),
@@ -223,11 +218,9 @@ pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
         out.push(Condition {
             because: B::NotCovered as i32,
             reason: reason::DOWNLOAD_FAILED.to_string(),
-            // The next check downloads again by itself; a fixable cause in `not_covered` stands
-            // on its own.
-            course: Course::Passing as i32,
+            course: Course::Standing as i32,
             since_at: None,
-            recovery: Some(recovery::CHECK_NOW.to_string()),
+            recovery: None,
             words,
             said_text: None,
             not_covered_id: None,
@@ -287,6 +280,8 @@ pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
 /// Conditions for the watcher: each standing failure, or why no watcher watches live.
 fn watcher_conditions(s: &Status, watch_case: crate::watch::Case, out: &mut Vec<Condition>) {
     for f in s.watching.iter().flat_map(|w| &w.failed) {
+        // Passing for a failed full check because the watcher starts the next check, and when
+        // checks stop finishing the status stops being fresh and the headline is stale.
         let (course, rec) = if f.what == crate::watch::FULL_CHECK {
             (Course::Passing, recovery::CHECK_NOW)
         } else {
@@ -440,12 +435,17 @@ fn event_conditions<'a>(
 
     let losses = event_losses(l);
     if !losses.is_empty() {
+        let standing = event_loss_before_check(l);
         out.push(Condition {
             because: B::ThisMac as i32,
             reason: reason::EVENTS_LOST_SINCE_CHECK.to_string(),
-            course: Course::Passing as i32,
+            course: if standing {
+                Course::Standing as i32
+            } else {
+                Course::Passing as i32
+            },
             since_at: None,
-            recovery: Some(recovery::CHECK_NOW.to_string()),
+            recovery: (!standing).then(|| recovery::CHECK_NOW.to_string()),
             words: losses.join("; "),
             said_text: None,
             not_covered_id: None,
@@ -456,6 +456,20 @@ fn event_conditions<'a>(
         out.push(c);
     }
     None
+}
+
+/// Whether any worded loss span holds a loss of the last day before the latest check
+/// (`last_day > since_check`), checking file events only while collected.
+fn event_loss_before_check(l: &v1::EventLevel) -> bool {
+    let before = |s: &Option<v1::Span>| s.as_ref().is_some_and(|s| s.last_day > s.since_check);
+    let file_events = l.file_events.as_ref().filter(|f| f.collected);
+    before(&l.lost)
+        || before(&l.unknown_losses)
+        || before(&l.unreadable_lines)
+        || before(&l.files_removed_unread)
+        || file_events.is_some_and(|f| {
+            before(&f.lost) || before(&f.unreadable_events) || before(&f.unknown_losses)
+        })
 }
 
 /// Each non-zero loss since the latest full check, in the terminal's present wording.
@@ -735,10 +749,11 @@ pub(crate) mod tests {
         s.this_mac.as_mut().unwrap()
     }
 
-    /// Every reason the code can produce follows the three-part course rule: standing until the
-    /// person takes the step `recovery` names, passing when the core acts on it by itself (with
-    /// optional `recovery` to end it sooner), and standing when the core cannot tell. Walks the
-    /// whole vocabulary, including each variant of `not_read`, `check_died` and `watcher_failed`.
+    /// Every reason the code can produce follows the course and recovery rules: `passing` only
+    /// where the core's own work ends it and the status holds what bounds that, `standing` for
+    /// everything else, and `recovery` present only where a step by the person ends it or ends a
+    /// passing one sooner. Walks the whole vocabulary, including each variant of `not_read`,
+    /// `events_lost_since_check`, `check_died` and `watcher_failed`.
     #[test]
     fn every_condition_reason_follows_the_course_rule_and_carries_a_documented_recovery() {
         let now = 1_800_000_000;
@@ -895,48 +910,19 @@ pub(crate) mod tests {
                     .collect();
                     s
                 },
-                vec![
-                    (
-                        reason::WATCHER_FAILED,
-                        Course::Passing,
-                        Some(recovery::CHECK_NOW),
-                    ),
-                    (
-                        reason::WATCHER_FAILED,
-                        Course::Standing,
-                        Some(recovery::TURN_ON),
-                    ),
-                    (
+                std::iter::once((
+                    reason::WATCHER_FAILED,
+                    Course::Passing,
+                    Some(recovery::CHECK_NOW),
+                ))
+                .chain(
+                    [(
                         reason::WATCHER_FAILED,
                         Course::Standing,
                         Some(recovery::TURN_ON),
-                    ),
-                    (
-                        reason::WATCHER_FAILED,
-                        Course::Standing,
-                        Some(recovery::TURN_ON),
-                    ),
-                    (
-                        reason::WATCHER_FAILED,
-                        Course::Standing,
-                        Some(recovery::TURN_ON),
-                    ),
-                    (
-                        reason::WATCHER_FAILED,
-                        Course::Standing,
-                        Some(recovery::TURN_ON),
-                    ),
-                    (
-                        reason::WATCHER_FAILED,
-                        Course::Standing,
-                        Some(recovery::TURN_ON),
-                    ),
-                    (
-                        reason::WATCHER_FAILED,
-                        Course::Standing,
-                        Some(recovery::TURN_ON),
-                    ),
-                ],
+                    ); 7],
+                )
+                .collect(),
             ),
             (
                 reason::WATCHER_RESTARTING,
@@ -1016,7 +1002,7 @@ pub(crate) mod tests {
                 )],
             ),
             (
-                reason::EVENTS_LOST_SINCE_CHECK,
+                "events_lost_since_check without earlier loss",
                 {
                     let mut s = calm();
                     s.event_level.as_mut().unwrap().lost = span;
@@ -1027,6 +1013,18 @@ pub(crate) mod tests {
                     Course::Passing,
                     Some(recovery::CHECK_NOW),
                 )],
+            ),
+            (
+                "events_lost_since_check with earlier loss in last day",
+                {
+                    let mut s = calm();
+                    s.event_level.as_mut().unwrap().lost = Some(v1::Span {
+                        since_check: 2,
+                        last_day: 5,
+                    });
+                    s
+                },
+                vec![(reason::EVENTS_LOST_SINCE_CHECK, Course::Standing, None)],
             ),
             (
                 reason::EVALUATOR_STORE_HELD,
@@ -1153,7 +1151,7 @@ pub(crate) mod tests {
                         Course::Standing,
                         Some(recovery::CHECK_NOW),
                     ),
-                    (reason::NOT_READ, Course::Passing, Some(recovery::CHECK_NOW)),
+                    (reason::NOT_READ, Course::Standing, None),
                 ],
             ),
             (
@@ -1173,11 +1171,7 @@ pub(crate) mod tests {
                     });
                     s
                 },
-                vec![(
-                    reason::DOWNLOAD_FAILED,
-                    Course::Passing,
-                    Some(recovery::CHECK_NOW),
-                )],
+                vec![(reason::DOWNLOAD_FAILED, Course::Standing, None)],
             ),
             (
                 reason::READING_FAILED,
@@ -1316,16 +1310,7 @@ pub(crate) mod tests {
                     "missing course on {c:?}"
                 );
                 assert!(!c.words.is_empty(), "empty words on {c:?}");
-                if !is_passing(&c) {
-                    let rec = c
-                        .recovery
-                        .as_deref()
-                        .unwrap_or_else(|| panic!("standing condition without recovery: {c:?}"));
-                    assert!(
-                        recovery::ALL.contains(&rec),
-                        "undocumented recovery {rec} on {c:?}"
-                    );
-                } else if let Some(rec) = c.recovery.as_deref() {
+                if let Some(rec) = c.recovery.as_deref() {
                     assert!(
                         recovery::ALL.contains(&rec),
                         "undocumented recovery {rec} on {c:?}"
@@ -1388,7 +1373,7 @@ pub(crate) mod tests {
         assert_eq!(headline(&calm()), (Headline::Calm, vec![]));
         assert!(conditions(&calm()).is_empty());
 
-        let standing: [(B, Change); 9] = [
+        let standing: [(B, Change); 12] = [
             (B::Watcher, |s| {
                 s.watching.as_mut().unwrap().failed = vec![v1::WatcherFailure {
                     what: crate::watch::READ.to_string(),
@@ -1400,6 +1385,13 @@ pub(crate) mod tests {
             (B::Watcher, |s| s.watching = None),
             (B::ThisMac, |s| {
                 mac(s).state = ThisMacState::WatchedInPart as i32
+            }),
+            (B::ThisMac, |s| {
+                s.event_level.as_mut().unwrap().lost = Some(v1::Span {
+                    since_check: 1,
+                    last_day: 2,
+                });
+                mac(s).state = ThisMacState::WatchedInPart as i32;
             }),
             (B::Coverage, |s| s.coverage.as_mut().unwrap().failed = 1),
             (B::Coverage, |s| {
@@ -1415,6 +1407,30 @@ pub(crate) mod tests {
                     fault: true,
                     ..Default::default()
                 }]
+            }),
+            // A fault nobody can act on stands too, with no recovery.
+            (B::NotCovered, |s| {
+                s.not_covered = vec![v1::Uncovered {
+                    id: "invented-fault".to_string(),
+                    who: crate::covered::NOTHING.to_string(),
+                    title: "Invented fault.".to_string(),
+                    class: v1::Cause::NotGiven as i32,
+                    fault: true,
+                    ..Default::default()
+                }]
+            }),
+            // A failed download whose data is not current stands, with no recovery.
+            (B::NotCovered, |s| {
+                s.vulnerability_data = Some(v1::VulnerabilityData {
+                    feeds: vec![v1::FeedState {
+                        source: "osv-npm".to_string(),
+                        ecosystem: "npm".to_string(),
+                        outcome: FeedOutcome::Failed as i32,
+                        matched: true,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
             }),
             (B::EventLevel, |s| {
                 s.event_level.as_mut().unwrap().state = CollectorState::Failing as i32
@@ -1441,7 +1457,7 @@ pub(crate) mod tests {
             assert!(s.conditions.iter().any(|c| !is_passing(c)), "{i}");
         }
 
-        let passing: [(B, Change); 8] = [
+        let passing: [(B, Change); 6] = [
             (B::Watcher, |s| mac(s).live = false),
             (B::Watcher, |s| {
                 s.watching.as_mut().unwrap().failed = vec![v1::WatcherFailure {
@@ -1456,28 +1472,6 @@ pub(crate) mod tests {
                     last_day: 1,
                 });
                 mac(s).state = ThisMacState::WatchedInPart as i32;
-            }),
-            (B::NotCovered, |s| {
-                s.not_covered = vec![v1::Uncovered {
-                    id: "invented-fault".to_string(),
-                    who: crate::covered::NOTHING.to_string(),
-                    title: "Invented fault.".to_string(),
-                    class: v1::Cause::NotGiven as i32,
-                    fault: true,
-                    ..Default::default()
-                }]
-            }),
-            (B::NotCovered, |s| {
-                s.vulnerability_data = Some(v1::VulnerabilityData {
-                    feeds: vec![v1::FeedState {
-                        source: "osv-npm".to_string(),
-                        ecosystem: "npm".to_string(),
-                        outcome: FeedOutcome::Failed as i32,
-                        matched: true,
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                });
             }),
             (B::LastRun, |s| {
                 s.last_run.as_mut().unwrap().finished_at = None
@@ -1507,9 +1501,15 @@ pub(crate) mod tests {
                 !s.conditions.is_empty() && s.conditions.iter().all(is_passing),
                 "{i}"
             );
-            // Adding any standing condition turns `catching_up` into `in_part`.
+            // Adding any standing condition, also one with no recovery, turns `catching_up` into `in_part`.
             let mut mixed = s.clone();
-            mixed.coverage.as_mut().unwrap().failed = 1;
+            mixed.not_covered.push(v1::Uncovered {
+                id: "could-not-read".to_string(),
+                who: crate::covered::NOTHING.to_string(),
+                title: "Invented.".to_string(),
+                fault: true,
+                ..Default::default()
+            });
             let mixed = headed(mixed);
             assert_eq!(mixed.headline, Headline::InPart as i32, "{i}");
         }
@@ -1899,5 +1899,75 @@ pub(crate) mod tests {
         assert_eq!(headline(&stale), (Headline::Stale, vec![]));
         stale.needs_a_look.as_mut().unwrap().total = 1;
         assert_eq!(headline(&stale), (Headline::NeedsALook, vec![]));
+    }
+
+    /// Events lost since the latest check pass with `check_now` only when no worded loss span of
+    /// the last day lies before the latest check (`last_day <= since_check`), and stand with no
+    /// recovery when any does; file events are checked only while collected, and cap deletions
+    /// after reading do not count as losses.
+    #[test]
+    fn events_lost_since_check_passes_when_no_loss_lies_before_check_and_stands_when_one_does() {
+        fn span(since_check: u64, last_day: u64) -> Option<v1::Span> {
+            Some(v1::Span {
+                since_check,
+                last_day,
+            })
+        }
+        let mut base = calm();
+        let l = base.event_level.as_mut().unwrap();
+        l.lost = span(2, 2);
+        l.files_removed_by_cap = span(0, 5);
+        l.file_events = Some(v1::FileEvents {
+            collected: false,
+            lost: span(0, 4),
+            unreadable_events: span(0, 4),
+            unknown_losses: span(0, 4),
+            ..Default::default()
+        });
+        let passing = headed(base.clone());
+        assert_eq!(passing.headline, Headline::CatchingUp as i32);
+        assert_eq!(passing.conditions[0].course, Course::Passing as i32);
+        assert_eq!(
+            passing.conditions[0].recovery.as_deref(),
+            Some(recovery::CHECK_NOW)
+        );
+        // `last_day < since_check` also has no loss before the check and stays passing.
+        let mut less = base.clone();
+        less.event_level.as_mut().unwrap().lost = span(2, 0);
+        assert_eq!(headed(less).conditions[0].course, Course::Passing as i32);
+        // Any worded span with `last_day > since_check` stands with no recovery.
+        let mut cases: Vec<v1::EventLevel> = Vec::new();
+        for set in [
+            (|l| l.lost = span(2, 3)) as fn(&mut v1::EventLevel),
+            |l| l.unknown_losses = span(0, 1),
+            |l| l.unreadable_lines = span(0, 1),
+            |l| l.files_removed_unread = span(0, 1),
+        ] {
+            let mut l = base.event_level.clone().unwrap();
+            set(&mut l);
+            cases.push(l);
+        }
+        for set in [
+            (|f| f.lost = span(0, 1)) as fn(&mut v1::FileEvents),
+            |f| f.unreadable_events = span(0, 1),
+            |f| f.unknown_losses = span(0, 1),
+        ] {
+            let mut f = v1::FileEvents {
+                collected: true,
+                ..Default::default()
+            };
+            set(&mut f);
+            let mut l = base.event_level.clone().unwrap();
+            l.file_events = Some(f);
+            cases.push(l);
+        }
+        for (i, l) in cases.into_iter().enumerate() {
+            let mut s = base.clone();
+            s.event_level = Some(l);
+            let s = headed(s);
+            assert_eq!(s.headline, Headline::InPart as i32, "{i}");
+            assert_eq!(s.conditions[0].course, Course::Standing as i32, "{i}");
+            assert_eq!(s.conditions[0].recovery, None, "{i}");
+        }
     }
 }

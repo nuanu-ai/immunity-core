@@ -4144,7 +4144,10 @@ pub struct Status {
     #[prost(message, repeated, tag = "38")]
     pub conditions: ::prost::alloc::vec::Vec<Condition>,
 }
-/// One thing that stands between this Mac and watched whole. Since 1.57.0.
+/// One thing that stands between this Mac and watched whole. A client asks for the person (colours
+/// an icon, shows a button) only for an open finding or for a condition that stands and names a
+/// `recovery`. A standing condition with no `recovery` is told in the details and never asks for
+/// the person. Since 1.57.0.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -4169,8 +4172,9 @@ pub struct Condition {
     /// When it began, where the core knows.
     #[prost(int64, optional, tag = "4")]
     pub since_at: ::core::option::Option<i64>,
-    /// The one step that ends a standing condition, as a stable word. Absent while it passes by
-    /// itself, unless a step can end it sooner.
+    /// Whether a person has a step, as a stable word. Present only where a step by the person ends
+    /// the condition, or ends a passing one sooner. Absent where no step by the person is known to
+    /// end it, also on a standing condition.
     #[prost(string, optional, tag = "5")]
     pub recovery: ::core::option::Option<::prost::alloc::string::String>,
     /// The core's own sentence for it, with no time relative to now and no text from a source.
@@ -5478,8 +5482,8 @@ pub enum Headline {
     #[serde(rename = "calm")]
     Calm = 6,
     /// Nothing needs a look in a fresh answer, no condition stands, and at least one is passing:
-    /// the core is acting on what stands between this Mac and watched whole by itself. It is not
-    /// calm. Since 1.57.0.
+    /// the core's own work ends what stands between this Mac and watched whole. It is not calm.
+    /// Since 1.57.0.
     #[serde(rename = "catching_up")]
     CatchingUp = 7,
 }
@@ -5515,26 +5519,22 @@ impl Headline {
         }
     }
 }
-/// How a condition goes on, by one rule:
-/// 1. Standing: it stays until a person takes a step, and `recovery` names that step.
-/// 2. Passing: the core is acting on it by itself and knows that, so it ends without a step by
-///     the person. A passing condition may still name a `recovery`, a step that brings the end
-///     sooner.
-/// 3. Where the core cannot tell whether it will pass, it stands, with `check_now` (or the step
-///     for its part). `UNSPECIFIED`, or a value the reader does not know, is read as standing,
-///     never as passing.
+/// How a condition goes on: `passing` only where the core's own work ends it and the status holds
+/// what bounds that, and `standing` for everything else, including what the core retries with no
+/// knowledge that the retry will succeed. `UNSPECIFIED`, or a value the reader does not know, is
+/// read as standing, never as passing.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum Course {
     #[serde(rename = "unspecified")]
     Unspecified = 0,
-    /// The core is acting on it by itself and knows that, so it ends without a step by the person.
-    /// May still carry `recovery` for a step that brings the end sooner.
+    /// The core's own work ends it and the status holds what bounds that. May still carry `recovery`
+    /// when a step by the person ends it sooner.
     #[serde(rename = "passing")]
     Passing = 1,
-    /// It stays until a person takes the step `recovery` names, or because the core cannot tell
-    /// whether it will pass.
+    /// Everything else, including what stays until a person takes a step and what the core retries
+    /// with no knowledge that the retry will succeed.
     #[serde(rename = "standing")]
     Standing = 2,
 }

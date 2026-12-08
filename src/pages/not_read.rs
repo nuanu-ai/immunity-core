@@ -19,6 +19,7 @@ use std::fmt::Write;
 pub(super) struct NotRead<'a> {
     causes: Vec<&'a v1::Uncovered>,
     readings: Vec<crate::overview::Fault>,
+    standing: bool,
 }
 
 impl<'a> NotRead<'a> {
@@ -27,10 +28,21 @@ impl<'a> NotRead<'a> {
             (r.not_covered.iter().filter(|u| u.fault)).partition(|u| u.who == YOU);
         causes.extend(others);
         let told = crate::overview::told(r, &TERMINAL);
-        let readings = (told.faults.into_iter())
-            .filter(|f| f.about() == Of::Reading && !f.is_activity())
+        let readings: Vec<crate::overview::Fault> = (told.faults.into_iter())
+            .filter(|f| f.about() == Of::Reading)
             .collect();
-        NotRead { causes, readings }
+        let cause_standing = causes.iter().any(|u| {
+            r.conditions
+                .iter()
+                .find(|c| c.not_covered_id.as_deref() == Some(u.id.as_str()))
+                .is_none_or(|c| !crate::headline::is_passing(c))
+        });
+        let standing = cause_standing || readings.iter().any(|f| !f.is_activity());
+        NotRead {
+            causes,
+            readings,
+            standing,
+        }
     }
 
     /// How many things could not be read: each cause the things it counts (`Uncovered.count`, the
@@ -54,10 +66,10 @@ impl<'a> NotRead<'a> {
         }
     }
 
-    /// Whether any item here stands until the person acts: a cause the person can fix, or a
-    /// standing reading failure. When false, every item is tried again at every check (`…`).
+    /// Whether any item here stands (including a course this build does not know), from the
+    /// status's conditions rather than `who`. False only when every item passes (`…`).
     pub(super) fn standing(&self) -> bool {
-        self.causes.iter().any(|u| u.who == YOU) || !self.readings.is_empty()
+        self.standing
     }
 }
 
@@ -67,8 +79,8 @@ fn things(u: &v1::Uncovered) -> u64 {
 }
 
 /// The words of the line that counts what could not be read, while something could not: `!` while
-/// any item stands and `…` when every item is tried again at every check, followed by a link to
-/// `href`, where "Could not be read" tells each thing. The band and the page of this Mac draw
+/// any item stands (or its course is unknown) and `…` when every item passes, followed by a link
+/// to `href`, where "Could not be read" tells each thing. The band and the page of this Mac draw
 /// these words, each in its own line, so the two never count apart.
 pub(super) fn line(r: &v1::Status, href: &str) -> Option<(bool, String)> {
     let n = NotRead::of(r);
@@ -130,13 +142,13 @@ pub(super) fn section(out: &mut String, r: &v1::Status) -> Out {
     Ok(())
 }
 
-/// One cause that is a fault, in full: who can act on it, the person or no one, as a label beside
-/// it; its title; the examples the status gives with what their sources said (`apart`); what it
-/// means and what to do. One nothing the person does changes is tried again at every check.
+/// One cause that is a fault, in full: a label on the left when the person can fix it, its title,
+/// the examples the status gives with what their sources said (`apart`), what it means and what to
+/// do.
 fn uncovered(out: &mut String, u: &v1::Uncovered) -> Out {
     let (who, label) = match u.who == YOU {
         true => (" you", "<span class=\"dot off look\"></span>You can fix"),
-        false => ("", "<span class=\"dot off\"></span>Tried at every check"),
+        false => ("", ""),
     };
     writeln!(
         out,
@@ -191,13 +203,26 @@ mod tests {
                 && !body.contains("could not be read"),
             "{body}"
         );
-        // A standing reading failure of each kind: the event level records nothing, or the
-        // evaluator could not read the log.
+        // A reading that failed of each kind: the event level records nothing, it lost program
+        // starts since the latest check (passing and standing), the evaluator could not read the
+        // log, or a download failed.
         let level_failing = {
             let mut r = calm.clone();
             r.event_level = Some(v1::EventLevel {
                 state: v1::CollectorState::Failing as i32,
                 said_text: Some("an invented <line>".to_string()),
+                ..Default::default()
+            });
+            r
+        };
+        let level_lost = |since_check: u64, last_day: u64| {
+            let mut r = calm.clone();
+            r.event_level = Some(v1::EventLevel {
+                state: v1::CollectorState::Running as i32,
+                lost: Some(v1::Span {
+                    since_check,
+                    last_day,
+                }),
                 ..Default::default()
             });
             r
@@ -212,11 +237,31 @@ mod tests {
             });
             r
         };
-        for mut r in [level_failing, eval_failed] {
+        let download = {
+            let mut r = calm.clone();
+            r.vulnerability_data = Some(v1::VulnerabilityData {
+                feeds: vec![v1::FeedState {
+                    source: "OSV".to_string(),
+                    ecosystem: "npm".to_string(),
+                    outcome: v1::FeedOutcome::Failed as i32,
+                    read_at: Some(now - 600),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            r
+        };
+        for mut r in [
+            level_failing,
+            level_lost(4, 4),
+            level_lost(4, 8),
+            eval_failed,
+            download.clone(),
+        ] {
             // Two causes, the one the person cannot fix first in the status.
             r.not_covered = vec![
                 v1::Uncovered {
-                    id: "tried-again".to_string(),
+                    id: "could-not-read".to_string(),
                     who: "nothing".to_string(),
                     title: "Another invented title.".to_string(),
                     fault: true,
@@ -243,7 +288,7 @@ mod tests {
             let at = |id: &str| page.find(&format!("<section id=\"{id}\"")).unwrap();
             assert!(
                 page.contains(&format!(
-                    "<a href=\"#{NOT_READ}\">3 things could not be read, 1 you can fix</a>"
+                    "! <a href=\"#{NOT_READ}\">3 things could not be read, 1 you can fix</a>"
                 )),
                 "{page}"
             );
@@ -260,10 +305,10 @@ mod tests {
                 "{section}"
             );
             let at = |id: &str| section.find(&format!("id=\"{id}\"")).unwrap();
-            assert!(at("not-permitted") < at("tried-again"), "{section}");
+            assert!(at("not-permitted") < at("could-not-read"), "{section}");
             let told = crate::overview::told(&r, &TERMINAL);
             let failed: Vec<&crate::overview::Fault> = (told.faults.iter())
-                .filter(|f| f.about() == Of::Reading && !f.is_activity())
+                .filter(|f| f.about() == Of::Reading)
                 .collect();
             assert_eq!(failed.len(), 1, "{page}");
             for f in failed {
@@ -278,18 +323,19 @@ mod tests {
                 {
                     assert_eq!(section.matches(&piece).count(), 1, "{piece}: {section}");
                 }
-                // The command on the right of its row, selectable, with the script's button.
-                if let Some(c) = command {
-                    let cell = format!(
+                // The command on the right of its row when present, empty when absent.
+                let cell = match command {
+                    Some(c) => format!(
                         "<p class=\"swr\"><span class=\"cmd\"><span class=\"mono\">{}</span>{COPY}</span></p>",
                         esc(c)
-                    );
-                    assert!(section.contains(&cell), "{cell}: {section}");
-                }
+                    ),
+                    None => "<p class=\"swr\"></p>".to_string(),
+                };
+                assert!(section.contains(&cell), "{cell}: {section}");
             }
             let cause = &section[section.find("id=\"not-permitted\"").unwrap()..];
             for piece in [
-                ">You can fix</p>",
+                "<p class=\"swl who you\"><span class=\"dot off look\"></span>You can fix</p>",
                 "<h3>An invented title.</h3>",
                 "<bdi class=\"src\">~/.invented</bdi>: <bdi class=\"src\">Permission &lt;denied&gt;</bdi>",
                 "What it invented means.",
@@ -297,26 +343,27 @@ mod tests {
             ] {
                 assert!(cause.contains(piece), "{piece}: {cause}");
             }
+            // A cause nobody can act on carries no "Tried at every check" label.
+            let nobody = &section[section.find("id=\"could-not-read\"").unwrap()..];
+            let nobody = &nobody[..nobody.find("</article>").unwrap()];
+            assert!(
+                nobody.contains("<p class=\"swl who\"></p>")
+                    && !nobody.contains("Tried at every check"),
+                "{nobody}"
+            );
         }
-        // A failed download alone is passing: shown as a `…` line in the band under "Catching up",
-        // never calm and not counted under "Could not be read".
-        let mut download = calm.clone();
-        download.vulnerability_data = Some(v1::VulnerabilityData {
-            feeds: vec![v1::FeedState {
-                source: "OSV".to_string(),
-                ecosystem: "npm".to_string(),
-                outcome: v1::FeedOutcome::Failed as i32,
-                read_at: Some(now - 600),
-                ..Default::default()
-            }],
-            ..Default::default()
-        });
+        // A failed download alone stands with no command: shown in "In part", counted under
+        // "Could not be read" with `!`, and told there with no command.
         let download = crate::headline::headed(download);
         let page = summary(&download);
+        let section = section_of(&page, NOT_READ);
         assert!(
-            page.contains("<span>Catching up</span>")
-                && page.contains("<p class=\"sub\">… OSV data for npm not downloaded")
-                && page.contains(&format!("<div id=\"{NOT_READ}\"></div>")),
+            page.contains("<span>In part</span>")
+                && page.contains(&format!(
+                    "<p class=\"sub fault\">! <a href=\"#{NOT_READ}\">1 thing could not be read</a></p>"
+                ))
+                && section.contains("OSV data for npm not downloaded")
+                && section.contains("<p class=\"swr\"></p>"),
             "{page}"
         );
     }
@@ -384,7 +431,10 @@ mod tests {
         }];
         r.event_level = Some(v1::EventLevel {
             state: v1::CollectorState::Running as i32,
-            evaluator_state: Some(v1::EvaluatorState::Failed as i32),
+            lost: Some(v1::Span {
+                since_check: 4,
+                last_day: 4,
+            }),
             ..Default::default()
         });
         let r = crate::headline::headed(r);
@@ -403,18 +453,19 @@ mod tests {
             )),
             "{page}"
         );
-        // When only a passing cause holds, both pages mark the count `…` without `.fault`.
-        let mut passing = calm;
-        passing.not_covered = vec![v1::Uncovered {
-            id: "vulnerability-data-old".to_string(),
-            who: "nothing".to_string(),
-            fault: true,
-            count: 1,
+        // When only passing lost events hold, both pages carry the link marked `…` without `.fault`.
+        let mut passing_lost = calm.clone();
+        passing_lost.event_level = Some(v1::EventLevel {
+            state: v1::CollectorState::Running as i32,
+            lost: Some(v1::Span {
+                since_check: 4,
+                last_day: 4,
+            }),
             ..Default::default()
-        }];
-        let passing = crate::headline::headed(passing);
-        let band = summary(&passing, &view::Answers::none(), now).unwrap();
-        let page = this_mac(&passing);
+        });
+        let passing_lost = crate::headline::headed(passing_lost);
+        let band = summary(&passing_lost, &view::Answers::none(), now).unwrap();
+        let page = this_mac(&passing_lost);
         assert!(
             band.contains(&format!(
                 "<p class=\"sub\">… <a href=\"#{NOT_READ}\">1 thing could not be read</a></p>"
@@ -428,5 +479,42 @@ mod tests {
             )),
             "{page}"
         );
+        // When lost events also happened earlier in the day, or when a cause nobody can act on
+        // holds alone, both pages mark the count `!` with `.fault` under "In part".
+        let mut standing_lost = calm.clone();
+        standing_lost.event_level = Some(v1::EventLevel {
+            state: v1::CollectorState::Running as i32,
+            lost: Some(v1::Span {
+                since_check: 4,
+                last_day: 8,
+            }),
+            ..Default::default()
+        });
+        let mut nobody_cause = calm;
+        nobody_cause.not_covered = vec![v1::Uncovered {
+            id: "vulnerability-data-old".to_string(),
+            who: "nothing".to_string(),
+            fault: true,
+            count: 1,
+            ..Default::default()
+        }];
+        for r in [standing_lost, nobody_cause] {
+            let r = crate::headline::headed(r);
+            let band = summary(&r, &view::Answers::none(), now).unwrap();
+            let page = this_mac(&r);
+            assert!(
+                band.contains(&format!(
+                    "<p class=\"sub fault\">! <a href=\"#{NOT_READ}\">1 thing could not be read</a></p>"
+                )) && band.contains("<span>In part</span>"),
+                "{band}"
+            );
+            assert!(
+                page.contains(&format!(
+                    "<p class=\"meta fault\">! <a href=\"../{}#{NOT_READ}\">1 thing could not be read</a></p>",
+                    view::SUMMARY
+                )),
+                "{page}"
+            );
+        }
     }
 }

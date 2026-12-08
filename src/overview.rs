@@ -3963,7 +3963,7 @@ pub(crate) mod tests {
             condition_lines_of(&super::status(&s, &Screen::pipe(), false)),
             [r#"! Could not read: "~/a"   immunity run"#]
         );
-        // A cause nobody can act on says itself as passing (`…`), with no fallback line.
+        // A cause nobody can act on stands (`!`) with no command and no fallback line.
         let mut s = status(&[m, B::NotCovered as i32]);
         s.not_covered.push(v1::Uncovered {
             scope: "this_mac".to_string(),
@@ -3976,9 +3976,10 @@ pub(crate) mod tests {
             )
         });
         let s = crate::headline::headed(s);
+        assert_eq!(s.headline, v1::Headline::InPart as i32);
         assert_eq!(
             condition_lines_of(&super::status(&s, &Screen::pipe(), false)),
-            [r#"… Could not read: "~/a"   immunity run"#]
+            [r#"! Could not read: "~/a""#]
         );
     }
 
@@ -4095,7 +4096,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn what_the_event_level_lost_since_the_latest_check_is_a_fault_line_each() {
+    fn events_lost_since_the_latest_check_stand_when_earlier_losses_lie_in_the_day_and_pass_otherwise()
+     {
         let span = |since_check: u64, last_day: u64| {
             Some(v1::Span {
                 since_check,
@@ -4122,17 +4124,16 @@ pub(crate) mod tests {
             }),
             ..running.clone()
         });
-        let run = "   immunity run";
+        // Earlier losses in the last day (`lost` 9 > 3, `unknown_losses` 4 > 1): standing with no
+        // command.
         assert_eq!(
             conditions_in(&s),
-            [format!(
-                "… 3 program starts were missed since the latest check; \
+            ["! 3 program starts were missed since the latest check; \
                  The collector restarted once since the latest check, and program starts in those moments were not seen; \
                  1,234,567 lines of the event log could not be read since the latest check; \
                  2 files of the event log were deleted before they were read since the latest check; \
                  5 file events were missed since the latest check; \
-                 The numbering of file events started again twice since the latest check{run}"
-            )]
+                 The numbering of file events started again twice since the latest check"]
         );
         // Losses of the last day that a finished check has covered, a line that could not be
         // read among them, files the cap deleted once they were read, and file events not
@@ -4149,21 +4150,27 @@ pub(crate) mod tests {
             ..running
         });
         assert!(conditions_in(&s).is_empty(), "{:?}", conditions_in(&s));
-        // The same line read since the latest check is said as a passing condition, with what ends it.
+        // A line read since the latest check beside an earlier program-start loss stands with no
+        // command.
         if let Some(l) = s.event_level.as_mut() {
             l.unreadable_lines = span(1, 1);
         }
         assert_eq!(
             conditions_in(&s),
-            [format!(
-                "… 1 line of the event log could not be read since the latest check{run}"
-            )]
+            ["! 1 line of the event log could not be read since the latest check"]
+        );
+        // With no loss of the last day before the latest check, it passes with `immunity run`.
+        if let Some(l) = s.event_level.as_mut() {
+            l.lost = None;
+        }
+        assert_eq!(
+            conditions_in(&s),
+            ["… 1 line of the event log could not be read since the latest check   immunity run"]
         );
     }
 
     #[test]
-    fn every_cause_with_fault_is_standing_when_you_can_fix_it_and_passing_otherwise_and_a_limit_never_is()
-     {
+    fn every_cause_with_fault_stands_with_no_command_when_nobody_can_act_and_a_limit_never_does() {
         let screen = Screen::terminal(400, true);
         // Every cause the core can raise, alone in that status, a fault and a limit, whatever its
         // class, and a class this build does not know, or none.
@@ -4185,34 +4192,27 @@ pub(crate) mod tests {
             )
         });
         for u in causes.chain([later(0), later(99)]) {
-            let standing = u.who == crate::covered::YOU;
+            let can_act = u.who == crate::covered::YOU;
             for fault in [true, false] {
                 let mut s = calm_status();
                 s.not_covered.push(v1::Uncovered { fault, ..u.clone() });
                 let lines = conditions_in(&s);
-                match (fault, standing) {
+                match (fault, can_act) {
                     (true, true) => assert_eq!(
                         lines,
                         [format!("! {}   immunity run", unstopped(&u.title))],
                         "{}",
                         u.id
                     ),
-                    (true, false) => assert_eq!(
-                        lines,
-                        [format!("… {}   immunity run", unstopped(&u.title))],
-                        "{}",
-                        u.id
-                    ),
+                    (true, false) => {
+                        assert_eq!(lines, [format!("! {}", unstopped(&u.title))], "{}", u.id)
+                    }
                     (false, _) => assert!(lines.is_empty(), "{}: {lines:?}", u.id),
                 }
-                // The headline stays as the status's rule has it: a standing fault holds it in
-                // part, a passing one in catching up, and a limit leaves it calm.
-                let head = match (fault, standing) {
-                    (true, true) => "\u{1b}[1;33m✓ No finding is open in what was read",
-                    (true, false) => {
-                        "\u{1b}[1m… Nothing needed a look at the latest check, and Immunity Core is catching up"
-                    }
-                    (false, _) => "\u{1b}[1;32m✓ Nothing needs a look",
+                // Every fault cause stands and holds the headline in part; a limit leaves it calm.
+                let head = match fault {
+                    true => "\u{1b}[1;33m✓ No finding is open in what was read",
+                    false => "\u{1b}[1;32m✓ Nothing needs a look",
                 };
                 assert!(status(&s, &screen, false).starts_with(head), "{}", u.id);
                 // In the full account a fault is red and a limit is not.
@@ -4258,14 +4258,14 @@ pub(crate) mod tests {
             [
                 r#"! Could not read: "~/Library/LaunchAgents/com.example.sync.plist": "Permission denied" If they are yours, make them readable again."#,
                 // A name holding ", " never passes for two; only the person's own advice is said.
-                r#"… Could not read: "~/a, b", "~/.zshrc", and 1,234,565 more   immunity run"#,
+                r#"! Could not read: "~/a, b", "~/.zshrc", and 1,234,565 more"#,
             ]
         );
         // Where a source said why of one, each name has what its source said after it.
         s.not_covered[1].examples[1].reason_text = Some("Is a directory".to_string());
         assert_eq!(
             conditions_in(&s)[1],
-            r#"… Could not read: "~/a, b"; "~/.zshrc": "Is a directory", and 1,234,565 more   immunity run"#
+            r#"! Could not read: "~/a, b"; "~/.zshrc": "Is a directory", and 1,234,565 more"#
         );
         // On a terminal a long path is cut in its middle, and the count of the rest is whole.
         s.not_covered[1].examples_text = vec![format!("{LONG}/poetry.lock")];
@@ -4273,15 +4273,15 @@ pub(crate) mod tests {
         let text = status(&s, &Screen::terminal(60, false), false);
         let line = &condition_lines_of(&text)[1];
         assert!(
-            line.starts_with("… ")
+            line.starts_with("! ")
                 && line.contains(".lock\", and 1,234,566 more")
-                && line.ends_with("immunity run"),
+                && !line.contains("immunity run"),
             "{text}"
         );
     }
 
     #[test]
-    fn a_failed_download_is_a_passing_condition_only_while_its_data_is_not_current() {
+    fn a_failed_download_stands_with_no_command_only_while_its_data_is_not_current() {
         let mut s = calm_status();
         assert!(conditions_in(&s).is_empty());
         let feed =
@@ -4307,8 +4307,8 @@ pub(crate) mod tests {
         freshness.push(fresh("osv-npm", true));
         s.threats.as_mut().unwrap().outcome = v1::FeedOutcome::Failed as i32;
         assert!(conditions_in(&s).is_empty(), "{:?}", conditions_in(&s));
-        // A feed whose data is not current is a passing condition, judged by its own freshness
-        // alone, and keeps the headline in catching up, never calm.
+        // A feed whose data is not current stands with no command, judged by its own freshness
+        // alone, and holds the headline in part, never calm or catching up.
         let feeds = &mut s.vulnerability_data.as_mut().unwrap().feeds;
         feeds.push(feed("PyPI", v1::FeedOutcome::Failed, Some(CHECKED - 3600)));
         let freshness = &mut s.vulnerabilities.as_mut().unwrap().feeds;
@@ -4316,23 +4316,22 @@ pub(crate) mod tests {
         assert_eq!(
             conditions_in(&s),
             [
-                "… OSV data for PyPI not downloaded at the last check, the data read before is not current   immunity run"
+                "! OSV data for PyPI not downloaded at the last check, the data read before is not current"
             ]
         );
-        assert!(status(&s, &Screen::pipe(), false).starts_with(
-            "… Nothing needed a look at the latest check, and Immunity Core is catching up"
-        ));
-        // Once npm's data is not current, its download is a passing condition too. So is a feed
-        // the status gives no freshness for, here one never read; an outcome this build does not
-        // know is a failure.
+        assert!(
+            status(&s, &Screen::pipe(), false).starts_with("✓ No finding is open in what was read")
+        );
+        // Once npm's data is not current, its download stands too. So does a feed the status gives
+        // no freshness for, here one never read; an outcome this build does not know is a failure.
         s.vulnerabilities.as_mut().unwrap().feeds[0].current = false;
         let feeds = &mut s.vulnerability_data.as_mut().unwrap().feeds;
         feeds.push(feed("crates.io", v1::FeedOutcome::Unspecified, None));
         assert_eq!(
             conditions_in(&s),
             [
-                "… OSV data for npm, PyPI not downloaded at the last check, the data read before is not current   immunity run",
-                "… OSV data for crates.io not downloaded, nothing of it is known yet   immunity run",
+                "! OSV data for npm, PyPI not downloaded at the last check, the data read before is not current",
+                "! OSV data for crates.io not downloaded, nothing of it is known yet",
             ]
         );
         // As the core gives them, with the causes that say the same: each said once.
@@ -4353,9 +4352,9 @@ pub(crate) mod tests {
         assert_eq!(
             conditions_in(&s),
             [
-                "… The list of vulnerabilities attackers are using could not be downloaded since the first check   immunity run",
-                "… The list of known vulnerabilities could not be updated since the first check   immunity run",
-                "… OSV data for npm, PyPI not downloaded at the last check, the data read before is not current   immunity run",
+                "! The list of vulnerabilities attackers are using could not be downloaded since the first check",
+                "! The list of known vulnerabilities could not be updated since the first check",
+                "! OSV data for npm, PyPI not downloaded at the last check, the data read before is not current",
             ]
         );
         // What was read whole, or never asked for, is no failure.
@@ -5142,6 +5141,14 @@ pub(crate) mod tests {
                 not_covered_id: Some("not-permitted".to_string()),
                 ..Default::default()
             },
+            v1::Condition {
+                because: v1::HeadlineBecause::NotCovered as i32,
+                reason: reason::DOWNLOAD_FAILED.to_string(),
+                course: v1::Course::Standing as i32,
+                recovery: None,
+                words: "OSV data for npm not downloaded, nothing of it is known yet".to_string(),
+                ..Default::default()
+            },
         ];
         // Render without re-heading so the message's own order and conditions are checked directly.
         let text = super::status(&s, &Screen::pipe(), false);
@@ -5153,6 +5160,7 @@ pub(crate) mod tests {
                 "… 2 program starts were missed since the latest check   immunity run",
                 "! Lines have waited in the log and the evaluator has not read them   immunity on",
                 "! 1 file could not be opened Make it readable again.",
+                "! OSV data for npm not downloaded, nothing of it is known yet",
             ],
             "{text}"
         );
@@ -5228,5 +5236,5 @@ pub(crate) mod tests {
     }
 
     /// The JSON of the status above, as this build gives it and gave it before its text changed.
-    const JSON_GOLDEN: &str = r#"{"format":0,"answered_at":1794807960,"store_id":null,"running":false,"store":null,"cannot_judge":[],"rules":null,"watching":{"since_at":null,"last_read_at":null,"failed":[{"what":"read","at":1794807780,"detail_text":"busy"}],"cannot_see":[]},"this_mac":{"state":"watched","live":true,"checked_at":1794807780,"live_read_at":null,"watched":[],"fresh":true,"stale_reason":null,"fresh_for_seconds":0,"id_text":null,"name_text":null,"latest_sample":null},"event_level":null,"not_covered":[{"id":"could-not-read","who":"nothing","scope":"","kind":"","title":"1 thing.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["~/a"],"holds_on":"this_mac","examples":[{"name_text":"~/a","reason_text":null}],"class":"failed","fault":true,"watched_kinds":[]},{"id":"not-understood","who":"nothing","scope":"","kind":"","title":"Some files.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["x.lock"],"holds_on":"this_mac","examples":[{"name_text":"x.lock","reason_text":null}],"class":"no_reader","fault":false,"watched_kinds":[]}],"last_run":null,"last_finished_run":null,"estate":null,"watched":null,"threats":null,"vulnerability_data":null,"vulnerabilities":null,"integrity":null,"no_reader_for":null,"coverage":null,"needs_a_look":{"items":[],"total":0,"urgent_total":0,"by_rule":[],"grouped_total":null,"urgent_grouped_total":null},"answers_note":"","answered_outside_app":null,"statements_outside_app":null,"not_computed":[],"journal_seq":null,"login_job_installed":null,"watcher_restarting_since_at":null,"turned_on_at":null,"turned_off_at":null,"turned_on_latest":null,"check_stage":null,"check_stage_started_at":null,"headline":"in_part","headline_because":["watcher","not_covered"],"history":null,"conditions":[{"because":"watcher","reason":"watcher_failed","course":"standing","since_at":1794807780,"recovery":"turn_on","words":"The watcher's latest reading of the watched places failed","said_text":"busy","not_covered_id":null},{"because":"not_covered","reason":"not_read","course":"passing","since_at":null,"recovery":"check_now","words":"1 thing","said_text":null,"not_covered_id":"could-not-read"}]}"#;
+    const JSON_GOLDEN: &str = r#"{"format":0,"answered_at":1794807960,"store_id":null,"running":false,"store":null,"cannot_judge":[],"rules":null,"watching":{"since_at":null,"last_read_at":null,"failed":[{"what":"read","at":1794807780,"detail_text":"busy"}],"cannot_see":[]},"this_mac":{"state":"watched","live":true,"checked_at":1794807780,"live_read_at":null,"watched":[],"fresh":true,"stale_reason":null,"fresh_for_seconds":0,"id_text":null,"name_text":null,"latest_sample":null},"event_level":null,"not_covered":[{"id":"could-not-read","who":"nothing","scope":"","kind":"","title":"1 thing.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["~/a"],"holds_on":"this_mac","examples":[{"name_text":"~/a","reason_text":null}],"class":"failed","fault":true,"watched_kinds":[]},{"id":"not-understood","who":"nothing","scope":"","kind":"","title":"Some files.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["x.lock"],"holds_on":"this_mac","examples":[{"name_text":"x.lock","reason_text":null}],"class":"no_reader","fault":false,"watched_kinds":[]}],"last_run":null,"last_finished_run":null,"estate":null,"watched":null,"threats":null,"vulnerability_data":null,"vulnerabilities":null,"integrity":null,"no_reader_for":null,"coverage":null,"needs_a_look":{"items":[],"total":0,"urgent_total":0,"by_rule":[],"grouped_total":null,"urgent_grouped_total":null},"answers_note":"","answered_outside_app":null,"statements_outside_app":null,"not_computed":[],"journal_seq":null,"login_job_installed":null,"watcher_restarting_since_at":null,"turned_on_at":null,"turned_off_at":null,"turned_on_latest":null,"check_stage":null,"check_stage_started_at":null,"headline":"in_part","headline_because":["watcher","not_covered"],"history":null,"conditions":[{"because":"watcher","reason":"watcher_failed","course":"standing","since_at":1794807780,"recovery":"turn_on","words":"The watcher's latest reading of the watched places failed","said_text":"busy","not_covered_id":null},{"because":"not_covered","reason":"not_read","course":"standing","since_at":null,"recovery":null,"words":"1 thing","said_text":null,"not_covered_id":"could-not-read"}]}"#;
 }
