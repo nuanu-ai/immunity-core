@@ -441,13 +441,14 @@ fn a_rule_that_reads_what_does_not_arrive_is_handed_over_as_judging_nothing_with
     let rules = signer();
     let on = Arrival::Kept(Some(1));
     let sig = |a| Arrivals::from([on, on, a, on, a]);
+    let ok = [Ok(()), Ok(()), Ok(()), Ok(())];
     for (state, why) in [
         (Arrival::NotKept, NOT_KEPT),
         (Arrival::Kept(None), NEVER_FILLED),
         (Arrival::Unknown, NOT_YET_KNOWN),
         (Arrival::NoLonger(1), NO_LONGER),
     ] {
-        let listed = unevaluated(&rules, &Ok(()), Some(&sig(state)), None);
+        let listed = unevaluated(&rules, &ok, Some(&sig(state)), None);
         assert_eq!(listed.len(), 1);
         assert_eq!(
             (
@@ -463,8 +464,8 @@ fn a_rule_that_reads_what_does_not_arrive_is_handed_over_as_judging_nothing_with
         );
     }
     let identity = Arrivals::from([Arrival::NotKept, on, on, Arrival::NotKept, on]);
-    assert!(unevaluated(&rules, &Ok(()), Some(&identity), None).is_empty());
-    assert!(unevaluated(&rules, &Ok(()), Some(&sig(on)), None).is_empty());
+    assert!(unevaluated(&rules, &ok, Some(&identity), None).is_empty());
+    assert!(unevaluated(&rules, &ok, Some(&sig(on)), None).is_empty());
 }
 
 #[test]
@@ -1272,27 +1273,29 @@ fn a_sequence_rule_is_told_as_not_watching_without_who_the_processes_are_or_its_
     let all = Arrivals::from([on, on, on, on, on]);
     let no_identity = Arrivals::from([Arrival::NotKept, on, on, Arrival::NotKept, on]);
     let why = v1::UnevaluatedReason::NotCollected as i32;
+    let ok = [Ok(()), Ok(()), Ok(()), Ok(())];
     let who = invented(&[rule_file("who", &["a", "b"], &["process.entity_id"], "9s")]);
-    assert!(unevaluated(who, &Ok(()), Some(&all), None).is_empty());
-    let listed = unevaluated(who, &Ok(()), Some(&no_identity), None);
+    assert!(unevaluated(who, &ok, Some(&all), None).is_empty());
+    let listed = unevaluated(who, &ok, Some(&no_identity), None);
     assert_eq!(
         (listed[0].reason, listed[0].fields_text.clone()),
         (why, vec!["process.entity_id".to_string()])
     );
     // The user of a file event is read from who the process that did it is.
     let user = invented(&[rule_file("user", &["f:x.txt", "a"], &["user.id"], "9s")]);
-    assert!(unevaluated(user, &Ok(()), Some(&all), None).is_empty());
-    let listed = unevaluated(user, &Ok(()), Some(&no_identity), None);
+    assert!(unevaluated(user, &ok, Some(&all), None).is_empty());
+    let listed = unevaluated(user, &ok, Some(&no_identity), None);
     assert_eq!(
         (listed[0].reason, listed[0].fields_text.clone()),
         (why, vec!["user.id".to_string()])
     );
     let host = invented(&[rule_file("host", &["a", "b"], &["host.id"], "9s")]);
-    assert!(unevaluated(host, &Ok(()), Some(&no_identity), None).is_empty());
-    let not_collected = Err("file events are not collected".to_string());
+    assert!(unevaluated(host, &ok, Some(&no_identity), None).is_empty());
+    let not_collected: [Result<(), String>; 4] =
+        std::array::from_fn(|_| Err("file events are not collected".to_string()));
     assert!(unevaluated(host, &not_collected, Some(&all), None).is_empty());
     let files = invented(&[rule_file("files", &["f:x.txt", "a"], &["host.id"], "9s")]);
-    assert!(unevaluated(files, &Ok(()), Some(&all), None).is_empty());
+    assert!(unevaluated(files, &ok, Some(&all), None).is_empty());
     let listed = unevaluated(files, &not_collected, Some(&all), None);
     assert_eq!(listed[0].reason, why);
 }
@@ -1303,13 +1306,14 @@ fn a_sequence_rule_keyed_by_a_field_its_collector_did_not_keep_is_told_as_not_wa
     // signatures writes it, and without it the key is absent on every line and the step never
     // matches, so the rule is handed over as judging nothing, never left quiet.
     use crate::sequences::tests::{invented, rule_file};
+    let ok = [Ok(()), Ok(()), Ok(()), Ok(())];
     let on = Arrival::Kept(Some(1));
     let all = Arrivals::from([on, on, on, on, on]);
     let unsigned = Arrivals::from([on, on, Arrival::NotKept, on, Arrival::NotKept]);
     let key = "process.code_signature.signing_id";
     let rules = invented(&[rule_file("sg", &["f:x.txt", "f:y.txt"], &[key], "9s")]);
-    assert!(unevaluated(rules, &Ok(()), Some(&all), None).is_empty());
-    let listed = unevaluated(rules, &Ok(()), Some(&unsigned), None);
+    assert!(unevaluated(rules, &ok, Some(&all), None).is_empty());
+    let listed = unevaluated(rules, &ok, Some(&unsigned), None);
     assert_eq!(
         (listed[0].reason, listed[0].fields_text.clone()),
         (
@@ -1325,6 +1329,7 @@ fn a_sequence_rule_needs_what_each_of_its_steps_needs_and_is_named_for_a_line_of
     use crate::events::Lacked;
     use crate::sequences::tests::{invented, rule_file};
     use crate::sigma::Kind;
+    let ok = [Ok(()), Ok(()), Ok(()), Ok(())];
     let on = Arrival::Kept(Some(1));
     let no_identity = Arrivals::from([Arrival::NotKept, on, on, Arrival::NotKept, on]);
     // One step reads the parent's arguments, the first or the second, so the rule needs who the
@@ -1342,7 +1347,7 @@ fn a_sequence_rule_needs_what_each_of_its_steps_needs_and_is_named_for_a_line_of
     ];
     for rules in keyed {
         assert!(rules.rules[0].reads_parent_args());
-        assert!(unevaluated(rules, &Ok(()), Some(&no_identity), None).len() == 1);
+        assert!(unevaluated(rules, &ok, Some(&no_identity), None).len() == 1);
     }
     // A line of either kind of its steps that did not say who its process is names the rule.
     let rules = invented(&[rule_file(
@@ -1357,7 +1362,7 @@ fn a_sequence_rule_needs_what_each_of_its_steps_needs_and_is_named_for_a_line_of
         for kind in kinds {
             lacked.line(*kind, 0, 0);
         }
-        unevaluated(rules, &Ok(()), Some(&all), Some(&lacked)).len()
+        unevaluated(rules, &ok, Some(&all), Some(&lacked)).len()
     };
     assert_eq!(lacking(&[]), 0);
     assert_eq!(lacking(&[Kind::Process]), 1);
@@ -1494,6 +1499,7 @@ fn rehydrate_start_attaches_parent_and_responsible_and_event_vs_event_cut_keep_r
         action: "create",
         path: "/tmp/a".to_string(),
         source: None,
+        attribute: None,
         executable: "/bin/cp".to_string(),
         signing_id: None,
         team_id: None,
@@ -1604,6 +1610,7 @@ fn process_instance_joins_same_image_within_one_run_and_is_absent_without_run_or
         action: "create",
         path: "/Users/example/a".to_string(),
         source: None,
+        attribute: None,
         executable: "/bin/dd".to_string(),
         signing_id: None,
         team_id: None,
@@ -1661,6 +1668,188 @@ fn process_instance_joins_same_image_within_one_run_and_is_absent_without_run_or
         panic!("expected FileEvent");
     };
     assert_eq!(cut_fe.instigator.as_ref().unwrap().instance, None);
+}
+
+#[test]
+fn rare_file_kind_rules_are_unevaluated_with_their_kind_named_until_collected_and_events_carry_action_and_attribute()
+ {
+    let make_rule = |id: &str, kind: &str| -> &'static str {
+        let rec = crate::sigma::testing::record_of(&crate::sigma::ELASTIC, "\"high\"", "").replace(
+            "\"kinds\": [\"create\", \"rename\"]",
+            &format!("\"kinds\": [\"{kind}\"]"),
+        );
+        let text = format!(
+            "title: Invented {id}\nid: {id}\nstatus: test\nlevel: high\n\
+             logsource: {{\"product\": \"macos\", \"category\": \"file_event\"}}\n\
+             detection:\n  s1: {{\"file.path|cased\": [\"/Users/example/a\"]}}\n  condition: s1\n{rec}"
+        );
+        Box::leak(text.into_boxed_str())
+    };
+    let rules = crate::sigma::Rules::load_as(
+        &crate::sigma::ELASTIC,
+        &[
+            (
+                "create.yml",
+                make_rule("00000000-0000-4000-8000-000000000031", "create"),
+            ),
+            (
+                "del.yml",
+                make_rule("00000000-0000-4000-8000-000000000032", "deleteextattr"),
+            ),
+            (
+                "gk.yml",
+                make_rule(
+                    "00000000-0000-4000-8000-000000000033",
+                    "gatekeeper_user_override",
+                ),
+            ),
+        ],
+    );
+    let ok_all = [Ok(()), Ok(()), Ok(()), Ok(())];
+    let earlier = [
+        Ok(()),
+        Ok(()),
+        Err(events::KIND_NOT_COLLECTED.to_string()),
+        Err(events::KIND_NOT_COLLECTED.to_string()),
+    ];
+    let replaced = std::array::from_fn(|_| Err(events::REPLACED.to_string()));
+    let no_gk = [
+        Ok(()),
+        Ok(()),
+        Ok(()),
+        Err(events::KIND_NOT_COLLECTED.to_string()),
+    ];
+    let none = crate::events::Arrivals::default();
+
+    // Earlier collector: create is evaluated; rare kinds are unevaluated naming their kind.
+    let list = unevaluated(&rules, &earlier, Some(&none), None);
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert_eq!(list[0].reason, v1::UnevaluatedReason::NotCollected as i32);
+    assert_eq!(
+        list[0].detail_text.as_deref(),
+        Some(format!("deleteextattr: {}", events::KIND_NOT_COLLECTED).as_str())
+    );
+    assert_eq!(
+        list[1].detail_text.as_deref(),
+        Some(format!("gatekeeper_user_override: {}", events::KIND_NOT_COLLECTED).as_str())
+    );
+
+    // macOS without gatekeeper_user_override: only gatekeeper_user_override is unevaluated.
+    let list = unevaluated(&rules, &no_gk, Some(&none), None);
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        list[0].id_text.as_deref(),
+        Some("00000000-0000-4000-8000-000000000033")
+    );
+    assert!(
+        list[0]
+            .detail_text
+            .as_deref()
+            .unwrap()
+            .starts_with("gatekeeper_user_override: ")
+    );
+
+    // Replaced daemon: all three are unevaluated (create without rare prefix, rare with kind prefix).
+    let list = unevaluated(&rules, &replaced, Some(&none), None);
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[0].detail_text.as_deref(), Some(events::REPLACED));
+    assert_eq!(
+        list[1].detail_text.as_deref(),
+        Some(format!("deleteextattr: {}", events::REPLACED).as_str())
+    );
+
+    // Full collector: none unevaluated.
+    assert!(unevaluated(&rules, &ok_all, Some(&none), None).is_empty());
+
+    // A translated file rule with an unknown kind is reported in `unevaluated` as `not_parsed`
+    // even when every file kind is collected.
+    let bad = crate::sigma::Rules::load_as(
+        &crate::sigma::ELASTIC,
+        &[(
+            "bad.yml",
+            make_rule("00000000-0000-4000-8000-000000000034", "open"),
+        )],
+    );
+    let bad_list = unevaluated(&bad, &ok_all, Some(&none), None);
+    assert_eq!(bad_list.len(), 1, "{bad_list:?}");
+    assert_eq!(bad_list[0].reason, v1::UnevaluatedReason::NotParsed as i32);
+    assert_eq!(
+        bad_list[0].detail_text.as_deref(),
+        Some("the translation's `kinds` names a kind this build does not know: open")
+    );
+
+    // Event conversion carries FileAction::Deleteextattr + attribute_text and GatekeeperUserOverride.
+    let del_ev = Evidence::File(events::FileEvent {
+        timestamp: "2026-10-04T00:00:01Z".into(),
+        action: "deleteextattr",
+        path: "/Users/example/tool.dmg".into(),
+        source: None,
+        attribute: Some("com.apple.quarantine".into()),
+        executable: "/usr/bin/xattr".into(),
+        signing_id: None,
+        team_id: None,
+        platform_binary: None,
+        codesigning_flags: None,
+        instigator: events::Identity::default(),
+        kept: 0,
+    });
+    let v1::Event {
+        body: Some(v1::event::Body::FileEvent(fe)),
+    } = event(&del_ev, None)
+    else {
+        panic!("expected FileEvent");
+    };
+    assert_eq!(fe.action, v1::FileAction::Deleteextattr as i32);
+    assert_eq!(fe.attribute_text.as_deref(), Some("com.apple.quarantine"));
+
+    let gk_ev = Evidence::File(events::FileEvent {
+        timestamp: "2026-10-04T00:00:02Z".into(),
+        action: "gatekeeper_user_override",
+        path: "/Applications/Invented.app".into(),
+        source: None,
+        attribute: None,
+        executable: "/usr/sbin/spctl".into(),
+        signing_id: None,
+        team_id: None,
+        platform_binary: None,
+        codesigning_flags: None,
+        instigator: events::Identity::default(),
+        kept: 0,
+    });
+    let v1::Event {
+        body: Some(v1::event::Body::FileEvent(fe)),
+    } = event(&gk_ev, None)
+    else {
+        panic!("expected FileEvent");
+    };
+    assert_eq!(fe.action, v1::FileAction::GatekeeperUserOverride as i32);
+    assert_eq!(fe.attribute_text, None);
+
+    // When `collects` fails to read with a system error, `answered` propagates that failed
+    // coverage reason into `unevaluated`'s detail_text for file rules.
+    let (dir, root, _w) = scene("failed-collects-reason");
+    let collects_path = root.join(events::COLLECTS);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&collects_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut conn = store::open(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        events::read(&tx, "run-2", "machine:mac", &root, NOW + 5).unwrap();
+        tx.commit().unwrap();
+        std::fs::set_permissions(&collects_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let a = asked(&dir, &root, None, LIMIT, NOW + 6);
+    assert!(
+        a.unevaluated.iter().any(|u| {
+            u.reason == v1::UnevaluatedReason::NotCollected as i32
+                && u.detail_text
+                    .as_deref()
+                    .is_some_and(|d| d.contains("Permission denied"))
+        }),
+        "{:?}",
+        a.unevaluated
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 mod status;

@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- The event level's sensor: Apple's eslogger, as root, subscribed to program starts (exec)
-     and to files created (create) and renamed (rename); not to files closed or removed, which
-     are many times more. One client for all three, so its sequence numbers count what the
-     kernel dropped of each kind. The installer records these arguments beside the scripts
-     (collects), so the reader knows file events are collected and not merely absent.
+<!-- The event level's sensor: Apple's eslogger, as root, subscribed to program starts (exec),
+     files created (create) and renamed (rename), extended attributes removed (deleteextattr)
+     and Gatekeeper user overrides (gatekeeper_user_override); not to files closed or removed,
+     which are many times more. The installer asks eslogger which of these this macOS names and
+     writes only those into the installed launch daemon. One client for all kinds, so its
+     sequence numbers count what the kernel dropped of each kind. The installer records these
+     arguments beside the scripts (collects), so the reader knows which file events are
+     collected and not merely absent.
      It is the program launchd starts, so the Full Disk Access granted to /usr/bin/eslogger
      is the one macOS asks for. What it writes goes into the FIFO the filter reads; what it
      prints as errors goes to a small file the reader can read.
@@ -25,6 +28,8 @@
 		<string>exec</string>
 		<string>create</string>
 		<string>rename</string>
+		<string>deleteextattr</string>
+		<string>gatekeeper_user_override</string>
 	</array>
 	<key>StandardOutPath</key>
 	<string>/Library/Application Support/ai.nuanu.immunity.core/event-level/run/events.fifo</string>

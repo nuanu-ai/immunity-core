@@ -354,7 +354,7 @@ fn of_resolved<'a>(
         rests_on,
         answers_note: findings::ANSWERS_NOTE.to_string(),
         thing: i.thing.clone(),
-        kind_title: findings::kind_title(i.kind).to_string(),
+        kind_title: i.kind_title().to_string(),
         short_title: i.words.short.to_string(),
         earlier: earlier(conn, lookup, f)?,
         project_text: i.checkout.as_deref().map(whole),
@@ -529,7 +529,7 @@ pub fn listed(
         last_seen_at: i.last_seen.unwrap_or_default(),
         answer: i.answer.as_ref().map(answer),
         thing: i.thing.clone(),
-        kind_title: findings::kind_title(i.kind).to_string(),
+        kind_title: i.kind_title().to_string(),
         project_text: i.checkout.as_deref().map(whole),
         no_longer_found: i
             .project_gone_at
@@ -921,7 +921,8 @@ fn rule_events(
     let files = conn
         .prepare(
             "SELECT timestamp, action, path, source, executable, signing_id, team_id,
-                    platform_binary, codesigning_flags, instigator, IFNULL(occurrence, rowid), step
+                    platform_binary, codesigning_flags, instigator, IFNULL(occurrence, rowid), step,
+                    attribute
              FROM rule_file_evidence WHERE finding = ?1",
         )?
         .query_map([finding], |r| {
@@ -937,6 +938,7 @@ fn rule_events(
                     .unwrap_or_default(),
                 path: r.get(2)?,
                 source: r.get(3)?,
+                attribute: r.get(12)?,
                 executable: r.get(4)?,
                 signing_id: r.get(5)?,
                 team_id: r.get(6)?,
@@ -1543,5 +1545,49 @@ mod tests {
                 assert_eq!(err_list.ids, err_one.ids, "{bad} {include_whole}");
             }
         }
+    }
+
+    #[test]
+    fn rule_file_evidence_reads_rare_actions_and_attribute() {
+        let dir = crate::common::Scratch::new("finding-answer-rare-attr");
+        let conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO entity (id, type) VALUES ('machine:mac', 'machine');
+             INSERT INTO finding (id, rule, about, occurrence, state, first_seen_at,
+                  first_seen_run, last_seen_at, last_seen_run)
+             VALUES ('f0000000010', 'elastic:invented', 'machine:mac', 1, 'open',
+                  1791000000, 'run-1', 1791000001, 'run-1');
+             INSERT INTO rule_file_evidence
+                 (finding, read_at, timestamp, action, path, source, executable,
+                  signing_id, team_id, platform_binary, codesigning_flags, instigator,
+                  occurrence, step, attribute)
+             VALUES
+                 ('f0000000010', 1791000000, '2026-10-04T00:00:01Z', 'deleteextattr',
+                  '/Users/example/tool.dmg', NULL, '/usr/bin/xattr', NULL, NULL, 1, 0,
+                  '{}', NULL, NULL, 'com.apple.quarantine'),
+                 ('f0000000010', 1791000001, '2026-10-04T00:00:02Z', 'gatekeeper_user_override',
+                  '/Applications/Invented.app', NULL, '/usr/sbin/spctl', NULL, NULL, 1, 0,
+                  '{}', NULL, NULL, NULL);",
+        )
+        .unwrap();
+        let events = super::rule_events(&conn, "f0000000010").unwrap();
+        assert_eq!(events.len(), 2);
+        let actions: Vec<(i32, Option<String>)> = events
+            .into_iter()
+            .map(|(_, _, e)| match e.body.unwrap() {
+                v1::event::Body::FileEvent(fe) => (fe.action, fe.attribute_text),
+                _ => panic!("expected FileEvent"),
+            })
+            .collect();
+        assert_eq!(
+            actions,
+            vec![
+                (v1::FileAction::GatekeeperUserOverride as i32, None),
+                (
+                    v1::FileAction::Deleteextattr as i32,
+                    Some("com.apple.quarantine".to_string()),
+                ),
+            ]
+        );
     }
 }

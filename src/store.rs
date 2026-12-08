@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 /// and every match of every rule kept by the place of its line (`events::SCHEMA`, `rule_line`). A
 /// store of an older format a release carried is migrated to it in place (`migrate`); a store of
 /// any other format is refused and left as it is.
-pub const FORMAT_VERSION: &str = "12";
+pub const FORMAT_VERSION: &str = "13";
 
 pub(crate) mod migrate;
 pub(crate) mod reset;
@@ -2722,9 +2722,9 @@ pub(crate) mod tests {
                 older_note.as_str(),
             ),
             (
-                "13",
+                "14",
                 Code::NewerFormat,
-                "is from a newer format (13)",
+                "is from a newer format (14)",
                 "Use the version of Immunity Core that made it",
             ),
             (

@@ -50,7 +50,7 @@ What Immunity Core can see depends on the rights it runs with.
 | | Without administrator rights | Apple's `eslogger` as administrator | A signed app with Apple's entitlements for Endpoint Security and a network extension |
 |---|---|---|---|
 | Status | Built, the default | Built, optional (`scripts/event-level/install`) | Not built |
-| Collects | State: files, installed software, lockfiles, configuration; file-system events in watched places; samples of the user's processes and connections | Also every program start with its arguments, and every file created or renamed with the program that did it, each process named by its pid, pid version and start time | Also every connection, which a network extension gives and Endpoint Security does not; a host name only where the program used Apple's network frameworks |
+| Collects | State: files, installed software, lockfiles, configuration; file-system events in watched places; samples of the user's processes and connections | Also every program start with its arguments, every file created or renamed, extended attributes removed and Gatekeeper overrides (where macOS gives them) with the program that did each, each process named by its pid, pid version and start time | Also every connection, which a network extension gives and Endpoint Security does not; a host name only where the program used Apple's network frameworks |
 | Detects | Immunity Core's own rules over state, exact matches of indicators and vulnerabilities | Also SigmaHQ's published rules for macOS and Elastic's translated into Sigma | Also the published rules that read connections |
 | Cannot see | The moment a program starts, its command line, who wrote a file | Connections. Apple does not promise `eslogger`'s output as an interface | |
 

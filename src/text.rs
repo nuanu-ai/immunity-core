@@ -90,7 +90,7 @@ pub fn rules_said(head: &str, r: &v1::RulesNow) -> String {
     let matched = count(r.matches_last_day.unwrap_or(0), "time", "times");
     let mut said = if r.file_events_collected == Some(true) {
         format!(
-            "{head} The event level is on, so {} of them are watching this Mac: {} every program start and {} every file created or renamed; {} more are checked in part. In the last day they matched {matched}.",
+            "{head} The event level is on, so {} of them are watching this Mac: {} every program start and {} every file event; {} more are checked in part. In the last day they matched {matched}.",
             watching_rules,
             watching_rules - watching_file_rules,
             watching_file_rules,
@@ -98,7 +98,7 @@ pub fn rules_said(head: &str, r: &v1::RulesNow) -> String {
         )
     } else {
         format!(
-            "{head} The event level is on, so {} of them are watching every program start on this Mac, and {} more are checked in part. The {} rules for files created or renamed are not watching: the collector installed here records program starts only, and installing the event level again adds file events. In the last day they matched {matched}.",
+            "{head} The event level is on, so {} of them are watching every program start on this Mac, and {} more are checked in part. The {} rules for file events are not watching: the collector installed here records program starts only, and installing the event level again adds file events. In the last day they matched {matched}.",
             watching_rules, r.in_part, r.file_rules
         )
     };

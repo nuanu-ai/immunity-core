@@ -263,22 +263,26 @@ message Cut {
   uint64 length = 3;
 }
 
-// A file created or renamed: a `create` or `rename` message from `eslogger`, as the collector
-// keeps it.
+// A file event: a `create`, `rename`, `deleteextattr` or `gatekeeper_user_override` message from
+// `eslogger`, as the collector keeps it.
 message FileEvent {
   // As in ProgramStart.
   optional int64 happened_at = 1;
   optional uint32 happened_nanos = 2;
   FileAction action = 3;
-  // The file created, or where a renamed file went. Whole.
+  // The file created, where a renamed file went, the file whose extended attribute was removed,
+  // or the file whose Gatekeeper check was overridden. Whole.
   string path_text = 4;
-  // Where a renamed file was. Absent for a file created.
+  // Where a renamed file was. Absent for any other action.
   optional string source_text = 5;
   // The process that did it, `process` in eslogger's message: its program,
   // `process.executable.path`, its pid, user and group ids, pid version and start time, its
   // signer and its code-signing flags. `team_id_text`, `platform_binary` and
   // `codesigning_flags` since 1.13.0.
   Process instigator = 6;
+  // The name of the extended attribute removed, for `deleteextattr`. Absent for any other action.
+  // Whole. Since 1.58.0.
+  optional string attribute_text = 7;
 }
 
 // What happened to a file, as `eslogger` names the event. `UNSPECIFIED`, or a value the reader
@@ -287,4 +291,8 @@ enum FileAction {
   FILE_ACTION_UNSPECIFIED = 0;
   FILE_ACTION_CREATE = 1;
   FILE_ACTION_RENAME = 2;
+  // An extended attribute removed from a file (`deleteextattr`). Since 1.58.0.
+  FILE_ACTION_DELETEEXTATTR = 3;
+  // A Gatekeeper user override on a file (`gatekeeper_user_override`). Since 1.58.0.
+  FILE_ACTION_GATEKEEPER_USER_OVERRIDE = 4;
 }

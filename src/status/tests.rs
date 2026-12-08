@@ -79,10 +79,7 @@ fn running(arrivals: Arrivals) -> Level {
         starts_by_minute: Series::default(),
         events_by_hour: Series::default(),
         events_by_minute: Series::default(),
-        files: Files {
-            collected: true,
-            ..Files::default()
-        },
+        files: Files::with_collected(true),
         arrivals,
         cap: None,
     }
@@ -214,6 +211,7 @@ fn grouped_count_counts_each_group_once_for_both_total_and_urgent_counts() {
             answer: None,
             verdicts: None,
             subject: None,
+            file_kinds: 0,
         }
     };
     let mut items: Vec<findings::Item> = (0..17)
@@ -304,6 +302,7 @@ fn by_rule_falls_back_to_general_verdict_short_title_only_when_group_titles_diff
         answer: None,
         verdicts: None,
         subject: None,
+        file_kinds: 0,
     };
     let same = vec![
         make("v1", crate::verdict::RULE, crate::verdict::WORDS_EVENT_GONE),
@@ -825,4 +824,91 @@ fn no_reader_for_and_lacks_count_each_latest_lack_once_excluding_gone_entities()
         .find(|u| u.cause.id == crate::covered::NOT_UNDERSTOOD.id)
         .unwrap();
     assert_eq!(not_understood.count, 2);
+}
+
+#[test]
+fn a_rule_for_a_rare_file_kind_watches_only_when_that_kind_is_collected() {
+    // A rule reading `deleteextattr` or `gatekeeper_user_override` watches only when that exact
+    // kind is collected, never merely because `create` and `rename` are collected.
+    let make_rule = |id: &str, kind: &str| -> &'static str {
+        let rec = crate::sigma::testing::record_of(&ELASTIC, "\"high\"", "").replace(
+            "\"kinds\": [\"create\", \"rename\"]",
+            &format!("\"kinds\": [\"{kind}\"]"),
+        );
+        let text = format!(
+            "title: Invented {id}\nid: {id}\nstatus: test\nlevel: high\n\
+             logsource: {{\"product\": \"macos\", \"category\": \"file_event\"}}\n\
+             detection:\n  s1: {{\"file.path|cased\": [\"/Users/example/a\"]}}\n  condition: s1\n{rec}"
+        );
+        Box::leak(text.into_boxed_str())
+    };
+    let rules = Rules::load_as(
+        &ELASTIC,
+        &[
+            (
+                "create.yml",
+                make_rule("00000000-0000-4000-8000-000000000021", "create"),
+            ),
+            (
+                "del.yml",
+                make_rule("00000000-0000-4000-8000-000000000022", "deleteextattr"),
+            ),
+            (
+                "gk.yml",
+                make_rule(
+                    "00000000-0000-4000-8000-000000000023",
+                    "gatekeeper_user_override",
+                ),
+            ),
+        ],
+    );
+    let level_with = |collected: [bool; 4]| -> Level {
+        let mut l = running(signature(Arrival::Kept(Some(1))));
+        l.files.collected = collected[0] && collected[1];
+        l.files.kinds = std::array::from_fn(|k| crate::events::KindCollected {
+            collected: collected[k],
+            why: (!collected[k]).then(|| crate::events::KIND_NOT_COLLECTED.to_string()),
+        });
+        l
+    };
+
+    // Earlier collector (`create`, `rename` only): create watches, both rare rules do not.
+    let r = rules_now_of(&rules, Some(&level_with([true, true, false, false])));
+    assert_eq!(r.watching_file_rules, Some(1));
+    let unwatched: Vec<(&str, i32)> = r
+        .not_watching
+        .iter()
+        .map(|n| (n.rule.as_ref().unwrap().id_text.as_str(), n.reason))
+        .collect();
+    assert_eq!(
+        unwatched,
+        vec![
+            (
+                "00000000-0000-4000-8000-000000000022",
+                crate::contract::v1::NotWatchingReason::FileEventsNotCollected as i32
+            ),
+            (
+                "00000000-0000-4000-8000-000000000023",
+                crate::contract::v1::NotWatchingReason::FileEventsNotCollected as i32
+            ),
+        ]
+    );
+
+    // macOS without gatekeeper_user_override: create and deleteextattr watch, override does not.
+    let r = rules_now_of(&rules, Some(&level_with([true, true, true, false])));
+    assert_eq!(r.watching_file_rules, Some(2));
+    assert_eq!(r.not_watching.len(), 1);
+    assert_eq!(
+        r.not_watching[0].rule.as_ref().unwrap().id_text,
+        "00000000-0000-4000-8000-000000000023"
+    );
+    assert_eq!(
+        r.not_watching[0].reason,
+        crate::contract::v1::NotWatchingReason::FileEventsNotCollected as i32
+    );
+
+    // Full collector: all three watch.
+    let r = rules_now_of(&rules, Some(&level_with([true, true, true, true])));
+    assert_eq!(r.watching_file_rules, Some(3));
+    assert!(r.not_watching.is_empty());
 }

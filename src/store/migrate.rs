@@ -39,6 +39,11 @@ pub const PUBLISHED: &[(u32, &str)] = &[
         12,
         "f459a37fd4169bf28ddf63cf8c4d3b6877500505919f5f6e669f545507c0763f",
     ),
+    // Format 13: per-kind `event_files` and `rule_file_evidence.attribute`.
+    (
+        13,
+        "3d66c65698fdef9f1059347a223c9cd21352be20dc35db409e32f01858715717",
+    ),
 ];
 
 /// From the pre-release draft of format 12 (commits `038a537` through `f8f5c2e`) to format 12 as
@@ -71,9 +76,46 @@ fn to_12(tx: &Transaction) -> rusqlite::Result<()> {
     )
 }
 
+/// From format 12 (release 0.4.2) to format 13: replaces `event_files` with one row per file
+/// event kind (carrying `create` and `rename`'s collected state, reason and latest sequence
+/// numbers, and starting `deleteextattr` and `gatekeeper_user_override` as not collected until
+/// the next reading of the record), and adds `attribute` to `rule_file_evidence` (NULL on
+/// carried rows).
+fn to_13(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE event_files RENAME TO old_event_files;
+CREATE TABLE event_files (
+    kind      TEXT PRIMARY KEY,
+    collected INTEGER NOT NULL,
+    why       TEXT,              -- why it is not counted as collected, the program's words
+    last_seq  INTEGER
+);
+INSERT INTO event_files (kind, collected, why, last_seq)
+SELECT 'create', collected, why, last_create FROM old_event_files
+UNION ALL
+SELECT 'rename', collected, why, last_rename FROM old_event_files
+UNION ALL
+SELECT 'deleteextattr', 0,
+    CASE WHEN collected = 0 AND why IS NOT NULL
+              AND why != 'the collector installed here records program starts only; installing the event level again adds files created and renamed'
+         THEN why
+         ELSE 'the collector installed here is an earlier one and installing the event level again adds it, or this macOS does not give it'
+    END, NULL FROM old_event_files
+UNION ALL
+SELECT 'gatekeeper_user_override', 0,
+    CASE WHEN collected = 0 AND why IS NOT NULL
+              AND why != 'the collector installed here records program starts only; installing the event level again adds files created and renamed'
+         THEN why
+         ELSE 'the collector installed here is an earlier one and installing the event level again adds it, or this macOS does not give it'
+    END, NULL FROM old_event_files;
+DROP TABLE old_event_files;
+ALTER TABLE rule_file_evidence ADD COLUMN attribute TEXT;",
+    )
+}
+
 /// The step from each format to the next, by the format it starts from: one for every format
 /// from the oldest on `PUBLISHED` to the one before this build's.
-pub(super) const STEPS: &[(u32, Step)] = &[(11, to_12)];
+pub(super) const STEPS: &[(u32, Step)] = &[(11, to_12), (12, to_13)];
 
 /// The run id of the journal entry `migrated`.
 const JOURNAL_RUN: &str = "migration";

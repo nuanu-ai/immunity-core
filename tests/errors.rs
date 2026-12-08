@@ -195,7 +195,7 @@ fn a_failure_has_the_documented_json_and_protobuf_fields() {
         (
             &["status"],
             &older,
-            r#"{"operation":"status","ok":false,"errors":[{"code":"store_unreadable","message":"the store is of an older format this build does not read; nothing was changed","example":"immunity status --json --store <file>","detail_text":"the store at <dir>/older.db is from an older format (5); this version uses format 12 and does not migrate a store of format 5. Nothing was changed. Run immunity reset --refused older_format to set the store aside and start a new one; it deletes nothing. Or pass another --store.","ids_text":[],"outcome":"older_format","cause":null,"recovery":"review_replacement"}]}"#,
+            r#"{"operation":"status","ok":false,"errors":[{"code":"store_unreadable","message":"the store is of an older format this build does not read; nothing was changed","example":"immunity status --json --store <file>","detail_text":"the store at <dir>/older.db is from an older format (5); this version uses format 13 and does not migrate a store of format 5. Nothing was changed. Run immunity reset --refused older_format to set the store aside and start a new one; it deletes nothing. Or pass another --store.","ids_text":[],"outcome":"older_format","cause":null,"recovery":"review_replacement"}]}"#,
         ),
         (
             &["findings", "--frob"],

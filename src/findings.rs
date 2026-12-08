@@ -1887,6 +1887,19 @@ pub struct Item {
     /// For a finding of `verdict.suspicious`, the rule its verdicts were about, as the store
     /// keeps it after `verdict::PREFIX`; `None` for every other finding.
     pub subject: Option<String>,
+    /// For a finding of a published file rule, the file event kinds the rule reads; 0 otherwise.
+    pub file_kinds: crate::events::FileKinds,
+}
+
+impl Item {
+    /// The title of this finding's kind for a person.
+    pub fn kind_title(&self) -> &str {
+        if self.kind == PUBLISHED_FILE_KIND && self.file_kinds != 0 {
+            file_kind_title(self.file_kinds)
+        } else {
+            kind_title(self.kind)
+        }
+    }
 }
 
 /// The two findings are one thing to the person: `own` is the response layer's
@@ -2061,6 +2074,17 @@ pub fn kind_title(kind: &str) -> &str {
         .map_or(kind, |(_, title)| title)
 }
 
+/// The title for a person of a published file rule's finding, by the file event kinds the rule
+/// reads: `"Extended attribute removed"` for `deleteextattr`, `"Gatekeeper override"` for
+/// `gatekeeper_user_override`, and `"File created or renamed"` otherwise.
+pub fn file_kind_title(file_kinds: crate::events::FileKinds) -> &'static str {
+    match file_kinds {
+        crate::events::FILE_DELETEEXTATTR => "Extended attribute removed",
+        crate::events::FILE_GATEKEEPER_OVERRIDE => "Gatekeeper override",
+        _ => kind_title(PUBLISHED_FILE_KIND),
+    }
+}
+
 /// Every kind of thing a finding of this build can be about: its own rules', a published rule's
 /// for each kind of event, the response layer's, and a finding of a rule this build does not
 /// have.
@@ -2192,6 +2216,7 @@ fn published_item(f: &Found, l: &'static crate::sigma::Loaded) -> Option<Item> {
         answer: answered_of(f),
         verdicts: f.verdicts.clone(),
         subject: None,
+        file_kinds: l.file_kinds,
     })
 }
 
@@ -2257,6 +2282,7 @@ fn verdict_item(f: &Found, subject: &str) -> Item {
         answer: answered_of(f),
         verdicts: f.verdicts.clone(),
         subject: Some(subject.to_string()),
+        file_kinds: 0,
     }
 }
 
@@ -2301,6 +2327,7 @@ fn kept_item(f: &Found) -> Item {
         answer: answered_of(f),
         verdicts: f.verdicts.clone(),
         subject: None,
+        file_kinds: 0,
     }
 }
 
@@ -2370,6 +2397,7 @@ pub fn item(f: &Found) -> Item {
         answer: answered_of(f),
         verdicts: f.verdicts.clone(),
         subject: None,
+        file_kinds: 0,
     }
 }
 
@@ -3224,5 +3252,83 @@ mod tests {
         ] {
             assert!(!super::is_published_rule(name), "{name}");
         }
+    }
+
+    #[test]
+    fn rare_file_event_kinds_have_their_own_titles_for_a_person() {
+        let item_of = |kind: &'static str, file_kinds| super::Item {
+            id: "f0000000001".into(),
+            rule: "elastic:invented".into(),
+            kind,
+            technique: None,
+            severity: Some("high"),
+            confidence: Some("low"),
+            state: "open".into(),
+            change: None,
+            first_seen: Some(1),
+            last_seen: Some(1),
+            first_seen_run: "run-1".into(),
+            last_seen_run: "run-1".into(),
+            checkout: None,
+            project_gone_at: None,
+            words: super::Words {
+                title: "".into(),
+                short: "".into(),
+                meaning: "".into(),
+                advice: "".into(),
+            },
+            value: None,
+            place: None,
+            thing: None,
+            about: "machine:mac".into(),
+            answer: None,
+            verdicts: None,
+            subject: None,
+            file_kinds,
+        };
+        assert_eq!(
+            item_of(
+                super::PUBLISHED_FILE_KIND,
+                crate::events::FILE_DELETEEXTATTR
+            )
+            .kind_title(),
+            "Extended attribute removed"
+        );
+        assert_eq!(
+            item_of(
+                super::PUBLISHED_FILE_KIND,
+                crate::events::FILE_GATEKEEPER_OVERRIDE
+            )
+            .kind_title(),
+            "Gatekeeper override"
+        );
+        assert_eq!(
+            item_of(
+                super::PUBLISHED_FILE_KIND,
+                crate::events::FILE_CREATE_RENAME
+            )
+            .kind_title(),
+            "File created or renamed"
+        );
+        assert_eq!(
+            item_of(super::PUBLISHED_FILE_KIND, crate::events::FILE_CREATE).kind_title(),
+            "File created or renamed"
+        );
+        assert_eq!(
+            item_of(
+                super::PUBLISHED_FILE_KIND,
+                crate::events::FILE_DELETEEXTATTR | crate::events::FILE_GATEKEEPER_OVERRIDE
+            )
+            .kind_title(),
+            "File created or renamed"
+        );
+        assert_eq!(
+            item_of(super::PUBLISHED_FILE_KIND, 0).kind_title(),
+            "File created or renamed"
+        );
+        assert_eq!(
+            item_of(super::PUBLISHED_KIND, crate::events::FILE_DELETEEXTATTR).kind_title(),
+            "Program start"
+        );
     }
 }

@@ -370,10 +370,7 @@ mod tests {
             starts_by_minute: Series::default(),
             events_by_hour: Series::default(),
             events_by_minute: Series::default(),
-            files: Files {
-                collected,
-                ..Files::default()
-            },
+            files: Files::with_collected(collected),
             arrivals,
             cap: None,
         };
@@ -444,7 +441,7 @@ mod tests {
         let r = crate::status::rules_now_of(&rules, Some(&level(sig(Arrival::NotKept))));
         let said_now = crate::text::rules_said("", &r);
         assert!(
-            said_now.contains("0 every program start and 0 every file created or renamed"),
+            said_now.contains("0 every program start and 0 every file event"),
             "{said_now}"
         );
         let now = page(&level(sig(on)));

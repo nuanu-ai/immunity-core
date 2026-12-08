@@ -4,7 +4,7 @@ What Immunity Core reads on a Mac, where it looks, what it records and when; the
 
 ## Events, matches and findings
 
-An event is something that happened on the Mac and that the collector recorded in its log: a program start, or a file created or renamed. The store keeps no event.
+An event is something that happened on the Mac and that the collector recorded in its log: a program start, a file created or renamed, an extended attribute removed from a file, or a Gatekeeper override. The store keeps no event.
 
 A match is one rule that matched one event. On its own it claims nothing. There are many, and the app does not list them; [`immunity matches`](#immunity-matches) gives every one, of every level, for a program that judges them.
 
@@ -22,7 +22,7 @@ A match of a rule marked below high, or of a rule whose set states no level, rai
 | Files that make a tool run code by itself: package install scripts and pnpm hooks, editor tasks that run when a folder opens, editor and dev container settings, coding agents' settings, hooks and MCP server lists, editor extensions, the files of git hook managers | A checksum of the file or the part that runs code. `immunity status` says how many of the known ways in a project and places in the home folder are read | At every full check, and within seconds for most while the watcher runs |
 | Dependencies in `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `uv.lock`, `poetry.lock`, `pdm.lock`, `pylock.toml`, `pylock.<name>.toml`, `Pipfile.lock` and `requirements.txt` | Matched against OSV's data for crates.io, npm and PyPI and against CISA's catalogue | At every full check |
 | The user's running programs and their internet connections | Read without administrator rights. An interpreter given code on its command line and left running without a terminal is a finding | Every 30 seconds while the watcher runs |
-| Every program start and every file created or renamed, with the collector | Checked against 257 published rules for macOS: the 75 of SigmaHQ, and 86 of Elastic's detection rules and 96 of its behaviour rules translated into Sigma, 27 of them sequences of events. 222 are evaluated in full and 35 in part | Every 10 seconds while the watcher runs, within about a second when a rule that raises a finding matches, unless that rule already brought a reading forward since the last of those readings, and at every check |
+| Every program start, file created or renamed, extended attribute removed and Gatekeeper override, with the collector | Checked against 257 published rules for macOS: the 75 of SigmaHQ, and 86 of Elastic's detection rules and 96 of its behaviour rules translated into Sigma, 27 of them sequences of events. 222 are evaluated in full and 35 in part | Every 10 seconds while the watcher runs, within about a second when a rule that raises a finding matches, unless that rule already brought a reading forward since the last of those readings, and at every check |
 | Indicators from an incident report that the user gives as `indicators.json`: SHA-256 hashes, domains, IPv4 addresses, URLs | Matched against watched files, lockfiles, editor tasks and connections | At every check |
 
 ## What this version does not see

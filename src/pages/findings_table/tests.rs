@@ -1142,3 +1142,58 @@ fn a_row_of_a_gone_project_shows_a_deleted_tag_with_its_label_and_keeps_counts_u
         assert!(style.contains(rule), "{rule}");
     }
 }
+
+#[test]
+fn rare_file_event_actions_draw_their_own_words_and_escaped_attribute() {
+    let now = 1_791_000_060;
+    let del_ev = v1::Event {
+        body: Some(v1::event::Body::FileEvent(v1::FileEvent {
+            happened_at: Some(now - 60),
+            happened_nanos: Some(0),
+            action: v1::FileAction::Deleteextattr as i32,
+            path_text: "/Users/example/Downloads/tool.dmg".into(),
+            source_text: None,
+            attribute_text: Some("com.apple.quarantine<b>".into()),
+            instigator: Some(v1::Process {
+                executable_text: "/usr/bin/xattr".into(),
+                ..Default::default()
+            }),
+        })),
+    };
+    let facts = super::event_facts(&del_ev, now);
+    assert!(
+        facts
+            .iter()
+            .any(|(k, v)| *k == "Done" && v == "extended attribute removed"),
+        "{facts:?}"
+    );
+    assert!(
+        facts
+            .iter()
+            .any(|(k, v)| *k == "Attribute" && v.contains("com.apple.quarantine&lt;b&gt;")),
+        "{facts:?}"
+    );
+
+    let gk_ev = v1::Event {
+        body: Some(v1::event::Body::FileEvent(v1::FileEvent {
+            happened_at: Some(now - 60),
+            happened_nanos: Some(0),
+            action: v1::FileAction::GatekeeperUserOverride as i32,
+            path_text: "/Applications/Invented.app".into(),
+            source_text: None,
+            attribute_text: None,
+            instigator: Some(v1::Process {
+                executable_text: "/usr/sbin/spctl".into(),
+                ..Default::default()
+            }),
+        })),
+    };
+    let facts = super::event_facts(&gk_ev, now);
+    assert!(
+        facts
+            .iter()
+            .any(|(k, v)| *k == "Done" && v == "Gatekeeper override"),
+        "{facts:?}"
+    );
+    assert!(!facts.iter().any(|(k, _)| *k == "Attribute"), "{facts:?}");
+}

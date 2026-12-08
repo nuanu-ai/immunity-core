@@ -10,9 +10,10 @@
 #   sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall"
 #
 # Apple's eslogger, run by launchd as root when the filter asks for it, records every program
-# start on this Mac, and every file created or renamed. Apple's jq keeps of each only what the
-# reader uses, so a program's environment and file descriptors, and a file's contents, are
-# never written, and
+# start on this Mac, every file created or renamed, every extended attribute removed from a
+# file, and every Gatekeeper user override that this macOS names. Apple's jq keeps of each only
+# what the reader uses, so a program's environment and file descriptors, and a file's contents,
+# are never written, and
 # Apple's rotatelogs appends that to the log, a new file at each hour and at 128 MiB. After the
 # daemons are in place it records what the collector records, `collects`: the eslogger
 # arguments of the launch daemon it installed, as Apple's plutil reads them, so the reader can
@@ -235,6 +236,73 @@ parse_args() {
         esac
     done
 }
+# The event kinds the collector asks eslogger for: the first three are required, and the others
+# are added when the installed eslogger names them (`eslogger --list-events`). A macOS that
+# does not name a kind makes eslogger refuse to start, so the launch daemon gets only the kinds
+# eslogger names here.
+REQUIRED_EVENTS='exec create rename'
+OPTIONAL_EVENTS='deleteextattr gatekeeper_user_override'
+# The kinds the launch daemon asks for, separated by spaces: REQUIRED_EVENTS always, and each of
+# OPTIONAL_EVENTS that the text on standard input (`eslogger --list-events`) names as a whole
+# word. The required kinds are in every eslogger since macOS 13, so a text that does not name
+# them is not a listing this script can read: then only the required kinds are chosen and a
+# line on standard error says so.
+choose_events() {
+    listed=$(/usr/bin/tr -s '[:space:]' '\n') || listed=
+    has_event() {
+        printf '%s\n' "$listed" | /usr/bin/grep -qxF -- "$1"
+    }
+    chosen=$REQUIRED_EVENTS
+    for k in $REQUIRED_EVENTS; do
+        has_event "$k" || {
+            echo "install: could not read the event kinds /usr/bin/eslogger names; the collector asks only for: $REQUIRED_EVENTS" >&2
+            echo "$chosen"
+            return 0
+        }
+    done
+    for k in $OPTIONAL_EVENTS; do
+        if has_event "$k"; then
+            chosen="$chosen $k"
+        fi
+    done
+    echo "$chosen"
+}
+# Writes `/usr/bin/eslogger` and the chosen event kinds into eslogger's launch daemon, and
+# reads them back (`events_written`): `write_events <plist> <kind>...`.
+write_events() {
+    plist=$1
+    shift
+    [ "$#" -gt 0 ] || return 1
+    json='["/usr/bin/eslogger"'
+    for k in "$@"; do
+        case $k in
+        '' | *[!a-z0-9_]*)
+            echo "install: unexpected event kind $k" >&2
+            return 1
+            ;;
+        esac
+        json="$json,\"$k\""
+    done
+    json="$json]"
+    /usr/bin/plutil -replace ProgramArguments -json "$json" "$plist" || return 1
+    events_written "$plist" "$@" || {
+        echo "install: eslogger's arguments in $plist did not come out as /usr/bin/eslogger $*" >&2
+        return 1
+    }
+}
+# Whether eslogger's launch daemon gives exactly `/usr/bin/eslogger` followed by the given
+# kinds, and no more: `events_written <plist> <kind>...`.
+events_written() {
+    plist=$1
+    shift
+    [ "$(/usr/bin/plutil -extract ProgramArguments.0 raw -o - "$plist")" = "/usr/bin/eslogger" ] || return 1
+    i=1
+    for k in "$@"; do
+        [ "$(/usr/bin/plutil -extract "ProgramArguments.$i" raw -o - "$plist")" = "$k" ] || return 1
+        i=$((i + 1))
+    done
+    ! /usr/bin/plutil -extract "ProgramArguments.$i" raw -o - "$plist" >/dev/null 2>&1
+}
 # END the arguments
 
 # The arguments are refused before anything is looked at or changed.
@@ -290,6 +358,8 @@ done
 [ -x /usr/bin/eslogger ] || fail "/usr/bin/eslogger is not on this Mac; it ships with macOS 13 and later"
 [ -x /usr/bin/jq ] || fail "/usr/bin/jq is not on this Mac; it ships with macOS 15 and later"
 [ -x /usr/sbin/rotatelogs ] || fail "/usr/sbin/rotatelogs is not on this Mac"
+listed=$(/usr/bin/eslogger --list-events 2>/dev/null) || listed=
+events=$(printf '%s\n' "$listed" | choose_events)
 
 # A folder that only root can change: owned by root, writable by no group and no other
 # account, and with no access-control entry that lets anyone add, remove or change entries.
@@ -311,6 +381,7 @@ fi
 
 # The cap: given, or the one the collector installed here holds, or the default; installing
 # again never shrinks the log by itself.
+ESLOGGER="$DAEMONS/ai.nuanu.immunity.core.eslogger.plist"
 TIDY="$DAEMONS/ai.nuanu.immunity.core.event-tidy.plist"
 capped=$(cap_of "$given" "$TIDY" "$here/ai.nuanu.immunity.core.event-tidy.plist") ||
     fail "$here/ai.nuanu.immunity.core.event-tidy.plist does not give the log a cap"
@@ -345,7 +416,7 @@ This installs the event level, and changes nothing else on this Mac:
       filter's run began and when the file was started (UTC); eslogger.err and scripts.err,
       what eslogger and these scripts print; removed, what was deleted and why
   $DAEMONS/ai.nuanu.immunity.core.eslogger.plist
-      runs /usr/bin/eslogger exec create rename as root, when the filter starts it
+      runs /usr/bin/eslogger $events as root, when the filter starts it
   $DAEMONS/ai.nuanu.immunity.core.event-filter.plist
       runs collect.sh as root through immunity-event-filter, the name macOS lists it by: it
       starts eslogger once its reader waits on the pipe; jq keeps what the reader uses,
@@ -355,11 +426,12 @@ This installs the event level, and changes nothing else on this Mac:
       lists it by; it holds the log's cap, $capw ($cap bytes),
       $from. tidy.sh deletes logs older than a day, and the oldest while the log is larger
       than its cap
-It records every program start on this Mac, of every account, with its arguments, and every
-file created or renamed, with its path and the program that did it, and who each process is:
-its pid version and start time, its users and groups, and who signed it; the environment of
-a program and the contents of a file are never written; files changed in place, closed or
-removed are not recorded. eslogger needs
+It records every program start on this Mac, of every account, with its arguments, every file
+created or renamed, every extended attribute removed from a file and every Gatekeeper user
+override that this macOS names, each with its path and the program that did it, and who each
+process is: its pid version and start time, its users and groups, and who signed it; the
+environment of a program and the contents of a file are never written; files changed in place,
+closed or removed are not recorded. eslogger needs
 Full Disk Access, granted to /usr/bin/eslogger in System Settings > Privacy & Security > Full
 Disk Access; without it eslogger stops at once, nothing is recorded, and Immunity Core says macOS
 refuses it.
@@ -429,6 +501,10 @@ step /usr/bin/install -o root -g wheel -m 755 "$here/uninstall" "$LIB/uninstall"
 for l in $LABELS; do
     step /usr/bin/install -o root -g wheel -m 644 "$here/$l.plist" "$DAEMONS/$l.plist"
 done
+# shellcheck disable=SC2086
+step write_events "$ESLOGGER" $events
+step /usr/sbin/chown root:wheel "$ESLOGGER"
+step /bin/chmod 644 "$ESLOGGER"
 step write_cap "$cap" "$TIDY"
 step /usr/sbin/chown root:wheel "$TIDY"
 step /bin/chmod 644 "$TIDY"
@@ -436,7 +512,7 @@ step /bin/chmod 644 "$TIDY"
 # that it is never older: the reader counts file events as collected only from this, and an
 # install that replaces the daemon without writing it again leaves it older, which counts for
 # nothing.
-step /usr/bin/plutil -extract ProgramArguments json -o "$LIB/collects" "$DAEMONS/ai.nuanu.immunity.core.eslogger.plist"
+step /usr/bin/plutil -extract ProgramArguments json -o "$LIB/collects" "$ESLOGGER"
 step /usr/sbin/chown root:wheel "$LIB/collects"
 step /bin/chmod 644 "$LIB/collects"
 # A record an earlier install wrote of what its filter kept: lines say it now.

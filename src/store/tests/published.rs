@@ -31,6 +31,54 @@ pub(super) enum Difference {
     ),
     /// A table removed by the step.
     DropTable(&'static str),
+    /// A table replaced in place, with its new columns and rows derived from its old ones.
+    ReplaceTable(
+        &'static str,
+        &'static [&'static str],
+        fn(&Table) -> Vec<Row>,
+    ),
+}
+
+/// How format 13's migration step turns format 12's single-row `event_files` into one row per
+/// file kind.
+pub(super) fn event_files_12_to_13(old: &Table) -> Vec<Row> {
+    let mut out = Vec::new();
+    for row in &old.1 {
+        let collected = row.get("collected").cloned().unwrap();
+        let why = row.get("why").cloned().unwrap();
+        let last_create = row.get("last_create").cloned().unwrap();
+        let last_rename = row.get("last_rename").cloned().unwrap();
+        let rare_why = match (&collected, &why) {
+            (Value::Integer(0), Value::Text(w)) if w != crate::events::STARTS_ONLY => {
+                Value::Text(w.clone())
+            }
+            _ => Value::Text(crate::events::KIND_NOT_COLLECTED.to_string()),
+        };
+        for (kind, col, w, seq) in [
+            ("create", collected.clone(), why.clone(), last_create),
+            ("rename", collected, why, last_rename),
+            (
+                "deleteextattr",
+                Value::Integer(0),
+                rare_why.clone(),
+                Value::Null,
+            ),
+            (
+                "gatekeeper_user_override",
+                Value::Integer(0),
+                rare_why,
+                Value::Null,
+            ),
+        ] {
+            let mut r = Row::new();
+            r.insert("kind".to_string(), Value::Text(kind.to_string()));
+            r.insert("collected".to_string(), col);
+            r.insert("why".to_string(), w);
+            r.insert("last_seq".to_string(), seq);
+            out.push(r);
+        }
+    }
+    out
 }
 
 /// Each difference a step from format 11 to this build's format is allowed to make to the
@@ -38,6 +86,23 @@ pub(super) enum Difference {
 const FORMAT_11_ALLOWED: &[Difference] = &[
     Difference::AddColumn("rule_line", "responsible_program", |_| Value::Null),
     Difference::AddColumn("rule_evidence", "responsible_program", |_| Value::Null),
+    Difference::ReplaceTable(
+        "event_files",
+        &["kind", "collected", "why", "last_seq"],
+        event_files_12_to_13,
+    ),
+    Difference::AddColumn("rule_file_evidence", "attribute", |_| Value::Null),
+];
+
+/// Each difference a step from format 12 to this build's format is allowed to make to the
+/// fixture's tables, columns and values.
+const FORMAT_12_ALLOWED: &[Difference] = &[
+    Difference::ReplaceTable(
+        "event_files",
+        &["kind", "collected", "why", "last_seq"],
+        event_files_12_to_13,
+    ),
+    Difference::AddColumn("rule_file_evidence", "attribute", |_| Value::Null),
 ];
 
 fn sort_rows(rows: &mut [Row]) {
@@ -114,6 +179,14 @@ fn apply(snap: &mut Snapshot, allowed: &[Difference]) {
             }
             Difference::DropTable(table) => {
                 assert!(snap.remove(*table).is_some(), "no table {table}");
+            }
+            Difference::ReplaceTable(table, cols, rows) => {
+                let old = snap
+                    .get(*table)
+                    .unwrap_or_else(|| panic!("no table {table}"));
+                let built = rows(old);
+                let cols: BTreeSet<String> = cols.iter().map(|c| (*c).to_string()).collect();
+                snap.insert((*table).to_string(), (cols, built));
             }
         }
     }
@@ -231,10 +304,16 @@ pub(super) const FORMAT_11: &str = include_str!("../../../tests/stores/format-11
 const FORMAT_11_FINDINGS: &str = include_str!("../../../tests/stores/format-11.findings.json");
 
 /// The fixture of format 12, the format release 0.4.2 (`1be8208`) carries.
-const FORMAT_12: &str = include_str!("../../../tests/stores/format-12.sql");
+pub(super) const FORMAT_12: &str = include_str!("../../../tests/stores/format-12.sql");
 
 /// What `immunity findings --json` printed on it at `FORMAT_11_LISTED_AT`.
 const FORMAT_12_FINDINGS: &str = include_str!("../../../tests/stores/format-12.findings.json");
+
+/// The fixture of format 13, this build's format.
+const FORMAT_13: &str = include_str!("../../../tests/stores/format-13.sql");
+
+/// What `immunity findings --json` printed on it at `FORMAT_11_LISTED_AT`.
+const FORMAT_13_FINDINGS: &str = include_str!("../../../tests/stores/format-13.findings.json");
 
 /// The draft of format 12 that packages carried before `143f2b5` added `journal_entry_seq`: the
 /// fixture of format 12 without that index. The draft and the release differ in nothing else,
@@ -335,7 +414,7 @@ fn the_fixture_of_format_11_keeps_every_row_of_every_table_under_this_build_s_pl
 }
 
 #[test]
-fn the_fixture_of_format_12_opens_with_no_change_has_its_registered_shape_and_lists_its_findings() {
+fn the_fixture_of_format_12_migrates_to_format_13_keeps_every_row_and_lists_its_findings() {
     let dir = crate::common::Scratch::new("format-12");
     let path = dir.join("store.db");
     loaded(FORMAT_12, &path);
@@ -347,28 +426,176 @@ fn the_fixture_of_format_12_opens_with_no_change_has_its_registered_shape_and_li
     assert_eq!(migrate::hash(&shape(&conn).unwrap()), registered);
     drop(conn);
 
-    // Opening leaves every table and row unchanged (no migration runs), and lists the findings
-    // recorded beside it verbatim.
-    assert_carried(&path, 12, &migrate::this(), &[]);
+    assert_carried(&path, 12, &migrate::this(), FORMAT_12_ALLOWED);
     let conn = open(&path).unwrap();
     let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
-    let beside: crate::contract::v1::Findings = serde_json::from_str(FORMAT_12_FINDINGS).unwrap();
+    let mut beside: crate::contract::v1::Findings =
+        serde_json::from_str(FORMAT_12_FINDINGS).unwrap();
+    // Opening migrated format 12 to format 13, which appended the one `migrated` journal entry.
+    beside.journal_seq += 1;
     assert_eq!(listed, beside);
 }
 
 #[test]
-fn the_fixture_of_format_12_draft_migrates_to_format_12_keeps_every_row_and_lists_its_findings() {
+fn a_format_12_store_migrated_to_format_13_carries_its_file_state_and_never_claims_the_new_kinds() {
+    let read_files = |conn: &Connection| -> Vec<(String, i64, Option<String>, Option<i64>)> {
+        conn.prepare("SELECT kind, collected, why, last_seq FROM event_files ORDER BY kind")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+
+    // Earlier collector (`collected = 1` in format 12): `create` and `rename` stay collected with
+    // their sequence numbers, while `deleteextattr` and `gatekeeper_user_override` are not claimed.
+    let dir = crate::common::Scratch::new("format-12-earlier-collector");
+    let path = dir.join("store.db");
+    loaded(FORMAT_12, &path);
+    let conn = open(&path).unwrap();
+    assert_eq!(
+        read_files(&conn),
+        vec![
+            ("create".into(), 1, None, Some(2)),
+            (
+                "deleteextattr".into(),
+                0,
+                Some(crate::events::KIND_NOT_COLLECTED.into()),
+                None
+            ),
+            (
+                "gatekeeper_user_override".into(),
+                0,
+                Some(crate::events::KIND_NOT_COLLECTED.into()),
+                None
+            ),
+            ("rename".into(), 1, None, None),
+        ]
+    );
+    drop(conn);
+
+    // Starts-only collector (`collected = 0, why = STARTS_ONLY`): `create` and `rename` keep
+    // `STARTS_ONLY` and the two new kinds get `KIND_NOT_COLLECTED`.
+    let dir = crate::common::Scratch::new("format-12-starts-only");
+    let path = dir.join("store.db");
+    loaded(FORMAT_12, &path);
+    writer(&path)
+        .unwrap()
+        .execute(
+            "UPDATE event_files SET collected = 0, why = ?1, last_create = NULL, last_rename = 7",
+            [crate::events::STARTS_ONLY],
+        )
+        .unwrap();
+    let conn = open(&path).unwrap();
+    assert_eq!(
+        read_files(&conn),
+        vec![
+            (
+                "create".into(),
+                0,
+                Some(crate::events::STARTS_ONLY.into()),
+                None
+            ),
+            (
+                "deleteextattr".into(),
+                0,
+                Some(crate::events::KIND_NOT_COLLECTED.into()),
+                None
+            ),
+            (
+                "gatekeeper_user_override".into(),
+                0,
+                Some(crate::events::KIND_NOT_COLLECTED.into()),
+                None
+            ),
+            (
+                "rename".into(),
+                0,
+                Some(crate::events::STARTS_ONLY.into()),
+                Some(7)
+            ),
+        ]
+    );
+    drop(conn);
+
+    // Replaced daemon (`collected = 0, why = REPLACED`): all four kinds carry `REPLACED`.
+    let dir = crate::common::Scratch::new("format-12-replaced");
+    let path = dir.join("store.db");
+    loaded(FORMAT_12, &path);
+    writer(&path)
+        .unwrap()
+        .execute(
+            "UPDATE event_files SET collected = 0, why = ?1",
+            [crate::events::REPLACED],
+        )
+        .unwrap();
+    let conn = open(&path).unwrap();
+    assert_eq!(
+        read_files(&conn),
+        vec![
+            (
+                "create".into(),
+                0,
+                Some(crate::events::REPLACED.into()),
+                Some(2)
+            ),
+            (
+                "deleteextattr".into(),
+                0,
+                Some(crate::events::REPLACED.into()),
+                None
+            ),
+            (
+                "gatekeeper_user_override".into(),
+                0,
+                Some(crate::events::REPLACED.into()),
+                None
+            ),
+            (
+                "rename".into(),
+                0,
+                Some(crate::events::REPLACED.into()),
+                None
+            ),
+        ]
+    );
+}
+
+#[test]
+fn the_fixture_of_format_12_draft_migrates_to_format_13_keeps_every_row_and_lists_its_findings() {
     let dir = crate::common::Scratch::new("format-12-draft");
     let path = dir.join("store.db");
     loaded(&format_12_draft(), &path);
-    assert_carried(&path, 12, &migrate::this(), &[]);
+    assert_carried(&path, 12, &migrate::this(), FORMAT_12_ALLOWED);
 
     let conn = open(&path).unwrap();
     assert_eq!(differs(expected(), &shape(&conn).unwrap()), None);
     let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
     let mut beside: crate::contract::v1::Findings =
         serde_json::from_str(FORMAT_12_FINDINGS).unwrap();
-    // Opening migrated the draft to format 12, which appended the one `migrated` journal entry.
+    // Opening migrated the draft to format 13, which appended the one `migrated` journal entry.
     beside.journal_seq += 1;
+    assert_eq!(listed, beside);
+}
+
+#[test]
+fn the_fixture_of_format_13_opens_with_no_change_has_its_registered_shape_and_lists_its_findings() {
+    let dir = crate::common::Scratch::new("format-13");
+    let path = dir.join("store.db");
+    loaded(FORMAT_13, &path);
+    let registered = migrate::PUBLISHED
+        .iter()
+        .find_map(|(f, h)| (*f == 13).then_some(*h))
+        .unwrap();
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(migrate::hash(&shape(&conn).unwrap()), registered);
+    drop(conn);
+
+    // Opening leaves every table and row unchanged (no migration runs), and lists the findings
+    // recorded beside it verbatim.
+    assert_carried(&path, 13, &migrate::this(), &[]);
+    let conn = open(&path).unwrap();
+    let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
+    let beside: crate::contract::v1::Findings = serde_json::from_str(FORMAT_13_FINDINGS).unwrap();
     assert_eq!(listed, beside);
 }

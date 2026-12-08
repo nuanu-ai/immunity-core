@@ -439,37 +439,42 @@ fn answered(
     };
     answer.collector = Some(collector(level.as_ref(), &evaluated, &source));
     // Not installed as the source says now, whatever the last conclusion said.
+    let all_err = |why: &str| -> [Result<(), String>; events::FILE_KINDS.len()] {
+        std::array::from_fn(|_| Err(why.to_string()))
+    };
     answer.unevaluated = match &level {
         _ if matches!(source, events::Source::NotInstalled) => {
-            unevaluated(rules, &Err(NOT_INSTALLED.to_string()), None, None)
+            unevaluated(rules, &all_err(NOT_INSTALLED), None, None)
         }
         Some(l) => {
             use rusqlite::OptionalExtension;
             // Why file events are not collected, with what the system said when the record of
             // what the collector records could not be read: as the files' coverage keeps it.
-            let collects = match l.files.collected {
-                true => Ok(()),
-                false => Err(tx
-                    .query_row(
+            let failed_files = (!l.files.collected)
+                .then(|| {
+                    tx.query_row(
                         "SELECT reason FROM coverage WHERE reader = ?1 AND kind = ?2
                          AND cause = 'failed' ORDER BY id DESC LIMIT 1",
                         rusqlite::params![events::READER, events::KIND_FILES],
                         |r| r.get::<_, Option<String>>(0),
                     )
-                    .optional()?
-                    .flatten()
-                    .or_else(|| l.files.why.clone())
-                    .unwrap_or_default()),
-            };
+                    .optional()
+                })
+                .transpose()?
+                .flatten()
+                .flatten();
+            let collects: [Result<(), String>; events::FILE_KINDS.len()] =
+                std::array::from_fn(|k| match l.files.kinds[k].collected {
+                    true => Ok(()),
+                    false => Err(failed_files
+                        .clone()
+                        .or_else(|| l.files.kinds[k].why.clone())
+                        .unwrap_or_default()),
+                });
             unevaluated(rules, &collects, Some(&l.arrivals), Some(&lacked))
         }
         // Before any reading of the level, nothing is known of what it records.
-        None => unevaluated(
-            rules,
-            &Err(NOT_READ.to_string()),
-            Some(&Arrivals::default()),
-            None,
-        ),
+        None => unevaluated(rules, &all_err(NOT_READ), Some(&Arrivals::default()), None),
     };
     answer
         .unevaluated
@@ -743,6 +748,7 @@ fn event_with(
                 action: value_of::<v1::FileAction>(f.action),
                 path_text: whole(&f.path),
                 source_text: f.source.as_deref().map(whole),
+                attribute_text: f.attribute.as_deref().map(whole),
                 instigator: Some(with_signature(
                     program(&f.executable, &f.instigator, run),
                     Signed {
@@ -877,7 +883,7 @@ fn collector(
 /// lack a field look judged.
 fn unevaluated(
     rules: &Rules,
-    collects: &Result<(), String>,
+    collects: &[Result<(), String>; events::FILE_KINDS.len()],
     arrivals: Option<&Arrivals>,
     lacked: Option<&Lacked>,
 ) -> Vec<v1::Unevaluated> {
@@ -886,8 +892,28 @@ fn unevaluated(
         let kinds = l.kinds(rules).into_iter();
         lacked.map_or(0, |lk| kinds.fold(0, |set, k| set | lk.of(k)))
     };
+    let missing_file_detail = |file_kinds: events::FileKinds| -> Option<String> {
+        let mut missing_mask: events::FileKinds = 0;
+        let mut first_why: Option<&str> = None;
+        for (k, c) in collects.iter().enumerate() {
+            if file_kinds & (1 << k) != 0
+                && let Err(why) = c
+            {
+                missing_mask |= 1 << k;
+                first_why.get_or_insert(why.as_str());
+            }
+        }
+        let why = first_why?;
+        // For create and rename, keep the existing message verbatim; for any rare kind, name the
+        // kind in the detail.
+        if missing_mask & !events::FILE_CREATE_RENAME == 0 {
+            Some(why.to_string())
+        } else {
+            let names = events::file_kind_names(missing_mask).join(", ");
+            Some(format!("{names}: {why}"))
+        }
+    };
     use v1::UnevaluatedReason as Why;
-    let not_collected = collects.as_ref().err();
     let texts = |items: &[String]| items.iter().map(|s| whole(s)).collect();
     rules
         .rules
@@ -895,8 +921,11 @@ fn unevaluated(
         .filter_map(|l| {
             // For a rule a translated set did not take, what the translation said of it.
             let said = l.detail.map(str::to_string);
+            let missing_file = (l.kind == Some(Kind::File))
+                .then(|| missing_file_detail(l.file_kinds))
+                .flatten();
             let (why, fields, detail): (Why, Vec<String>, Option<String>) =
-                match (&l.placement, not_collected) {
+                match (&l.placement, missing_file) {
                     (Placement::NotEvaluated(r), _) => match r {
                         Reason::NeedsEvents(c) => (Why::NeedsEvents, Vec::new(), Some(c.clone())),
                         Reason::NeedsFields(f) => (Why::NeedsFields, texts(f), said),
@@ -911,9 +940,7 @@ fn unevaluated(
                         Reason::Unsupported => (Why::Unsupported, Vec::new(), said),
                         Reason::Function => (Why::Function, Vec::new(), said),
                     },
-                    (_, Some(why)) if l.kind == Some(Kind::File) => {
-                        (Why::NotCollected, Vec::new(), Some(why.clone()))
-                    }
+                    (_, Some(why)) => (Why::NotCollected, Vec::new(), Some(why)),
                     _ if l.silenced_by(not_arriving) => (
                         Why::NotCollected,
                         texts(&l.needs_fields),

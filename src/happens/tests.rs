@@ -12,10 +12,7 @@ pub(crate) fn all_arriving() -> Level {
     let on = crate::events::Arrival::Kept(Some(1));
     Level {
         arrivals: crate::events::Arrivals::from([on; 5]),
-        files: crate::events::Files {
-            collected: true,
-            ..Default::default()
-        },
+        files: crate::events::Files::with_collected(true),
         ..level(Tally::default())
     }
 }
@@ -685,7 +682,7 @@ fn as_it_happens_says_every_event_in_its_subtitle_and_under_rules_watching_now()
     .unwrap();
     assert!(
         starts_only.contains(
-            "15 for files created or renamed do not watch: the collector here records program starts only"
+            "15 for file events do not watch: the collector here records program starts only"
         ),
         "{starts_only}"
     );

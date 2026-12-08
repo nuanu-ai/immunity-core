@@ -7022,7 +7022,10 @@ mod tests {
         let (s, written) = write_sweep(&args).unwrap();
         assert!(written);
         assert!(s.stored);
-        assert_eq!(store::tests::migration::format_of(&path), "12");
+        assert_eq!(
+            store::tests::migration::format_of(&path),
+            store::FORMAT_VERSION
+        );
         let script = std::fs::read_to_string(home(&path).join("sweep/sweep.sh")).unwrap();
         assert!(script.contains("\nlive-web\n"), "{script}");
         assert!(!script.contains("old-web"), "{script}");

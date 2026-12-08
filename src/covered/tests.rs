@@ -670,3 +670,158 @@ fn stale_and_failed_vulnerability_feeds_are_reported_once_with_reasons_and_failu
             .is_some_and(|v| v.contains("crates.io:"))
     );
 }
+
+#[test]
+fn missing_optional_file_event_kinds_while_recording_are_a_non_fault_limit_with_kinds_as_data_and_deduplicated_reasons()
+ {
+    use crate::events::{
+        Arrivals, Files, KIND_NOT_COLLECTED, KindCollected, Level, RUNNING, Series, Tally,
+    };
+    let (_dir, conn) = store_of("covered-file-kinds-limit");
+    let latest = latest_coverage(&conn).unwrap();
+    let p = crate::status::problems(&conn, &latest).unwrap();
+
+    let level_with = |state: &str, kinds: [(bool, Option<&str>); 4]| Level {
+        state: state.to_string(),
+        read_at: 42,
+        stored: (state.to_string(), 42),
+        written: None,
+        said_by: None,
+        said: None,
+        reason: None,
+        version: None,
+        since_check: Tally::default(),
+        last_day: Tally::default(),
+        matches_last_day: BTreeMap::new(),
+        matches_last_week: BTreeMap::new(),
+        starts_by_hour: Series::default(),
+        starts_by_minute: Series::default(),
+        events_by_hour: Series::default(),
+        events_by_minute: Series::default(),
+        files: Files {
+            collected: kinds[0].0 && kinds[1].0,
+            why: None,
+            kinds: std::array::from_fn(|i| KindCollected {
+                collected: kinds[i].0,
+                why: kinds[i].1.map(str::to_string),
+            }),
+            ..Files::default()
+        },
+        arrivals: Arrivals::default(),
+        cap: None,
+    };
+
+    let find = |l: &Level| {
+        let items = not_covered(&conn, &latest, &p, None, Some(l)).unwrap();
+        items
+            .into_iter()
+            .find(|u| u.cause.id == FILE_KINDS_NOT_COLLECTED.id)
+    };
+
+    // 1. All four kinds collected: no limit item.
+    let all = level_with(RUNNING, [(true, None); 4]);
+    assert!(find(&all).is_none());
+
+    // 2. Collector not recording: no limit item even when kinds are not collected.
+    let off = level_with(crate::events::NOT_INSTALLED, [(false, None); 4]);
+    assert!(find(&off).is_none());
+
+    // 3. Running with both rare kinds missing and sharing the same reason (one via `why: Some`,
+    //    one via `why: None` falling back to `KIND_NOT_COLLECTED`): count 2, `fault` false,
+    //    both kinds named as examples, and reason stated once.
+    let both = level_with(
+        RUNNING,
+        [
+            (true, None),
+            (true, None),
+            (false, Some(KIND_NOT_COLLECTED)),
+            (false, None),
+        ],
+    );
+    let item = find(&both).expect("missing rare kinds limit expected");
+    assert!(!item.fault);
+    assert_eq!(item.cause.who, NOTHING);
+    assert_eq!(item.count, 2);
+    assert_eq!(item.since, Some(42));
+    assert_eq!(
+        item.examples,
+        vec![
+            Example::named("deleteextattr"),
+            Example::named("gatekeeper_user_override")
+        ]
+    );
+    assert_eq!(item.reasons, vec![KIND_NOT_COLLECTED.to_string()]);
+    assert_eq!(
+        item.title(),
+        "2 kinds of file event are not recorded on this Mac."
+    );
+    assert_eq!(item.meaning().matches(KIND_NOT_COLLECTED).count(), 1);
+
+    // 4. Running with only `gatekeeper_user_override` missing: singular title, count 1.
+    let one = level_with(
+        RUNNING,
+        [
+            (true, None),
+            (true, None),
+            (true, None),
+            (false, Some("custom reason")),
+        ],
+    );
+    let item = find(&one).expect("single missing rare kind expected");
+    assert!(!item.fault);
+    assert_eq!(item.count, 1);
+    assert_eq!(
+        item.examples,
+        vec![Example::named("gatekeeper_user_override")]
+    );
+    assert_eq!(item.reasons, vec!["custom reason".to_string()]);
+    assert_eq!(
+        item.title(),
+        "1 kind of file event is not recorded on this Mac."
+    );
+
+    // 5. Running with `create` and `rename` also missing: `create`/`rename` belong to
+    //    `FILES_NOT_COLLECTED` (fault), so `FILE_KINDS_NOT_COLLECTED` names only the optional kinds.
+    let exec_only = level_with(
+        RUNNING,
+        [
+            (false, Some(crate::events::STARTS_ONLY)),
+            (false, Some(crate::events::STARTS_ONLY)),
+            (false, Some(KIND_NOT_COLLECTED)),
+            (false, Some(KIND_NOT_COLLECTED)),
+        ],
+    );
+    let item = find(&exec_only).expect("optional kinds limit expected");
+    assert!(!item.fault);
+    assert_eq!(
+        item.examples,
+        vec![
+            Example::named("deleteextattr"),
+            Example::named("gatekeeper_user_override")
+        ]
+    );
+}
+
+#[test]
+fn run_id_of_formats_prefix_seconds_and_zero_padded_nanos() {
+    use std::time::Duration;
+    assert_eq!(
+        run_id_of("watch-", Duration::new(1_700_000_000, 42)),
+        "watch-1700000000-000000042"
+    );
+    assert_eq!(
+        run_id_of("", Duration::new(1_700_000_000, 987_654_321)),
+        "1700000000-987654321"
+    );
+}
+
+#[test]
+fn stamped_run_derives_seconds_and_run_id_from_one_clock_reading() {
+    let (secs, run_id) = stamped_run("verdict-");
+    assert!(secs > 1_000_000_000, "unexpected epoch seconds: {secs}");
+    let rest = run_id
+        .strip_prefix(&format!("verdict-{secs}-"))
+        .unwrap_or_else(|| panic!("run_id {run_id} did not start with verdict-{secs}-"));
+    assert_eq!(rest.len(), 9);
+    assert!(rest.bytes().all(|b| b.is_ascii_digit()), "{rest}");
+}
