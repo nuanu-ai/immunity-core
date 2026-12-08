@@ -242,21 +242,23 @@ parse_args() {
 # eslogger names here.
 REQUIRED_EVENTS='exec create rename'
 OPTIONAL_EVENTS='deleteextattr gatekeeper_user_override'
-# The kinds from REQUIRED_EVENTS and OPTIONAL_EVENTS that appear as whole lines in the text
-# given on standard input (`eslogger --list-events`), separated by spaces. Fails when any of
-# REQUIRED_EVENTS is missing.
+# The kinds the launch daemon asks for, separated by spaces: REQUIRED_EVENTS always, and each of
+# OPTIONAL_EVENTS that the text on standard input (`eslogger --list-events`) names as a whole
+# word. The required kinds are in every eslogger since macOS 13, so a text that does not name
+# them is not a listing this script can read: then only the required kinds are chosen and a
+# line on standard error says so.
 choose_events() {
-    listed=$(/bin/cat) || return 1
+    listed=$(/usr/bin/tr -s '[:space:]' '\n') || listed=
     has_event() {
         printf '%s\n' "$listed" | /usr/bin/grep -qxF -- "$1"
     }
-    chosen=
+    chosen=$REQUIRED_EVENTS
     for k in $REQUIRED_EVENTS; do
         has_event "$k" || {
-            echo "install: /usr/bin/eslogger does not name the required event $k" >&2
-            return 1
+            echo "install: could not read the event kinds /usr/bin/eslogger names; the collector asks only for: $REQUIRED_EVENTS" >&2
+            echo "$chosen"
+            return 0
         }
-        chosen="${chosen:+$chosen }$k"
     done
     for k in $OPTIONAL_EVENTS; do
         if has_event "$k"; then
@@ -356,9 +358,8 @@ done
 [ -x /usr/bin/eslogger ] || fail "/usr/bin/eslogger is not on this Mac; it ships with macOS 13 and later"
 [ -x /usr/bin/jq ] || fail "/usr/bin/jq is not on this Mac; it ships with macOS 15 and later"
 [ -x /usr/sbin/rotatelogs ] || fail "/usr/sbin/rotatelogs is not on this Mac"
-listed=$(/usr/bin/eslogger --list-events 2>/dev/null) ||
-    fail "/usr/bin/eslogger --list-events failed"
-events=$(printf '%s\n' "$listed" | choose_events) || exit 1
+listed=$(/usr/bin/eslogger --list-events 2>/dev/null) || listed=
+events=$(printf '%s\n' "$listed" | choose_events)
 
 # A folder that only root can change: owned by root, writable by no group and no other
 # account, and with no access-control entry that lets anyone add, remove or change entries.

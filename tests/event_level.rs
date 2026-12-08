@@ -6456,7 +6456,7 @@ fn filter_jq_keeps_deleteextattr_and_gatekeeper_user_override_in_accepted_shapes
 }
 
 #[test]
-fn installer_chooses_only_the_kinds_eslogger_names_and_refuses_a_missing_required_kind() {
+fn installer_chooses_the_optional_kinds_eslogger_names_and_only_the_required_ones_when_it_cannot_tell() {
     // All five named.
     let (code, out, err) = cap_code(
         "printf 'exec\\ncreate\\nrename\\ndeleteextattr\\ngatekeeper_user_override\\n' | choose_events",
@@ -6479,15 +6479,28 @@ fn installer_chooses_only_the_kinds_eslogger_names_and_refuses_a_missing_require
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(out.trim(), "exec create rename");
 
-    // Missing any required kind is refused before changing anything.
-    for (missing, listed) in [
-        ("exec", "create\\nrename\\ndeleteextattr\\n"),
-        ("create", "exec\\nrename\\ndeleteextattr\\n"),
-        ("rename", "exec\\ncreate\\ndeleteextattr\\n"),
+    // Names on one line, separated by spaces or tabs, are read the same.
+    let (code, out, err) = cap_code(
+        "printf 'exec create\\trename  deleteextattr gatekeeper_user_override\\n' | choose_events",
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(
+        out.trim(),
+        "exec create rename deleteextattr gatekeeper_user_override"
+    );
+
+    // A text that does not name the required kinds is not a listing the installer can read: the
+    // three required kinds are chosen, no optional one, and standard error says so.
+    for listed in [
+        "",
+        "create\\nrename\\ndeleteextattr\\n",
+        "exec\\nrename\\ngatekeeper_user_override\\n",
+        "exec\\ncreate\\ndeleteextattr\\n",
     ] {
-        let (code, _, err) = cap_code(&format!("printf '{listed}' | choose_events"));
-        assert_ne!(code, 0, "missing {missing}");
-        assert!(err.contains(missing), "{missing}: {err}");
+        let (code, out, err) = cap_code(&format!("printf '{listed}' | choose_events"));
+        assert_eq!(code, 0, "{listed}: {err}");
+        assert_eq!(out.trim(), "exec create rename", "{listed}");
+        assert!(err.contains("asks only for: exec create rename"), "{listed}: {err}");
     }
 
     // End-to-end installer placement when eslogger does not name gatekeeper_user_override:
