@@ -35,7 +35,7 @@
 //! a channel, a reading that failed or succeeded after one that did, that it has caught up with
 //! the log once after its start, and what each conclusion took.
 
-use crate::events;
+use crate::events::{self, BATCH_BUDGET};
 use crate::store;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -64,9 +64,6 @@ const GROUP: Duration = Duration::from_millis(5);
 /// How long lines that matched nothing wait before how far they were read is written: an idle
 /// Mac is not made to write at every line.
 const IDLE: Duration = Duration::from_secs(1);
-/// How many bytes of whole lines are read before they are written, matches or not: catching up
-/// on a log left unread writes as it goes, so a stop loses little and an answer sees it move.
-const BUDGET: u64 = 4 << 20;
 /// How long a write waits for SQLite's write lock under the run lock, before it lets go of the
 /// run lock for as long again and tries anew. No writer of Immunity Core holds the store without
 /// the run lock, only a tool outside it can, for as long as it likes: a command meanwhile gets
@@ -315,9 +312,11 @@ fn run(
         // A conclusion rests on a look at the whole log, and lines left by a budget are read on
         // in the order of the files, from a look.
         if look || due || reader.more() {
-            reader.relist(now, BUDGET, |dir, file| watch.register(&kq, dir, file));
+            reader.relist(now, BATCH_BUDGET, |dir, file| {
+                watch.register(&kq, dir, file)
+            });
             look = false;
-        } else if reader.read_on(now, BUDGET) {
+        } else if reader.read_on(now, BATCH_BUDGET) {
             look = true;
             continue;
         }
@@ -727,7 +726,7 @@ mod tests {
         events::read(&tx, "events-1", "machine:mac", &root, crate::now_secs()).unwrap();
         tx.commit().unwrap();
         let line = HIGH.replace("password", "nothing");
-        let n = BUDGET as usize / line.len() + 100;
+        let n = events::BATCH_BUDGET as usize / line.len() + 100;
         let backlog: String = (1..=n)
             .map(|i| line.replace("_num\":1,", &format!("_num\":{i},")) + "\n")
             .collect();
@@ -758,7 +757,7 @@ mod tests {
         // budget would record a partial conclusion before the log was read whole.
         let (dir, root, store) = scene("evaluator-holds-back");
         let quiet = HIGH.replace("password", "nothing");
-        let n = BUDGET as usize / quiet.len() + 100;
+        let n = events::BATCH_BUDGET as usize / quiet.len() + 100;
         let mut backlog = format!("{HIGH}\n");
         for i in 2..=n + 1 {
             backlog.push_str(&quiet.replace("_num\":1,", &format!("_num\":{i},")));

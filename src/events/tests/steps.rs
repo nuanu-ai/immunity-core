@@ -802,11 +802,11 @@ fn lines_read_before_a_file_that_cannot_be_read_are_written_and_not_taken_for_th
     let mut r = Reader::load(&conn, &root).unwrap();
     r.relist(NOW, u64::MAX, |_, _| {});
     let out = write(&mut conn, &mut r, NOW, false, true);
-    assert!(!out.caught_up && out.failed.is_some());
+    assert!(!out.caught_up && out.failed.is_none());
     assert_eq!(record(&conn).len(), 2);
     r.relist(NOW + 1, u64::MAX, |_, _| {});
     let out = write(&mut conn, &mut r, NOW + 1, false, true);
-    assert!(out.failed.is_some());
+    assert!(!out.caught_up && out.failed.is_some());
     assert_eq!(record(&conn).len(), 2);
 }
 

@@ -54,8 +54,15 @@ fn reader(conn: &Connection, root: &Path, rules: &'static Rules) -> Reader {
 /// One reading of every whole line, written.
 fn whole(conn: &mut Connection, root: &Path, rules: &'static Rules) {
     let mut r = reader(conn, root, rules);
-    r.relist(NOW, u64::MAX, |_, _| {});
-    assert!(write(conn, &mut r, true, true));
+    for _ in 0..32 {
+        r.relist(NOW, u64::MAX, |_, _| {});
+        let more = r.more();
+        assert!(write(conn, &mut r, !more, true));
+        if !more {
+            return;
+        }
+    }
+    panic!("reader did not finish within 32 passes");
 }
 
 /// Every row of the record, each with its earlier events: the file and offset of its line, the
@@ -90,10 +97,7 @@ fn row(file: &str, offset: u64, rule: &str, not_judged: bool, steps: &str) -> St
 
 /// The rows `immunity rules --over-log` would give, in the same words.
 fn replayed(root: &Path, rules: &'static Rules) -> Vec<String> {
-    let Replay::Read { matched, .. } = replay_with(root, NOW, rules) else {
-        panic!("the log is read");
-    };
-    let mut rows: Vec<String> = (matched.order.iter())
+    let mut rows: Vec<String> = (replay_rows(root, NOW, rules).iter())
         .map(|j| {
             let steps: Vec<String> = (j.steps.iter())
                 .map(|p| format!("{}:{}", p.file, p.offset))
@@ -551,10 +555,7 @@ fn a_completion_and_its_steps_are_written_together_and_a_step_whose_file_left_is
     let Replay::Read { matched, .. } = replay_with(&root, NOW, rules) else {
         panic!("the log is read");
     };
-    assert_eq!(
-        matched.rules["tx"].count, 1,
-        "a completion is a match counted"
-    );
+    assert_eq!(matched["tx"].1, 1, "a completion is a match counted");
     let store_db = dir.join("store.db");
     let given = ask(rules, &store_db, &root, None);
     let m = &given.matches[0];
@@ -669,7 +670,7 @@ fn a_step_not_judged_is_told_as_not_judged_and_never_a_silent_no_hit() {
         panic!("the log is read");
     };
     assert!(
-        !matched.rules.contains_key("nj"),
+        !matched.contains_key("nj"),
         "a start not judged is counted nowhere"
     );
     let answer = ask(rules, &dir.join("store.db"), &root, None);
@@ -909,6 +910,8 @@ fn a_step_whose_line_left_or_holds_another_line_is_kept_as_gone_and_the_occurren
         // The completion is read, then its earlier step's line goes before it is recorded.
         let mut r = reader(&conn, &root, rules);
         r.relist(NOW, u64::MAX, |_, _| {});
+        assert!(write(&mut conn, &mut r, false, true), "{tag}");
+        r.relist(NOW, u64::MAX, |_, _| {});
         between(&root, &f0, &a);
         assert!(write(&mut conn, &mut r, true, true), "{tag}");
         let (_, given) = finding_of(&conn, rules, "elastic:gone").unwrap();
@@ -936,6 +939,8 @@ fn a_completion_whose_file_left_before_its_write_keeps_its_occurrence_under_a_nu
     );
     let mut r = reader(&conn, &root, rules);
     r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(write(&mut conn, &mut r, false, true));
+    r.relist(NOW, u64::MAX, |_, _| {});
     std::fs::remove_file(root.join(LOG).join(&f1)).unwrap();
     r.relist(NOW, u64::MAX, |_, _| {});
     assert!(write(&mut conn, &mut r, true, true));
@@ -956,7 +961,7 @@ fn a_completion_whose_file_left_before_its_write_keeps_its_occurrence_under_a_nu
 fn a_step_s_file_there_and_unreadable_when_the_completion_is_recorded_fails_the_write_with_why() {
     use std::os::unix::fs::PermissionsExt;
     let rules = invented(&[rule_file("unread", &["a", "b"], &["host.id"], "9s")]);
-    let (_dir, root, conn) = store("unreadable-step");
+    let (_dir, root, mut conn) = store("unreadable-step");
     let (f0, f1) = (file(0, 0), file(0, 1));
     logged(
         &root,
@@ -967,9 +972,10 @@ fn a_step_s_file_there_and_unreadable_when_the_completion_is_recorded_fails_the_
     );
     let mut r = reader(&conn, &root, rules);
     r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(write(&mut conn, &mut r, false, true));
+    r.relist(NOW, u64::MAX, |_, _| {});
     let path = root.join(LOG).join(&f0);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let mut conn = conn;
     let tx = conn.transaction().unwrap();
     crate::store::put_entity(&tx, "machine:mac").unwrap();
     let failed = r.write(&tx, "events-1", "machine:mac", NOW, true);
@@ -997,23 +1003,45 @@ fn stopped_then_read_again(
     let (dir, root, mut conn) = store(tag);
     logged(&root, committed);
     let mut r = reader(&conn, &root, rules);
-    r.relist(NOW, u64::MAX, |_, _| {});
-    assert!(write(&mut conn, &mut r, true, true));
+    for step in 0..32 {
+        r.relist(NOW, u64::MAX, |_, _| {});
+        let more = r.more();
+        assert!(write(&mut conn, &mut r, !more, true));
+        if !more {
+            break;
+        }
+        assert!(step < 31, "reader did not finish");
+    }
     logged(&root, then);
     let path = root.join(LOG).join(file(0, 0));
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-    r.relist(NOW, u64::MAX, |_, _| {});
+    let mut stopped = false;
+    for step in 0..32 {
+        r.relist(NOW, u64::MAX, |_, _| {});
+        if matches!(r.found, Found::Failed(..)) {
+            stopped = true;
+            assert!(write(&mut conn, &mut r, true, true));
+            break;
+        }
+        let more = r.more();
+        assert!(write(&mut conn, &mut r, !more, true));
+        if !more {
+            break;
+        }
+        assert!(step < 31, "reader did not finish");
+    }
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let stopped = matches!(r.found, Found::Failed(..)) || r.left_out.is_some();
     assert!(stopped, "{:?}", r.found);
-    assert!(write(&mut conn, &mut r, true, true));
-    r.relist(NOW, u64::MAX, |_, _| {});
-    assert!(
-        matches!(r.found, Found::Read) && r.left_out.is_none(),
-        "{:?}",
-        r.found
-    );
-    assert!(write(&mut conn, &mut r, true, true));
+    for step in 0..32 {
+        r.relist(NOW, u64::MAX, |_, _| {});
+        assert!(matches!(r.found, Found::Read), "{:?}", r.found);
+        let more = r.more();
+        assert!(write(&mut conn, &mut r, !more, true));
+        if !more {
+            break;
+        }
+        assert!(step < 31, "reader did not finish");
+    }
     (dir, conn, rules)
 }
 
@@ -1374,30 +1402,48 @@ fn a_reader_that_builds_its_memory_walks_files_unlinked_after_the_listing_so_a_s
 #[test]
 fn a_parent_s_arguments_are_read_for_a_start_only_where_it_may_complete_a_sequence_that_raises() {
     // Reading a parent's line again costs a read of the log: a completion of a sequence marked
-    // medium leaves them unread though one marked high is loaded, whose last step it is not.
+    // medium leaves the parent's file unread though one marked high is loaded, whose last step it
+    // is not.
+    use std::os::unix::fs::PermissionsExt;
     let rules = invented(&[
         rule_file("pr", &["a", "b"], &["host.id"], "9s"),
         at_level(rule_file("pm", &["c", "d"], &["host.id"], "9s"), "medium"),
     ]);
-    let (_dir, root, conn) = store("parent-read");
+    let (_dir, root, mut conn) = store("parent-read");
     let mut parent = start(1, 500, &[], "k");
     parent.args = vec!["parent-tool".into()];
     let child = |seq: u64, step: &str| {
         let mut l = start(seq, 500 + seq as i64 * 100, &[step], "k");
         l.parent = (parent.pid, parent.version);
-        (file(0, 0), l.line())
+        (file(0, 1), l.line())
     };
-    let lines = [(file(0, 0), parent.line()), child(2, "c"), child(3, "d")];
-    logged(&root, &lines);
-    logged(&root, &[child(4, "a"), child(5, "b")]);
+    logged(&root, &[(file(0, 0), parent.line())]);
     let mut r = reader(&conn, &root, rules);
     r.relist(NOW, u64::MAX, |_, _| {});
-    let args = |name: &str| {
-        let j = (r.batch.matched.order.iter()).find(|j| j.meta.name == name);
-        j.unwrap().parent.as_ref().unwrap().args.clone()
+    assert!(write(&mut conn, &mut r, true, true));
+    // With the parent's file unreadable after listing and before reading, completing the medium
+    // sequence succeeds only because its parent's arguments are never read.
+    let p0 = root.join(LOG).join(file(0, 0));
+    logged(&root, &[child(2, "c"), child(3, "d")]);
+    r.relist(NOW, u64::MAX, |_, _| {
+        std::fs::set_permissions(&p0, std::fs::Permissions::from_mode(0o000)).unwrap();
+    });
+    std::fs::set_permissions(&p0, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(r.found, Found::Read), "{:?}", r.found);
+    assert!(r.batch.matched.rules.contains_key("pm"));
+    assert!(write(&mut conn, &mut r, true, true));
+    // Completing the raising sequence reads the parent's arguments for its evidence.
+    logged(&root, &[child(4, "a"), child(5, "b")]);
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(matches!(r.found, Found::Read), "{:?}", r.found);
+    let ev = r.batch.matched.rules["pr"].first.as_ref().unwrap();
+    let Evidence::Start(s) = &ev.event else {
+        panic!("expected start evidence");
     };
-    assert_eq!(args("elastic:pm"), None);
-    assert_eq!(args("elastic:pr"), Some(vec!["parent-tool".to_string()]));
+    assert_eq!(
+        s.parent_seen.as_deref().unwrap().args,
+        Some(vec!["parent-tool".to_string()])
+    );
 }
 
 #[test]
@@ -1642,7 +1688,9 @@ fn a_step_not_judged_when_the_state_is_built_again_opens_a_shadow_over_what_foll
     // A live reader that stops after the step, then the parent's file leaves.
     logged(&root, &lines);
     let mut r = reader(&conn, &root, rules);
-    let upto = (lines[..3].iter())
+    r.relist(NOW, u64::MAX, |_, _| {});
+    assert!(write(&mut conn, &mut r, false, true));
+    let upto = (lines[1..3].iter())
         .map(|(_, l)| l.len() as u64 + 1)
         .sum::<u64>();
     r.relist(NOW, upto, |_, _| {});
