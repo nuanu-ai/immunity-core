@@ -16,9 +16,10 @@
 
 use crate::open::{Reach, UNCAPPED};
 use crate::store::Statement;
+use crate::tools::{Failed, Run};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::time::Duration;
 
 pub const READER: &str = "brew";
 pub const KIND: &str = "brew packages";
@@ -88,16 +89,30 @@ pub fn read(input: Option<&Path>, brew: Option<&Path>, home: &Path) -> Found {
 /// What brew printed, or why it could not be run, with the system's error number when it gave
 /// one.
 fn run(brew: &Path) -> Result<String, (String, Option<i32>)> {
-    let out = Command::new(brew)
+    // Ruby startup and hundreds of kegs/casks on a busy Mac take seconds; 60 s leaves room inside
+    // the 240 s check-reader budget while bounding a wedged brew. Never run by the watcher.
+    const LIMIT: Duration = Duration::from_secs(60);
+    // Homebrew's answer is most of a megabyte on a typical Mac; 32 MiB covers thousands of
+    // installed formulae and casks while bounding memory.
+    const STDOUT_CAP: u64 = 32 * 1024 * 1024;
+    // Only the first line of stderr is kept in a failure reason; 64 KiB matches the core's
+    // diagnostic cap.
+    const STDERR_CAP: u64 = 64 * 1024;
+    let out = Run::new(brew, LIMIT)
         .args(ARGS)
         .envs(QUIET)
-        .stdin(Stdio::null())
+        .stdout(STDOUT_CAP)
+        .stderr(STDERR_CAP)
         .output()
-        .map_err(|e| {
-            (
-                format!("cannot run {}: {e}", brew.display()),
-                e.raw_os_error(),
-            )
+        .map_err(|e| match e {
+            Failed::Start(err) => (
+                format!("cannot run {}: {err}", brew.display()),
+                err.raw_os_error(),
+            ),
+            other => {
+                let errno = other.errno();
+                (format!("brew {} {other}", ARGS.join(" ")), errno)
+            }
         })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -219,4 +234,47 @@ pub fn statements(raw: &str, machine: &str, raw_file: &str) -> (Vec<Statement>, 
         )
     });
     (out, partial)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn brew_that_answers_fails_floods_or_is_signaled_is_handled_within_its_bounds() {
+        let dir = crate::common::Scratch::new("brew-bounded");
+        let ok = script(&dir, "ok", r#"printf '{"formulae":[],"casks":[]}'"#);
+        assert_eq!(run(&ok).unwrap(), r#"{"formulae":[],"casks":[]}"#);
+
+        let fail = script(&dir, "fail", "echo 'broken formula' >&2; exit 2");
+        let (why, errno) = run(&fail).unwrap_err();
+        assert!(why.contains("broken formula"), "{why}");
+        assert_eq!(errno, None);
+
+        let flood = script(
+            &dir,
+            "flood",
+            "/usr/bin/head -c 262144 /dev/zero >&2; exec /bin/sleep 60",
+        );
+        let (why, errno) = run(&flood).unwrap_err();
+        assert!(why.contains("exceeded the cap"), "{why}");
+        assert_eq!(errno, None);
+
+        let sig = script(&dir, "sig", "kill -9 $$");
+        let (why, errno) = run(&sig).unwrap_err();
+        assert!(why.contains("ended by signal"), "{why}");
+        assert_eq!(errno, None);
+
+        let (why, errno) = run(&dir.join("missing")).unwrap_err();
+        assert!(why.starts_with("cannot run "), "{why}");
+        assert_eq!(errno, Some(libc::ENOENT));
+    }
 }

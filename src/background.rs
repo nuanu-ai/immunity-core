@@ -72,8 +72,12 @@ pub fn supervise(parent: &str) -> io::Result<()> {
                 _ => break,
             }
         }
-        // SAFETY: this process leads the group for this check and its tools.
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        // End every running tool's own process group before ending the check's group, under
+        // the active-groups lock so no tool survives the check and no reaped leader is signalled.
+        crate::tools::stop_active_groups_and(|| {
+            // SAFETY: this process leads the group for this check.
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+        });
     })?;
     Ok(())
 }

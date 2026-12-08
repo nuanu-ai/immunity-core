@@ -27,12 +27,11 @@
 //! Of the process list only the value of `--socket` of a `tailscaled` process is taken.
 
 use crate::store::Gap;
+use crate::tools::{Failed, Run};
 use crate::traces::{Extract, Found, Seen, code_hosting, note};
 use serde_json::Value;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const READER: &str = "tailnet";
 pub const KIND: &str = "tailnet peers";
@@ -208,15 +207,30 @@ fn installed(home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The command lines of running processes, or nothing when they cannot be listed.
-fn processes() -> String {
-    Command::new(crate::tools::PS)
+/// The command lines of running processes, or why they could not be listed.
+fn processes() -> Result<String, String> {
+    // Local process listing takes tens of milliseconds; 5 s handles a heavily loaded Mac and keeps
+    // fallback socket lookup brief. Never run by the watcher.
+    const LIMIT: Duration = Duration::from_secs(5);
+    processes_from(Path::new(crate::tools::PS), LIMIT)
+}
+
+fn processes_from(ps: &Path, limit: Duration) -> Result<String, String> {
+    // Two thousand processes with multi-kilobyte command lines take a few MiB; 16 MiB handles
+    // very long `ps -axww` output while bounding memory.
+    const STDOUT_CAP: u64 = 16 * 1024 * 1024;
+    let out = Run::new(ps, limit)
         .args(["-axww", "-o", "args="])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(STDOUT_CAP)
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+        .map_err(|e| match e {
+            Failed::Start(err) => format!("cannot run {}: {err}", ps.display()),
+            other => other.to_string(),
+        })?;
+    if !out.status.success() {
+        return Err(format!("exited with {}", out.status));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// The `--socket` values of `tailscaled` processes, and nothing else of the list.
@@ -246,13 +260,14 @@ fn sockets(processes: &str) -> Vec<String> {
     out
 }
 
-fn read_from(cli: Option<&Path>, processes: impl Fn() -> String) -> Found {
+fn read_from(cli: Option<&Path>, processes: impl Fn() -> Result<String, String>) -> Found {
     let Some(cli) = cli else {
         return Found::Absent(NOT_INSTALLED);
     };
     let mut tried = Vec::new();
     let mut ways = vec![None];
     let mut asked = false;
+    let mut ps_err: Option<String> = None;
     while let Some(socket) = ways.pop() {
         match run(cli, socket.as_deref()) {
             Ok((true, stdout, _)) => {
@@ -268,7 +283,10 @@ fn read_from(cli: Option<&Path>, processes: impl Fn() -> String) -> Found {
         }
         if !asked {
             asked = true;
-            ways = sockets(&processes()).into_iter().rev().map(Some).collect();
+            match processes() {
+                Ok(list) => ways = sockets(&list).into_iter().rev().map(Some).collect(),
+                Err(why) => ps_err = Some(why),
+            }
         }
     }
     let ways: Vec<String> = tried
@@ -278,10 +296,13 @@ fn read_from(cli: Option<&Path>, processes: impl Fn() -> String) -> Found {
             Some(socket) => format!("on the socket {socket} of a running tailscaled ({why})"),
         })
         .collect();
-    let why = format!(
+    let mut why = format!(
         "tailscale could not reach its daemon {}",
         ways.join("; nor ")
     );
+    if let Some(err) = ps_err {
+        why.push_str(&format!("; the process list could not be read ({err})"));
+    }
     Found::Failed(why, None)
 }
 
@@ -301,58 +322,43 @@ fn short(stderr: &str) -> String {
 /// Runs `status --json`, on the given socket if any, and gives up after the timeout: a
 /// stuck daemon must not stop a run.
 fn run(cli: &Path, socket: Option<&str>) -> Result<(bool, String, String), String> {
-    let mut command = Command::new(cli);
+    // Local Unix socket IPC to tailscaled; 10 s (`TIMEOUT`) bounds a stuck daemon inside a check.
+    // Even a tailnet of thousands of peers is a few MiB of JSON; 16 MiB bounds memory without
+    // truncating large tailnets.
+    const STDOUT_CAP: u64 = 16 * 1024 * 1024;
+    // Only the first 80 characters of the first error line are kept (`SHORT`); 64 KiB matches
+    // the core's diagnostic cap.
+    const STDERR_CAP: u64 = 64 * 1024;
+    let mut command = Run::new(cli, TIMEOUT);
     if let Some(socket) = socket {
         command.arg(format!("--socket={socket}"));
     }
-    let mut child = command
+    let out = command
         .args(["status", "--json"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot run it: {e}"))?;
-    let pipe = |r: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut r) = r {
-                let _ = r.read_to_end(&mut buf);
-            }
-            String::from_utf8_lossy(&buf).into_owned()
-        })
-    };
-    let out = pipe(
-        child
-            .stdout
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
-    let err = pipe(
-        child
-            .stderr
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
-    let deadline = Instant::now() + TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("no answer in {} seconds", TIMEOUT.as_secs()));
-            }
-            Err(e) => return Err(format!("cannot wait for it: {e}")),
-        }
-    };
-    let (out, err) = (
-        out.join().unwrap_or_default(),
-        err.join().unwrap_or_default(),
-    );
-    Ok((status.success(), out, err))
+        .stdout(STDOUT_CAP)
+        .stderr(STDERR_CAP)
+        .output()
+        .map_err(|e| match e {
+            Failed::Start(err) => format!("cannot run it: {err}"),
+            Failed::TimedOut {
+                limit,
+                output_held_open: false,
+            } => format!("no answer in {} seconds", limit.as_secs()),
+            Failed::TimedOut {
+                limit,
+                output_held_open: true,
+            } => format!(
+                "exited, but its output was still held open after {} seconds",
+                limit.as_secs()
+            ),
+            Failed::Io(err) => format!("cannot wait for it: {err}"),
+            other => other.to_string(),
+        })?;
+    Ok((
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -520,7 +526,7 @@ exit 1";
         );
         let ps = "/usr/sbin/invented-daemon --socket=/elsewhere.sock\n\
                   /invented/bin/tailscaled --state=/invented/state/tailscaled.state --socket=/invented/run/tailscaled.sock --port=41641\n";
-        let Found::Read(seen) = read_from(Some(&cli), || ps.to_string()) else {
+        let Found::Read(seen) = read_from(Some(&cli), || Ok(ps.to_string())) else {
             panic!("the tailnet was not read");
         };
         let names: Vec<&str> = seen.hosts.iter().map(|h| h.name.as_str()).collect();
@@ -539,7 +545,7 @@ exit 1";
                   /usr/bin/invented-tool --socket=/invented/not-tailscale.sock\n\
                   tailscaled --socket=/invented/b.sock\n\
                   tailscaled --socket=/invented/b.sock\n";
-        let Found::Failed(reason, _) = read_from(Some(&cli), || ps.to_string()) else {
+        let Found::Failed(reason, _) = read_from(Some(&cli), || Ok(ps.to_string())) else {
             panic!("an unreachable daemon was not a failed reading");
         };
         assert_eq!(
@@ -573,7 +579,7 @@ exit 1";
                 &dir,
                 &format!("echo '{{ \"BackendState\": \"{state}\", \"Peer\": {{ {peer} }} }}'"),
             );
-            read_from(Some(&cli), String::new)
+            read_from(Some(&cli), || Ok(String::new()))
         };
         let off = |state: &str| match at(state) {
             Found::Off(said) => said,
@@ -615,7 +621,7 @@ exit 1";
         }
         // An answer that names no state at all is one this reader cannot read.
         let cli = command(&dir, "echo '{ \"Peer\": {} }'");
-        let Found::Failed(reason, _) = read_from(Some(&cli), String::new) else {
+        let Found::Failed(reason, _) = read_from(Some(&cli), || Ok(String::new())) else {
             panic!("an answer without a state was taken as one");
         };
         assert_eq!(reason, "tailscale status gave no state");
@@ -629,7 +635,7 @@ exit 1";
         let found = read(Some(&dir.join("tailscale")), &dir);
         assert!(matches!(found, Found::Absent(NOT_INSTALLED)));
         let found = read_from(None, || {
-            "tailscaled --socket=/invented/a.sock\n".to_string()
+            Ok("tailscaled --socket=/invented/a.sock\n".to_string())
         });
         assert!(matches!(found, Found::Absent(NOT_INSTALLED)));
         let _ = std::fs::remove_dir_all(dir);
@@ -649,5 +655,63 @@ exit 1";
             ]
             .map(PathBuf::from)
         );
+    }
+
+    #[test]
+    fn when_default_socket_fails_and_process_list_does_not_answer_both_are_named() {
+        let dir = folder("ps-failed");
+        let cli = command(&dir, UNREACHABLE);
+        let hung_ps = dir.join("ps-hung");
+        std::fs::write(&hung_ps, "#!/bin/sh\nexec /bin/sleep 5\n").unwrap();
+        std::fs::set_permissions(
+            &hung_ps,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let Found::Failed(reason, _) = read_from(Some(&cli), || {
+            processes_from(&hung_ps, Duration::from_millis(200))
+        }) else {
+            panic!("unreachable daemon with hung ps did not fail");
+        };
+        assert!(
+            reason.contains("on the default socket (no such file or directory)"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("the process list could not be read (did not answer in 200 ms)"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_tailscale_that_floods_stderr_or_is_signaled_fails_within_its_bounds() {
+        let dir = folder("bounded");
+        // Flooding stderr stops at the cap and fails the reading.
+        let flood = command(
+            &dir,
+            "/usr/bin/head -c 262144 /dev/zero >&2; exec /bin/sleep 5",
+        );
+        let Found::Failed(reason, _) = read_from(Some(&flood), || Ok(String::new())) else {
+            panic!("flooding tailscale did not fail");
+        };
+        assert!(reason.contains("exceeded the cap"), "{reason}");
+
+        // Signaled tailscale fails with the signal.
+        let signaled = command(&dir, "kill -9 $$");
+        let Found::Failed(reason, _) = read_from(Some(&signaled), || Ok(String::new())) else {
+            panic!("signaled tailscale did not fail");
+        };
+        assert!(reason.contains("ended by signal"), "{reason}");
+
+        // A child left in the group with its outputs closed does not hold up the answer.
+        let bg_closed = command(
+            &dir,
+            &format!("(/bin/sleep 0.2 >/dev/null 2>&1) &\ncat <<'END'\n{PEERS}\nEND\nexit 0"),
+        );
+        let Found::Read(seen) = read_from(Some(&bg_closed), || Ok(String::new())) else {
+            panic!("tailscale with closed-output background child was not read");
+        };
+        assert_eq!(seen.hosts.len(), 1);
+        assert_eq!(seen.hosts[0].name, "build-box");
     }
 }

@@ -11,11 +11,12 @@
 //! (`vulnerabilities.rs`); against everything else whether it affects the estate is unknown.
 
 use crate::store;
+use crate::tools::{Failed, Run, Stream};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::time::Duration;
 
 pub const SOURCE: &str = "cisa-kev";
 pub const URL: &str =
@@ -249,35 +250,56 @@ fn status(code: &str) -> Why {
     }
 }
 
+pub(crate) fn curl_failed(curl: &Path, err: Failed) -> String {
+    match err {
+        Failed::Start(e) => format!("cannot run {}: {e}", curl.display()),
+        Failed::TimedOut {
+            limit,
+            output_held_open: false,
+        } => format!("curl did not finish in {} seconds", limit.as_secs()),
+        Failed::TimedOut {
+            limit,
+            output_held_open: true,
+        } => format!(
+            "curl did not finish: output was still held open after {} seconds",
+            limit.as_secs()
+        ),
+        Failed::Over {
+            stream: Stream::Stdout,
+            ..
+        } => larger(),
+        Failed::Over {
+            stream: Stream::Stderr,
+            cap,
+        } => format!("curl did not finish: error output larger than the cap of {cap} bytes"),
+        Failed::Signaled(sig) => format!("curl failed, signal: {sig}: "),
+        Failed::Io(e) => format!("curl did not finish: {e}"),
+    }
+}
+
 /// Fetches the catalogue with curl. The body is read from curl's output under the cap, so
 /// a body that decompresses to more than the cap is not read either.
 pub fn fetch(curl: &Path, etag: Option<&str>) -> Fetched {
-    let child = Command::new(curl)
+    // curl's own `--max-time` is 300 s (`request`); 315 s gives curl 15 s of grace to exit 28 on a
+    // slow server while bounding a wedged curl. Never run by the watcher.
+    const LIMIT: Duration = Duration::from_secs(300 + 15);
+    // curl runs with `--silent --show-error` and prints one status/ETag line on stderr; 64 KiB
+    // matches `osv::SAID_CAP`.
+    const STDERR_CAP: u64 = 64 * 1024;
+    let out = match Run::new(curl, LIMIT)
         .args(request(etag))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
-        Err(e) => return Fetched::Failed(format!("cannot run {}: {e}", curl.display())),
+        .stdout(MAX_BYTES)
+        .stderr(STDERR_CAP)
+        .output()
+    {
+        Ok(out) => out,
+        Err(e) => return Fetched::Failed(curl_failed(curl, e)),
     };
-    let said = crate::osv::stderr_of(&mut child);
-    let body = capped(child.stdout.take().expect("stdout is piped"));
-    if body.is_err() {
-        let _ = child.kill();
-    }
-    let status = match child.wait() {
-        Ok(status) => status,
-        Err(e) => return Fetched::Failed(format!("curl did not finish: {e}")),
-    };
-    let said = said.join().unwrap_or_default();
-    let bytes = match body {
-        Ok(bytes) => bytes,
-        Err(reason) => return Fetched::Failed(reason),
-    };
-    match answer(status, &said, etag.is_some()) {
-        Answer::Body(etag) => Fetched::Body { bytes, etag },
+    match answer(out.status, &out.stderr, etag.is_some()) {
+        Answer::Body(etag) => Fetched::Body {
+            bytes: out.stdout,
+            etag,
+        },
         Answer::NotModified => Fetched::Unchanged,
         Answer::Failed(reason) => Fetched::Failed(reason),
     }

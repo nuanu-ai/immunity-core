@@ -68,6 +68,21 @@ else
   fail "could not read the sources, whose reads of files are checked"
 fi
 
+# Every tool the core starts and waits for goes through src/tools.rs, with a time limit, output
+# caps and a process group. Left out: src/background.rs (the long-lived hourly full check, which
+# has its own process group, awake time limit and lifetime pipe) and tests.
+if tools=$(printf '%s\n' "$sources" | /usr/bin/grep -vxE \
+  'src/(tools|background)\.rs|src/.*/tests(\.rs|/.*)' | /usr/bin/tr '\n' '\0' |
+  /usr/bin/xargs -0 /usr/bin/awk '
+  skip { if ($0 ~ /^}/) skip = 0; next }
+  test { test = 0; if ($0 ~ /^(pub(\([a-z]+\))? )?mod [a-z0-9_]+ \{$/) { skip = 1; next } }
+  /^#\[cfg\(test\)\]$/ { test = 1 }
+  /Command::new/ { print FILENAME ":" FNR ": " $0 }'); then
+  [ -z "$tools" ] || fail "Command::new outside src/tools.rs and src/background.rs: $tools"
+else
+  fail "could not read the sources, whose tool starts are checked"
+fi
+
 # Every write to the store goes through one of its two ways in src/store.rs: `store::write`, which
 # checks the store and takes the run lock, or `store::write_held`, for a step of the watcher, which
 # holds the lock across its steps. Only a connection that can write writes, so the rule is held on

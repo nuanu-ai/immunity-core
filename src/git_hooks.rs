@@ -5,11 +5,11 @@
 
 use crate::guarded::{self, Real};
 use crate::look::Absent;
+use crate::tools::{Failed, Run};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::time::Duration;
 
 const CAP: u64 = 1024 * 1024;
 const KEY: &[u8] = b"core.hookspath";
@@ -135,10 +135,18 @@ struct Git {
     program: Option<Program>,
     last: HashMap<String, Vec<u8>>,
     met: RefCell<HashMap<String, Vec<u8>>>,
+    /// Set if Git timed out during this pass, so remaining checkouts do not each wait `GIT_LIMIT`
+    /// and push a watcher's pass toward its 180 s stall limit. The next pass starts fresh.
+    hung: RefCell<Option<String>>,
+    limit: Duration,
 }
 
 impl Git {
     fn new(binary: Result<PathBuf, String>, last: Parsed) -> Self {
+        Self::with_limit(binary, last, GIT_LIMIT)
+    }
+
+    fn with_limit(binary: Result<PathBuf, String>, last: Parsed, limit: Duration) -> Self {
         let program = binary.as_ref().ok().and_then(|git| program(git));
         // What another Git parsed is not taken for this one's.
         let last = match (&binary, program, last.git) {
@@ -153,6 +161,8 @@ impl Git {
             program,
             last,
             met,
+            hung: RefCell::new(None),
+            limit,
         }
     }
 
@@ -164,7 +174,19 @@ impl Git {
         let mut met = self.met.borrow_mut();
         let records = match met.get(&key).or(self.last.get(&key)) {
             Some(records) => records.clone(),
-            None => git_config(git, home, bytes)?,
+            None => {
+                if let Some(why) = self.hung.borrow().as_ref() {
+                    return Err(why.clone());
+                }
+                match git_config_within(git, home, bytes, self.limit) {
+                    Ok(records) => records,
+                    Err(GitError::TimedOut(why)) => {
+                        *self.hung.borrow_mut() = Some(why.clone());
+                        return Err(why);
+                    }
+                    Err(GitError::Other(why)) => return Err(why),
+                }
+            }
         };
         met.insert(key, records.clone());
         Ok(records)
@@ -202,12 +224,36 @@ impl Config {
     /// This process's own environment is not taken: the login job's has no `XDG_CONFIG_HOME`.
     /// `last` is what the last pass parsed (`Config::parsed`), or nothing.
     pub fn new(home: &Path, system: &Path, homes: &[&Path], last: Parsed) -> Self {
-        let developer = developer_dir();
-        let apple = developer.as_deref().map(|dir| {
-            let dir = dir.strip_prefix("/").unwrap_or(dir);
-            system.join(dir).join(APPLE_CONFIG)
-        });
-        let git = Git::new(git_in(developer.as_deref(), home, homes), last);
+        Self::new_with(home, system, homes, last, developer_dir())
+    }
+
+    fn new_with(
+        home: &Path,
+        system: &Path,
+        homes: &[&Path],
+        last: Parsed,
+        developer: Result<Option<PathBuf>, String>,
+    ) -> Self {
+        let apple = developer
+            .as_ref()
+            .ok()
+            .and_then(|d| d.as_deref())
+            .map(|dir| {
+                let dir = dir.strip_prefix("/").unwrap_or(dir);
+                system.join(dir).join(APPLE_CONFIG)
+            });
+        // When `xcode-select` did not answer, the developer folder (and Apple Git's own config
+        // file inside it) is not known, so even a checkout with no other config file must report
+        // that the reading is not whole, with that reason.
+        let mut inherited = match &developer {
+            Ok(_) => Setting::Unset,
+            Err(why) => Setting::Unavailable(Unread::Failed(why.clone())),
+        };
+        let binary = match developer {
+            Ok(dir) => git_in(dir.as_deref(), home, homes),
+            Err(why) => Err(why),
+        };
+        let git = Git::new(binary, last);
         let sources: Vec<PathBuf> = apple
             .into_iter()
             .chain([
@@ -216,7 +262,6 @@ impl Config {
                 home.join(".gitconfig"),
             ])
             .collect();
-        let mut inherited = Setting::Unset;
         let mut budget = Budget {
             left: BUDGET,
             git: &git,
@@ -498,20 +543,34 @@ fn expand(value: &[u8], home: &Path) -> Result<PathBuf, &'static str> {
 /// The developer folder `xcode-select` names. /usr/bin/git is a developer-tools shim on Macs
 /// without those tools; this finds the installation without invoking the shim or prompting
 /// to install it. Asked for every pass: a watcher outlives a switch of developer tools.
-fn developer_dir() -> Option<PathBuf> {
-    let selected = Command::new("/usr/bin/xcode-select")
+fn developer_dir() -> Result<Option<PathBuf>, String> {
+    // Local lookup of the active developer path takes milliseconds; 5 s keeps a watcher's pass
+    // well inside its 180 s limit.
+    const LIMIT: Duration = Duration::from_secs(5);
+    developer_dir_from(Path::new("/usr/bin/xcode-select"), LIMIT)
+}
+
+fn developer_dir_from(xcode_select: &Path, limit: Duration) -> Result<Option<PathBuf>, String> {
+    // macOS PATH_MAX is 1024 bytes; 4 KiB holds any valid path with margin while bounding memory.
+    const STDOUT_CAP: u64 = 4 * 1024;
+    let selected = Run::new(xcode_select, limit)
         .env_clear()
         .current_dir("/")
         .arg("--print-path")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(STDOUT_CAP)
         .output()
-        .ok()?;
-    let dir = std::str::from_utf8(&selected.stdout)
-        .ok()?
-        .trim_end_matches('\n');
-    let dir = PathBuf::from(dir);
-    (selected.status.success() && dir.is_absolute()).then_some(dir)
+        .map_err(|e| match e {
+            Failed::Start(err) => format!("xcode-select could not be run: {err}"),
+            other => format!("xcode-select {other}"),
+        })?;
+    if !selected.status.success() {
+        return Ok(None);
+    }
+    let Ok(dir) = std::str::from_utf8(&selected.stdout) else {
+        return Ok(None);
+    };
+    let dir = PathBuf::from(dir.trim_end_matches('\n'));
+    Ok(dir.is_absolute().then_some(dir))
 }
 
 /// Git in the developer folder, or why it is not run: running it from a folder macOS asks
@@ -531,9 +590,25 @@ fn git_in(dir: Option<&Path>, home: &Path, homes: &[&Path]) -> Result<PathBuf, S
     }
 }
 
+enum GitError {
+    TimedOut(String),
+    Other(String),
+}
+
+/// Parsing a single local <= 1 MiB config file on stdin with no includes takes tens of
+/// milliseconds; 5 s leaves a watcher's pass well inside its 180 s limit, and one timeout stops
+/// further Git runs in the same pass (`Git::hung`).
+const GIT_LIMIT: Duration = Duration::from_secs(5);
+
 /// The records Git parses from `bytes`, or why there are none.
-fn git_config(git: &Path, home: &Path, bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let mut child = Command::new(git)
+fn git_config_within(
+    git: &Path,
+    home: &Path,
+    bytes: &[u8],
+    limit: Duration,
+) -> Result<Vec<u8>, GitError> {
+    // Stdout cap matches `CAP` (1 MiB): input is <= 1 MiB and `--list` output is of similar size.
+    let out = Run::new(git, limit)
         .current_dir("/")
         .env_clear()
         .env("HOME", home)
@@ -551,30 +626,19 @@ fn git_config(git: &Path, home: &Path, bytes: &[u8]) -> Result<Vec<u8>, String> 
         ])
         // Listing streams records. A matching query first accumulates them in Git.
         .arg("--list")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "Git could not be run")?;
-    let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
-        return Err("Git could not be run".into());
-    };
-    let mut output = output.take(CAP + 1);
-    // Drain output while writing input, even if Git prints before it consumes the file.
-    std::thread::scope(|s| {
-        let write = s.spawn(move || input.write_all(bytes));
-        let mut parsed = Vec::new();
-        let complete = output.read_to_end(&mut parsed).is_ok() && parsed.len() as u64 <= CAP;
-        if !complete {
-            let _ = child.kill();
-        }
-        let status = child.wait();
-        let written = write.join().is_ok_and(|w| w.is_ok());
-        // With `--null` every record ends with a NUL: an output that does not was cut short.
-        let listing = parsed.is_empty() || parsed.ends_with(&[0]);
-        let parsed_whole = complete && written && listing && status.is_ok_and(|s| s.success());
-        parsed_whole.then_some(parsed).ok_or(UNPARSED.into())
-    })
+        .stdout(CAP)
+        .output_with_stdin(Some(bytes))
+        .map_err(|e| match e {
+            Failed::Start(_) => GitError::Other("Git could not be run".into()),
+            Failed::TimedOut { .. } => GitError::TimedOut(format!("Git {e}")),
+            other => GitError::Other(format!("Git {other}")),
+        })?;
+    // With `--null` every record ends with a NUL: an output that does not was cut short.
+    let listing = out.stdout.is_empty() || out.stdout.ends_with(&[0]);
+    let parsed_whole = out.stdin_written && listing && out.status.success();
+    parsed_whole
+        .then_some(out.stdout)
+        .ok_or_else(|| GitError::Other(UNPARSED.into()))
 }
 
 #[cfg(test)]
@@ -588,7 +652,8 @@ mod tests {
     /// runs the shell lines `first`, then the real Git.
     fn stand_in(dir: &Path, name: &str, first: &str) -> PathBuf {
         let home = Path::new("/");
-        let git = git_in(developer_dir().as_deref(), home, &[home]).expect("Git is installed");
+        let git =
+            git_in(developer_dir().unwrap().as_deref(), home, &[home]).expect("Git is installed");
         let at = dir.join(name);
         let starts = at.with_extension("starts");
         let script = format!(
@@ -840,5 +905,174 @@ mod tests {
         let refused = "a Git configuration file is not a regular file within the size cap of 1 MiB";
         assert_eq!(told.expect("the reading waited"), [refused; 3]);
         assert_eq!(starts(&git), 0);
+    }
+
+    #[test]
+    fn a_git_that_never_answers_times_out_cleanly_and_is_not_restarted_in_the_same_pass() {
+        use std::ffi::CString;
+        use std::io::Read;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let dir = Scratch::new("git-hung");
+        let fifo = dir.join("child.fifo");
+        let cpath = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: valid NUL-terminated path for mkfifo.
+        assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+        let mut reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+        let keep_open = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+
+        let ready = dir.join("ready");
+        let git = stand_in(
+            &dir,
+            "git",
+            &format!(
+                "(exec 3>'{}'; printf 'R' >&3; : > '{}'; exec /bin/sleep 5) &\n\
+                 while [ ! -f '{}' ]; do /bin/sleep 0.01; done\n\
+                 wait",
+                fifo.display(),
+                ready.display(),
+                ready.display(),
+            ),
+        );
+
+        // Let the real hanging stand-in set `runner.hung` on the first file, then verify the
+        // second uncached file fails at once without starting Git again.
+        let (one, two) = (dir.join("one.config"), dir.join("two.config"));
+        std::fs::write(&one, "[core]\n hooksPath = a\n").unwrap();
+        std::fs::write(&two, "[core]\n hooksPath = b\n").unwrap();
+        let runner = Git::with_limit(Ok(git.clone()), Parsed::default(), Duration::from_secs(1));
+        let r1 = config(&one, &dir, &[&dir], &[], &runner);
+        assert!(matches!(r1, Err(Unread::Failed(ref s)) if s.contains("did not answer")));
+        assert_eq!(starts(&git), 1);
+
+        // Verify the hanging child process exited via FIFO EOF without sending any signal.
+        let end = std::time::Instant::now() + Duration::from_secs(3);
+        let mut b = [0u8; 1];
+        loop {
+            match reader.read(&mut b) {
+                Ok(1) => {
+                    assert_eq!(b[0], b'R');
+                    drop(keep_open);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        std::time::Instant::now() < end,
+                        "child never signalled ready"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                other => panic!("unexpected fifo read: {other:?}"),
+            }
+        }
+        let mut buf = [0u8; 16];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        std::time::Instant::now() < end,
+                        "hung git left its child running"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                other => panic!("unexpected fifo read: {other:?}"),
+            }
+        }
+
+        let r2 = config(&two, &dir, &[&dir], &[], &runner);
+        assert!(matches!(r2, Err(Unread::Failed(ref s)) if s.contains("did not answer")));
+        assert_eq!(starts(&git), 1);
+    }
+
+    #[test]
+    fn when_xcode_select_does_not_answer_a_checkout_with_no_config_is_not_whole() {
+        let dir = Scratch::new("git-xcode-select-no-answer");
+        let dir = dir.canonicalize().unwrap();
+        let (home, system) = (dir.join("home"), dir.join("system"));
+        let checkout = home.join("repo");
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        std::fs::create_dir_all(&system).unwrap();
+
+        let make_tool = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+
+        // xcode-select times out -> Err(why) -> even with zero config files, folder() is Unknown.
+        let hung_xs = make_tool("xs-hung", "exec /bin/sleep 5");
+        let dev_err = developer_dir_from(&hung_xs, Duration::from_millis(200));
+        assert!(dev_err.is_err());
+        let cfg = Config::new_with(
+            &home,
+            &system,
+            &[home.as_path()],
+            Parsed::default(),
+            dev_err,
+        );
+        let got = told(&cfg.folder(&checkout, &home, &[home.as_path()], &[]));
+        assert!(
+            got.contains("xcode-select") && got.contains("did not answer"),
+            "{got}"
+        );
+
+        // Contrast: xcode-select answers non-zero (no developer folder) -> checkout with no
+        // config files cleanly resolves to Default.
+        let none_xs = make_tool("xs-none", "exit 2");
+        let dev_none = developer_dir_from(&none_xs, Duration::from_secs(2));
+        assert_eq!(dev_none, Ok(None));
+        let cfg = Config::new_with(
+            &home,
+            &system,
+            &[home.as_path()],
+            Parsed::default(),
+            dev_none,
+        );
+        assert_eq!(
+            told(&cfg.folder(&checkout, &home, &[home.as_path()], &[])),
+            "default"
+        );
+    }
+
+    #[test]
+    fn a_git_that_floods_output_or_leaves_a_child_holding_output_open_fails_cleanly() {
+        let dir = Scratch::new("git-bounded-behaviors");
+        // Flooding past CAP (1 MiB) stops at the cap.
+        let flood = stand_in(
+            &dir,
+            "git-flood",
+            &format!(
+                "/usr/bin/head -c {} /dev/zero; exec /bin/sleep 5",
+                CAP + 1024
+            ),
+        );
+        let file = dir.join("config");
+        std::fs::write(&file, "[core]\n hooksPath = hooks\n").unwrap();
+        let (told_out, _) = pass(&flood, Parsed::default(), &dir, &[&file]);
+        assert!(told_out[0].contains("exceeded the cap"), "{told_out:?}");
+
+        // Exiting while a child still holds stdout open past the limit fails instead of
+        // returning a partial parse.
+        let holder = stand_in(&dir, "git-holder", "/bin/sleep 5 &");
+        let runner = Git::with_limit(Ok(holder), Parsed::default(), Duration::from_secs(1));
+        let res = config(&file, &dir, &[&dir], &[], &runner);
+        match res {
+            Err(Unread::Failed(why)) => {
+                assert!(why.contains("output was still held open"), "{why}");
+            }
+            _ => panic!("expected held-open failure"),
+        }
     }
 }

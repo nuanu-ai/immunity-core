@@ -100,7 +100,7 @@ use outcome::{Code, Outcome};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 use store::{Cause, Event, Gap, Lack, Reading, Statement};
 
@@ -744,12 +744,19 @@ pub fn this_machine_or_named(conn: &rusqlite::Connection) -> rusqlite::Result<St
 
 /// The name this Mac gives itself on the local network, else its short host name.
 fn machine_name() -> String {
+    // Local host-name lookups take milliseconds; 5 s each stays well inside the watcher's 180 s
+    // limit. A DNS host name is at most 255 bytes; 4 KiB bounds stdout with margin.
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+    const STDOUT_CAP: u64 = 4 * 1024;
     let asks: [(&str, &[&str]); 2] = [
         (tools::SCUTIL, &["--get", "LocalHostName"]),
         (tools::HOSTNAME, &["-s"]),
     ];
     for (program, args) in asks {
-        if let Ok(out) = Command::new(program).args(args).output()
+        if let Ok(out) = tools::Run::new(program, LIMIT)
+            .args(args)
+            .stdout(STDOUT_CAP)
+            .output()
             && out.status.success()
         {
             let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1821,9 +1828,17 @@ fn view(args: &ViewArgs) -> Result<(), Box<dyn Error>> {
         println!("{}", path.display());
     }
     if args.open {
-        let status = Command::new(tools::OPEN).arg(&written[0]).status()?;
-        if !status.success() {
-            return Err(format!("open failed, {status}").into());
+        // LaunchServices dispatch exits right away while launchd owns the browser; 15 s bounds a
+        // stuck open call and 64 KiB bounds any diagnostic on stderr. Never run by the watcher.
+        const OPEN_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+        const OPEN_STDERR_CAP: u64 = 64 * 1024;
+        let out = tools::Run::new(tools::OPEN, OPEN_LIMIT)
+            .arg(&written[0])
+            .stderr(OPEN_STDERR_CAP)
+            .output()
+            .map_err(|e| format!("open failed: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("open failed, {}", out.status).into());
         }
     }
     Ok(())
