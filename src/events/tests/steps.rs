@@ -140,7 +140,7 @@ fn concluded(conn: &Connection) -> Vec<String> {
          FROM rule_line r JOIN event_file f ON f.id = r.file ORDER BY r.seq",
         "SELECT id, state FROM finding ORDER BY id",
         "SELECT state, written, last_seq, version, said, counted FROM event_level",
-        "SELECT last_create, last_rename FROM event_files",
+        "SELECT kind, last_seq FROM event_files ORDER BY kind",
         "SELECT pending FROM event_marks",
         "SELECT kind, keep, kept, filled, stopped, quiet, quiet_from FROM event_arrival
          ORDER BY 1, 2",

@@ -492,6 +492,15 @@ fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str) -> Vec<St
                         None => out.extend(f("From", "not known")),
                     }
                 }
+                Ok(v1::FileAction::Deleteextattr) => {
+                    out.extend(f("Action", "extended attribute removed"));
+                    if let Some(attr) = e.attribute_text.as_deref() {
+                        out.extend(from("Attribute", attr));
+                    }
+                }
+                Ok(v1::FileAction::GatekeeperUserOverride) => {
+                    out.extend(f("Action", "Gatekeeper override"));
+                }
                 _ => out.extend(f("Action", "an action this build does not know")),
             }
             if let Some(by) = &e.instigator {
@@ -1589,6 +1598,7 @@ mod tests {
                     action: v1::FileAction::Rename as i32,
                     path_text: format!("/Users/example/Library/LaunchAgents/{odd}.plist"),
                     source_text: Some(format!("/tmp/{odd}")),
+                    attribute_text: None,
                     happened_nanos: None,
                     instigator: Some(process(odd)),
                 })),
@@ -3112,5 +3122,73 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn rare_file_event_actions_render_their_own_words_and_attribute_as_data() {
+        let del = finding_of(
+            Body::PublishedRuleMatched(v1::PublishedRuleMatched {
+                rule: Some(v1::Rule {
+                    name: "elastic:invented-del".into(),
+                    id_text: "invented-del".into(),
+                    title_text: "Invented Extattr".into(),
+                    level: v1::Level::High as i32,
+                    source: "elastic".into(),
+                    set: "Elastic's detection rules".into(),
+                    ..Default::default()
+                }),
+                matches: Some(1),
+                events: vec![v1::Event {
+                    body: Some(v1::event::Body::FileEvent(v1::FileEvent {
+                        happened_at: Some(NOW - 60),
+                        happened_nanos: Some(0),
+                        action: v1::FileAction::Deleteextattr as i32,
+                        path_text: "/Users/example/Downloads/tool.dmg".into(),
+                        source_text: None,
+                        attribute_text: Some("com.apple.quarantine".into()),
+                        instigator: Some(test_v1::process("/usr/bin/xattr")),
+                    })),
+                }],
+                ..Default::default()
+            }),
+            "odd",
+        );
+        let text = finding(&del, &Screen::pipe());
+        assert!(text.contains("extended attribute removed"), "{text}");
+        assert!(
+            text.contains("Attribute     com.apple.quarantine"),
+            "{text}"
+        );
+
+        let gk = finding_of(
+            Body::PublishedRuleMatched(v1::PublishedRuleMatched {
+                rule: Some(v1::Rule {
+                    name: "elastic:invented-gk".into(),
+                    id_text: "invented-gk".into(),
+                    title_text: "Invented Gatekeeper".into(),
+                    level: v1::Level::High as i32,
+                    source: "elastic".into(),
+                    set: "Elastic's detection rules".into(),
+                    ..Default::default()
+                }),
+                matches: Some(1),
+                events: vec![v1::Event {
+                    body: Some(v1::event::Body::FileEvent(v1::FileEvent {
+                        happened_at: Some(NOW - 60),
+                        happened_nanos: Some(0),
+                        action: v1::FileAction::GatekeeperUserOverride as i32,
+                        path_text: "/Applications/Invented.app".into(),
+                        source_text: None,
+                        attribute_text: None,
+                        instigator: Some(test_v1::process("/usr/sbin/spctl")),
+                    })),
+                }],
+                ..Default::default()
+            }),
+            "odd",
+        );
+        let text = finding(&gk, &Screen::pipe());
+        assert!(text.contains("Gatekeeper override"), "{text}");
+        assert!(!text.contains("Attribute"), "{text}");
     }
 }

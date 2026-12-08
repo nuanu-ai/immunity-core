@@ -499,7 +499,7 @@ pub(crate) struct State {
     at: Option<i64>,
     /// The last number read of program starts, and of each kind of file event.
     starts: Option<u64>,
-    files: [Option<u64>; 2],
+    files: [Option<u64>; crate::events::FILE_KINDS.len()],
     /// Lines judged at or before this time are in the shadow. `None` is a cause read where no
     /// time was, the start of the log the first: its shadow opens at the next time read, and every
     /// line until then is in it.
@@ -528,7 +528,8 @@ impl State {
         // either is a cause.
         if self.run.is_some_and(|r| r != run) || restarted {
             self.clear();
-            (self.clock, self.starts, self.files, self.shadow) = (None, None, [None; 2], None);
+            (self.clock, self.starts, self.files, self.shadow) =
+                (None, None, [None; crate::events::FILE_KINDS.len()], None);
         }
         (self.run, self.at) = (Some(run), facts.time);
         if let Some(t) = facts.time {

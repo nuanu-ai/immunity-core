@@ -67,7 +67,7 @@ fn every_start() -> Vec<ProcessStart> {
 /// not known is absent.
 fn plain(rules: &Rules, l: &Loaded, s: &ProcessStart) -> bool {
     let layout = &rules.layouts[l.layout];
-    l.asked_about(Kind::Process, s.kept)
+    l.asked_about(Subject::Start(s))
         && layout.forms(Subject::Start(s)).iter().any(|values| {
             let event = layout.event(Kind::Process, values);
             l.rule.as_ref().is_some_and(|r| r.is_match(&event))
@@ -329,7 +329,7 @@ fn an_answer_holds_for_every_value_a_field_not_known_could_take() {
             for rules in std::iter::once(shipped).chain(&sets) {
                 let j = rules.judge(&variant);
                 for l in rules.rules.iter().filter(|l| l.open.reads & unknown != 0) {
-                    if l.meta.is_none() || !l.asked_about(Kind::Process, variant.kept) {
+                    if l.meta.is_none() || !l.asked_about(Subject::Start(&variant)) {
                         continue;
                     }
                     let (programs, args) = completions(l);

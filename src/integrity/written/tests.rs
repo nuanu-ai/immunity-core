@@ -733,3 +733,22 @@ fn the_record_with_the_evidence_fits_its_cap_and_the_writers_left_out_are_counte
         (3, &0.into())
     );
 }
+
+#[test]
+fn rare_file_event_kinds_are_not_credited_as_creating_or_moving_a_file() {
+    let dir = crate::common::Scratch::new("written-rare-kinds");
+    let since = now() - 3_600;
+    let del = format!(
+        r#"{{"schema_version":1,"seq_num":1,"time":"{}","process":{{"executable":{{"path":"/usr/bin/xattr"}}}},"event":{{"deleteextattr":{{"target":"/x/keg/lib/a.js","extattr":"com.apple.quarantine"}}}}}}"#,
+        crate::view::iso(since + 1)
+    );
+    let gk = format!(
+        r#"{{"schema_version":1,"seq_num":1,"time":"{}","process":{{"executable":{{"path":"/usr/sbin/spctl"}}}},"event":{{"gatekeeper_user_override":{{"file":"/x/keg/lib/b.js"}}}}}}"#,
+        crate::view::iso(since + 2)
+    );
+    std::fs::write(dir.join(LOG), format!("{del}\n{gk}\n")).unwrap();
+    let (files, _) = crate::events::list(&dir).unwrap();
+    let looks = [Some(look("/x/keg", since, None))];
+    let held = pass(&looks, &files, super::HELD).unwrap();
+    assert!(held.records[0].is_empty());
+}

@@ -1717,7 +1717,9 @@ pub(crate) fn rules_now_of(
         let level = watching?;
         if now.watches(l) {
             None
-        } else if l.kind == Some(Kind::File) && !files {
+        } else if l.kind == Some(Kind::File)
+            && (l.file_kinds == 0 || l.file_kinds & !now.files != 0)
+        {
             Some(("file_events_not_collected", Vec::new()))
         } else {
             let missing = l.needs & now.missing;

@@ -552,8 +552,8 @@ pub struct Cut {
     #[prost(uint64, tag = "3")]
     pub length: u64,
 }
-/// A file created or renamed: a `create` or `rename` message from `eslogger`, as the collector
-/// keeps it.
+/// A file event: a `create`, `rename`, `deleteextattr` or `gatekeeper_user_override` message from
+/// `eslogger`, as the collector keeps it.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -569,10 +569,11 @@ pub struct FileEvent {
         deserialize_with = "crate::enum_from_name::<FileAction, _>"
     )]
     pub action: i32,
-    /// The file created, or where a renamed file went. Whole.
+    /// The file created, where a renamed file went, the file whose extended attribute was removed,
+    /// or the file whose Gatekeeper check was overridden. Whole.
     #[prost(string, tag = "4")]
     pub path_text: ::prost::alloc::string::String,
-    /// Where a renamed file was. Absent for a file created.
+    /// Where a renamed file was. Absent for any other action.
     #[prost(string, optional, tag = "5")]
     pub source_text: ::core::option::Option<::prost::alloc::string::String>,
     /// The process that did it, `process` in eslogger's message: its program,
@@ -581,6 +582,10 @@ pub struct FileEvent {
     /// `codesigning_flags` since 1.13.0.
     #[prost(message, optional, tag = "6")]
     pub instigator: ::core::option::Option<Process>,
+    /// The name of the extended attribute removed, for `deleteextattr`. Absent for any other action.
+    /// Whole. Since 1.58.0.
+    #[prost(string, optional, tag = "7")]
+    pub attribute_text: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// How the parent of a program start was found. Values are added within version 1;
 /// `UNSPECIFIED`, or a value the reader does not know, is read as not found.
@@ -712,6 +717,12 @@ pub enum FileAction {
     Create = 1,
     #[serde(rename = "rename")]
     Rename = 2,
+    /// An extended attribute removed from a file (`deleteextattr`). Since 1.58.0.
+    #[serde(rename = "deleteextattr")]
+    Deleteextattr = 3,
+    /// A Gatekeeper user override on a file (`gatekeeper_user_override`). Since 1.58.0.
+    #[serde(rename = "gatekeeper_user_override")]
+    GatekeeperUserOverride = 4,
 }
 impl FileAction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -723,6 +734,8 @@ impl FileAction {
             Self::Unspecified => "FILE_ACTION_UNSPECIFIED",
             Self::Create => "FILE_ACTION_CREATE",
             Self::Rename => "FILE_ACTION_RENAME",
+            Self::Deleteextattr => "FILE_ACTION_DELETEEXTATTR",
+            Self::GatekeeperUserOverride => "FILE_ACTION_GATEKEEPER_USER_OVERRIDE",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -731,6 +744,8 @@ impl FileAction {
             "FILE_ACTION_UNSPECIFIED" => Some(Self::Unspecified),
             "FILE_ACTION_CREATE" => Some(Self::Create),
             "FILE_ACTION_RENAME" => Some(Self::Rename),
+            "FILE_ACTION_DELETEEXTATTR" => Some(Self::Deleteextattr),
+            "FILE_ACTION_GATEKEEPER_USER_OVERRIDE" => Some(Self::GatekeeperUserOverride),
             _ => None,
         }
     }
@@ -4556,18 +4571,20 @@ pub struct Span {
     #[prost(uint64, tag = "2")]
     pub last_day: u64,
 }
-/// Files created and renamed, as the event level records them.
+/// File events, as the event level records them: `create`, `rename`, `deleteextattr` and
+/// `gatekeeper_user_override`.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct FileEvents {
-    /// The collector installed here is established to record them.
+    /// The collector installed here is established to record files created and renamed.
     #[prost(bool, tag = "1")]
     pub collected: bool,
     /// Why not, in the core's words. Absent when they are collected.
     #[prost(string, optional, tag = "2")]
     pub not_collected_reason: ::core::option::Option<::prost::alloc::string::String>,
-    /// The kinds recorded, `create` and `rename`.
+    /// The kinds recorded here, in their order (`create`, `rename`, `deleteextattr`,
+    /// `gatekeeper_user_override`). Before 1.58.0 this was always `create` and `rename`.
     #[prost(string, repeated, tag = "3")]
     pub kinds: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(message, optional, tag = "4")]
@@ -4578,6 +4595,24 @@ pub struct FileEvents {
     pub unknown_losses: ::core::option::Option<Span>,
     #[prost(message, optional, tag = "7")]
     pub unreadable_events: ::core::option::Option<Span>,
+    /// The kinds this version reads that the collector installed here is not established to record,
+    /// each with why in the core's words. Empty when every kind is recorded. Since 1.58.0.
+    #[prost(message, repeated, tag = "8")]
+    pub kinds_not_collected: ::prost::alloc::vec::Vec<FileKindNotCollected>,
+}
+/// One kind of file event that the collector installed here is not established to record.
+/// Since 1.58.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FileKindNotCollected {
+    /// The kind, as `eslogger` names it: `create`, `rename`, `deleteextattr` or
+    /// `gatekeeper_user_override`.
+    #[prost(string, tag = "1")]
+    pub kind: ::prost::alloc::string::String,
+    /// Why it is not counted as collected, in the core's words.
+    #[prost(string, tag = "2")]
+    pub reason: ::prost::alloc::string::String,
 }
 /// Counts at equal steps, oldest first; the last step ends at `ends_at`.
 #[derive(serde::Serialize, serde::Deserialize)]

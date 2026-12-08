@@ -2378,7 +2378,17 @@ fn each_job_that_runs_a_script_names_a_program_of_the_core_s_own_named_for_it_an
         match (args[0].strip_prefix(&format!("{LIB}/")), named) {
             (None, None) => {
                 assert_eq!(label, "ai.nuanu.immunity.core.eslogger");
-                assert_eq!(args, ["/usr/bin/eslogger", "exec", "create", "rename"]);
+                assert_eq!(
+                    args,
+                    [
+                        "/usr/bin/eslogger",
+                        "exec",
+                        "create",
+                        "rename",
+                        "deleteextattr",
+                        "gatekeeper_user_override"
+                    ]
+                );
             }
             (Some(program), Some(named)) => {
                 assert_eq!(program, named, "{label}");
@@ -4676,6 +4686,7 @@ fn a_file_a_high_rule_names_raises_one_finding_with_the_file_and_its_program_and
             "action": action,
             "path_text": path,
             "source_text": source,
+            "attribute_text": null,
             "instigator": {
                 "executable_text": program,
                 "pid": null,
@@ -4852,9 +4863,10 @@ fn install_steps(dir: &Dir, fail_at: &str, running: bool, account: &str) -> (i32
     let code = format!(
         r#"T='{t}'; FAILAT='{fail_at}'; RUNNING={running}
 TOP="$T/top"; LIB="$TOP/event-level"; RUN="$LIB/run"; LOG="$LIB/log"; FIFO="$RUN/events.fifo"
-DAEMONS="$T/daemons"; TIDY="$DAEMONS/ai.nuanu.immunity.core.event-tidy.plist"; here="$T/here"
+DAEMONS="$T/daemons"; TIDY="$DAEMONS/ai.nuanu.immunity.core.event-tidy.plist"; ESLOGGER="$DAEMONS/ai.nuanu.immunity.core.eslogger.plist"; here="$T/here"
 {labels}
 {files}cap=2147483648
+events='exec create rename deleteextattr gatekeeper_user_override'
 {fail}
 {account}
 step() {{
@@ -5802,6 +5814,14 @@ step() {{
 /// scripts as the checkout and `given` as its arguments: each step runs as written, but for who
 /// owns what it writes, which only root can set. Its exit code and stderr.
 fn placed(root: &Path, given: &str) -> (i32, String) {
+    placed_with_events(
+        root,
+        given,
+        "exec\ncreate\nrename\ndeleteextattr\ngatekeeper_user_override\n",
+    )
+}
+
+fn placed_with_events(root: &Path, given: &str, listed_events: &str) -> (i32, String) {
     let lib = root.join(LIB.trim_start_matches('/'));
     let daemons = root.join("Library/LaunchDaemons");
     for d in [&lib, &daemons] {
@@ -5813,10 +5833,11 @@ fn placed(root: &Path, given: &str) -> (i32, String) {
     );
     assert!(steps.contains("step /usr/bin/install -o root -g wheel -m "));
     let code = format!(
-        r#"{lists}LIB='{lib}'; DAEMONS='{daemons}'; here='{SCRIPTS}'
+        r#"{lists}LIB='{lib}'; DAEMONS='{daemons}'; ESLOGGER="$DAEMONS/ai.nuanu.immunity.core.eslogger.plist"; here='{SCRIPTS}'
 {fail}
 {args}
 parse_args {given}
+events=$(printf '%s' '{listed_events}' | choose_events) || exit 1
 step() {{
     case $1 in
     /usr/bin/install) shift 5 && /usr/bin/install "$@" ;;
@@ -6296,5 +6317,339 @@ fn an_unreadable_line_after_the_latest_check_keeps_this_mac_in_part() {
             "part".to_string(),
             json!({ "since_check": 1, "last_day": 1 })
         )
+    );
+}
+
+#[test]
+fn filter_jq_keeps_deleteextattr_and_gatekeeper_user_override_in_accepted_shapes_and_marks_others_unreadable()
+ {
+    let proc_ok = r#""process":{"executable":{"path":"/usr/bin/xattr","path_truncated":false},"audit_token":{"pid":501,"pidversion":2,"euid":501,"ruid":501,"egid":20,"rgid":20},"start_time":"2026-10-04T00:00:00Z","signing_id":"com.apple.xattr","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385,"extra_proc":"dropped"}"#;
+    let frame = |seq: u64, proc_field: &str, body: &str| {
+        format!(
+            r#"{{"schema_version":1,"seq_num":{seq},"time":"2026-10-04T00:00:01Z",{proc_field},"event":{body},"env":["SECRET=1"]}}"#
+        )
+        .into_bytes()
+    };
+
+    let lines = vec![
+        // 0: valid deleteextattr (drops extra fields under process, event and top level)
+        frame(
+            1,
+            proc_ok,
+            r#"{"deleteextattr":{"target":{"path":"/Users/example/Downloads/tool.dmg","path_truncated":false,"stat":{"size":9}},"extattr":"com.apple.quarantine","extra":"dropped"}}"#,
+        ),
+        // 1: valid gatekeeper_user_override with text `file` and text `sha256` (drops signing_info/file_type)
+        frame(
+            2,
+            proc_ok,
+            r#"{"gatekeeper_user_override":{"file":"/Applications/Invented.app","sha256":"abc123","file_type":0,"signing_info":{"cdhash":"drop"}}}"#,
+        ),
+        // 2: valid gatekeeper_user_override with object `file` (`es_file_t`) and non-text `sha256` omitted
+        frame(
+            3,
+            proc_ok,
+            r#"{"gatekeeper_user_override":{"file":{"path":"/Applications/Obj.app","path_truncated":false},"sha256":[1,2,3]}}"#,
+        ),
+        // 3: valid gatekeeper_user_override with object `file` and no `sha256`
+        frame(
+            4,
+            proc_ok,
+            r#"{"gatekeeper_user_override":{"file":{"path":"/Applications/NoHash.app","path_truncated":false}}}"#,
+        ),
+        // 4..10: refused deleteextattr shapes -> `{event:{deleteextattr:{}}}` with numbers kept
+        frame(
+            5,
+            proc_ok,
+            r#"{"deleteextattr":{"target":{"path":"/Users/example/a","path_truncated":true},"extattr":"com.apple.quarantine"}}"#,
+        ),
+        frame(
+            6,
+            proc_ok,
+            r#"{"deleteextattr":{"target":"/Users/example/a","extattr":"com.apple.quarantine"}}"#,
+        ),
+        frame(
+            7,
+            proc_ok,
+            r#"{"deleteextattr":{"target":{"path":"/Users/example/a","path_truncated":false},"extattr":""}}"#,
+        ),
+        frame(
+            8,
+            proc_ok,
+            r#"{"deleteextattr":{"target":{"path":"/Users/example/a","path_truncated":false},"extattr":42}}"#,
+        ),
+        frame(
+            9,
+            proc_ok,
+            r#"{"deleteextattr":{"target":{"path":"/Users/example/a","path_truncated":false}}}"#,
+        ),
+        frame(
+            10,
+            r#""process":{"executable":{"path":"/usr/bin/xattr","path_truncated":true}}"#,
+            r#"{"deleteextattr":{"target":{"path":"/Users/example/a","path_truncated":false},"extattr":"com.apple.quarantine"}}"#,
+        ),
+        // 10..15: refused gatekeeper_user_override shapes -> `{event:{gatekeeper_user_override:{}}}`
+        frame(11, proc_ok, r#"{"gatekeeper_user_override":{"file":""}}"#),
+        frame(
+            12,
+            proc_ok,
+            r#"{"gatekeeper_user_override":{"file":{"path":"/Applications/A.app","path_truncated":true}}}"#,
+        ),
+        frame(
+            13,
+            proc_ok,
+            r#"{"gatekeeper_user_override":{"file":{"file_path":"/Applications/A.app"}}}"#,
+        ),
+        frame(14, proc_ok, r#"{"gatekeeper_user_override":{"file":123}}"#),
+        frame(
+            15,
+            r#""process":{}"#,
+            r#"{"gatekeeper_user_override":{"file":"/Applications/A.app"}}"#,
+        ),
+    ];
+
+    let out: Vec<Value> = filtered(&lines)
+        .into_iter()
+        .map(|s| serde_json::from_str(&s).unwrap())
+        .collect();
+    assert_eq!(out.len(), lines.len());
+
+    // 0: valid deleteextattr
+    assert_eq!(
+        out[0]["event"],
+        json!({"deleteextattr": {"target": "/Users/example/Downloads/tool.dmg", "extattr": "com.apple.quarantine"}})
+    );
+    assert!(out[0].get("env").is_none());
+    assert!(out[0]["process"].get("extra_proc").is_none());
+
+    // 1: gatekeeper_user_override with text file + sha256
+    assert_eq!(
+        out[1]["event"],
+        json!({"gatekeeper_user_override": {"file": "/Applications/Invented.app", "sha256": "abc123"}})
+    );
+    // 2: object file + non-text sha256 omitted
+    assert_eq!(
+        out[2]["event"],
+        json!({"gatekeeper_user_override": {"file": "/Applications/Obj.app"}})
+    );
+    // 3: object file without sha256
+    assert_eq!(
+        out[3]["event"],
+        json!({"gatekeeper_user_override": {"file": "/Applications/NoHash.app"}})
+    );
+
+    // 4..=9: refused deleteextattr -> empty object with numbers kept
+    for (i, seq) in (4..=9).zip(5..=10) {
+        assert_eq!(
+            out[i],
+            json!({"schema_version": 1, "seq_num": seq, "time": "2026-10-04T00:00:01Z", "event": {"deleteextattr": {}}}),
+            "case {i}"
+        );
+    }
+    // 10..=14: refused gatekeeper_user_override -> empty object with numbers kept
+    for (i, seq) in (10..=14).zip(11..=15) {
+        assert_eq!(
+            out[i],
+            json!({"schema_version": 1, "seq_num": seq, "time": "2026-10-04T00:00:01Z", "event": {"gatekeeper_user_override": {}}}),
+            "case {i}"
+        );
+    }
+}
+
+#[test]
+fn installer_chooses_only_the_kinds_eslogger_names_and_refuses_a_missing_required_kind() {
+    // All five named.
+    let (code, out, err) = cap_code(
+        "printf 'exec\\ncreate\\nrename\\ndeleteextattr\\ngatekeeper_user_override\\n' | choose_events",
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(
+        out.trim(),
+        "exec create rename deleteextattr gatekeeper_user_override"
+    );
+
+    // macOS without gatekeeper_user_override (and substring decoys do not match).
+    let (code, out, err) = cap_code(
+        "printf 'exec\\ncreate\\nrename\\ndeleteextattr\\ngatekeeper_user_override_extra\\n' | choose_events",
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out.trim(), "exec create rename deleteextattr");
+
+    // Neither optional kind named.
+    let (code, out, err) = cap_code("printf 'exec\\ncreate\\nrename\\n' | choose_events");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out.trim(), "exec create rename");
+
+    // Missing any required kind is refused before changing anything.
+    for (missing, listed) in [
+        ("exec", "create\\nrename\\ndeleteextattr\\n"),
+        ("create", "exec\\nrename\\ndeleteextattr\\n"),
+        ("rename", "exec\\ncreate\\ndeleteextattr\\n"),
+    ] {
+        let (code, _, err) = cap_code(&format!("printf '{listed}' | choose_events"));
+        assert_ne!(code, 0, "missing {missing}");
+        assert!(err.contains(missing), "{missing}: {err}");
+    }
+
+    // End-to-end installer placement when eslogger does not name gatekeeper_user_override:
+    // writes a valid eslogger plist with the 4 kinds and `collects` matches it.
+    let dir = Dir::new("placed-no-gk");
+    std::fs::create_dir_all(dir.log()).unwrap();
+    let (code, err) = placed_with_events(&dir.root(), "", "exec\ncreate\nrename\ndeleteextattr\n");
+    assert_eq!((code, err.as_str()), (0, ""));
+    let eslogger_args = tidy_args(&dir.root().join(PLIST));
+    assert_eq!(
+        eslogger_args,
+        [
+            "/usr/bin/eslogger",
+            "exec",
+            "create",
+            "rename",
+            "deleteextattr"
+        ]
+    );
+    let collects_json: Value =
+        serde_json::from_slice(&std::fs::read(dir.root().join(COLLECTS)).unwrap()).unwrap();
+    assert_eq!(
+        collects_json,
+        json!([
+            "/usr/bin/eslogger",
+            "exec",
+            "create",
+            "rename",
+            "deleteextattr"
+        ])
+    );
+}
+
+#[test]
+fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_the_headline() {
+    let dir = Dir::new("rare-kinds-status");
+    dir.install();
+    dir.append(
+        "exec-20261004T00.jsonl",
+        &(exec(1) + &file_event(1, "create", "/usr/bin/touch", "/Users/example/a", None)),
+    );
+    dir.run();
+
+    // 1. Full 5-kind collector.
+    let full = dir.status();
+    let full_headline = (
+        full["headline"].clone(),
+        full["headline_because"].clone(),
+        full["this_mac"]["state"].clone(),
+    );
+    assert_eq!(full_headline.2, json!("watched"), "{full:#}");
+    let fe = &full["event_level"]["file_events"];
+    assert_eq!(
+        (&fe["collected"], &fe["not_collected_reason"]),
+        (&json!(true), &Value::Null)
+    );
+    assert_eq!(
+        fe["kinds"],
+        json!([
+            "create",
+            "rename",
+            "deleteextattr",
+            "gatekeeper_user_override"
+        ])
+    );
+    assert_eq!(fe["kinds_not_collected"], json!([]));
+    let extattr_not_seen =
+        "extended attributes removed from files: the collector installed here does not record them";
+    let gk_not_seen = "Gatekeeper overrides: the collector installed here does not record them";
+    let full_cannot = full["event_level"]["cannot_see"].as_array().unwrap();
+    assert!(
+        !full_cannot.contains(&json!(extattr_not_seen))
+            && !full_cannot.contains(&json!(gk_not_seen)),
+        "{full_cannot:?}"
+    );
+    let full_cov = dir.immunity(&["status", "--coverage"]);
+    assert!(!full_cov.contains("Not recorded here:"), "{full_cov}");
+
+    // 2. Earlier 3-kind collector (`exec create rename`): missing rare kinds are a limit only.
+    let collects = dir.root().join(COLLECTS);
+    std::fs::write(
+        &collects,
+        br#"["/usr/bin/eslogger","exec","create","rename"]"#,
+    )
+    .unwrap();
+    dir.run_apart();
+    let earlier = dir.status();
+    assert_eq!(
+        (
+            earlier["headline"].clone(),
+            earlier["headline_because"].clone(),
+            earlier["this_mac"]["state"].clone(),
+        ),
+        full_headline,
+        "missing rare kinds must never change headline or this_mac.state: {earlier:#}"
+    );
+    let fe = &earlier["event_level"]["file_events"];
+    assert_eq!(
+        (&fe["collected"], &fe["not_collected_reason"]),
+        (&json!(true), &Value::Null)
+    );
+    assert_eq!(fe["kinds"], json!(["create", "rename"]));
+    let why = "the collector installed here is an earlier one and installing the event level again adds it, or this macOS does not give it";
+    assert_eq!(
+        fe["kinds_not_collected"],
+        json!([
+            {"kind": "deleteextattr", "reason": why},
+            {"kind": "gatekeeper_user_override", "reason": why},
+        ])
+    );
+    let earlier_cannot = earlier["event_level"]["cannot_see"].as_array().unwrap();
+    assert!(
+        earlier_cannot.contains(&json!(extattr_not_seen))
+            && earlier_cannot.contains(&json!(gk_not_seen)),
+        "{earlier_cannot:?}"
+    );
+    let short_text = dir.immunity(&["status"]);
+    assert!(!short_text.contains("Not recorded here:"), "{short_text}");
+    assert!(!short_text.contains("deleteextattr"), "{short_text}");
+    assert!(
+        !short_text.contains("gatekeeper_user_override"),
+        "{short_text}"
+    );
+    let cov_text = dir.immunity(&["status", "--coverage"]);
+    assert!(
+        cov_text.contains(
+            "Not recorded here: deleteextattr, gatekeeper_user_override (the collector installed here"
+        ),
+        "{cov_text}"
+    );
+
+    // 3. Collector without `gatekeeper_user_override` (e.g. macOS without that event).
+    std::fs::write(
+        &collects,
+        br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr"]"#,
+    )
+    .unwrap();
+    dir.run_apart();
+    let no_gk = dir.status();
+    assert_eq!(
+        (
+            no_gk["headline"].clone(),
+            no_gk["headline_because"].clone(),
+            no_gk["this_mac"]["state"].clone(),
+        ),
+        full_headline
+    );
+    let fe = &no_gk["event_level"]["file_events"];
+    assert_eq!(fe["kinds"], json!(["create", "rename", "deleteextattr"]));
+    assert_eq!(
+        fe["kinds_not_collected"],
+        json!([{"kind": "gatekeeper_user_override", "reason": why}])
+    );
+    let no_gk_cannot = no_gk["event_level"]["cannot_see"].as_array().unwrap();
+    assert!(
+        !no_gk_cannot.contains(&json!(extattr_not_seen))
+            && no_gk_cannot.contains(&json!(gk_not_seen)),
+        "{no_gk_cannot:?}"
+    );
+    let cov_text = dir.immunity(&["status", "--coverage"]);
+    assert!(
+        cov_text.contains("Not recorded here: gatekeeper_user_override ("),
+        "{cov_text}"
     );
 }

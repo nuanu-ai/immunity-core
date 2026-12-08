@@ -629,18 +629,41 @@ fn fault_lines(screen: &Screen, indent: usize, f: &Fault) -> Vec<String> {
 /// The full sentence of the event level, as `--coverage` gives it.
 fn event_level_long(l: &v1::EventLevel) -> String {
     let words = l.in_words.clone().unwrap_or_default();
-    let head = match (
-        v1::CollectorState::try_from(l.state),
-        l.program_starts.as_ref(),
-    ) {
-        (Ok(v1::CollectorState::Running), Some(p)) => format!(
+    let running = l.state == v1::CollectorState::Running as i32;
+    let head = match (running, l.program_starts.as_ref()) {
+        (true, Some(p)) => format!(
             "{}, {} in the last day.",
             words.state,
             count(p.last_day, "program start", "program starts")
         ),
         _ => format!("{}.", words.state),
     };
-    let line: Vec<String> = std::iter::once(head).chain(words.notes).collect();
+    let mut line: Vec<String> = std::iter::once(head).chain(words.notes).collect();
+    if running
+        && let Some(f) = l.file_events.as_ref()
+        && !f.kinds_not_collected.is_empty()
+    {
+        let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+        for missing in &f.kinds_not_collected {
+            if let Some((_, kinds)) = groups.iter_mut().find(|(r, _)| *r == missing.reason) {
+                kinds.push(missing.kind.as_str());
+            } else {
+                groups.push((missing.reason.as_str(), vec![missing.kind.as_str()]));
+            }
+        }
+        let parts: Vec<String> = groups
+            .into_iter()
+            .map(|(reason, kinds)| {
+                let names = kinds.join(", ");
+                if reason.is_empty() {
+                    names
+                } else {
+                    format!("{names} ({reason})")
+                }
+            })
+            .collect();
+        line.push(format!("Not recorded here: {}.", parts.join("; ")));
+    }
     unstopped(&line.join(" ")).to_string()
 }
 
@@ -5233,6 +5256,75 @@ pub(crate) mod tests {
         let mut app = headed;
         app.history.as_mut().unwrap().reset.as_mut().unwrap().via = v1::Via::App as i32;
         assert!(status(&app, &Screen::pipe(), true).contains("in the app"));
+    }
+
+    #[test]
+    fn event_level_long_groups_unrecorded_file_kinds_by_reason_and_short_status_leaves_them_out() {
+        let mut s = calm_status();
+        let el = s.event_level.get_or_insert_with(|| v1::EventLevel {
+            state: v1::CollectorState::Running as i32,
+            program_starts: Some(v1::Span {
+                since_check: 0,
+                last_day: 2,
+            }),
+            in_words: Some(v1::EventLevelWords {
+                state: "on".to_string(),
+                notes: Vec::new(),
+                caveats: Vec::new(),
+            }),
+            ..Default::default()
+        });
+        el.file_events = Some(v1::FileEvents {
+            collected: true,
+            kinds: vec!["create".into(), "rename".into()],
+            kinds_not_collected: vec![
+                v1::FileKindNotCollected {
+                    kind: "deleteextattr".into(),
+                    reason: "earlier collector".into(),
+                },
+                v1::FileKindNotCollected {
+                    kind: "gatekeeper_user_override".into(),
+                    reason: "earlier collector".into(),
+                },
+            ],
+            ..Default::default()
+        });
+        let headed = crate::headline::headed(s);
+        assert_eq!(headed.headline, v1::Headline::Calm as i32);
+        let short = status(&headed, &Screen::pipe(), false);
+        assert!(!short.contains("Not recorded here:"), "{short}");
+        let cov = status(&headed, &Screen::pipe(), true);
+        assert!(
+            cov.contains("on, 2 program starts in the last day."),
+            "{cov}"
+        );
+        assert!(
+            cov.contains(
+                "Not recorded here: deleteextattr, gatekeeper_user_override (earlier collector)"
+            ),
+            "{cov}"
+        );
+
+        // Two distinct reasons and an empty reason format each group apart.
+        let mut mixed = headed.event_level.clone().unwrap();
+        mixed.file_events.as_mut().unwrap().kinds_not_collected = vec![
+            v1::FileKindNotCollected {
+                kind: "deleteextattr".into(),
+                reason: "reason a".into(),
+            },
+            v1::FileKindNotCollected {
+                kind: "gatekeeper_user_override".into(),
+                reason: String::new(),
+            },
+        ];
+        assert!(
+            event_level_long(&mixed)
+                .contains("Not recorded here: deleteextattr (reason a); gatekeeper_user_override")
+        );
+
+        // When not running, `Not recorded here` is omitted.
+        mixed.state = v1::CollectorState::Silent as i32;
+        assert!(!event_level_long(&mixed).contains("Not recorded here:"));
     }
 
     /// The JSON of the status above, as this build gives it and gave it before its text changed.

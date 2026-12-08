@@ -925,6 +925,14 @@ impl Subject<'_> {
             Subject::File(f) => f.kept,
         }
     }
+
+    /// Which bit of `crate::events::FILE_KINDS` a file event is; 0 for a program start.
+    fn file_kind(&self) -> crate::events::FileKinds {
+        match self {
+            Subject::Start(_) => 0,
+            Subject::File(f) => crate::events::file_kind_bit(f.action),
+        }
+    }
 }
 
 /// The drill: Atomic Red Team's tests ffe2346c-abd5-4b45-a713-bf5f1ebd573a and
@@ -1220,6 +1228,11 @@ pub struct Loaded {
     /// The kind of event it is about; `None` for a kind this level does not read, a rule that
     /// could not be read, or an upstream rule not taken.
     pub kind: Option<Kind>,
+    /// For a rule or step about file events (`Kind::File`), which kinds in `events::FILE_KINDS`
+    /// it reads (from the translation record's `kinds`, or `create` and `rename` for SigmaHQ's
+    /// `file_event` rules). For a sequence rule, the union of its file steps' kinds. 0 for any
+    /// other rule.
+    pub file_kinds: crate::events::FileKinds,
     /// For an upstream rule not taken, what the translation said of it, as it said it.
     pub detail: Option<&'static str>,
     rule: Compiled,
@@ -1263,11 +1276,14 @@ impl Loaded {
         self.needs & missing != 0 && !matches!(self.placement, Placement::NotEvaluated(_))
     }
 
-    /// Asked about an event of `kind` whose collector kept `kept`. A sequence rule never is: its
-    /// steps are.
+    /// Asked about `subject`. A sequence rule never is: its steps are.
     #[cfg(test)]
-    fn asked_about(&self, kind: Kind, kept: crate::events::Keeps) -> bool {
-        self.asked_of(kind) && self.needs & !kept == 0 && self.sequence.is_none()
+    fn asked_about(&self, subject: Subject) -> bool {
+        let kind = subject.kind();
+        self.asked_of(kind)
+            && (kind != Kind::File || self.file_kinds & subject.file_kind() != 0)
+            && self.needs & !subject.kept() == 0
+            && self.sequence.is_none()
     }
 
     /// The kinds of event it is about: a sequence rule's, those of its steps.
@@ -1482,6 +1498,7 @@ impl Rules {
             let asked = self.asked(
                 n,
                 Kind::Process,
+                0,
                 start.kept,
                 &mut form,
                 unknown.possible,
@@ -1516,6 +1533,7 @@ impl Rules {
                 let asked = self.asked(
                     n,
                     kind,
+                    subject.file_kind(),
                     subject.kept(),
                     &mut form,
                     unknown.possible,
@@ -1603,10 +1621,12 @@ impl Rules {
     /// know `unknown` of its parent, by their place: those of its schema and kind evaluated,
     /// wholly or in part, whose need the values hold. A step is asked as a rule is, by its place
     /// after the rules, and steps alone when `steps_only`.
+    #[allow(clippy::too_many_arguments)]
     fn asked(
         &self,
         n: usize,
         kind: Kind,
+        file_kind: crate::events::FileKinds,
         kept: crate::events::Keeps,
         form: &mut Form,
         unknown: Unknown,
@@ -1623,7 +1643,9 @@ impl Rules {
             .copied()
             .filter(|&i| {
                 let l = self.loaded(i);
-                l.needs & !kept == 0 && held.as_ref().is_none_or(|h| l.need.holds(h))
+                (kind != Kind::File || l.file_kinds & file_kind != 0)
+                    && l.needs & !kept == 0
+                    && held.as_ref().is_none_or(|h| l.need.holds(h))
             })
             .collect()
     }
@@ -1642,7 +1664,7 @@ impl Rules {
                 return false;
             }
             let mut form = layout.eval_start(s);
-            self.asked(n, Kind::Process, s.kept, &mut form, possible, false)
+            self.asked(n, Kind::Process, 0, s.kept, &mut form, possible, false)
                 .into_iter()
                 .any(|i| self.loaded(i).reads_parent_args())
         })
@@ -1665,7 +1687,7 @@ impl Rules {
             for values in layout.forms(subject) {
                 let mut event = layout.event(kind, &values);
                 for (i, l) in self.rules.iter().chain(&self.steps).enumerate() {
-                    if l.layout == n && l.asked_about(kind, subject.kept()) {
+                    if l.layout == n && l.asked_about(subject) {
                         answers[i] = answers[i].max(l.answer(&mut event, unknown));
                     }
                 }
@@ -2093,6 +2115,7 @@ impl Loaded {
             meta: None,
             placement: Placement::Evaluated,
             kind: None,
+            file_kinds: 0,
             detail: None,
             rule: Compiled::None,
             layout,
@@ -2207,6 +2230,7 @@ fn built(
     left: Vec<Branch>,
 ) -> Loaded {
     let kind = Kind::of(yaml["logsource"]["category"].as_str().unwrap_or_default());
+    let file_kinds = file_kinds_of(yaml, source, kind);
     let (needs, needs_fields) = kind.map_or((0, Vec::new()), |k| kept_needs(yaml, source, k));
     let fields = kind.map_or(0, |k| detection_fields(yaml, layout, k));
     let placement = place(yaml, layout, left);
@@ -2224,6 +2248,7 @@ fn built(
     Loaded {
         placement,
         kind,
+        file_kinds,
         rule,
         need: kind.map_or(Need::Any, |kind| need(yaml, layout, kind, texts)),
         fields,
@@ -2231,6 +2256,26 @@ fn built(
         needs_fields,
         open: unknown::Open::of(yaml, source.schema, text),
         ..Loaded::bare(file, source, n)
+    }
+}
+
+/// Which kinds in `crate::events::FILE_KINDS` a rule or step reads. A translated rule carries
+/// its kinds in its translation record's `kinds` list; a SigmaHQ `file_event` rule (or a rule
+/// without a `kinds` list) reads files created and renamed.
+fn file_kinds_of(yaml: &Value, source: &Source, kind: Option<Kind>) -> crate::events::FileKinds {
+    if kind != Some(Kind::File) {
+        return 0;
+    }
+    match source
+        .translation
+        .as_ref()
+        .and_then(|t| yaml[t.record]["kinds"].as_sequence())
+    {
+        Some(seq) => seq
+            .iter()
+            .filter_map(Value::as_str)
+            .fold(0, |mask, name| mask | crate::events::file_kind_bit(name)),
+        None => crate::events::FILE_CREATE_RENAME,
     }
 }
 
@@ -2420,6 +2465,7 @@ fn sequence(
             true => Kind::File,
             false => Kind::Process,
         }),
+        file_kinds: steps.iter().fold(0, |mask, s| mask | s.file_kinds),
         needs: steps.iter().fold(seq.needs, |k, s| k | s.needs),
         needs_fields: needs_fields.into_iter().collect(),
         open,
@@ -3369,6 +3415,7 @@ mod tests {
                 let asked = rules.asked(
                     n,
                     Kind::Process,
+                    0,
                     s.kept,
                     &mut form,
                     unknown::of(s).possible,
@@ -6928,5 +6975,170 @@ mod tests {
         let asked = asked_of(&rules, &quiet).len();
         assert_eq!(compiled(), asked);
         assert!(asked < 25, "expected narrow subset, got {asked}");
+    }
+
+    #[test]
+    fn shipped_file_rules_never_match_rare_file_event_kinds_and_a_rule_on_a_rare_kind_judges_only_its_kind()
+     {
+        let shipped = Rules::shipped();
+        // Every shipped file rule reads only create and/or rename, never the rare kinds.
+        let rare = crate::events::FILE_DELETEEXTATTR | crate::events::FILE_GATEKEEPER_OVERRIDE;
+        for l in shipped.rules.iter().chain(&shipped.steps) {
+            if l.kind == Some(Kind::File) && !matches!(l.placement, Placement::NotEvaluated(_)) {
+                assert_ne!(l.file_kinds, 0, "{}", l.file);
+                assert_eq!(l.file_kinds & rare, 0, "{}", l.file);
+            }
+        }
+
+        // Paths that match shipped create/rename rules must NEVER match on deleteextattr or
+        // gatekeeper_user_override.
+        for (action, path, attr) in [
+            (
+                "deleteextattr",
+                "/Users/example/Library/LaunchAgents/.hidden.plist",
+                Some("com.apple.quarantine"),
+            ),
+            (
+                "deleteextattr",
+                "/private/tmp/6202033",
+                Some("com.apple.quarantine"),
+            ),
+            (
+                "deleteextattr",
+                "/etc/emond.d/rules/a.plist",
+                Some("com.apple.quarantine"),
+            ),
+            (
+                "gatekeeper_user_override",
+                "/Users/example/Library/LaunchAgents/.hidden.plist",
+                None,
+            ),
+            ("gatekeeper_user_override", "/private/tmp/6202033", None),
+        ] {
+            let ev = crate::events::FileEvent {
+                timestamp: "2026-10-04T00:00:00Z".into(),
+                action,
+                path: path.into(),
+                source: None,
+                attribute: attr.map(String::from),
+                executable: "/usr/local/bin/node".into(),
+                signing_id: None,
+                team_id: None,
+                platform_binary: Some(false),
+                codesigning_flags: Some(0),
+                instigator: crate::events::Identity::default(),
+                kept: crate::events::IDENTITY | crate::events::SIGNATURE,
+            };
+            assert!(
+                shipped
+                    .rules
+                    .iter()
+                    .chain(&shipped.steps)
+                    .all(|l| !l.asked_about(Subject::File(&ev))),
+                "shipped rule asked about {action} on {path}"
+            );
+            assert!(
+                shipped.judge(&ev).matched.is_empty(),
+                "shipped rule matched {action} on {path}"
+            );
+        }
+
+        // Invented rules naming `deleteextattr` and `gatekeeper_user_override` in `elastic.kinds`
+        // are asked and judged ONLY on their own kind.
+        let rec = |kind: &str| {
+            testing::record_of(&ELASTIC, "\"high\"", "")
+                .replace("\"kinds\": null", &format!("\"kinds\": [\"{kind}\"]"))
+        };
+        let del_rule = format!(
+            "title: Invented DeleteExtAttr\nid: 00000000-0000-4000-8000-000000000011\n\
+             status: test\nlevel: high\n\
+             logsource: {{\"product\": \"macos\", \"category\": \"file_event\"}}\n\
+             detection:\n  s1: {{\"file.path|cased\": [\"/Users/example/tool.dmg\"]}}\n  condition: s1\n{}",
+            rec("deleteextattr")
+        );
+        let gk_rule = format!(
+            "title: Invented Gatekeeper Override\nid: 00000000-0000-4000-8000-000000000012\n\
+             status: test\nlevel: high\n\
+             logsource: {{\"product\": \"macos\", \"category\": \"file_event\"}}\n\
+             detection:\n  s1: {{\"file.path|cased\": [\"/Users/example/tool.dmg\"]}}\n  condition: s1\n{}",
+            rec("gatekeeper_user_override")
+        );
+        let del_rule: &'static str = Box::leak(del_rule.into_boxed_str());
+        let gk_rule: &'static str = Box::leak(gk_rule.into_boxed_str());
+        let rules = Rules::load_as(&ELASTIC, &[("del.yml", del_rule), ("gk.yml", gk_rule)]);
+        assert_eq!(rules.rules[0].file_kinds, crate::events::FILE_DELETEEXTATTR);
+        assert_eq!(
+            rules.rules[1].file_kinds,
+            crate::events::FILE_GATEKEEPER_OVERRIDE
+        );
+
+        let ev_of = |action: &'static str| crate::events::FileEvent {
+            timestamp: "2026-10-04T00:00:00Z".into(),
+            action,
+            path: "/Users/example/tool.dmg".into(),
+            source: None,
+            attribute: (action == "deleteextattr").then(|| "com.apple.quarantine".into()),
+            executable: "/usr/bin/xattr".into(),
+            signing_id: None,
+            team_id: None,
+            platform_binary: None,
+            codesigning_flags: None,
+            instigator: crate::events::Identity::default(),
+            kept: 0,
+        };
+
+        let create_ev = ev_of("create");
+        let rename_ev = ev_of("rename");
+        let del_ev = ev_of("deleteextattr");
+        let gk_ev = ev_of("gatekeeper_user_override");
+        assert!(rules.judge(&create_ev).matched.is_empty());
+        assert!(rules.judge(&rename_ev).matched.is_empty());
+
+        let del_hits = rules.judge(&del_ev);
+        assert_eq!(del_hits.matched.len(), 1);
+        assert_eq!(
+            del_hits.matched[0].meta.id,
+            "00000000-0000-4000-8000-000000000011"
+        );
+        assert!(rules.rules[0].asked_about(Subject::File(&del_ev)));
+        assert!(!rules.rules[0].asked_about(Subject::File(&gk_ev)));
+
+        let gk_hits = rules.judge(&gk_ev);
+        assert_eq!(gk_hits.matched.len(), 1);
+        assert_eq!(
+            gk_hits.matched[0].meta.id,
+            "00000000-0000-4000-8000-000000000012"
+        );
+        assert!(rules.rules[1].asked_about(Subject::File(&gk_ev)));
+        assert!(!rules.rules[1].asked_about(Subject::File(&del_ev)));
+
+        // Duplicate kinds in a rule's `kinds` list or across two steps of a sequence keep the bit.
+        let dup_rec = testing::record_of(&ELASTIC, "\"high\"", "").replace(
+            "\"kinds\": null",
+            "\"kinds\": [\"deleteextattr\", \"deleteextattr\"]",
+        );
+        let dup_rule: &'static str = Box::leak(
+            format!(
+                "title: Invented Dup\nid: 00000000-0000-4000-8000-000000000013\n\
+                 status: test\nlevel: high\n\
+                 logsource: {{\"product\": \"macos\", \"category\": \"file_event\"}}\n\
+                 detection:\n  s1: {{\"file.path|cased\": [\"/Users/example/tool.dmg\"]}}\n  condition: s1\n{dup_rec}"
+            )
+            .into_boxed_str(),
+        );
+        let dup = Rules::load_as(&ELASTIC, &[("dup.yml", dup_rule)]);
+        assert_eq!(dup.rules[0].file_kinds, crate::events::FILE_DELETEEXTATTR);
+
+        let two_file_steps =
+            crate::sequences::tests::invented(&[crate::sequences::tests::rule_file(
+                "f2",
+                &["f:a.txt", "f:b.txt"],
+                &["host.id"],
+                "9s",
+            )]);
+        assert_eq!(
+            two_file_steps.rules[0].file_kinds,
+            crate::events::FILE_CREATE_RENAME
+        );
     }
 }

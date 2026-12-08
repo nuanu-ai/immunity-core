@@ -12,10 +12,7 @@ pub(crate) fn all_arriving() -> Level {
     let on = crate::events::Arrival::Kept(Some(1));
     Level {
         arrivals: crate::events::Arrivals::from([on; 5]),
-        files: crate::events::Files {
-            collected: true,
-            ..Default::default()
-        },
+        files: crate::events::Files::with_collected(true),
         ..level(Tally::default())
     }
 }

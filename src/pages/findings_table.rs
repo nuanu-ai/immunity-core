@@ -777,11 +777,16 @@ fn event_facts(e: &v1::Event, now: i64) -> Vec<(&'static str, String)> {
             let action = match v1::FileAction::try_from(f.action) {
                 Ok(v1::FileAction::Create) => "created",
                 Ok(v1::FileAction::Rename) => "renamed",
+                Ok(v1::FileAction::Deleteextattr) => "extended attribute removed",
+                Ok(v1::FileAction::GatekeeperUserOverride) => "Gatekeeper override",
                 _ => "not known",
             };
             facts.push(("Done", action.to_string()));
             if let Some(from) = &f.source_text {
                 facts.push(("From", named(from)));
+            }
+            if let Some(attr) = &f.attribute_text {
+                facts.push(("Attribute", named(attr)));
             }
             if let Some(p) = &f.instigator {
                 facts.push(("By", named(&p.executable_text)));

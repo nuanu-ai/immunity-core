@@ -300,7 +300,11 @@ fn pass(looks: &[Option<Look>], files: &[LogFile], most: usize) -> Option<Held> 
     for f in files.iter().filter(|f| f.written_at() >= from) {
         let read = f.each_line(|line| {
             let e = match events::line(line) {
-                Ok(events::Line::File { event: Some(e), .. }) => e,
+                Ok(events::Line::File { event: Some(e), .. })
+                    if matches!(e.action, "create" | "rename") =>
+                {
+                    e
+                }
                 Ok(_) => return true,
                 Err(_) => {
                     failed = true;

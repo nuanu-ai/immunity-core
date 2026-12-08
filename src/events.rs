@@ -125,10 +125,50 @@ pub const TIDY_PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event
 /// Why the cap of the log is not known while the collector is installed and its tidy job is not.
 pub const NO_TIDY: &str = "the tidy job's launch daemon is not installed, so nothing keeps the log under a cap; installing the event level again puts it back";
 /// The file events collected, as `eslogger` names them.
-pub const FILE_KINDS: [&str; 2] = ["create", "rename"];
+pub const FILE_KINDS: [&str; 4] = [
+    "create",
+    "rename",
+    "deleteextattr",
+    "gatekeeper_user_override",
+];
+/// A set of `FILE_KINDS`, one bit for each in their order.
+pub type FileKinds = u8;
+pub const FILE_CREATE: FileKinds = 1;
+pub const FILE_RENAME: FileKinds = 1 << 1;
+pub const FILE_DELETEEXTATTR: FileKinds = 1 << 2;
+pub const FILE_GATEKEEPER_OVERRIDE: FileKinds = 1 << 3;
+/// Files created and renamed: the pair `FileEvents.collected` and `FILES_NOT_COLLECTED` speak of.
+pub const FILE_CREATE_RENAME: FileKinds = FILE_CREATE | FILE_RENAME;
+
+/// The bit of `kind` in `FileKinds`, or 0 for a name not in `FILE_KINDS`.
+pub fn file_kind_bit(kind: &str) -> FileKinds {
+    FILE_KINDS
+        .iter()
+        .position(|k| *k == kind)
+        .map_or(0, |i| 1 << i)
+}
+
+/// The names of `FILE_KINDS` set in `mask`, in their order.
+pub fn file_kind_names(mask: FileKinds) -> Vec<&'static str> {
+    FILE_KINDS
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| mask & (1 << i) != 0)
+        .map(|(_, k)| *k)
+        .collect()
+}
+
 /// Why file events are not counted as collected, in the program's words.
 pub const STARTS_ONLY: &str = "the collector installed here records program starts only; installing the event level again adds files created and renamed";
 pub const REPLACED: &str = "the collector's launch daemon was replaced after the record of what it collects was written, so file events are not counted as collected; installing the event level again settles it";
+pub const KIND_NOT_COLLECTED: &str = "the collector installed here is an earlier one and installing the event level again adds it, or this macOS does not give it";
+/// Why the record does not name a kind of `FILE_KINDS` at index `k`.
+fn missing_kind_why(k: usize) -> &'static str {
+    match k {
+        0 | 1 => STARTS_ONLY,
+        _ => KIND_NOT_COLLECTED,
+    }
+}
 /// Why, when the record of what the collector records is there and could not be read: what the
 /// system said follows apart (`NotCollected`). Not a JSON list is the program's words alone.
 const UNREAD_RECORD: &str = "what the collector records could not be read";
@@ -301,15 +341,21 @@ pub const FAILED: &str = "failed";
 /// does not record.
 pub const CANNOT_SEE: [&str; 6] = [
     "connections: eslogger gives no network event",
-    "changes to files that already exist, and files removed: only files created and renamed are collected",
+    "changes to files that already exist, and files removed: only files created and renamed, extended attributes removed and Gatekeeper overrides are collected",
     "program starts and file events while the level is not running",
     "program starts and file events the kernel dropped: counted, not seen",
     "program starts and file events deleted to keep the log under its size cap before they were read: counted, not seen",
     "a program's environment: it is never written",
 ];
-/// What it cannot see while the collector installed here does not record file events.
+/// What it cannot see while the collector installed here does not record files created and renamed.
 pub const FILES_NOT_SEEN: &str =
     "files created and renamed: the collector installed here does not record them";
+/// What it cannot see while the collector installed here does not record extended attributes removed.
+pub const EXTATTR_NOT_SEEN: &str =
+    "extended attributes removed from files: the collector installed here does not record them";
+/// What it cannot see while the collector installed here does not record Gatekeeper overrides.
+pub const GATEKEEPER_NOT_SEEN: &str =
+    "Gatekeeper overrides: the collector installed here does not record them";
 
 /// The level's tables, part of the store's schema (`store::schema`). Empty until the first reading.
 pub const SCHEMA: &str = "
@@ -437,14 +483,14 @@ CREATE TABLE rule_evidence (
     step              INTEGER,        -- and the step, from 0, the last included; NULL for one event
     responsible_program TEXT          -- the stand-in the rule judged the start by, when found
 );
--- File events: whether the collector installed here is established to record them, why not,
--- and the latest sequence number of each kind read, NULL before any.
+-- File events, one row per kind in `FILE_KINDS`: whether the collector installed here is
+-- established to record the kind, why not, and the latest sequence number of the kind read,
+-- NULL before any.
 CREATE TABLE event_files (
-    id          INTEGER PRIMARY KEY CHECK (id = 1),
-    collected   INTEGER NOT NULL,
-    why         TEXT,              -- why they are not counted as collected, the program's words
-    last_create INTEGER,
-    last_rename INTEGER
+    kind      TEXT PRIMARY KEY,
+    collected INTEGER NOT NULL,
+    why       TEXT,              -- why it is not counted as collected, the program's words
+    last_seq  INTEGER
 );
 -- The record: every match of every rule, of every level, in the order it was judged, by a
 -- number never given twice, the place of its line (the generation of its log file it was read in
@@ -494,8 +540,8 @@ CREATE TABLE rule_file_evidence (
     finding         TEXT NOT NULL REFERENCES finding (id),
     read_at         INTEGER NOT NULL,
     timestamp       TEXT NOT NULL,
-    action          TEXT NOT NULL,  -- create or rename
-    path            TEXT NOT NULL,  -- the file created, or a rename's destination
+    action          TEXT NOT NULL,  -- create, rename, deleteextattr or gatekeeper_user_override
+    path            TEXT NOT NULL,  -- the file created, renamed to, whose attribute was removed or whose Gatekeeper check was overridden
     source          TEXT,           -- a rename's source
     executable      TEXT NOT NULL,  -- the program that did it
     signing_id      TEXT,
@@ -504,7 +550,8 @@ CREATE TABLE rule_file_evidence (
     codesigning_flags INTEGER,
     instigator      TEXT NOT NULL,  -- who the program is, `Identity` as JSON
     occurrence      INTEGER,        -- as in `rule_evidence`
-    step            INTEGER
+    step            INTEGER,
+    attribute       TEXT            -- the extended attribute removed, for deleteextattr
 );
 -- What the lines read say of each of `KEEPS`, by kind of event (`MARKS`): a row once a line of
 -- the kind was read, none before.
@@ -838,10 +885,12 @@ fn user_name(uid: i64) -> Option<String> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileEvent {
     pub timestamp: String,
-    /// `create` or `rename`, one of `FILE_KINDS`.
+    /// `create`, `rename`, `deleteextattr` or `gatekeeper_user_override`, one of `FILE_KINDS`.
     pub action: &'static str,
     pub path: String,
     pub source: Option<String>,
+    /// The extended attribute removed, for `deleteextattr`.
+    pub attribute: Option<String>,
     pub executable: String,
     pub instigator: Identity,
     pub signing_id: Option<String>,
@@ -888,25 +937,15 @@ pub const FILE_SIGMA_FIELDS: [(&str, FileTake); 2] = [
 /// write `/private/...` where they mean it.
 pub const FILE_ECS_FIELDS: [(&str, FileTake); 9] = [
     // What Elastic Defend writes for a file created, and for one renamed.
-    ("event.type", |f, _| {
-        Some(
-            if f.action == "rename" {
-                "change"
-            } else {
-                "creation"
-            }
-            .into(),
-        )
+    ("event.type", |f, _| match f.action {
+        "create" => Some("creation".into()),
+        "rename" => Some("change".into()),
+        _ => None,
     }),
-    ("event.action", |f, _| {
-        Some(
-            if f.action == "rename" {
-                "rename"
-            } else {
-                "creation"
-            }
-            .into(),
-        )
+    ("event.action", |f, _| match f.action {
+        "create" => Some("creation".into()),
+        "rename" => Some("rename".into()),
+        _ => None,
     }),
     // Endpoint Security reports a file created or renamed after it happened, so each such
     // event is one that succeeded.
@@ -998,9 +1037,9 @@ pub fn line(bytes: &[u8]) -> Result<Line, String> {
     })
 }
 
-/// The file event a `create` or `rename` line describes, as the filter writes it, or `None`
-/// when a part it needs is missing or is not an absolute path: the filter writes such a line
-/// for an event whose shape it did not know.
+/// The file event a `create`, `rename`, `deleteextattr` or `gatekeeper_user_override` line
+/// describes, as the filter writes it, or `None` when a part it needs is missing or is not an
+/// absolute path: the filter writes such a line for an event whose shape it did not know.
 fn file(
     time: Option<String>,
     process: Option<RawProcess>,
@@ -1009,14 +1048,23 @@ fn file(
 ) -> Option<FileEvent> {
     let path = |s: Option<String>| s.filter(|p| p.starts_with('/'));
     let process = process?;
+    let (file_path, source, attribute) = match action {
+        "create" => (path(e.destination)?, None, None),
+        "rename" => (path(e.destination)?, Some(path(e.source)?), None),
+        "deleteextattr" => (
+            path(e.target)?,
+            None,
+            Some(e.extattr.filter(|a| !a.is_empty())?),
+        ),
+        "gatekeeper_user_override" => (path(e.file)?, None, None),
+        _ => return None,
+    };
     Some(FileEvent {
         timestamp: time?,
         action,
-        path: path(e.destination)?,
-        source: match action {
-            "rename" => Some(path(e.source)?),
-            _ => None,
-        },
+        path: file_path,
+        source,
+        attribute,
         executable: path(process.executable)?,
         instigator: process.audit_token.into_identity(process.start_time),
         signing_id: process.signing_id,
@@ -1378,6 +1426,9 @@ impl<'de> JsonKind<'de> for OptToken {
 struct RawFile {
     destination: Option<String>,
     source: Option<String>,
+    target: Option<String>,
+    extattr: Option<String>,
+    file: Option<String>,
 }
 
 struct OptFile;
@@ -1389,6 +1440,9 @@ impl<'de> JsonKind<'de> for OptFile {
             match k.0.as_ref() {
                 "destination" => f.destination = map.next_value_seed(Forgiving(OptStr))?,
                 "source" => f.source = map.next_value_seed(Forgiving(OptStr))?,
+                "target" => f.target = map.next_value_seed(Forgiving(OptStr))?,
+                "extattr" => f.extattr = map.next_value_seed(Forgiving(OptStr))?,
+                "file" => f.file = map.next_value_seed(Forgiving(OptStr))?,
                 _ => {
                     map.next_value::<SkipJson>()?;
                 }
@@ -1505,6 +1559,10 @@ impl<'de> JsonKind<'de> for OptEvent {
             match k.0.as_ref() {
                 "create" => e.files[0] = Some(map.next_value_seed(Forgiving(OptFile))?),
                 "rename" => e.files[1] = Some(map.next_value_seed(Forgiving(OptFile))?),
+                "deleteextattr" => e.files[2] = Some(map.next_value_seed(Forgiving(OptFile))?),
+                "gatekeeper_user_override" => {
+                    e.files[3] = Some(map.next_value_seed(Forgiving(OptFile))?)
+                }
                 "exec" => e.exec = Some(map.next_value_seed(Forgiving(OptExec))?),
                 _ => {
                     map.next_value::<SkipJson>()?;
@@ -1904,7 +1962,7 @@ impl FileAt {
 struct Left {
     files: BTreeMap<String, FileAt>,
     last_seq: Option<u64>,
-    file_seq: [Option<u64>; 2],
+    file_seq: [Option<u64>; FILE_KINDS.len()],
     /// The SHA-256 of the last note of a deletion counted (`removed`).
     counted: Option<String>,
     arrivals: Arrivals,
@@ -1977,7 +2035,7 @@ pub struct Reader {
     /// When the collector was installed, whether it records file events, and when each log file
     /// was last written to, as the latest look found them.
     installed_at: i64,
-    collects: Result<(), NotCollected>,
+    collects: FileCollects,
     times: BTreeMap<String, i64>,
     /// The file the collector writes now, as the latest look told it (`writing`).
     writing: Option<(Key, String)>,
@@ -2040,7 +2098,7 @@ impl Reader {
             batch: Batch::default(),
             found: Found::NotLooked,
             installed_at: 0,
-            collects: Ok(()),
+            collects: FileCollects::default(),
             times: BTreeMap::new(),
             writing: None,
             more: false,
@@ -2456,24 +2514,26 @@ impl Reader {
                         params![seqs.0, seqs.1, seqs.2],
                     )?;
                 }
-                let seq = |k: usize| l.file_seq[k].map(|s| s as i64);
-                // Whether file events are collected is part of the conclusion: a write that
-                // concludes nothing leaves it as the last conclusion did.
-                tx.execute(
-                    "INSERT INTO event_files (id, collected, why, last_create, last_rename)
-                     VALUES (1, ?1, ?2, ?3, ?4)
-                     ON CONFLICT (id) DO UPDATE SET
-                         collected = CASE WHEN ?5 THEN excluded.collected ELSE collected END,
-                         why = CASE WHEN ?5 THEN excluded.why ELSE why END,
-                         last_create = excluded.last_create, last_rename = excluded.last_rename",
-                    params![
-                        self.collects.is_ok(),
-                        self.collects.as_ref().err().map(|e| e.why),
-                        seq(0),
-                        seq(1),
-                        conclude
-                    ],
-                )?;
+                // Whether each kind of file event is collected is part of the conclusion: a write
+                // that concludes nothing leaves it as the last conclusion did.
+                for (k, kind) in FILE_KINDS.iter().enumerate() {
+                    let c = &self.collects.0[k];
+                    tx.execute(
+                        "INSERT INTO event_files (kind, collected, why, last_seq)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT (kind) DO UPDATE SET
+                             collected = CASE WHEN ?5 THEN excluded.collected ELSE collected END,
+                             why = CASE WHEN ?5 THEN excluded.why ELSE why END,
+                             last_seq = excluded.last_seq",
+                        params![
+                            kind,
+                            c.is_ok(),
+                            c.as_ref().err().map(|e| e.why),
+                            l.file_seq[k].map(|s| s as i64),
+                            conclude,
+                        ],
+                    )?;
+                }
                 if conclude || l.arrivals != self.base.arrivals {
                     put_arrivals(tx, &l.arrivals)?;
                 }
@@ -2518,7 +2578,14 @@ impl Reader {
             )?;
         }
         if conclude {
-            conclude_level(tx, machine, run_id, now, found, self.collects.as_ref())?;
+            conclude_level(
+                tx,
+                machine,
+                run_id,
+                now,
+                found,
+                self.collects.create_rename(),
+            )?;
         }
         Ok(Some(out))
     }
@@ -2845,7 +2912,7 @@ fn conclude_level(
     run_id: &str,
     now: i64,
     found: &Found,
-    collects: Result<&(), &NotCollected>,
+    collects: Result<(), &NotCollected>,
 ) -> rusqlite::Result<()> {
     // A count since the latest finished full check, or since the start of a check that has not
     // finished, stays, so a clock stepped forward never takes a loss out of `lost_since_check`;
@@ -2980,11 +3047,34 @@ fn bytes_of(text: &str) -> Option<u64> {
         .filter(|n| *n >= 1 << 30)
 }
 
-/// Whether the collector installed here is established to record file events: the installer's
-/// record of what it collects names every kind in `FILE_KINDS` and was written no earlier than
-/// the launch daemon now installed. Otherwise why not: not given, or a record that is there and
-/// cannot be read, a failed reading with what failed.
-fn collects(root: &Path, daemon: &std::fs::Metadata) -> Result<(), NotCollected> {
+/// Whether the collector installed here is established to record each kind in `FILE_KINDS`,
+/// decided from `collects` alone (`collects`).
+#[derive(Clone, Debug)]
+struct FileCollects([Result<(), NotCollected>; FILE_KINDS.len()]);
+
+impl Default for FileCollects {
+    fn default() -> Self {
+        FileCollects(std::array::from_fn(|_| Ok(())))
+    }
+}
+
+impl FileCollects {
+    /// Whether `create` and `rename` are both collected, or why not.
+    fn create_rename(&self) -> Result<(), &NotCollected> {
+        for k in 0..2 {
+            if let Err(e) = &self.0[k] {
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether the collector installed here is established to record each kind in `FILE_KINDS`: the
+/// installer's record of what it collects names the kind and was written no earlier than the
+/// launch daemon now installed. Otherwise why not, per kind: not given, or a record that is there
+/// and cannot be read, a failed reading with what failed.
+fn collects(root: &Path, daemon: &std::fs::Metadata) -> FileCollects {
     let path = root.join(COLLECTS);
     let not = |cause, why, said| NotCollected {
         cause,
@@ -2992,32 +3082,39 @@ fn collects(root: &Path, daemon: &std::fs::Metadata) -> Result<(), NotCollected>
         said,
         errno: None,
     };
-    let unread = |e: std::io::Error| NotCollected {
-        errno: e.raw_os_error(),
-        ..not(Cause::Failed, UNREAD_RECORD, Some(e.to_string()))
+    let all_err = |n: NotCollected| FileCollects(std::array::from_fn(|_| Err(n.clone())));
+    let unread = |e: std::io::Error| {
+        all_err(NotCollected {
+            errno: e.raw_os_error(),
+            ..not(Cause::Failed, UNREAD_RECORD, Some(e.to_string()))
+        })
     };
     let meta = match std::fs::metadata(&path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(not(Cause::NotGiven, STARTS_ONLY, None));
+            return FileCollects(std::array::from_fn(|k| {
+                Err(not(Cause::NotGiven, missing_kind_why(k), None))
+            }));
         }
-        Err(e) => return Err(unread(e)),
+        Err(e) => return unread(e),
     };
     if (meta.mtime(), meta.mtime_nsec()) < (daemon.mtime(), daemon.mtime_nsec()) {
-        return Err(not(Cause::NotGiven, REPLACED, None));
+        return all_err(not(Cause::NotGiven, REPLACED, None));
     }
-    let bytes = std::fs::read(&path).map_err(unread)?;
-    let Ok(Value::Array(names)) = serde_json::from_slice::<Value>(&bytes) else {
-        return Err(not(Cause::Failed, NOT_A_LIST, None));
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => return unread(e),
     };
-    if FILE_KINDS
-        .iter()
-        .all(|k| names.iter().any(|n| n.as_str() == Some(k)))
-    {
-        Ok(())
-    } else {
-        Err(not(Cause::NotGiven, STARTS_ONLY, None))
-    }
+    let Ok(Value::Array(names)) = serde_json::from_slice::<Value>(&bytes) else {
+        return all_err(not(Cause::Failed, NOT_A_LIST, None));
+    };
+    FileCollects(std::array::from_fn(|k| {
+        if names.iter().any(|n| n.as_str() == Some(FILE_KINDS[k])) {
+            Ok(())
+        } else {
+            Err(not(Cause::NotGiven, missing_kind_why(k), None))
+        }
+    }))
 }
 
 /// Why file events are not counted as collected: the cause, why in the program's words, and
@@ -3366,7 +3463,7 @@ struct Into<'a> {
     /// The inode of the file being read, as opened.
     inode: u64,
     last_seq: &'a mut Option<u64>,
-    file_seq: &'a mut [Option<u64>; 2],
+    file_seq: &'a mut [Option<u64>; FILE_KINDS.len()],
     /// What the lines say of each of `KEEPS`, taken on line by line, while the reading reads the
     /// file the collector is writing now (`writing`); `None` for any other file.
     arrivals: Option<&'a mut Arrivals>,
@@ -4137,7 +4234,7 @@ pub(crate) fn scan(
 /// hours.
 struct Opened {
     installed_at: i64,
-    collects: Result<(), NotCollected>,
+    collects: FileCollects,
     dir: std::path::PathBuf,
     files: Vec<LogFile>,
     /// How many files in the folder are not the collector's.
@@ -4206,7 +4303,7 @@ impl LogFile {
 /// events (`collects`), and when the launch daemon or the log cannot be looked at.
 pub(crate) fn file_log(root: &Path) -> Option<Vec<LogFile>> {
     let daemon = std::fs::metadata(root.join(PLIST)).ok()?;
-    collects(root, &daemon).ok()?;
+    collects(root, &daemon).create_rename().ok()?;
     list(&root.join(LOG)).ok().map(|(files, _)| files)
 }
 
@@ -4788,23 +4885,36 @@ pub fn basis(conn: &Connection) -> rusqlite::Result<String> {
         )
         .optional()?
         .unwrap_or_default();
-    Ok(match collected(conn)?.0 {
-        true => format!("{level} files"),
-        false => level,
+    let kinds = collected(conn)?;
+    let mask: FileKinds = kinds
+        .iter()
+        .enumerate()
+        .filter(|(_, k)| k.collected)
+        .fold(0, |m, (i, _)| m | (1 << i));
+    Ok(match mask {
+        0 => level,
+        m => format!("{level} files:{m}"),
     })
 }
 
-/// Whether file events are counted as collected, and why not, as the latest reading left it;
-/// read only once the level has been read, with the tables the reading made.
-fn collected(conn: &Connection) -> rusqlite::Result<(bool, Option<String>)> {
-    Ok(conn
-        .query_row(
-            "SELECT collected, why FROM event_files WHERE id = 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?
-        .unwrap_or((false, None)))
+/// Whether each kind in `FILE_KINDS` is counted as collected, and why not, as the latest reading
+/// left it; read only once the level has been read, with the tables the reading made.
+fn collected(conn: &Connection) -> rusqlite::Result<[KindCollected; FILE_KINDS.len()]> {
+    let mut out: [KindCollected; FILE_KINDS.len()] = Default::default();
+    let mut stmt = conn.prepare("SELECT kind, collected, why FROM event_files")?;
+    for row in stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, bool>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })? {
+        let (kind, collected, why) = row?;
+        if let Some(k) = FILE_KINDS.iter().position(|f| *f == kind) {
+            out[k] = KindCollected { collected, why };
+        }
+    }
+    Ok(out)
 }
 
 /// Who writes a reading and when, and the system root the log is under, where the earlier events
@@ -5090,8 +5200,8 @@ fn keep_event(
         Evidence::File(f) => tx.execute(
             "INSERT INTO rule_file_evidence (finding, read_at, timestamp, action, path,
                          source, executable, signing_id, team_id, platform_binary,
-                         codesigning_flags, instigator, occurrence, step)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                         codesigning_flags, instigator, occurrence, step, attribute)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 finding,
                 now,
@@ -5107,6 +5217,7 @@ fn keep_event(
                 json!(f.instigator).to_string(),
                 occurrence,
                 step,
+                f.attribute,
             ],
         ),
     }
@@ -5652,7 +5763,7 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
         state,
         said: said.map(|(by, text)| (by, crate::secrets::Text::source(&text))),
         written: times.iter().copied().max(),
-        collects: opened.collects.is_ok(),
+        collects: opened.collects.create_rename().is_ok(),
         waiting,
         foreign: opened.foreign,
     })))
@@ -5732,7 +5843,7 @@ pub fn instant(text: &str) -> Option<(i64, u32)> {
 /// could not be made out, or a line could not be read or an hour was deleted before it was
 /// read, over the last day, which is partial with the cause `covered` gives.
 fn files_covered(
-    collects: Result<&(), &NotCollected>,
+    collects: Result<(), &NotCollected>,
     t: &Tally,
     f: &FileTally,
 ) -> (&'static str, Option<String>, Option<Cause>) {
@@ -5949,14 +6060,16 @@ fn left(tx: &Connection) -> rusqlite::Result<Left> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let file_seq: Option<(Option<i64>, Option<i64>)> = tx
-        .query_row(
-            "SELECT last_create, last_rename FROM event_files WHERE id = 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let seq = |s: Option<i64>| s.map(|s| s as u64);
+    let mut file_seq = [None; FILE_KINDS.len()];
+    let mut stmt = tx.prepare("SELECT kind, last_seq FROM event_files")?;
+    for row in stmt.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+    })? {
+        let (kind, s) = row?;
+        if let Some(k) = FILE_KINDS.iter().position(|f| *f == kind) {
+            file_seq[k] = s.map(|s| s as u64);
+        }
+    }
     let pending: Option<i64> = tx
         .query_row("SELECT pending FROM event_marks WHERE id = 1", [], |r| {
             r.get(0)
@@ -5965,7 +6078,7 @@ fn left(tx: &Connection) -> rusqlite::Result<Left> {
     Ok(Left {
         files,
         last_seq: row.as_ref().and_then(|r| r.0).map(|s| s as u64),
-        file_seq: file_seq.map_or([None, None], |(c, r)| [seq(c), seq(r)]),
+        file_seq,
         counted: row.and_then(|r| r.1),
         arrivals: arrivals(tx)?,
         pending: pending.map_or(0, |p| p as u64),
@@ -6009,15 +6122,48 @@ pub struct Level {
     pub cap: Option<Result<u64, String>>,
 }
 
+/// Whether one kind of file event is counted as collected, and why not.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KindCollected {
+    pub collected: bool,
+    pub why: Option<String>,
+}
+
 /// File events, as the latest reading left them.
 #[derive(Debug, Default)]
 pub struct Files {
-    /// The collector installed here is established to record them.
+    /// The collector installed here is established to record files created and renamed.
     pub collected: bool,
     /// Why not, in the program's words; `None` when collected or before any reading of them.
     pub why: Option<String>,
+    /// Whether each kind in `FILE_KINDS` is collected, and why not.
+    pub kinds: [KindCollected; FILE_KINDS.len()],
     pub since_check: FileTally,
     pub last_day: FileTally,
+}
+
+impl Files {
+    /// The bitmask of kinds in `FILE_KINDS` established as collected.
+    pub fn collected_mask(&self) -> FileKinds {
+        self.kinds
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| k.collected)
+            .fold(0, |mask, (i, _)| mask | (1 << i))
+    }
+
+    /// A `Files` with every kind in `FILE_KINDS` collected (or none), for tests.
+    #[cfg(test)]
+    pub fn with_collected(collected: bool) -> Self {
+        Self {
+            collected,
+            kinds: std::array::from_fn(|_| KindCollected {
+                collected,
+                why: None,
+            }),
+            ..Self::default()
+        }
+    }
 }
 
 impl Level {
@@ -6066,7 +6212,8 @@ impl Level {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Watching {
     pub starts: bool,
-    pub files: bool,
+    /// Which kinds in `FILE_KINDS` are collected while the level runs.
+    pub files: FileKinds,
     /// What of `KEEPS` does not arrive while the level runs.
     pub missing: Keeps,
 }
@@ -6077,7 +6224,7 @@ impl Watching {
         let running = level.filter(|l| l.state == RUNNING);
         Watching {
             starts: running.is_some(),
-            files: running.is_some_and(Level::files_watched),
+            files: running.map_or(0, |l| l.files.collected_mask()),
             missing: running.map_or(0, Level::not_arriving),
         }
     }
@@ -6089,7 +6236,9 @@ impl Watching {
             && !l.silenced_by(self.missing)
             && match l.kind {
                 Some(crate::sigma::Kind::Process) => self.starts,
-                Some(crate::sigma::Kind::File) => self.files,
+                Some(crate::sigma::Kind::File) => {
+                    self.starts && l.file_kinds != 0 && (l.file_kinds & !self.files == 0)
+                }
                 None => false,
             }
     }
@@ -6197,12 +6346,21 @@ pub fn level(conn: &Connection, now: i64) -> rusqlite::Result<Option<Level>> {
     // Every reading written after the latest finished full check began counts as since it, its
     // own included; every one when none has finished.
     let check = check_seq(conn)?.unwrap_or(0);
-    let (collected, why) = collected(conn)?;
+    let kinds = collected(conn)?;
+    let collected = kinds[0].collected && kinds[1].collected;
+    let why = if collected {
+        None
+    } else if !kinds[0].collected {
+        kinds[0].why.clone()
+    } else {
+        kinds[1].why.clone()
+    };
     let since_check = tally_since(conn, Since::Check(check))?;
     let last_day = tally_since(conn, Since::At(now - DAY))?;
     let files = Files {
         collected,
         why,
+        kinds,
         since_check: since_check.1,
         last_day: last_day.1,
     };
@@ -6397,12 +6555,18 @@ fn tally_since(conn: &Connection, since: Since) -> rusqlite::Result<(Tally, File
     )
 }
 
-/// What this level cannot see on this Mac: `CANNOT_SEE`, and file events while the collector
-/// installed here does not record them.
+/// What this level cannot see on this Mac: `CANNOT_SEE`, and any kind of file event the
+/// collector installed here does not record.
 pub fn cannot_see(l: &Level) -> Vec<&'static str> {
     let mut said = CANNOT_SEE.to_vec();
     if !l.files.collected {
         said.push(FILES_NOT_SEEN);
+    }
+    if !l.files.kinds[2].collected {
+        said.push(EXTATTR_NOT_SEEN);
+    }
+    if !l.files.kinds[3].collected {
+        said.push(GATEKEEPER_NOT_SEEN);
     }
     said
 }
@@ -6450,14 +6614,37 @@ pub fn message(l: &Level) -> crate::contract::v1::EventLevel {
         kept_never_filled: l.arrivals.named(Arrival::Kept(None)),
         not_yet_known: l.arrivals.named(Arrival::Unknown),
         arriving: l.arrivals.arriving(),
-        file_events: Some(v1::FileEvents {
-            collected: l.files.collected,
-            not_collected_reason: l.files.why.clone().filter(|_| !l.files.collected),
-            kinds: FILE_KINDS.iter().map(|k| k.to_string()).collect(),
-            events: Some(files(|f| f.files)),
-            lost: Some(files(|f| f.lost)),
-            unknown_losses: Some(files(|f| f.unknown_gaps)),
-            unreadable_events: Some(files(|f| f.unreadable)),
+        file_events: Some({
+            let mut kinds = Vec::new();
+            let mut kinds_not_collected = Vec::new();
+            for (i, kind) in FILE_KINDS.iter().enumerate() {
+                if l.files.kinds[i].collected {
+                    kinds.push((*kind).to_string());
+                } else {
+                    let reason = if l.state == NOT_INSTALLED {
+                        "the event level is not installed".to_string()
+                    } else {
+                        l.files.kinds[i]
+                            .why
+                            .clone()
+                            .unwrap_or_else(|| missing_kind_why(i).to_string())
+                    };
+                    kinds_not_collected.push(v1::FileKindNotCollected {
+                        kind: (*kind).to_string(),
+                        reason,
+                    });
+                }
+            }
+            v1::FileEvents {
+                collected: l.files.collected,
+                not_collected_reason: l.files.why.clone().filter(|_| !l.files.collected),
+                kinds,
+                events: Some(files(|f| f.files)),
+                lost: Some(files(|f| f.lost)),
+                unknown_losses: Some(files(|f| f.unknown_gaps)),
+                unreadable_events: Some(files(|f| f.unreadable)),
+                kinds_not_collected,
+            }
         }),
         program_starts_by_hour: Some(series(&l.starts_by_hour)),
         program_starts_by_minute: Some(series(&l.starts_by_minute)),
@@ -7560,7 +7747,10 @@ mod tests {
             "INSERT INTO event_level (id, read_at, state) VALUES (1, ?1, 'running')",
             &[now],
         );
-        sql("INSERT INTO event_files (id, collected) VALUES (1, 0)", &[]);
+        sql(
+            "INSERT INTO event_files (kind, collected) VALUES ('create', 0), ('rename', 0)",
+            &[],
+        );
         let restart = |at: i64| counted(&conn, at, [1, 1, 0, 0]);
         let read = |at: i64, files_lost: i64| counted(&conn, at, [1, 0, 1, files_lost]);
         let note = |at: i64, run: &str, entry: &str| {
@@ -9441,5 +9631,342 @@ mod tests {
         assert_eq!(at("exec-20261004T00.jsonl").run(), None);
         // Non-collector names carry no run.
         assert_eq!(at("other.jsonl").run(), None);
+    }
+
+    #[test]
+    fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_never_dropped() {
+        let dir = crate::common::Scratch::new("rare-kinds-reader");
+        let root = dir.join("root");
+        let plist = root.join(PLIST);
+        let collects_path = root.join(COLLECTS);
+        let log_dir = root.join(LOG);
+        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(collects_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::write(&plist, b"<plist/>").unwrap();
+        std::fs::write(
+            &collects_path,
+            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
+        )
+        .unwrap();
+
+        // Direct line parsing: valid deleteextattr and gatekeeper_user_override.
+        let del_ok = br#"{"schema_version":1,"seq_num":10,"time":"2026-10-04T00:00:01Z","process":{"executable":{"path":"/usr/bin/xattr"},"audit_token":{"pid":501,"pidversion":2,"euid":501},"start_time":"2026-10-04T00:00:00Z","signing_id":"com.apple.xattr","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385},"event":{"deleteextattr":{"target":"/Users/example/Downloads/tool.dmg","extattr":"com.apple.quarantine"}}}"#;
+        let Ok(Line::File {
+            kind: 2,
+            seq: Some(10),
+            event: Some(ev),
+        }) = line(del_ok)
+        else {
+            panic!("expected valid deleteextattr");
+        };
+        assert_eq!(ev.action, "deleteextattr");
+        assert_eq!(ev.path, "/Users/example/Downloads/tool.dmg");
+        assert_eq!(ev.source, None);
+        assert_eq!(ev.attribute.as_deref(), Some("com.apple.quarantine"));
+        assert_eq!(ev.executable, "/usr/bin/xattr");
+        assert_eq!(ev.signing_id.as_deref(), Some("com.apple.xattr"));
+
+        let gk_ok = br#"{"schema_version":1,"seq_num":40,"time":"2026-10-04T00:00:02Z","process":{"executable":{"path":"/usr/sbin/spctl"},"audit_token":{"pid":502,"pidversion":3,"euid":0},"start_time":"2026-10-04T00:00:00Z","signing_id":"com.apple.spctl"},"event":{"gatekeeper_user_override":{"file":"/Applications/Invented.app","sha256":"deadbeef"}}}"#;
+        let Ok(Line::File {
+            kind: 3,
+            seq: Some(40),
+            event: Some(ev),
+        }) = line(gk_ok)
+        else {
+            panic!("expected valid gatekeeper_user_override");
+        };
+        assert_eq!(ev.action, "gatekeeper_user_override");
+        assert_eq!(ev.path, "/Applications/Invented.app");
+        assert_eq!(ev.source, None);
+        assert_eq!(ev.attribute, None);
+        assert_eq!(ev.executable, "/usr/sbin/spctl");
+
+        // Unreadable shapes of both kinds are counted as unreadable file events (`event: None`),
+        // never dropped and never a failed reading.
+        for (expected_kind, bad) in [
+            (
+                2usize,
+                &br#"{"schema_version":1,"seq_num":11,"time":"2026-10-04T00:00:03Z","event":{"deleteextattr":{}}}"#[..],
+            ),
+            (
+                2,
+                br#"{"schema_version":1,"seq_num":12,"time":"2026-10-04T00:00:03Z","process":{"executable":{"path":"/usr/bin/xattr"}},"event":{"deleteextattr":{"target":"/Users/example/a","extattr":""}}}"#,
+            ),
+            (
+                2,
+                br#"{"schema_version":1,"seq_num":13,"time":"2026-10-04T00:00:03Z","process":{"executable":{"path":"/usr/bin/xattr"}},"event":{"deleteextattr":{"target":"relative/path","extattr":"com.apple.quarantine"}}}"#,
+            ),
+            (
+                3,
+                br#"{"schema_version":1,"seq_num":41,"time":"2026-10-04T00:00:03Z","event":{"gatekeeper_user_override":{}}}"#,
+            ),
+            (
+                3,
+                br#"{"schema_version":1,"seq_num":42,"time":"2026-10-04T00:00:03Z","process":{"executable":{"path":"/usr/sbin/spctl"}},"event":{"gatekeeper_user_override":{"file":"relative/app"}}}"#,
+            ),
+        ] {
+            assert_eq!(
+                line(bad),
+                Ok(Line::File {
+                    kind: expected_kind,
+                    seq: Some(match expected_kind {
+                        2 => match bad {
+                            b if b.windows(2).any(|w| w == b"11") => 11,
+                            b if b.windows(2).any(|w| w == b"12") => 12,
+                            _ => 13,
+                        },
+                        _ => match bad {
+                            b if b.windows(2).any(|w| w == b"41") => 41,
+                            _ => 42,
+                        },
+                    }),
+                    event: None,
+                })
+            );
+        }
+
+        // End-to-end reader pass:
+        // - First sighting of deleteextattr (seq 10) and gatekeeper_user_override (seq 40) is NOT a loss.
+        // - A filter marker between seq 10 and seq 12 of deleteextattr is absorbed into the gap (0 lost, 1 unreadable).
+        // - A gap from seq 12 to seq 15 of deleteextattr counts 2 lost.
+        // - An unreadable gatekeeper_user_override at seq 41 counts 1 files_unreadable.
+        // - A restart (seq 1 <= 41) on gatekeeper_user_override counts 1 files_unknown_gaps.
+        let del_12 = br#"{"schema_version":1,"seq_num":12,"time":"2026-10-04T00:00:04Z","process":{"executable":{"path":"/usr/bin/xattr"}},"event":{"deleteextattr":{"target":"/Users/example/b","extattr":"com.apple.quarantine"}}}"#;
+        let del_15 = br#"{"schema_version":1,"seq_num":15,"time":"2026-10-04T00:00:05Z","process":{"executable":{"path":"/usr/bin/xattr"}},"event":{"deleteextattr":{"target":"/Users/example/c","extattr":"com.apple.quarantine"}}}"#;
+        let gk_unreadable = br#"{"schema_version":1,"seq_num":41,"time":"2026-10-04T00:00:06Z","event":{"gatekeeper_user_override":{}}}"#;
+        let gk_restart = br#"{"schema_version":1,"seq_num":1,"time":"2026-10-04T00:00:07Z","process":{"executable":{"path":"/usr/sbin/spctl"}},"event":{"gatekeeper_user_override":{"file":"/Applications/Other.app"}}}"#;
+        let exec_1 = br#"{"schema_version":1,"version":8,"seq_num":1,"time":"2026-10-04T00:00:01Z","process":{"executable":{"path":"/bin/sh"}},"event":{"exec":{"target":{"executable":{"path":"/usr/bin/true"},"audit_token":{"pid":500,"euid":501}},"args":["true"]}}}"#;
+        let marker = br#"{"unreadable":true}"#;
+        let mut content = Vec::new();
+        for l in [
+            exec_1.as_slice(),
+            del_ok,
+            marker,
+            del_12,
+            del_15,
+            gk_ok,
+            gk_unreadable,
+            gk_restart,
+        ] {
+            content.extend_from_slice(l);
+            content.push(b'\n');
+        }
+        std::fs::write(
+            log_dir.join("exec-20261004T000000-20261004T000000.jsonl"),
+            &content,
+        )
+        .unwrap();
+
+        let now = crate::now_secs();
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        crate::store::put_entity(&tx, "machine:mac").unwrap();
+        read(&tx, "run-1", "machine:mac", &root, now).unwrap();
+        tx.commit().unwrap();
+
+        let lvl = level(&conn, now).unwrap().unwrap();
+        assert_eq!(lvl.state, RUNNING);
+        assert_eq!(lvl.files.since_check.files, 5);
+        assert_eq!(lvl.files.since_check.lost, 2);
+        assert_eq!(lvl.files.since_check.unknown_gaps, 1);
+        assert_eq!(lvl.files.since_check.unreadable, 1);
+        assert_eq!(lvl.since_check.unreadable, 1);
+        assert_eq!(
+            lvl.files.collected_mask(),
+            FILE_CREATE | FILE_RENAME | FILE_DELETEEXTATTR | FILE_GATEKEEPER_OVERRIDE
+        );
+
+        let stored_seqs: Vec<(String, Option<i64>)> = conn
+            .prepare("SELECT kind, last_seq FROM event_files ORDER BY kind")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            stored_seqs,
+            vec![
+                ("create".into(), None),
+                ("deleteextattr".into(), Some(15)),
+                ("gatekeeper_user_override".into(), Some(1)),
+                ("rename".into(), None),
+            ]
+        );
+        assert_eq!(file_log(&root).unwrap().len(), 1);
+        assert!(basis(&conn).unwrap().contains("files:15"));
+
+        // `message()` and `cannot_see()` reflect recorded and unrecorded kinds accurately.
+        let mut with_arriving = lvl;
+        with_arriving.arrivals = Arrivals::from([Arrival::Kept(Some(now)); 5]);
+        let full_msg = message(&with_arriving);
+        assert!(!full_msg.arriving.is_empty());
+        let fe = full_msg.file_events.as_ref().unwrap();
+        assert_eq!(
+            fe.kinds,
+            vec![
+                "create",
+                "rename",
+                "deleteextattr",
+                "gatekeeper_user_override"
+            ]
+        );
+        assert!(fe.kinds_not_collected.is_empty());
+        assert!(!full_msg.cannot_see.iter().any(|s| s == EXTATTR_NOT_SEEN));
+        assert!(!full_msg.cannot_see.iter().any(|s| s == GATEKEEPER_NOT_SEEN));
+
+        // Partial `collects` without `gatekeeper_user_override` and without both rare kinds.
+        let mut partial = with_arriving;
+        partial.files.kinds[3] = KindCollected {
+            collected: false,
+            why: Some(KIND_NOT_COLLECTED.to_string()),
+        };
+        let msg_no_gk = message(&partial);
+        let fe = msg_no_gk.file_events.as_ref().unwrap();
+        assert_eq!(fe.kinds, vec!["create", "rename", "deleteextattr"]);
+        assert_eq!(fe.kinds_not_collected.len(), 1);
+        assert_eq!(fe.kinds_not_collected[0].kind, "gatekeeper_user_override");
+        assert_eq!(fe.kinds_not_collected[0].reason, KIND_NOT_COLLECTED);
+        assert!(!msg_no_gk.cannot_see.iter().any(|s| s == EXTATTR_NOT_SEEN));
+        assert!(
+            msg_no_gk
+                .cannot_see
+                .iter()
+                .any(|s| s == GATEKEEPER_NOT_SEEN)
+        );
+
+        partial.files.kinds[2] = KindCollected {
+            collected: false,
+            why: Some(KIND_NOT_COLLECTED.to_string()),
+        };
+        let msg_earlier = message(&partial);
+        assert!(msg_earlier.cannot_see.iter().any(|s| s == EXTATTR_NOT_SEEN));
+        assert!(
+            msg_earlier
+                .cannot_see
+                .iter()
+                .any(|s| s == GATEKEEPER_NOT_SEEN)
+        );
+
+        // When `create` is collected and `rename` is not, `level()` reports `files.collected = false`
+        // with `rename`'s reason, and `message()` exposes it in `not_collected_reason`.
+        conn.execute(
+            "UPDATE event_files SET collected = 0, why = ?1 WHERE kind = 'rename'",
+            [STARTS_ONLY],
+        )
+        .unwrap();
+        let half = level(&conn, now).unwrap().unwrap();
+        assert!(!half.files.collected);
+        assert_eq!(half.files.why.as_deref(), Some(STARTS_ONLY));
+        let half_msg = message(&half);
+        assert_eq!(
+            half_msg
+                .file_events
+                .as_ref()
+                .unwrap()
+                .not_collected_reason
+                .as_deref(),
+            Some(STARTS_ONLY)
+        );
+    }
+
+    #[test]
+    fn collects_reports_each_file_kind_from_every_state_of_the_record() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::common::Scratch::new("collects-per-kind");
+        let root = dir.join("root");
+        let plist = root.join(PLIST);
+        let rec = root.join(COLLECTS);
+        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(rec.parent().unwrap()).unwrap();
+        std::fs::write(&plist, b"<plist/>").unwrap();
+        let daemon = std::fs::metadata(&plist).unwrap();
+
+        let whys = |c: &FileCollects| -> [Option<&'static str>; 4] {
+            std::array::from_fn(|k| c.0[k].as_ref().err().map(|e| e.why))
+        };
+
+        // 1. Missing `collects` file.
+        let c = collects(&root, &daemon);
+        assert_eq!(
+            whys(&c),
+            [
+                Some(STARTS_ONLY),
+                Some(STARTS_ONLY),
+                Some(KIND_NOT_COLLECTED),
+                Some(KIND_NOT_COLLECTED)
+            ]
+        );
+        assert!(c.create_rename().is_err());
+
+        // 2. Earlier collector (`exec create rename`): create/rename Ok, rare kinds KIND_NOT_COLLECTED.
+        std::fs::write(&rec, br#"["/usr/bin/eslogger","exec","create","rename"]"#).unwrap();
+        let c = collects(&root, &daemon);
+        assert_eq!(
+            whys(&c),
+            [
+                None,
+                None,
+                Some(KIND_NOT_COLLECTED),
+                Some(KIND_NOT_COLLECTED)
+            ]
+        );
+        assert!(c.create_rename().is_ok());
+
+        // 3. macOS without gatekeeper_user_override: first three Ok, override KIND_NOT_COLLECTED.
+        std::fs::write(
+            &rec,
+            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr"]"#,
+        )
+        .unwrap();
+        let c = collects(&root, &daemon);
+        assert_eq!(whys(&c), [None, None, None, Some(KIND_NOT_COLLECTED)]);
+        assert!(c.create_rename().is_ok());
+
+        // 4. Full collector with exact same mtime as launch daemon: all four Ok.
+        std::fs::write(
+            &rec,
+            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
+        )
+        .unwrap();
+        std::fs::File::options()
+            .append(true)
+            .open(&rec)
+            .unwrap()
+            .set_modified(daemon.modified().unwrap())
+            .unwrap();
+        let c = collects(&root, &daemon);
+        assert_eq!(whys(&c), [None, None, None, None]);
+
+        // 5. Record older than launch daemon: REPLACED for every kind.
+        let older = daemon.modified().unwrap() - std::time::Duration::from_secs(2);
+        std::fs::File::options()
+            .append(true)
+            .open(&rec)
+            .unwrap()
+            .set_modified(older)
+            .unwrap();
+        let c = collects(&root, &daemon);
+        assert_eq!(whys(&c), [Some(REPLACED); 4]);
+
+        // 6. Invalid JSON: NOT_A_LIST for every kind.
+        std::fs::write(&rec, b"not json").unwrap();
+        let c = collects(&root, &daemon);
+        assert_eq!(whys(&c), [Some(NOT_A_LIST); 4]);
+
+        // 7. Unreadable record (mode 000): UNREAD_RECORD with errno for every kind.
+        std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let c = collects(&root, &daemon);
+        std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(whys(&c), [Some(UNREAD_RECORD); 4]);
+        assert!(c.0.iter().all(|r| r.as_ref().unwrap_err().errno.is_some()));
+
+        // 8. Unreachable parent directory (metadata fails with EACCES, not ENOENT): UNREAD_RECORD.
+        let parent = rec.parent().unwrap();
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let c = collects(&root, &daemon);
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(whys(&c), [Some(UNREAD_RECORD); 4]);
+        assert!(c.0.iter().all(|r| r.as_ref().unwrap_err().errno.is_some()));
     }
 }

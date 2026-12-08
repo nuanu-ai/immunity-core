@@ -25,13 +25,20 @@
 # audit token is an object, of which the named numbers are kept, or the eight numbers of
 # audit_token_t, kept as they are; `token` is the one definition for every token kept.
 #
-# A file created or renamed (create, rename) keeps less, since there are many: schema_version,
-# seq_num and time, the path of the program that did it (process.executable.path) and who it
-# is, and the file as one path, `destination`, with a rename's `source`. eslogger gives a
-# destination as an existing file, `existing_file.path`, or as a new path, `new_path.dir.path`
-# and `new_path.filename`, which are joined here. A file event whose shape this does not know,
-# or whose path eslogger marks as truncated, is written as its kind with nothing in it, the
-# numbers kept, so the reader counts it as an unreadable file event and never as nothing.
+# A file event (create, rename, deleteextattr, gatekeeper_user_override) keeps less than a
+# program start: schema_version, seq_num and time, the path of the program that did it
+# (process.executable.path) and who it is, and of the event only its path and what names it.
+# For create and rename, eslogger gives a destination as an existing file, `existing_file.path`,
+# or as a new path, `new_path.dir.path` and `new_path.filename`, which are joined here, with a
+# rename's `source`. For deleteextattr, it keeps `target` as a path and `extattr` as a text.
+# For gatekeeper_user_override, Endpoint Security's header gives `file` as a union: a path as
+# text, or a file with a path. No public sample of eslogger's JSON for this event is known to
+# this project, so the shape is taken from the header's union and not from a sample: it accepts
+# a non-empty text under `file`, or an object with `path` that `path_of` accepts, and keeps
+# `sha256` only when it arrives as a text, keeping nothing else of the event. A file event
+# whose shape this does not know, or whose path eslogger marks as truncated, is written as its
+# kind with nothing in it, the numbers kept, so the reader counts it as an unreadable file
+# event and never as nothing.
 #
 # jq runs with --raw-input. A line it cannot read as JSON (a lone UTF-16 surrogate such as
 # \ud800, a raw control character), a line that is not an object or has no event, and one it
@@ -54,6 +61,11 @@ def destination:
         then (.new_path.dir | path_of) as $dir
         | if ($dir | endswith("/")) then $dir else $dir + "/" end + .new_path.filename
     else error("no destination") end;
+def attr: text | if . != null and length > 0 then . else error("no extattr") end;
+# Shape taken from Endpoint Security's header union for es_event_gatekeeper_user_override_t,
+# not from a sample: either a path as text, or an es_file_t object with `path`.
+def override_file:
+    if (text | . != null and length > 0) then text else path_of end;
 def token: if type == "object" then {pid: (.pid | whole), pidversion: (.pidversion | whole)}
     elif type == "array" and length == 8 and all(.[]; whole != null) then map(whole)
     else null end;
@@ -75,14 +87,24 @@ try (
   fromjson
   | . as $m
   | ($m.event | keys_unsorted[0]) as $kind
-  | if $kind == "create" or $kind == "rename" then
+  | if $kind == "create" or $kind == "rename" or $kind == "deleteextattr"
+        or $kind == "gatekeeper_user_override" then
         {schema_version: ($m.schema_version | whole), seq_num: ($m.seq_num | whole),
           time: ($m.time | text)}
         + (try (
             {process: ({executable: {path: ($m.process.executable | path_of)}}
                + ($m.process | who)),
-             event: {($kind): ($m.event[$kind] | {destination: (.destination | destination)}
-               + if $kind == "rename" then {source: (.source | path_of)} else {} end)}}
+             event: {($kind): ($m.event[$kind] |
+               if $kind == "create" then
+                 {destination: (.destination | destination)}
+               elif $kind == "rename" then
+                 {destination: (.destination | destination), source: (.source | path_of)}
+               elif $kind == "deleteextattr" then
+                 {target: (.target | path_of), extattr: (.extattr | attr)}
+               else
+                 {file: (.file | override_file)}
+                 + if (.sha256 | text) != null then {sha256: (.sha256 | text)} else {} end
+               end)}}
           ) catch {event: {($kind): {}}})
       else
         {schema_version: ($m.schema_version | whole), version: ($m.version | whole),
