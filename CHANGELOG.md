@@ -8,7 +8,7 @@ Immunity Core has no numbered release yet. Entries go by the day a change reache
 
 ### Fixed
 
-- When the event level's filter (`ai.nuanu.immunity.core.event-filter`) is stopped, fails or is switched off, it asks launchd to stop `eslogger` (`ai.nuanu.immunity.core.eslogger`) with it, so `eslogger` is not left running without a reader.
+- When the event level's filter (`ai.nuanu.immunity.core.event-filter`) is stopped, fails or is switched off, it asks launchd to stop `eslogger` (`ai.nuanu.immunity.core.eslogger`) with it, so `eslogger` is not left running without a reader. Every ten minutes the tidy job (`ai.nuanu.immunity.core.event-tidy`) also checks whether `eslogger` runs while the filter does not, asks launchd to stop `eslogger`, and writes one line to `scripts.err`.
 - A line the collector's rotation cut between two log files of the same run is now joined and read whole at the place where it begins, where it was counted as two unreadable lines and one missed event.
 - The watcher holds what the file system reported as a set of the watched readings that changed, with one mark for "every place" when a report was dropped or names no watched place. What it holds no longer grows while it waits behind a full check or a slow reading, and every place that changed is still read.
 - When the watcher's evaluator cannot open or write the store, it tries again on a delay that doubles from 1 s to 60 s. Arriving log lines do not cut the wait short, the first success resets the delay, and a stop ends the wait at once.

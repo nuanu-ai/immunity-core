@@ -41,9 +41,9 @@ Three launch daemons run as root under `/Library/LaunchDaemons`, invoking only m
 |---|---|---|
 | `ai.nuanu.immunity.core.eslogger` | `/usr/bin/eslogger exec create rename` (plus `deleteextattr` and `gatekeeper_user_override` when listed by `eslogger --list-events`) | Streams Endpoint Security JSON into the FIFO; started and stopped by the filter |
 | `ai.nuanu.immunity.core.event-filter` | `immunity-event-filter collect.sh` | Starts and stops `eslogger` on the FIFO, filters fields with `/usr/bin/jq`, and rotates logs with `/usr/sbin/rotatelogs` |
-| `ai.nuanu.immunity.core.event-tidy` | `immunity-log-cleanup tidy.sh` (every 10 min) | Deletes logs by age and byte cap, and trims error logs |
+| `ai.nuanu.immunity.core.event-tidy` | `immunity-log-cleanup tidy-job.sh` (every 10 min) | Stops `eslogger` if it runs without the filter, then runs `tidy.sh` to delete logs by age and byte cap and trim error logs |
 
-`ai.nuanu.immunity.core.eslogger` has neither `RunAtLoad` nor `KeepAlive`. Because `launchd` creates a regular file when `StandardOutPath` is missing (`launchd.plist(5)`), starting `eslogger` only from `collect.sh` prevents uncapped raw output (including process environments) from reaching disk. An `eslogger` with no reader was seen to keep its output in memory without bound, so `collect.sh` also asks `launchd` to stop `ai.nuanu.immunity.core.eslogger` with `launchctl kill SIGTERM` whenever the filter ends. `immunity-event-filter` and `immunity-log-cleanup` wrap `/bin/sh` so Login Items & Extensions shows those names instead of `sh`; `eslogger` runs directly so its Full Disk Access applies.
+`ai.nuanu.immunity.core.eslogger` has neither `RunAtLoad` nor `KeepAlive`. Because `launchd` creates a regular file when `StandardOutPath` is missing (`launchd.plist(5)`), starting `eslogger` only from `collect.sh` prevents uncapped raw output (including process environments) from reaching disk. An `eslogger` with no reader was seen to keep its output in memory without bound, so `collect.sh` asks `launchd` to stop `ai.nuanu.immunity.core.eslogger` with `launchctl kill SIGTERM` whenever the filter ends. Every ten minutes `tidy-job.sh` also checks whether `eslogger` runs while `ai.nuanu.immunity.core.event-filter` does not, asks `launchd` to stop `eslogger` with `launchctl kill SIGTERM`, and notes that on stderr (`scripts.err`). That leaves one case uncovered: a filter killed with no chance to run its shell (such as `SIGKILL`) while `ai.nuanu.immunity.core.event-tidy` is switched off too. `immunity-event-filter` and `immunity-log-cleanup` wrap `/bin/sh` so Login Items & Extensions shows those names instead of `sh`; `eslogger` runs directly so its Full Disk Access applies.
 
 Scripts under `scripts/event-level/` are their own description:
 
@@ -52,6 +52,7 @@ Scripts under `scripts/event-level/` are their own description:
 - `collect.sh`: makes the FIFO if absent, kickstarts `eslogger`, pipes `jq` into `rotatelogs`, and asks `launchd` to stop `eslogger` whenever the filter ends.
 - `filter.jq`: allowlist filter keeping only fields Immunity Core reads.
 - `rotated.sh`: rotation hook reading the cap from the tidy plist and calling `tidy.sh`.
+- `tidy-job.sh`: checks whether `eslogger` runs without the filter, asks `launchd` to stop it and writes one line to `scripts.err` if so, then runs `tidy.sh`.
 - `tidy.sh`: enforces 24-hour age and cap retention under `tidy.lock`, and trims error logs.
 - `immunity-event-filter`, `immunity-log-cleanup`: `/bin/sh` wrappers giving readable Login Items names.
 

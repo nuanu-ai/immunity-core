@@ -26,7 +26,8 @@
 # ours is executed from a place the owner's account can change once it is installed. This
 # script itself runs as root what the checkout it is in holds, so it is run from a checkout the
 # owner trusts. It collects, and acts on no process, file or connection but its own pipe and
-# its sensor's job: collect.sh makes the pipe when it is gone and starts and stops eslogger. The log is
+# its sensor's job: collect.sh makes the pipe when it is gone and starts and stops eslogger,
+# and tidy-job.sh stops eslogger if it runs without the filter. The log is
 # readable by root and by one account, the one --reader names or else the one that ran this
 # through sudo, and by no other account: an access-control entry for that one account, narrower
 # than a group.
@@ -54,7 +55,7 @@ DAEMONS=/Library/LaunchDaemons
 # must be loaded before it.
 LABELS='ai.nuanu.immunity.core.eslogger ai.nuanu.immunity.core.event-filter ai.nuanu.immunity.core.event-tidy'
 # Run by /bin/sh, so read, not executed.
-SCRIPTS='collect.sh filter.jq tidy.sh'
+SCRIPTS='collect.sh filter.jq tidy.sh tidy-job.sh'
 # Executed, so executable: rotated.sh by rotatelogs at each new file, and the two others by
 # launchd as the filter's and the tidy job's program, so that macOS lists each job by its name.
 EXECUTED='rotated.sh immunity-event-filter immunity-log-cleanup'
@@ -405,7 +406,7 @@ fi
 cat <<EOF
 This installs the event level, and changes nothing else on this Mac:
   $LIB
-      root, 755: collect.sh, filter.jq, tidy.sh (root, 644); rotated.sh,
+      root, 755: collect.sh, filter.jq, tidy.sh, tidy-job.sh (root, 644); rotated.sh,
       immunity-event-filter and immunity-log-cleanup (root, 755); collects, the arguments
       eslogger is started with (root, 644); uninstall, which removes all of this (root, 755)
   $RUN
@@ -422,10 +423,10 @@ This installs the event level, and changes nothing else on this Mac:
       starts eslogger once its reader waits on the pipe; jq keeps what the reader uses,
       rotatelogs writes the log and runs rotated.sh, and so tidy.sh, at each new file
   $DAEMONS/ai.nuanu.immunity.core.event-tidy.plist
-      runs tidy.sh as root every ten minutes through immunity-log-cleanup, the name macOS
+      runs tidy-job.sh as root every ten minutes through immunity-log-cleanup, the name macOS
       lists it by; it holds the log's cap, $capw ($cap bytes),
-      $from. tidy.sh deletes logs older than a day, and the oldest while the log is larger
-      than its cap
+      $from. tidy-job.sh stops eslogger if it runs without the filter, then runs tidy.sh,
+      which deletes logs older than a day, and the oldest while the log is larger than its cap
 It records every program start on this Mac, of every account, with its arguments, every file
 created or renamed, every extended attribute removed from a file and every Gatekeeper user
 override that this macOS names, each with its path and the program that did it, and who each
