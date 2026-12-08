@@ -28,7 +28,7 @@ detection:
   s4: {"file.path|cased": ["/private/etc/*", "/var/tmp/*", "/tmp/*", "/var/folders/*", "/Users/Shared/*", "/Library/Graphics/*", "/Library/Containers/*", "/Users/*/Library/Containers/*", "/Users/*/Library/Services/*", "/Users/*/Library/Preferences/*", "/var/root/*", "/Library/WebServer/*", "/Library/Fonts/*", "/usr/local/bin/*"]}
   s5: {"file.name|cased": ["CodeResources"]}
   condition: "(not s1 and s2 and s3 and s4 and not s5)"
-elastic: {"rule_id": "ca8337a6-0cd7-5ed7-9ca7-c0fd4e0c0ef6", "query_sha256": "8a0a5ddcbe7629a04cde39e0e3f975db0c6cae8ac7591ac77a487a29abae359c", "kinds": ["create", "rename"], "in_part_missing_fields": ["needs_fields file.Ext.header_bytes"], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
+elastic: {"rule_id": "ca8337a6-0cd7-5ed7-9ca7-c0fd4e0c0ef6", "query_sha256": "8a0a5ddcbe7629a04cde39e0e3f975db0c6cae8ac7591ac77a487a29abae359c", "kinds": ["create", "rename", "deleteextattr"], "in_part_missing_fields": ["needs_fields file.Ext.header_bytes"], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["process.entity_id"]}
 ---
 title: "Suspicious File Creation via Pkg Install Script"
 id: "1955e925-6679-4535-9c1b-28ebf369f35f"

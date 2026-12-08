@@ -9,7 +9,7 @@ detection:
   s1: {"event.action|cased": ["deletion"]}
   s2: {"process.name|cased": ["openssl"]}
   condition: "(not s1 and s2)"
-elastic: {"rule_id": "faf52465-3c8b-5982-aa77-cdcfbf504a3c", "query_sha256": "19ae1b9eac5ab22a74890627e43cab60f82ec576f177a7ad3a85fbf7a5492dfa", "kinds": ["create", "rename"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["file.path"]}
+elastic: {"rule_id": "faf52465-3c8b-5982-aa77-cdcfbf504a3c", "query_sha256": "19ae1b9eac5ab22a74890627e43cab60f82ec576f177a7ad3a85fbf7a5492dfa", "kinds": ["create", "rename", "deleteextattr"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "step_keys": ["file.path"]}
 ---
 title: "Execution of a File Dropped by OpenSSL, step 2"
 id: "cf46823f-4abf-5b95-ae39-693176442fbb"

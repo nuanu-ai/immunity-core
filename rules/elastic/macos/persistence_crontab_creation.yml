@@ -16,4 +16,4 @@ detection:
   s4: {"process.executable|cased": ["/usr/bin/crontab"]}
   condition: "(not s1 and s2 and s3 and not s4)"
 level: "medium"
-elastic: {"rule_id": "530178da-92ea-43ce-94c2-8877a826783d", "severity": "medium", "risk_score": 47, "query_sha256": "3e76350cdcc3aadd80fcf2b14500c3f7f391a963667f8f2aa83319c841bbb5fc", "kinds": ["create", "rename"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}
+elastic: {"rule_id": "530178da-92ea-43ce-94c2-8877a826783d", "severity": "medium", "risk_score": 47, "query_sha256": "3e76350cdcc3aadd80fcf2b14500c3f7f391a963667f8f2aa83319c841bbb5fc", "kinds": ["create", "rename", "deleteextattr"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}

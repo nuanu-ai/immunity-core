@@ -18,4 +18,4 @@ detection:
   s6: {"file.name|cased": [".!*!*.plist"]}
   condition: "(not s1 and s2 and (not s3 or not s4) and (not s5 or not s6))"
 level: "high"
-elastic: {"rule_id": "e3f5a566-df31-40cc-987c-24bc4bb94ba5", "severity": "high", "risk_score": 73, "query_sha256": "9855336118830fcb990bb8a8caa5b3478505086d6bace5379aa285007258da44", "kinds": ["create", "rename"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}
+elastic: {"rule_id": "e3f5a566-df31-40cc-987c-24bc4bb94ba5", "severity": "high", "risk_score": 73, "query_sha256": "9855336118830fcb990bb8a8caa5b3478505086d6bace5379aa285007258da44", "kinds": ["create", "rename", "deleteextattr"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}

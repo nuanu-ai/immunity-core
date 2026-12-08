@@ -16,9 +16,8 @@ macos/credential_access_credentials_keychains.toml	96e90768-c3b7-4df6-b5d9-6237f
 macos/credential_access_potential_macos_ssh_bruteforce.toml	ace1e989-a541-44df-93a8-a8b0591b63c0	Potential macOS SSH Brute Force Detected	medium	not_eql	language kuery, type threshold
 macos/credential_access_python_sensitive_file_access_first_occurrence.toml	03b150d9-9280-4eb8-9906-38cfb6184666	First Time Python Accessed Sensitive Credential Files	medium	not_eql	language kuery, type new_terms
 macos/credential_access_suspicious_web_browser_sensitive_file_access.toml	20457e4f-d1de-4b92-ae69-142e27a4342a	Suspicious Web Browser Sensitive File Access	high	needs_events	file: open
-macos/defense_evasion_attempt_del_quarantine_attrib.toml	f0b48bbc-549e-4bcf-8ee0-a7a72586c6a7	Quarantine Attrib Removed by Unsigned or Untrusted Process	medium	needs_events	file: extended_attributes_delete
+macos/defense_evasion_attempt_del_quarantine_attrib.toml	f0b48bbc-549e-4bcf-8ee0-a7a72586c6a7	Quarantine Attrib Removed by Unsigned or Untrusted Process	medium	needs_fields	needs_fields process.code_signature.exists; needs_fields process.code_signature.trusted
 macos/defense_evasion_dylib_injection_via_env_vars.toml	fb8790fc-d485-45e2-8d6e-2fb813f4af95	Dylib Injection via Process Environment Variables	high	sequence	step 1 needs_fields process.env_vars; step 2 needs_events library: load
-macos/defense_evasion_gatekeeper_override_and_execution.toml	8154d01d-04d1-4695-bcbb-95a1bb606355	Gatekeeper Override and Execution	high	needs_events	configuration: gatekeeper_override
 macos/defense_evasion_modify_environment_launchctl.toml	7453e19e-3dbf-4e4e-9ae0-33d6c6ed15e1	Modification of Environment Variable via Unsigned or Untrusted Parent	medium	needs_fields	needs_fields process.parent.code_signature.exists; needs_fields process.parent.code_signature.trusted
 macos/defense_evasion_suspicious_tcc_access_granted.toml	ffd8b5e9-aa63-42b3-aead-6fdb170da9a3	Suspicious TCC Access Granted for User Folders	high	not_eql	language esql, type esql
 macos/discovery_dns_request_for_ip_lookup_service.toml	47e46d85-3963-44a0-b856-bccff48f8676	DNS Request for IP Lookup Service via Unsigned Binary	medium	needs_events	network: lookup_result
@@ -87,7 +86,7 @@ cross-platform/execution_via_github_runner_with_runner_tracking_id_tampering_via
 cross-platform/exfiltration_potential_curl_data_exfiltration.toml	be70614d-4295-473c-a953-582aef41c865	Potential Data Exfiltration Through Curl	medium	backslash_in_wildcard	backslash_in_wildcard process.parent.args: ?:\*\temp-app\caller_batch_*.bat
 cross-platform/exfiltration_third_party_cloud_storage_client_execution.toml	ab05c807-e12b-4ec1-8380-844a65c9fef1	Potential Third-Party Cloud Storage Client Execution	medium	not_eql	language kuery, type new_terms
 cross-platform/impact_destructive_aws_cli_execution_by_genai_agent.toml	2635d2ba-51e7-404a-9b17-db413a1351d5	Potential Destructive AWS CLI Command Executed by GenAI Agent	high	not_eql	language kuery, type query
-cross-platform/impact_hosts_file_modified.toml	9c260313-c811-4ec8-ab89-8f6530e0246c	Hosts File Modified	medium	spans_kinds	start, create
+cross-platform/impact_hosts_file_modified.toml	9c260313-c811-4ec8-ab89-8f6530e0246c	Hosts File Modified	medium	spans_kinds	start, create, deleteextattr
 cross-platform/initial_access_exfiltration_new_usb_device_mounted.toml	483832a8-ffdd-4e11-8e96-e0224f7bda9b	New USB Storage Device Mounted	low	not_eql	language kuery, type new_terms
 cross-platform/initial_access_file_upload_followed_by_get_request.toml	1d306bf0-7bcf-4acd-83fd-042f5711acc9	Initial Access via File Upload Followed by GET Request	medium	sequence	step 1 needs_events network: ; step 2 needs_fields data_stream.dataset; step 3 needs_events network: 
 cross-platform/initial_access_genai_agent_instruction_file_in_downloads.toml	c6c790fe-2bfa-45fa-b3c5-6b702e66bbea	GenAI Agent Instruction File Written to Downloads	medium	not_eql	language esql, type esql

@@ -1,0 +1,16 @@
+title: "Gatekeeper Override and Execution"
+id: "8154d01d-04d1-4695-bcbb-95a1bb606355"
+status: "test"
+description: "Detects when macOS Gatekeeper is overridden followed by execution of the same binary from a suspicious \nlocation. This behavior indicates an attempt to bypass Apple's security controls and execute potentially \nmalicious software downloaded from the internet."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/defense_evasion_gatekeeper_override_and_execution.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2026-01-30"
+modified: "2026-09-18"
+tags: ["attack.t1204.002", "attack.t1553.001", "attack.t1562.001"]
+logsource: {"product": "macos", "category": "file_event"}
+detection:
+  s1: {"file.path|cased": ["/Volumes/*", "/Users/*/Applications/*", "/Applications/*", "/tmp/*", "/private/tmp/*", "/var/tmp/*", "/private/var/tmp/*", "/Users/Shared/*", "/Users/*/Downloads/*", "/Users/*/Desktop/*", "/Users/*/Documents/*"]}
+  condition: "s1"
+level: "high"
+elastic: {"rule_id": "8154d01d-04d1-4695-bcbb-95a1bb606355", "severity": "high", "risk_score": 73, "query_sha256": "a20469463ba4f971f9064eb1f6cea00fa18ac29c1f109cfb692a94b62da530dc", "kinds": ["gatekeeper_user_override"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": []}
