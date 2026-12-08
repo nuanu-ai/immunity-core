@@ -754,6 +754,19 @@ fn watching_said(r: &v1::RulesNow) -> (String, Style) {
                     "; {} not watching, since the collector here records program starts only",
                     count(r.file_rules, "rule for files is", "rules for files are")
                 ));
+            } else {
+                let missing_files = crate::text::file_rules_not_collected(r);
+                if missing_files > 0 {
+                    let them = if missing_files == 1 {
+                        "it looks"
+                    } else {
+                        "they look"
+                    };
+                    s.push_str(&format!(
+                        "; {} not watching, since a kind of file event {them} for is not recorded here; installing the event level again adds the kinds this macOS names",
+                        count(missing_files, "rule for files is", "rules for files are")
+                    ));
+                }
             }
             (s, PLAIN)
         }

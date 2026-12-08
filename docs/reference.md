@@ -12,7 +12,7 @@ A finding is what Immunity Core decides a person should look at, listed by [`imm
 
 ## What is watched
 
-Immunity Core watches persistence places, the programs startup items run, installed software for in-place changes, files that make developer tools run code by themselves, project lockfiles against OSV and CISA KEV, this user's running programs and internet connections, user-supplied indicators, and, with the optional collector, program starts and file events against 257 published macOS rules (222 evaluated in full, 35 in part). See [readers.md](readers.md) for what each reader inspects, when it runs, what it records, and what it leaves out.
+Immunity Core watches persistence places, the programs startup items run, installed software for in-place changes, files that make developer tools run code by themselves, project lockfiles against OSV and CISA KEV, this user's running programs and internet connections, user-supplied indicators, and, with the optional collector, program starts and file events against 259 published macOS rules (224 evaluated in full, 35 in part). See [readers.md](readers.md) for what each reader inspects, when it runs, what it records, and what it leaves out.
 
 ## Commands
 
@@ -279,7 +279,7 @@ To remove Immunity Core:
 - Connections at connection time and hostnames: sockets are sampled every 30 seconds and record IP addresses only (`eslogger` has no network event).
 - Files modified in place, opened, closed, or removed: the collector records `create` and `rename`, plus `deleteextattr` and `gatekeeper_user_override` where macOS gives them.
 - `fork` and `exit` events: the collector does not record them; rules that upstream evaluates on `fork` run here on `exec` alone.
-- Partial and excluded published rules: of 257 shipped rules, 35 evaluate in part (1 SigmaHQ, 17 Elastic detection, 17 Elastic behaviour), while 99 Elastic detection rules and 182 Elastic behaviour rules are not evaluated at all. Run `immunity rules` or see [event-level.md](event-level.md#what-published-rules-need-that-the-level-does-not-give).
+- Partial and excluded published rules: of 259 shipped rules, 35 evaluate in part (1 SigmaHQ, 17 Elastic detection, 17 Elastic behaviour), while 98 Elastic detection rules and 181 Elastic behaviour rules are not evaluated at all. Run `immunity rules` or see [event-level.md](event-level.md#what-published-rules-need-that-the-level-does-not-give).
 - Program starts and file creators without the collector: command lines at start, parent processes, file creators, and all published rules require the collector.
 - Parent start times and deleted log-file line counts: `eslogger` omits parent start time in `exec`, and `evaluated.gone` in `immunity matches` reports only that lines were lost.
 - Which process modified a watched file in place.

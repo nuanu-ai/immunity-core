@@ -17,7 +17,7 @@ const PLACED: [(&str, &str, &str); 2] = [
     (
         "evaluated",
         "Checked in full",
-        "Everything these rules look for is in what the event level gives: for a program start, the program, its command line and the program that started it; for a file created or renamed, its path and the program that did it.",
+        "Everything these rules look for is in what the event level gives: for a program start, the program, its command line and the program that started it; for a file event, its path and, where known, the program that did it.",
     ),
     (
         "in-part",
@@ -41,9 +41,15 @@ fn level(rule: Option<&v1::Rule>) -> (&'static str, &'static str) {
 }
 
 /// Why a rule checked in full does not watch on this Mac, as the status names it.
-fn not_watching(reason: i32) -> &'static str {
+/// `files_collected` is whether the collector installed here records files created and renamed:
+/// when it does, a `FileEventsNotCollected` rule needs a kind of file event not recorded here
+/// (such as `deleteextattr` or `gatekeeper_user_override`), never files created and renamed.
+fn not_watching(reason: i32, files_collected: bool) -> &'static str {
     use v1::NotWatchingReason as R;
     match R::try_from(reason) {
+        Ok(R::FileEventsNotCollected) if files_collected => {
+            "Not watching on this Mac: a kind of file event it looks for is not recorded here. Installing the event level again adds the kinds this macOS names."
+        }
         Ok(R::FileEventsNotCollected) => {
             "Not watching on this Mac: the collector installed here records program starts only. Installing the event level again adds files created and renamed."
         }
@@ -188,7 +194,7 @@ pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
             if let Some(n) = missing.filter(|_| on && full) {
                 w(format!(
                     "<p class=\"missing\">{}</p>\n",
-                    not_watching(n.reason)
+                    not_watching(n.reason, r.file_events_collected == Some(true))
                 ));
             }
             // What a rule checked in part goes without is a detail of the rule, said with its
@@ -475,7 +481,9 @@ mod tests {
         let no_files = page(&level_as(RUNNING, false, sig(Arrival::NotKept)));
         assert!(!no_files.contains(said), "{no_files}");
         assert!(
-            no_files.contains("records program starts only"),
+            no_files.contains(
+                "<p class=\"missing\">Not watching on this Mac: the collector installed here records program starts only. Installing the event level again adds files created and renamed.</p>"
+            ),
             "{no_files}"
         );
         // With no collector running there is no earlier collector to name, though nothing

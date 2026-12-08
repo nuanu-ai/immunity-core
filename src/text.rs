@@ -72,6 +72,15 @@ fn grouped(n: u64) -> String {
     count(n, "", "").trim_end().to_string()
 }
 
+/// How many rules evaluated in full are not watching because a kind of file event they look for
+/// is not recorded on this Mac.
+pub(crate) fn file_rules_not_collected(r: &v1::RulesNow) -> u64 {
+    r.not_watching
+        .iter()
+        .filter(|n| n.reason == v1::NotWatchingReason::FileEventsNotCollected as i32)
+        .count() as u64
+}
+
 /// What the rules do here now, after where they come from: the sentence the status's page and
 /// `immunity rules` share.
 pub fn rules_said(head: &str, r: &v1::RulesNow) -> String {
@@ -89,8 +98,26 @@ pub fn rules_said(head: &str, r: &v1::RulesNow) -> String {
     let watching_file_rules = r.watching_file_rules.unwrap_or(0);
     let matched = count(r.matches_last_day.unwrap_or(0), "time", "times");
     let mut said = if r.file_events_collected == Some(true) {
+        let missing_files = file_rules_not_collected(r);
+        let not_recorded = if missing_files > 0 {
+            let them = if missing_files == 1 {
+                "it looks"
+            } else {
+                "they look"
+            };
+            format!(
+                " {} not watching because a kind of file event {them} for is not recorded here; installing the event level again adds the kinds this macOS names.",
+                count(
+                    missing_files,
+                    "rule for file events is",
+                    "rules for file events are"
+                )
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "{head} The event level is on, so {} of them are watching this Mac: {} every program start and {} every file event; {} more are checked in part. In the last day they matched {matched}.",
+            "{head} The event level is on, so {} of them are watching this Mac: {} every program start and {} every file event; {} more are checked in part.{not_recorded} In the last day they matched {matched}.",
             watching_rules,
             watching_rules - watching_file_rules,
             watching_file_rules,

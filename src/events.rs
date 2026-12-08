@@ -941,35 +941,49 @@ pub const FILE_SIGMA_FIELDS: [(&str, FileTake); 2] = [
 /// a program start. The path is given as Endpoint Security gives it, and only so: the translation
 /// was checked without a second name through macOS's links into `/private`, and Elastic's rules
 /// write `/private/...` where they mean it.
+///
+/// Where each constant comes from: Elastic's rules name the actions `extended_attributes_delete`
+/// and `gatekeeper_override`; a rule of theirs takes `extended_attributes_delete` out of
+/// `event.type:change`; and no rule shows an `event.type`, an outcome or a process for a
+/// Gatekeeper override, so none is given. The removed attribute's name is not given to rules.
 pub const FILE_ECS_FIELDS: [(&str, FileTake); 9] = [
-    // What Elastic Defend writes for a file created, and for one renamed.
     ("event.type", |f, _| match f.action {
         "create" => Some("creation".into()),
-        "rename" => Some("change".into()),
+        "rename" | "deleteextattr" => Some("change".into()),
         _ => None,
     }),
     ("event.action", |f, _| match f.action {
         "create" => Some("creation".into()),
         "rename" => Some("rename".into()),
+        "deleteextattr" => Some("extended_attributes_delete".into()),
+        "gatekeeper_user_override" => Some("gatekeeper_override".into()),
         _ => None,
     }),
-    // Endpoint Security reports a file created or renamed after it happened, so each such
-    // event is one that succeeded.
-    ("event.outcome", |_, _| Some("success".into())),
+    // Endpoint Security reports a file created, renamed or with an attribute removed after it
+    // happened, so each is one that succeeded.
+    ("event.outcome", |f, _| match f.action {
+        "create" | "rename" | "deleteextattr" => Some("success".into()),
+        _ => None,
+    }),
     ("file.path", |_, name| Some(name.to_string())),
     ("file.name", |_, name| Some(basename(name).to_string())),
     ("file.extension", |_, name| {
         extension(basename(name)).map(str::to_string)
     }),
-    ("process.executable", |f, _| Some(f.executable.clone())),
-    ("process.name", |f, _| {
-        Some(basename(&f.executable).to_string())
+    ("process.executable", |f, _| match f.action {
+        "create" | "rename" | "deleteextattr" => Some(f.executable.clone()),
+        _ => None,
+    }),
+    ("process.name", |f, _| match f.action {
+        "create" | "rename" | "deleteextattr" => Some(basename(&f.executable).to_string()),
+        _ => None,
     }),
     // The signing id of the program that did it, as Endpoint Security gives it: Elastic's
     // `process.code_signature.signing_id`, "the identifier used to sign the process", on a
     // file event. Only a collector that keeps `SIGNATURE` writes it (`ECS_KEPT`).
-    ("process.code_signature.signing_id", |f, _| {
-        f.signing_id.clone()
+    ("process.code_signature.signing_id", |f, _| match f.action {
+        "create" | "rename" | "deleteextattr" => f.signing_id.clone(),
+        _ => None,
     }),
 ];
 
@@ -9995,5 +10009,52 @@ mod tests {
         std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(whys(&c), [Some(UNREAD_RECORD); 4]);
         assert!(c.0.iter().all(|r| r.as_ref().unwrap_err().errno.is_some()));
+    }
+
+    #[test]
+    fn gatekeeper_override_line_raises_a_high_finding_in_the_store() {
+        let dir = crate::common::Scratch::new("gk-finding");
+        let root = dir.join("root");
+        let log_dir = root.join(LOG);
+        let plist = root.join(PLIST);
+        let rec = root.join(COLLECTS);
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(rec.parent().unwrap()).unwrap();
+        std::fs::write(&plist, b"<plist/>").unwrap();
+        std::fs::write(
+            &rec,
+            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
+        )
+        .unwrap();
+        let gk_line = br#"{"schema_version":1,"seq_num":1,"time":"2026-10-04T00:00:02Z","process":{"executable":{"path":"/usr/sbin/spctl"}},"event":{"gatekeeper_user_override":{"file":"/Applications/Example.app/Contents/MacOS/Example"}}}"#;
+        let mut content = Vec::from(gk_line.as_slice());
+        content.push(b'\n');
+        std::fs::write(
+            log_dir.join("exec-20261004T000000-20261004T000000.jsonl"),
+            &content,
+        )
+        .unwrap();
+
+        let now = crate::now_secs();
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        crate::store::put_entity(&tx, "machine:mac").unwrap();
+        read(&tx, "run-1", "machine:mac", &root, now).unwrap();
+        tx.commit().unwrap();
+
+        let found: Vec<(String, Option<&'static str>)> = crate::findings::needs(&conn, now)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|i| (i.rule, i.severity))
+            .collect();
+        assert_eq!(
+            found,
+            vec![(
+                "elastic:8154d01d-04d1-4695-bcbb-95a1bb606355".to_string(),
+                Some("high")
+            )]
+        );
     }
 }

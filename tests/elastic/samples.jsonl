@@ -473,3 +473,5 @@
 {"event":{"args":["dscl","/Groups/admin","-a"],"effective_parent":"/Users/someone/Tools/agent","executable":"/Applications/dscl.app/Contents/MacOS/dscl","kind":"exec","parent_executable":"/bin/zsh","user_id":501,"working_directory":"/Users/someone"},"matches":["elastic:565c2b44-7a21-4818-955f-8d4737967d2e"]}
 {"event":{"args":["dscl","/Groups/admin\n","-a"],"effective_parent":"/Users/someone/Tools/agent","executable":"/Applications/dscl.app/Contents/MacOS/dscl","kind":"exec","parent_executable":"/bin/zsh","user_id":501,"working_directory":"/Users/someone"},"matches":[]}
 {"event":{"args":["codesign","-v"],"executable":"/usr/bin/codesign","kind":"exec","parent_executable":"/Library/PrivilegedHelperTools/com.adobe.ARMDC.SMJobBlessHelper","user_id":0,"working_directory":"/Users/someone"},"matches":[]}
+{"event":{"executable":"/usr/sbin/spctl","kind":"gatekeeper_user_override","path":"/Applications/Example.app/Contents/MacOS/Example"},"matches":["elastic:8154d01d-04d1-4695-bcbb-95a1bb606355"]}
+{"event":{"executable":"/usr/sbin/spctl","kind":"gatekeeper_user_override","path":"/opt/example/tool"},"matches":[]}
