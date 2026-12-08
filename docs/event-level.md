@@ -271,12 +271,12 @@ A sequence rule keyed by a process, or by the user of a file event, is not watch
 
 `immunity rules --over-log` evaluates the rules over the log on disk without the store and prints per rule its level and match count, along with how many starts a rule could not judge and which rules had starts not judged, never a command line. A rule judges the events the evaluator reads once the build that carries the rule runs: events it read before an update that brought a rule are not judged by that rule, and no answer of `immunity matches` says so. `immunity rules --over-log` is how to ask the rules of this build about the whole log. `immunity matches` evaluates nothing: it reads the record the evaluator and a full check keep and gives every match with the event it matched, its arguments whole except for the secrets cut out of them, and for a high match the finding the core's own reading put it in. A match whose line has left the log is given with no event, and the answer says `gone`. The caller keeps its place in the record, which the core gives as text to pass back whole (see [reference.md](reference.md#immunity-matches)).
 
-The "As it happens" section of the page `immunity view` writes shows the rules watching now, the matches this week, any events lost in the last day and the rules that matched this week (with rules of a set that states no level grouped on their own). The chart of program starts in the last day and the "Attack techniques watched" matrix sit at the top of the summary page. The picture is drawn by the program from an invented Mac.
+The "As it happens" section of the page `immunity view` writes shows the rules watching now, the matches this week, any events lost in the last day and the rules that matched this week (with rules of a set that states no level grouped on their own). The chart of program starts in the last day and the "Attack techniques watched" matrix sit at the top of the summary page. The picture is the section as the program writes it for an invented Mac whose watcher runs.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="img/rules-dark.png">
-    <img src="img/rules-light.png" width="700" alt="The As it happens section of the page immunity view writes: 222 rules watching now (with 34 file events checked in the last day), 22 matches this week, and the four rules that matched this week (three with levels from SigmaHQ's rule set and one with no level stated from Elastic's behaviour rules)">
+    <img src="img/rules-light.png" width="700" alt="The As it happens section of the page immunity view writes: updated 4 seconds ago, 222 rules watching now (with 114 file events checked in the last day), 25 matches this week, and the five rules that matched this week, each with the level its authors gave it, its matches and whether it became a finding (four from SigmaHQ's rule set and one with no level stated from Elastic's behaviour rules)">
   </picture>
 </p>
 
