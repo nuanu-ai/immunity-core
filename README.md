@@ -96,14 +96,7 @@ Detection rules come from SigmaHQ and from Elastic's detection and behaviour rul
 
 ## Status
 
-Immunity Core is early, and so far it has been built and verified on one Mac. It is built and tested only on Apple Silicon with macOS. The collector rests on `eslogger`, which Apple does not promise as an interface; when a macOS update breaks it, [the status says so](docs/event-level.md#eslogger-is-not-a-promised-interface).
-
-Not built yet:
-
-- Grouping related findings into cases, and adding up weak rule matches
-- Vulnerability matching for installed software, Homebrew and server packages
-- A download of the core by itself, without the app
-- Stopping or suspending anything
+Immunity Core is in beta. It runs every day on the Macs of the team that builds it, on Apple Silicon with macOS, the only platform it is built and tested on.
 
 ## Read on
 
