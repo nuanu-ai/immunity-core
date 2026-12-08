@@ -2486,10 +2486,28 @@ impl Reader {
         now: i64,
         conclude: bool,
     ) -> rusqlite::Result<Option<Outcome>> {
+        self.write_as(tx, run_id, machine, now, WriteMode::One { conclude })
+    }
+
+    /// `write` in one of three modes: standalone (`One`), a non-final piece of a full check
+    /// (`Piece`) that concludes nothing even on a fresh store and hands counts and hits to `Drain`,
+    /// or the final piece of a full check (`Finish`) that concludes with the carried summary.
+    fn write_as(
+        &mut self,
+        tx: &Transaction,
+        run_id: &str,
+        machine: &str,
+        now: i64,
+        mut mode: WriteMode<'_>,
+    ) -> rusqlite::Result<Option<Outcome>> {
         if left(tx)? != self.base {
             return Ok(None);
         }
-        let conclude = conclude || state(tx)?.is_none();
+        let conclude = match &mode {
+            WriteMode::One { conclude } => *conclude || state(tx)?.is_none(),
+            WriteMode::Piece(_) => false,
+            WriteMode::Finish(_) => true,
+        };
         let awake = Awake::read(tx)?;
         let times: Vec<i64> = self.times.values().copied().collect();
         let dir = self.root.join(LOG);
@@ -2521,21 +2539,36 @@ impl Reader {
                     ..Left::default()
                 };
             }
-            // Nothing is taken as read.
+            // Nothing is taken as read; any earlier pieces of a full check stay written.
             Found::Failed(why, _) => {
                 out.state = FAILED;
                 out.failed = Some(why.clone());
                 put_failed(tx, now, why)?;
+                if let WriteMode::Finish(d) = &mode {
+                    tx.execute(
+                        "UPDATE event_level SET last_seq = ?1, version = COALESCE(?2, version),
+                             counted = ?3",
+                        params![
+                            d.last_seq.map(|s| s as i64),
+                            d.version.map(|v| v as i64),
+                            d.counted.as_deref(),
+                        ],
+                    )?;
+                }
                 put_cap(tx, &log_cap(&self.root))?;
             }
             Found::Read => {
                 let l = &self.left;
                 let b = &self.batch;
+                let version = match &mode {
+                    WriteMode::Finish(d) => b.version.or(d.version),
+                    _ => b.version,
+                };
                 let (state, said, kept) = judge(&dir, self.installed_at, &times, now, &awake);
                 out.state = state;
                 let seqs = (
                     l.last_seq.map(|s| s as i64),
-                    b.version.map(|v| v as i64),
+                    version.map(|v| v as i64),
                     l.counted.as_deref(),
                 );
                 // The level's row is there before any row of the record, which keeps in it the
@@ -2554,7 +2587,24 @@ impl Reader {
                 }
                 // Whether each kind of file event is collected is part of the conclusion: a write
                 // that concludes nothing leaves it as the last conclusion did.
-                put_file_kinds(tx, &self.collects, &l.file_seq, conclude)?;
+                for (k, kind) in FILE_KINDS.iter().enumerate() {
+                    let c = &self.collects.0[k];
+                    tx.execute(
+                        "INSERT INTO event_files (kind, collected, why, last_seq)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT (kind) DO UPDATE SET
+                             collected = CASE WHEN ?5 THEN excluded.collected ELSE collected END,
+                             why = CASE WHEN ?5 THEN excluded.why ELSE why END,
+                             last_seq = excluded.last_seq",
+                        params![
+                            kind,
+                            c.is_ok(),
+                            c.as_ref().err().map(|e| e.why),
+                            l.file_seq[k].map(|s| s as i64),
+                            conclude,
+                        ],
+                    )?;
+                }
                 if conclude || l.arrivals != self.base.arrivals {
                     put_arrivals(tx, &l.arrivals)?;
                 }
@@ -2568,34 +2618,74 @@ impl Reader {
                 }
             }
         }
+        let at = Write {
+            run_id,
+            machine,
+            now,
+            root: &self.root,
+        };
         // What was read, and the files let go, whether the look found the log or no collector.
         if matches!(self.found, Found::Read | Found::NotInstalled) {
-            let b = &self.batch;
-            let (files, _) = put_files(tx, &left(tx)?.files, &self.left.files, &b.gone)?;
-            put_counts(
-                tx,
-                now,
-                (&b.tally, &b.file_tally, b.shadowed, &b.lacked, &b.parents),
-            )?;
-            // The gone mark is below every row this write records.
-            if b.went {
-                give_gone(tx)?;
+            let (files, removed) =
+                put_files(tx, &self.base.files, &self.left.files, &self.batch.gone)?;
+            match &mut mode {
+                WriteMode::One { .. } => {
+                    let b = &self.batch;
+                    put_counts(
+                        tx,
+                        now,
+                        (&b.tally, &b.file_tally, b.shadowed, &b.lacked, &b.parents),
+                    )?;
+                    // The gone mark is below every row this write records.
+                    if b.went {
+                        give_gone(tx)?;
+                    }
+                    out.opened = record(tx, &at, &b.matched, &files)?;
+                    out.starts = b.tally.starts;
+                    // Every row of the record, the starts not judged among them: a change of the answer.
+                    out.matches = b.matched.order.len();
+                }
+                WriteMode::Piece(d) | WriteMode::Finish(d) => {
+                    d.removed_seq = d.removed_seq.max(removed);
+                    // The gone mark is below every row this write records.
+                    if self.batch.went {
+                        d.removed_seq = d.removed_seq.max(give_gone(tx)?);
+                    }
+                    insert_order(tx, &self.batch.matched, &files, None, &mut d.seq_numbers)?;
+                    d.take(&self.left, std::mem::take(&mut self.batch));
+                }
             }
-            let at = Write {
-                run_id,
-                machine,
-                now,
-                root: &self.root,
-            };
-            out.opened = record(tx, &at, &b.matched, &files)?;
-            out.starts = b.tally.starts;
-            // Every row of the record, the starts not judged among them: a change of the answer.
-            out.matches = b.matched.order.len();
             for (name, id) in files {
                 self.left.files.get_mut(&name).expect("written from it").id = id;
             }
         }
-        tx.execute("UPDATE event_level SET evaluated_at = ?1", [now])?;
+        if let WriteMode::Finish(d) = &mode {
+            put_counts(
+                tx,
+                now,
+                (&d.tally, &d.file_tally, d.shadowed, &d.lacked, &d.parents),
+            )?;
+            let (opened, went) = record_rules(tx, &at, &d.rules)?;
+            for (rule, finding) in &went {
+                tx.execute(
+                    "UPDATE rule_line SET finding = ?1
+                     WHERE seq > ?2 AND rule = ?3 AND not_judged IS NULL",
+                    params![finding, d.start_seq, rule],
+                )?;
+            }
+            record_evidence(tx, &at, &d.rules, &went, &d.seq_numbers)?;
+            out.opened = opened;
+            out.starts = d.tally.starts;
+            out.matches = d.matches;
+        }
+        let removed_seq = match &mode {
+            WriteMode::Finish(d) => d.removed_seq,
+            _ => 0,
+        };
+        tx.execute(
+            "UPDATE event_level SET evaluated_at = ?1, removed_seq = MAX(removed_seq, ?2)",
+            params![now, removed_seq],
+        )?;
         if let Some(id) = self.evaluator {
             tx.execute(
                 "UPDATE event_level SET evaluator = ?1, evaluator_at_end = ?2, evaluator_at = ?3",
@@ -2641,32 +2731,16 @@ impl Reader {
     }
 }
 
-/// Writes each file-event kind's `last_seq`, and with `conclude` whether it is collected.
-fn put_file_kinds(
-    tx: &Transaction,
-    collects: &FileCollects,
-    file_seq: &[Option<u64>; FILE_KINDS.len()],
-    conclude: bool,
-) -> rusqlite::Result<()> {
-    for (k, kind) in FILE_KINDS.iter().enumerate() {
-        let c = &collects.0[k];
-        tx.execute(
-            "INSERT INTO event_files (kind, collected, why, last_seq)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (kind) DO UPDATE SET
-                 collected = CASE WHEN ?5 THEN excluded.collected ELSE collected END,
-                 why = CASE WHEN ?5 THEN excluded.why ELSE why END,
-                 last_seq = excluded.last_seq",
-            params![
-                kind,
-                c.is_ok(),
-                c.as_ref().err().map(|e| e.why),
-                file_seq[k].map(|s| s as i64),
-                conclude,
-            ],
-        )?;
-    }
-    Ok(())
+/// How `Reader::write_as` writes a batch.
+enum WriteMode<'a> {
+    /// One standalone write, concluding when `conclude` is true or the store holds no conclusion.
+    One { conclude: bool },
+    /// A non-final piece of a full check: concludes nothing even on a fresh store and hands counts
+    /// and rule hits to the running summary.
+    Piece(&'a mut Drain),
+    /// The final piece of a full check after earlier `Piece` writes: concludes with the running
+    /// summary merged with this piece.
+    Finish(&'a mut Drain),
 }
 
 /// Writes how far each log file was read, from `stored` to `now`: a file that left, or that is
@@ -3133,26 +3207,39 @@ fn add_file_tally(dst: &mut FileTally, src: &FileTally) {
 }
 
 /// Running summary of batches drained inside one full check (`read_with_budget`), kept small
-/// regardless of log length: running counts, per-rule match counts with at most the first and
-/// latest `EVIDENCE` occurrences of raising rules, and the `rule_line.seq` numbers of those kept
-/// sequence occurrences.
+/// regardless of log length: running counts, `event_level` running columns from the last flushed
+/// piece, per-rule match counts with at most the first and latest `EVIDENCE` occurrences of
+/// raising rules, and the `rule_line.seq` numbers of those kept sequence occurrences.
 #[derive(Default)]
 struct Drain {
+    start_seq: i64,
     tally: Tally,
     file_tally: FileTally,
     lacked: Lacked,
     parents: Parents,
     shadowed: i64,
+    last_seq: Option<u64>,
     version: Option<u64>,
+    counted: Option<String>,
     rules: BTreeMap<&'static str, Hits>,
     seq_numbers: BTreeMap<(String, u64, &'static str), i64>,
     matches: usize,
     removed_seq: i64,
-    flushed: bool,
 }
 
 impl Drain {
-    fn take(&mut self, b: Batch) {
+    fn start(tx: &Transaction) -> rusqlite::Result<Drain> {
+        let start_seq: i64 =
+            tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM rule_line", [], |row| {
+                row.get(0)
+            })?;
+        Ok(Drain {
+            start_seq,
+            ..Drain::default()
+        })
+    }
+
+    fn take(&mut self, left: &Left, b: Batch) {
         add_tally(&mut self.tally, &b.tally);
         add_file_tally(&mut self.file_tally, &b.file_tally);
         for (d, s) in self.lacked.0.iter_mut().zip(b.lacked.0) {
@@ -3162,7 +3249,9 @@ impl Drain {
             *d += s;
         }
         self.shadowed += b.shadowed;
+        self.last_seq = left.last_seq;
         self.version = b.version.or(self.version);
+        self.counted.clone_from(&left.counted);
         self.matches += b.matched.order.len();
         for (id, hits) in b.matched.rules {
             let entry = self.rules.entry(id).or_insert(Hits {
@@ -3194,36 +3283,6 @@ impl Drain {
         }
         self.seq_numbers
             .retain(|(f, off, r), _| keep.contains(&(f.as_str(), *off, *r)));
-        self.flushed = true;
-    }
-
-    fn write_summary(
-        &self,
-        tx: &Transaction,
-        at: &Write,
-        start_seq: i64,
-    ) -> rusqlite::Result<usize> {
-        put_counts(
-            tx,
-            at.now,
-            (
-                &self.tally,
-                &self.file_tally,
-                self.shadowed,
-                &self.lacked,
-                &self.parents,
-            ),
-        )?;
-        let (opened, went) = record_rules(tx, at, &self.rules)?;
-        for (rule, finding) in &went {
-            tx.execute(
-                "UPDATE rule_line SET finding = ?1
-                 WHERE seq > ?2 AND rule = ?3 AND not_judged IS NULL",
-                params![finding, start_seq, rule],
-            )?;
-        }
-        record_evidence(tx, at, &self.rules, &went, &self.seq_numbers)?;
-        Ok(opened)
     }
 }
 
@@ -3265,128 +3324,31 @@ fn read_with_budget(
 ) -> rusqlite::Result<Outcome> {
     let mut r = Reader::load(tx, root)?;
     r.rules = rules;
-    let start_seq: i64 =
-        tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM rule_line", [], |row| {
-            row.get(0)
-        })?;
-    let mut drain = Drain::default();
+    let mut drain: Option<Drain> = None;
     loop {
         r.relist(now, budget, |_, _| {});
         observe(r.batch.charge());
-        if matches!(r.found, Found::Read | Found::NotInstalled) {
-            let (files, removed) = put_files(tx, &r.base.files, &r.left.files, &r.batch.gone)?;
-            drain.removed_seq = drain.removed_seq.max(removed);
-            if r.batch.went {
-                drain.removed_seq = drain.removed_seq.max(give_gone(tx)?);
+        if r.more() {
+            let d = match &mut drain {
+                Some(d) => d,
+                None => drain.insert(Drain::start(tx)?),
+            };
+            let _ = r.write_as(tx, run_id, machine, now, WriteMode::Piece(d))?;
+            r.wrote();
+            if state(tx)?.is_none() {
+                r.base.last_seq = None;
+                r.base.counted = None;
             }
-            insert_order(tx, &r.batch.matched, &files, None, &mut drain.seq_numbers)?;
-            for (name, id) in files {
-                r.left.files.get_mut(&name).expect("written from it").id = id;
-            }
-            drain.take(std::mem::take(&mut r.batch));
-            r.base = r.left.clone();
-            r.concluded = true;
-        }
-        if !r.more() {
-            break;
+        } else {
+            let mode = match &mut drain {
+                Some(d) => WriteMode::Finish(d),
+                None => WriteMode::One { conclude: true },
+            };
+            let out = r.write_as(tx, run_id, machine, now, mode)?;
+            // The frontier was read in this transaction, which holds the write lock.
+            return Ok(out.unwrap_or_default());
         }
     }
-    let awake = Awake::read(tx)?;
-    let times: Vec<i64> = r.times.values().copied().collect();
-    let dir = r.root.join(LOG);
-    let at = Write {
-        run_id,
-        machine,
-        now,
-        root: &r.root,
-    };
-    let mut out = Outcome {
-        caught_up: r.caught_up(),
-        starts: drain.tally.starts,
-        matches: drain.matches,
-        ..Outcome::default()
-    };
-    match &r.found {
-        Found::NotLooked => return Ok(out),
-        Found::NotInstalled => {
-            out.state = NOT_INSTALLED;
-            put_awake(tx, None)?;
-            put_level(
-                tx,
-                now,
-                NOT_INSTALLED,
-                None,
-                (None, None),
-                (None, None, None),
-            )?;
-            for table in ["event_files", "event_arrival", "event_marks", "event_cap"] {
-                tx.execute(&format!("DELETE FROM {table}"), [])?;
-            }
-            out.opened = drain.write_summary(tx, &at, start_seq)?;
-        }
-        Found::Failed(why, _) => {
-            out.state = FAILED;
-            out.failed = Some(why.clone());
-            put_failed(tx, now, why)?;
-            if drain.flushed {
-                let l = &r.base;
-                tx.execute(
-                    "UPDATE event_level SET last_seq = ?1, version = COALESCE(?2, version),
-                         counted = ?3",
-                    params![
-                        l.last_seq.map(|s| s as i64),
-                        drain.version.map(|v| v as i64),
-                        l.counted.as_deref(),
-                    ],
-                )?;
-                put_file_kinds(tx, &r.collects, &l.file_seq, false)?;
-                put_arrivals(tx, &l.arrivals)?;
-                tx.execute(
-                    "INSERT INTO event_marks (id, pending) VALUES (1, ?1)
-                     ON CONFLICT (id) DO UPDATE SET pending = excluded.pending",
-                    [l.pending as i64],
-                )?;
-                out.opened = drain.write_summary(tx, &at, start_seq)?;
-            }
-            put_cap(tx, &log_cap(&r.root))?;
-        }
-        Found::Read => {
-            let l = &r.base;
-            let (state, said, kept) = judge(&dir, r.installed_at, &times, now, &awake);
-            out.state = state;
-            let seqs = (
-                l.last_seq.map(|s| s as i64),
-                drain.version.map(|v| v as i64),
-                l.counted.as_deref(),
-            );
-            put_awake(tx, kept.as_ref())?;
-            let said = said.as_ref().map(|(by, s)| (*by, s.as_str()));
-            let written = times.iter().copied().max();
-            put_level(tx, now, state, written, said.unzip(), seqs)?;
-            put_file_kinds(tx, &r.collects, &l.file_seq, true)?;
-            put_arrivals(tx, &l.arrivals)?;
-            tx.execute(
-                "INSERT INTO event_marks (id, pending) VALUES (1, ?1)
-                 ON CONFLICT (id) DO UPDATE SET pending = excluded.pending",
-                [l.pending as i64],
-            )?;
-            put_cap(tx, &log_cap(&r.root))?;
-            out.opened = drain.write_summary(tx, &at, start_seq)?;
-        }
-    }
-    tx.execute(
-        "UPDATE event_level SET evaluated_at = ?1, removed_seq = MAX(removed_seq, ?2)",
-        params![now, drain.removed_seq],
-    )?;
-    conclude_level(
-        tx,
-        machine,
-        run_id,
-        now,
-        &r.found,
-        r.collects.create_rename(),
-    )?;
-    Ok(out)
 }
 
 /// The cap of the log under `root`, in bytes, as the installed tidy job is given it: the fourth

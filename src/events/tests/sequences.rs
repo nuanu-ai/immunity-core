@@ -54,7 +54,7 @@ fn reader(conn: &Connection, root: &Path, rules: &'static Rules) -> Reader {
 /// One reading of every whole line, written.
 fn whole(conn: &mut Connection, root: &Path, rules: &'static Rules) {
     let mut r = reader(conn, root, rules);
-    loop {
+    for _ in 0..32 {
         r.relist(NOW, u64::MAX, |_, _| {});
         let more = r.more();
         assert!(write(conn, &mut r, !more, true));
@@ -62,6 +62,7 @@ fn whole(conn: &mut Connection, root: &Path, rules: &'static Rules) {
             return;
         }
     }
+    panic!("reader did not finish within 32 passes");
 }
 
 /// Every row of the record, each with its earlier events: the file and offset of its line, the
@@ -1002,19 +1003,20 @@ fn stopped_then_read_again(
     let (dir, root, mut conn) = store(tag);
     logged(&root, committed);
     let mut r = reader(&conn, &root, rules);
-    loop {
+    for step in 0..32 {
         r.relist(NOW, u64::MAX, |_, _| {});
         let more = r.more();
         assert!(write(&mut conn, &mut r, !more, true));
         if !more {
             break;
         }
+        assert!(step < 31, "reader did not finish");
     }
     logged(&root, then);
     let path = root.join(LOG).join(file(0, 0));
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
     let mut stopped = false;
-    loop {
+    for step in 0..32 {
         r.relist(NOW, u64::MAX, |_, _| {});
         if matches!(r.found, Found::Failed(..)) {
             stopped = true;
@@ -1026,10 +1028,11 @@ fn stopped_then_read_again(
         if !more {
             break;
         }
+        assert!(step < 31, "reader did not finish");
     }
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(stopped, "{:?}", r.found);
-    loop {
+    for step in 0..32 {
         r.relist(NOW, u64::MAX, |_, _| {});
         assert!(matches!(r.found, Found::Read), "{:?}", r.found);
         let more = r.more();
@@ -1037,6 +1040,7 @@ fn stopped_then_read_again(
         if !more {
             break;
         }
+        assert!(step < 31, "reader did not finish");
     }
     (dir, conn, rules)
 }

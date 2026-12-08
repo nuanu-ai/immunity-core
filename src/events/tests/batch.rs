@@ -836,3 +836,243 @@ fn read_on_counts_the_batch_allowance_from_the_last_write_and_drop_file_releases
     assert_eq!(r.batch.matched.bytes, 0);
     assert!(r.batch.charge() < charge_before_drop);
 }
+
+#[test]
+fn a_multi_piece_check_does_not_overwrite_findings_of_earlier_rows() {
+    // Rows recorded before a multi-piece check keep their own finding id when the check raises
+    // a new finding for the same rule after the earlier finding was cleared.
+    let root = installed("batch-start-seq");
+    let f0 = named(0);
+    write_at(&root, &f0, &high(1), NOW - 300);
+    let (_dir, mut conn) = fresh("batch-start-seq-store");
+    reading(&mut conn, &root, NOW - 250);
+    let old_finding: String = conn
+        .query_row("SELECT finding FROM rule_line WHERE seq = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    conn.execute(
+        "UPDATE finding SET state = 'cleared' WHERE id = ?1",
+        [&old_finding],
+    )
+    .unwrap();
+
+    let mut more = String::new();
+    for seq in 2..=12u64 {
+        more.push_str(&high(seq));
+    }
+    write_at(&root, &f0, &more, NOW - 100);
+    let mut pieces = 0usize;
+    let tx = conn.transaction().unwrap();
+    let out = read_with_budget(
+        &tx,
+        "events-2",
+        "machine:mac",
+        &root,
+        NOW,
+        Rules::shipped(),
+        1_024,
+        |_| {
+            pieces += 1;
+            assert!(pieces <= 32);
+        },
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert!(pieces >= 3, "expected multiple pieces, got {pieces}");
+    assert_eq!(out.opened, 1);
+
+    let first_row_finding: String = conn
+        .query_row("SELECT finding FROM rule_line WHERE seq = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let new_finding: String = conn
+        .query_row("SELECT finding FROM rule_line WHERE seq = 2", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(first_row_finding, old_finding);
+    assert_ne!(new_finding, old_finding);
+}
+
+#[test]
+fn a_fresh_multi_piece_check_keeps_earlier_version_and_removed_seq_at_conclusion() {
+    // On a fresh store with no `event_level` row during non-final pieces, the conclusion keeps
+    // `version` from an earlier piece when the final piece has only file events, and keeps
+    // `removed_seq` when a file read in an earlier piece leaves before a later non-final piece.
+    let root = installed("batch-fresh-level-cols");
+    let f0 = named(0);
+    let f1 = named(1);
+    let f2 = named(2);
+    let mut s0 = String::new();
+    for seq in 1..=6u64 {
+        s0.push_str(&high(seq));
+    }
+    write_at(&root, &f0, &s0, NOW - 300);
+    let mut s1 = String::new();
+    for seq in 7..=10u64 {
+        s1.push_str(&high(seq));
+    }
+    write_at(&root, &f1, &s1, NOW - 200);
+    write_at(
+        &root,
+        &f2,
+        &(created(1, "/Users/example/a") + "\n"),
+        NOW - 100,
+    );
+
+    let (_dir, mut conn) = fresh("batch-fresh-level-cols-store");
+    let tx = conn.transaction().unwrap();
+    crate::store::put_entity(&tx, "machine:mac").unwrap();
+    let p0 = root.join(LOG).join(&f0);
+    let mut pieces = 0usize;
+    let out = read_with_budget(
+        &tx,
+        "events-1",
+        "machine:mac",
+        &root,
+        NOW,
+        Rules::shipped(),
+        1_024,
+        |_| {
+            pieces += 1;
+            assert!(pieces <= 32);
+            if pieces == 1 {
+                // Remove f0 before piece 2 while later pieces still remain, before `event_level`
+                // exists in the store.
+                std::fs::remove_file(&p0).unwrap();
+            }
+        },
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert!(pieces >= 4, "expected at least 4 pieces, got {pieces}");
+    assert_eq!(out.state, RUNNING);
+
+    let (version, removed_seq): (Option<i64>, i64) = conn
+        .query_row(
+            "SELECT version, removed_seq FROM event_level WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(version, Some(10));
+    assert!(
+        removed_seq > 0,
+        "expected removed_seq > 0, got {removed_seq}"
+    );
+}
+
+#[test]
+fn a_fresh_multi_piece_check_that_fails_late_keeps_earlier_level_frontier() {
+    // On a fresh store, when an earlier file is written in pieces and a later file fails, the
+    // failed conclusion still records the earlier pieces' `last_seq`, `version`, and `counted`.
+    let root = installed("batch-fresh-fail-cols");
+    let mut f0 = String::new();
+    for seq in 1..=6u64 {
+        f0.push_str(&high(seq));
+    }
+    write_at(&root, &named(0), &f0, NOW - 300);
+    write_at(
+        &root,
+        &named(1),
+        "{\"schema_version\":2,\"seq_num\":99}\n",
+        NOW - 200,
+    );
+    let note = format!(
+        "{} exec-20261003T230013-20261003T230000.jsonl 128 cap\n",
+        NOW - 500
+    );
+    std::fs::write(root.join(LOG).join(REMOVED), note).unwrap();
+
+    let (_dir, mut conn) = fresh("batch-fresh-fail-cols-store");
+    let tx = conn.transaction().unwrap();
+    crate::store::put_entity(&tx, "machine:mac").unwrap();
+    let mut pieces = 0usize;
+    let out = read_with_budget(
+        &tx,
+        "events-1",
+        "machine:mac",
+        &root,
+        NOW,
+        Rules::shipped(),
+        1_024,
+        |_| {
+            pieces += 1;
+            assert!(pieces <= 32);
+        },
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(out.state, FAILED);
+    assert!(pieces >= 3, "expected multiple pieces, got {pieces}");
+
+    let (last_seq, version, counted): (Option<i64>, Option<i64>, Option<String>) = conn
+        .query_row(
+            "SELECT last_seq, version, counted FROM event_level WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(last_seq, Some(6));
+    assert_eq!(version, Some(10));
+    assert!(counted.is_some());
+}
+
+#[test]
+fn a_multi_piece_check_and_replay_sum_file_event_losses_and_unknown_gaps() {
+    // Draining a log in multiple pieces sums file-event sequence gaps (`lost`) and restarts
+    // (`unknown_gaps`) across pieces identically to a single-piece pass, in both a full check
+    // and `immunity rules --over-log`.
+    let root = installed("batch-file-tally-sum");
+    let mut text = String::new();
+    text.push_str(&(created(1, "/Users/example/a") + "\n"));
+    text.push_str(&(created(4, "/Users/example/b") + "\n"));
+    text.push_str(&(created(1, "/Users/example/c") + "\n"));
+    for seq in 1..=6u64 {
+        text.push_str(&plain(seq));
+    }
+    text.push_str(&(created(5, "/Users/example/d") + "\n"));
+    text.push_str(&(created(1, "/Users/example/e") + "\n"));
+    write_at(&root, &named(0), &text, NOW - 100);
+
+    let (_dir, mut conn) = fresh("batch-file-tally-sum-store");
+    let mut pieces = 0usize;
+    let tx = conn.transaction().unwrap();
+    crate::store::put_entity(&tx, "machine:mac").unwrap();
+    read_with_budget(
+        &tx,
+        "events-1",
+        "machine:mac",
+        &root,
+        NOW,
+        Rules::shipped(),
+        1_024,
+        |_| {
+            pieces += 1;
+            assert!(pieces <= 32);
+        },
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert!(pieces >= 3, "expected multiple pieces, got {pieces}");
+    let checked = counted_between(&[0; TOTALS], &totals(&conn).unwrap()).file_tally;
+    assert_eq!(checked.files, 5);
+    assert_eq!(checked.lost, 5);
+    assert_eq!(checked.unknown_gaps, 2);
+
+    let mut replay_pieces = 0usize;
+    let Replay::Read { file_tally, .. } =
+        replay_with_budget(&root, NOW, Rules::shipped(), 1_024, |_| {
+            replay_pieces += 1;
+            assert!(replay_pieces <= 32);
+        })
+    else {
+        panic!("expected Replay::Read");
+    };
+    assert!(replay_pieces >= 3);
+    assert_eq!(file_tally.files, 5);
+    assert_eq!(file_tally.lost, 5);
+    assert_eq!(file_tally.unknown_gaps, 2);
+}
