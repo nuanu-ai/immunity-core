@@ -21,7 +21,9 @@
 //!   own, so outer stops (Ctrl-C, launchd stopping a job, the watcher stopping a background
 //!   check) reach the tool and anything it started.
 //! - Answered means exited and read to the end: `Answered` is returned only after the tool
-//!   has exited and every captured output stream has reached end of file inside the limit.
+//!   has exited and every captured output stream has reached end of file. Each turn of the
+//!   wait looks for that before it looks at the clock, so a whole answer that lands as the
+//!   limit runs out still counts.
 //!   An output only empty for the moment (`WouldBlock`) is never end of file. If the tool
 //!   exited while something still holds an output open until the limit runs out, the result
 //!   is `Failed::TimedOut` with `output_held_open: true`, never `Answered` with a prefix.
@@ -1094,13 +1096,13 @@ mod tests {
     }
 
     /// Creates a FIFO-backed `PipeWatch` and a script that starts a short-lived background child
-    /// holding stdout and the FIFO open for 1.5 s (self-ending), waits until it is ready, then
+    /// holding stdout and the FIFO open for 4 s (self-ending, well past the 1 s limits of the tests that use it, so a slow machine does not change what they see), waits until it is ready, then
     /// runs `tail`.
     fn held_script(dir: &Path, name: &str, tail: &str) -> (PathBuf, PipeWatch) {
         let pipe = PipeWatch::new(dir.join(format!("{name}.fifo")));
         let ready = dir.join(format!("{name}.ready"));
         let body = format!(
-            "(exec 3>'{}'; printf 'R' >&3; : > '{}'; exec /bin/sleep 1.5) &\n\
+            "(exec 3>'{}'; printf 'R' >&3; : > '{}'; exec /bin/sleep 4) &\n\
              while [ ! -f '{}' ]; do /bin/sleep 0.01; done\n\
              {tail}",
             pipe.path().display(),
@@ -1398,7 +1400,7 @@ mod tests {
             "{err}"
         );
         assert!(start.elapsed() < limit + END_MARGIN);
-        pipe.expect_eof(Duration::from_secs(4));
+        pipe.expect_eof(Duration::from_secs(10));
 
         // By contrast, a wrapper that hands the rest of stdout to a child that finishes within
         // the limit returns the complete output from both.
@@ -1557,11 +1559,17 @@ mod tests {
         pipe.expect_eof(Duration::from_secs(3));
 
         // Consumer's own store error wins even when the tool has already failed on stderr cap.
-        // The FIFO EOF proves the supervisor stopped the tool before the consumer returns.
+        // The tool floods only once the consumer has read its record (the `go` file), and the
+        // FIFO EOF proves the supervisor stopped the tool before the consumer returns.
+        let go = dir.join("both-fail.go");
         let (both_fail, mut both_pipe) = watched_script(
             &dir,
             "both-fail",
-            "printf 'rec1'; /usr/bin/head -c 262144 /dev/zero >&2; exec /bin/sleep 5",
+            &format!(
+                "printf 'rec1'; while [ ! -f '{}' ]; do /bin/sleep 0.01; done; \
+                 /usr/bin/head -c 262144 /dev/zero >&2; exec /bin/sleep 5",
+                go.display()
+            ),
         );
         let err = Run::new(&both_fail, Duration::from_secs(5))
             .stderr(4096)
@@ -1569,6 +1577,7 @@ mod tests {
                 let mut b = [0u8; 4];
                 r.read_exact(&mut b).unwrap();
                 assert_eq!(&b, b"rec1");
+                std::fs::write(&go, b"").unwrap();
                 both_pipe.expect_eof(Duration::from_secs(3));
                 // Consumer hits its own store error without calling read() again.
                 Err("store error")
@@ -1633,7 +1642,7 @@ mod tests {
                 .unwrap_err(),
         );
         assert_timed_out(&f, limit, true);
-        held_pipe.expect_eof(Duration::from_secs(4));
+        held_pipe.expect_eof(Duration::from_secs(10));
 
         // After stdout EOF, a tool that keeps running or leaves stderr open past `limit` is ended.
         let (after_eof, mut after_pipe) = watched_script(
@@ -1665,7 +1674,7 @@ mod tests {
                 .unwrap_err(),
         );
         assert_timed_out(&f, limit, true);
-        err_pipe.expect_eof(Duration::from_secs(4));
+        err_pipe.expect_eof(Duration::from_secs(10));
     }
 
     #[test]

@@ -1054,7 +1054,7 @@ mod tests {
 
         // Exiting while a child still holds stdout open past the limit fails instead of
         // returning a partial parse.
-        let holder = stand_in(&dir, "git-holder", "/bin/sleep 1.5 &");
+        let holder = stand_in(&dir, "git-holder", "/bin/sleep 4 &");
         let runner = Git::with_limit(Ok(holder), Parsed::default(), Duration::from_secs(1));
         let res = config(&file, &dir, &[&dir], &[], &runner);
         match res {
