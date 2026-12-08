@@ -1,9 +1,11 @@
 # The layers of the code under src/, lowest first. scripts/lint.sh reads this file.
 #
 # A module uses modules of its own layer and of the layers below it. A use of a module of a
-# layer above is refused, unless the pair is listed under "up" at the end: those are the uses
-# that existed when the rule was made. That list only shrinks. A pair on it that is no longer
-# in the code is taken off, and a new module is put in a layer in the change that adds it.
+# layer above is refused, unless the pair is listed under "up" at the end with the number of
+# places it stands at: those are the uses that existed when the rule was made. The list and its
+# numbers only shrink. A listed pair at one more place is refused. When a pair stands at fewer
+# places its number is lowered, and when it is no longer in the code its line is taken off. A
+# new module is put in a layer in the change that adds it.
 #
 # A module is a file or a folder directly under src/. What main.rs itself defines is the
 # module `main`. Tests are left out: a test may use anything.
@@ -36,83 +38,84 @@ layer text: usage view
 # The commands, the watcher and the background checks: what runs the rest.
 layer commands: background evaluator machine main program project service watch
 
-# The uses of a layer above that existed when the rule was made, as `up <module> <uses>`.
-up answer main
-up answer text
-up covered main
-up covered pages
-up covered project
-up covered view
-up covered watch
-up events covered
-up events service
-up events status
-up events view
-up events watch
-up findings covered
-up findings known
-up findings view
-up headline lists
-up headline overview
-up headline watch
-up integrity events
-up integrity findings
-up integrity known
-up integrity matches
-up integrity view
-up known main
-up known text
-up look main
-up matches lists
-up matches main
-up matches watch
-up osv background
-up outcome answer
-up outcome main
-up outcome watch
-up overview main
-up overview watch
-up owner machine
-up owner view
-up pages watch
-up plist watched
-up processes findings
-up resolver servers
-up screen known
-up screen view
-up secrets view
-up sigma known
-up sigma matches
-up sigma view
-up status main
-up status service
-up status view
-up status watch
-up store agent_folders
-up store autorun
-up store baseline
-up store covered
-up store events
-up store findings
-up store guarded
-up store main
-up store osv
-up store processes
-up store tailnet
-up store verdict
-up store view
-up store vulnerabilities
-up store watch
-up store watched
-up sweep view
-up text main
-up verdict answer
-up verdict covered
-up verdict known
-up verdict main
-up verdict matches
-up vulnerabilities covered
-up vulnerabilities known
-up vulnerabilities main
-up vulnerabilities status
-up vulnerabilities view
+# The uses of a layer above that existed when the rule was made, as
+# `up <module> <uses> <places>`.
+up answer main 3
+up answer text 1
+up covered main 1
+up covered pages 1
+up covered project 2
+up covered view 1
+up covered watch 2
+up events covered 4
+up events service 1
+up events status 1
+up events view 4
+up events watch 2
+up findings covered 1
+up findings known 3
+up findings view 2
+up headline lists 3
+up headline overview 4
+up headline watch 14
+up integrity events 1
+up integrity findings 2
+up integrity known 2
+up integrity matches 2
+up integrity view 2
+up known main 2
+up known text 1
+up look main 3
+up matches lists 1
+up matches main 7
+up matches watch 3
+up osv background 1
+up outcome answer 1
+up outcome main 2
+up outcome watch 1
+up overview main 1
+up overview watch 19
+up owner machine 2
+up owner view 2
+up pages watch 1
+up plist watched 1
+up processes findings 2
+up resolver servers 2
+up screen known 3
+up screen view 1
+up secrets view 4
+up sigma known 1
+up sigma matches 2
+up sigma view 1
+up status main 5
+up status service 2
+up status view 1
+up status watch 7
+up store agent_folders 1
+up store autorun 1
+up store baseline 5
+up store covered 2
+up store events 4
+up store findings 4
+up store guarded 1
+up store main 6
+up store osv 1
+up store processes 3
+up store tailnet 1
+up store verdict 1
+up store view 1
+up store vulnerabilities 1
+up store watch 2
+up store watched 1
+up sweep view 1
+up text main 1
+up verdict answer 2
+up verdict covered 1
+up verdict known 1
+up verdict main 3
+up verdict matches 1
+up vulnerabilities covered 13
+up vulnerabilities known 1
+up vulnerabilities main 1
+up vulnerabilities status 1
+up vulnerabilities view 6

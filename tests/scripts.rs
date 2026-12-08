@@ -404,32 +404,110 @@ fn a_use_in_a_crate_group_over_several_lines_or_of_what_main_defines_is_read_as_
     );
 }
 
+/// What scripts/lint.sh says when only the layers are not kept, with these lines of the rule.
+fn layers_not_kept(lines: &str) -> (bool, String) {
+    (
+        false,
+        format!("lint: the layers of scripts/layers.txt are not kept: {lines}\n"),
+    )
+}
+
 #[test]
-fn a_listed_use_of_a_layer_above_no_longer_in_the_code_fails_the_lint_until_its_line_is_taken_off()
-{
+fn a_listed_use_of_a_layer_above_stands_at_exactly_its_number_of_places_or_the_lint_fails() {
     let t = Tools::new("layers-listed");
     t.checkout();
     let layers = std::fs::read_to_string(t.0.join("scripts/layers.txt")).unwrap();
     let at = layers.lines().count() + 1;
-    t.put("scripts/layers.txt", &format!("{layers}up open watch\n"));
+    t.put("scripts/layers.txt", &format!("{layers}up open watch 2\n"));
+    let two = "fn up() {\n    crate::watch::run();\n    super::super::watch::run();\n}\n";
+    t.put("src/open/extra.rs", two);
+    assert_eq!(t.lint(), (true, String::new()));
+
+    // One more place is refused, naming the line of the list, both numbers and every place.
+    t.put(
+        "src/open/other.rs",
+        "fn new() {\n    crate::watch::run();\n}\n",
+    );
+    assert_eq!(
+        t.lint(),
+        layers_not_kept(&format!(
+            "scripts/layers.txt:{at}: open watch is listed at 2 places and stands at 3, one of \
+             them new: src/open/extra.rs:2 src/open/extra.rs:3 src/open/other.rs:2"
+        ))
+    );
+
+    // One place fewer is refused until the number is lowered.
+    t.git(&["rm", "-qf", "src/open/other.rs"]);
     t.put(
         "src/open/extra.rs",
         "fn up() {\n    crate::watch::run();\n}\n",
     );
+    assert_eq!(
+        t.lint(),
+        layers_not_kept(&format!(
+            "scripts/layers.txt:{at}: open watch is listed at 2 places and stands at 1: lower the \
+             number"
+        ))
+    );
+    t.put("scripts/layers.txt", &format!("{layers}up open watch 1\n"));
     assert_eq!(t.lint(), (true, String::new()));
 
+    // No place left is refused until the line is taken off.
     t.git(&["rm", "-qf", "src/open/extra.rs"]);
-    let (passed, said) = t.lint();
-    assert!(
-        !passed
-            && said.contains(&format!(
-                "scripts/layers.txt:{at}: the use of open watch is listed and is no longer in the code"
-            ))
-            && said.contains("take it off"),
-        "{said}"
+    assert_eq!(
+        t.lint(),
+        layers_not_kept(&format!(
+            "scripts/layers.txt:{at}: the use of open watch is listed and is no longer in the \
+             code, or is not of a layer above: take it off"
+        ))
     );
     t.put("scripts/layers.txt", &layers);
     assert_eq!(t.lint(), (true, String::new()));
+}
+
+#[test]
+fn a_chain_of_super_that_reaches_the_crate_is_read_as_a_use_and_a_shorter_one_is_not() {
+    let t = Tools::new("layers-super");
+    t.checkout();
+    // `icu` and `open` are in the lowest layer; `icu` is a file directly under src/, so one
+    // `super::` reaches the crate there, and two inside a module written in it. In a folder,
+    // `src/open/extra.rs`, two reach it. A shorter chain stays inside and is not read: were
+    // these read, they would be uses of `main`, a layer above.
+    let below = "fn a() {\n    super::sha256::digest();\n}\nmod inner {\n    fn b() {\n        \
+        super::helper();\n        super::super::sha256::digest();\n    }\n}\n\
+        use super::{sha256, spelling};\n";
+    t.put("src/icu.rs", below);
+    t.put(
+        "src/open/extra.rs",
+        "fn e() {\n    super::other();\n    super::super::sha256::digest();\n}\n",
+    );
+    assert_eq!(t.lint(), (true, String::new()));
+
+    // The same chains to modules of a layer above. After the inner module's closing `}` one
+    // `super::` reaches the crate again, a group is read as one from `crate::`, and what is no
+    // module is a use of `main`.
+    t.put(
+        "src/icu.rs",
+        "fn a() {\n    super::watch::run();\n}\nmod inner {\n    fn b() {\n        \
+         super::helper();\n        super::super::project::run();\n    }\n}\n\
+         fn c() {\n    super::service::run();\n}\nuse super::{sha256, machine};\n\
+         fn d() -> i64 {\n    super::now_secs()\n}\n",
+    );
+    t.put(
+        "src/open/extra.rs",
+        "fn e() {\n    super::other();\n    super::super::evaluator::run();\n}\n",
+    );
+    assert_eq!(
+        t.lint(),
+        layers_not_kept(
+            "src/icu.rs:2: icu (base) uses watch (commands), of a layer above its own\n\
+             src/icu.rs:7: icu (base) uses project (commands), of a layer above its own\n\
+             src/icu.rs:11: icu (base) uses service (commands), of a layer above its own\n\
+             src/icu.rs:13: icu (base) uses machine (commands), of a layer above its own\n\
+             src/icu.rs:15: icu (base) uses main (commands), of a layer above its own\n\
+             src/open/extra.rs:3: open (base) uses evaluator (commands), of a layer above its own"
+        )
+    );
 }
 
 #[test]
@@ -472,12 +550,17 @@ fn a_module_in_no_layer_or_twice_a_layer_of_no_module_a_stray_line_or_no_file_fa
         "{said}"
     );
 
-    t.put("scripts/layers.txt", &format!("{layers}uses open watch\n"));
-    let (passed, said) = t.lint();
-    assert!(
-        !passed && said.contains("neither a layer nor a listed use: uses open watch"),
-        "{said}"
-    );
+    // A listed use carries the number of places it stands at, one or more.
+    let at = layers.lines().count() + 1;
+    for stray in ["uses open watch 1", "up open watch", "up open watch 0"] {
+        t.put("scripts/layers.txt", &format!("{layers}{stray}\n"));
+        assert_eq!(
+            t.lint(),
+            layers_not_kept(&format!(
+                "scripts/layers.txt:{at}: neither a layer nor a listed use: {stray}"
+            ))
+        );
+    }
 
     // A file that is not there fails, and is not taken for nothing to check.
     t.git(&["rm", "-qf", "scripts/layers.txt"]);

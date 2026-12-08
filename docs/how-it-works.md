@@ -11,7 +11,7 @@ Immunity Core is one Rust binary, `immunity`, with SQLite compiled in, and an op
 
 The store is the sole seam between parts, so any part can be replaced by another writing the same facts.
 
-Inside the binary the modules under `src/` are named in seven layers, lowest first: helpers, the store, readers, rules, answers, text and commands (`scripts/layers.txt`). A module uses its own layer and the layers below. `scripts/lint.sh` refuses a new use of a layer above and a module in no layer; the uses of a layer above that exist today are listed in that file, and the list only shrinks.
+Inside the binary the modules under `src/` are named in seven layers, lowest first: helpers, the store, readers, rules, answers, text and commands (`scripts/layers.txt`). A module uses its own layer and the layers below. These layers rank the modules and set which way uses go; they add no interface and are unrelated to the external response layer. `scripts/lint.sh` refuses a new use of a layer above and a module in no layer. The uses of a layer above that exist today are listed in that file, each with the number of places it stands at, and the list and its numbers only shrink.
 
 The optional menu-bar app and the HTML pages written by `immunity view` draw solely from the contract messages and add no knowledge (`scripts/lint.sh` forbids store or internal status imports in page code). The app polls status and findings, notifies only on urgent findings, shows non-app answers with Take back, and opens the report ([reference.md](reference.md#commands)).
 
@@ -205,7 +205,7 @@ Where proven names, formats or rule sets exist, Immunity Core adopts them and wr
 | Attack techniques | MITRE ATT&CK Enterprise v20.1 | None |
 | Watched-techniques view | Elastic Security coverage, ATT&CK Navigator | Watched only, no matrix share, matches apart from findings |
 | Store migrations | Transactional steps, FK/schema checks, frozen steps (`SQLiteOpenHelper`, Room, GRDB); `meta` version (Chromium) | Pre-migration release-shape check; carried-data rules |
-| Layers of modules | Layer rules checked at every build (ArchUnit, import-linter, Bazel visibility); the breaks that exist frozen in a list that only shrinks (ArchUnit `FreezingArchRule`, PHPStan baseline) | The seven layers and each module's place; uses read by `awk` from `crate::` paths |
+| Layers of modules | Layer rules checked at every build (ArchUnit, import-linter, Bazel visibility); the breaks that exist frozen in a list that only shrinks (ArchUnit `FreezingArchRule`), each with its count (PHPStan baseline) | The seven layers and each module's place; uses read by `awk` from `crate::` and `super::` paths |
 | Severity and confidence | OCSF finding fields and levels | None |
 | Vulnerability answers | OpenVEX statuses | "No signs" apart from "known for certain" |
 | Vulnerability data | OSV schema, ecosystems, `IsVulnerable`; CISA KEV | None |
