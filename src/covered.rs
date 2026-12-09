@@ -908,9 +908,9 @@ pub struct Uncovered {
     pub scope: &'static str,
     pub cause: &'static Cause,
     pub count: usize,
-    /// When it is counted from: the last server check for servers not checked, the first
-    /// failed visit for servers that could not be opened, the last download of the list of
-    /// vulnerabilities, else the latest reading that found it.
+    /// When it is counted from: for servers not checked, the earliest of the latest visits of
+    /// the servers it counts; the first failed visit for servers that could not be opened; the
+    /// last download of the list of vulnerabilities; else the latest reading that found it.
     pub since: Option<i64>,
     /// What sources said of it, such as why a download failed, as every output shows it: put
     /// together from pieces each cut on its own (`secrets::said`), so what one source said never
@@ -1156,13 +1156,8 @@ pub(crate) fn not_covered_at_with(
     let place = |s: &str| findings::place(s, mac.as_ref());
     let mut out = Vec::new();
 
-    // Servers: those the last server check did not finish on, and apart, those it could not
-    // open, each with its reason.
-    let last_sweep = latest
-        .iter()
-        .filter(|r| r.reader == servers::READER && r.kind == servers::VISIT)
-        .map(|r| r.at)
-        .max();
+    // Servers: those whose latest visit did not finish, and apart, those it could not open,
+    // each with its reason.
     let (unfinished, unopened): (Vec<_>, Vec<_>) = p
         .unreached
         .iter()
@@ -1176,8 +1171,16 @@ pub(crate) fn not_covered_at_with(
         }
     }
     if !not_checked.is_empty() {
+        // Counted from the visits of the servers it counts: another server's visit since says
+        // nothing of these. The visit is asked for by its kind, since a reading of another kind
+        // may be left from an earlier file.
+        let visited = latest.iter().filter(|r| {
+            r.reader == servers::READER
+                && r.kind == servers::VISIT
+                && not_checked.contains(&r.scope.as_str())
+        });
         out.push(Uncovered {
-            since: last_sweep,
+            since: visited.map(|r| r.at).min(),
             examples: not_checked
                 .iter()
                 .map(|s| Example::named(place(s)))

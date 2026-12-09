@@ -1282,6 +1282,48 @@ fn unknown_known_and_read_in_full_and_known_but_not_read_are_three_different_mac
     );
 }
 
+/// Every run reads a server's file again, so "checked" with the latest run's time says nothing
+/// of when a server was read. The text of `immunity machine` for a server says when the server
+/// check last left a complete file of it and how long ago, under its answer. This Mac's answer
+/// has no such line.
+#[test]
+fn a_servers_text_says_when_the_server_check_read_it_and_how_long_ago() {
+    let e = Estate::new("machine-age");
+    e.put("home/.ssh/config", "Host web\n");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let taken = now - 21 * 86_400;
+    e.put(
+        "servers/web.txt",
+        &format!("##taken_at\n{taken}\n{}", server("dpkg\n", BASH)),
+    );
+    e.run();
+    let text = |what: Option<&str>| {
+        let out = e.ask("machine", what, &[]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let utc = format!("{} UTC", common::utc_iso(taken)[..16].replace('T', " "));
+    let web = text(Some("web"));
+    assert!(
+        web.contains(&format!(
+            "✓ Nothing needs a look in what was read\nLast complete visit by the server check {utc} · 21 days ago\n"
+        )),
+        "{web}"
+    );
+    let mac = text(None);
+    assert!(
+        mac.starts_with("This Mac  ") && !mac.contains("server check"),
+        "{mac}"
+    );
+}
+
 /// The reading a never-swept server carries, made by rule: no visit, nothing read on it.
 fn never_visited(k: &v1::Known) -> Option<&v1::Coverage> {
     k.coverage
