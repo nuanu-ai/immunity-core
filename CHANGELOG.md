@@ -9,6 +9,11 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 ### Fixed
 
 - After a watcher has read, `immunity status` no longer reports the first reading of the watched places, made by the check it reports, as "0 new, 0 changed, 0 gone since the last reading". It says "first reading, kept as the baseline", with `watched.first_reading` true and no `since_last_reading`, until a later check compares with an earlier reading. Only a reading made before the reported check counts as an earlier one, for the watched places and for the integrity of installed software alike.
+- From the next check, `immunity vulnerabilities` and `immunity status` no longer list the Mac itself as a project whose lockfiles were not read. When a check met a project whose git folder is in a folder macOS asks permission for, the Mac had a place in `unread` for each of crates.io, npm and PyPI, was counted in `places_not_read` and `projects_not_read`, and the records answered for projects were answered "not known" for it too. This held in that check, and again in every check from the second one after it that met no such folder. Such folders are still named in `immunity status` under `not_covered` (`protected-folders`).
+
+### Added
+
+- `immunity rules` gives each rule's `false_positives_text` (`ShippedRule`, field 18): what the rule's authors say can match without harm, its `falsepositives` as published, one item per entry with each run of white space as one space, an item with no words left out. It is empty for a rule that names none, as no Elastic behaviour rule does. The core decides nothing by it. The contract crate is 1.59.0.
 
 ## 0.4.5 (2026-12-09)
 

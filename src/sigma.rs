@@ -1082,6 +1082,9 @@ pub struct Meta {
     pub techniques: Vec<String>,
     /// The rule's `description`: what it looks for, in its author's words.
     pub description: Option<String>,
+    /// The rule's `falsepositives`: what its authors say can match without harm, each item's white
+    /// space one space. Empty for a rule that names none. It describes; nothing is judged by it.
+    pub false_positives: Vec<String>,
     /// The set it comes from.
     pub source: &'static Source,
     /// For a sequence rule, how many events each of its matches holds, its steps (`sequences`);
@@ -1755,6 +1758,9 @@ impl Rules {
                 events: l.kind.map(|k| k.category().to_string()),
                 description_text: (l.meta.as_ref().and_then(|m| m.description.as_deref()))
                     .map(|d| whole(&d.split_whitespace().collect::<Vec<_>>().join(" "))),
+                false_positives_text: (l.meta.as_ref())
+                    .map(|m| wholes(&m.false_positives))
+                    .unwrap_or_default(),
                 reads_parent_args: l.reads_parent_args(),
                 reads_effective_parent: l.reads_effective_parent(),
                 ..Default::default()
@@ -2017,6 +2023,7 @@ impl Loading {
                     author: None,
                     techniques: Vec::new(),
                     description: None,
+                    false_positives: Vec::new(),
                     source,
                     steps: 0,
                 }),
@@ -3251,6 +3258,13 @@ fn meta(yaml: &Value, source: &'static Source, steps: usize) -> Result<Meta, Str
             .map(|t| format!("T{t}"))
             .collect(),
         description: yaml["description"].as_str().map(str::to_string),
+        // Sigma writes it as a list of strings. Anything else is not read as notes.
+        false_positives: (yaml["falsepositives"].as_sequence().into_iter())
+            .filter_map(|items| items.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+            .flatten()
+            .map(|item| item.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|item| !item.is_empty())
+            .collect(),
         source,
         steps,
     })
@@ -4716,6 +4730,72 @@ mod tests {
         assert!(
             amos.ends_with("which are key indicators of Amos infostealer activity."),
             "{amos}"
+        );
+    }
+
+    /// Invented rule YAML with `falsepositives` written as `notes`, read as a SigmaHQ rule.
+    fn notes_of(notes: &str) -> Vec<String> {
+        let yaml: Value = serde_norway::from_str(&format!(
+            "title: An invented rule\nid: 0b9e4c1a-invented\nstatus: test\nlevel: high\n{notes}"
+        ))
+        .unwrap();
+        meta(&yaml, &SIGMAHQ, 0).unwrap().false_positives
+    }
+
+    /// The notes of a rule's authors on what can match without harm are given as their words,
+    /// each item whole on one line: the line breaks and indentation a translation writes are not
+    /// part of what they say, and an item with no words is no note.
+    #[test]
+    fn a_rule_s_false_positive_notes_are_given_as_its_authors_words_each_on_one_line() {
+        assert_eq!(
+            notes_of(
+                "falsepositives:\n  - Unknown\n  - \"  A backup tool of the invented\\n    kind,\\n    run nightly.\\n  \"\n  - \"   \"\n"
+            ),
+            [
+                "Unknown",
+                "A backup tool of the invented kind, run nightly."
+            ]
+        );
+    }
+
+    /// A rule that names no such notes gives none, and so does one whose `falsepositives` is not
+    /// a list of strings: nothing else is taken as its authors' notes.
+    #[test]
+    fn a_rule_that_names_no_false_positives_gives_none() {
+        assert!(notes_of("").is_empty());
+        assert!(notes_of("falsepositives: An invented tool\n").is_empty());
+        assert!(notes_of("falsepositives:\n  - An invented tool\n  - 7\n").is_empty());
+        assert!(notes_of("falsepositives:\n  - {tool: invented}\n").is_empty());
+    }
+
+    /// A shipped rule that names notes gives them in `immunity rules`: Elastic's "Potential
+    /// Prompt Injection Coercing Shell Execution", whose two items the translation writes over
+    /// several indented lines, and SigmaHQ's "MacOS Scripting Interpreter AppleScript", which
+    /// writes its one item plain.
+    #[test]
+    fn a_shipped_rule_gives_its_false_positive_notes() {
+        let m = Rules::shipped().message(None);
+        let notes = |id: &str| {
+            (m.evaluated.iter().chain(&m.in_part).chain(&m.not_evaluated))
+                .find(|s| (s.rule.as_ref()).is_some_and(|r| r.id_text == id))
+                .map(|s| s.false_positives_text.clone())
+                .unwrap()
+        };
+        let prompt = notes("30cb6dea-ce4d-4685-bd6c-9ff5b1904781");
+        assert_eq!(prompt.len(), 2, "{prompt:?}");
+        assert!(
+            prompt[0].starts_with(
+                "Approved red-team, evaluation, or detection-engineering tests that deliberately include jailbreak strings (such as DAN"
+            ),
+            "{prompt:?}"
+        );
+        assert!(
+            prompt[0].ends_with("lower severity after validation."),
+            "{prompt:?}"
+        );
+        assert_eq!(
+            notes("1bc2e6c5-0885-472b-bed6-be5ea8eace55"),
+            ["Application installers might contain scripts as part of the installation process."]
         );
     }
 

@@ -89,6 +89,34 @@ fn read(conn: &Connection, filter: Option<&str>, order: &str) -> rusqlite::Resul
     Ok(latest)
 }
 
+/// The id of the latest reading of one kind that a reader made of one scope, as an SQL
+/// sub-select: null when there is none. `reader`, `scope` and `kind` are SQL, a placeholder such
+/// as `?1` or a column of the query around it. One step in the index on reader, scope and kind.
+pub(crate) fn latest_id_of(reader: &str, scope: &str, kind: &str) -> String {
+    format!(
+        "(SELECT MAX(latest_l.id) FROM coverage latest_l
+          WHERE latest_l.reader = {reader} AND latest_l.scope = {scope} AND latest_l.kind = {kind})"
+    )
+}
+
+/// The condition that `c`, a row of `coverage` named by its alias, is the latest reading of the
+/// kind `kind` that the reader `reader` made of its scope. `reader` and `kind` are SQL, such as
+/// `?1`. One reader may write more than one kind: the lockfiles reader writes each checkout's
+/// lockfiles and, under the Mac's scope, the folders macOS asks permission for that it did not
+/// enter (`guarded::KIND`). A query that asks for one of them names its kind, or it takes the
+/// other one for it. Scopes of entities that are gone are not left out here (`gone_entity`).
+pub(crate) fn latest_reading_of(c: &str, reader: &str, kind: &str) -> String {
+    let (of_reader, of_scope, of_kind) = (
+        format!("{c}.reader"),
+        format!("{c}.scope"),
+        format!("{c}.kind"),
+    );
+    format!(
+        "{of_reader} = {reader} AND {of_kind} = {kind} AND {c}.id = {}",
+        latest_id_of(&of_reader, &of_scope, &of_kind)
+    )
+}
+
 /// What the latest readings `latest` (`latest_coverage`) found this version has no reader for:
 /// the scope it was found in, what it is and its name, each triple once in `(reader, scope, kind)`
 /// order via `coverage_lack_of`.
@@ -118,4 +146,68 @@ pub(crate) fn lacks_of(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::store::{Gap, Reading, open_or_make, put_coverage};
+
+    #[test]
+    fn the_latest_reading_of_a_kind_is_the_newest_of_that_kind_alone_in_each_scope() {
+        // The lockfiles reader reads a checkout's lockfiles and, under the Mac's scope, the
+        // folders macOS asks permission for that it did not enter. Asked for one kind, the
+        // read gives that kind's newest reading of each scope, never the other kind's, even
+        // where the other kind is newer in the same scope, and never another reader's.
+        let dir = crate::common::Scratch::new("latest-of-kind");
+        let conn = open_or_make(&dir.join("store.db")).unwrap();
+        let (a, b, mac) = (
+            "checkout:machine:mac/a",
+            "checkout:machine:mac/b",
+            "machine:mac",
+        );
+        let (lockfiles, guarded) = (crate::lockfiles::KIND, crate::guarded::KIND);
+        let tx = conn.unchecked_transaction().unwrap();
+        for id in [a, b, mac] {
+            crate::store::put_entity(&tx, id).unwrap();
+        }
+        for (reader, scope, kind, run_id) in [
+            (crate::lockfiles::READER, a, lockfiles, "r1"),
+            (crate::lockfiles::READER, b, lockfiles, "r1"),
+            (crate::lockfiles::READER, mac, guarded, "r1"),
+            (crate::lockfiles::READER, a, lockfiles, "r2"),
+            (crate::lockfiles::READER, a, guarded, "r3"),
+            (crate::checkouts::READER, b, lockfiles, "r4"),
+        ] {
+            let r = Reading {
+                reader,
+                scope,
+                kind,
+                run_id,
+                at: 1,
+                observed_at: 1,
+            };
+            put_coverage(&tx, &r, "full", None, &Gap::default()).unwrap();
+        }
+        tx.commit().unwrap();
+        let latest = |kind: &str| -> Vec<(String, String)> {
+            conn.prepare(&format!(
+                "SELECT c.scope, c.run_id FROM coverage c WHERE {} ORDER BY c.scope",
+                super::latest_reading_of("c", "?1", "?2")
+            ))
+            .unwrap()
+            .query_map([crate::lockfiles::READER, kind], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        let said = |rows: &[(&str, &str)]| -> Vec<(String, String)> {
+            (rows.iter())
+                .map(|(s, r)| (s.to_string(), r.to_string()))
+                .collect()
+        };
+        assert_eq!(latest(lockfiles), said(&[(a, "r2"), (b, "r1")]));
+        assert_eq!(latest(guarded), said(&[(a, "r3"), (mac, "r1")]));
+    }
 }
