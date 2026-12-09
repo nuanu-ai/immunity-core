@@ -1062,7 +1062,12 @@
                 "fixed_text": [],
                 "id_text": "MAL-2025-46966",
                 "label": "malicious",
-                "release_fixes": [],
+                "release_fixes": [
+                  {
+                    "first_fixed_text": null,
+                    "version_text": "6.2.1"
+                  }
+                ],
                 "source": "OpenSSF malicious packages",
                 "summary_text": "Malicious code in ansi-regex (npm)"
               }

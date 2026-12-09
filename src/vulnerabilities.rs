@@ -1180,11 +1180,10 @@ fn answer_one(
             "from": e.source.said(),
             "affected": affected,
         });
-        // Read after the verdict, only of an affected release; an answer written before has none.
-        if let (true, Some(Ok(release))) = (affected, parsed)
-            && let Some(fix) = first_fixed(&n.affects, release)
-        {
-            one["first_fixed"] = json!(fix);
+        // Read after the verdict, only of an affected release: the fix, or null when none
+        // qualifies. An answer written before has no key.
+        if let (true, Some(Ok(release))) = (affected, parsed) {
+            one["first_fixed"] = json!(first_fixed(&n.affects, release));
         }
         shown.push(one);
     }
@@ -1503,8 +1502,9 @@ impl Affecting {
         self.affected_from(None)
     }
 
-    /// The first fix of each of `releases` that the answer names (`first_fixed`), each release
-    /// once, in their order. An answer written before it was kept names none.
+    /// The first fix of each of `releases` that the answer looked for (`first_fixed`), each
+    /// release once, in their order: the fix, or none when the record names none that qualifies.
+    /// An answer written before it was kept looked for none, and gives no entry.
     pub fn release_fixes<'a>(
         &self,
         releases: impl IntoIterator<Item = &'a str>,
@@ -1516,10 +1516,10 @@ impl Affecting {
             .filter_map(|v| {
                 let fix = (entries.iter())
                     .filter(|e| e["affected"] == true && e["version"] == v)
-                    .find_map(|e| e["first_fixed"].as_str())?;
+                    .find_map(|e| e.get("first_fixed"))?;
                 Some(v1::ReleaseFix {
                     version_text: whole(v),
-                    first_fixed_text: whole(fix),
+                    first_fixed_text: fix.as_str().map(whole),
                 })
             })
             .collect()
@@ -2905,6 +2905,7 @@ pub fn one(conn: Option<&Connection>, id: &str, now: i64) -> rusqlite::Result<v1
                         from: e["from"].as_str().unwrap_or_default().to_string(),
                         affected: e["affected"] == true,
                         first_fixed_text: e["first_fixed"].as_str().map(whole),
+                        first_fixed_known: e["affected"] == true && e.get("first_fixed").is_some(),
                     })
                     .collect(),
                 fixed_text: serde_json::from_str::<Vec<String>>(&fixed)
@@ -3358,8 +3359,12 @@ mod tests {
     }
 
     fn component(project: &str, package: &str, source: Source) -> String {
+        component_in("npm", project, package, source)
+    }
+
+    fn component_in(eco: &str, project: &str, package: &str, source: Source) -> String {
         let name = crate::lockfiles::component_name(package, source);
-        format!("component:{}/npm/{name}", checkout(project))
+        format!("component:{}/{eco}/{name}", checkout(project))
     }
 
     /// A reading of the projects' lockfiles in full in run `r1`, built by hand, and npm's data
@@ -3371,8 +3376,26 @@ mod tests {
         entries: &[(&str, Source, &[&str], &str)],
         records: &[(&str, &str)],
     ) {
+        by_hand_in(tx, "npm", package, entries, records)
+    }
+
+    /// The same for `eco`, npm or PyPI.
+    fn by_hand_in(
+        tx: &Transaction,
+        eco: &str,
+        package: &str,
+        entries: &[(&str, Source, &[&str], &str)],
+        records: &[(&str, &str)],
+    ) {
+        let (feed, lockfile) = match eco {
+            "PyPI" => ("osv-pypi", "uv.lock"),
+            _ => ("osv-npm", "package-lock.json"),
+        };
         for (project, source, releases, at) in entries {
-            let (scope, subject) = (checkout(project), component(project, package, *source));
+            let (scope, subject) = (
+                checkout(project),
+                component_in(eco, project, package, *source),
+            );
             for id in [&scope, &subject] {
                 crate::store::put_entity(tx, id).unwrap();
             }
@@ -3382,8 +3405,8 @@ mod tests {
                 params![crate::lockfiles::READER, NOW, scope, crate::lockfiles::KIND],
             )
             .unwrap();
-            // The lockfile the reader found, which gives the checkout its place for npm.
-            let found = (&scope, crate::lockfiles::HAS_LOCKFILE, "package-lock.json");
+            // The lockfile the reader found, which gives the checkout its place for `eco`.
+            let found = (&scope, crate::lockfiles::HAS_LOCKFILE, lockfile);
             let facts = [found, (&subject, "part_of", scope.as_str())]
                 .into_iter()
                 .chain(releases.iter().map(|r| (&subject, "has_version", *r)));
@@ -3408,24 +3431,23 @@ mod tests {
             }
         }
         tx.execute(
-            "INSERT INTO feed_reading (source, run_id, at, outcome)
-             VALUES ('osv-npm', 'r1', ?1, 'read')",
-            [NOW],
+            "INSERT INTO feed_reading (source, run_id, at, outcome) VALUES (?1, 'r1', ?2, 'read')",
+            params![feed, NOW],
         )
         .unwrap();
         for (id, ranges) in records {
             tx.execute(
                 "INSERT INTO advisory (source, id, modified, kind, cvss, aliases, cwe_ids,
                                        first_run, first_seen_at, written_run, written_at)
-                 VALUES ('osv-npm', ?1, ?2, 'vulnerability', '[]', '[]', '[]', 'r1', ?3, 'r1', ?3)",
-                params![id, crate::view::iso(NOW - 3600), NOW],
+                 VALUES (?1, ?2, ?3, 'vulnerability', '[]', '[]', '[]', 'r1', ?4, 'r1', ?4)",
+                params![feed, id, crate::view::iso(NOW - 3600), NOW],
             )
             .unwrap();
             tx.execute(
                 "INSERT INTO advisory_affects (source, advisory, ecosystem, name, normalized,
                                                ranges, versions)
-                 VALUES ('osv-npm', ?1, 'npm', ?2, ?2, ?3, '[]')",
-                params![id, package, ranges],
+                 VALUES (?1, ?2, ?3, ?4, ?4, ?5, '[]')",
+                params![feed, id, eco, package, ranges],
             )
             .unwrap();
         }
@@ -3803,14 +3825,14 @@ mod tests {
         Value::Array(ranges.collect())
     }
 
-    /// The first fix the answer keeps for each declared release, by its source and version, of
-    /// one record of `eco` whose affected entries for the package are `affects`, each its ranges
-    /// and its listed releases.
+    /// The key `first_fixed` the answer keeps for each declared release, by its source and
+    /// version, of one record of `eco` whose affected entries for the package are `affects`, each
+    /// its ranges and its listed releases: absent, null or the fix.
     fn first_fixes(
         eco: &'static str,
         affects: &[(Value, Value)],
         releases: &[(Source, &str)],
-    ) -> Vec<Option<String>> {
+    ) -> Vec<Option<Value>> {
         let n = Named {
             source: "osv-npm",
             advisory: "GHSA-0000-0000-0009".to_string(),
@@ -3842,13 +3864,17 @@ mod tests {
             None,
         );
         (c.entries.as_array().unwrap().iter())
-            .map(|e| e["first_fixed"].as_str().map(str::to_string))
+            .map(|e| e.get("first_fixed").cloned())
             .collect()
     }
 
-    /// The first fix the answer keeps for one release from the registry.
+    /// The first fix the answer keeps for one release from the registry that the record affects,
+    /// or none when it keeps null: the key is always there.
     fn first_fix(eco: &'static str, affects: &[(Value, Value)], release: &str) -> Option<String> {
-        first_fixes(eco, affects, &[(Source::Registry, release)])[0].clone()
+        let kept = first_fixes(eco, affects, &[(Source::Registry, release)]).remove(0);
+        let kept = kept.unwrap_or_else(|| panic!("{eco} {release}: no key first_fixed"));
+        assert!(kept.is_string() || kept.is_null(), "{kept}");
+        kept.as_str().map(str::to_string)
     }
 
     #[test]
@@ -3941,7 +3967,8 @@ mod tests {
     }
 
     #[test]
-    fn a_release_in_an_interval_that_no_fix_or_last_affected_closes_is_given_none() {
+    fn a_release_above_every_fix_the_record_names_is_given_none() {
+        // The second interval is left open, or closed by `last_affected`: 1.0.0 is the only fix.
         let none = json!([]);
         for eco in ["npm", "PyPI"] {
             for end in [json!([]), json!([{"last_affected": "2.5.0"}])] {
@@ -3983,11 +4010,24 @@ mod tests {
                     (Source::Registry, cannot_be_read),
                 ],
             );
+            // The key only on the affected release; on the others the first fix is not known.
             assert_eq!(
                 given,
-                [Some("3.0.0".to_string()), None, None, None, None],
+                [Some(json!("3.0.0")), None, None, None, None],
                 "{eco}"
             );
+        }
+    }
+
+    #[test]
+    fn a_prerelease_is_below_its_release_when_its_first_fix_is_chosen() {
+        let none = json!([]);
+        for (eco, release) in [("npm", "1.0.0-rc.1"), ("PyPI", "1.0.0rc1")] {
+            let affects = [(
+                ranges_of(eco, &[json!([{"introduced": "0"}, {"fixed": "1.0.0"}])]),
+                none.clone(),
+            )];
+            assert_eq!(first_fix(eco, &affects, release).as_deref(), Some("1.0.0"));
         }
     }
 
@@ -4029,8 +4069,91 @@ mod tests {
         }
     }
 
+    /// Each release's first fix by project: `Some(Some(fix))`, `Some(None)` when the core looked
+    /// and the record names none above it, `None` when it is not known.
+    type Fixes = BTreeMap<String, BTreeSet<(String, Option<Option<String>>)>>;
+
+    fn project_of(shown: &str) -> String {
+        shown.rsplit('/').next().unwrap().to_string()
+    }
+
+    /// The first fixes `immunity vulnerability` gives for `record`, by project.
+    fn answered_fixes(tx: &Transaction, record: &str) -> Fixes {
+        let m = one(Some(tx), record, NOW).unwrap();
+        let mut out = Fixes::new();
+        for a in &m.records[0].answers {
+            for e in a.packages.iter().flat_map(|p| &p.entries) {
+                // No fix is given for a release whose first fix is not known.
+                assert!(e.first_fixed_known || e.first_fixed_text.is_none(), "{e:?}");
+                let fix = e.first_fixed_known.then(|| e.first_fixed_text.clone());
+                out.entry(project_of(&a.project_text))
+                    .or_default()
+                    .insert((e.version_text.clone().unwrap(), fix));
+            }
+        }
+        out
+    }
+
+    /// The first fixes `immunity vulnerabilities` gives, by project. A release with no entry is
+    /// left out.
+    fn listed_fixes(tx: &Transaction) -> Fixes {
+        let mut out = Fixes::new();
+        for a in &affecting(tx).unwrap() {
+            let a = affected_message(a, None, false);
+            for f in &a.record.as_ref().unwrap().release_fixes {
+                out.entry(project_of(&a.project_text))
+                    .or_default()
+                    .insert((f.version_text.clone(), Some(f.first_fixed_text.clone())));
+            }
+        }
+        out
+    }
+
+    /// The first fixes the finding about `project`'s package `quill` of `eco` gives.
+    fn found_fixes(tx: &Transaction, eco: &str, project: &str) -> Vec<(String, Option<String>)> {
+        let about = component_in(eco, project, "quill", Source::Registry);
+        let p = crate::finding_answer::package(tx, &about, NOW).unwrap();
+        (p.records[0].release_fixes.iter())
+            .map(|f| (f.version_text.clone(), f.first_fixed_text.clone()))
+            .collect()
+    }
+
+    /// What a person reads through a pipe: `immunity vulnerability` for `record`,
+    /// `immunity vulnerabilities`, and `immunity finding` about `project`'s package `quill`.
+    fn fix_texts(tx: &Transaction, record: &str, eco: &str, project: &str) -> [String; 3] {
+        let screen = crate::screen::Screen::pipe();
+        let items: Vec<v1::AffectedPackage> = (affecting(tx).unwrap().iter())
+            .map(|a| affected_message(a, None, false))
+            .collect();
+        let list = v1::Vulnerabilities {
+            totals: Some(v1::VulnerabilityTotals {
+                affected_records: 1,
+                affected_projects: 1,
+                ..Default::default()
+            }),
+            affected: Some(v1::AffectedPackages {
+                total: items.len() as u64,
+                items,
+            }),
+            ..Default::default()
+        };
+        let about = component_in(eco, project, "quill", Source::Registry);
+        let package = crate::finding_answer::package(tx, &about, NOW).unwrap();
+        let finding = v1::Finding {
+            evidence: Some(v1::Evidence {
+                body: Some(v1::evidence::Body::VulnerablePackage(package)),
+            }),
+            ..Default::default()
+        };
+        [
+            crate::answers_text::vulnerability(&one(Some(tx), record, NOW).unwrap(), &screen),
+            crate::answers_text::vulnerabilities(&list, true, &screen),
+            crate::finding_text::finding(&finding, &screen),
+        ]
+    }
+
     #[test]
-    fn an_answer_and_a_finding_carry_each_releases_first_fix_through_the_store_and_one_kept_before_carries_none()
+    fn an_answer_and_a_finding_carry_each_releases_first_fix_through_the_store_and_in_one_kept_before_it_is_not_known()
      {
         let dir = crate::common::Scratch::new("first-fixed");
         let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
@@ -4050,69 +4173,30 @@ mod tests {
         );
         match_all(&tx, "r1", NOW).unwrap();
 
-        // Each release with its own fix, or none, by project: in `immunity vulnerability`, in
+        // Each release with its own fix, by project: in `immunity vulnerability`, in
         // `immunity vulnerabilities` and in a vulnerable package's finding.
-        type Fixes = BTreeMap<String, BTreeSet<(String, Option<String>)>>;
-        let project = |shown: &str| shown.rsplit('/').next().unwrap().to_string();
-        let answered = |tx: &Transaction| -> Fixes {
-            let m = one(Some(tx), record, NOW).unwrap();
-            let mut out = Fixes::new();
-            for a in &m.records[0].answers {
-                for e in a.packages.iter().flat_map(|p| &p.entries) {
-                    out.entry(project(&a.project_text))
-                        .or_default()
-                        .insert((e.version_text.clone().unwrap(), e.first_fixed_text.clone()));
-                }
-            }
-            out
-        };
-        let listed = |tx: &Transaction| -> Fixes {
-            // As `immunity vulnerabilities` gives each answer.
-            let mut out = Fixes::new();
-            for a in &affecting(tx).unwrap() {
-                let a = affected_message(a, None, false);
-                for f in &a.record.as_ref().unwrap().release_fixes {
-                    out.entry(project(&a.project_text))
-                        .or_default()
-                        .insert((f.version_text.clone(), Some(f.first_fixed_text.clone())));
-                }
-            }
-            out
-        };
-        let found = |tx: &Transaction, project: &str| -> Vec<(String, String)> {
-            let about = component(project, "quill", Source::Registry);
-            let p = crate::finding_answer::package(tx, &about, NOW).unwrap();
-            (p.records[0].release_fixes.iter())
-                .map(|f| (f.version_text.clone(), f.first_fixed_text.clone()))
-                .collect()
-        };
-        let own = |pairs: &[(&str, &str)]| -> BTreeSet<(String, Option<String>)> {
+        let known = |pairs: &[(&str, &str)]| -> BTreeSet<(String, Option<Option<String>>)> {
             (pairs.iter())
-                .map(|(v, f)| (v.to_string(), Some(f.to_string())))
+                .map(|(v, f)| (v.to_string(), Some(Some(f.to_string()))))
                 .collect()
         };
         let both = Fixes::from([
             (
                 "shop".to_string(),
-                own(&[("7.0.6", "7.1.0"), ("6.0.1", "6.0.7")]),
+                known(&[("7.0.6", "7.1.0"), ("6.0.1", "6.0.7")]),
             ),
-            ("site".to_string(), own(&[("7.0.6", "7.1.0")])),
+            ("site".to_string(), known(&[("7.0.6", "7.1.0")])),
         ]);
-        assert_eq!(answered(&tx), both);
-        assert_eq!(listed(&tx), both);
-        let shop = found(&tx, "shop");
+        assert_eq!(answered_fixes(&tx, record), both);
+        assert_eq!(listed_fixes(&tx), both);
+        let shop = found_fixes(&tx, "npm", "shop");
+        let fix = |v: &str, f: &str| (v.to_string(), Some(f.to_string()));
         assert_eq!(shop.len(), 2, "{shop:?}");
-        assert!(shop.contains(&("7.0.6".to_string(), "7.1.0".to_string())));
-        assert!(shop.contains(&("6.0.1".to_string(), "6.0.7".to_string())));
-        assert_eq!(
-            found(&tx, "site"),
-            [("7.0.6".to_string(), "7.1.0".to_string())]
-        );
+        assert!(shop.contains(&fix("7.0.6", "7.1.0")), "{shop:?}");
+        assert!(shop.contains(&fix("6.0.1", "6.0.7")), "{shop:?}");
+        assert_eq!(found_fixes(&tx, "npm", "site"), [fix("7.0.6", "7.1.0")]);
         // As a person reads the answer: each release with its own fix, never the whole list.
-        let text = crate::answers_text::vulnerability(
-            &one(Some(&tx), record, NOW).unwrap(),
-            &crate::screen::Screen::pipe(),
-        );
+        let [text, _, found] = fix_texts(&tx, record, "npm", "shop");
         let row = |project: &str| {
             let line = text.lines().find(|l| l.contains(project));
             line.unwrap_or_else(|| panic!("{text}"))
@@ -4127,9 +4211,12 @@ mod tests {
                     .ends_with(" \"6.0.1\" fixed in \"6.0.7\", \"7.0.6\" fixed in \"7.1.0\""),
             "{text}"
         );
+        assert!(found.contains("\"7.1.0\" for \"7.0.6\""), "{found}");
+        assert!(found.contains("\"6.0.7\" for \"6.0.1\""), "{found}");
+        assert!(!found.contains("\"6.0.7\", \"7.1.0\""), "{found}");
 
-        // An answer an older build kept has no first fix: none is given, and every fix of the
-        // record is said as before.
+        // An answer an older build kept has no key: the first fix is not known, none is given,
+        // and every fix of the record is said as before.
         let kept: Vec<(String, String)> = tx
             .prepare("SELECT checkout, entries FROM vulnerability_answer")
             .unwrap()
@@ -4148,24 +4235,74 @@ mod tests {
             )
             .unwrap();
         }
-        let unnamed = |pairs: &[&str]| -> BTreeSet<(String, Option<String>)> {
-            pairs.iter().map(|v| (v.to_string(), None)).collect()
+        let not_known = |releases: &[&str]| -> BTreeSet<(String, Option<Option<String>>)> {
+            releases.iter().map(|v| (v.to_string(), None)).collect()
         };
         assert_eq!(
-            answered(&tx),
+            answered_fixes(&tx, record),
             Fixes::from([
-                ("shop".to_string(), unnamed(&["7.0.6", "6.0.1"])),
-                ("site".to_string(), unnamed(&["7.0.6"])),
+                ("shop".to_string(), not_known(&["7.0.6", "6.0.1"])),
+                ("site".to_string(), not_known(&["7.0.6"])),
             ])
         );
-        assert_eq!(listed(&tx), Fixes::new());
-        assert_eq!(found(&tx, "shop"), Vec::<(String, String)>::new());
-        let text = crate::answers_text::vulnerability(
-            &one(Some(&tx), record, NOW).unwrap(),
-            &crate::screen::Screen::pipe(),
-        );
-        assert!(text.contains("fixed in \"6.0.7\", \"7.1.0\""), "{text}");
-        assert!(!text.contains("\"7.0.6\" fixed in"), "{text}");
+        assert_eq!(listed_fixes(&tx), Fixes::new());
+        assert_eq!(found_fixes(&tx, "npm", "shop"), []);
+        for text in fix_texts(&tx, record, "npm", "shop") {
+            assert!(text.contains("\"6.0.7\", \"7.1.0\""), "{text}");
+            assert!(!text.contains("\"7.0.6\" fixed in"), "{text}");
+            assert!(!text.contains("\" for \""), "{text}");
+            assert!(!text.contains("no fix named above"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_release_above_every_fix_the_record_names_is_said_to_have_none_and_never_a_lower_one() {
+        // 1.0.0 closes the first interval and nothing closes the second, which holds 2.1.0.
+        for (eco, at) in [
+            ("npm", "package-lock.json#node_modules/quill"),
+            ("PyPI", "uv.lock#quill"),
+        ] {
+            let dir = crate::common::Scratch::new(&format!("first-fixed-none-{eco}"));
+            let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+            let tx = conn.transaction().unwrap();
+            let record = "GHSA-0000-0000-0004";
+            let events = json!([{"introduced": "0"}, {"fixed": "1.0.0"}, {"introduced": "2.0.0"}]);
+            let ranges = ranges_of(eco, &[events]).to_string();
+            let entries = [("shop", Source::Registry, &["2.1.0"][..], at)];
+            by_hand_in(&tx, eco, "quill", &entries, &[(record, &ranges)]);
+            match_all(&tx, "r1", NOW).unwrap();
+
+            // The answer keeps null: the core looked, and the record names no fix above 2.1.0.
+            let kept: String = tx
+                .query_row("SELECT entries FROM vulnerability_answer", [], |r| r.get(0))
+                .unwrap();
+            let kept: Value = serde_json::from_str(&kept).unwrap();
+            assert_eq!(kept[0]["affected"], true, "{eco} {kept}");
+            assert_eq!(
+                kept[0].get("first_fixed"),
+                Some(&Value::Null),
+                "{eco} {kept}"
+            );
+            let shop = Fixes::from([(
+                "shop".to_string(),
+                BTreeSet::from([("2.1.0".to_string(), Some(None))]),
+            )]);
+            assert_eq!(answered_fixes(&tx, record), shop, "{eco}");
+            assert_eq!(listed_fixes(&tx), shop, "{eco}");
+            assert_eq!(
+                found_fixes(&tx, eco, "shop"),
+                [("2.1.0".to_string(), None)],
+                "{eco}"
+            );
+            // No text gives 1.0.0, the record's only fix, as the fix of 2.1.0.
+            for text in fix_texts(&tx, record, eco, "shop") {
+                assert!(
+                    text.contains("no fix named above \"2.1.0\""),
+                    "{eco}\n{text}"
+                );
+                assert!(!text.contains("1.0.0"), "{eco}\n{text}");
+            }
+        }
     }
 
     fn v(s: &str) -> semver::Version {

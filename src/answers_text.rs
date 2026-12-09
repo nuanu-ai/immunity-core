@@ -870,20 +870,33 @@ fn fix_cell(screen: &Screen, fixed: &[String]) -> Cell {
     }
 }
 
+/// Each release of an affected row with its first fix: `Some(Some(fix))`, `Some(None)` when the
+/// core looked and the record names none above it, `None` when it is not known.
+type OwnFixes = Vec<(String, Option<Option<String>>)>;
+
 /// What fixes the releases of an affected row, each release once with the first fix the answer
-/// names for it. With no first fix named, as in an answer of a core before 1.60.0, every fix the
-/// record names (`fix_cell`). One release is fixed in its own; of several, each is named with
-/// its own, or as having none above it, and on a terminal the first and how many more.
-fn own_fix_cell(screen: &Screen, fixed: &[String], own: &[(String, Option<String>)]) -> Cell {
+/// gives it. When no release's first fix is known, as in an answer of a core before 1.60.0, every
+/// fix the record names (`fix_cell`). One release is fixed in its own, or no fix is named above
+/// it; of several, each is said so, and on a terminal the first and how many more. Green only
+/// when every release has its fix.
+fn own_fix_cell(
+    screen: &Screen,
+    fixed: &[String],
+    own: &[(String, Option<Option<String>>)],
+) -> Cell {
     let quoted = |s: &str| Name::given(s).quoted();
+    let all_fixed = own.iter().all(|(_, fix)| matches!(fix, Some(Some(_))));
+    let style = if all_fixed { GREEN } else { PLAIN };
     match own {
         _ if own.iter().all(|(_, fix)| fix.is_none()) => fix_cell(screen, fixed),
-        [(_, Some(fix))] => Cell::new(format!("fixed in {}", quoted(fix)), GREEN),
+        [(_, Some(Some(fix)))] => Cell::new(format!("fixed in {}", quoted(fix)), GREEN),
+        [(release, Some(None))] => Cell::plain(format!("no fix named above {}", quoted(release))),
         _ => {
             let each: Vec<String> = (own.iter())
                 .map(|(release, fix)| match fix {
-                    Some(fix) => format!("{} fixed in {}", quoted(release), quoted(fix)),
-                    None => format!("{} with no fix above it", quoted(release)),
+                    Some(Some(fix)) => format!("{} fixed in {}", quoted(release), quoted(fix)),
+                    Some(None) => format!("{} with no fix named above it", quoted(release)),
+                    None => format!("{} with its fix not known", quoted(release)),
                 })
                 .collect();
             let text = match each.as_slice() {
@@ -892,20 +905,18 @@ fn own_fix_cell(screen: &Screen, fixed: &[String], own: &[(String, Option<String
                 }
                 all => all.join(", "),
             };
-            Cell::new(text, GREEN)
+            Cell::new(text, style)
         }
     }
 }
 
 /// Each of `releases` once, with the first fix `fix_of` gives it.
-fn own_fixes<'a>(
-    releases: &[&str],
-    fix_of: impl Fn(&str) -> Option<&'a str>,
-) -> Vec<(String, Option<String>)> {
-    let mut out: Vec<(String, Option<String>)> = Vec::new();
+fn own_fixes<'a>(releases: &[&str], fix_of: impl Fn(&str) -> Option<Option<&'a str>>) -> OwnFixes {
+    let mut out: OwnFixes = Vec::new();
     for release in releases {
         if !out.iter().any(|(r, _)| r == release) {
-            out.push((release.to_string(), fix_of(release).map(str::to_string)));
+            let fix = fix_of(release).map(|fix| fix.map(str::to_string));
+            out.push((release.to_string(), fix));
         }
     }
     out
@@ -1091,7 +1102,7 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
             let own = own_fixes(&versions, |v| {
                 (r.release_fixes.iter())
                     .find(|f| f.version_text == v)
-                    .map(|f| f.first_fixed_text.as_str())
+                    .map(|f| f.first_fixed_text.as_deref())
             });
             vec![
                 Cell::new(r.label.clone(), label_style(&r.label)),
@@ -1332,7 +1343,7 @@ struct Row {
     what: String,
     answer: String,
     fixed: Vec<String>,
-    own: Vec<(String, Option<String>)>,
+    own: OwnFixes,
 }
 
 /// An answer in words, for what is not affected: why not, or why it cannot be told.
@@ -1381,7 +1392,8 @@ fn rows_of(answers: &[v1::PlaceAnswer]) -> Vec<Row> {
             let own = own_fixes(&versions, |v| {
                 (p.entries.iter())
                     .filter(|e| e.affected && e.version_text.as_deref() == Some(v))
-                    .find_map(|e| e.first_fixed_text.as_deref())
+                    .find(|e| e.first_fixed_known)
+                    .map(|e| e.first_fixed_text.as_deref())
             });
             out.push(Row {
                 said,
@@ -2292,6 +2304,43 @@ mod tests {
             }],
             declared_note: "This speaks for what the lockfiles declare.".to_string(),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_release_with_no_fix_named_above_it_is_said_so_and_never_in_the_green_of_a_fix() {
+        // The record names 3.1.2 as a fix: it is the first fix of 3.1.1 and below 3.2.0.
+        let release = |v: &str, fix: Option<&str>| v1::DeclaredRelease {
+            version_text: Some(v.to_string()),
+            affected: true,
+            first_fixed_text: fix.map(str::to_string),
+            first_fixed_known: true,
+            ..Default::default()
+        };
+        let none = release("3.2.0", None);
+        let fixed = release("3.1.1", Some("3.1.2"));
+        for (entries, said, green) in [
+            (vec![none.clone()], " no fix named above \"3.2.0\"", false),
+            (
+                vec![fixed.clone(), none],
+                " \"3.1.1\" fixed in \"3.1.2\", \"3.2.0\" with no fix named above it",
+                false,
+            ),
+            (vec![fixed], " fixed in \"3.1.2\"", true),
+        ] {
+            let mut m = vulnerability_of("~/dev/shop");
+            m.records[0].answers[0].packages[0].entries = entries;
+            let row = |screen: &Screen| {
+                let text = vulnerability(&m, screen);
+                let row = text.lines().find(|l| l.contains("~/dev/shop"));
+                row.unwrap_or_else(|| panic!("{text}"))
+                    .trim_end()
+                    .to_string()
+            };
+            let plain = row(&Screen::pipe());
+            assert!(plain.ends_with(said), "{plain}");
+            let coloured = row(&Screen::terminal(200, true));
+            assert_eq!(coloured.contains("\u{1b}[32m"), green, "{coloured:?}");
         }
     }
 
