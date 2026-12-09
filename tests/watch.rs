@@ -821,6 +821,51 @@ fn every_start_reads_every_place_a_change_made_while_stopped_is_found_and_none_i
 }
 
 #[test]
+fn the_first_reading_of_watched_places_stays_the_first_reading_in_the_status_after_a_watcher_has_read()
+ {
+    // The status reports the latest finished check. A watcher's reading after it is a later
+    // one: it never turns that check's first reading into a comparison that found nothing.
+    let mac = Mac::new("first-stays");
+    mac.put(".zshrc", "export A=1\n");
+    mac.run();
+    let w = mac.watch().started();
+    assert!(w.stop().success());
+    assert!(
+        !mac.rows(
+            "SELECT run_id FROM coverage
+             WHERE reader = 'watched-places' AND run_id LIKE 'watch-%'"
+        )
+        .is_empty()
+    );
+    let watched = &mac.status()["watched"];
+    assert_eq!(watched["first_reading"], true, "{watched}");
+    assert!(watched["since_last_reading"].is_null(), "{watched}");
+    let out = within(
+        mac.immunity()
+            .args(["status", "--coverage", "--store"])
+            .arg(mac.store()),
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|l| l.contains("Watched places "));
+    assert_eq!(
+        line.map(str::trim),
+        Some("Watched places       1 file, first reading, kept as the baseline"),
+        "{text}"
+    );
+
+    // A second check compares with what was read before it.
+    mac.run();
+    let watched = &mac.status()["watched"];
+    assert_eq!(watched["first_reading"], false, "{watched}");
+    let since = &watched["since_last_reading"];
+    assert_eq!(
+        (&since["new"], &since["changed"], &since["gone"]),
+        (&0.into(), &0.into(), &0.into()),
+        "{watched}"
+    );
+}
+
+#[test]
 fn a_watcher_neither_reads_the_programs_startup_items_run_nor_lets_them_go() {
     // Programs are read at each check only. A watcher's reading of every place, and its reading
     // of a startup item that changed, leave them as the check left them.

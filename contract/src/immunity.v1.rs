@@ -2866,7 +2866,7 @@ pub struct PackageRelease {
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct PackageRecord {
     /// The record's id, such as `GHSA-…` or `MAL-…`, and its other ids, as the record gives them.
     #[prost(string, tag = "1")]
@@ -2887,9 +2887,32 @@ pub struct PackageRecord {
     pub exploited: ::core::option::Option<bool>,
     #[prost(string, optional, tag = "6")]
     pub summary_text: ::core::option::Option<::prost::alloc::string::String>,
-    /// The releases it is fixed in, where the record gives them.
+    /// Every release the record names as a fix, over every interval, where it gives them. Some may
+    /// be below a release the project declares, so none of them is by itself the release to move
+    /// to: that is `first_fixed_text` in `release_fixes`.
     #[prost(string, repeated, tag = "7")]
     pub fixed_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The first fix of each release of `releases` (in `VulnerablePackage` or `AffectedPackage`)
+    /// that this record affects and that the core looked for, each release once. An affected
+    /// release with no entry: its first fix is not known, as in an answer made by a core before
+    /// 1.60.0. Since 1.60.0.
+    #[prost(message, repeated, tag = "8")]
+    pub release_fixes: ::prost::alloc::vec::Vec<ReleaseFix>,
+}
+/// The first fix of one release a record affects. Since 1.60.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ReleaseFix {
+    /// A release of `releases` that the record affects.
+    #[prost(string, tag = "1")]
+    pub version_text: ::prost::alloc::string::String,
+    /// The lowest release above this one that the record names as a fix and that the record does
+    /// not affect. A fix the record still affects, or cannot tell about, is passed over. Absent:
+    /// there is none, because every release above this one that the record names as a fix is one
+    /// the record affects or cannot tell about, or it names no such release.
+    #[prost(string, optional, tag = "2")]
+    pub first_fixed_text: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// A published rule's matches. One finding stands for a rule on this Mac: a match of a rule whose
 /// finding stands adds to it.
@@ -3884,6 +3907,9 @@ pub struct PackageAnswerOf {
     /// affects it.
     #[prost(message, repeated, tag = "4")]
     pub entries: ::prost::alloc::vec::Vec<DeclaredRelease>,
+    /// Every release the record names as a fix, over every interval. Some may be below a declared
+    /// release, so none of them is by itself the release to move to: that is `first_fixed_text` of
+    /// each entry.
     #[prost(string, repeated, tag = "5")]
     pub fixed_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(int64, optional, tag = "6")]
@@ -3912,6 +3938,18 @@ pub struct DeclaredRelease {
     pub from: ::prost::alloc::string::String,
     #[prost(bool, tag = "4")]
     pub affected: bool,
+    /// This release's first fix: the lowest release above this one that the record names as a fix
+    /// and that the record does not affect. A fix the record still affects, or cannot tell about, is
+    /// passed over. Set only when `first_fixed_known` is true. Since 1.60.0.
+    #[prost(string, optional, tag = "5")]
+    pub first_fixed_text: ::core::option::Option<::prost::alloc::string::String>,
+    /// Whether the core looked for this release's first fix. True with `first_fixed_text` set: that
+    /// is the fix. True with it absent: there is none, because every release above this one that
+    /// the record names as a fix is one the record affects or cannot tell about, or it names no
+    /// such release. False for a release the record does not affect and in an answer made by a core
+    /// before 1.60.0: the first fix is not known. Since 1.60.0.
+    #[prost(bool, tag = "6")]
+    pub first_fixed_known: bool,
 }
 /// Whether the data holds a record of an id. `UNSPECIFIED`, or a value the reader does not know,
 /// is read as `unknown_id`.
