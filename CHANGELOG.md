@@ -2,9 +2,13 @@
 
 What changed in Immunity Core that a person who runs it, their agent or a program built on its commands would notice. Everything else is in the Git history.
 
-Immunity Core has no numbered release yet. Entries go by the day a change reached `main`, newest first, and each day names the commit `main` ended on, so a program that pins the core by commit can find its place. Two numbers move on their own: the version of the contract, which is the version of the crate `immunity-contract`, and the format of the store. A build migrates a store of a format on its list of published formats (`store::migrate::PUBLISHED`), which starts at format 11, to its own, and refuses any other, saying what to do.
+Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 on: the version in `Cargo.toml` is that number, and each release has a section here that names the commit `main` was at. Before 0.4.5 entries go by the day a change reached `main`, newest first, and each day names the commit `main` ended on, so a program that pins the core by commit can find its place. Two numbers move on their own: the version of the contract, which is the version of the crate `immunity-contract`, and the format of the store. A build migrates a store of a format on its list of published formats (`store::migrate::PUBLISHED`), which starts at format 11, to its own, and refuses any other, saying what to do.
 
 ## Unreleased
+
+## 0.4.5 (2026-12-09)
+
+`main` at `ccf12bb4`. Contract 1.58.0, store format 14. Everything since 2026-11-18.
 
 ### Fixed
 
