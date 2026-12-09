@@ -6468,12 +6468,15 @@ fn covered(state: &str, t: &Tally) -> (&'static str, Option<String>, Option<Caus
         RUNNING => over_the_day(t.gaps()),
         REFUSED => (
             "none",
-            Some("macOS refuses eslogger Full Disk Access, so no program start is recorded".into()),
+            Some("macOS refuses eslogger Full Disk Access, so no event is recorded".into()),
             Some(Cause::NotGiven),
         ),
         FAILING => (
             "none",
-            Some("the event level printed an error after its last line, so no program start is recorded".into()),
+            Some(
+                "the event level printed an error after its last line, so no event is recorded"
+                    .into(),
+            ),
             Some(Cause::NotGiven),
         ),
         _ => (
@@ -7444,21 +7447,21 @@ fn state_words(l: &Level) -> Said {
         }
         NOT_INSTALLED => not_seen(
             "not installed",
-            "Program starts are not seen until it is installed.".to_string(),
+            "Events are not seen until it is installed.".to_string(),
         ),
         REFUSED => not_seen(
             "refused by macOS",
-            "macOS does not give the collector Full Disk Access, so program starts are not seen."
+            "macOS does not give the collector Full Disk Access, so events are not seen."
                 .to_string(),
         ),
         FAILING => not_seen(
             "stopped by an error",
-            "The collector reported an error, so program starts are not seen.".to_string(),
+            "The collector reported an error, so events are not seen.".to_string(),
         ),
         SILENT => not_seen(
             "silent",
             format!(
-                "Nothing has been recorded {}, so program starts are not seen.",
+                "Nothing has been recorded {}, so events are not seen.",
                 l.written
                     .map_or("since it was installed".to_string(), |t| format!(
                         "since {}",
@@ -7468,7 +7471,7 @@ fn state_words(l: &Level) -> Said {
         ),
         _ => not_seen(
             "cannot be read",
-            "Its log could not be read, so program starts are not seen.".to_string(),
+            "Its log could not be read, so events are not seen.".to_string(),
         ),
     }
 }

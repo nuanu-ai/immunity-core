@@ -545,7 +545,7 @@ mod tests {
         // could not be read.
         for (what, words, passing) in [
             (crate::watch::FULL_CHECK, "full check", true),
-            (crate::watch::EVENTS, "reading of program starts", false),
+            (crate::watch::EVENTS, "reading of events", false),
         ] {
             let mut r = calm.clone();
             r.watching = Some(v1::Watcher {

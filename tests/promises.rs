@@ -12461,7 +12461,7 @@ fn a_change_in_a_watched_place_stays_open_through_quiet_runs_and_is_the_number_t
     // What is not covered comes after it by name, never counted as a thing to look at.
     assert!(
         first.contains(
-            " 1 thing needs a look, 1 new in this run. You can fix: program starts not seen. Limits of this version: ways a project runs code by itself that are not read, places in the home folder where a tool's settings run code by itself that are not read, vulnerability list not downloaded,"
+            " 1 thing needs a look, 1 new in this run. You can fix: events not seen. Limits of this version: ways a project runs code by itself that are not read, places in the home folder where a tool's settings run code by itself that are not read, vulnerability list not downloaded,"
         ),
         "{first}"
     );
