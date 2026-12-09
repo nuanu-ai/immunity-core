@@ -479,10 +479,10 @@ fn presence<'a>(
     if held {
         return Ok((v1::Presence::Held, owners));
     }
-    let mut last = conn.prepare(
-        "SELECT completeness FROM coverage WHERE reader = ?1 AND scope = ?2 AND kind = ?3
-         ORDER BY id DESC LIMIT 1",
-    )?;
+    let mut last = conn.prepare(&format!(
+        "SELECT completeness FROM coverage WHERE id = {}",
+        crate::store::latest_id_of("?1", "?2", "?3")
+    ))?;
     // A row with no unit hides no place: only a reading not full, which an owner's says below.
     let readers: BTreeSet<&str> = (owners.iter().map(|(reader, ..)| reader.as_str()))
         .chain(found_by.iter().map(|(reader, _)| *reader))

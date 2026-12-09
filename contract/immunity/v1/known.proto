@@ -71,7 +71,8 @@ message Known {
   // Which question was asked, so that an `unknown` answer says of what kind.
   Question question = 11;
   // When the core's latest run that finished ended. A reading older than it was not made again
-  // in that run. Absent when no run has finished.
+  // in that run, except a server's: a run reads again every server file it finds, and keeps as
+  // the reading's `observed_at` the time of the visit. Absent when no run has finished.
   optional int64 latest_run_at = 12;
   // The store this answer was read from, as in every answer (`common.proto`): random, made once
   // when the store was made.
@@ -169,7 +170,11 @@ message Coverage {
   optional string reason_text = 5;
   // Why it was not full, as a closed word; absent on a full reading.
   optional Cause cause = 6;
-  // When it was read. Absent for a reading made by rule, which was never made.
+  // When it was read. Absent for a reading made by rule, which was never made. A server's
+  // reading is made again by every run that finds its file, so its time is not the run's and
+  // can be long before it. What was read from the file has the time the file says it was
+  // taken, or the file's own time when it says none. A visit that failed, and what could not
+  // be read because of it, has the time its failure record gives, or that record's own time.
   optional int64 observed_at = 7;
   // What this build has no reader for, found in this reading.
   repeated Lack lacks = 8;
@@ -177,7 +182,8 @@ message Coverage {
   // was not. Absent when it was never read in full, and on a reading made by rule. Since 1.39.0.
   optional int64 last_full_at = 9;
   // The run that took it, as the journal names runs: the readings of one run share it, also
-  // where two runs began in the same second. Absent for a reading made by rule. Since 1.40.0.
+  // where two runs began in the same second. For a server's reading, the run that read what
+  // the server check left of it. Absent for a reading made by rule. Since 1.40.0.
   optional string run_id = 10;
 }
 

@@ -8,11 +8,11 @@
 
 use crate::contract::v1;
 use crate::status::{self, Catalogue, Problems};
-use crate::{autorun, findings, guarded, integrity, resolver, servers, store, watched};
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::{autorun, findings, guarded, integrity, servers, store, watched};
+use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use crate::store::{Latest, latest_coverage};
+pub use crate::store::{Latest, latest_coverage, this_machine};
 pub(crate) use crate::store::{lacks_of, latest_all};
 mod watched_kinds;
 pub use watched_kinds::{kinds_read_by, watched_message};
@@ -199,28 +199,6 @@ impl ThisMac {
             sample: None,
         }
     }
-}
-
-/// The machine the store's readings of this Mac are scoped to: the resolver's, which every
-/// full run makes, else the watched places', which a watcher makes.
-pub fn this_machine(conn: &Connection) -> rusqlite::Result<Option<String>> {
-    // The id the store keeps for this Mac, whatever its name is now.
-    if let Some((id, _)) = crate::store::held_mac(conn)? {
-        return Ok(Some(id));
-    }
-    // The latest row of a reader is the latest reading of one of its scopes and kinds.
-    conn.query_row(
-        &format!(
-            "{}
-             SELECT scope FROM latest
-             WHERE reader IN (?1, ?2) AND scope LIKE 'machine:%'
-             ORDER BY reader = ?1 DESC, id DESC LIMIT 1",
-            crate::store::LATEST
-        ),
-        params![resolver::READER, watched::READER],
-        |r| r.get(0),
-    )
-    .optional()
 }
 
 /// Whether a reading is of this Mac's own places: the machine itself or a file on it.
@@ -908,9 +886,9 @@ pub struct Uncovered {
     pub scope: &'static str,
     pub cause: &'static Cause,
     pub count: usize,
-    /// When it is counted from: the last server check for servers not checked, the first
-    /// failed visit for servers that could not be opened, the last download of the list of
-    /// vulnerabilities, else the latest reading that found it.
+    /// When it is counted from: for servers not checked, the earliest of the latest visits of
+    /// the servers it counts; the first failed visit for servers that could not be opened; the
+    /// last download of the list of vulnerabilities; else the latest reading that found it.
     pub since: Option<i64>,
     /// What sources said of it, such as why a download failed, as every output shows it: put
     /// together from pieces each cut on its own (`secrets::said`), so what one source said never
@@ -1156,13 +1134,8 @@ pub(crate) fn not_covered_at_with(
     let place = |s: &str| findings::place(s, mac.as_ref());
     let mut out = Vec::new();
 
-    // Servers: those the last server check did not finish on, and apart, those it could not
-    // open, each with its reason.
-    let last_sweep = latest
-        .iter()
-        .filter(|r| r.reader == servers::READER && r.kind == servers::VISIT)
-        .map(|r| r.at)
-        .max();
+    // Servers: those whose latest visit did not finish, and apart, those it could not open,
+    // each with its reason.
     let (unfinished, unopened): (Vec<_>, Vec<_>) = p
         .unreached
         .iter()
@@ -1176,8 +1149,16 @@ pub(crate) fn not_covered_at_with(
         }
     }
     if !not_checked.is_empty() {
+        // Counted from the visits of the servers it counts: another server's visit since says
+        // nothing of these. The visit is asked for by its kind, since a reading of another kind
+        // may be left from an earlier file.
+        let visited = latest.iter().filter(|r| {
+            r.reader == servers::READER
+                && r.kind == servers::VISIT
+                && not_checked.contains(&r.scope.as_str())
+        });
         out.push(Uncovered {
-            since: last_sweep,
+            since: visited.map(|r| r.at).min(),
             examples: not_checked
                 .iter()
                 .map(|s| Example::named(place(s)))

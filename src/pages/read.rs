@@ -138,9 +138,25 @@ struct Row {
     href: Option<String>,
     states: Vec<Standing>,
     last: Option<i64>,
+    /// Where its things are read at different times, the earliest of them: the state then says
+    /// the oldest visit beside `last`, so a row never hides that a reading is old.
+    oldest: Option<i64>,
 }
 
 impl Row {
+    /// Its oldest visit with how long ago, once it is a day old or ahead of the clock: an age in
+    /// whole days has nothing to say of a visit of today.
+    fn oldest_said(&self, now: i64) -> Option<String> {
+        let oldest = self.oldest?;
+        match crate::store::age(oldest, now).map(|age| age / 86_400) {
+            Some(0) => None,
+            _ => Some(format!(
+                "oldest visit <span class=\"nowrap\">{}</span>",
+                view::when_age(oldest, now)
+            )),
+        }
+    }
+
     /// That all the row says is that there is none here, read in full and fresh: a row that says
     /// anything else, a fault, a reading short of full, no reading, is never folded.
     fn none_here(&self) -> bool {
@@ -163,9 +179,11 @@ fn at(t: i64, now: i64) -> String {
 /// state and when it was last read. The count leads, where the row has a link, to the things.
 fn watched_row(out: &mut String, row: &Row, now: i64) -> Out {
     let id = row.id.map_or(String::new(), |id| format!(" id=\"{id}\""));
-    let said: Vec<String> = (row.states.iter())
+    let mut said: Vec<String> = (row.states.iter())
         .map(|s| format!("<span class=\"dot{}\"></span>{}", s.dot, s.said))
         .collect();
+    // The oldest visit stands in the state, which wraps; the last column is one time wide.
+    said.extend(row.oldest_said(now));
     writeln!(
         out,
         "<div class=\"wr\"{id}><span>{}</span><span class=\"wh2 t2\">{}</span><span class=\"wn\">{}</span><span class=\"wc\">{}</span><span class=\"wl\">{}</span></div>",
@@ -238,7 +256,7 @@ pub(super) fn watched_table(out: &mut String, r: &v1::Status, now: i64) -> Out {
     for group in GROUPS {
         let of: Vec<&Row> = rows.iter().filter(|r| r.group == group).collect();
         if !of.is_empty() {
-            summed(out, group, &of)?;
+            summed(out, group, &of, now)?;
         }
     }
     let open = match rows.iter().any(|r| r.level() == Level::Fault) {
@@ -257,8 +275,10 @@ pub(super) fn watched_table(out: &mut String, r: &v1::Status, now: i64) -> Out {
 
 /// The row of a group: how many kinds of place it reads and how many things, how many of the kinds
 /// are not read in full, and its state, the worst of its kinds' (`Row::level`) in the words their
-/// rows use: a fault leads to where it is told.
-fn summed(out: &mut String, group: &str, of: &[&Row]) -> Out {
+/// rows use: a fault leads to where it is told. A kind's oldest visit is said here too
+/// (`Row::oldest_said`): the kinds are folded away when nothing is at fault, and "read in full"
+/// alone would hide that a reading is old.
+fn summed(out: &mut String, group: &str, of: &[&Row], now: i64) -> Out {
     let level = (of.iter().map(|r| r.level()).min()).unwrap_or(Level::Never);
     let things: u64 = of.iter().filter_map(|r| r.count).sum();
     let mut said = vec![
@@ -286,7 +306,10 @@ fn summed(out: &mut String, group: &str, of: &[&Row]) -> Out {
         out,
         "<div class=\"sw\"><span class=\"swl\">{}</span><span class=\"swm\">{}</span><span class=\"swr\"><span class=\"dot{}\"></span>{}</span></div>",
         esc(group),
-        esc(&said.join(" · ")),
+        (said.iter().map(|s| esc(s)))
+            .chain(of.iter().filter_map(|r| r.oldest_said(now)))
+            .collect::<Vec<_>>()
+            .join(" · "),
         state.dot,
         state.said
     )?;
@@ -463,12 +486,15 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
             href: n.is_some().then_some(at),
             states,
             last,
+            oldest: None,
         });
     }
     // Servers, checked only when the person runs the server check. A person with no servers is
     // not told about servers at all. Its faults are the status's: servers that could not be
-    // opened, and those the last server check did not finish on. Else "checked" rests on the
-    // status's count of servers the last server check read in full.
+    // opened, and those whose latest visit did not finish. Else "checked" rests on the status's
+    // count of servers whose latest visit left a complete file, of any age, and the state says
+    // the oldest of those visits once it is a day old: every run reads each server's file again,
+    // so neither the count nor the latest time says that a server was read recently.
     let e = r.estate.clone().unwrap_or_default();
     let server_faults = [
         (&covered::SERVERS_NOT_OPENED, "could not be opened"),
@@ -487,11 +513,8 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
         if states.is_empty() {
             states.push(match e.servers_checked_in_last_check {
                 0 => Standing::never("not checked yet"),
-                n if n == e.servers => Standing::whole("checked at the last server check"),
-                n => Standing::part(esc(&format!(
-                    "{} checked at the last server check",
-                    grouped(n as i64)
-                ))),
+                n if n == e.servers => Standing::whole("checked"),
+                n => Standing::part(esc(&format!("{} checked", grouped(n as i64)))),
             });
         }
         let listed = format!("{}{BEYOND}.html#servers", from.details);
@@ -505,6 +528,7 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
             href: Some(listed),
             states,
             last: e.server_check_at,
+            oldest: e.server_check_oldest_at,
         });
     }
     out
@@ -587,7 +611,7 @@ mod tests {
     /// (`Uncovered.watched_kinds`), and then never says it was read in full; the fault is linked
     /// to where it is told, "Could not be read". A row with no reading is "not checked yet".
     #[test]
-    fn the_servers_row_counts_those_checked_only_when_the_last_check_did_not_check_them_all() {
+    fn the_servers_row_counts_those_checked_only_when_not_every_server_was_checked() {
         let now = 1_800_000_000;
         let checked = |n: u64| {
             let mut r = watched_status(&[], vec![]);
@@ -599,14 +623,85 @@ mod tests {
             });
             row(&r, "Servers", now).0
         };
+        assert_eq!(checked(3), format!("{CALM}checked"));
+        assert_eq!(checked(2), "<span class=\"dot\"></span>2 checked");
+    }
+
+    /// Every run reads each server's file again, so the servers row never gives only its latest
+    /// visit: once the oldest visit of a server is a day old, its state says it with how long
+    /// ago, also when it is the only visit, and the last read stays the latest visit. The line
+    /// of its group says the same, since the rows are folded away when nothing is at fault.
+    #[test]
+    fn the_servers_row_and_its_groups_line_say_the_oldest_visit_once_it_is_a_day_old() {
+        let now = 1_800_000_000;
+        let servers = std::cell::Cell::new(2);
+        let status = |oldest: Option<i64>, latest: i64| {
+            let mut r = watched_status(&[], vec![]);
+            r.estate = Some(v1::Estate {
+                servers: servers.get(),
+                servers_checked_in_last_check: servers.get(),
+                server_check_at: Some(latest),
+                server_check_oldest_at: oldest,
+                ..Default::default()
+            });
+            r
+        };
+        let said = |oldest, latest| row(&status(oldest, latest), "Servers", now);
+        let group = |oldest, latest| group_row(&status(oldest, latest), "Beyond this Mac", now);
+        let old = |at: i64, ago: &str| {
+            format!(
+                "oldest visit <span class=\"nowrap\">{} · {ago}</span>",
+                view::when(at, now)
+            )
+        };
+        let weeks = now - 21 * 86_400;
+        for (oldest, latest, ago) in [
+            // Beside a visit of today, alone, a day old to the second, and ahead of the clock.
+            (weeks, now - 30, "21 days ago"),
+            (weeks, weeks, "21 days ago"),
+            (now - 86_400, now - 30, "1 day ago"),
+            (now + 3600, now + 3600, "ahead of this Mac's clock"),
+        ] {
+            let old = old(oldest, ago);
+            assert_eq!(
+                said(Some(oldest), latest),
+                (format!("{CALM}checked · {old}"), view::when(latest, now))
+            );
+            let line = group(Some(oldest), latest);
+            assert!(
+                line.contains(&format!(
+                    "<span class=\"swm\">1 kind of place · 2 things · {old}</span>"
+                )),
+                "{line}"
+            );
+        }
+        // One server alone, visited three weeks ago, says it too.
+        servers.set(1);
         assert_eq!(
-            checked(3),
-            format!("{CALM}checked at the last server check")
+            said(Some(weeks), weeks).0,
+            format!("{CALM}checked · {}", old(weeks, "21 days ago"))
         );
-        assert_eq!(
-            checked(2),
-            "<span class=\"dot\"></span>2 checked at the last server check"
+        let line = group(Some(weeks), weeks);
+        assert!(
+            line.contains(&format!(
+                "<span class=\"swm\">1 kind of place · 1 thing · {}</span>",
+                old(weeks, "21 days ago")
+            )),
+            "{line}"
         );
+        servers.set(2);
+        // A visit of today has no age to say, and no oldest visit is none.
+        for oldest in [Some(now - 86_399), Some(now - 30), None] {
+            assert_eq!(
+                said(oldest, now - 30),
+                (format!("{CALM}checked"), view::when(now - 30, now))
+            );
+            let line = group(oldest, now - 30);
+            assert!(
+                line.contains("<span class=\"swm\">1 kind of place · 2 things</span>"),
+                "{line}"
+            );
+        }
     }
 
     #[test]

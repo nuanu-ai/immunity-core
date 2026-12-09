@@ -1,7 +1,11 @@
 //! The latest reading of each reader, scope and kind, which the status, `covered`, `known` and
 //! `vulnerabilities` count coverage from.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, params};
+
+/// The reader of the places where persistence lives (`watched::READER`), named here so that
+/// `this_machine` can ask for its readings from the store's layer.
+pub(crate) const WATCHED_READER: &str = "watched-places";
 
 /// The latest coverage record of one reader, scope and kind.
 #[derive(Clone, Default)]
@@ -115,6 +119,29 @@ pub(crate) fn latest_reading_of(c: &str, reader: &str, kind: &str) -> String {
         "{of_reader} = {reader} AND {of_kind} = {kind} AND {c}.id = {}",
         latest_id_of(&of_reader, &of_scope, &of_kind)
     )
+}
+
+/// The machine the store's readings of this Mac are scoped to: the id the store keeps for it
+/// (`held_mac`), else that of the latest reading of the resolver, which every full run makes,
+/// else that of the watched places, which a watcher makes. `None` before any of them.
+pub fn this_machine(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    // The id the store keeps for this Mac, whatever its name is now.
+    if let Some((id, _)) = crate::store::held_mac(conn)? {
+        return Ok(Some(id));
+    }
+    // The latest row of a reader is the latest reading of one of its scopes and kinds.
+    conn.query_row(
+        &format!(
+            "{}
+             SELECT scope FROM latest
+             WHERE reader IN (?1, ?2) AND scope LIKE 'machine:%'
+             ORDER BY reader = ?1 DESC, id DESC LIMIT 1",
+            crate::store::LATEST
+        ),
+        params![crate::resolver::READER, WATCHED_READER],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 /// What the latest readings `latest` (`latest_coverage`) found this version has no reader for:
