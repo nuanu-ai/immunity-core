@@ -4321,11 +4321,16 @@ struct ServerCounts {
     known: usize,
     offered: usize,
     read: usize,
-    /// Servers the latest server check has a visit of, and of them those it read.
+    /// Servers with a visit of any age, and of them those whose latest visit left a complete
+    /// file, of any age too: every run reads each server's file again, so a count says nothing
+    /// of when.
     in_last_check: usize,
     checked_in_last_check: usize,
     /// When the server check last visited a server: the latest of each server's latest visit.
     last_check_at: Option<i64>,
+    /// When the server read longest ago was read: the earliest, over the servers in
+    /// `checked_in_last_check`, of each one's complete latest visit.
+    oldest_check_at: Option<i64>,
     /// The owner's own phones, tablets and computers in the private network.
     own_devices: usize,
     /// Other people's computers and phones seen in the private network.
@@ -4371,6 +4376,7 @@ fn server_counts(
         in_last_check: 0,
         checked_in_last_check: 0,
         last_check_at: visits.values().map(|(_, at)| *at).max(),
+        oldest_check_at: None,
         own_devices: beyond.own_devices.len(),
         other_devices: beyond.other_devices.len(),
         system_not_given: beyond.system_not_given.len(),
@@ -4385,12 +4391,13 @@ fn server_counts(
         let word = standing.iter().find(|s| group.iter().any(|m| s.covers(m)));
         counts.offered += usize::from(word.is_none() && group.iter().any(offered));
         counts.read += usize::from(group.iter().any(|m| read.contains(m)));
-        let visited: Vec<bool> = group
-            .iter()
-            .filter_map(|m| visits.get(m).map(|(full, _)| *full))
-            .collect();
-        counts.in_last_check += usize::from(!visited.is_empty());
-        counts.checked_in_last_check += usize::from(visited.contains(&true));
+        // A server under several names was read when the newest of its names' complete latest
+        // visits was.
+        let visited = || group.iter().filter_map(|m| visits.get(m));
+        let full_at = (visited().filter(|(full, _)| *full).map(|(_, at)| *at)).max();
+        counts.in_last_check += usize::from(visited().next().is_some());
+        counts.checked_in_last_check += usize::from(full_at.is_some());
+        counts.oldest_check_at = counts.oldest_check_at.into_iter().chain(full_at).min();
     }
     Ok(counts)
 }
