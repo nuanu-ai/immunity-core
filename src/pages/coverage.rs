@@ -9,8 +9,9 @@
 
 use super::{COVERAGE_TITLE, grouped, top};
 use crate::contract::v1;
+use crate::figures::counted;
 use crate::secrets::{Name, Said};
-use crate::view::{FOOT, Out, cell, counted, esc, thead, when};
+use crate::view::{FOOT, Out, cell, esc, thead, when};
 use std::fmt::Write;
 
 /// The page, from the status alone.

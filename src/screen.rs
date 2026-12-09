@@ -15,6 +15,7 @@
 //! only here, around such text. `paint` escapes what it is given once more, which changes
 //! nothing in escaped text, so text from a source can never open or close a style.
 
+use crate::figures;
 use crate::view;
 use std::io::IsTerminal;
 
@@ -129,7 +130,7 @@ impl Screen {
     /// rendered from the message alone.
     pub fn time(&self, at: i64, now: i64) -> String {
         if !self.terminal {
-            return view::utc(at);
+            return figures::utc(at);
         }
         match now - at {
             age if age < 0 => local(at, now),
@@ -144,7 +145,7 @@ impl Screen {
     /// "for 2 h" up to a day, then "since 16 Nov 05:44"; in a pipe "since" the exact time.
     pub fn since(&self, at: i64, now: i64) -> String {
         if !self.terminal {
-            return format!("since {}", view::utc(at));
+            return format!("since {}", figures::utc(at));
         }
         match now - at {
             age if age < 0 => format!("since {}", local(at, now)),
@@ -176,16 +177,16 @@ fn local(at: i64, now: i64) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let (Some((day, time)), Some((today, _))) = (view::local(at), view::local(now)) else {
-        return view::utc(at);
+    let (Some((day, time)), Some((today, _))) = (figures::local(at), figures::local(now)) else {
+        return figures::utc(at);
     };
-    // `YYYY-MM-DD`, as `view::local` writes it.
+    // `YYYY-MM-DD`, as `figures::local` writes it.
     let month = day
         .get(5..7)
         .and_then(|m| m.parse::<usize>().ok())
         .and_then(|m| MONTHS.get(m.wrapping_sub(1)));
     let (Some(month), Some(date)) = (month, day.get(8..10)) else {
-        return view::utc(at);
+        return figures::utc(at);
     };
     let date = date.trim_start_matches('0');
     if day.get(..4) == today.get(..4) {
@@ -1244,7 +1245,7 @@ mod tests {
         // Past a day, the day and time; the zone is the Mac's, so only the shape is fixed.
         let day = t.time(now - 3 * 86_400, now);
         assert!(day.contains(" Nov ") && day.contains(':'), "{day}");
-        assert_eq!(Screen::pipe().time(now - 180, now), view::utc(now - 180));
+        assert_eq!(Screen::pipe().time(now - 180, now), figures::utc(now - 180));
     }
 
     #[test]

@@ -20,7 +20,7 @@ fn calm_scene(
     {
         let mut conn = store::open(&store).unwrap();
         let tx = conn.transaction().unwrap();
-        let modified = crate::view::iso(NOW);
+        let modified = crate::figures::iso(NOW);
         tx.execute(
             "INSERT OR REPLACE INTO meta (key, value)
              VALUES ('machine', 'machine:mac'), ('machine_name', 'mac')",

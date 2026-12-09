@@ -102,7 +102,7 @@ struct Row<'a> {
 
 /// A number as a person reads it, thousands separated.
 pub(crate) fn num(n: u64) -> String {
-    crate::view::counted(i64::try_from(n).unwrap_or(i64::MAX), "", "")
+    crate::figures::counted(i64::try_from(n).unwrap_or(i64::MAX), "", "")
         .trim_end()
         .to_string()
 }
@@ -404,7 +404,7 @@ fn watching(out: &mut String, r: &v1::RulesNow, l: &v1::EventLevel) -> Out {
 fn files_said(n: u64) -> String {
     format!(
         "{} checked in the last day",
-        crate::view::counted(
+        crate::figures::counted(
             i64::try_from(n).unwrap_or(i64::MAX),
             "file event",
             "file events"
@@ -641,7 +641,7 @@ fn matched_rows(out: &mut String, rows: &mut [Row]) -> Out {
             out,
             "<div class=\"sh grp\"><h4>{}</h4><span class=\"n\">{}, counted and not ranked by severity</span></div>",
             esc(&crate::pages::capital(sigma::NO_LEVEL_GROUP)),
-            crate::view::counted(unranked.len() as i64, "rule", "rules")
+            crate::figures::counted(unranked.len() as i64, "rule", "rules")
         )?;
         for row in unranked.iter().take(ROWS_SHOWN) {
             rule_row(out, row)?;

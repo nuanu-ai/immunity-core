@@ -228,7 +228,7 @@ fn inspect(path: &Path, refused: &str, held: bool) -> Result<Outcome, Error> {
 /// Step 3: picks `<name>.aside-<YYYYMMDDTHHMMSSZ>` in the store's folder and verifies that none
 /// of the four names it may need is taken.
 fn plan_target(path: &Path, at: i64) -> Result<(PathBuf, String), Error> {
-    let stamp = crate::view::iso(at).replace(['-', ':'], "");
+    let stamp = crate::figures::iso(at).replace(['-', ':'], "");
     let target = super::ended(path, &format!(".aside-{stamp}"));
     let set_aside = target
         .file_name()

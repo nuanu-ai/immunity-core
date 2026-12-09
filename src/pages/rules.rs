@@ -120,7 +120,7 @@ pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
     // day of no match by a collector that ran minutes is a day of few events.
     if let Some(l) = status.event_level.as_ref().filter(|_| on) {
         let day = |s: Option<&v1::Span>| s.map_or(0, |s| s.last_day) as i64;
-        let starts = crate::view::counted(
+        let starts = crate::figures::counted(
             day(l.program_starts.as_ref()),
             "program start",
             "program starts",
@@ -128,7 +128,7 @@ pub fn page(m: &v1::Rules, status: &v1::Status, now: i64) -> String {
         let read = match l.file_events.as_ref().filter(|f| f.collected) {
             Some(f) => format!(
                 "{starts} and {}",
-                crate::view::counted(day(f.events.as_ref()), "file event", "file events")
+                crate::figures::counted(day(f.events.as_ref()), "file event", "file events")
             ),
             None => starts,
         };

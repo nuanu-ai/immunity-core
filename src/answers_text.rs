@@ -1713,6 +1713,7 @@ pub fn vulnerability(m: &v1::Vulnerability, screen: &Screen) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::figures;
     use crate::known::whole;
     use crate::screen::test_v1::{
         HOSTILE, NOW, affected_pkg, asked_coverage as asked, assert_lines_fit, assert_styles_own,
@@ -2837,7 +2838,7 @@ mod tests {
             text.lines()
                 .next()
                 .unwrap()
-                .ends_with(&format!("data read {}", view::utc(1_794_800_000))),
+                .ends_with(&format!("data read {}", figures::utc(1_794_800_000))),
             "{text}"
         );
         // Nothing counted: why, and never a 0.
@@ -3383,21 +3384,21 @@ mod tests {
         let text = known(&server_read_at(Some(weeks)), &Screen::pipe());
         let line = format!(
             "Last complete visit by the server check {} · 21 days ago\n",
-            view::utc(weeks)
+            figures::utc(weeks)
         );
         assert!(text.contains(&format!("{CALM_LINE}\n{line}")), "{text}");
         for (at, said) in [
             (
                 NOW - 86_400,
-                format!("{} · 1 day ago", view::utc(NOW - 86_400)),
+                format!("{} · 1 day ago", figures::utc(NOW - 86_400)),
             ),
             (
                 NOW - 7200,
-                format!("{} · 0 days ago", view::utc(NOW - 7200)),
+                format!("{} · 0 days ago", figures::utc(NOW - 7200)),
             ),
             (
                 NOW + 3600,
-                format!("{} · ahead of this Mac's clock", view::utc(NOW + 3600)),
+                format!("{} · ahead of this Mac's clock", figures::utc(NOW + 3600)),
             ),
         ] {
             let text = known(&server_read_at(Some(at)), &Screen::pipe());

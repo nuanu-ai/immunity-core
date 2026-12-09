@@ -13,7 +13,7 @@
 # A layer is the place of its first line: a later line of the same name adds modules to it.
 
 # Helpers over macOS and over formats someone else defines. They know nothing of the store.
-layer base: codesign contract fsevents icu jsonc open plist screen secrets sha256 spelling yarn1
+layer base: codesign contract figures fsevents icu jsonc open plist screen secrets sha256 spelling yarn1
 
 # The store, how an access to it ends, and how a reading becomes live.
 layer store: lifecycle outcome resolver store unchanged
@@ -45,15 +45,12 @@ up answer text 1
 up covered main 1
 up covered pages 1
 up covered project 2
-up covered view 1
 up covered watch 2
 up events service 1
 up events status 1
-up events view 4
 up events watch 2
 up findings covered 1
 up findings known 3
-up findings view 2
 up headline lists 3
 up headline overview 4
 up headline watch 14
@@ -61,7 +58,6 @@ up integrity events 1
 up integrity findings 2
 up integrity known 2
 up integrity matches 2
-up integrity view 2
 up known main 2
 up known text 1
 up look main 3
@@ -75,7 +71,6 @@ up outcome watch 1
 up overview main 1
 up overview watch 19
 up owner machine 2
-up owner view 2
 up pages watch 1
 up plist watched 1
 up processes findings 2
@@ -85,7 +80,6 @@ up screen view 1
 up secrets view 4
 up sigma known 1
 up sigma matches 2
-up sigma view 1
 up status main 5
 up status service 2
 up status view 1
@@ -101,11 +95,9 @@ up store osv 1
 up store processes 3
 up store tailnet 1
 up store verdict 1
-up store view 1
 up store vulnerabilities 1
 up store watch 2
 up store watched 1
-up sweep view 1
 up text main 1
 up verdict answer 2
 up verdict covered 1
@@ -116,4 +108,3 @@ up vulnerabilities covered 10
 up vulnerabilities known 1
 up vulnerabilities main 1
 up vulnerabilities status 1
-up vulnerabilities view 6

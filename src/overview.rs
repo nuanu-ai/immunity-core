@@ -2238,6 +2238,7 @@ pub fn findings(f: &v1::Findings, all: bool, named: bool, screen: &Screen) -> St
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::figures;
     use crate::screen::visible;
 
     /// The text of a status made by hand, with the headline `status::message` would give it,
@@ -2705,7 +2706,7 @@ pub(crate) mod tests {
         ] {
             assert!(all.contains(&whole), "{whole}\n{all}");
         }
-        assert!(all.contains(&view::utc(CHECKED)), "{all}");
+        assert!(all.contains(&figures::utc(CHECKED)), "{all}");
         assert!(!all.contains(" ago"), "{all}");
         // And on a terminal the same answers are cut and timed from now.
         let terminal = texts(&Screen::terminal(80, false), ODD).concat();
@@ -3506,7 +3507,7 @@ pub(crate) mod tests {
             status(&s, &Screen::pipe(), false),
             format!(
                 "✓ Nothing needs a look   checked {}\n  Watching live · this Mac\n",
-                view::utc(CHECKED)
+                figures::utc(CHECKED)
             )
         );
     }
@@ -3568,7 +3569,7 @@ pub(crate) mod tests {
         });
         let passing = format!(
             "… The check started {} did not finish   immunity run",
-            view::utc(NOW - 600)
+            figures::utc(NOW - 600)
         );
         assert_eq!(conditions_in(&s), [passing]);
         assert!(status(&s, &Screen::pipe(), false).starts_with(
@@ -3580,7 +3581,7 @@ pub(crate) mod tests {
         off.this_mac.as_mut().unwrap().live = false;
         let standing = format!(
             "! The check started {} did not finish   immunity run",
-            view::utc(NOW - 600)
+            figures::utc(NOW - 600)
         );
         assert_eq!(faults_in(&off)[0], standing);
         assert!(
@@ -3671,7 +3672,7 @@ pub(crate) mod tests {
             }),
             [format!(
                 "! Immunity Core is off: its job, turned on {}, is gone, and immunity off did not turn it off   {on}",
-                view::utc(NOW - 60)
+                figures::utc(NOW - 60)
             )]
         );
         // A watcher that holds the store and has not read yet: passing (`…`).
@@ -3714,11 +3715,11 @@ pub(crate) mod tests {
             [
                 format!(
                     "… The watcher's latest full check failed {}: \"the store was busy\"   immunity run",
-                    view::utc(NOW - 3600)
+                    figures::utc(NOW - 3600)
                 ),
                 format!(
                     "! The watcher's latest reading of the watched places failed {}: \"could not be read: {LONG}\"   immunity on",
-                    view::utc(NOW - 120)
+                    figures::utc(NOW - 120)
                 ),
             ]
         );
@@ -3769,7 +3770,7 @@ pub(crate) mod tests {
             fault_lines_of(&text),
             [format!(
                 "! Immunity Core is off: turned off {} with immunity off   immunity on",
-                view::utc(NOW - 7200)
+                figures::utc(NOW - 7200)
             )]
         );
     }
@@ -3783,7 +3784,7 @@ pub(crate) mod tests {
         s.login_job_installed = Some(false);
         let off = format!(
             "! Immunity Core is off: turned off {} with immunity off   immunity on",
-            view::utc(NOW - 7200)
+            figures::utc(NOW - 7200)
         );
         // A check running after one finished: what was found leads, checking now, and off is a
         // fault line.
@@ -4500,7 +4501,7 @@ pub(crate) mod tests {
             lines[0],
             format!(
                 "● 55 things need a look · 5 urgent   checked {}",
-                view::utc(CHECKED)
+                figures::utc(CHECKED)
             )
         );
         assert_eq!(
@@ -4999,7 +5000,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_unfinished_check_fault_line_says_the_stage_from_check_mark_fields_alone() {
-        let when = view::utc(NOW - 600);
+        let when = figures::utc(NOW - 600);
         let check_line = |stopped_in: Option<i32>| {
             let mut s = calm_status();
             // No watcher failure is present: the fault line comes from `CheckMark` alone.

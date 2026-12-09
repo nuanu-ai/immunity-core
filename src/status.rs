@@ -12,6 +12,7 @@
 //! other string is a closed literal of the store or a sentence of the program's own.
 
 use crate::covered::Latest;
+use crate::figures;
 use crate::store::{self, Totals};
 use crate::view;
 use crate::{ServerCounts, covered, findings, resolver, servers, threats, watched};
@@ -1448,12 +1449,12 @@ fn this_mac_message(m: &crate::covered::ThisMac, now: i64) -> crate::contract::v
         None => Some("no full check has finished on this store".to_string()),
         Some((at, None)) => Some(format!(
             "the latest full check is dated {}: {}",
-            view::utc(at),
+            figures::utc(at),
             crate::store::AHEAD
         )),
         Some((at, Some(age))) if age > FRESH_FOR => Some(format!(
             "the latest full check finished at {}, more than {} hours before this answer, and none has finished since",
-            view::utc(at),
+            figures::utc(at),
             FRESH_FOR / 3600
         )),
         Some(_) => None,
