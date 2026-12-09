@@ -385,7 +385,8 @@ CREATE TABLE event_level (
     evaluator INTEGER,           -- the evaluator that wrote last, new at each start of its thread
     evaluator_at_end INTEGER,    -- whether its last write reached the end of the log, nothing left
     evaluator_at INTEGER,        -- when it wrote last, UTC seconds
-    removed_seq INTEGER NOT NULL DEFAULT 0  -- the largest seq of rule_line ever removed
+    removed_seq INTEGER NOT NULL DEFAULT 0,  -- the largest seq of rule_line ever removed
+    last_run  INTEGER            -- run of the filter the held sequence numbers were taken in, NULL before any or after migration
 );
 -- Where each log file was read up to: every byte before `offset` is whole lines already read. A
 -- file is its name, its inode and the hash of its first bytes, so a file made again under the name is
@@ -2028,14 +2029,18 @@ impl FileAt {
 }
 
 /// Where the log's readers left off, as the store keeps it: each file's place, the last sequence
-/// number of program starts and of each kind of file event, up to when the root side's notes of
-/// deletions were counted, what arrives, and the filter's markers no gap has taken in yet. It is
-/// the frontier: a reader that finds it in the store other than it left it does not write.
+/// number of program starts and of each kind of file event, the run of the filter they were last
+/// taken in, up to when the root side's notes of deletions were counted, what arrives, and the
+/// filter's markers no gap has taken in yet. It is the frontier: a reader that finds it in the
+/// store other than it left it does not write.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Left {
     files: BTreeMap<String, FileAt>,
     last_seq: Option<u64>,
     file_seq: [Option<u64>; FILE_KINDS.len()],
+    /// The run of the filter (`Key::run`) that the held sequence numbers were last taken in;
+    /// `None` before any line is read or after migrating from an earlier store format.
+    last_run: Option<u64>,
     /// The SHA-256 of the last note of a deletion counted (`removed`).
     counted: Option<String>,
     arrivals: Arrivals,
@@ -2436,7 +2441,6 @@ impl Reader {
         let rules = self.rules;
         let Reader {
             root,
-            base,
             left,
             batch,
             parents,
@@ -2448,17 +2452,16 @@ impl Reader {
             return Ok(false);
         };
         let run = listed[k].key.run;
-        let new_run = !(run_read(&left.files, run) || run_read(&base.files, run));
         let mut into = Into {
             root,
             batch,
             seq: sequences,
             window: rules.window(),
             run,
-            new_run,
             inode: 0,
             last_seq: &mut left.last_seq,
             file_seq: &mut left.file_seq,
+            last_run: &mut left.last_run,
             arrivals: arrivals.then_some(&mut left.arrivals),
             pending: &mut left.pending,
             now,
@@ -2552,7 +2555,7 @@ impl Reader {
                     NOT_INSTALLED,
                     None,
                     (None, None),
-                    (None, None, None),
+                    (None, None, None, None),
                 )?;
                 for table in ["event_files", "event_arrival", "event_marks", "event_cap"] {
                     tx.execute(&format!("DELETE FROM {table}"), [])?;
@@ -2572,10 +2575,11 @@ impl Reader {
                 put_failed(tx, now, why)?;
                 if let WriteMode::Finish(d) = &mode {
                     tx.execute(
-                        "UPDATE event_level SET last_seq = ?1, version = COALESCE(?2, version),
-                             counted = ?3",
+                        "UPDATE event_level SET last_seq = ?1, last_run = ?2,
+                             version = COALESCE(?3, version), counted = ?4",
                         params![
                             d.last_seq.map(|s| s as i64),
+                            d.last_run.map(|r| r as i64),
                             d.version.map(|v| v as i64),
                             d.counted.as_deref(),
                         ],
@@ -2594,6 +2598,7 @@ impl Reader {
                 out.state = state;
                 let seqs = (
                     l.last_seq.map(|s| s as i64),
+                    l.last_run.map(|r| r as i64),
                     version.map(|v| v as i64),
                     l.counted.as_deref(),
                 );
@@ -2606,9 +2611,9 @@ impl Reader {
                     put_level(tx, now, state, written, said.unzip(), seqs)?;
                 } else {
                     tx.execute(
-                        "UPDATE event_level SET last_seq = ?1, version = COALESCE(?2, version),
-                             counted = ?3",
-                        params![seqs.0, seqs.1, seqs.2],
+                        "UPDATE event_level SET last_seq = ?1, last_run = ?2,
+                             version = COALESCE(?3, version), counted = ?4",
+                        params![seqs.0, seqs.1, seqs.2, seqs.3],
                     )?;
                 }
                 // Whether each kind of file event is collected is part of the conclusion: a write
@@ -3246,6 +3251,7 @@ struct Drain {
     parents: Parents,
     shadowed: i64,
     last_seq: Option<u64>,
+    last_run: Option<u64>,
     version: Option<u64>,
     counted: Option<String>,
     rules: BTreeMap<&'static str, Hits>,
@@ -3277,6 +3283,7 @@ impl Drain {
         }
         self.shadowed += b.shadowed;
         self.last_seq = left.last_seq;
+        self.last_run = left.last_run;
         self.version = b.version.or(self.version);
         self.counted.clone_from(&left.counted);
         self.matches += b.matched.order.len();
@@ -3372,6 +3379,7 @@ fn read_with_budget(
             r.wrote();
             if state(tx)?.is_none() {
                 r.base.last_seq = None;
+                r.base.last_run = None;
                 r.base.counted = None;
             }
         } else {
@@ -3837,13 +3845,12 @@ struct Into<'a> {
     seq: &'a mut crate::sequences::State,
     window: Option<i64>,
     run: u64,
-    /// No line of this file's run has been read yet (`run_read`): cleared once the first line
-    /// read in the file crosses into the run (`cross_run`).
-    new_run: bool,
     /// The inode of the file being read, as opened.
     inode: u64,
     last_seq: &'a mut Option<u64>,
     file_seq: &'a mut [Option<u64>; FILE_KINDS.len()],
+    /// The run of the filter that the held sequence numbers were last taken in (`Left::last_run`).
+    last_run: &'a mut Option<u64>,
     /// What the lines say of each of `KEEPS`, taken on line by line, while the reading reads the
     /// file the collector is writing now (`writing`); `None` for any other file.
     arrivals: Option<&'a mut Arrivals>,
@@ -3892,15 +3899,14 @@ impl Into<'_> {
         self.parents.place(p.files, p.k, from, &mut walk)
     }
 
-    /// At the first line read of a run of the filter, counts one restart for every kind holding
-    /// a last number and forgets every held number and pending marker: a new run of the filter
-    /// is a new `eslogger`, numbered from its start again, and what passed between the two runs
-    /// was not seen, whatever the numbers say.
+    /// At the first line read in a file of a run other than the one the held numbers were taken
+    /// in, or when the held run is not known (as after migrating from an earlier store format)
+    /// while any number is held, counts one restart for every kind holding a last number and
+    /// forgets every held number and pending marker. Then records this file's run as the held run.
     fn cross_run(&mut self) {
-        if !self.new_run {
+        if *self.last_run == Some(self.run) {
             return;
         }
-        self.new_run = false;
         if self.last_seq.take().is_some() {
             self.batch.tally.unknown_gaps += 1;
         }
@@ -3912,6 +3918,7 @@ impl Into<'_> {
             self.batch.file_tally.unknown_gaps += 1;
         }
         *self.pending = 0;
+        *self.last_run = Some(self.run);
     }
 
     /// A line was lost before its head was read: a shadow of the sequences opens at the next
@@ -4227,22 +4234,6 @@ fn join_line(
 /// run id and are never joined.
 fn same_run(a: Key, b: Key) -> bool {
     a.run != 0 && a.run == b.run
-}
-
-/// Whether a line of `run` of the collector's filter has been read: some log file of that run in
-/// `files` is still present with bytes read (`offset > 0`). The first line read of a run that
-/// has none is where the reader crosses into the run (`Into::cross_run`), so each run is crossed
-/// into once, whatever order the names of two runs sort in: after a clock set back or a
-/// downgrade the file being written sorts before one read earlier, and comparing with the
-/// newest name held would cross at every reading. Once every file read of a run has left, a
-/// further file of it is crossed into again: a loss of unknown size where none may have been,
-/// never a missed one.
-fn run_read(files: &BTreeMap<String, FileAt>, run: u64) -> bool {
-    files
-        .iter()
-        .filter(|(_, at)| !at.gone && at.offset > 0)
-        .filter_map(|(name, _)| key_of(name))
-        .any(|k| k.run == run)
 }
 
 /// The next log file in the order files are written when it belongs to the same run as `files[k]`
@@ -6407,27 +6398,27 @@ fn covered(state: &str, t: &Tally) -> (&'static str, Option<String>, Option<Caus
 }
 
 /// The level's row: the state, when the log was last written to, who said what, the last
-/// sequence number and message version read, and the last note of a deletion counted.
+/// sequence number, filter run and message version read, and the last note of a deletion counted.
 fn put_level(
     tx: &Transaction,
     now: i64,
     state: &str,
     written: Option<i64>,
     (said_by, said): (Option<&str>, Option<&str>),
-    (last_seq, version, counted): (Option<i64>, Option<i64>, Option<&str>),
+    (last_seq, last_run, version, counted): (Option<i64>, Option<i64>, Option<i64>, Option<&str>),
 ) -> rusqlite::Result<()> {
     // What the collector printed is text from a source, which can quote a command line: kept cut.
     let said = said.map(|s| crate::secrets::Text::source(s).store());
     tx.execute(
         "INSERT INTO event_level (id, read_at, state, written, said_by, said, reason, last_seq,
-                                  version, counted)
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8)
+                                  last_run, version, counted)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9)
          ON CONFLICT (id) DO UPDATE SET read_at = excluded.read_at, state = excluded.state,
              written = excluded.written, said_by = excluded.said_by, said = excluded.said,
-             reason = NULL, last_seq = excluded.last_seq,
+             reason = NULL, last_seq = excluded.last_seq, last_run = excluded.last_run,
              version = COALESCE(excluded.version, version), counted = excluded.counted",
         params![
-            now, state, written, said_by, said, last_seq, version, counted
+            now, state, written, said_by, said, last_seq, last_run, version, counted
         ],
     )?;
     Ok(())
@@ -6550,11 +6541,11 @@ fn left(tx: &Connection) -> rusqlite::Result<Left> {
             ))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let row: Option<(Option<i64>, Option<String>)> = tx
+    let row: Option<(Option<i64>, Option<i64>, Option<String>)> = tx
         .query_row(
-            "SELECT last_seq, counted FROM event_level WHERE id = 1",
+            "SELECT last_seq, last_run, counted FROM event_level WHERE id = 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
     let mut file_seq = [None; FILE_KINDS.len()];
@@ -6576,7 +6567,8 @@ fn left(tx: &Connection) -> rusqlite::Result<Left> {
         files,
         last_seq: row.as_ref().and_then(|r| r.0).map(|s| s as u64),
         file_seq,
-        counted: row.and_then(|r| r.1),
+        last_run: row.as_ref().and_then(|r| r.1).map(|r| r as u64),
+        counted: row.and_then(|r| r.2),
         arrivals: arrivals(tx)?,
         pending: pending.map_or(0, |p| p as u64),
     })

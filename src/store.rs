@@ -12,12 +12,12 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The store's format. This build reads only what a build of format 12 wrote, with every table
+/// The store's format. This build reads only what a build of format 14 wrote, with every table
 /// and column this build reads, text from a source kept cut, in the store's form (see `secrets`),
 /// and every match of every rule kept by the place of its line (`events::SCHEMA`, `rule_line`). A
 /// store of an older format a release carried is migrated to it in place (`migrate`); a store of
 /// any other format is refused and left as it is.
-pub const FORMAT_VERSION: &str = "13";
+pub const FORMAT_VERSION: &str = "14";
 
 pub(crate) mod migrate;
 pub(crate) mod reset;
@@ -2722,9 +2722,9 @@ pub(crate) mod tests {
                 older_note.as_str(),
             ),
             (
-                "14",
+                "15",
                 Code::NewerFormat,
-                "is from a newer format (14)",
+                "is from a newer format (15)",
                 "Use the version of Immunity Core that made it",
             ),
             (

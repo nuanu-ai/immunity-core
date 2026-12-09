@@ -1,5 +1,5 @@
 //! Promises of treating a new run of the collector's filter as a restart for every held sequence
-//! kind, deriving the frontier's run from the log files in the store without a schema change.
+//! kind, keeping the filter's run beside the held sequence numbers in the store.
 
 use super::*;
 use crate::evaluator::{Evaluator, Said};
@@ -35,9 +35,23 @@ fn create_line(seq: u64) -> String {
 }
 
 fn rename_line(seq: u64) -> String {
+    rename_line_at(seq, "2026-10-04T00:00:04.000004Z")
+}
+
+fn rename_line_at(seq: u64, time: &str) -> String {
     format!(
-        r#"{{"schema_version":1,"seq_num":{seq},"time":"2026-10-04T00:00:04.000004Z","process":{{"executable":{{"path":"/bin/mv"}}}},"event":{{"rename":{{"source":"/Users/example/a.txt","destination":"/Users/example/b.txt"}}}}}}"#
+        r#"{{"schema_version":1,"seq_num":{seq},"time":"{time}","process":{{"executable":{{"path":"/bin/mv"}}}},"event":{{"rename":{{"source":"/Users/example/a.txt","destination":"/Users/example/b.txt"}}}}}}"#
     ) + "\n"
+}
+
+fn stored_run(conn: &Connection) -> Option<u64> {
+    conn.query_row("SELECT last_run FROM event_level WHERE id = 1", [], |r| {
+        r.get::<_, Option<i64>>(0)
+    })
+    .optional()
+    .unwrap()
+    .flatten()
+    .map(|r| r as u64)
 }
 
 fn fresh(tag: &str) -> (crate::common::Scratch, std::path::PathBuf, Connection) {
@@ -419,66 +433,440 @@ fn earlier_collector_files_decide_by_numbers_alone_and_crossing_to_or_from_a_run
         let (t, f) = tallies(&conn, NOW);
         assert_eq!((t.starts, t.lost, t.unknown_gaps), (2, 0, 1));
         assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 1));
+        assert_eq!(stored_run(&conn), Some(0));
+    }
+
+    // Upgrade then downgrade while the first earlier-collector file is still on disk: reading
+    // legacy (run == 0), then a run, then a new legacy file with numbers right above the run's
+    // last must cross both ways and never compare the downgraded collector against the run between.
+    {
+        let root = installed("run-gap-upgrade-downgrade");
+        let (old_legacy, with_run, new_legacy, next_legacy) = (
+            "exec-20261004T00.jsonl",
+            run_file(1, 1),
+            "exec-20261004T02.jsonl",
+            "exec-20261004T03.jsonl",
+        );
+        write_at(&root, old_legacy, &(plain(1) + &rename_line(1)), NOW - 400);
+        let (_dir, _, mut conn) = fresh("run-gap-upgrade-downgrade-store");
+        reading(&mut conn, &root, NOW - 350);
+        assert_eq!(stored_run(&conn), Some(0));
+
+        write_at(&root, &with_run, &(plain(5) + &rename_line(5)), NOW - 300);
+        reading(&mut conn, &root, NOW - 250);
+        assert_eq!(stored_run(&conn), Some(key_of(&with_run).unwrap().run));
+
+        // The original legacy file is still in the folder; the downgraded collector writes a new
+        // legacy file whose numbers continue right above the run's last (5 -> 6).
+        write_at(&root, new_legacy, &(plain(6) + &rename_line(6)), NOW - 200);
+        reading(&mut conn, &root, NOW - 150);
+        assert_eq!(stored_run(&conn), Some(0));
+
+        // A further legacy file stays in run == 0 with no extra crossing.
+        write_at(&root, next_legacy, &(plain(7) + &rename_line(7)), NOW - 100);
+        reading(&mut conn, &root, NOW);
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (4, 0, 2));
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (4, 0, 2));
+        assert_eq!(stored_run(&conn), Some(0));
     }
 }
 
 #[test]
-fn when_the_tidy_job_removes_the_newest_read_file_before_a_same_run_file_the_derivation_stays_honest()
- {
-    // 1. Tidy removes the newest read file f0 right before the next reading while the same-run
-    // next file f1 is already there: base.files still carries f0's run, so f1 continues that run
-    // with no spurious restart.
-    {
-        let root = installed("run-gap-tidy-same-pass");
-        let (f0, f1) = (run_file(0, 0), run_file(0, 1));
+fn a_rotation_within_one_run_is_never_a_restart_whatever_the_tidy_job_removed() {
+    let f0 = run_file(0, 0);
+    let f1 = run_file(0, 1);
+    let run0 = key_of(&f0).unwrap().run;
+
+    for (tag, same_look, with_note) in [
+        ("same-look-noted", true, true),
+        ("same-look-unnoted", true, false),
+        ("earlier-look-noted", false, true),
+        ("earlier-look-unnoted", false, false),
+    ] {
+        let root = installed(&format!("run-gap-tidy-{tag}"));
         let first = plain(1) + &rename_line(1);
         write_at(&root, &f0, &first, NOW - 300);
-        let (_dir, _, mut conn) = fresh("run-gap-tidy-same-pass-store");
+        let (_dir, _, mut conn) = fresh(&format!("run-gap-tidy-{tag}-store"));
         reading(&mut conn, &root, NOW - 200);
+        assert_eq!(stored_run(&conn), Some(run0));
+
         std::fs::remove_file(root.join(LOG).join(&f0)).unwrap();
-        note_removed(&root, &f0, first.len() as u64, NOW - 150);
-        write_at(&root, &f1, &(plain(2) + &rename_line(2)), NOW - 100);
+        if with_note {
+            note_removed(&root, &f0, first.len() as u64, NOW - 150);
+        }
+        if !same_look {
+            reading(&mut conn, &root, NOW - 100);
+            assert_eq!(stored_run(&conn), Some(run0));
+        }
+
+        // A real gap of 2 starts (1 -> 4) in the rotated file must stay counted as lost while
+        // counting zero unknown gaps, proving the held numbers and run survived the removal.
+        write_at(&root, &f1, &(plain(4) + &rename_line(2)), NOW - 50);
         reading(&mut conn, &root, NOW);
         let (t, f) = tallies(&conn, NOW);
-        assert_eq!((t.starts, t.lost, t.unknown_gaps), (2, 0, 0));
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (2, 2, 0), "{tag}");
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 0), "{tag}");
+        assert_eq!(stored_run(&conn), Some(run0), "{tag}");
+    }
+}
+
+#[test]
+fn returning_to_a_run_after_reading_a_later_named_run_counts_both_crossings_and_never_reads_a_drop_as_continuous()
+ {
+    let r_file = run_file(1, 1);
+    let l_file = run_file(2, 2);
+    let r_run = key_of(&r_file).unwrap().run;
+    let l_run = key_of(&l_file).unwrap().run;
+
+    // Across readings: R, then later-named L, then back to R with dropped lines whose next number
+    // is exactly one above L's last (10 -> 11).
+    {
+        let root = installed("run-gap-return-across");
+        write_at(&root, &r_file, &(plain(1) + &rename_line(1)), NOW - 400);
+        let (_dir, _, mut conn) = fresh("run-gap-return-across-store");
+        reading(&mut conn, &root, NOW - 350);
+        assert_eq!(stored_run(&conn), Some(r_run));
+
+        write_at(&root, &l_file, &(plain(10) + &rename_line(10)), NOW - 300);
+        reading(&mut conn, &root, NOW - 250);
+        assert_eq!(stored_run(&conn), Some(l_run));
+
+        // Returning to R: lines 2..=10 of R were dropped, and 11 is one above L's last 10.
+        write_at(&root, &r_file, &(plain(11) + &rename_line(11)), NOW - 200);
+        reading(&mut conn, &root, NOW - 150);
+        assert_eq!(stored_run(&conn), Some(r_run));
+
+        // Staying in R counts no further crossing.
+        write_at(&root, &r_file, &(plain(12) + &rename_line(12)), NOW - 100);
+        reading(&mut conn, &root, NOW);
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (4, 0, 2));
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (4, 0, 2));
+        assert_eq!(stored_run(&conn), Some(r_run));
+    }
+
+    // Fresh-store form: both R and L are unread at the first reading, so Reading 1 reads R then L
+    // (one crossing, leaving last_run = L and last_seq = 10), and Reading 2 returns to R with a
+    // dropped line whose next number is 11.
+    {
+        let root = installed("run-gap-return-fresh");
+        write_at(&root, &r_file, &(plain(1) + &rename_line(1)), NOW - 300);
+        write_at(&root, &l_file, &(plain(10) + &rename_line(10)), NOW - 250);
+        let (_dir, _, mut conn) = fresh("run-gap-return-fresh-store");
+        reading(&mut conn, &root, NOW - 200);
+        assert_eq!(stored_run(&conn), Some(l_run));
+        let (t1, f1) = tallies(&conn, NOW - 200);
+        assert_eq!((t1.starts, t1.lost, t1.unknown_gaps), (2, 0, 1));
+        assert_eq!((f1.files, f1.lost, f1.unknown_gaps), (2, 0, 1));
+
+        write_at(&root, &r_file, &(plain(11) + &rename_line(11)), NOW - 100);
+        reading(&mut conn, &root, NOW);
+        let (t2, f2) = tallies(&conn, NOW);
+        assert_eq!((t2.starts, t2.lost, t2.unknown_gaps), (3, 0, 2));
+        assert_eq!((f2.files, f2.lost, f2.unknown_gaps), (3, 0, 2));
+        assert_eq!(stored_run(&conn), Some(r_run));
+    }
+}
+
+#[test]
+fn a_migrated_store_with_unknown_run_and_held_numbers_crosses_once_at_the_first_line_read() {
+    // 1. A real format-13 store migrated to format 14 keeps its held numbers with last_run NULL.
+    // The first line read after migration crosses once even when the file's run matches the
+    // fixture's active log file and numbers rise; later lines in that run do not cross again.
+    {
+        let dir = crate::common::Scratch::new("run-gap-migrated-f13");
+        let path = dir.join("store.db");
+        let dump = include_str!("../../../tests/stores/format-13.sql");
+        {
+            let raw = Connection::open(&path).unwrap();
+            raw.execute_batch(dump).unwrap();
+            let mode: String = raw
+                .pragma_update_and_check(None, "journal_mode", "wal", |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode, "wal");
+        }
+        let mut conn = crate::store::open(&path).unwrap();
+        assert_eq!(stored_run(&conn), None);
+        // The fixture's last_day ends at 2026-10-07T09:00:00Z (1791363600). Read a file of the
+        // same run (20261007T084500) right after it with rising numbers (exec 1 -> 2, create 2 -> 3).
+        let now = 1_791_363_700;
+        let (before_t, before_f) = tallies(&conn, now);
+        let root = installed("run-gap-migrated-f13-log");
+        let same_run_next = "exec-20261007T084500-20261007T094500.jsonl";
+        write_at(
+            &root,
+            same_run_next,
+            &(plain(2) + &create_line(3)),
+            now - 50,
+        );
+        reading(&mut conn, &root, now);
+        let (after_t, after_f) = tallies(&conn, now);
+        assert_eq!(after_t.unknown_gaps, before_t.unknown_gaps + 1);
+        assert_eq!(after_f.unknown_gaps, before_f.unknown_gaps + 1);
+        assert_eq!(stored_run(&conn), Some(20261007084500));
+
+        // A second reading in the same run crosses no more.
+        write_at(
+            &root,
+            same_run_next,
+            &(plain(3) + &create_line(4)),
+            now + 10,
+        );
+        reading(&mut conn, &root, now + 20);
+        let (later_t, later_f) = tallies(&conn, now + 20);
+        assert_eq!(later_t.unknown_gaps, after_t.unknown_gaps);
+        assert_eq!(later_f.unknown_gaps, after_f.unknown_gaps);
+    }
+
+    // 2. Unknown run with held numbers and a pending marker: the first reading crosses once and
+    // drops the pending marker so a real drop inside the file is not absorbed; a fresh store with
+    // nothing held crosses zero times.
+    {
+        let root = installed("run-gap-migrated-pending");
+        let f0 = run_file(0, 0);
+        let run0 = key_of(&f0).unwrap().run;
+        write_at(
+            &root,
+            &f0,
+            &(plain(5) + &rename_line(1) + MARKER),
+            NOW - 300,
+        );
+        let (_dir, _, mut conn) = fresh("run-gap-migrated-pending-store");
+        reading(&mut conn, &root, NOW - 200);
+        conn.execute("UPDATE event_level SET last_run = NULL WHERE id = 1", [])
+            .unwrap();
+        // Rising numbers (5 -> 6, 1 -> 2) followed by a real start drop (6 -> 8).
+        write_at(
+            &root,
+            &f0,
+            &(plain(6) + &rename_line(2) + &plain(8)),
+            NOW - 100,
+        );
+        reading(&mut conn, &root, NOW);
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!(
+            (t.starts, t.lost, t.unknown_gaps, t.unreadable),
+            (3, 1, 1, 1)
+        );
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 1));
+        assert_eq!(stored_run(&conn), Some(run0));
+    }
+
+    // 3. Fresh store (last_run is None, no numbers held): first reading counts zero unknown gaps
+    // and records the run.
+    {
+        let root = installed("run-gap-fresh-none-held");
+        let f0 = run_file(0, 0);
+        let run0 = key_of(&f0).unwrap().run;
+        write_at(&root, &f0, &(plain(5) + &rename_line(1)), NOW - 100);
+        let (_dir, _, mut conn) = fresh("run-gap-fresh-none-held-store");
+        assert_eq!(stored_run(&conn), None);
+        reading(&mut conn, &root, NOW);
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (1, 0, 0));
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (1, 0, 0));
+        assert_eq!(stored_run(&conn), Some(run0));
+    }
+}
+
+#[test]
+fn a_dropped_batch_leaves_the_held_run_where_the_store_has_it() {
+    let f0 = run_file(0, 0);
+    let f1 = run_file(1, 1);
+    let run0 = key_of(&f0).unwrap().run;
+    let run1 = key_of(&f1).unwrap().run;
+
+    // 1. Failed read written and committed (`wrote()` on Found::Failed): store keeps run0, reader
+    // restores run0 from base, and the next reading after the bad file is fixed crosses once.
+    {
+        let root = installed("run-gap-drop-failed");
+        write_at(&root, &f0, &(plain(5) + &rename_line(1)), NOW - 300);
+        let (_dir, _, mut conn) = fresh("run-gap-drop-failed-store");
+        reading(&mut conn, &root, NOW - 250);
+        assert_eq!(stored_run(&conn), Some(run0));
+
+        let mut reader = Reader::load(&conn, &root).unwrap();
+        write_at(
+            &root,
+            &f1,
+            &(plain(6) + "{\"schema_version\":2,\"seq_num\":7}\n"),
+            NOW - 200,
+        );
+        reader.relist(NOW - 150, BATCH_BUDGET, |_, _| {});
+        let tx = conn.transaction().unwrap();
+        let out = reader
+            .write(&tx, "events-fail", "machine:mac", NOW - 150, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.state, FAILED);
+        tx.commit().unwrap();
+        reader.wrote();
+        assert_eq!(stored_run(&conn), Some(run0));
+        assert_eq!(reader.left.last_run, Some(run0));
+        assert_eq!(reader.base.last_run, Some(run0));
+
+        // Fix f1 with valid lines: the crossing from run0 to run1 is now counted once.
+        std::fs::remove_file(root.join(LOG).join(&f1)).unwrap();
+        write_at(&root, &f1, &(plain(6) + &rename_line(2)), NOW - 100);
+        reader.relist(NOW, BATCH_BUDGET, |_, _| {});
+        let tx = conn.transaction().unwrap();
+        let out = reader
+            .write(&tx, "events-ok", "machine:mac", NOW, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.state, RUNNING);
+        tx.commit().unwrap();
+        reader.wrote();
+        assert_eq!(stored_run(&conn), Some(run1));
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (2, 0, 1));
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 1));
+    }
+
+    // 2. Dropped batch via `forget()`: reader restores left.last_run to base.last_run.
+    {
+        let root = installed("run-gap-drop-forget");
+        write_at(&root, &f0, &(plain(5) + &rename_line(1)), NOW - 300);
+        let (_dir, _, mut conn) = fresh("run-gap-drop-forget-store");
+        reading(&mut conn, &root, NOW - 250);
+        let mut reader = Reader::load(&conn, &root).unwrap();
+        write_at(&root, &f1, &(plain(6) + &rename_line(2)), NOW - 200);
+        reader.relist(NOW - 150, BATCH_BUDGET, |_, _| {});
+        assert_eq!(reader.left.last_run, Some(run1));
+        reader.forget();
+        assert_eq!(reader.left.last_run, Some(run0));
+        assert_eq!(stored_run(&conn), Some(run0));
+        reader.relist(NOW, BATCH_BUDGET, |_, _| {});
+        let tx = conn.transaction().unwrap();
+        reader
+            .write(&tx, "events-after-forget", "machine:mac", NOW, true)
+            .unwrap()
+            .unwrap();
+        tx.commit().unwrap();
+        reader.wrote();
+        assert_eq!(stored_run(&conn), Some(run1));
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (2, 0, 1));
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 1));
+    }
+
+    // 3. Frontier comparison includes `last_run`: if only `event_level.last_run` changed in the
+    // store, `write` refuses the batch (`None`) and leaves the store untouched.
+    {
+        let root = installed("run-gap-drop-frontier");
+        write_at(&root, &f0, &(plain(5) + &rename_line(1)), NOW - 300);
+        let (_dir, _, mut conn) = fresh("run-gap-drop-frontier-store");
+        reading(&mut conn, &root, NOW - 250);
+        let mut reader = Reader::load(&conn, &root).unwrap();
+        write_at(&root, &f1, &(plain(6) + &rename_line(2)), NOW - 200);
+        reader.relist(NOW - 150, BATCH_BUDGET, |_, _| {});
+        conn.execute(
+            "UPDATE event_level SET last_run = ?1 WHERE id = 1",
+            [run1 as i64],
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        let wrote = reader
+            .write(&tx, "events-stale", "machine:mac", NOW - 100, true)
+            .unwrap();
+        assert!(wrote.is_none());
+        tx.commit().unwrap();
+        assert_eq!(stored_run(&conn), Some(run1));
+    }
+
+    // 4. Non-concluding write (`conclude = false`) writes `last_run` to `event_level` so a new
+    // reader loaded afterwards continues the new run without counting the boundary again.
+    {
+        let root = installed("run-gap-non-concluding");
+        write_at(&root, &f0, &(plain(5) + &rename_line(1)), NOW - 300);
+        let (_dir, _, mut conn) = fresh("run-gap-non-concluding-store");
+        reading(&mut conn, &root, NOW - 250);
+        let mut reader = Reader::load(&conn, &root).unwrap();
+        write_at(&root, &f1, &(plain(6) + &rename_line(2)), NOW - 200);
+        reader.relist(NOW - 150, BATCH_BUDGET, |_, _| {});
+        let tx = conn.transaction().unwrap();
+        reader
+            .write(&tx, "events-part", "machine:mac", NOW - 150, false)
+            .unwrap()
+            .unwrap();
+        tx.commit().unwrap();
+        reader.wrote();
+        assert_eq!(stored_run(&conn), Some(run1));
+
+        write_at(&root, &f1, &(plain(7) + &rename_line(3)), NOW - 100);
+        reading(&mut conn, &root, NOW);
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (3, 0, 1));
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (3, 0, 1));
+    }
+
+    // 5. Fresh store multi-piece check whose later piece fails keeps the earlier piece's `last_run`
+    // in `event_level`, so reading more of that same run after the failure clears counts no restart.
+    {
+        let root = installed("run-gap-fresh-fail-finish");
+        let f0_next = run_file(0, 1);
+        write_at(
+            &root,
+            &f0,
+            &(plain(1) + &plain(2) + &rename_line(1)),
+            NOW - 300,
+        );
+        write_at(
+            &root,
+            &f0_next,
+            "{\"schema_version\":2,\"seq_num\":99}\n",
+            NOW - 200,
+        );
+        let (_dir, _, mut conn) = fresh("run-gap-fresh-fail-finish-store");
+        let mut pieces = 0usize;
+        let tx = conn.transaction().unwrap();
+        crate::store::put_entity(&tx, "machine:mac").unwrap();
+        let out = read_with_budget(
+            &tx,
+            "events-1",
+            "machine:mac",
+            &root,
+            NOW - 150,
+            Rules::shipped(),
+            1,
+            |_| pieces += 1,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(out.state, FAILED);
+        assert!(pieces >= 3, "expected multiple pieces, got {pieces}");
+        assert_eq!(stored_run(&conn), Some(run0));
+
+        // Fix the second file with rising lines of the same run: no spurious restart.
+        std::fs::remove_file(root.join(LOG).join(&f0_next)).unwrap();
+        write_at(&root, &f0_next, &(plain(3) + &rename_line(2)), NOW - 50);
+        reading(&mut conn, &root, NOW);
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (3, 0, 0));
         assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 0));
     }
 
-    // 2. Tidy removes f0 in Reading 2 before f1 arrives, leaving event_file empty while last_seq
-    // and file_seq remain in the store. Reading 3 cannot prove which run the held numbers came
-    // from, so reading same-run f1 counts one honest unknown gap for each held kind.
+    // 6. Uninstalling clears `last_run` along with held numbers, so reinstalling starts clean with
+    // zero unknown gaps.
     {
-        let root = installed("run-gap-tidy-earlier-pass");
-        let (f0, f1) = (run_file(0, 0), run_file(0, 1));
-        let first = plain(1) + &rename_line(1);
-        write_at(&root, &f0, &first, NOW - 300);
-        let (_dir, _, mut conn) = fresh("run-gap-tidy-earlier-pass-store");
-        reading(&mut conn, &root, NOW - 200);
-        std::fs::remove_file(root.join(LOG).join(&f0)).unwrap();
-        note_removed(&root, &f0, first.len() as u64, NOW - 150);
-        reading(&mut conn, &root, NOW - 100);
-        write_at(&root, &f1, &(plain(2) + &rename_line(2)), NOW - 50);
-        reading(&mut conn, &root, NOW);
-        let (t, f) = tallies(&conn, NOW);
-        assert_eq!((t.starts, t.lost, t.unknown_gaps), (2, 0, 1));
-        assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 1));
-    }
+        let root = installed("run-gap-not-installed");
+        write_at(&root, &f0, &(plain(5) + &rename_line(1)), NOW - 300);
+        let (_dir, _, mut conn) = fresh("run-gap-not-installed-store");
+        reading(&mut conn, &root, NOW - 250);
+        assert_eq!(stored_run(&conn), Some(run0));
 
-    // 3. Same when f0 left without a removed note (marked gone = true in Reading 2): Reading 3
-    // ignores the gone row in base.files and counts one honest unknown gap for each held kind.
-    {
-        let root = installed("run-gap-gone-row");
-        let (f0, f1) = (run_file(0, 0), run_file(0, 1));
-        write_at(&root, &f0, &(plain(1) + &rename_line(1)), NOW - 300);
-        let (_dir, _, mut conn) = fresh("run-gap-gone-row-store");
+        std::fs::remove_file(root.join(PLIST)).unwrap();
         reading(&mut conn, &root, NOW - 200);
-        std::fs::remove_file(root.join(LOG).join(&f0)).unwrap();
-        reading(&mut conn, &root, NOW - 100);
-        write_at(&root, &f1, &(plain(2) + &rename_line(2)), NOW - 50);
-        reading(&mut conn, &root, NOW);
+        assert_eq!(stored_run(&conn), None);
+
+        let root2 = installed("run-gap-reinstalled");
+        write_at(&root2, &f1, &(plain(6) + &rename_line(2)), NOW - 100);
+        reading(&mut conn, &root2, NOW);
+        assert_eq!(stored_run(&conn), Some(run1));
         let (t, f) = tallies(&conn, NOW);
-        assert_eq!((t.starts, t.lost, t.unknown_gaps), (2, 0, 1));
-        assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 1));
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (2, 0, 0));
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 0));
     }
 }
 
@@ -519,6 +907,7 @@ fn the_evaluator_and_a_full_check_count_a_run_boundary_once_whichever_meets_it_f
             if t.starts >= 2 && f.files >= 2 {
                 assert_eq!((t.starts, t.lost, t.unknown_gaps), (2, 0, 1));
                 assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 1));
+                assert_eq!(stored_run(&ro), Some(key_of(&f1).unwrap().run));
                 break;
             }
             assert!(
@@ -528,16 +917,19 @@ fn the_evaluator_and_a_full_check_count_a_run_boundary_once_whichever_meets_it_f
             std::thread::sleep(Duration::from_millis(20));
         }
         eval.stop();
-        // A full check reading further lines in the new run must not count the boundary again.
+        // A full check reading further lines in the new run reads the run from the store and does
+        // not count the boundary again.
         write_at(&root, &f1, &(plain(7) + &rename_line(3)), now);
         reading(&mut conn, &root, now);
         let (t, f) = tallies(&conn, now);
         assert_eq!((t.starts, t.lost, t.unknown_gaps), (3, 0, 1));
         assert_eq!((f.files, f.lost, f.unknown_gaps), (3, 0, 1));
+        assert_eq!(stored_run(&conn), Some(key_of(&f1).unwrap().run));
     }
 
     // 2. Full check meets the boundary first while an evaluator's Reader already read the new run
-    // unwritten: the evaluator sees the moved frontier, reloads, and never counts it twice.
+    // unwritten: the evaluator sees the moved frontier, reloads the stored run, and never counts
+    // the boundary twice.
     {
         let root = installed("run-gap-check-first");
         let (f0, f1) = (run_file(0, 0), run_file(1, 1));
@@ -550,8 +942,9 @@ fn the_evaluator_and_a_full_check_count_a_run_boundary_once_whichever_meets_it_f
         eval_reader.relist(NOW - 80, BATCH_BUDGET, |_, _| {});
         assert_eq!(eval_reader.batch.tally.unknown_gaps, 1);
         assert_eq!(eval_reader.batch.file_tally.unknown_gaps, 1);
-        // Full check commits first.
+        // Full check commits first, storing run 1.
         reading(&mut conn, &root, NOW - 60);
+        assert_eq!(stored_run(&conn), Some(key_of(&f1).unwrap().run));
         // Evaluator's write sees the moved frontier and reloads.
         let tx = conn.transaction().unwrap();
         crate::store::put_entity(&tx, "machine:mac").unwrap();
@@ -560,6 +953,7 @@ fn the_evaluator_and_a_full_check_count_a_run_boundary_once_whichever_meets_it_f
             .unwrap();
         assert!(wrote.is_none());
         eval_reader.reload(&tx).unwrap();
+        assert_eq!(eval_reader.left.last_run, Some(key_of(&f1).unwrap().run));
         tx.commit().unwrap();
         // More lines arrive in the new run; evaluator reads and commits them.
         write_at(&root, &f1, &(plain(7) + &rename_line(3)), NOW - 20);
@@ -575,63 +969,99 @@ fn the_evaluator_and_a_full_check_count_a_run_boundary_once_whichever_meets_it_f
         let (t, f) = tallies(&conn, NOW);
         assert_eq!((t.starts, t.lost, t.unknown_gaps), (3, 0, 1));
         assert_eq!((f.files, f.lost, f.unknown_gaps), (3, 0, 1));
+        assert_eq!(stored_run(&conn), Some(key_of(&f1).unwrap().run));
     }
 }
 
 #[test]
 fn events_parents_and_sequences_cross_a_new_run_at_the_same_boundary() {
-    // With rising sequence numbers across two runs, events counts an unknown gap, parents clears
-    // its table with Cause::Restart, and sequences drops pending state and shadows the new run.
+    // Same lines placed in one run join the parent (OwnStart), complete the sequence and count
+    // zero unknown gaps; placed across two runs, events counts an unknown gap, parents clears its
+    // table and resolves no OwnStart, and sequences drops pending state and shadows the new run.
     let rules = invented(&[rule_file("cross-run-seq", &["a", "b"], &["host.id"], "60s")]);
-    let root = installed("run-gap-all-three");
-    let (f0, f1) = (run_file(0, 0), run_file(1, 1));
-    // Run 0: pid 500 (ver 9500) matches step "a", followed by a rename.
-    let step_a = seq_start(1, 1_000, &["a"], "k").line().replace(
-        r#""pid":402,"euid":501,"pidversion":9402"#,
-        r#""pid":500,"euid":501,"pidversion":9500"#,
-    ) + "\n";
-    write_at(&root, &f0, &(step_a + &rename_line(1)), NOW - 200);
-    // Run 1: rising seq 2, child whose parent token names (500, 9500) from Run 0 and matches step
-    // "b", followed by rising rename seq 2.
-    let step_b = seq_start(2, 2_000, &["b"], "k").line().replace(
-        r#""parent_audit_token":{"pid":401,"pidversion":9401}"#,
-        r#""parent_audit_token":{"pid":500,"pidversion":9500}"#,
-    ) + "\n";
-    write_at(&root, &f1, &(step_b + &rename_line(2)), NOW - 100);
+    // Monotonic timestamps (10s, 11s, 12s, 13s), rising sequence numbers (1 -> 2), and a child
+    // whose parent token matches the first start's exact (pid, pidversion).
+    let mut parent = seq_start(1, 10_000, &["a"], "k");
+    parent.pid = 500;
+    parent.version = 9_500;
+    let first = parent.line() + "\n" + &rename_line_at(1, "2026-10-04T00:00:11.000000Z");
 
-    let (_dir, _, conn) = fresh("run-gap-all-three-store");
-    let mut r = Reader::load(&conn, &root).unwrap().with_rules(rules);
-    r.relist(NOW, u64::MAX, |_, _| {});
-    // Sequences: step "a" in run 0 and step "b" in run 1 never join across the run boundary.
-    assert!(r.batch.matched.order.is_empty());
-    assert!(r.batch.shadowed > 0);
-    // Events: both starts and file events count one unknown gap and zero lost.
-    assert_eq!(
-        (
-            r.batch.tally.starts,
-            r.batch.tally.lost,
-            r.batch.tally.unknown_gaps
-        ),
-        (2, 0, 1)
-    );
-    assert_eq!(
-        (
-            r.batch.file_tally.files,
-            r.batch.file_tally.lost,
-            r.batch.file_tally.unknown_gaps
-        ),
-        (2, 0, 1)
-    );
-    // Parents: the second start did not join (500, 9500) from run 0 (both starts are not_found,
-    // zero own_start).
-    assert_eq!(
-        r.batch.parents.0[crate::parents::Found::OwnStart as usize],
-        0
-    );
-    assert_eq!(
-        r.batch.parents.0[crate::parents::Found::Nothing as usize],
-        2
-    );
+    let mut child = seq_start(2, 12_000, &["b"], "k");
+    child.pid = 501;
+    child.version = 9_502;
+    child.parent = (500, 9_500);
+    let second = child.line() + "\n" + &rename_line_at(2, "2026-10-04T00:00:13.000000Z");
+
+    // Control: both files in the same run -> all three stay continuous.
+    {
+        let root = installed("run-gap-all-three-same");
+        write_at(&root, &run_file(0, 0), &first, NOW - 200);
+        write_at(&root, &run_file(0, 1), &second, NOW - 100);
+        let (_dir, _, conn) = fresh("run-gap-all-three-same-store");
+        let mut r = Reader::load(&conn, &root).unwrap().with_rules(rules);
+        r.relist(NOW, u64::MAX, |_, _| {});
+        assert_eq!(r.batch.matched.order.len(), 1);
+        assert_eq!(
+            (
+                r.batch.tally.starts,
+                r.batch.tally.lost,
+                r.batch.tally.unknown_gaps
+            ),
+            (2, 0, 0)
+        );
+        assert_eq!(
+            (
+                r.batch.file_tally.files,
+                r.batch.file_tally.lost,
+                r.batch.file_tally.unknown_gaps
+            ),
+            (2, 0, 0)
+        );
+        assert_eq!(
+            r.batch.parents.0[crate::parents::Found::OwnStart as usize],
+            1
+        );
+        assert_eq!(
+            r.batch.parents.0[crate::parents::Found::Nothing as usize],
+            1
+        );
+    }
+
+    // Across two runs: all three cross at the boundary.
+    {
+        let root = installed("run-gap-all-three-cross");
+        write_at(&root, &run_file(0, 0), &first, NOW - 200);
+        write_at(&root, &run_file(1, 1), &second, NOW - 100);
+        let (_dir, _, conn) = fresh("run-gap-all-three-cross-store");
+        let mut r = Reader::load(&conn, &root).unwrap().with_rules(rules);
+        r.relist(NOW, u64::MAX, |_, _| {});
+        assert!(r.batch.matched.order.is_empty());
+        assert!(r.batch.shadowed > 0);
+        assert_eq!(
+            (
+                r.batch.tally.starts,
+                r.batch.tally.lost,
+                r.batch.tally.unknown_gaps
+            ),
+            (2, 0, 1)
+        );
+        assert_eq!(
+            (
+                r.batch.file_tally.files,
+                r.batch.file_tally.lost,
+                r.batch.file_tally.unknown_gaps
+            ),
+            (2, 0, 1)
+        );
+        assert_eq!(
+            r.batch.parents.0[crate::parents::Found::OwnStart as usize],
+            0
+        );
+        assert_eq!(
+            r.batch.parents.0[crate::parents::Found::Nothing as usize],
+            2
+        );
+    }
 }
 
 #[test]
