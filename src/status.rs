@@ -577,11 +577,7 @@ fn watched_summary(
     if !store::read_any(conn, watched::READER)? {
         return Ok(None);
     }
-    let first = !conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM coverage WHERE reader = ?1 AND run_id != ?2)",
-        params![watched::READER, run_id],
-        |r| r.get::<_, bool>(0),
-    )?;
+    let first = !store::read_before_run(conn, watched::READER, run_id)?;
     let files = conn.query_row(
         "SELECT COUNT(DISTINCT subject) FROM assertion
          WHERE layer = 'live' AND reader = ?1 AND predicate = 'watched_as'",
