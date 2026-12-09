@@ -493,15 +493,20 @@ impl PreparedAffect {
 /// record for the package: the lowest release the record names as a fix (`PreparedAffect::fixes`)
 /// that is above `release` and that the record does not affect, each judged as a declared release
 /// is. A fix that another interval still affects, or that cannot be told, is passed over for the
-/// next one; with none left there is none, never a lower one. It is read only of a release whose
+/// next one; with none left there is none, never a lower one. The fixes are judged lowest first,
+/// and judging stops at the first the record does not affect. It is read only of a release whose
 /// verdict is "affected" and changes nothing of that verdict.
 fn first_fixed(affects: &[PreparedAffect], release: &Release) -> Option<String> {
     let not_affected = |fix: &Release| {
         (affects.iter()).all(|a| matches!(a.eval(fix), Verdict::NotAffected { .. }))
     };
-    (affects.iter().flat_map(PreparedAffect::fixes))
-        .filter(|(fix, _)| fix.order(release) == Ordering::Greater && not_affected(fix))
-        .min_by(|(a, _), (b, _)| a.order(b))
+    let mut above: Vec<(Release, &str)> = (affects.iter().flat_map(PreparedAffect::fixes))
+        .filter(|(fix, _)| fix.order(release) == Ordering::Greater)
+        .collect();
+    // A stable sort: of two fixes equal in order, the one the record names first is judged first.
+    above.sort_by(|(a, _), (b, _)| a.order(b));
+    (above.into_iter())
+        .find(|(fix, _)| not_affected(fix))
         .map(|(_, text)| text.to_string())
 }
 
@@ -1515,11 +1520,11 @@ impl Affecting {
             .filter(|v| seen.insert(v))
             .filter_map(|v| {
                 let fix = (entries.iter())
-                    .filter(|e| e["affected"] == true && e["version"] == v)
-                    .find_map(|e| e.get("first_fixed"))?;
+                    .filter(|e| e["version"] == v)
+                    .find_map(kept_first_fixed)?;
                 Some(v1::ReleaseFix {
                     version_text: whole(v),
-                    first_fixed_text: fix.as_str().map(whole),
+                    first_fixed_text: fix.map(whole),
                 })
             })
             .collect()
@@ -1539,6 +1544,21 @@ impl Affecting {
                 )
             })
             .collect()
+    }
+}
+
+/// The first fix an entry of a kept answer gives its release, as exactly one of three: a string
+/// on an affected entry is the fix (`Some(Some(fix))`); null on an affected entry is that the
+/// core looked and none qualifies (`Some(None)`); anything else is not known (`None`): no key,
+/// any other value, or the key on an entry that is not affected.
+fn kept_first_fixed(entry: &Value) -> Option<Option<&str>> {
+    if entry["affected"] != true {
+        return None;
+    }
+    match entry.get("first_fixed")? {
+        Value::String(fix) => Some(Some(fix)),
+        Value::Null => Some(None),
+        _ => None,
     }
 }
 
@@ -2904,8 +2924,8 @@ pub fn one(conn: Option<&Connection>, id: &str, now: i64) -> rusqlite::Result<v1
                         at_text: e["at"].as_str().map(|a| whole(&at_shown(a))),
                         from: e["from"].as_str().unwrap_or_default().to_string(),
                         affected: e["affected"] == true,
-                        first_fixed_text: e["first_fixed"].as_str().map(whole),
-                        first_fixed_known: e["affected"] == true && e.get("first_fixed").is_some(),
+                        first_fixed_text: kept_first_fixed(e).flatten().map(whole),
+                        first_fixed_known: kept_first_fixed(e).is_some(),
                     })
                     .collect(),
                 fixed_text: serde_json::from_str::<Vec<String>>(&fixed)
@@ -4216,7 +4236,7 @@ mod tests {
         assert!(!found.contains("\"6.0.7\", \"7.1.0\""), "{found}");
 
         // An answer an older build kept has no key: the first fix is not known, none is given,
-        // and every fix of the record is said as before.
+        // and the text names every fix of the record, never as the fix of the release declared.
         let kept: Vec<(String, String)> = tx
             .prepare("SELECT checkout, entries FROM vulnerability_answer")
             .unwrap()
@@ -4247,11 +4267,110 @@ mod tests {
         );
         assert_eq!(listed_fixes(&tx), Fixes::new());
         assert_eq!(found_fixes(&tx, "npm", "shop"), []);
-        for text in fix_texts(&tx, record, "npm", "shop") {
-            assert!(text.contains("\"6.0.7\", \"7.1.0\""), "{text}");
-            assert!(!text.contains("\"7.0.6\" fixed in"), "{text}");
+        let [one_text, list, found] = fix_texts(&tx, record, "npm", "shop");
+        for text in [&one_text, &list] {
+            let named = "fixes the record names: \"6.0.7\", \"7.1.0\"";
+            assert!(text.contains(named), "{text}");
+        }
+        let named = "\n    Fixes named  \"6.0.7\", \"7.1.0\"\n";
+        assert!(found.contains(named), "{found}");
+        for text in [one_text, list, found] {
+            assert!(!text.to_lowercase().contains("fixed in"), "{text}");
             assert!(!text.contains("\" for \""), "{text}");
             assert!(!text.contains("no fix named above"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_kept_first_fix_is_the_fix_only_as_a_string_and_none_only_as_null_on_an_affected_release() {
+        let affected = |fix: Option<Value>| {
+            let mut e = json!({"version": "7.0.6", "affected": true});
+            if let Some(fix) = fix {
+                e["first_fixed"] = fix;
+            }
+            e
+        };
+        let not_affected = json!({"version": "7.2.0", "affected": false, "first_fixed": "7.1.0"});
+        let not_affected_null = json!({"version": "7.2.0", "affected": false, "first_fixed": null});
+        for (entry, kept) in [
+            (affected(Some(json!("7.1.0"))), Some(Some("7.1.0"))),
+            (affected(Some(Value::Null)), Some(None)),
+            (affected(None), None),
+            (affected(Some(json!(42))), None),
+            (affected(Some(json!(true))), None),
+            (affected(Some(json!(["7.1.0"]))), None),
+            (affected(Some(json!({"fixed": "7.1.0"}))), None),
+            (not_affected.clone(), None),
+            (not_affected_null, None),
+            (json!({"version": "7.0.6", "first_fixed": "7.1.0"}), None),
+        ] {
+            assert_eq!(kept_first_fixed(&entry), kept, "{entry}");
+        }
+
+        // Through the store, in `immunity vulnerability`, `immunity vulnerabilities` and a
+        // vulnerable package's finding.
+        let dir = crate::common::Scratch::new("first-fixed-kept");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let record = "GHSA-0000-0000-0005";
+        let ranges =
+            r#"[{"type": "SEMVER", "events": [{"introduced": "7.0.0"}, {"fixed": "7.1.0"}]}]"#;
+        let at = "package-lock.json#node_modules/quill";
+        let entries = [("shop", Source::Registry, &["7.0.6", "7.2.0"][..], at)];
+        by_hand(&tx, "quill", &entries, &[(record, ranges)]);
+        match_all(&tx, "r1", NOW).unwrap();
+        for (stored, fix) in [
+            (Some(json!("7.1.0")), Some(Some("7.1.0".to_string()))),
+            (Some(Value::Null), Some(None)),
+            (None, None),
+            (Some(json!(42)), None),
+            (Some(json!({"fixed": "7.1.0"})), None),
+        ] {
+            let kept: String = tx
+                .query_row("SELECT entries FROM vulnerability_answer", [], |r| r.get(0))
+                .unwrap();
+            let mut kept: Value = serde_json::from_str(&kept).unwrap();
+            for e in kept.as_array_mut().unwrap() {
+                let e = e.as_object_mut().unwrap();
+                match (e["affected"] == true, &stored) {
+                    (true, Some(stored)) => e.insert("first_fixed".to_string(), stored.clone()),
+                    (true, None) => e.remove("first_fixed"),
+                    // A key on a release the record does not affect is never its first fix.
+                    (false, _) => e.insert("first_fixed".to_string(), json!("7.1.0")),
+                };
+            }
+            tx.execute(
+                "UPDATE vulnerability_answer SET entries = ?1",
+                [kept.to_string()],
+            )
+            .unwrap();
+            let shop = |releases: Vec<(&str, Option<Option<String>>)>| {
+                let releases = releases.into_iter().map(|(v, f)| (v.to_string(), f));
+                Fixes::from([("shop".to_string(), releases.collect())])
+            };
+            let said = format!("{stored:?}");
+            let m = one(Some(&tx), record, NOW).unwrap();
+            let one_entries = &m.records[0].answers[0].packages[0].entries;
+            let not_affected = (one_entries.iter())
+                .find(|e| e.version_text.as_deref() == Some("7.2.0"))
+                .unwrap();
+            assert!(!not_affected.affected, "{said}");
+            assert!(!not_affected.first_fixed_known, "{said}");
+            assert_eq!(not_affected.first_fixed_text, None, "{said}");
+            assert_eq!(
+                answered_fixes(&tx, record),
+                shop(vec![("7.0.6", fix.clone()), ("7.2.0", None)]),
+                "{said}"
+            );
+            let listed = match &fix {
+                Some(fix) => shop(vec![("7.0.6", Some(fix.clone()))]),
+                None => Fixes::new(),
+            };
+            assert_eq!(listed_fixes(&tx), listed, "{said}");
+            let found: Vec<(String, Option<String>)> = (fix.iter())
+                .map(|fix| ("7.0.6".to_string(), fix.clone()))
+                .collect();
+            assert_eq!(found_fixes(&tx, "npm", "shop"), found, "{said}");
         }
     }
 

@@ -24,7 +24,8 @@ use crate::{findings, view};
 
 /// The labels beside the core's words and the person's answer: "Your answer" is the widest.
 const LABEL: usize = 11;
-/// The labels of the evidence: "First read" and "About rule" are the widest.
+/// The labels of the evidence: "First read" and "About rule" fill it. "Fixes named" is one column
+/// wider, so its value, in the same column as the others', starts two spaces after it.
 const EVIDENCE_LABEL: usize = 10;
 /// The labels of an event's fields and of a verdict's: "Responsible" is the widest.
 const EVENT_LABEL: usize = 11;
@@ -757,10 +758,11 @@ fn package_lines(s: &Screen, f: &v1::Finding, p: &v1::VulnerablePackage) -> Vec<
         }
         // Each release with its own first fix, never a lower one, or that the record names none
         // above it. Every fix the record names only when no release's first fix is known, as in
-        // an answer of a core before 1.60.0.
+        // an answer of a core before 1.60.0: plain, and never as the fix of a release, since one
+        // of them may be below it.
         if r.release_fixes.is_empty() && !r.fixed_text.is_empty() {
             let fixed = crate::text::names(&r.fixed_text, ", ");
-            out.extend(e("Fixed in", &[(&fixed, GREEN)]));
+            out.extend(e("Fixes named", &[(&fixed, PLAIN)]));
         }
         for (n, f) in r.release_fixes.iter().enumerate() {
             let label = if n == 0 { "Fixed in" } else { "" };
@@ -2233,7 +2235,12 @@ mod tests {
             (
                 "package",
                 &[
-                    "Package", "Declared", "Record", "CISA", "Summary", "Fixed in",
+                    "Package",
+                    "Declared",
+                    "Record",
+                    "CISA",
+                    "Summary",
+                    "Fixes named",
                 ],
             ),
             (
@@ -2410,6 +2417,36 @@ mod tests {
         assert!(
             !line("no fix named above").contains("\u{1b}[32m"),
             "{coloured:?}"
+        );
+
+        // No release's first fix known, as in evidence kept by a core before 1.60.0: every fix
+        // the record names, plain, and never as the fix of the release declared.
+        let mut f = f;
+        let Some(Body::VulnerablePackage(p)) = f.evidence.as_mut().and_then(|e| e.body.as_mut())
+        else {
+            panic!("{f:?}")
+        };
+        (p.records[0].release_fixes, p.records[0].fixed_text) =
+            (Vec::new(), vec!["1.0.0".to_string(), "2.0.1".to_string()]);
+        let text = finding(&f, &Screen::pipe());
+        assert!(
+            text.contains("\n    Fixes named  \"1.0.0\", \"2.0.1\"\n"),
+            "{text}"
+        );
+        assert!(!text.contains("Fixed in"), "{text}");
+        let coloured = finding(&f, &Screen::terminal(200, true));
+        let line = coloured.lines().find(|l| l.contains("Fixes named"));
+        let line = line.unwrap_or_else(|| panic!("{coloured}"));
+        assert!(!line.contains("\u{1b}[32m"), "{coloured:?}");
+        // Where the record names none, nothing is said of a fix.
+        if let Some(Body::VulnerablePackage(p)) = f.evidence.as_mut().and_then(|e| e.body.as_mut())
+        {
+            p.records[0].fixed_text.clear();
+        }
+        let text = finding(&f, &Screen::pipe());
+        assert!(
+            !text.contains("Fixes named") && !text.contains("Fixed in"),
+            "{text}"
         );
     }
 

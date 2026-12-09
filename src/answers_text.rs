@@ -853,21 +853,21 @@ fn package_said(package: &str, versions: &[&str]) -> String {
     }
 }
 
-/// The releases a record is fixed in, as the thing to do, green: on a terminal the first and how
-/// many more, in a pipe every one.
+/// Every fix the record names, for an affected row where no release's first fix is known, as in
+/// an answer kept by a core before 1.60.0. One of them may be below the release declared, so they
+/// are plain and never said as its fix: on a terminal the first and how many more, in a pipe
+/// every one.
 fn fix_cell(screen: &Screen, fixed: &[String]) -> Cell {
-    match fixed {
-        [] => Cell::plain("no fix named"),
-        [first, rest @ ..] if screen.fits().is_some() && !rest.is_empty() => Cell::new(
-            format!(
-                "fixed in {} +{}",
-                Name::given(first).quoted(),
-                grouped(rest.len() as u64)
-            ),
-            GREEN,
+    let named = match fixed {
+        [] => return Cell::plain("no fix named"),
+        [first, rest @ ..] if screen.fits().is_some() && !rest.is_empty() => format!(
+            "{} +{}",
+            Name::given(first).quoted(),
+            grouped(rest.len() as u64)
         ),
-        all => Cell::new(format!("fixed in {}", names(all, ", ")), GREEN),
-    }
+        all => names(all, ", "),
+    };
+    Cell::plain(format!("fixes the record names: {named}"))
 }
 
 /// Each release of an affected row with its first fix: `Some(Some(fix))`, `Some(None)` when the
@@ -877,8 +877,9 @@ type OwnFixes = Vec<(String, Option<Option<String>>)>;
 /// What fixes the releases of an affected row, each release once with the first fix the answer
 /// gives it. When no release's first fix is known, as in an answer of a core before 1.60.0, every
 /// fix the record names (`fix_cell`). One release is fixed in its own, or no fix is named above
-/// it; of several, each is said so, and on a terminal the first and how many more. Green only
-/// when every release has its fix.
+/// it; of several, each is said so, those with no fix named above them first, then those whose
+/// fix is not known, then those with a fix, so that a terminal, which shows the first and how
+/// many more, never leaves out a missing fix. Green only when every release has its fix.
 fn own_fix_cell(
     screen: &Screen,
     fixed: &[String],
@@ -892,7 +893,14 @@ fn own_fix_cell(
         [(_, Some(Some(fix)))] => Cell::new(format!("fixed in {}", quoted(fix)), GREEN),
         [(release, Some(None))] => Cell::plain(format!("no fix named above {}", quoted(release))),
         _ => {
-            let each: Vec<String> = (own.iter())
+            let mut ordered: Vec<&(String, Option<Option<String>>)> = own.iter().collect();
+            // A stable sort: each group keeps the releases' own order.
+            ordered.sort_by_key(|(_, fix)| match fix {
+                Some(None) => 0,
+                None => 1,
+                Some(Some(_)) => 2,
+            });
+            let each: Vec<String> = (ordered.into_iter())
                 .map(|(release, fix)| match fix {
                     Some(Some(fix)) => format!("{} fixed in {}", quoted(release), quoted(fix)),
                     Some(None) => format!("{} with no fix named above it", quoted(release)),
@@ -2319,17 +2327,38 @@ mod tests {
         };
         let none = release("3.2.0", None);
         let fixed = release("3.1.1", Some("3.1.2"));
-        for (entries, said, green) in [
-            (vec![none.clone()], " no fix named above \"3.2.0\"", false),
+        // An answer kept by a core before 1.60.0: the first fix is not known.
+        let not_known = v1::DeclaredRelease {
+            first_fixed_known: false,
+            ..release("3.1.1", None)
+        };
+        for (entries, fixes, said, green) in [
             (
-                vec![fixed.clone(), none],
-                " \"3.1.1\" fixed in \"3.1.2\", \"3.2.0\" with no fix named above it",
+                vec![none.clone()],
+                &["3.1.2"][..],
+                "no fix named above \"3.2.0\"",
                 false,
             ),
-            (vec![fixed], " fixed in \"3.1.2\"", true),
+            (
+                vec![fixed.clone(), none],
+                &["3.1.2"],
+                "\"3.2.0\" with no fix named above it, \"3.1.1\" fixed in \"3.1.2\"",
+                false,
+            ),
+            (vec![fixed], &["3.1.2"], "fixed in \"3.1.2\"", true),
+            // Every fix the record names, plain, and never as the fix of the release declared.
+            (
+                vec![not_known.clone()],
+                &["3.0.1", "3.1.2"],
+                "fixes the record names: \"3.0.1\", \"3.1.2\"",
+                false,
+            ),
+            (vec![not_known], &[], "no fix named", false),
         ] {
             let mut m = vulnerability_of("~/dev/shop");
-            m.records[0].answers[0].packages[0].entries = entries;
+            let package = &mut m.records[0].answers[0].packages[0];
+            package.entries = entries;
+            package.fixed_text = fixes.iter().map(|f| f.to_string()).collect();
             let row = |screen: &Screen| {
                 let text = vulnerability(&m, screen);
                 let row = text.lines().find(|l| l.contains("~/dev/shop"));
@@ -2337,10 +2366,83 @@ mod tests {
                     .trim_end()
                     .to_string()
             };
+            // The whole cell, the last of the row: one release is told apart from several.
             let plain = row(&Screen::pipe());
-            assert!(plain.ends_with(said), "{plain}");
+            assert_eq!(plain.rsplit("  ").next(), Some(said), "{plain}");
             let coloured = row(&Screen::terminal(200, true));
             assert_eq!(coloured.contains("\u{1b}[32m"), green, "{coloured:?}");
+        }
+    }
+
+    #[test]
+    fn of_several_releases_a_missing_fix_comes_first_so_a_terminal_never_cuts_it_away() {
+        // 0.5.0 is fixed in 1.0.0; the record names no fix above 2.1.0 or 3.0.0; the first fix of
+        // 1.5.0 is not known.
+        let releases = ["0.5.0", "2.1.0", "1.5.0", "3.0.0"];
+        let fix_of = |v: &str| match v {
+            "0.5.0" => Some(Some("1.0.0")),
+            "1.5.0" => None,
+            _ => Some(None),
+        };
+        let whole = "\"2.1.0\" with no fix named above it, \"3.0.0\" with no fix named above it, \
+                     \"1.5.0\" with its fix not known, \"0.5.0\" fixed in \"1.0.0\"";
+        let cut = "\"2.1.0\" with no fix named above it +3";
+        // In `immunity vulnerability`.
+        let mut one = vulnerability_of("~/dev/shop");
+        one.records[0].answers[0].packages[0].entries = (releases.iter())
+            .map(|v| v1::DeclaredRelease {
+                version_text: Some(v.to_string()),
+                affected: true,
+                first_fixed_text: fix_of(v).flatten().map(str::to_string),
+                first_fixed_known: fix_of(v).is_some(),
+                ..Default::default()
+            })
+            .collect();
+        // In `immunity vulnerabilities`.
+        let record = v1::PackageRecord {
+            release_fixes: (releases.iter())
+                .filter_map(|v| {
+                    fix_of(v).map(|fix| v1::ReleaseFix {
+                        version_text: v.to_string(),
+                        first_fixed_text: fix.map(str::to_string),
+                    })
+                })
+                .collect(),
+            ..pkg_record("GHSA-0000-0000-0004", "high", "", None, &["1.0.0"])
+        };
+        let list = v1::Vulnerabilities {
+            totals: Some(v1::VulnerabilityTotals {
+                affected_records: 1,
+                affected_packages: 1,
+                affected_projects: 1,
+                projects_compared: 1,
+                ..Default::default()
+            }),
+            affected: Some(v1::AffectedPackages {
+                items: vec![affected_pkg(
+                    "~/dev/shop",
+                    "quill",
+                    "npm",
+                    (releases.iter())
+                        .map(|v| release(*v, "~/dev/shop/package-lock.json"))
+                        .collect(),
+                    record,
+                )],
+                total: 1,
+            }),
+            ..Default::default()
+        };
+        let pipe = Screen::pipe();
+        let terminal = Screen::terminal(120, false);
+        for (text, screen) in [
+            (vulnerability(&one, &pipe), &pipe),
+            (vulnerabilities(&list, false, &pipe), &pipe),
+            (vulnerability(&one, &terminal), &terminal),
+            (vulnerabilities(&list, false, &terminal), &terminal),
+        ] {
+            // In a pipe every release; on a terminal the first, a missing fix, and how many more.
+            let said = if screen.fits().is_some() { cut } else { whole };
+            assert!(text.contains(said), "{said}\n{text}");
         }
     }
 
@@ -2372,9 +2474,12 @@ mod tests {
             text.contains(r#"~/dev/odd   "dset" "3.1.1", "3.1.2"  its version cannot be compared"#),
             "{text}"
         );
-        // An affected row names the releases the record affects and the fix.
+        // An affected row names the releases the record affects and, with their first fix not
+        // known, every fix the record names.
         assert!(
-            text.contains(r#"~/dev/shop  "dset" "3.1.1"           fixed in "3.1.2""#),
+            text.contains(
+                r#"~/dev/shop  "dset" "3.1.1"           fixes the record names: "3.1.2""#
+            ),
             "{text}"
         );
         assert!(
@@ -2720,13 +2825,19 @@ mod tests {
                     "react-server-dom-webpack",
                     "npm",
                     vec![release("19.0.0", "~/dev/x/package-lock.json")],
-                    pkg_record(
-                        "GHSA-fv66-9v8q-g76r",
-                        "critical",
-                        "",
-                        None,
-                        &["19.0.1", "19.1.2", "19.2.1"],
-                    ),
+                    v1::PackageRecord {
+                        release_fixes: vec![v1::ReleaseFix {
+                            version_text: "19.0.0".to_string(),
+                            first_fixed_text: Some("19.0.1".to_string()),
+                        }],
+                        ..pkg_record(
+                            "GHSA-fv66-9v8q-g76r",
+                            "critical",
+                            "",
+                            None,
+                            &["19.0.1", "19.1.2", "19.2.1"],
+                        )
+                    },
                 )],
                 total: 1,
             }),
@@ -2777,7 +2888,13 @@ mod tests {
                 "react-server-dom-webpack",
                 "npm",
                 vec![release("19.0.0", "~/dev/x/package-lock.json")],
-                pkg_record(id, "critical", "", Some(exploited), &["19.0.1"]),
+                v1::PackageRecord {
+                    release_fixes: vec![v1::ReleaseFix {
+                        version_text: "19.0.0".to_string(),
+                        first_fixed_text: Some("19.0.1".to_string()),
+                    }],
+                    ..pkg_record(id, "critical", "", Some(exploited), &["19.0.1"])
+                },
             )
         };
         let m = v1::Vulnerabilities {
@@ -2871,12 +2988,21 @@ mod tests {
         let other = text.find("\n  Other\n").unwrap_or_else(|| panic!("{text}"));
         let first = text.find("GHSA-0001").unwrap();
         assert!(attacks < first && first < other, "{text}");
-        assert!(text.contains(r#"fixed in "19.0.1", "19.1.2""#), "{text}");
+        // With no release's first fix known, every fix the record names, never as the fix of
+        // the release declared.
+        assert!(
+            text.contains(r#"fixes the record names: "19.0.1", "19.1.2""#),
+            "{text}"
+        );
+        assert!(!text.contains("fixed in"), "{text}");
         assert!(text.contains("no fix named"), "{text}");
         assert!(text.contains("    … 1 more not listed here\n"), "{text}");
         // On a terminal the first fix and how many more.
         let wide = vulnerabilities(&m, false, &Screen::terminal(120, false));
-        assert!(wide.contains(r#"fixed in "19.0.1" +1"#), "{wide}");
+        assert!(
+            wide.contains(r#"fixes the record names: "19.0.1" +1"#),
+            "{wide}"
+        );
         // The first ten that cannot be told are named, the rest counted with every reason, in
         // words.
         assert!(text.contains("Cannot be told  12 packages\n"), "{text}");
