@@ -97,9 +97,9 @@ const INSTALLED: [(Count, &str, bool); 4] = [
 /// What a watcher samples, in the same words as the other kinds.
 pub const SAMPLED: &str = "running programs and their connections";
 
-/// What the event level records, in the same words: listed with how `events` while it
-/// records them, counted over the last day, and not listed otherwise.
-pub const EVENTS: &str = "program starts";
+/// What the event level records, program starts and file events, in the same words: listed with
+/// how `events` while it records them, counted over the last day, and not listed otherwise.
+pub const EVENTS: &str = "events";
 
 /// The rules that tell the owner about a change in a kind of watched thing, by its words as
 /// `watched` and `SAMPLED` give them. Derived from the rules themselves: a rule speaks about a
@@ -699,12 +699,12 @@ pub const EVENTS_OFF: Cause = Cause {
     who: YOU,
     class: store::Cause::NotGiven,
     scope: "this_mac",
-    kind: "program starts not seen",
+    kind: "events not seen",
     title: [
-        "Program starts on this Mac are not seen.",
-        "Program starts on this Mac are not seen.",
+        "Events on this Mac are not seen.",
+        "Events on this Mac are not seen.",
     ],
-    meaning: "Seeing every program start as it happens, with its command line, needs the event level: Apple's eslogger, run as administrator. Without it, running programs are looked at only in samples while the watcher runs, and a program that starts and ends between two samples goes unseen.",
+    meaning: "Seeing events as they happen, a program starting with its command line or a file created or renamed, needs the event level: Apple's eslogger, run as administrator. Without it, running programs are looked at only in samples while the watcher runs, and a program that starts and ends between two samples goes unseen.",
     meaning_none: None,
     advice: "If you want it, give /usr/bin/eslogger Full Disk Access in System Settings, Privacy & Security, and run the event level's install command once with your administrator password; your agent can prepare it.",
 };
@@ -716,10 +716,10 @@ pub const EVENTS_REFUSED: Cause = Cause {
     scope: "this_mac",
     kind: "eslogger refused Full Disk Access",
     title: [
-        "Program starts are not seen: macOS refuses eslogger Full Disk Access.",
-        "Program starts are not seen: macOS refuses eslogger Full Disk Access.",
+        "Events are not seen: macOS refuses eslogger Full Disk Access.",
+        "Events are not seen: macOS refuses eslogger Full Disk Access.",
     ],
-    meaning: "The event level is installed, but macOS does not let Apple's eslogger run, so no program start is recorded. What eslogger said is listed with it.",
+    meaning: "The event level is installed, but macOS does not let Apple's eslogger run, so no event is recorded. What eslogger said is listed with it.",
     meaning_none: None,
     advice: "Open System Settings, Privacy & Security, Full Disk Access, and turn on eslogger. If it is not in the list, add /usr/bin/eslogger with the plus button and Command-Shift-G.",
 };
@@ -731,10 +731,10 @@ pub const EVENTS_FAILING: Cause = Cause {
     scope: "this_mac",
     kind: "event level stopped with an error",
     title: [
-        "Program starts are not seen: the event level stopped with an error.",
-        "Program starts are not seen: the event level stopped with an error.",
+        "Events are not seen: the event level stopped with an error.",
+        "Events are not seen: the event level stopped with an error.",
     ],
-    meaning: "The event level is installed, but it printed an error after the last program start it wrote, so program starts are not being recorded. What it said is listed with it.",
+    meaning: "The event level is installed, but it printed an error after the last event it wrote, so events are not being recorded. What it said is listed with it.",
     meaning_none: None,
     advice: "Ask your agent to look at what it said. Running the event level's install command again may help.",
 };
@@ -746,10 +746,10 @@ pub const EVENTS_SILENT: Cause = Cause {
     scope: "this_mac",
     kind: "event level silent",
     title: [
-        "Program starts are not seen: the event level has written nothing since {date}.",
-        "Program starts are not seen: the event level has written nothing since {date}.",
+        "Events are not seen: the event level has written nothing since {date}.",
+        "Events are not seen: the event level has written nothing since {date}.",
     ],
-    meaning: "It is installed, but its log has not been written to for longer than a Mac that is awake allows, so program starts are not being recorded.",
+    meaning: "It is installed, but its log has not been written to for longer than a Mac that is awake allows, so events are not being recorded.",
     meaning_none: None,
     advice: "If it stays, ask your agent to look at why. Running the event level's install command again may help.",
 };

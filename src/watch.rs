@@ -213,7 +213,7 @@ pub fn failed_words(what: &str) -> &'static str {
         READ => "reading of the watched places",
         SAMPLED => "sample of running programs",
         PLACES => "subscription to some watched places",
-        EVENTS => "reading of program starts",
+        EVENTS => "reading of events",
         FULL_CHECK => "full check",
         STORE => "write to the store",
         _ => "look at what to watch",
@@ -1514,7 +1514,7 @@ impl Watcher<'_> {
                 self.evaluator = Some(evaluator);
             }
             Err(e) => {
-                let why = format!("the evaluator of program starts could not be started: {e}");
+                let why = format!("the evaluator of events could not be started: {e}");
                 self.evaluated(crate::evaluator::Said::Marked(Some(why)));
             }
         }
@@ -1557,7 +1557,7 @@ impl Watcher<'_> {
             self.mark_events(failed);
             return true;
         }
-        let why = "the evaluator of program starts has not advanced: lines of the event level's log may be left unread";
+        let why = "the evaluator of events has not advanced: lines of the event level's log may be left unread";
         self.mark_events(Some(why.to_string()));
         emit(&problem("events_stalled", why))
     }

@@ -1276,7 +1276,7 @@ fn rules_answer(
     m.matches_last_week = level.map(|l| l.matches_last_week.values().sum::<i64>().max(0) as u64);
     if level.is_none() {
         let reason = if store_exists {
-            "program starts have not been looked for yet; the next check does"
+            "events have not been looked for yet; the next check does"
         } else {
             store::NO_STORE_REASON
         };

@@ -591,7 +591,7 @@ fn a_client_has_a_status_of_real_size_to_be_drawn_from() {
             "live",
         ),
         ("running programs and their connections", 612, "sampled"),
-        ("program starts", 4_812_337, "events"),
+        ("events", 4_812_337, "events"),
         ("applications", 214, "hourly"),
         ("Homebrew packages", 1_396, "hourly"),
         ("npm packages", 18_204, "hourly"),

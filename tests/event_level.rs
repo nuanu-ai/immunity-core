@@ -4175,7 +4175,7 @@ fn watched_starts(r: &Value) -> Option<Value> {
         .as_array()
         .unwrap()
         .iter()
-        .find(|w| w["what"] == "program starts")
+        .find(|w| w["what"] == "events")
         .cloned()
 }
 
@@ -4205,16 +4205,13 @@ fn not_installed_is_a_limit_the_owner_can_lift_and_never_a_failure_or_a_claim_of
     // A limit the owner can lift, said once, quietly.
     let item = not_covered(&r, "program-starts-not-seen").unwrap();
     assert_eq!(item["who"], "you");
-    assert!(
-        line.contains("You can fix: program starts not seen."),
-        "{line}"
-    );
+    assert!(line.contains("You can fix: events not seen."), "{line}");
     assert_eq!(r["needs_a_look"]["total"], 0);
     // No false calm: nothing says program starts are seen.
     assert_eq!(watched_starts(&r), None);
     assert_eq!(
         dir.words(),
-        "Event level: not installed. Program starts are not seen until it is installed."
+        "Event level: not installed. Events are not seen until it is installed."
     );
 }
 
@@ -4246,10 +4243,11 @@ fn a_run_says_all_that_the_status_of_the_same_store_says_of_what_was_not_seen() 
     // status's `--coverage` keeps it.
     let dir = Dir::new("same-as-status-absent");
     let ran = dir.run_text();
-    assert!(!ran.contains("Program starts"), "{ran}");
+    assert!(!ran.contains("Events on this Mac are not seen"), "{ran}");
     let whole = dir.immunity(&["status", "--coverage"]);
     assert!(
-        whole.contains("Limits of this version here") && whole.contains("Program starts"),
+        whole.contains("Limits of this version here")
+            && whole.contains("Events on this Mac are not seen"),
         "{whole}"
     );
 }
@@ -4336,7 +4334,7 @@ fn whole_lines_are_read_once_through_rotation_and_deletion_and_losses_are_counte
     // are an earlier collector's, and that is said last.
     assert_eq!(
         dir.words(),
-        "Event level: on, 11 program starts in the last day. The collector restarted or fell behind once; program starts in that moment were not seen. 3 program starts were missed because the collector fell behind. 2 lines of the log could not be read. The collector installed here is an earlier one and does not keep who each process is, the script a program start runs and code-signing details; installing the event level again adds them."
+        "Event level: on, 11 events in the last day. The collector restarted or fell behind once; program starts in that moment were not seen. 3 program starts were missed because the collector fell behind. 2 lines of the log could not be read. The collector installed here is an earlier one and does not keep who each process is, the script a program start runs and code-signing details; installing the event level again adds them."
     );
 
     // Another file under a name already read, longer than where the old one was left: read
@@ -4403,7 +4401,7 @@ fn hours_the_root_side_deleted_before_they_were_read_are_partial_coverage_once()
     );
     assert_eq!(
         dir.words(),
-        "Event level: on, 4 program starts in the last day. 1 program start was missed because the collector fell behind. 1 file of the log was deleted early to keep the log under its size limit of 2 GiB. 2 files of the log were deleted before they were read. The collector installed here is an earlier one and does not keep who each process is, the script a program start runs and code-signing details; installing the event level again adds them."
+        "Event level: on, 4 events in the last day. 1 program start was missed because the collector fell behind. 1 file of the log was deleted early to keep the log under its size limit of 2 GiB. 2 files of the log were deleted before they were read. The collector installed here is an earlier one and does not keep who each process is, the script a program start runs and code-signing details; installing the event level again adds them."
     );
     // The same notes, read again, are not counted again; the day still has its hole.
     dir.run_apart();
@@ -4508,7 +4506,7 @@ fn a_refusal_is_served_with_what_eslogger_said_as_data_and_a_quiet_level_as_sile
     assert_eq!(r["this_mac"]["state"], "watched_in_part", "{r:#}");
     assert_eq!(
         dir.words(),
-        "Event level: refused by macOS. macOS does not give the collector Full Disk Access, so program starts are not seen."
+        "Event level: refused by macOS. macOS does not give the collector Full Disk Access, so events are not seen."
     );
     assert_eq!(watched_starts(&r), None);
 
@@ -5816,7 +5814,7 @@ fn what_the_collector_keeps_is_told_by_what_its_lines_carry_and_never_by_a_recor
     assert_eq!(said, lists(all.clone(), json!([]), json!([]), json!([])));
     assert_eq!(
         words,
-        "Event level: on, 1 program start in the last day. The collector installed here is an earlier one and does not keep who each process is, the script a program start runs and code-signing details; installing the event level again adds them."
+        "Event level: on, 1 event in the last day. The collector installed here is an earlier one and does not keep who each process is, the script a program start runs and code-signing details; installing the event level again adds them."
     );
     assert_eq!(
         dir.status()["event_level"]["in_words"]["caveats"],
@@ -5839,7 +5837,7 @@ fn what_the_collector_keeps_is_told_by_what_its_lines_carry_and_never_by_a_recor
     );
     assert_eq!(
         words,
-        "Event level: on, 2 program starts in the last day. The collector restarted or fell behind once; program starts in that moment were not seen."
+        "Event level: on, 2 events in the last day. The collector restarted or fell behind once; program starts in that moment were not seen."
     );
     // A file event that gives its program's start time and signer: both arrive, from the
     // later of the two kinds' first lines that gave them.
@@ -5902,7 +5900,7 @@ fn what_the_collector_keeps_is_told_by_what_its_lines_carry_and_never_by_a_recor
             &json!("not_installed"),
             &json!([]),
             &all,
-            &json!(["Program starts are not seen until it is installed."])
+            &json!(["Events are not seen until it is installed."])
         )
     );
 }

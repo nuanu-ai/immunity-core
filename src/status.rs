@@ -850,14 +850,16 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
     {
         this_mac.state = "watched_in_part";
     }
-    // Program starts are watched only while the level records them.
+    // Events (program starts and file events) are watched only while the level records them.
     if let Some(l) = event_level
         .as_ref()
         .filter(|l| l.state == crate::events::RUNNING)
     {
-        this_mac
-            .watched
-            .push((crate::covered::EVENTS, l.last_day.starts, "events"));
+        this_mac.watched.push((
+            crate::covered::EVENTS,
+            l.last_day.starts + l.files.last_day.files,
+            "events",
+        ));
     }
     this_mac.failed = failed;
     let fallback_catalogue = match &summary {
@@ -1138,7 +1140,7 @@ pub fn message(
         }
         None => absent(
             "event_level",
-            "program starts have not been looked for yet; the next check does",
+            "events have not been looked for yet; the next check does",
         ),
     }
     out.not_covered = st.not_covered.iter().map(uncovered_message).collect();
@@ -1681,7 +1683,7 @@ pub(crate) fn rules_now_of(
     let (judged, note) = match watching {
         None => (
             v1::Judged::None,
-            Some("The event level is not running, so no program start is judged now."),
+            Some("The event level is not running, so no event is judged now."),
         ),
         Some(_) => match (starts_whole, files_whole) {
             (true, true) => (v1::Judged::All, None),
