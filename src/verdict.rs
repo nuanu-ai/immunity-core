@@ -31,9 +31,10 @@
 //! case, the store, what it names) are never rewritten: one that holds a secret is refused.
 
 use crate::contract::{v1, value_of};
+use crate::escaped::whole;
 use crate::events::{self, AtLine, LineAt};
 use crate::findings::{self, CONFIDENCES, Found, SEVERITIES, Words};
-use crate::known::{self, whole};
+use crate::known;
 use crate::outcome::{self, Outcome};
 use crate::secrets::{Kept, Text, holds};
 use crate::sigma::Rules;

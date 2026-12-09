@@ -8,7 +8,7 @@
 //!
 //! Text from a source (a published rule's title, a server's name, a path, a program, a reason a
 //! person or an agent gave) is in a message's `_text` fields, already escaped one to one
-//! (`known::whole`), and is escaped again as it reaches the screen, before it is measured, cut,
+//! (`escaped::whole`), and is escaped again as it reaches the screen, before it is measured, cut,
 //! wrapped or styled (`screen.rs`). No line begins with it: a line that holds it begins with
 //! Immunity Core's own words or with spaces, so it can never pass for a line of Immunity Core's own (`✓`,
 //! `→ immunity …`). In a column or beside a label it is data by its place and goes without quotes
@@ -19,6 +19,7 @@
 //! default text whenever the message holds it, in words, and never dim.
 
 use crate::contract::v1;
+use crate::escaped;
 use crate::figures;
 use crate::findings::SHORT_MAX;
 use crate::overview::{count, grouped, words};
@@ -27,13 +28,12 @@ use crate::screen::{
 };
 use crate::secrets::{Name, Said};
 use crate::text::{names, word};
-use crate::view;
 use std::collections::BTreeMap;
 
 /// A first line that may hold text from a source: escaped, then broken to the width, every line
 /// after the first indented by two, so that nothing from a source ever begins a line.
 fn opening(screen: &Screen, text: &str, style: Style) -> Vec<String> {
-    let text = view::shown(text);
+    let text = escaped::shown(text);
     let Some(width) = screen.fits() else {
         return vec![screen.paint(style, &text)];
     };
@@ -1430,7 +1430,7 @@ pub fn statement_made(m: &v1::StatementMade, screen: &Screen) -> String {
 // ---- `immunity servers` ----
 
 /// A server as `immunity servers` lists it. Every name in it is already shown as a name is
-/// (`known::whole`), and the reasons in `sweep` and `last_file` were cut where they were put
+/// (`escaped::whole`), and the reasons in `sweep` and `last_file` were cut where they were put
 /// together.
 pub struct Server {
     pub name: String,
@@ -2072,7 +2072,7 @@ mod tests {
     #[test]
     fn in_a_pipe_nothing_is_cut_and_times_are_exact() {
         let text = matches(&matches_of(ODD), false, &Screen::pipe());
-        assert!(text.contains(&view::shown(&src(&format!("OSACompile Run-Only {ODD}")))));
+        assert!(text.contains(&escaped::shown(&src(&format!("OSACompile Run-Only {ODD}")))));
         assert!(text.contains(&figures::utc(NOW - 3600)), "{text}");
         assert!(
             text.lines()

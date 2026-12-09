@@ -12,7 +12,7 @@
 use crate::contract::v1;
 use crate::outcome::EXIT_STORE;
 use crate::screen::Screen;
-use crate::{known, text};
+use crate::{escaped, text};
 use prost::Message;
 use std::io::Write;
 use std::process::ExitCode;
@@ -94,7 +94,7 @@ pub fn error(code: &str, message: &str, example: &str, detail: &str) -> v1::Erro
         code: code.to_string(),
         message: message.to_string(),
         example: (!example.is_empty()).then(|| example.to_string()),
-        detail_text: (!detail.is_empty()).then(|| known::whole(detail)),
+        detail_text: (!detail.is_empty()).then(|| escaped::whole(detail)),
         ids_text: Vec::new(),
         outcome: None,
         cause: None,

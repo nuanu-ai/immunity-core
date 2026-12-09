@@ -4,10 +4,11 @@
 
 use super::{COPY, NOT_READ, grouped, not_read};
 use crate::contract::v1;
+use crate::escaped::esc;
 use crate::figures;
 use crate::overview::Of;
 use crate::secrets::Name;
-use crate::view::{self, Out, esc};
+use crate::view::{self, Out};
 use std::fmt::Write;
 
 /// The state's glyph, one shape for each state, as the panel draws it, so colour is never the

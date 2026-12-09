@@ -8,7 +8,7 @@
 //! in a pipe nothing is cut, no style is written and times are exact.
 //!
 //! Text from a source is in a message's `_text` fields, already escaped one to one
-//! (`known::whole`), and every piece of text is escaped again as it reaches the screen, before
+//! (`escaped::whole`), and every piece of text is escaped again as it reaches the screen, before
 //! it is measured, cut or styled (`screen.rs`). In a column or beside a label it is data by its
 //! place and goes without quotes (`Name::bare`); inside a sentence or a list it keeps them, each
 //! name by itself (`Name::quoted`).
@@ -19,13 +19,13 @@
 //! never dim.
 
 use crate::contract::v1;
+use crate::escaped;
 use crate::findings::SHORT_MAX;
 use crate::screen::{
     self, BOLD, CYAN, Cell, Column, Cut, DIM, GREEN, PLAIN, RED, Screen, Style, YELLOW,
 };
 use crate::secrets::{Name, Said};
 use crate::text::word;
-use crate::view;
 
 /// At most this many findings are listed in the text of `immunity findings`; the total is always
 /// given.
@@ -194,12 +194,12 @@ fn cause_section(screen: &Screen, out: &mut Vec<String>, label: &str, list: &[&v
     let room = screen.fits().map(|w| w.saturating_sub(6));
     for u in list {
         for l in screen::wrap(
-            &view::shown(unstopped(&u.title)),
+            &escaped::shown(unstopped(&u.title)),
             screen.fits().map(|w| w.saturating_sub(4)),
         ) {
             out.push(format!("    {}", screen.paint(style(u), &l)));
         }
-        let about = view::shown(&examples(u));
+        let about = escaped::shown(&examples(u));
         if about.is_empty() {
             continue;
         }
@@ -584,11 +584,11 @@ fn painted(screen: &Screen, lead: usize, text: &str, style: Style) -> Vec<(Strin
 fn fault_lines(screen: &Screen, indent: usize, f: &Fault) -> Vec<String> {
     let lead = indent + 2;
     let room = screen.fits().map(|w| w.saturating_sub(lead).max(1));
-    let tail = view::shown(&f.tail);
-    let mut text = view::shown(&f.words);
+    let tail = escaped::shown(&f.tail);
+    let mut text = escaped::shown(&f.words);
     let mut own_line = None;
     if let Some((said, cut)) = &f.said {
-        let said = view::shown(said);
+        let said = escaped::shown(said);
         text.push(':');
         let last = screen::wrap(&text, room)
             .last()
@@ -619,7 +619,7 @@ fn fault_lines(screen: &Screen, indent: usize, f: &Fault) -> Vec<String> {
     };
     let mut out = aside(screen, indent, Some(mark), &lines, f.command);
     if let Some(a) = &f.advice {
-        for (l, _) in painted(screen, lead, &view::shown(a), PLAIN) {
+        for (l, _) in painted(screen, lead, &escaped::shown(a), PLAIN) {
             out.push(format!("{}{l}", " ".repeat(lead)));
         }
     }
@@ -949,11 +949,11 @@ pub(crate) fn answer(
         out.extend(needing_lines(screen, n));
     }
     if let Some((words, command)) = &state {
-        let lines = painted(screen, 2, &view::shown(words), PLAIN);
+        let lines = painted(screen, 2, &escaped::shown(words), PLAIN);
         out.extend(aside(screen, 2, None, &lines, *command));
     }
     for line in own {
-        let lines = painted(screen, 2, &view::shown(line), PLAIN);
+        let lines = painted(screen, 2, &escaped::shown(line), PLAIN);
         out.extend(aside(screen, 2, None, &lines, None));
     }
     for f in &faults {
@@ -1001,7 +1001,7 @@ fn needing_lines(screen: &Screen, n: &v1::NeedsALook) -> Vec<String> {
                         Some(t) => Name::given(t).quoted(),
                         None => title,
                     };
-                    let keep = screen::columns(&view::shown(&title)) + 2 + about.keep;
+                    let keep = screen::columns(&escaped::shown(&title)) + 2 + about.keep;
                     let cell = Cell::plain(format!("{title}: {}", about.text)).keeping(keep);
                     (cell, command)
                 }
@@ -1877,7 +1877,7 @@ fn telling(l: &v1::ListedFinding) -> Cell {
         } else {
             format!("{p} {releases} in ")
         };
-        let keep = screen::columns(&view::shown(&package));
+        let keep = screen::columns(&escaped::shown(&package));
         return Cell::plain(format!("{package}{}", Name::given(folder).quoted())).keeping(keep);
     }
     Cell::plain(match &l.thing {
@@ -2102,7 +2102,7 @@ pub fn findings(f: &v1::Findings, all: bool, named: bool, screen: &Screen) -> St
         if with_gone && let Some(width) = screen.fits() {
             let max = |col: usize| {
                 rows.iter()
-                    .map(|r| screen::columns(&view::shown(&r[col].text)))
+                    .map(|r| screen::columns(&escaped::shown(&r[col].text)))
                     .max()
                     .unwrap_or(0)
             };
@@ -2148,7 +2148,7 @@ pub fn findings(f: &v1::Findings, all: bool, named: bool, screen: &Screen) -> St
             // A title from a core that gives no short one is a sentence, cut to fit on a terminal.
             let title = match screen.fits() {
                 Some(w) => screen::cut_end(
-                    &view::shown(&g.title),
+                    &escaped::shown(&g.title),
                     w.saturating_sub(5 + screen::columns(&n)),
                 ),
                 None => g.title.clone(),
@@ -2698,10 +2698,10 @@ pub(crate) mod tests {
         // Whole: the longest path, a long reason, a published rule's own title.
         for whole in [
             format!("{LONG}/40"),
-            format!("could not be read: {LONG}/{}", view::shown(ODD)),
+            format!("could not be read: {LONG}/{}", escaped::shown(ODD)),
             format!(
                 "Osacompile Execution By Potentially Suspicious Process {}",
-                view::shown(ODD)
+                escaped::shown(ODD)
             ),
         ] {
             assert!(all.contains(&whole), "{whole}\n{all}");
@@ -2753,7 +2753,7 @@ pub(crate) mod tests {
         // A name holding a style sequence, a title sequence and U+202E, given raw and as the
         // core gives it, escaped once already: on every screen it is written out, and every
         // escape byte is the program's own style, opened and closed on the same line.
-        for odd in [ODD.to_string(), crate::known::whole(ODD)] {
+        for odd in [ODD.to_string(), crate::escaped::whole(ODD)] {
             for screen in screens() {
                 let all = texts(&screen, &odd).concat();
                 assert!(styles_are_the_programs_own(&all), "{screen:?}\n{all:?}");
@@ -2977,7 +2977,7 @@ pub(crate) mod tests {
                 u.title
             );
             assert!(
-                all.contains(&bare(&view::shown(&examples(u)))),
+                all.contains(&bare(&escaped::shown(&examples(u)))),
                 "{}\n{narrow}",
                 u.title
             );
@@ -4251,7 +4251,7 @@ pub(crate) mod tests {
                 };
                 assert!(status(&s, &screen, false).starts_with(head), "{}", u.id);
                 // In the full account a fault is red and a limit is not.
-                let red = screen.paint(RED, &view::shown(unstopped(&u.title)));
+                let red = screen.paint(RED, &escaped::shown(unstopped(&u.title)));
                 assert_eq!(status(&s, &screen, true).contains(&red), fault, "{}", u.id);
             }
         }

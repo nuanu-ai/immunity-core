@@ -93,7 +93,7 @@ pub fn watched_message(
     now: i64,
 ) -> v1::WatchedPlaces {
     use crate::contract::value_of;
-    use crate::known::whole;
+    use crate::escaped::whole;
     use crate::status::{CHANGES_SHOWN, n};
     let mine: Vec<&Latest> = st
         .coverage

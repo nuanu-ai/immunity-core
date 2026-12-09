@@ -6,12 +6,13 @@
 //! that the status, the pages and the person's form of these commands read, so the words, the
 //! state and the order are theirs. What a finding rests on is given as the store holds it: the
 //! journal entries it rests on, and by its kind the evidence the core keeps beside them. Text
-//! from the Mac or a source goes through `known::whole`, whole and escaped one to one.
+//! from the Mac or a source goes through `escaped::whole`, whole and escaped one to one.
 
 use crate::contract::{v1, value_of};
+use crate::escaped::whole;
 use crate::events::{self, Evidence, FileEvent, ProcessStart};
 use crate::findings::{self, Found, Item};
-use crate::known::{self, Refused, whole};
+use crate::known::{self, Refused};
 use crate::secrets::Args;
 use crate::{matches, sigma, status, store, targets, verdict, vulnerabilities, watched};
 use rusqlite::{Connection, OptionalExtension};

@@ -11,8 +11,9 @@
 
 use super::{names, said, top};
 use crate::contract::{unescape, v1};
+use crate::escaped::esc;
 use crate::secrets::{Name, Said};
-use crate::view::{FOOT, MachineOf, Out, badge, esc, thead, when, when_age};
+use crate::view::{FOOT, MachineOf, Out, badge, thead, when, when_age};
 use crate::{servers, tailnet};
 use std::collections::HashMap;
 use std::error::Error;

@@ -14,10 +14,10 @@
 //! beside a label, where its place says it is data.
 
 use crate::contract::v1;
+use crate::escaped;
 use crate::overview;
 use crate::screen::{self, BOLD, DIM, GREEN, PLAIN, RED, Screen, Style, YELLOW};
 use crate::secrets::Name;
-use crate::view;
 use std::io::{IsTerminal, Write};
 
 /// A span of seconds as a person reads it: "12 s", "3 min 5 s", "2 h 10 min".
@@ -179,17 +179,17 @@ fn step(
     // On a screen too narrow for a column of values beside the labels, or for a value that does
     // not fit beside its label, such as a path, the value goes under the label, set in further: a
     // path is never broken at a space inside it where it can be helped.
-    let shown = screen::columns(&view::shown(value));
+    let shown = screen::columns(&escaped::shown(value));
     let under = screen
         .fits()
         .is_some_and(|w| w < 4 + width + 3 + VALUE_ROOM || shown > w.saturating_sub(4 + width + 3));
     let mut lines = if under {
         let room = screen.fits().map(|w| w.saturating_sub(6));
-        let mut lines: Vec<String> = screen::wrap(&view::shown(label), room)
+        let mut lines: Vec<String> = screen::wrap(&escaped::shown(label), room)
             .iter()
             .map(|l| format!("    {}", screen.paint(BOLD, l)))
             .collect();
-        for l in screen::wrap(&view::shown(value), room) {
+        for l in screen::wrap(&escaped::shown(value), room) {
             lines.push(format!("      {}", screen.paint(style, &l)));
         }
         lines
