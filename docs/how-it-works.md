@@ -209,6 +209,7 @@ Where proven names, formats or rule sets exist, Immunity Core adopts them and wr
 | Severity and confidence | OCSF finding fields and levels | None |
 | Vulnerability answers | OpenVEX statuses | "No signs" apart from "known for certain" |
 | Vulnerability data | OSV schema, ecosystems, `IsVulnerable`; CISA KEV | None |
+| Fix of an affected release | One fix per affected range, as GitHub's advisories (first patched version), Dependabot and Grype name it | The fix is checked against the whole record before it is named |
 | Indicators | STIX 2.1 object paths | None |
 | Fact basis | None | `observed`, `declared`, `mentioned` tiers; `mentioned` never proves absence |
 | Coverage-gated answers | None | Full, fresh coverage for "known for certain"; missing readings retract nothing |
