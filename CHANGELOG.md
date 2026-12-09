@@ -6,6 +6,8 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+- Installing or updating the event collector no longer raises `watched.autostart` about its own three launch daemons in `/Library/LaunchDaemons`. A file added or changed there that is exactly what this build's `scripts/event-level/install` writes is recorded in the journal with a note. Any other content at those paths, a link, the same names in another launch folder, and a removal raise the finding as before.
+
 ## 0.4.5 (2026-12-09)
 
 Tag `immunity-0.4.5`. Contract 1.58.0, store format 14. Everything since 2026-11-18.
