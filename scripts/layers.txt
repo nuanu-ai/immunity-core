@@ -93,7 +93,6 @@ up status watch 7
 up store agent_folders 1
 up store autorun 1
 up store baseline 5
-up store covered 1
 up store events 4
 up store findings 4
 up store guarded 1

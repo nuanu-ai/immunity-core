@@ -44,9 +44,10 @@ pub struct File {
     pub sha256: String,
 }
 
-/// The latest coverage of the reading `r` names.
-const LATEST: &str =
-    "(SELECT MAX(id) FROM coverage WHERE reader = ?1 AND scope = ?2 AND kind = ?3)";
+/// The latest coverage of the reading `r` names, bound as `?1`, `?2` and `?3`.
+fn latest() -> String {
+    crate::store::latest_id_of("?1", "?2", "?3")
+}
 
 /// Whether the latest reading of what `r` names recorded exactly `files`, each with the same
 /// SHA-256, read by this build: then reading them again writes nothing but its
@@ -54,7 +55,8 @@ const LATEST: &str =
 pub fn same(conn: &Connection, r: &Reading, files: &[File]) -> rusqlite::Result<bool> {
     let mut recorded: Vec<(File, String)> = conn
         .prepare(&format!(
-            "SELECT path, sha256, build FROM coverage_file WHERE coverage = {LATEST}"
+            "SELECT path, sha256, build FROM coverage_file WHERE coverage = {}",
+            latest()
         ))?
         .query_map(params![r.reader, r.scope, r.kind], |row| {
             let file = File {
@@ -101,7 +103,8 @@ pub fn record(conn: &Connection, r: &Reading, files: &[File]) -> rusqlite::Resul
     )?;
     let mut put = conn.prepare(&format!(
         "INSERT INTO coverage_file (coverage, path, sha256, build)
-         VALUES ({LATEST}, ?4, ?5, ?6)"
+         VALUES ({}, ?4, ?5, ?6)",
+        latest()
     ))?;
     for f in files {
         put.execute(params![r.reader, r.scope, r.kind, f.path, f.sha256, build])?;

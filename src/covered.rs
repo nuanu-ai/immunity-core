@@ -8,11 +8,11 @@
 
 use crate::contract::v1;
 use crate::status::{self, Catalogue, Problems};
-use crate::{autorun, findings, guarded, integrity, resolver, servers, store, watched};
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::{autorun, findings, guarded, integrity, servers, store, watched};
+use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use crate::store::{Latest, latest_coverage};
+pub use crate::store::{Latest, latest_coverage, this_machine};
 pub(crate) use crate::store::{lacks_of, latest_all};
 mod watched_kinds;
 pub use watched_kinds::{kinds_read_by, watched_message};
@@ -199,28 +199,6 @@ impl ThisMac {
             sample: None,
         }
     }
-}
-
-/// The machine the store's readings of this Mac are scoped to: the resolver's, which every
-/// full run makes, else the watched places', which a watcher makes.
-pub fn this_machine(conn: &Connection) -> rusqlite::Result<Option<String>> {
-    // The id the store keeps for this Mac, whatever its name is now.
-    if let Some((id, _)) = crate::store::held_mac(conn)? {
-        return Ok(Some(id));
-    }
-    // The latest row of a reader is the latest reading of one of its scopes and kinds.
-    conn.query_row(
-        &format!(
-            "{}
-             SELECT scope FROM latest
-             WHERE reader IN (?1, ?2) AND scope LIKE 'machine:%'
-             ORDER BY reader = ?1 DESC, id DESC LIMIT 1",
-            crate::store::LATEST
-        ),
-        params![resolver::READER, watched::READER],
-        |r| r.get(0),
-    )
-    .optional()
 }
 
 /// Whether a reading is of this Mac's own places: the machine itself or a file on it.
