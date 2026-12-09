@@ -1086,3 +1086,49 @@ fn a_run_named_before_one_read_earlier_is_crossed_into_once_and_its_own_losses_s
     assert_eq!((f.files, f.lost, f.unknown_gaps), (4, 0, 1));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_check_that_fails_after_a_new_run_s_first_line_counts_the_boundary_once_when_it_is_read_again()
+{
+    // The new run's file holds one line and then a line of a schema this build does not read, so
+    // the check fails after the crossing. With a small allowance the crossing is in a piece that
+    // was written; with the whole allowance it is in the piece that was dropped. Either way the
+    // store must count it once when the file can be read: never twice, and never not at all.
+    for (tag, budget) in [("small", 1), ("whole", BATCH_BUDGET)] {
+        let root = installed(&format!("run-gap-fail-after-crossing-{tag}"));
+        let (f0, f1) = (run_file(0, 0), run_file(1, 1));
+        write_at(&root, &f0, &(plain(1) + &rename_line(1)), NOW - 400);
+        let (_dir, _, mut conn) = fresh(&format!("run-gap-fail-after-crossing-{tag}-store"));
+        reading(&mut conn, &root, NOW - 300);
+        write_at(
+            &root,
+            &f1,
+            &(plain(2) + "{\"schema_version\":2,\"seq_num\":99}\n"),
+            NOW - 200,
+        );
+        let tx = conn.transaction().unwrap();
+        let out = read_with_budget(
+            &tx,
+            "events-2",
+            "machine:mac",
+            &root,
+            NOW - 150,
+            Rules::shipped(),
+            budget,
+            |_| {},
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(out.state, FAILED, "{tag}");
+
+        // The file is replaced by one this build reads, of the same run, its numbers going on.
+        std::fs::remove_file(root.join(LOG).join(&f1)).unwrap();
+        write_at(&root, &f1, &(plain(3) + &rename_line(2)), NOW - 50);
+        reading(&mut conn, &root, NOW);
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!(t.unknown_gaps, 1, "{tag}: program starts");
+        assert_eq!(f.unknown_gaps, 1, "{tag}: file events");
+        assert_eq!(stored_run(&conn), Some(key_of(&f1).unwrap().run), "{tag}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

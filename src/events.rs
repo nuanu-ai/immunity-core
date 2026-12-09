@@ -3899,10 +3899,13 @@ impl Into<'_> {
         self.parents.place(p.files, p.k, from, &mut walk)
     }
 
-    /// At the first line read in a file of a run other than the one the held numbers were taken
-    /// in, or when the held run is not known (as after migrating from an earlier store format)
-    /// while any number is held, counts one restart for every kind holding a last number and
-    /// forgets every held number and pending marker. Then records this file's run as the held run.
+    /// Before a line's number is counted: when the line's file is of a run other than the one
+    /// the held numbers were taken in, or that run is not known (a store migrated from an earlier
+    /// format), counts one restart for every kind holding a last number and forgets every held
+    /// number and pending marker; the held run is then this file's. A new run of the filter is a
+    /// new `eslogger` numbered from its start, and what passed between the two was not seen,
+    /// whatever the numbers say. A line lost before its head was read holds no number and does
+    /// not cross: the next line that carries one does.
     fn cross_run(&mut self) {
         if *self.last_run == Some(self.run) {
             return;
@@ -3924,7 +3927,6 @@ impl Into<'_> {
     /// A line was lost before its head was read: a shadow of the sequences opens at the next
     /// time read (`sequences::State::lost`).
     fn lost_line(&mut self) {
-        self.cross_run();
         if self.window.is_some() {
             self.seq.lost();
         }
