@@ -2,14 +2,19 @@
 //!
 //! Each test is `#[ignore]`, so `./check` compiles it without running it. Run with
 //! `scripts/stand.sh` (or `IMMUNITY_STAND=small scripts/stand.sh` for a quick smoke run).
-//! Every case measures the core from outside (`proc_pid_rusage` on the process tree) on
-//! invented data and writes JSONL figures under `target/stand/`.
+//! Every case measures from outside (`proc_pid_rusage` on the process tree), on invented data,
+//! the core or, in `sensor_under_load`, the collector's filter, and writes JSONL figures under
+//! `target/stand/`.
 
+#[path = "event_level/collector.rs"]
+mod collector;
 mod common;
 #[path = "hard/env.rs"]
 mod env;
 #[path = "hard/measure.rs"]
 mod measure;
+#[path = "hard/sensor.rs"]
+mod sensor;
 
 use env::{
     FeedInputs, StandMac, StandWatcher, benign_exec_line, build_osv_zip, matching_exec_line,
@@ -21,6 +26,9 @@ use measure::{
     wait_measured,
 };
 use rusqlite::{Connection, OpenFlags};
+use sensor::{
+    Collector, LineMaker, PhaseStats, Recorder, Sensor, mib, round1, second_line, secs, sensor_pipe,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -1533,4 +1541,167 @@ fn lock_under_check() {
         "wal_bytes": wal_bytes,
         "note": summary_notes.join("; "),
     }));
+}
+
+// ---------------------------------------------------------------------------
+// Case 5: The sensor under load
+// ---------------------------------------------------------------------------
+
+/// Question: When the Mac is so busy that the filter gets a small share of a processor, does
+/// what eslogger holds for it stay bounded, and is the log level again once the load is gone?
+///
+/// The path is the collector's own: collect.sh, filter.jq, Apple's jq and rotatelogs, fed by a
+/// stand-in for eslogger (`tests/hard/sensor.rs`) that never waits for its reader. Three
+/// phases: calm, load (busy processes, many for each core) and relief. The case ends with what
+/// a bound on the filter's side must meet, after every figure is written.
+#[test]
+#[ignore]
+fn sensor_under_load() {
+    let p = sensor::Params::read();
+    let mut figs = Figures::create(p.case_name());
+    let dir = common::Scratch::new("stand-sensor");
+    let (fifo, end) = sensor_pipe(&dir);
+    let mut collector = Collector::start(&dir, &fifo, p.utility);
+    collector.wait_reading(Duration::from_secs(30));
+    let sensor = Sensor::start(end, p.rate, p.queue_limit, LineMaker::new());
+    let recorder = Recorder::start(collector.pid(), &collector.log, sensor.gauge());
+
+    let first = recorder.next();
+    let mut base = first;
+    let mut busy: Option<BusyLoops> = None;
+    let mut phases: Vec<PhaseStats> = Vec::new();
+    for (name, limit) in [("calm", p.calm), ("load", p.load), ("relief", p.relief)] {
+        if name == "load" {
+            busy = Some(BusyLoops::start(p.busy_per_core));
+        } else if let Some(b) = busy.take() {
+            b.stop();
+        }
+        let mut phase = PhaseStats::new(name, base, busy.as_ref().map_or(0, BusyLoops::count));
+        loop {
+            let s = recorder.next();
+            let over = phase.add(s, &p, limit);
+            figs.write(&second_line(&p, &phase, &s, first.at));
+            if over {
+                break;
+            }
+        }
+        figs.write(&phase.line(&p));
+        base = phase.last;
+        let whole = phase.pipeline_whole;
+        phases.push(phase);
+        if !whole {
+            break;
+        }
+    }
+    if let Some(b) = busy.take() {
+        b.stop();
+    }
+    let last = base;
+    let mut tally = recorder.finish();
+    let sensor_end = sensor.finish();
+    let (collector_code, collector_said) = collector.finish();
+    tally.update();
+
+    let phase = |name: &str| phases.iter().find(|ph| ph.name == name);
+    let made = sensor_end.counts.lines_made;
+    let line_bytes = sensor_end.counts.bytes_made / made.max(1);
+    let run_secs = last.at.saturating_duration_since(first.at).as_secs_f64();
+    let rate_reached =
+        (last.counts.lines_made - first.counts.lines_made) as f64 / run_secs.max(1e-3);
+    let bound_ms = p.bound_secs as i64 * 1000;
+    let held_bound = p.rate * p.bound_secs * line_bytes;
+    let whole = phases.iter().all(|ph| ph.pipeline_whole) && sensor_end.write_error.is_none();
+    let load_held = phase("load").map(|ph| ph.held_peak);
+    let load_delay = phase("load").and_then(|ph| ph.delay_peak_ms);
+    let relief_after = phase("relief").and_then(|ph| ph.level_after);
+    let held_ok = load_held.is_some_and(|h| h < held_bound);
+    let delay_ok = load_delay.is_some_and(|d| d < bound_ms);
+    let relief_ok = relief_after.is_some();
+    let passed = whole && held_ok && delay_ok && relief_ok;
+    let unaccounted = made as i64 - tally.lines as i64 - sensor_end.lines_dropped as i64;
+    let relief_words = match (relief_after, phase("relief")) {
+        (Some(after), _) => format!("level {:.1}s after the load", after.as_secs_f64()),
+        (None, Some(ph)) => format!(
+            "not level {:.1}s after the load (ended by {})",
+            ph.elapsed().as_secs_f64(),
+            ph.ended_by
+        ),
+        (None, None) => "not reached".to_string(),
+    };
+    let peaks = |pick: fn(&PhaseStats) -> Value| -> Value {
+        phases
+            .iter()
+            .map(|ph| (ph.name.to_string(), pick(ph)))
+            .collect::<serde_json::Map<String, Value>>()
+            .into()
+    };
+    let figures = format!(
+        "under load the sensor held up to {} bytes against a bound of {held_bound} ({} s of \
+         lines at {} lines a second of {line_bytes} bytes), the log's delay reached {} ms against \
+         {bound_ms} ms, and relief was {relief_words}; jq had {:.1} % of a processor under load; \
+         lines made {made}, written {}, dropped at the end {}",
+        load_held.map_or("-".to_string(), |h| h.to_string()),
+        p.bound_secs,
+        p.rate,
+        load_delay.map_or("-".to_string(), |d| d.to_string()),
+        phase("load").map_or(0.0, |ph| ph.jq_share() * 100.0),
+        tally.lines,
+        sensor_end.lines_dropped,
+    );
+
+    figs.write(&json!({
+        "case": p.case_name(),
+        "kind": "summary",
+        "item": "summary",
+        "mode": mode_name(),
+        "filter_class": if p.utility { "utility" } else { "default" },
+        "wall_ms": (run_secs * 1000.0) as u64,
+        "user_ms": phases.iter().map(|ph| ph.user_ms).sum::<u64>(),
+        "sys_ms": phases.iter().map(|ph| ph.sys_ms).sum::<u64>(),
+        "peak_footprint_bytes": phases.iter().map(|ph| ph.footprint_peak).max(),
+        "cores": std::thread::available_parallelism().map_or(0, usize::from),
+        "busy_processes": phase("load").map_or(0, |ph| ph.busy),
+        "rate_asked": p.rate,
+        "rate_reached": round1(rate_reached),
+        "line_bytes": line_bytes,
+        "queue_limit_bytes": p.queue_limit,
+        "bound_secs": p.bound_secs,
+        "held_bound_bytes": held_bound,
+        "held_peak_bytes": peaks(|ph| json!(ph.held_peak)),
+        "delay_peak_ms": peaks(|ph| json!(ph.delay_peak_ms)),
+        "jq_share": peaks(|ph| json!(sensor::round3(ph.jq_share()))),
+        "ended_by": peaks(|ph| json!(ph.ended_by)),
+        "load_held_growth_bytes_per_sec": phase("load").map(|ph| ph.held_growth().round() as i64),
+        "relief_level": relief_ok,
+        "relief_ms": relief_after.map(|d| d.as_millis() as u64),
+        "lines_made": made,
+        "lines_written": tally.lines,
+        "lines_dropped_at_end": sensor_end.lines_dropped,
+        "bytes_dropped_at_end": sensor_end.bytes_dropped,
+        "lines_unaccounted": unaccounted,
+        "sensor_write_error": sensor_end.write_error,
+        "collector_exit": collector_code,
+        "collector_said": collector_said,
+        "pipeline_whole": whole,
+        "passed": passed,
+        "note": format!(
+            "{} held load {} (bound {}) {}/s delay load {} (bound {}s) relief {relief_words} \
+             jq {:.0}%",
+            if passed { "PASS" } else { "FAIL" },
+            load_held.map_or("-".to_string(), |h| mib(h as f64)),
+            mib(held_bound as f64),
+            phase("load").map_or("-".to_string(), |ph| mib(ph.held_growth())),
+            secs(load_delay),
+            p.bound_secs,
+            phase("load").map_or(0.0, |ph| ph.jq_share() * 100.0),
+        ),
+    }));
+
+    assert!(
+        whole,
+        "the filter's pipeline ended, or refused the sensor's lines, during the run, so these \
+         figures say nothing of a slow reader: {:?}; collect.sh said: {collector_said}",
+        sensor_end.write_error
+    );
+    assert!(held_ok && delay_ok && relief_ok, "{figures}");
 }
