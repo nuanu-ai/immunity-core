@@ -7,8 +7,14 @@
 //! binary reading a temporary system root laid out as the install lays out the real one, with
 //! lines as the root side's filter writes them and invented content.
 
+#[path = "event_level/collector.rs"]
+mod collector;
 mod common;
 
+use collector::{
+    CAP, CWD, INSTALLED, LIB, SCRIPTS, TIDY, collector_at, ended, full, process, stat, tidy_args,
+    token, with_args, with_cap,
+};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -16,9 +22,6 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/event-level");
-/// Where the install puts everything the daemons run or read: a folder only root can write.
-const LIB: &str = "/Library/Application Support/ai.nuanu.immunity.core/event-level";
 /// What the reader looks for under the system root, as the plists and the install place it.
 const PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist";
 const LOG: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/log";
@@ -29,11 +32,6 @@ const LABELS: [&str; 3] = [
     "ai.nuanu.immunity.core.event-filter",
     "ai.nuanu.immunity.core.event-tidy",
 ];
-/// The most bytes of log the tidy job keeps, as its plist gives it by default: 2 GiB.
-const CAP: &str = "2147483648";
-/// The tidy job's launch daemon, under a system root.
-const TIDY: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-tidy.plist";
-const CWD: &str = "/Users/example/dev/site";
 /// The started program's audit token as eslogger writes it on macOS 26, and as the eight words
 /// of `audit_token_t` some builds wrote: pid 402, effective user 501 in both.
 const OBJECT: &str = r#"{"pid":402,"euid":501}"#;
@@ -378,64 +376,6 @@ const DD: [&str; 4] = ["dd", "if=/dev/zero", "bs=1", "count=1"];
 /// "System Information Discovery Using sw_vers", medium.
 const SW_VERS: &str = "5de06a6f-673a-4fc0-8d48-bcfe3837b033";
 
-fn stat(ino: u64, size: u64) -> Value {
-    let at = "2026-09-20T07:12:01.000000000Z";
-    json!({
-        "st_dev": 16777234, "st_ino": ino, "st_mode": 33261, "st_nlink": 1, "st_uid": 0,
-        "st_gid": 0, "st_rdev": 0, "st_size": size, "st_blocks": 2680, "st_blksize": 4096,
-        "st_flags": 524320, "st_gen": 0, "st_atimespec": at, "st_mtimespec": at,
-        "st_ctimespec": at, "st_birthtimespec": at
-    })
-}
-
-fn token(pid: u64) -> Value {
-    json!({
-        "pid": pid, "euid": 501, "ruid": 501, "egid": 20, "rgid": 20, "auid": 501,
-        "asid": 100001, "pidversion": 9000 + pid
-    })
-}
-
-/// A process as eslogger describes one in message version 10.
-fn process(path: &str, ppid: u64, audit_token: Value, signing_id: &str) -> Value {
-    json!({
-        "executable": {"path": path, "path_truncated": false, "stat": stat(1152921500312420530, 1361200)},
-        "ppid": ppid, "original_ppid": ppid, "group_id": ppid, "session_id": 300,
-        "audit_token": audit_token, "responsible_audit_token": token(300),
-        "parent_audit_token": token(ppid), "signing_id": signing_id, "team_id": null,
-        "codesigning_flags": 570522385, "is_platform_binary": true, "is_es_client": false,
-        "cdhash": "00112233445566778899AABBCCDDEEFF00112233",
-        "start_time": "2026-10-04T00:00:01.900000Z",
-        "tty": {"path": "/dev/ttys003", "path_truncated": false, "stat": stat(1253, 0)}
-    })
-}
-
-/// A whole `exec` message as eslogger writes it, message version 10, with invented content:
-/// forty variables in the environment, three descriptors, and every process field, as the
-/// lines measured on a developer's Mac carry them.
-fn full(seq: u64, args: &[&str], target_token: Value) -> Value {
-    let env: Vec<String> = (0..40)
-        .map(|n| format!("INVENTED_VARIABLE_{n:02}=/opt/example/value/number/{n:02}/of/forty"))
-        .collect();
-    let target = process("/usr/bin/git", 401, target_token, "com.apple.git");
-    json!({
-        "schema_version": 1, "mach_time": 7000000001u64, "event_type": 9,
-        "thread": {"thread_id": 8801}, "version": 10, "seq_num": seq, "global_seq_num": seq,
-        "action_type": 1, "time": "2026-10-04T00:00:02.000002Z",
-        "action": {"result": {"result": {"auth": 0}, "result_type": 0}},
-        "process": process("/bin/zsh", 300, token(401), "com.apple.zsh"),
-        "event": {"exec": {
-            "env": env,
-            "fds": [{"fd": 0, "fdtype": 1}, {"fd": 1, "fdtype": 1}, {"fd": 2, "fdtype": 1}],
-            "script": null,
-            "cwd": {"path": CWD, "path_truncated": false, "stat": stat(4211, 640)},
-            "args": args,
-            "target": target,
-            "last_fd": 2, "image_cputype": 16777228, "image_cpusubtype": 2,
-            "dyld_exec_path": "/usr/bin/git"
-        }}
-    })
-}
-
 fn files(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
@@ -444,18 +384,6 @@ fn files(dir: &Path) -> Vec<String> {
     names.sort();
     names
 }
-
-/// The scripts the install copies into the folder the daemons run them from, each with the mode
-/// it gives it.
-const INSTALLED: [(&str, u32); 7] = [
-    ("collect.sh", 0o644),
-    ("filter.jq", 0o644),
-    ("tidy.sh", 0o644),
-    ("tidy-job.sh", 0o644),
-    ("rotated.sh", 0o755),
-    ("immunity-event-filter", 0o755),
-    ("immunity-log-cleanup", 0o755),
-];
 
 /// The program each job of the core's that runs a script names: a file of the core's own,
 /// named for what the job does, so that macOS lists the job by that name.
@@ -466,285 +394,6 @@ const NAMED: [(&str, &str); 2] = [
     ),
     ("ai.nuanu.immunity.core.event-tidy", "immunity-log-cleanup"),
 ];
-
-/// Lays out a system root under `top` as the install lays out the collector's side: its scripts
-/// in their folder, the tidy job's launch daemon with `cap`, and the log folder. Returns the
-/// scripts' folder and the log folder.
-fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-    let lib = top.join(LIB.trim_start_matches('/'));
-    let log = lib.join("log");
-    std::fs::create_dir_all(&log).unwrap();
-    for (name, mode) in INSTALLED {
-        std::fs::copy(Path::new(SCRIPTS).join(name), lib.join(name)).unwrap();
-        std::fs::set_permissions(lib.join(name), std::fs::Permissions::from_mode(mode)).unwrap();
-    }
-    let tidy = top.join(TIDY);
-    std::fs::create_dir_all(tidy.parent().unwrap()).unwrap();
-    std::fs::copy(
-        Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-tidy.plist"),
-        &tidy,
-    )
-    .unwrap();
-    with_cap(&tidy, cap);
-    stand_in(&lib);
-    stand_in_tidy(&lib);
-    (lib, log)
-}
-
-/// Makes collect.sh in `lib` call stand-ins in place of /bin/launchctl, /usr/bin/mkfifo and
-/// /bin/sleep, so that no test runs launchctl, a test can make mkfifo fail, and the order of
-/// starts and waits is recorded.
-///
-/// The stand-in for launchctl plays launchd and the sensor's job, as a launch daemon whose
-/// `StandardOutPath` is a pipe was seen to behave in one trial. `print` says `state = running` while the job
-/// runs and `state = not running` otherwise. `kickstart` adds its arguments as a line to
-/// `lib/launchctl` and returns 0, and changes nothing while the job runs. Otherwise it starts the
-/// job only when a reader is on the pipe, which it finds by opening the pipe for writing without
-/// waiting; with none the start is lost without a word, as launchd's is. A started job is marked
-/// running before kickstart returns, or, with `LATE`, at the next wait, as a job that comes up
-/// while the script waits. The job is one process, holding none of the script's descriptors,
-/// that opens the pipe once and keeps it: when `EMIT` names a file it writes that file, and when
-/// `HOLD` names a file it keeps the pipe open until that file is there. Without `EMIT` the test
-/// writes into the pipe itself. `LOSE` is how many kickstarts are lost first, as a start that
-/// failed; with `NEVER` none starts anything, and each prints two lines and returns what
-/// `RETURNS` gives. With `LIVE` the job runs already at the first `print`; with `GONE` it reads
-/// as running on the first `print` and nothing writes the pipe, as an eslogger that ended after
-/// the look. `print` of any other job, or any job with `UNREADABLE`, says on stderr that it cannot
-/// and fails, as launchctl does for a job it does not have; when `RECORD_PRINTS` is set it also
-/// adds its arguments as a line to `lib/launchctl`. `kill` adds its arguments as a line to
-/// `lib/launchctl`; when the job does not run or the target is another job it prints an error on
-/// stderr and fails; when `KILL_REFUSED` is set while the job runs it leaves the sensor running,
-/// prints two lines on stderr naming the requested signal and returns `KILL_REFUSED` (or
-/// `KILL_REFUSED_KILL` for `SIGKILL`, when set); when `TERM_IGNORED` is set and the signal is
-/// `SIGTERM` it sends `SIGTERM` to the stand-in sensor (which ignores it), leaves the job running
-/// and returns 0; otherwise it stops the stand-in sensor process. When `EMIT_ON_TERM` is set
-/// (without `TERM_IGNORED`), the stand-in sensor writes that file on SIGTERM before exiting; when
-/// `EMIT_AFTER` and `EMIT_MORE` are set, it writes `EMIT_MORE` once `EMIT_AFTER` appears while
-/// staying open until `HOLD`. The stand-in for mkfifo fails when `MKFIFO_FAILS` is set, and
-/// otherwise runs mkfifo. The stand-in for sleep adds `sleep` and its arguments as a line to
-/// `lib/launchctl`, brings up a job started with `LATE`, stops the stand-in sensor when
-/// `STOP_ON_SLEEP` is set, waits for `SLEEP_HOLD` to appear (bounded) when set, and otherwise
-/// yields briefly (50 ms) when `HOLD` is set instead of sleeping real seconds.
-fn stand_in(lib: &Path) {
-    let path = lib.join("collect.sh");
-    let mut script = std::fs::read_to_string(&path).unwrap();
-    for (call, by, times) in [
-        ("/bin/launchctl ", "launchctl_ ", 4),
-        ("/usr/bin/mkfifo ", "mkfifo_ ", 1),
-        ("/bin/sleep ", "sleep_ ", 2),
-    ] {
-        assert_eq!(script.matches(call).count(), times, "{script}");
-        script = script.replace(call, by);
-        // A call the stand-in did not take would run the program itself.
-        assert!(!script.contains(call.trim_end()), "{script}");
-    }
-    let stand_ins = format!(
-        r#"umask 077
-launchctl_() {{
-    case $1 in
-    print)
-        if [ -n "${{RECORD_PRINTS:-}}" ]; then echo "$*" >>'{calls}'; fi
-        if [ -n "${{UNREADABLE:-}}" ] || [ "$2" != system/ai.nuanu.immunity.core.eslogger ]; then
-            echo "Could not find service \"$2\" in domain for system" >&2
-            return 113
-        fi
-        if [ -n "${{LIVE:-}}" ] && [ ! -e '{live_done}' ]; then
-            : >'{live_done}'
-            writer_ '{state}'
-        fi
-        if [ -n "${{GONE:-}}" ] && [ ! -e '{gone_seen}' ]; then
-            : >'{gone_seen}'
-            printf '%s\n' "system/$SENSOR = {{" '	state = running' '}}'
-        elif [ -e '{state}' ]; then
-            printf '%s\n' "system/$SENSOR = {{" '	state = running' '}}'
-        else
-            printf '%s\n' "system/$SENSOR = {{" '	state = not running' '}}'
-        fi
-        ;;
-    kickstart)
-        echo "$*" >>'{calls}'
-        if [ -n "${{NEVER:-}}" ]; then
-            printf 'an invented note\non two lines\n' >&2
-            return "${{RETURNS:-0}}"
-        fi
-        [ "$(/usr/bin/grep -c kickstart '{calls}')" -gt "${{LOSE:-0}}" ] || return 0
-        [ ! -e '{state}' ] || return 0
-        if [ -n "${{LATE:-}}" ]; then writer_ '{late}'; else writer_ '{state}'; fi || return 0
-        ;;
-    kill)
-        echo "$*" >>'{calls}'
-        if [ "$3" != system/ai.nuanu.immunity.core.eslogger ]; then
-            echo "Could not find service \"$3\" in domain for system" >&2
-            return 113
-        fi
-        pid=$(/bin/cat '{state}' 2>/dev/null)
-        if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-            /bin/rm -f '{state}'
-            echo "No such process" >&2
-            return 3
-        fi
-        if [ -n "${{KILL_REFUSED:-}}" ]; then
-            printf 'an invented refusal for %s\non two lines\n' "$2" >&2
-            if [ "$2" = SIGKILL ] && [ -n "${{KILL_REFUSED_KILL:-}}" ]; then
-                return "${{KILL_REFUSED_KILL}}"
-            fi
-            return "${{KILL_REFUSED}}"
-        fi
-        if [ "$2" = SIGTERM ] && [ -n "${{TERM_IGNORED:-}}" ]; then
-            kill -TERM "$pid" 2>/dev/null || true
-            return 0
-        fi
-        /bin/rm -f '{state}'
-        kill -"${{2#SIG}}" "$pid" 2>/dev/null || true
-        ;;
-    esac
-}}
-writer_() {{
-    /usr/bin/perl -MFcntl -e '
-        sysopen(my $f, $ARGV[0], O_WRONLY|O_NONBLOCK) or exit 1;
-        fcntl($f, F_SETFL, 0) or exit 2;
-        my $pid = fork;
-        exit 2 unless defined $pid;
-        if ($pid) {{
-            open(my $m, ">", $ARGV[1]) or exit 2;
-            print $m "$pid\n";
-            close $m;
-            exit 0;
-        }}
-        my $emit_file = sub {{
-            my ($p) = @_;
-            open(my $e, "<", $p) or exit 2;
-            local $/;
-            my $data = <$e>;
-            syswrite($f, $data) if defined $data;
-        }};
-        if (length($ENV{{TERM_IGNORED}} // "")) {{
-            $SIG{{TERM}} = "IGNORE";
-        }} elsif (length($ENV{{EMIT_ON_TERM}} // "")) {{
-            $SIG{{TERM}} = sub {{
-                select(undef, undef, undef, 0.05);
-                $emit_file->($ENV{{EMIT_ON_TERM}});
-                close($f);
-                exit 0;
-            }};
-        }}
-        $emit_file->($ENV{{EMIT}}) if length($ENV{{EMIT}} // "");
-        my $end = time + 60;
-        my $more_sent = 0;
-        until (time >= $end || !length($ENV{{HOLD}} // "") || -e $ENV{{HOLD}}) {{
-            if (!$more_sent && length($ENV{{EMIT_AFTER}} // "") && -e $ENV{{EMIT_AFTER}}) {{
-                $emit_file->($ENV{{EMIT_MORE}});
-                $more_sent = 1;
-            }}
-            select(undef, undef, undef, 0.01);
-        }}
-    ' -- "$fifo" "$1" </dev/null >/dev/null 2>&1 3>&- 4<&-
-}}
-sleep_() {{
-    echo "sleep $*" >>'{calls}'
-    [ ! -e '{late}' ] || /bin/mv '{late}' '{state}'
-    if [ -n "${{STOP_ON_SLEEP:-}}" ] && [ -e '{state}' ]; then
-        pid_=$(/bin/cat '{state}' 2>/dev/null)
-        /bin/rm -f '{state}'
-        [ -z "$pid_" ] || kill -TERM "$pid_" 2>/dev/null || true
-    fi
-    if [ -n "${{SLEEP_HOLD:-}}" ]; then
-        waited_=0
-        while [ ! -e "$SLEEP_HOLD" ] && [ "$waited_" -lt 200 ]; do
-            /bin/sleep 0.05
-            waited_=$((waited_ + 1))
-        done
-    elif [ -n "${{HOLD:-}}" ]; then
-        /bin/sleep 0.05
-    fi
-}}
-mkfifo_() {{
-    [ -z "${{MKFIFO_FAILS:-}}" ] || {{ echo 'mkfifo: an invented failure' >&2; return 1; }}
-    /usr/bin/mkfifo "$@"
-}}
-"#,
-        calls = lib.join("launchctl").display(),
-        state = lib.join("running").display(),
-        late = lib.join("running-late").display(),
-        live_done = lib.join("live-done").display(),
-        gone_seen = lib.join("gone-seen").display(),
-    );
-    std::fs::write(&path, script.replacen("umask 077\n", &stand_ins, 1)).unwrap();
-}
-
-/// Makes tidy-job.sh in `lib` call a stand-in in place of /bin/launchctl, so no test ever runs
-/// launchctl and each test controls what `launchctl print` and `launchctl kill` answer.
-fn stand_in_tidy(lib: &Path) {
-    let path = lib.join("tidy-job.sh");
-    let mut script = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(script.matches("/bin/launchctl ").count(), 2, "{script}");
-    script = script.replace("/bin/launchctl ", "launchctl_ ");
-    assert!(!script.contains("/bin/launchctl"), "{script}");
-    let stand_ins = format!(
-        r#"umask 077
-launchctl_() {{
-    case $1 in
-    print)
-        echo "$*" >>'{calls}'
-        case $2 in
-        system/ai.nuanu.immunity.core.eslogger) state="${{SENSOR_STATE:-not_running}}" ;;
-        system/ai.nuanu.immunity.core.event-filter) state="${{FILTER_STATE:-not_running}}" ;;
-        *) state=not_loaded ;;
-        esac
-        case $state in
-        running)
-            printf '%s\n' "$2 = {{" '	state = running' '}}'
-            ;;
-        not_running)
-            printf '%s\n' "$2 = {{" '	state = not running' '}}'
-            ;;
-        waiting)
-            printf '%s\n' "$2 = {{" '	state = waiting' '}}'
-            ;;
-        not_loaded)
-            echo "Could not find service \"$2\" in domain for system" >&2
-            return 113
-            ;;
-        unreadable)
-            echo "launchctl: an invented failure" >&2
-            return 1
-            ;;
-        garbled)
-            printf '%s\n' "$2 = {{" '	state = running (unexpected)' '	other state = running' '}}'
-            ;;
-        no_state)
-            printf '%s\n' "$2 = {{" '	active count = 1' '}}'
-            ;;
-        empty)
-            ;;
-        duplicate)
-            printf '%s\n' "$2 = {{" '	state = running' '	state = not running' '}}'
-            ;;
-        punct)
-            printf '%s\n' "$2 = {{" '	state = bad_state' '}}'
-            ;;
-        esac
-        ;;
-    kill)
-        echo "$*" >>'{calls}'
-        if [ -n "${{KILL_FAILS:-}}" ]; then
-            printf 'an invented failure\non two lines\n' >&2
-            return "${{KILL_FAILS}}"
-        fi
-        ;;
-    *)
-        echo "$*" >>'{calls}'
-        return 99
-        ;;
-    esac
-}}
-"#,
-        calls = lib.join("launchctl-tidy").display(),
-    );
-    assert!(script.contains("umask 077\n"), "{script}");
-    std::fs::write(&path, script.replacen("umask 077\n", &stand_ins, 1)).unwrap();
-}
 
 /// Runs tidy-job.sh through immunity-log-cleanup in a process group of its own with a time bound,
 /// returning `(exit code, stdout, stderr, recorded launchctl calls)`.
@@ -796,29 +445,6 @@ fn run_tidy_job(
         String::from_utf8(out.stderr).unwrap(),
         std::fs::read_to_string(calls).unwrap_or_default(),
     )
-}
-
-/// Makes the tidy job's launch daemon at `path` give tidy.sh `cap`: its arguments become the
-/// three it ships with and `cap`, written as one list. plutil's `-replace` on one index of a
-/// list inserts on macOS 26 and keeps the old value, which is how an install once gave tidy.sh
-/// five arguments.
-fn with_cap(path: &Path, cap: &str) {
-    let mut args = tidy_args(path);
-    args.truncate(3);
-    args.push(cap.to_string());
-    with_args(path, &args);
-}
-
-/// Makes the launch daemon at `path` give exactly `args`, written as one list.
-fn with_args(path: &Path, args: &[String]) {
-    let out = Command::new("/usr/bin/plutil")
-        .args(["-replace", "ProgramArguments", "-json"])
-        .arg(serde_json::to_string(args).unwrap())
-        .arg(path)
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    assert_eq!(tidy_args(path), args);
 }
 
 /// Runs collect.sh as installed, from a system root of its own under `dir` with a FIFO and an
@@ -912,65 +538,6 @@ fn alone(command: &mut Command) -> &mut Command {
         .process_group(0)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-}
-
-/// Waits for collect.sh, started by `alone`, and returns what it printed and its exit code. The
-/// group is killed and the test fails if the script has not ended within the bound, so a script
-/// that waits for good fails in seconds, and the test fails if jq, rotatelogs or a shell of its
-/// own is still there at the bound after the script ended.
-fn ended(mut child: std::process::Child) -> std::process::Output {
-    let group = child.id() as libc::pid_t;
-    let end = std::time::Instant::now() + Duration::from_secs(20);
-    while child.try_wait().unwrap().is_none() {
-        if std::time::Instant::now() > end {
-            // SAFETY: killpg takes a process group id and a signal; the group is the script's own.
-            unsafe { libc::killpg(group, libc::SIGKILL) };
-            let out = child.wait_with_output().unwrap();
-            panic!(
-                "collect.sh did not end: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    // The shell has waited for jq and rotatelogs. What rotatelogs starts at a new file it does
-    // not wait for, on main as here: a fork of rotatelogs that carries its command line until it
-    // runs rotated.sh, and rotated.sh with what it runs. They may outlive the script by a moment,
-    // longer on a slower Mac, so the group is looked at until it is clear or the bound passes.
-    let end = std::time::Instant::now() + Duration::from_secs(20);
-    let left = loop {
-        let ps = Command::new("/bin/ps")
-            .args(["-o", "command=", "-g", &group.to_string()])
-            .output()
-            .unwrap();
-        let left: Vec<String> = String::from_utf8_lossy(&ps.stdout)
-            .lines()
-            .filter(|l| {
-                l.contains("collect.sh")
-                    || l.starts_with("/usr/bin/jq")
-                    || l.starts_with("/usr/sbin/rotatelogs")
-            })
-            .map(str::to_string)
-            .collect();
-        if left.is_empty() || std::time::Instant::now() > end {
-            break left;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    // What printed on its stderr may still hold it; the wait for it is bounded too.
-    let (sent, got) = std::sync::mpsc::channel();
-    std::thread::spawn(move || sent.send(child.wait_with_output().unwrap()));
-    let Ok(out) = got.recv_timeout(Duration::from_secs(20)) else {
-        // SAFETY: killpg takes a process group id and a signal; the group is the script's own.
-        unsafe { libc::killpg(group, libc::SIGKILL) };
-        panic!("something collect.sh started held its stderr open: {left:?}");
-    };
-    assert!(
-        left.is_empty(),
-        "{left:?} was still there long after collect.sh ended: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    out
 }
 
 /// What a run of collect.sh did: its exit code, what it printed, its starts of eslogger and its
@@ -6822,17 +6389,6 @@ fn tidy_plist(dir: &Dir, name: &str, cap: &str) -> PathBuf {
     .unwrap();
     with_cap(&path, cap);
     path
-}
-
-/// The arguments a launch daemon gives, the tidy job's among them, as Apple's plutil reads them.
-fn tidy_args(path: &Path) -> Vec<String> {
-    let out = Command::new("/usr/bin/plutil")
-        .args(["-extract", "ProgramArguments", "json", "-o", "-"])
-        .arg(path)
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    serde_json::from_slice(&out.stdout).unwrap()
 }
 
 #[test]
