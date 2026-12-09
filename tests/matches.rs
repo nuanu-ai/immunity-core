@@ -2596,12 +2596,12 @@ fn every_listing_of_rules_tells_sets_apart_and_names_every_rule_not_taken_with_i
         (
             &meaning(&said["for_file_events"]["meaning_by_set"], "sigma"),
             "SigmaHQ's rule set",
-            "put files in the same places",
+            "do the same things with files",
         ),
         (
             &meaning(&said["for_file_events"]["meaning_by_set"], "elastic"),
             "Elastic's detection rules",
-            "put files in the same places",
+            "do the same things with files",
         ),
     ] {
         let words = words.as_str().unwrap();

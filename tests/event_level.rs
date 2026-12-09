@@ -6136,12 +6136,12 @@ fn a_file_a_high_rule_names_raises_one_finding_with_the_file_and_its_program_and
         amos["meaning"].as_str().unwrap(),
     );
     assert!(
-        title.starts_with("A file was created or renamed"),
+        title.starts_with("Something was done with a file"),
         "{title}"
     );
     assert!(
         meaning.contains("comes from SigmaHQ's rule set and")
-            && meaning.contains("put files in the same places"),
+            && meaning.contains("do the same things with files"),
         "{meaning}"
     );
     let p = &amos["evidence"]["published_rule_matched"];
