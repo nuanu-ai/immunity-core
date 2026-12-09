@@ -1917,7 +1917,15 @@ fn filtered(lines: &[Vec<u8>]) -> Vec<String> {
             "--compact-output",
             "--unbuffered",
         ])
-        .args(["--argjson", "bound", UNBOUNDED, "-f"])
+        .args([
+            "--argjson",
+            "bound",
+            UNBOUNDED,
+            "--argjson",
+            "anew",
+            UNBOUNDED,
+            "-f",
+        ])
         .arg(Path::new(SCRIPTS).join("filter.jq"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2250,19 +2258,37 @@ fn a_projected_line_costs_what_the_install_says_and_a_sixth_of_eslogger_s() {
     assert!(to <= said, "{to} bytes against the {said} the install says");
 }
 
-/// What a test sets for collect.sh to keep the bound on the log's delay it ships with, in place
+/// What a test sets for collect.sh to keep the bounds on the log's delay it ships with, in place
 /// of the stand-ins' `UNBOUNDED`.
 const KEEP_BEHIND: (&str, &str) = ("KEEP_BEHIND", "1");
 
-/// How many seconds behind the clock the log may fall, as collect.sh ships it (`BEHIND`).
-fn shipped_behind() -> i64 {
+/// A number of seconds collect.sh ships, as it sets `name`.
+fn shipped(name: &str) -> i64 {
     let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
     let set: Vec<&str> = collect
         .lines()
-        .filter_map(|l| l.strip_prefix("BEHIND="))
+        .filter_map(|l| l.strip_prefix(name)?.strip_prefix('='))
         .collect();
-    assert_eq!(set.len(), 1, "{set:?}");
+    assert_eq!(set.len(), 1, "{name}: {set:?}");
     set[0].parse().unwrap()
+}
+
+/// How many seconds behind the clock the log may fall before the filter lets lines go, as
+/// collect.sh ships it (`BEHIND`).
+fn shipped_behind() -> i64 {
+    shipped("BEHIND")
+}
+
+/// How many seconds behind the clock the log may be, while the filter lets lines go, before the
+/// run ends (`ANEW`).
+fn shipped_anew() -> i64 {
+    shipped("ANEW")
+}
+
+/// A delay between the two bounds: the filter lets lines go and its run goes on. Lines dated so
+/// stay between them for ten seconds, and a test that uses them runs in well under one.
+fn between_bounds() -> i64 {
+    (shipped_behind() + shipped_anew()) / 2
 }
 
 /// eslogger's `time` for `secs` seconds from now on the real clock, before now when negative.
@@ -2308,7 +2334,7 @@ fn a_log_more_than_its_bound_behind_the_clock_lets_lines_go_and_still_writes_one
     // so it takes them from the pipe at a fraction of what reading costs. One line in a hundred
     // is still read and written as usual, and its time says how far behind the log is.
     let dir = Dir::new("letting-go");
-    let old = json!(time_from_now(-10 * shipped_behind()));
+    let old = json!(time_from_now(-between_bounds()));
     let sent: Vec<String> = (1..=1000).map(|n| exec_at(n, &old)).collect();
     let written = collect_in(&dir, &dir.0.join("collector"), &sent, &[KEEP_BEHIND]);
     // The first line is read, and its time starts the letting go; then every hundredth.
@@ -2322,7 +2348,7 @@ fn a_time_with_no_six_or_nine_digits_after_the_seconds_tells_the_filter_how_far_
     // eslogger writes its time in UTC with nine digits after the seconds; the tests' own lines
     // carry six, and a time may come with none. In each form a time far behind the clock starts
     // the letting go.
-    let at = common::utc_iso(now_secs() as i64 - 10 * shipped_behind());
+    let at = common::utc_iso(now_secs() as i64 - between_bounds());
     for fraction in ["", ".910230", ".910230074"] {
         let dir = Dir::new("time-forms");
         let old = json!(format!("{at}{fraction}Z"));
@@ -2339,7 +2365,7 @@ fn once_lines_are_near_the_clock_again_the_filter_reads_every_line_again() {
     // The lines near the clock are dated when the test begins: the bound is 20 seconds, and the
     // run takes well under a second.
     let dir = Dir::new("level-again");
-    let old = json!(time_from_now(-10 * shipped_behind()));
+    let old = json!(time_from_now(-between_bounds()));
     let near = json!(time_from_now(0));
     let sent: Vec<String> = (1..=600)
         .map(|n| {
@@ -2374,7 +2400,7 @@ fn the_reader_counts_each_line_the_filter_let_go_as_lost_by_its_kind_from_that_k
     // through collect.sh into the log the reader reads.
     let dir = Dir::new("let-go-counted");
     dir.install();
-    let old = json!(time_from_now(-10 * shipped_behind()));
+    let old = json!(time_from_now(-between_bounds()));
     let near = json!(time_from_now(0));
     let mut numbers = [0u64; 3];
     let sent: Vec<String> = (0..780)
@@ -2486,7 +2512,7 @@ fn a_time_the_filter_cannot_read_or_one_ahead_of_the_clock_never_starts_letting_
         json!("2026-10-04T00:00:02.000002+03:00"),
         json!("2026-13-45T00:00:02.000002Z"),
     ];
-    let old = json!(time_from_now(-10 * behind));
+    let old = json!(time_from_now(-between_bounds()));
     let sent: Vec<String> = (0..times.len() * 50 + 150)
         .map(|i| exec_at(i as u64 + 1, times.get(i / 50).unwrap_or(&old)))
         .collect();
@@ -2494,6 +2520,260 @@ fn a_time_the_filter_cannot_read_or_one_ahead_of_the_clock_never_starts_letting_
     let first_old = times.len() as u64 * 50 + 1;
     let read: Vec<u64> = (1..=first_old).chain([first_old + 100]).collect();
     wrote_only(&sent, &read, &written);
+}
+
+/// Runs collect.sh as installed under the system root `top`, with the bounds it ships with, and
+/// has the stand-in for eslogger write `lines` into a pipe of its own, `name`. With `hold` the
+/// stand-in keeps its end open after them, so only the filter can end the run. Returns what
+/// collect.sh printed and its exit status, the launchctl calls the stand-in recorded, and what
+/// the log holds, every file in the order of their names.
+fn collect_run(
+    dir: &Dir,
+    top: &Path,
+    name: &str,
+    lines: &[String],
+    hold: bool,
+) -> (std::process::Output, String, String) {
+    let (lib, log) = collector_at(top, CAP);
+    let _ = std::fs::remove_file(lib.join("launchctl"));
+    let fifo = dir.0.join(name);
+    a_pipe(&fifo);
+    let emit = dir.0.join(format!("{name}.emit"));
+    std::fs::write(
+        &emit,
+        lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+    )
+    .unwrap();
+    let mut command = Command::new("/bin/sh");
+    command
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .env("EMIT", &emit)
+        .env(KEEP_BEHIND.0, KEEP_BEHIND.1)
+        .arg(lib.join("collect.sh"))
+        .arg(&lib)
+        .arg(&fifo)
+        .arg(&log);
+    if hold {
+        command.env("HOLD", dir.0.join(format!("{name}.hold")));
+    }
+    let child = alone(&mut command).spawn().unwrap();
+    let sensor = read_sensor_pid(&lib.join("running"));
+    let out = ended(child);
+    wait_gone(sensor);
+    let mut written = String::new();
+    for name in files(&log) {
+        written.push_str(&std::fs::read_to_string(log.join(name)).unwrap());
+    }
+    let calls = std::fs::read_to_string(lib.join("launchctl")).unwrap_or_default();
+    (out, calls, written)
+}
+
+/// What the filter writes for the lines of `sent` at `at` (from 0), each read as usual.
+fn filtered_at(sent: &[String], at: &[usize]) -> Vec<String> {
+    filtered(
+        &at.iter()
+            .map(|&i| sent[i].clone().into_bytes())
+            .collect::<Vec<_>>(),
+    )
+}
+
+#[test]
+fn a_filter_still_past_its_second_bound_while_it_lets_lines_go_ends_its_run_and_eslogger_with_it() {
+    // Letting lines go is not enough when the filter gets too little of a processor to take even
+    // those as fast as eslogger writes them, and eslogger would hold the rest without bound. So
+    // when a line the filter reads while it already lets lines go is more than its second bound
+    // (ANEW in collect.sh) behind the clock, it writes that line, says so in one line on its
+    // error stream, and ends. The pipeline ends as it does when jq fails: collect.sh asks
+    // launchd to stop eslogger, and what eslogger held goes with it. The script's status is
+    // rotatelogs's, 0 at the end of its input, as when jq fails; launchd starts the filter again
+    // whatever the status (KeepAlive), and the filter starts a new eslogger. The stand-in for
+    // eslogger keeps its end open, so only the filter can end this run.
+    let dir = Dir::new("second-bound");
+    let anew = shipped_anew();
+    let old = json!(time_from_now(-10 * anew));
+    let sent: Vec<String> = (1..=300).map(|n| exec_at(n, &old)).collect();
+    let (out, calls, written) =
+        collect_run(&dir, &dir.0.join("collector"), "events.fifo", &sent, true);
+    // Line 1 starts the letting go and ends nothing; line 101 is the next line read, while
+    // lines are let go, and it is written before the run ends.
+    assert_eq!(
+        written.lines().collect::<Vec<_>>(),
+        filtered_at(&sent, &[0, 100])
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let said = String::from_utf8(out.stderr).unwrap();
+    let seconds: f64 = said
+        .strip_prefix("filter.jq: the log was ")
+        .and_then(|rest| {
+            rest.strip_suffix(&format!(
+                " seconds behind the events while lines were let go, more than {anew}; this run ends so that eslogger starts anew\n"
+            ))
+        })
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{said:?}"));
+    assert!(seconds >= (10 * anew) as f64, "{said}");
+    assert_eq!(calls, format!("{KICKSTART}\n{KILL}\n"));
+}
+
+#[test]
+fn one_old_line_among_fresh_ones_as_after_a_wake_from_sleep_lets_lines_go_and_never_ends_the_run() {
+    // A Mac that wakes from sleep reads lines from before it slept. The first old line the filter
+    // looks at, however old, only starts the letting go: the run ends only for a line read while
+    // lines are already let go. The next line it reads is fresh, and it reads every line again.
+    let dir = Dir::new("wake");
+    let old = json!(time_from_now(-10 * shipped_anew()));
+    let near = json!(time_from_now(0));
+    let sent: Vec<String> = (1..=300)
+        .map(|n| exec_at(n, if n == 51 { &old } else { &near }))
+        .collect();
+    let written = collect_in(&dir, &dir.0.join("collector"), &sent, &[KEEP_BEHIND]);
+    // 51 is looked at, as every fiftieth line is; 52 to 150 are let go; 151 is read, fresh.
+    let read: Vec<u64> = (1..=51).chain(151..=300).collect();
+    wrote_only(&sent, &read, &written);
+}
+
+#[test]
+fn a_time_that_gives_no_delay_or_is_ahead_of_the_clock_never_ends_a_run_that_lets_lines_go() {
+    // While the filter lets lines go, a line it reads whose time it cannot read changes nothing,
+    // and one ahead of the clock has it read every line again; neither ends the run. A line far
+    // past both bounds starts the letting go; then each hundred lines carry one such time, so
+    // each is the time of a line the filter reads.
+    let dir = Dir::new("no-delay-letting-go");
+    let anew = shipped_anew();
+    let unread = [
+        json!("t"),
+        json!(""),
+        json!(1791072002),
+        Value::Null,
+        json!("2026-10-04 00:00:02"),
+        json!("2026-10-04T00:00:02"),
+        json!("2026-10-04T00:00:02.000002+03:00"),
+        json!("2026-13-45T00:00:02.000002Z"),
+    ];
+    let (old, ahead) = (
+        json!(time_from_now(-10 * anew)),
+        json!(time_from_now(10 * anew)),
+    );
+    let sent: Vec<String> = (1..=1000usize)
+        .map(|n| {
+            let time = if n == 1 {
+                &old
+            } else {
+                unread.get((n - 2) / 100).unwrap_or(&ahead)
+            };
+            exec_at(n as u64, time)
+        })
+        .collect();
+    let written = collect_in(&dir, &dir.0.join("collector"), &sent, &[KEEP_BEHIND]);
+    // 101 to 801 are read with a time that gives no delay; 901, ahead of the clock, has the
+    // filter read every line after it again.
+    let read: Vec<u64> = (0..=8).map(|k| 1 + 100 * k).chain(901..=1000).collect();
+    wrote_only(&sent, &read, &written);
+}
+
+#[test]
+fn the_reader_counts_a_run_the_filter_ended_as_a_loss_of_unknown_size_and_what_it_let_go_before_as_lost_by_kind()
+ {
+    // A new run of the filter is a loss of unknown size for each kind the reader held a number
+    // of (`a_new_run_is_a_restart_for_each_held_kind_even_when_numbers_rise_and_drops_pending_markers`
+    // in src/events/tests/run_boundary.rs). Here the first run is one the filter ended past its
+    // second bound, through collect.sh, and the second a new one, numbered from the start as a
+    // new eslogger numbers. What the filter let go between two lines of a kind it wrote is lost,
+    // counted by kind; what passed after the last line of a kind it wrote, and what eslogger
+    // held when it was stopped, is inside the loss of unknown size.
+    let dir = Dir::new("second-bound-counted");
+    dir.install();
+    let anew = shipped_anew();
+    let (near, between, past) = (
+        json!(time_from_now(0)),
+        json!(time_from_now(-between_bounds())),
+        json!(time_from_now(-10 * anew)),
+    );
+    let in_turn = |count: usize, time: &dyn Fn(usize) -> Value| -> Vec<String> {
+        let mut numbers = [0u64; 3];
+        (0..count)
+            .map(|i| {
+                let kind = i % 3;
+                numbers[kind] += 1;
+                let seq = numbers[kind];
+                let mut m = match kind {
+                    0 => full(seq, &["git", "status", "--short"], token(402)),
+                    1 => whole_file_event(
+                        seq,
+                        "create",
+                        "/usr/bin/touch",
+                        existing("/Users/example/a"),
+                        None,
+                    ),
+                    _ => whole_file_event(
+                        seq,
+                        "rename",
+                        "/bin/mv",
+                        new_path("/Users/example", "b"),
+                        Some("/Users/example/c"),
+                    ),
+                };
+                m["time"] = time(i);
+                m.to_string()
+            })
+            .collect()
+    };
+    let first = in_turn(500, &|i| match i {
+        0..60 => near.clone(),
+        60..360 => between.clone(),
+        _ => past.clone(),
+    });
+    let (out, _, written) = collect_run(&dir, &dir.root(), "first.fifo", &first, true);
+    assert!(!out.stderr.is_empty());
+    // Read while level: 0 to 100, the letting go starting at 100; then 200 and 300, between the
+    // bounds; then 400, past the second bound, which ends the run.
+    let read: Vec<usize> = (0..=100).chain([200, 300, 400]).collect();
+    assert_eq!(
+        written.lines().collect::<Vec<_>>(),
+        filtered_at(&first, &read)
+    );
+    // What the reader counts as lost of each kind: the numbers missing between two lines of
+    // that kind written.
+    let lost: Vec<u64> = (0..3)
+        .map(|kind| {
+            let numbers: Vec<u64> = read
+                .iter()
+                .filter(|&&i| i % 3 == kind)
+                .map(|&i| i as u64 / 3 + 1)
+                .collect();
+            numbers.windows(2).map(|w| w[1] - w[0] - 1).sum()
+        })
+        .collect();
+    assert!(lost.iter().all(|&n| n > 0), "{lost:?}");
+    // A new run of collect.sh is named by the second it began.
+    common::next_second();
+    let second = in_turn(30, &|_| near.clone());
+    let (out, _, _) = collect_run(&dir, &dir.root(), "second.fifo", &second, false);
+    assert!(out.status.success() && out.stderr.is_empty());
+    let (ok, out) = dir.replay(&["--json"]);
+    assert!(ok, "{out}");
+    let r: Value = serde_json::from_str(&out).unwrap();
+    let starts = read.iter().filter(|&&i| i % 3 == 0).count() + 10;
+    assert_eq!(
+        (
+            &r["program_starts"],
+            &r["lost"],
+            &r["unknown_losses"],
+            &r["file_events"],
+            &r["file_events_lost"],
+            &r["unreadable_lines"]
+        ),
+        (
+            &json!(starts),
+            &json!(lost[0]),
+            &json!(1),
+            &json!(read.len() - starts + 10 + 20),
+            &json!(lost[1] + lost[2]),
+            &json!(0)
+        ),
+        "{r:#}"
+    );
 }
 
 #[test]

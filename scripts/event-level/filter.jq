@@ -147,24 +147,35 @@ def behind:
 # How far behind the log may fall. eslogger never waits for its reader and drops nothing: what
 # the filter has not taken it holds in its own memory, with no bound, and on a Mac too busy to
 # give the filter its share it was seen to hold gigabytes while the log fell many minutes behind.
-# So the filter bounds the delay itself. jq runs once over the whole stream (--null-input, every
-# line through `inputs`) and keeps between lines whether it is letting lines go, and how many
-# lines have passed since it last looked at a line's time.
+# So the filter bounds the delay itself, with two numbers collect.sh gives it: $bound (BEHIND)
+# and $anew (ANEW). jq runs once over the whole stream (--null-input, every line through
+# `inputs`) and keeps between lines whether it is letting lines go, and how many lines have
+# passed since it last looked at a line's time.
 #
 # While it keeps up, the filter reads every line and looks at the time of every fiftieth, the
 # first line among them. On lines of program starts, the filter that looked at every line's time
 # took about 5 % more of a processor than the one before it kept any state; looking at every
-# fiftieth, about 1 %. A delay is then seen at most fifty lines late. When a time it looks at is
-# more than
-# $bound seconds behind the clock ($bound is BEHIND in collect.sh), it lets the lines after it go:
-# a line let go is not parsed and nothing is written for it, so the filter takes lines from the
-# pipe at a fraction of what reading costs. Every hundredth line is still read and written as
-# usual, and its time says how far behind the log is now. Once a line read is less than half of
-# $bound behind, the filter reads every line again. A time that gives no number changes nothing.
+# fiftieth, about 1 %. A delay is then seen at most fifty lines late.
 #
-# The filter writes nothing for the lines it let go. Each line carries eslogger's seq_num,
-# numbered apart for each kind of event, and the reader already counts a jump in it as that
-# many events of that kind lost, as it counts what Endpoint Security dropped.
+# When a time it looks at is more than $bound seconds behind the clock, it lets the lines after
+# it go: a line let go is not parsed and nothing is written for it, so the filter takes lines
+# from the pipe at about a tenth of what reading costs. Every hundredth line is still read and
+# written as usual, and its time says how far behind the log is now. Once a line read is less
+# than half of $bound behind, the filter reads every line again. A time that gives no number
+# changes nothing. The filter writes nothing for the lines it let go. Each line carries
+# eslogger's seq_num, numbered apart for each kind of event, and the reader already counts a
+# jump in it as that many events of that kind lost, as it counts what Endpoint Security dropped.
+#
+# Letting lines go is not enough when the filter gets so little of a processor that it cannot
+# take even those as fast as they come. So when a line read while it already lets lines go is
+# more than $anew seconds behind, the filter writes that line, says on its error stream how far
+# behind it was, and ends, with a status that is not 0 and that nothing reads. collect.sh then asks launchd to stop
+# eslogger, and what eslogger held goes with it; launchd starts the filter again, which starts a
+# new eslogger. The reader counts the new run as a loss of unknown size. Only a line read while
+# lines are already let go ends the run: one old line among fresh ones, as after a Mac wakes
+# from sleep, starts the letting go, and the next line read, when it is fresh, has the filter
+# read every line again. A time that gives no number (null, below every number in jq), or one
+# ahead of the clock, ends nothing.
 foreach inputs as $line ({letting_go: false, since: 49, out: null};
   if .since < (if .letting_go then 99 else 49 end) then
     {letting_go, since: (.since + 1), out: (if .letting_go then null else $line | read[0] end)}
@@ -174,6 +185,12 @@ foreach inputs as $line ({letting_go: false, since: 49, out: null};
     | {letting_go: (if $behind == null then .letting_go
           elif .letting_go then $behind >= $bound / 2
           else $behind > $bound end),
-        since: 0, out: $out}
+        since: 0, out: $out,
+        ends: (if .letting_go and $behind > $anew
+          then ($behind * 10 | floor) / 10 else null end)}
   end;
-  .out // empty)
+  (.out // empty),
+  (if .ends != null then
+    "filter.jq: the log was \(.ends) seconds behind the events while lines were let go, more than \($anew); this run ends so that eslogger starts anew\n"
+    | halt_error
+  else empty end))

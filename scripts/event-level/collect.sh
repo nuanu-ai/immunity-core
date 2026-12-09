@@ -82,12 +82,17 @@ GRACE=5
 # The most a log file holds before rotatelogs starts the next one, in MiB: 128 MiB, about ten
 # minutes of a building Mac's writing. The log can pass its cap by about this much.
 SEGMENT_MIB=128
-# How many seconds behind the events the log may fall before the filter lets lines go, until it
-# is within half of this again (filter.jq). eslogger holds what the filter has not taken in its own
-# memory, so while the filter keeps up by letting lines go, eslogger holds about this many
-# seconds of its output. A filter given too little of a processor to take even lines it lets go
-# as fast as they come falls further behind all the same.
+# Two bounds on how far behind the events the log may fall, in seconds (filter.jq). eslogger
+# holds what the filter has not taken in its own memory, so they bound that too. Past BEHIND the
+# filter lets lines go, unread, until it is within half of BEHIND again; the reader counts each
+# line let go as lost, by the sensor's own numbers. Past ANEW while it already lets lines go, as
+# when it gets too little of a processor to take even those as fast as they come, jq ends with
+# a line on stderr. The pipeline then ends as it does when jq fails, so this script asks
+# launchd to stop eslogger, what eslogger held is gone with it, and launchd starts the filter
+# again after its ThrottleInterval with a new eslogger. The reader counts what passed as a loss of
+# unknown size.
 BEHIND=20
+ANEW=40
 # Whether the sensor's job runs, by the line `state = running` in what `launchctl print` says
 # of it, as install and uninstall ask launchctl print about a job. That is launchd's own text:
 # when it cannot be read, or reads otherwise, the job counts as not running, and after TRIES the
@@ -171,6 +176,6 @@ done
 # background so a stop signal wakes wait at once and runs the trap.
 exec 4<"$fifo" 3>&-
 /usr/bin/jq --null-input --raw-input --compact-output --unbuffered --argjson bound "$BEHIND" \
-    -f "$lib/filter.jq" <&4 |
+    --argjson anew "$ANEW" -f "$lib/filter.jq" <&4 |
     /usr/sbin/rotatelogs -p "$lib/rotated.sh" "$log/exec-$run-%Y%m%dT%H%M%S.jsonl" 3600 "${SEGMENT_MIB}M" &
 wait "$!"

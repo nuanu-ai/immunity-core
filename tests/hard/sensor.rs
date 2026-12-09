@@ -1,7 +1,8 @@
 //! The parts of the case `sensor_under_load`: a stand-in for eslogger that makes whole `exec`
 //! messages at a set rate and never waits for its reader, the collector's own collect.sh run as
-//! installed over a FIFO with the stand-ins of `tests/event_level.rs`, a tally of the log it
-//! writes, and a recorder that reads all of them once a second.
+//! installed over a FIFO with the stand-ins of `tests/event_level.rs`, a stand-in for launchd
+//! that stops the sensor when collect.sh asks and starts collect.sh again when it ends, a tally
+//! of the log it writes, and a recorder that reads all of them once a second.
 //!
 //! eslogger was seen on overloaded Macs to keep in its own memory, without bound, what its
 //! reader had not taken, while the filter (`jq` into `rotatelogs`) got a few percent of a
@@ -12,7 +13,7 @@
 #![allow(dead_code)]
 
 use crate::collector::{CAP, LIB, SCRIPTS, collector_at, ended, full, token};
-use crate::common::{self, Scratch};
+use crate::common;
 use crate::measure::{is_small, tree_readings};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -23,7 +24,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -36,6 +37,13 @@ const WRITER_WAIT: Duration = Duration::from_millis(100);
 /// The log is level when its last line is at most this old and the sensor holds at most one
 /// second of lines.
 pub const LEVEL_DELAY_MS: i64 = 2_000;
+/// The seconds past the filter's second bound (ANEW in collect.sh) the stand allows for the stop
+/// itself: the filter sees the delay only on a line it reads, then collect.sh asks for
+/// eslogger's stop and ends, and launchd starts it again. The two waits the scripts name on that
+/// way are the 5 seconds collect.sh gives eslogger to stop (GRACE) and the 10 seconds launchd
+/// keeps between two starts of the filter (ThrottleInterval): 15 together. What the stand-in holds
+/// stays under the rate times the bound and this, and the log's delay under the bound and this.
+pub const SLACK_SECS: u64 = 15;
 
 /// The case's parameters: defaults for the full and the small mode, each changed by its
 /// environment variable.
@@ -50,8 +58,6 @@ pub struct Params {
     pub busy_per_core: usize,
     /// The most bytes the sensor may hold; reaching it ends the phase.
     pub queue_limit: u64,
-    /// The bound the later fix must meet, in seconds of lines held and of the log's delay.
-    pub bound_secs: u64,
     /// The filter's pipeline runs under `taskpolicy -c utility`, as a daemon below a person's work.
     pub utility: bool,
 }
@@ -70,7 +76,6 @@ impl Params {
             relief: Duration::from_secs(param("IMMUNITY_STAND_SENSOR_RELIEF_SECS", 120, 10)),
             busy_per_core: param("IMMUNITY_STAND_SENSOR_BUSY_PER_CORE", 10, 10) as usize,
             queue_limit: param("IMMUNITY_STAND_SENSOR_QUEUE_MIB", 2_048, 256) << 20,
-            bound_secs: param("IMMUNITY_STAND_SENSOR_BOUND_SECS", 30, 30),
             utility: class == "utility",
         }
     }
@@ -229,10 +234,25 @@ impl Default for LineMaker {
 #[derive(Default)]
 struct Held {
     queue: VecDeque<(Vec<u8>, u64)>,
+    /// Whether a run of the sensor is on. A line made while none is, between the collector's end
+    /// and its next start, is an event nobody saw.
+    running: bool,
+    /// The last number given in this run: a new run numbers from the start, as a new eslogger.
+    seq: u64,
+    /// Every line made, seen or not.
     lines_made: u64,
+    /// The bytes of the lines made in a run.
     bytes_made: u64,
     /// Lines that were due while the queue was at its safety limit, and so were not made.
     lines_not_made: u64,
+    /// Lines made while no run was on.
+    lines_unseen: u64,
+    /// Lines and bytes held when a run ended, gone with it, the part of a line the run was
+    /// writing included.
+    lines_dropped: u64,
+    bytes_dropped: u64,
+    /// The lines each run that ended had made.
+    runs: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -253,12 +273,24 @@ pub struct Counts {
     pub bytes_made: u64,
     pub bytes_written: u64,
     pub lines_not_made: u64,
+    pub lines_unseen: u64,
+    pub lines_dropped: u64,
+    pub bytes_dropped: u64,
 }
 
 impl Counts {
     /// Bytes the sensor holds that the pipe has not taken.
     pub fn held(&self) -> u64 {
-        self.bytes_made.saturating_sub(self.bytes_written)
+        self.bytes_made
+            .saturating_sub(self.bytes_written)
+            .saturating_sub(self.bytes_dropped)
+    }
+
+    /// The bytes of a line made in a run, on average.
+    pub fn line_bytes(&self) -> u64 {
+        self.bytes_made
+            .checked_div(self.lines_made - self.lines_unseen)
+            .unwrap_or(0)
     }
 }
 
@@ -272,6 +304,9 @@ impl Shared {
             bytes_made: held.bytes_made,
             bytes_written,
             lines_not_made: held.lines_not_made,
+            lines_unseen: held.lines_unseen,
+            lines_dropped: held.lines_dropped,
+            bytes_dropped: held.bytes_dropped,
         }
     }
 }
@@ -286,45 +321,91 @@ impl Gauge {
     }
 }
 
-/// How the sensor ended: its last counts, and what it still held, dropped unwritten.
+/// How the sensor ended: its last counts, what the last run still held, dropped unwritten, what
+/// each run made, and the first error a write met.
 pub struct SensorEnd {
     pub counts: Counts,
     pub lines_dropped: u64,
     pub bytes_dropped: u64,
+    /// The lines each run made, in order, the last run's included.
+    pub runs: Vec<u64>,
     pub write_error: Option<String>,
 }
 
+/// One run of the sensor: its writer, and what tells it to stop at once.
+struct Run {
+    abort: Arc<AtomicBool>,
+    writer: JoinHandle<u64>,
+}
+
 /// The stand-in for eslogger: one thread makes lines at the set rate whatever the pipe takes,
-/// another writes them into the pipe as it takes them. Both are stopped and joined when it is
-/// finished or dropped.
+/// and while a run is on, another writes them into the pipe as it takes them. A run ends when
+/// the collector asks for its stop: what it holds is gone and the pipe's end is closed. The next
+/// run starts with nothing held and numbers from the start. The threads are stopped and joined
+/// when it is finished or dropped.
 pub struct Sensor {
     shared: Arc<Shared>,
     maker: Option<JoinHandle<()>>,
-    writer: Option<JoinHandle<()>>,
+    run: Option<Run>,
 }
 
 impl Sensor {
-    /// Starts making `rate` lines a second into `end`, the pipe's end opened without waiting,
-    /// holding at most `limit` bytes.
+    /// Starts making `rate` lines a second, holding at most `limit` bytes, and the first run,
+    /// into `end`, the pipe's end opened without waiting.
     pub fn start(end: File, rate: u64, limit: u64, maker: LineMaker) -> Sensor {
         let shared = Arc::new(Shared::default());
+        let mut sensor = Sensor {
+            shared: Arc::clone(&shared),
+            maker: None,
+            run: None,
+        };
+        sensor.begin_run(end);
         let making = Arc::clone(&shared);
-        let maker = std::thread::spawn(move || make(&making, rate, limit, &maker));
-        let writing = Arc::clone(&shared);
-        let writer = std::thread::spawn(move || write_out(&writing, end));
-        Sensor {
-            shared,
-            maker: Some(maker),
-            writer: Some(writer),
-        }
+        sensor.maker = Some(std::thread::spawn(move || {
+            make(&making, rate, limit, &maker)
+        }));
+        sensor
     }
 
     pub fn gauge(&self) -> Gauge {
         Gauge(Arc::clone(&self.shared))
     }
 
+    /// Starts a run into `end`, numbered from the start.
+    pub fn begin_run(&mut self, end: File) {
+        assert!(self.run.is_none(), "a run is already on");
+        let abort = Arc::new(AtomicBool::new(false));
+        let (writing, stop) = (Arc::clone(&self.shared), Arc::clone(&abort));
+        let writer = std::thread::spawn(move || write_out(&writing, end, &stop));
+        let mut held = self.shared.held.lock().unwrap();
+        held.seq = 0;
+        held.running = true;
+        self.run = Some(Run { abort, writer });
+    }
+
+    /// Ends the run at once, as eslogger ends on the collector's stop: no line made after this
+    /// is seen, what is held is dropped and counted, and the pipe's end is closed.
+    pub fn end_run(&mut self) {
+        let Some(run) = self.run.take() else {
+            return;
+        };
+        self.shared.held.lock().unwrap().running = false;
+        run.abort.store(true, Ordering::SeqCst);
+        self.shared.ready.notify_all();
+        let left = run.writer.join().expect("the sensor's writer failed");
+        let mut held = self.shared.held.lock().unwrap();
+        let (lines, bytes) = held.queue.drain(..).fold((0, left), |(l, b), (batch, n)| {
+            (l + n, b + batch.len() as u64)
+        });
+        held.lines_dropped += lines;
+        held.bytes_dropped += bytes;
+        let made = held.seq;
+        held.runs.push(made);
+    }
+
     /// Stops making lines, lets the writer finish the batch it is in, so no line is cut, and
-    /// closes the pipe's end. What is still held is dropped and counted.
+    /// closes the pipe's end. What is still held is dropped and counted apart from what runs
+    /// that ended before dropped.
     pub fn finish(mut self) -> SensorEnd {
         self.shared.stop_making.store(true, Ordering::SeqCst);
         if let Some(h) = self.maker.take() {
@@ -332,15 +413,28 @@ impl Sensor {
         }
         self.shared.stop_writing.store(true, Ordering::SeqCst);
         self.shared.ready.notify_all();
-        if let Some(h) = self.writer.take() {
-            h.join().expect("the sensor's writer failed");
-        }
-        let counts = self.shared.counts();
-        let held = self.shared.held.lock().unwrap();
+        let left = match self.run.take() {
+            Some(run) => run.writer.join().expect("the sensor's writer failed"),
+            None => 0,
+        };
+        let mut counts = self.shared.counts();
+        let mut held = self.shared.held.lock().unwrap();
+        let mut runs = held.runs.clone();
+        let (lines_dropped, bytes_dropped) = if held.running {
+            runs.push(held.seq);
+            held.running = false;
+            held.queue.iter().fold((0, left), |(l, b), (batch, n)| {
+                (l + n, b + batch.len() as u64)
+            })
+        } else {
+            (0, 0)
+        };
+        counts.bytes_dropped += bytes_dropped;
         SensorEnd {
             counts,
-            lines_dropped: held.queue.iter().map(|(_, n)| n).sum(),
-            bytes_dropped: held.queue.iter().map(|(b, _)| b.len() as u64).sum(),
+            lines_dropped,
+            bytes_dropped,
+            runs,
             write_error: self.shared.write_error.lock().unwrap().clone(),
         }
     }
@@ -351,12 +445,15 @@ impl Drop for Sensor {
         self.shared.stop_making.store(true, Ordering::SeqCst);
         self.shared.stop_writing.store(true, Ordering::SeqCst);
         self.shared.give_up.store(true, Ordering::SeqCst);
+        if let Some(run) = &self.run {
+            run.abort.store(true, Ordering::SeqCst);
+        }
         self.shared.ready.notify_all();
-        for h in [self.maker.take(), self.writer.take()]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(h) = self.maker.take() {
             let _ = h.join();
+        }
+        if let Some(run) = self.run.take() {
+            let _ = run.writer.join();
         }
     }
 }
@@ -365,7 +462,6 @@ fn make(shared: &Shared, rate: u64, limit: u64, maker: &LineMaker) {
     raise_this_thread();
     let max_len = maker.max_len();
     let t0 = Instant::now();
-    let mut seq: u64 = 0;
     let mut due_done: u64 = 0;
     let mut second = (i64::MIN, String::new());
     while !shared.stop_making.load(Ordering::SeqCst) {
@@ -374,22 +470,26 @@ fn make(shared: &Shared, rate: u64, limit: u64, maker: &LineMaker) {
         let n = due.saturating_sub(due_done);
         if n > 0 {
             due_done = due;
-            if shared.counts().held() + n * max_len > limit {
-                shared.held.lock().unwrap().lines_not_made += n;
+            let full = shared.counts().held() + n * max_len > limit;
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            let secs = now.as_secs() as i64;
+            if second.0 != secs {
+                second = (secs, common::utc_iso(secs));
+            }
+            // Nine digits after the seconds, as eslogger writes its time.
+            let time = format!("{}.{:09}Z", second.1, now.subsec_nanos());
+            let mut held = shared.held.lock().unwrap();
+            if !held.running {
+                held.lines_made += n;
+                held.lines_unseen += n;
+            } else if full {
+                held.lines_not_made += n;
             } else {
-                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-                let secs = now.as_secs() as i64;
-                if second.0 != secs {
-                    second = (secs, common::utc_iso(secs));
-                }
-                // Nine digits after the seconds, as eslogger writes its time.
-                let time = format!("{}.{:09}Z", second.1, now.subsec_nanos());
                 let mut batch = Vec::with_capacity((n * max_len) as usize);
                 for _ in 0..n {
-                    seq += 1;
-                    maker.line(&mut batch, seq, &time);
+                    held.seq += 1;
+                    maker.line(&mut batch, held.seq, &time);
                 }
-                let mut held = shared.held.lock().unwrap();
                 held.bytes_made += batch.len() as u64;
                 held.lines_made += n;
                 held.queue.push_back((batch, n));
@@ -402,17 +502,27 @@ fn make(shared: &Shared, rate: u64, limit: u64, maker: &LineMaker) {
     }
 }
 
-fn write_out(shared: &Shared, mut end: File) {
+/// Writes what the sensor holds into `end` until told to stop; returns how many bytes of the
+/// batch it was writing it had not written.
+fn write_out(shared: &Shared, mut end: File, abort: &AtomicBool) -> u64 {
     raise_this_thread();
     let fd = end.as_raw_fd();
     let mut current: Option<(Vec<u8>, usize)> = None;
     let mut stopped: Option<Instant> = None;
+    let left = |current: &Option<(Vec<u8>, usize)>| {
+        current
+            .as_ref()
+            .map_or(0, |(batch, off)| (batch.len() - off) as u64)
+    };
     loop {
+        if abort.load(Ordering::SeqCst) {
+            return left(&current);
+        }
         if current.is_none() {
             let mut held = shared.held.lock().unwrap();
             loop {
-                if shared.stop_writing.load(Ordering::SeqCst) {
-                    return;
+                if shared.stop_writing.load(Ordering::SeqCst) || abort.load(Ordering::SeqCst) {
+                    return 0;
                 }
                 if let Some((batch, _)) = held.queue.pop_front() {
                     current = Some((batch, 0));
@@ -433,7 +543,7 @@ fn write_out(shared: &Shared, mut end: File) {
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 if shared.give_up.load(Ordering::SeqCst) {
-                    return;
+                    return left(&current);
                 }
                 // Told to stop, it finishes the batch it is in, unless the pipe takes nothing
                 // for ten seconds, as when the filter is gone.
@@ -442,7 +552,7 @@ fn write_out(shared: &Shared, mut end: File) {
                     if since.elapsed() > Duration::from_secs(10) {
                         *shared.write_error.lock().unwrap() =
                             Some("the pipe took nothing for 10 s after the stop".to_string());
-                        return;
+                        return left(&current);
                     }
                 }
                 let mut pfd = libc::pollfd {
@@ -456,37 +566,43 @@ fn write_out(shared: &Shared, mut end: File) {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => {
                 *shared.write_error.lock().unwrap() = Some(e.to_string());
-                return;
+                return left(&current);
             }
         }
     }
 }
 
-/// Makes the pipe eslogger writes into, and opens the sensor's end of it for reading and
-/// writing without waiting: with that end open before collect.sh starts, jq never reads an end
-/// of the pipe before the sensor closes it, and the end is never read from.
+/// Makes the pipe eslogger writes into, and opens the sensor's end of it (`sensor_end`).
 pub fn sensor_pipe(dir: &Path) -> (PathBuf, File) {
     let fifo = dir.join("events.fifo");
     let made = Command::new("/usr/bin/mkfifo").arg(&fifo).status().unwrap();
     assert!(made.success(), "mkfifo failed");
-    let end = OpenOptions::new()
+    let end = sensor_end(&fifo);
+    (fifo, end)
+}
+
+/// Opens the sensor's end of the pipe for reading and writing without waiting: with that end
+/// open before collect.sh starts, jq never reads an end of the pipe before the sensor closes
+/// it, and the end is never read from. Once the sensor's end and the collector's are closed,
+/// nothing holds the pipe and what was in it is gone, as when eslogger and the filter end.
+pub fn sensor_end(fifo: &Path) -> File {
+    OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(&fifo)
-        .unwrap();
-    (fifo, end)
+        .open(fifo)
+        .unwrap()
 }
 
 // ---------------------------------------------------------------------------
 // The collector
 // ---------------------------------------------------------------------------
 
-/// collect.sh as installed, with the stand-ins of `tests/event_level.rs` for launchctl, mkfifo
-/// and sleep, in a process group of its own, under a system root of its own. Its stand-in for
-/// launchctl starts a job that holds the pipe for a moment and ends; the lines come from the
-/// `Sensor`. The group is killed and reaped when the guard is dropped before `finish`, including
-/// on panic.
+/// One run of collect.sh as installed, with the stand-ins of `tests/event_level.rs` for
+/// launchctl, mkfifo and sleep, in a process group of its own, under a system root of its own.
+/// Its stand-in for launchctl starts a job that holds the pipe for a moment and ends; the lines
+/// come from the `Sensor`. The group is killed and reaped when the guard is dropped before
+/// `finish`, including on panic.
 pub struct Collector {
     child: Option<Child>,
     group: libc::pid_t,
@@ -498,10 +614,11 @@ pub struct Collector {
 }
 
 impl Collector {
-    pub fn start(dir: &Scratch, fifo: &Path, utility: bool) -> Collector {
+    /// Starts run `n` (from 0) of collect.sh, which prints into a file of its own.
+    pub fn start(dir: &Path, fifo: &Path, utility: bool, n: usize) -> Collector {
         let root = dir.join("collector");
         let (lib, log) = collector_at(&root, CAP);
-        let said = dir.join("collect.err");
+        let said = dir.join(format!("collect-{n}.err"));
         let mut command = if utility {
             let mut c = Command::new("/usr/sbin/taskpolicy");
             c.args(["-c", "utility", "/bin/sh"]);
@@ -512,7 +629,7 @@ impl Collector {
         command
             .env_clear()
             .env("PATH", "/nonexistent")
-            // The bound on the log's delay that collect.sh ships with, not the stand-ins'.
+            // The bounds on the log's delay that collect.sh ships with, not the stand-ins'.
             .env("KEEP_BEHIND", "1")
             .arg(lib.join("collect.sh"))
             .arg(&lib)
@@ -583,6 +700,23 @@ impl Collector {
         }
     }
 
+    /// How many times collect.sh has asked launchd, here its stand-in, to stop eslogger with
+    /// SIGTERM, as every end of collect.sh does first.
+    pub fn stops_asked(&self) -> usize {
+        std::fs::read_to_string(self.lib.join("launchctl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("kill SIGTERM "))
+            .count()
+    }
+
+    /// Whether collect.sh has ended.
+    pub fn exited(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
+    }
+
     /// Once the sensor has closed its end, waits for collect.sh to end as `ended` does, with
     /// nothing of its group left behind, and returns its exit code and what it printed.
     pub fn finish(mut self) -> (Option<i32>, String) {
@@ -603,6 +737,175 @@ impl Drop for Collector {
         if let Some(mut child) = self.child.take() {
             let _ = child.wait();
         }
+    }
+}
+
+/// launchd's ThrottleInterval for the filter's job, as its plist ships it: launchd starts the
+/// job again when it ends (KeepAlive), but never sooner than this after its last start.
+pub fn throttle() -> Duration {
+    let plist = std::fs::read_to_string(
+        Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-filter.plist"),
+    )
+    .unwrap();
+    let after = plist.split("<key>ThrottleInterval</key>").nth(1).unwrap();
+    let value = after
+        .trim_start()
+        .strip_prefix("<integer>")
+        .and_then(|v| v.split('<').next())
+        .unwrap();
+    Duration::from_secs(value.parse().unwrap())
+}
+
+/// A number of seconds collect.sh ships, as it sets `name`.
+pub fn shipped(name: &str) -> u64 {
+    let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
+    let set: Vec<&str> = collect
+        .lines()
+        .filter_map(|l| l.strip_prefix(name)?.strip_prefix('='))
+        .collect();
+    assert_eq!(set.len(), 1, "{name}: {set:?}");
+    set[0].parse().unwrap()
+}
+
+/// How one run of collect.sh ended: its exit code and what it printed.
+pub type RunEnd = (Option<i32>, String);
+
+/// What the stand-in for launchd leaves when it is told to finish: the sensor, the run of
+/// collect.sh that is on, if one is, and how each run before it ended.
+pub struct Supervised {
+    pub sensor: Sensor,
+    pub collector: Option<Collector>,
+    pub ends: Vec<RunEnd>,
+}
+
+/// Plays launchd for the filter's job and eslogger's, on a thread of its own in the
+/// user-interactive class. When collect.sh asks for eslogger's stop, the sensor's run ends at
+/// once; when collect.sh has ended, it is started again no sooner than `throttle()` after its
+/// last start, as launchd starts a job that is kept alive, and once jq reads, the sensor starts
+/// a new run. The pid of the collect.sh that runs, 0 while none does, and the restarts so far
+/// are shared with the recorder.
+pub struct Launchd {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<Supervised>>,
+    gauge: Gauge,
+    pub pid: Arc<AtomicU32>,
+    pub restarts: Arc<AtomicU64>,
+    pub root: PathBuf,
+    pub log: PathBuf,
+}
+
+impl Launchd {
+    pub fn start(dir: &Path, rate: u64, limit: u64, utility: bool) -> Launchd {
+        let (fifo, end) = sensor_pipe(dir);
+        let mut collector = Collector::start(dir, &fifo, utility, 0);
+        let started = Instant::now();
+        collector.wait_reading(Duration::from_secs(30));
+        let sensor = Sensor::start(end, rate, limit, LineMaker::new());
+        let gauge = sensor.gauge();
+        let (root, log) = (collector.root.clone(), collector.log.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let pid = Arc::new(AtomicU32::new(collector.pid()));
+        let restarts = Arc::new(AtomicU64::new(0));
+        let (stop_bg, pid_bg, restarts_bg) =
+            (Arc::clone(&stop), Arc::clone(&pid), Arc::clone(&restarts));
+        let dir = dir.to_path_buf();
+        let handle = std::thread::spawn(move || {
+            supervise(
+                &dir,
+                &fifo,
+                utility,
+                sensor,
+                collector,
+                started,
+                &stop_bg,
+                &pid_bg,
+                &restarts_bg,
+            )
+        });
+        Launchd {
+            stop,
+            handle: Some(handle),
+            gauge,
+            pid,
+            restarts,
+            root,
+            log,
+        }
+    }
+
+    pub fn gauge(&self) -> Gauge {
+        self.gauge.clone()
+    }
+
+    /// Stops playing launchd and hands back what it runs.
+    pub fn finish(mut self) -> Supervised {
+        self.stop.store(true, Ordering::SeqCst);
+        match self.handle.take().unwrap().join() {
+            Ok(supervised) => supervised,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+}
+
+impl Drop for Launchd {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn supervise(
+    dir: &Path,
+    fifo: &Path,
+    utility: bool,
+    mut sensor: Sensor,
+    first: Collector,
+    mut started: Instant,
+    stop: &AtomicBool,
+    pid: &AtomicU32,
+    restarts: &AtomicU64,
+) -> Supervised {
+    raise_this_thread();
+    let mut ends = Vec::new();
+    let mut asked = first.stops_asked();
+    let mut collector = Some(first);
+    while !stop.load(Ordering::SeqCst) {
+        let Some(c) = collector.as_mut() else {
+            // Between two runs: launchd starts the job again no sooner than its throttle after
+            // the last start.
+            if started.elapsed() < throttle() {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            let end = sensor_end(fifo);
+            let mut c = Collector::start(dir, fifo, utility, ends.len());
+            started = Instant::now();
+            pid.store(c.pid(), Ordering::SeqCst);
+            c.wait_reading(Duration::from_secs(120));
+            asked = c.stops_asked();
+            sensor.begin_run(end);
+            collector = Some(c);
+            continue;
+        };
+        if c.stops_asked() == asked && !c.exited() {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        // collect.sh asked for eslogger's stop, or ended: eslogger ends, and what it held with
+        // it.
+        sensor.end_run();
+        let c = collector.take().unwrap();
+        ends.push(c.finish());
+        pid.store(0, Ordering::SeqCst);
+        restarts.fetch_add(1, Ordering::SeqCst);
+    }
+    Supervised {
+        sensor,
+        collector,
+        ends,
     }
 }
 
@@ -707,6 +1010,32 @@ pub fn read_by_the_core(root: &Path) -> Value {
     )
 }
 
+/// The number of the last line each run of collect.sh wrote, in the order of the runs: a log
+/// file is `exec-<run>-<start>.jsonl`, and `<run>` is when its run began, to the second.
+pub fn last_numbers(log: &Path) -> Vec<u64> {
+    let mut names: Vec<String> = std::fs::read_dir(log)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.starts_with("exec-") && n.ends_with(".jsonl"))
+        .collect();
+    names.sort();
+    let mut runs: Vec<(String, u64)> = Vec::new();
+    for name in names {
+        let run = name["exec-".len()..][..15].to_string();
+        let text = std::fs::read_to_string(log.join(&name)).unwrap();
+        let last = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok()?["seq_num"].as_u64())
+            .max();
+        let Some(last) = last else { continue };
+        match runs.last_mut() {
+            Some((r, n)) if *r == run => *n = (*n).max(last),
+            _ => runs.push((run, last)),
+        }
+    }
+    runs.into_iter().map(|(_, n)| n).collect()
+}
+
 /// Processor time since the last reading and the footprint now, of the processes of one part
 /// of the filter.
 #[derive(Clone, Copy, Debug, Default)]
@@ -731,13 +1060,16 @@ pub struct Sample {
     pub counts: Counts,
     pub lines_written: u64,
     pub delay_ms: Option<i64>,
+    /// How many times collect.sh had been started again.
+    pub restarts: u64,
     pub shell: PartUse,
     pub jq: PartUse,
     pub rotatelogs: PartUse,
 }
 
 /// Reads the sensor, the log and the filter's processes once a second on a thread of its own,
-/// in the user-interactive class, so the readings keep their time under the load.
+/// in the user-interactive class, so the readings keep their time under the load. The filter's
+/// processes are those of the collect.sh that runs (`Launchd::pid`), none between two runs.
 pub struct Recorder {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<LogTally>>,
@@ -745,11 +1077,16 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    pub fn start(root: u32, log: &Path, gauge: Gauge) -> Recorder {
+    pub fn start(launchd: &Launchd) -> Recorder {
+        let (pid, restarts, gauge) = (
+            Arc::clone(&launchd.pid),
+            Arc::clone(&launchd.restarts),
+            launchd.gauge(),
+        );
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
         let (tx, rx) = channel();
-        let log = log.to_path_buf();
+        let log = launchd.log.clone();
         let handle = std::thread::spawn(move || {
             raise_this_thread();
             let mut tally = LogTally::new(&log);
@@ -758,11 +1095,18 @@ impl Recorder {
             let mut n: u32 = 0;
             while !stop_bg.load(Ordering::SeqCst) {
                 let counts = gauge.counts();
+                let restarts = restarts.load(Ordering::SeqCst);
+                let root = pid.load(Ordering::SeqCst);
                 tally.update();
                 let delay_ms = tally.last_time().map(|t| (now_micros() - t) / 1_000);
                 let mut parts = [PartUse::default(); 3];
                 let mut now = HashMap::new();
-                for r in tree_readings(root) {
+                let readings = if root == 0 {
+                    Vec::new()
+                } else {
+                    tree_readings(root)
+                };
+                for r in readings {
                     let i = if r.pid == root as i32 {
                         0
                     } else if r.path == "/usr/bin/jq" {
@@ -787,6 +1131,7 @@ impl Recorder {
                     counts,
                     lines_written: tally.lines,
                     delay_ms,
+                    restarts,
                     shell: parts[0],
                     jq: parts[1],
                     rotatelogs: parts[2],
@@ -857,7 +1202,6 @@ pub struct PhaseStats {
     pub footprint_peak: u64,
     pub jq_footprint_peak: u64,
     pub jq_qos: &'static str,
-    pub pipeline_whole: bool,
     pub level_after: Option<Duration>,
     pub ended_by: &'static str,
 }
@@ -880,7 +1224,6 @@ impl PhaseStats {
             footprint_peak: 0,
             jq_footprint_peak: 0,
             jq_qos: "none",
-            pipeline_whole: true,
             level_after: None,
             ended_by: "time",
         }
@@ -915,11 +1258,6 @@ impl PhaseStats {
         if s.jq.alive {
             self.jq_qos = s.jq.qos;
         }
-        if !(s.jq.alive && s.rotatelogs.alive && s.shell.alive) {
-            self.pipeline_whole = false;
-            self.ended_by = "pipeline_gone";
-            return true;
-        }
         if s.counts.lines_not_made > self.base.counts.lines_not_made {
             self.ended_by = "queue_limit";
             return true;
@@ -934,6 +1272,11 @@ impl PhaseStats {
 
     pub fn lines_made(&self) -> u64 {
         self.last.counts.lines_made - self.base.counts.lines_made
+    }
+
+    /// How many times collect.sh was started again during the phase.
+    pub fn restarts(&self) -> u64 {
+        self.last.restarts - self.base.restarts
     }
 
     pub fn lines_written(&self) -> u64 {
@@ -972,6 +1315,9 @@ impl PhaseStats {
             "slowest_second_rate": self.slowest_rate.map(round1),
             "lines_made": self.lines_made(),
             "lines_written": self.lines_written(),
+            "lines_unseen": self.last.counts.lines_unseen - self.base.counts.lines_unseen,
+            "lines_dropped_at_restarts": self.last.counts.lines_dropped - self.base.counts.lines_dropped,
+            "restarts": self.restarts(),
             "held_start_bytes": self.base.counts.held(),
             "held_end_bytes": self.last.counts.held(),
             "held_peak_bytes": self.held_peak,
@@ -987,7 +1333,7 @@ impl PhaseStats {
             "level_after_ms": self.level_after.map(|d| d.as_millis() as u64),
             "ended_by": self.ended_by,
             "note": format!(
-                "rate {}/{:.0}/s held {}->{} (peak {}, {}/s) delay end {} peak {} jq {:.0}% ended by {}",
+                "rate {}/{:.0}/s held {}->{} (peak {}, {}/s) delay end {} peak {} jq {:.0}% restarts {} ended by {}",
                 p.rate,
                 self.rate_reached(),
                 mib(self.base.counts.held() as f64),
@@ -997,6 +1343,7 @@ impl PhaseStats {
                 secs(self.last.delay_ms),
                 secs(self.delay_peak_ms),
                 self.jq_share() * 100.0,
+                self.restarts(),
                 self.ended_by,
             ),
         })
@@ -1006,12 +1353,8 @@ impl PhaseStats {
 /// The log is level: its last line is at most `LEVEL_DELAY_MS` old and the sensor holds at most
 /// one second of lines.
 pub fn level(s: &Sample, p: &Params) -> bool {
-    let line_bytes = s
-        .counts
-        .bytes_made
-        .checked_div(s.counts.lines_made)
-        .unwrap_or(0);
-    s.counts.held() <= p.rate * line_bytes && s.delay_ms.is_some_and(|d| d <= LEVEL_DELAY_MS)
+    s.counts.held() <= p.rate * s.counts.line_bytes()
+        && s.delay_ms.is_some_and(|d| d <= LEVEL_DELAY_MS)
 }
 
 /// One reading as a line of the figures.
@@ -1033,6 +1376,8 @@ pub fn second_line(p: &Params, phase: &PhaseStats, s: &Sample, t0: Instant) -> V
         "phase_ms": phase.elapsed().as_millis() as u64,
         "lines_made": s.counts.lines_made,
         "lines_not_made": s.counts.lines_not_made,
+        "lines_unseen": s.counts.lines_unseen,
+        "restarts": s.restarts,
         "bytes_made": s.counts.bytes_made,
         "bytes_held": s.counts.held(),
         "lines_written": s.lines_written,
