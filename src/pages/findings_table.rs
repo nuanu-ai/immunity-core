@@ -995,7 +995,7 @@ fn evidence(
                 }
                 for fix in &r.release_fixes {
                     let said = crate::finding_text::release_fix_said(fix, named);
-                    facts.push(("Fixed in", said));
+                    facts.push(("Fix", said));
                 }
                 voices.push(Voice {
                     name: format!("{} · {}", esc(&r.source), Name::given(&r.id_text).html()),

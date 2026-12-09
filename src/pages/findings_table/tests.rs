@@ -430,7 +430,7 @@ fn a_record_gives_each_release_its_own_first_fix_and_the_fixes_it_names_only_whe
             ..Default::default()
         });
         let f = with_evidence(body, Vec::new());
-        (facts_under(&f, "Fixed in"), facts_under(&f, "Fixes named"))
+        (facts_under(&f, "Fix"), facts_under(&f, "Fixes named"))
     };
     let none = Vec::<String>::new();
     // The record names no fix and no release's first fix is known: nothing of a fix.
@@ -478,7 +478,7 @@ fn a_lower_release_the_record_names_is_never_shown_as_the_fix_of_a_higher_one() 
     let facts = facts_of(&with_evidence(body, Vec::new()));
     assert!(facts.iter().all(|(_, v)| !v.contains("6.0.7")), "{facts:?}");
     let fixed: Vec<&String> = (facts.iter())
-        .filter(|(k, _)| *k == "Fixed in")
+        .filter(|(k, _)| *k == "Fix")
         .map(|(_, v)| v)
         .collect();
     assert_eq!(

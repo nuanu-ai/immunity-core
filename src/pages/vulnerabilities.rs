@@ -209,7 +209,8 @@ fn record_row(out: &mut String, of: &[&v1::AffectedPackage]) -> Out {
         ("", "", "not listed as used in attacks")
     };
     // Each entry's releases with their first fix, as the text of `immunity vulnerabilities` says
-    // them. The fix is said once only where every release of every entry has the same known one.
+    // them. The fix is said once only where every entry declares a release and every release of
+    // every entry has the same known one.
     let own: Vec<OwnFixes> = (of.iter())
         .map(|a| {
             let versions: Vec<&str> = a.releases.iter().map(|r| r.version_text.as_str()).collect();
@@ -219,6 +220,7 @@ fn record_row(out: &mut String, of: &[&v1::AffectedPackage]) -> Out {
     let first = own.first().and_then(|o| o.first()).map(|(_, fix)| fix);
     let fixed = first
         .and_then(|fix| fix.as_ref()?.as_ref())
+        .filter(|_| own.iter().all(|o| !o.is_empty()))
         .filter(|_| own.iter().flatten().all(|(_, fix)| Some(fix) == first));
     let mut projects: Vec<&str> = of.iter().map(|a| a.project_text.as_str()).collect();
     projects.sort_unstable();
@@ -703,6 +705,35 @@ mod tests {
     /// A name as the page draws it.
     fn html(n: &str) -> String {
         Name::given(n).html()
+    }
+
+    #[test]
+    fn a_row_says_one_fix_only_where_every_package_declares_a_release_with_that_first_fix() {
+        // Two releases of two packages with the same first fix: said once, in the row.
+        let fix: Option<Option<&str>> = Some(Some("2.0.0"));
+        let row = row_of(
+            &[("lantern", &[("1.0.0", fix)]), ("wick", &[("1.5.0", fix)])],
+            &["2.0.0"],
+        );
+        assert!(row.contains("<dt>Fixed in</dt>"), "{row}");
+        assert_eq!(row.matches("fixed in").count(), 1, "{row}");
+        // A package with no release declared has no first fix: the row says none for it, in
+        // either order, and each line says its own.
+        let lantern: (&str, &[Release]) = ("lantern", &[("7.0.6", Some(Some("7.1.0")))]);
+        let wick: (&str, &[Release]) = ("wick", &[]);
+        for packages in [[lantern, wick], [wick, lantern]] {
+            let row = row_of(&packages, &["6.0.7", "7.1.0"]);
+            assert!(!row.contains("<dt>Fixed in</dt>"), "{row}");
+            assert!(!row.contains("<span class=\"t2\">· fixed in"), "{row}");
+            let own = format!(" · fixed in {}</span></li>", html("7.1.0"));
+            assert!(row.contains(&own), "{row}");
+            let named = format!(
+                " · fixes the record names: {}, {}</span></li>",
+                html("6.0.7"),
+                html("7.1.0")
+            );
+            assert!(row.contains(&named), "{row}");
+        }
     }
 
     #[test]

@@ -765,7 +765,7 @@ fn package_lines(s: &Screen, f: &v1::Finding, p: &v1::VulnerablePackage) -> Vec<
             out.extend(e("Fixes named", &[(&fixed, PLAIN)]));
         }
         for (n, f) in r.release_fixes.iter().enumerate() {
-            let label = if n == 0 { "Fixed in" } else { "" };
+            let label = if n == 0 { "Fix" } else { "" };
             let style = if f.first_fixed_text.is_some() {
                 GREEN
             } else {
@@ -2415,7 +2415,7 @@ mod tests {
         });
         let f = finding_of(body, "");
         let text = finding(&f, &Screen::pipe());
-        let lines = "\n    Fixed in     \"1.0.0\" for \"0.5.0\"\n                 no fix named above \"2.1.0\"\n";
+        let lines = "\n    Fix          \"1.0.0\" for \"0.5.0\"\n                 no fix named above \"2.1.0\"\n";
         assert!(text.contains(lines), "{text}");
         let coloured = finding(&f, &Screen::terminal(200, true));
         let line = |said: &str| {
@@ -2442,7 +2442,7 @@ mod tests {
             text.contains("\n    Fixes named  \"1.0.0\", \"2.0.1\"\n"),
             "{text}"
         );
-        assert!(!text.contains("Fixed in"), "{text}");
+        assert!(!text.contains("\n    Fix "), "{text}");
         let coloured = finding(&f, &Screen::terminal(200, true));
         let line = coloured.lines().find(|l| l.contains("Fixes named"));
         let line = line.unwrap_or_else(|| panic!("{coloured}"));
@@ -2454,7 +2454,7 @@ mod tests {
         }
         let text = finding(&f, &Screen::pipe());
         assert!(
-            !text.contains("Fixes named") && !text.contains("Fixed in"),
+            !text.contains("Fixes named") && !text.contains("\n    Fix "),
             "{text}"
         );
     }
