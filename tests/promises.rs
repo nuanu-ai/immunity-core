@@ -3185,22 +3185,28 @@ fn servers_row(store: &Path) -> String {
     row[..row.find("</div>").unwrap()].to_string()
 }
 
+/// The calm state of the servers row: every server's latest visit read it in full.
+const CHECKED: &str = "<span class=\"dot calm\"></span>checked</span>";
+/// How every calm state of the servers row begins, with an oldest visit after it or without.
+const CHECKED_START: &str = "<span class=\"dot calm\"></span>checked";
+
 #[test]
 fn the_servers_row_says_checked_only_when_every_server_was_read_in_full_whatever_rests_on_it() {
-    // "Checked at the last server check" is calm about every server. A server whose sweep did
-    // not finish, or that could not be opened, was not checked, and a finding resting on it
-    // does not make it checked.
+    // "Checked" is calm about every server. A server whose sweep did not finish, or that could
+    // not be opened, was not checked, and a finding resting on it does not make it checked.
     let dir = Dir::new("servers-row");
     let store = dir.store();
     let brew = dir.input("brew.txt", SAMPLE);
     let servers = dir.0.join("servers");
     let absent = dir.0.join("absent");
-    put(&servers, "web-1.txt", WEB_1);
-    put(&servers, "db-1.txt", WEB_1);
+    // Both visited at one time, so the row has one time to say.
+    let visit = format!("##taken_at\n{}\n{WEB_1}", now() - 60);
+    put(&servers, "web-1.txt", &visit);
+    put(&servers, "db-1.txt", &visit);
     immunity_all(&store, &brew, &servers, &absent);
     let row = servers_row(&store);
     assert!(
-        row.contains("checked at the last server check") && !row.contains("not checked"),
+        row.contains(CHECKED) && !row.contains("not checked"),
         "{row}"
     );
     // The row says when the server check last visited a server, as the status says it: the
@@ -3218,7 +3224,10 @@ fn the_servers_row_says_checked_only_when_every_server_was_read_in_full_whatever
         serde_json::json!(visited)
     );
     assert!(
-        row.contains("<span class=\"wl\"><time datetime=") && !row.contains("—"),
+        row.contains(&format!(
+            "<span class=\"wl\"><time datetime=\"{}\"",
+            iso_utc(visited)
+        )) && !row.contains("—"),
         "{row}"
     );
 
@@ -3228,7 +3237,7 @@ fn the_servers_row_says_checked_only_when_every_server_was_read_in_full_whatever
     let unfinished = servers_row(&store);
     assert!(
         unfinished.contains("1 not checked")
-            && !unfinished.contains("checked at the last server check")
+            && !unfinished.contains(CHECKED_START)
             && !unfinished.contains("could not be opened"),
         "{unfinished}"
     );
@@ -3262,7 +3271,7 @@ fn the_servers_row_says_checked_only_when_every_server_was_read_in_full_whatever
     assert!(
         row.contains("1 could not be opened")
             && row.contains("1 not checked")
-            && !row.contains("checked at the last server check"),
+            && !row.contains(CHECKED_START),
         "{row}"
     );
     // Visits of different times: the latest of them.
@@ -3277,6 +3286,200 @@ fn the_servers_row_says_checked_only_when_every_server_was_read_in_full_whatever
     assert_eq!(
         status_json(&store)["estate"]["server_check_at"],
         serde_json::json!(latest)
+    );
+}
+
+#[test]
+fn the_status_says_when_the_server_read_longest_ago_was_read_beside_the_latest() {
+    // Every run reads each server's file again, so a server visited three weeks ago counts as
+    // read in full beside one visited today. The status gives both times, so an agent never
+    // takes the older reading for one of today.
+    let dir = Dir::new("server-ages");
+    let store = dir.store();
+    let brew = dir.input("brew.txt", SAMPLE);
+    let servers = dir.0.join("servers");
+    let absent = dir.0.join("absent");
+    let (old, new) = (now() - 21 * 86_400, now() - 60);
+    let estate = |store: &Path| status_json(store)["estate"].clone();
+
+    // One server: both times are its visit.
+    put(
+        &servers,
+        "web-1.txt",
+        &format!("##taken_at\n{new}\n{WEB_1}"),
+    );
+    immunity_all(&store, &brew, &servers, &absent);
+    let e = estate(&store);
+    assert_eq!(
+        (
+            &e["servers_checked_in_last_check"],
+            &e["server_check_at"],
+            &e["server_check_oldest_at"]
+        ),
+        (&1.into(), &new.into(), &new.into()),
+        "{e}"
+    );
+
+    // Two servers, read three weeks apart: both counted as read in full, each time given.
+    put(&servers, "db-1.txt", &format!("##taken_at\n{old}\n{WEB_1}"));
+    immunity_all(&store, &brew, &servers, &absent);
+    let e = estate(&store);
+    assert_eq!(
+        (
+            &e["servers_in_last_check"],
+            &e["servers_checked_in_last_check"],
+            &e["server_check_at"],
+            &e["server_check_oldest_at"]
+        ),
+        (&2.into(), &2.into(), &new.into(), &old.into()),
+        "{e}"
+    );
+    // The summary says both times, the older with its age, and never that both were read at
+    // one check.
+    let row = servers_row(&store);
+    assert!(
+        row.contains(&format!(
+            "<span class=\"dot calm\"></span>checked · oldest visit <span class=\"nowrap\"><time datetime=\"{}\"",
+            iso_utc(old)
+        )) && row.contains(&format!(
+            " · 21 days ago</span></span><span class=\"wl\"><time datetime=\"{}\"",
+            iso_utc(new)
+        )) && !row.contains("at the last server check"),
+        "{row}"
+    );
+
+    // No server read in full: no oldest time is given.
+    put(
+        &servers,
+        "web-1.txt",
+        &cut(&format!("##taken_at\n{new}\n{WEB_1}")),
+    );
+    put(
+        &servers,
+        "db-1.txt",
+        &cut(&format!("##taken_at\n{old}\n{WEB_1}")),
+    );
+    immunity_all(&store, &brew, &servers, &absent);
+    let e = estate(&store);
+    assert_eq!(
+        (
+            &e["servers_checked_in_last_check"],
+            &e["server_check_oldest_at"]
+        ),
+        (&0.into(), &serde_json::Value::Null),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_server_under_two_names_is_as_old_as_the_newest_visit_that_read_it_in_full() {
+    // One server swept under two names, three weeks apart: it was read in full today, so the
+    // oldest full reading of a server is today's, and it counts once.
+    let dir = Dir::new("server-two-names");
+    let store = dir.store();
+    let servers = dir.0.join("servers");
+    let (old, new) = (now() - 21 * 86_400, now() - 60);
+    let file = |taken: i64| {
+        format!(
+            "##taken_at\n{taken}\n{}",
+            with_own("web.example.org", "eth0\t10.0.0.9/24")
+        )
+    };
+    put(&servers, "web-old.txt", &file(old));
+    put(&servers, "web-new.txt", &file(new));
+    immunity_all(
+        &store,
+        &dir.input("brew.txt", SAMPLE),
+        &servers,
+        &dir.0.join("absent"),
+    );
+    let e = status_json(&store)["estate"].clone();
+    assert_eq!(
+        (
+            &e["servers_checked_in_last_check"],
+            &e["server_check_at"],
+            &e["server_check_oldest_at"]
+        ),
+        (&1.into(), &new.into(), &new.into()),
+        "{e}"
+    );
+
+    // A later visit under the newer name fails: the server is as old as the complete visit
+    // under its other name, never as new as the failure.
+    std::fs::remove_file(servers.join("web-new.txt")).unwrap();
+    let failed = now() - 30;
+    put(
+        &servers,
+        "web-new.failed",
+        &format!("{failed}\nPermission denied (publickey).\n"),
+    );
+    immunity_all(
+        &store,
+        &dir.input("brew.txt", SAMPLE),
+        &servers,
+        &dir.0.join("absent"),
+    );
+    let e = status_json(&store)["estate"].clone();
+    assert_eq!(
+        (
+            &e["servers_checked_in_last_check"],
+            &e["server_check_at"],
+            &e["server_check_oldest_at"]
+        ),
+        (&1.into(), &failed.into(), &old.into()),
+        "{e}"
+    );
+}
+
+#[test]
+fn servers_not_checked_are_counted_from_their_own_visits_never_from_another_servers() {
+    // Two servers whose files did not finish, three weeks ago and a week ago, beside one read
+    // in full four weeks ago: what is not checked has stood since the earliest unfinished
+    // visit, not since the later one, and not since the visit of a server that was checked.
+    let dir = Dir::new("not-checked-since");
+    let store = dir.store();
+    let brew = dir.input("brew.txt", SAMPLE);
+    let servers = dir.0.join("servers");
+    let old = now() - 21 * 86_400;
+    put(
+        &servers,
+        "web-1.txt",
+        &format!("##taken_at\n{}\n{WEB_1}", now() - 28 * 86_400),
+    );
+    put(
+        &servers,
+        "db-1.txt",
+        &cut(&format!("##taken_at\n{old}\n{WEB_1}")),
+    );
+    put(
+        &servers,
+        "app-1.txt",
+        &cut(&format!("##taken_at\n{}\n{WEB_1}", now() - 7 * 86_400)),
+    );
+    // A third, whose file an earlier probe printed six weeks ago and whose visit of two days
+    // ago failed: it is counted from that visit, never from what is left of the file.
+    put(
+        &servers,
+        "old-1.txt",
+        &format!("##taken_at\n{}\n{WEB_1_EARLIER_PROBE}", now() - 42 * 86_400),
+    );
+    put(
+        &servers,
+        "old-1.failed",
+        &format!("{}\nPermission denied (publickey).\n", now() - 2 * 86_400),
+    );
+    immunity_all(&store, &brew, &servers, &dir.0.join("absent"));
+    let r = status_json(&store);
+    let item = r["not_covered"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "servers-not-checked")
+        .unwrap_or_else(|| panic!("{r:#}"));
+    assert_eq!(
+        (&item["count"], &item["since_at"]),
+        (&3.into(), &old.into()),
+        "{item}"
     );
 }
 

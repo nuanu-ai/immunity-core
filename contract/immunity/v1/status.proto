@@ -719,7 +719,14 @@ message Estate {
   uint64 servers = 2;
   uint64 servers_offered = 3;
   uint64 servers_read = 4;
+  // Servers that have a visit of the server check, of any age, each counted once however many
+  // names it has.
   uint64 servers_in_last_check = 5;
+  // Of them, servers whose latest visit left a complete file, of any age. A server with several
+  // names is counted when the latest visit under any one of its names did, also where a later
+  // visit under another name failed. A complete file that an earlier probe printed is counted
+  // too, though this build reads nothing from it: `not_covered` counts it under
+  // `servers-not-checked`.
   uint64 servers_checked_in_last_check = 6;
   uint64 servers_system_not_given = 7;
   uint64 own_devices = 8;
@@ -730,8 +737,15 @@ message Estate {
   uint64 checkouts = 12;
   uint64 components = 13;
   // When the server check last visited a server: the latest of every server's latest visit.
-  // Absent when no server was ever visited. Since 1.40.0.
+  // A visit that failed counts, and so does a visit of a machine that is not counted in
+  // `servers`. Absent when no server was ever visited. Since 1.40.0.
   optional int64 server_check_at = 14;
+  // The oldest complete visit among the servers counted in `servers_checked_in_last_check`:
+  // the earliest of each one's complete latest visit, the newest of them for a server with
+  // several names. A run reads again every server file it finds, so the counts say nothing of
+  // when; this is how old the oldest of those visits is. Absent when
+  // `servers_checked_in_last_check` is 0. Since 1.61.0.
+  optional int64 server_check_oldest_at = 15;
 }
 
 // The watched places.

@@ -1039,7 +1039,8 @@ pub struct Known {
     )]
     pub question: i32,
     /// When the core's latest run that finished ended. A reading older than it was not made again
-    /// in that run. Absent when no run has finished.
+    /// in that run, except a server's: a run reads again every server file it finds, and keeps as
+    /// the reading's `observed_at` the time of the visit. Absent when no run has finished.
     #[prost(int64, optional, tag = "12")]
     pub latest_run_at: ::core::option::Option<i64>,
     /// The store this answer was read from, as in every answer (`common.proto`): random, made once
@@ -1140,7 +1141,11 @@ pub struct Coverage {
         deserialize_with = "crate::optional_enum_from_name::<Cause, _>"
     )]
     pub cause: ::core::option::Option<i32>,
-    /// When it was read. Absent for a reading made by rule, which was never made.
+    /// When it was read. Absent for a reading made by rule, which was never made. A server's
+    /// reading is made again by every run that finds its file, so its time is not the run's and
+    /// can be long before it. What was read from the file has the time the file says it was
+    /// taken, or the file's own time when it says none. A visit that failed, and what could not
+    /// be read because of it, has the time its failure record gives, or that record's own time.
     #[prost(int64, optional, tag = "7")]
     pub observed_at: ::core::option::Option<i64>,
     /// What this build has no reader for, found in this reading.
@@ -1151,7 +1156,8 @@ pub struct Coverage {
     #[prost(int64, optional, tag = "9")]
     pub last_full_at: ::core::option::Option<i64>,
     /// The run that took it, as the journal names runs: the readings of one run share it, also
-    /// where two runs began in the same second. Absent for a reading made by rule. Since 1.40.0.
+    /// where two runs began in the same second. For a server's reading, the run that read what
+    /// the server check left of it. Absent for a reading made by rule. Since 1.40.0.
     #[prost(string, optional, tag = "10")]
     pub run_id: ::core::option::Option<::prost::alloc::string::String>,
 }
@@ -4869,8 +4875,15 @@ pub struct Estate {
     pub servers_offered: u64,
     #[prost(uint64, tag = "4")]
     pub servers_read: u64,
+    /// Servers that have a visit of the server check, of any age, each counted once however many
+    /// names it has.
     #[prost(uint64, tag = "5")]
     pub servers_in_last_check: u64,
+    /// Of them, servers whose latest visit left a complete file, of any age. A server with several
+    /// names is counted when the latest visit under any one of its names did, also where a later
+    /// visit under another name failed. A complete file that an earlier probe printed is counted
+    /// too, though this build reads nothing from it: `not_covered` counts it under
+    /// `servers-not-checked`.
     #[prost(uint64, tag = "6")]
     pub servers_checked_in_last_check: u64,
     #[prost(uint64, tag = "7")]
@@ -4891,9 +4904,17 @@ pub struct Estate {
     #[prost(uint64, tag = "13")]
     pub components: u64,
     /// When the server check last visited a server: the latest of every server's latest visit.
-    /// Absent when no server was ever visited. Since 1.40.0.
+    /// A visit that failed counts, and so does a visit of a machine that is not counted in
+    /// `servers`. Absent when no server was ever visited. Since 1.40.0.
     #[prost(int64, optional, tag = "14")]
     pub server_check_at: ::core::option::Option<i64>,
+    /// The oldest complete visit among the servers counted in `servers_checked_in_last_check`:
+    /// the earliest of each one's complete latest visit, the newest of them for a server with
+    /// several names. A run reads again every server file it finds, so the counts say nothing of
+    /// when; this is how old the oldest of those visits is. Absent when
+    /// `servers_checked_in_last_check` is 0. Since 1.61.0.
+    #[prost(int64, optional, tag = "15")]
+    pub server_check_oldest_at: ::core::option::Option<i64>,
 }
 /// The watched places.
 #[derive(serde::Serialize, serde::Deserialize)]

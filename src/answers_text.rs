@@ -548,6 +548,19 @@ fn about_asked(k: &v1::Known, c: &v1::Coverage) -> bool {
         && c.kind == crate::known::unread_kind(question)
 }
 
+/// A time as this screen shows it (`Screen::time`) and how many whole days ago, as the pages say
+/// it (`view::when_age`): "18 Nov 10:00 · 21 days ago". On a terminal a time less than a day old
+/// already says how long ago.
+fn time_and_age(screen: &Screen, at: i64, now: i64) -> String {
+    let time = screen.time(at, now);
+    match crate::store::age(at, now).map(|age| age / 86_400) {
+        Some(0) if screen.terminal => time,
+        Some(1) => format!("{time} · 1 day ago"),
+        Some(days) => format!("{time} · {days} days ago"),
+        None => format!("{time} · ahead of this Mac's clock"),
+    }
+}
+
 /// `immunity project`, `immunity program` and `immunity machine` for a person.
 pub fn known(k: &v1::Known, screen: &Screen) -> String {
     let mut out: Vec<String> = Vec::new();
@@ -588,6 +601,18 @@ pub fn known(k: &v1::Known, screen: &Screen) -> String {
         .collect();
     let presence = v1::Presence::try_from(k.presence).unwrap_or(v1::Presence::Unspecified);
     let asked_why: Vec<String> = asked.iter().map(|c| why_said(c)).collect();
+    // A server is read only when the person runs the server check, and every run reads its file
+    // again, so the latest run says nothing of when it was read. Its visits do: one that left a
+    // complete file says its own time, and one that failed says the last that did. The readings
+    // that find machines are of this Mac, made in every run, and are not taken.
+    let complete = v1::Completeness::Full as i32;
+    let visited_at = (k.coverage.iter())
+        .filter(|c| c.reader == crate::servers::READER && c.kind == crate::servers::VISIT)
+        .filter_map(|c| match c.completeness == complete {
+            true => c.observed_at,
+            false => c.last_full_at,
+        })
+        .max();
     match (presence, &k.thing) {
         (v1::Presence::Held, _) => {}
         (v1::Presence::Gone, _) => out.extend(sentence(
@@ -646,6 +671,19 @@ pub fn known(k: &v1::Known, screen: &Screen) -> String {
             ),
             YELLOW.bold(),
             None,
+        ));
+    }
+    // The server check never visits this Mac: a file of a server that goes by this Mac's name
+    // is not said of it.
+    if let Some(at) = visited_at.filter(|_| !this_mac) {
+        out.extend(sentence(
+            screen,
+            0,
+            &format!(
+                "Last complete visit by the server check {}",
+                time_and_age(screen, at, k.answered_at)
+            ),
+            PLAIN,
         ));
     }
     // A path answered for the unit that holds it, or spelled otherwise: said near the top.
@@ -1677,7 +1715,7 @@ mod tests {
     use super::*;
     use crate::known::whole;
     use crate::screen::test_v1::{
-        HOSTILE, affected_pkg, asked_coverage as asked, assert_lines_fit, assert_styles_own,
+        HOSTILE, NOW, affected_pkg, asked_coverage as asked, assert_lines_fit, assert_styles_own,
         declared_fact, entity, fact, known_project as project, lack, open_finding as finding,
         pkg_record, place_answer, reading, release, screens, unread_place,
     };
@@ -3298,5 +3336,100 @@ mod tests {
         let text = known(&k, &Screen::pipe());
         assert!(!text.contains("Answered for"), "{text}");
         assert!(text.contains("an observed reading"), "{text}");
+    }
+
+    /// A machine other than this Mac, all of whose readings are full, whose visit of the server
+    /// check is at `at`.
+    fn server_read_at(at: Option<i64>) -> v1::Known {
+        let mut k = project("web-1", v1::Presence::Held, true);
+        k.question = v1::Question::Machine as i32;
+        k.thing = Some(entity("machine:web-1", "machine"));
+        k.coverage = vec![v1::Coverage {
+            reader: crate::servers::READER.into(),
+            kind: crate::servers::VISIT.into(),
+            scope_text: "machine:web-1".into(),
+            completeness: v1::Completeness::Full as i32,
+            observed_at: at,
+            last_full_at: at,
+            ..Default::default()
+        }];
+        // Another reading of the server and a visit-named reading of another reader, both of
+        // now: neither is the server check's visit.
+        for (reader, kind) in [
+            (crate::servers::READER, "packages"),
+            ("ssh config", crate::servers::VISIT),
+        ] {
+            k.coverage.push(v1::Coverage {
+                reader: reader.into(),
+                kind: kind.into(),
+                scope_text: "machine:web-1".into(),
+                completeness: v1::Completeness::Full as i32,
+                observed_at: Some(NOW),
+                last_full_at: Some(NOW),
+                ..Default::default()
+            });
+        }
+        k
+    }
+
+    /// Every run reads a server's file again, so the time of the latest run says nothing of when
+    /// a server was read: its answer says when the server check last left a complete file of it
+    /// and how long ago. A complete visit says its own time, whatever an earlier one was, and a
+    /// failed one says the last complete one.
+    #[test]
+    fn a_servers_answer_says_when_the_server_check_was_last_complete_and_how_long_ago() {
+        const CALM_LINE: &str = "✓ Nothing needs a look in what was read";
+        let weeks = NOW - 21 * 86_400;
+        let text = known(&server_read_at(Some(weeks)), &Screen::pipe());
+        let line = format!(
+            "Last complete visit by the server check {} · 21 days ago\n",
+            view::utc(weeks)
+        );
+        assert!(text.contains(&format!("{CALM_LINE}\n{line}")), "{text}");
+        for (at, said) in [
+            (
+                NOW - 86_400,
+                format!("{} · 1 day ago", view::utc(NOW - 86_400)),
+            ),
+            (
+                NOW - 7200,
+                format!("{} · 0 days ago", view::utc(NOW - 7200)),
+            ),
+            (
+                NOW + 3600,
+                format!("{} · ahead of this Mac's clock", view::utc(NOW + 3600)),
+            ),
+        ] {
+            let text = known(&server_read_at(Some(at)), &Screen::pipe());
+            assert!(text.contains(&format!("server check {said}\n")), "{text}");
+        }
+        // On a terminal a time less than a day old already says how long ago; an older one is
+        // given with its days.
+        let terminal = Screen::terminal(120, false);
+        let text = known(&server_read_at(Some(NOW - 7200)), &terminal);
+        assert!(text.contains("server check 2 h ago\n"), "{text}");
+        let text = known(&server_read_at(Some(weeks)), &terminal);
+        assert!(text.contains(" · 21 days ago\n"), "{text}");
+        // A file put back from three weeks ago is the reading that stands: its own time is
+        // said, never that of a newer one the store remembers.
+        let mut restored = server_read_at(Some(weeks));
+        restored.coverage[0].last_full_at = Some(NOW - 60);
+        assert!(known(&restored, &Screen::pipe()).contains(&line));
+        // A visit that failed today says the last complete one.
+        let mut failed = server_read_at(Some(NOW - 60));
+        failed.coverage[0].completeness = v1::Completeness::None as i32;
+        failed.coverage[0].last_full_at = Some(weeks);
+        assert!(known(&failed, &Screen::pipe()).contains(&line));
+        // With no complete visit there is no such line, and never one under this Mac, which
+        // the server check does not visit.
+        let text = known(&server_read_at(None), &Screen::pipe());
+        assert!(!text.contains("server check"), "{text}");
+        let mut mac = server_read_at(Some(weeks));
+        mac.asked_text = String::new();
+        let text = known(&mac, &Screen::pipe());
+        assert!(
+            text.starts_with("This Mac") && !text.contains("server check"),
+            "{text}"
+        );
     }
 }
