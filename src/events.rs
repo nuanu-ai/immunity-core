@@ -128,6 +128,11 @@ pub const COLLECTS: &str =
 /// The tidy job's launch daemon. Its fourth argument is the cap of the log in bytes, which only
 /// the installer writes there.
 pub const TIDY_PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-tidy.plist";
+/// The filter's launch daemon, under the system root.
+pub const FILTER_PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-filter.plist";
+/// Journal note for a change to one of the collector's own launch daemons that leaves it equal to
+/// what this build's `scripts/event-level/install` writes.
+pub const OWN_DAEMON_NOTE: &str = "the collector's own launch daemon as this build installs it";
 /// Why the cap of the log is not known while the collector is installed and its tidy job is not.
 pub const NO_TIDY: &str = "the tidy job's launch daemon is not installed, so nothing keeps the log under a cap; installing the event level again puts it back";
 /// The file events collected, as `eslogger` names them.
@@ -3430,6 +3435,89 @@ fn bytes_of(text: &str) -> Option<u64> {
     form.then(|| text.parse().ok())
         .flatten()
         .filter(|n| *n >= 1 << 30)
+}
+
+const FILTER_TEMPLATE: &[u8] =
+    include_bytes!("../scripts/event-level/ai.nuanu.immunity.core.event-filter.plist");
+const ESLOGGER_TEMPLATE: &[u8] =
+    include_bytes!("../scripts/event-level/ai.nuanu.immunity.core.eslogger.plist");
+const TIDY_TEMPLATE: &[u8] =
+    include_bytes!("../scripts/event-level/ai.nuanu.immunity.core.event-tidy.plist");
+/// Required and optional event kinds `scripts/event-level/install` (`choose_events`) writes into
+/// `ai.nuanu.immunity.core.eslogger.plist`, in the exact order the script writes them.
+const REQUIRED_EVENTS: [&str; 3] = ["exec", FILE_KINDS[0], FILE_KINDS[1]];
+const OPTIONAL_EVENTS: [&str; 2] = [FILE_KINDS[2], FILE_KINDS[3]];
+/// The largest log cap in bytes `scripts/event-level/install` (`CEILING_GIB * GIB`) writes into
+/// `ai.nuanu.immunity.core.event-tidy.plist`: 1,048,576 GiB (1 PiB).
+const CAP_CEILING: u64 = 1_048_576 * (1 << 30);
+
+/// Whether `entry` is one of this build's three event-level launch daemons in
+/// `/Library/LaunchDaemons`, read as a regular file (never a link) whose parsed property list
+/// equals what this build's `scripts/event-level/install` writes. Judged on the bytes the run
+/// already read and hashed (`entry.bytes`), never on a second read.
+pub fn own_collector_daemon(entry: &crate::watched::Entry) -> bool {
+    if !entry.unit.part.is_empty()
+        || entry.link.is_some()
+        || !matches!(entry.content, crate::watched::Content::Hash(_))
+    {
+        return false;
+    }
+    let Some(rel) = entry.unit.path.strip_prefix('/') else {
+        return false;
+    };
+    let Some(bytes) = entry.bytes.as_deref() else {
+        return false;
+    };
+    own_collector_bytes(rel, bytes)
+}
+
+fn own_collector_bytes(rel: &str, bytes: &[u8]) -> bool {
+    match rel {
+        FILTER_PLIST => same_plist(bytes, FILTER_TEMPLATE, None),
+        PLIST => {
+            same_plist(bytes, ESLOGGER_TEMPLATE, Some("ProgramArguments"))
+                && program_arguments(bytes).is_some_and(|args| valid_eslogger_args(&args))
+        }
+        TIDY_PLIST => {
+            same_plist(bytes, TIDY_TEMPLATE, Some("ProgramArguments"))
+                && program_arguments(bytes).is_some_and(|args| valid_tidy_args(&args))
+        }
+        _ => false,
+    }
+}
+
+fn same_plist(bytes: &[u8], template: &[u8], skip: Option<&str>) -> bool {
+    let want = crate::plist::canonical(template, skip).expect("shipped plist is valid");
+    crate::plist::canonical(bytes, skip).is_ok_and(|got| got == want)
+}
+
+fn program_arguments(bytes: &[u8]) -> Option<Vec<String>> {
+    let texts = crate::plist::texts(bytes, &["ProgramArguments"]).ok()?;
+    match texts.into_iter().next() {
+        Some((_, crate::plist::Text::List(items))) => items.into_iter().collect(),
+        _ => None,
+    }
+}
+
+fn valid_eslogger_args(args: &[String]) -> bool {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let Some(rest) = args.strip_prefix(&["/usr/bin/eslogger"]) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(&REQUIRED_EVENTS) else {
+        return false;
+    };
+    let mut optional = OPTIONAL_EVENTS.iter().copied();
+    rest.iter()
+        .all(|&arg| optional.any(|candidate| candidate == arg))
+}
+
+fn valid_tidy_args(args: &[String]) -> bool {
+    let shipped =
+        program_arguments(TIDY_TEMPLATE).expect("shipped tidy plist has ProgramArguments");
+    args.len() == shipped.len()
+        && args[..3] == shipped[..3]
+        && bytes_of(&args[3]).is_some_and(|n| n <= CAP_CEILING)
 }
 
 /// Whether the collector installed here is established to record each kind in `FILE_KINDS`,
@@ -7392,6 +7480,7 @@ mod tests {
     mod batch;
     mod evidence;
     mod join;
+    mod own_daemons;
     mod run_boundary;
     mod sequences;
     mod steps;

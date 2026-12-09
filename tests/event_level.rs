@@ -8140,3 +8140,70 @@ fn missing_rare_file_kinds_are_a_limit_in_status_and_coverage_and_never_change_t
         "{limits_section}"
     );
 }
+
+#[test]
+fn installing_or_updating_the_collector_with_install_steps_raises_no_autostart_finding() {
+    // Runs the real install steps (`placed_with_events` / `placed`, which invoke Apple's
+    // `plutil -replace` on eslogger and event-tidy) over a scratch system root and checks that
+    // `immunity run` raises no `watched.autostart` finding while recording the changes in the
+    // journal, and still raises a finding if one of the daemons is altered afterward.
+    let dir = Dir::new("install-own-daemons");
+    std::fs::create_dir_all(dir.root().join("Library/LaunchDaemons")).unwrap();
+    // Baseline check before the collector is installed.
+    dir.run_apart();
+    let findings = |dir: &Dir| -> Vec<Value> {
+        let out: Value = serde_json::from_str(&dir.immunity(&["findings", "--json"])).unwrap();
+        out["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["finding"]["rule"] == "watched.autostart")
+            .cloned()
+            .collect()
+    };
+    assert!(findings(&dir).is_empty());
+
+    // Install with 4 event kinds (as on a macOS without gatekeeper_user_override) and --log-gib 3.
+    let (code, err) = placed_with_events(
+        &dir.root(),
+        "--log-gib 3",
+        "exec\ncreate\nrename\ndeleteextattr\n",
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    std::fs::create_dir_all(dir.log()).unwrap();
+    dir.run_apart();
+    assert!(findings(&dir).is_empty(), "{:?}", findings(&dir));
+    let status = dir.status();
+    let changes = status["watched"]["changes"].as_array().unwrap();
+    for label in LABELS {
+        let expected_path = format!("/Library/LaunchDaemons/{label}.plist");
+        assert!(
+            changes
+                .iter()
+                .any(|c| c["change"] == "new" && c["path_text"] == expected_path),
+            "{expected_path}: {changes:?}"
+        );
+    }
+
+    // Update the collector to all 5 event kinds and --log-gib 5 (rewritten again by plutil).
+    let (code, err) = placed(&dir.root(), "--log-gib 5");
+    assert_eq!((code, err.as_str()), (0, ""));
+    dir.run_apart();
+    assert!(findings(&dir).is_empty(), "{:?}", findings(&dir));
+
+    // Tamper with eslogger's installed plist by adding an extra argument via plutil -> raised.
+    let eslogger = dir.root().join(PLIST);
+    let out = Command::new("/usr/bin/plutil")
+        .args(["-insert", "ProgramArguments.6", "-string", "unlink"])
+        .arg(&eslogger)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    dir.run_apart();
+    let raised = findings(&dir);
+    assert_eq!(raised.len(), 1, "{raised:?}");
+    assert_eq!(
+        raised[0]["where_text"],
+        "/Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist"
+    );
+}

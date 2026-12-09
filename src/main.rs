@@ -3313,6 +3313,20 @@ impl Run<'_> {
         may_go: &dyn Fn(&str) -> bool,
         judge: &mut dyn FnMut(&Event) -> rusqlite::Result<Verdict>,
     ) -> rusqlite::Result<Judged> {
+        self.apply_noted(r, a, statements, may_go, judge, &|_| None)
+    }
+
+    /// As `apply_judged`, with an optional journal note (`note_for`) for a difference judged as a
+    /// change (`Verdict::Change`).
+    fn apply_noted(
+        &mut self,
+        r: &Reading,
+        a: &Applied,
+        statements: &[(&str, &Statement)],
+        may_go: &dyn Fn(&str) -> bool,
+        judge: &mut dyn FnMut(&Event) -> rusqlite::Result<Verdict>,
+        note_for: &dyn Fn(&Event) -> Option<&'static str>,
+    ) -> rusqlite::Result<Judged> {
         if a.compared != "none" {
             for (basis, s) in statements {
                 store::put_draft(self.tx, r, basis, s)?;
@@ -3330,7 +3344,10 @@ impl Run<'_> {
                     let note = Some(watched::HOOK_ALREADY_WATCHED);
                     store::journal_event(self.tx, r, &e, note)?;
                 }
-                _ => store::journal_event(self.tx, r, &e, verdict.text())?,
+                _ => {
+                    let note = verdict.text().or_else(|| note_for(&e));
+                    store::journal_event(self.tx, r, &e, note)?;
+                }
             }
             if (e.kind, e.predicate.as_str()) == ("removed", "located_on") {
                 self.settle.candidates.push((of(), e.subject.clone()));
@@ -5002,21 +5019,41 @@ fn read_watched(
             gap: &gap,
             compared: "full",
         };
+        // Collector launch daemons in `/Library/LaunchDaemons` whose read bytes match what this
+        // build's `install` writes: journaled with a note and not raised by `watched.autostart`.
+        let own_collector: BTreeSet<String> = p
+            .look
+            .entries
+            .iter()
+            .filter(|e| events::own_collector_daemon(e))
+            .map(|e| file_id(&e.unit))
+            .collect();
         let mut judged: HashMap<String, Verdict> = HashMap::new();
-        let (events, _) = run.apply_judged(&reading, &applied, &with_basis, &may_go, &mut |e| {
-            if e.kind != "added" {
-                return Ok(Verdict::Change);
-            }
-            if let Some(v) = judged.get(&e.subject) {
-                return Ok(*v);
-            }
-            let Some(unit) = units.get(&e.subject) else {
-                return Ok(Verdict::FirstRead);
-            };
-            let v = verdict_for(unit)?;
-            judged.insert(e.subject.clone(), v);
-            Ok(v)
-        })?;
+        let (events, _) = run.apply_noted(
+            &reading,
+            &applied,
+            &with_basis,
+            &may_go,
+            &mut |e| {
+                if e.kind != "added" {
+                    return Ok(Verdict::Change);
+                }
+                if let Some(v) = judged.get(&e.subject) {
+                    return Ok(*v);
+                }
+                let Some(unit) = units.get(&e.subject) else {
+                    return Ok(Verdict::FirstRead);
+                };
+                let v = verdict_for(unit)?;
+                judged.insert(e.subject.clone(), v);
+                Ok(v)
+            },
+            &|e| {
+                own_collector
+                    .contains(&e.subject)
+                    .then_some(events::OWN_DAEMON_NOTE)
+            },
+        )?;
         let mut new = BTreeSet::new();
         for (e, verdict) in events {
             // A hook another checkout's reading placed when this run began is not new here.
@@ -5034,7 +5071,7 @@ fn read_watched(
                                 run.tx, &reading, &e.subject, content, &ids.0, &ids.1,
                             )?;
                         }
-                        None if elsewhere => {}
+                        None if elsewhere || own_collector.contains(&e.subject) => {}
                         None => {
                             // As it is watched now: a key apart from its row is of its own kind
                             // (`autorun::Apart`).
@@ -5155,7 +5192,8 @@ fn read_watched(
                 gap: &gap,
                 compared: completeness,
             };
-            let (events, _) = run.apply_judged(
+            let own_daemon = own_collector.contains(&id);
+            let (events, _) = run.apply_noted(
                 &reading,
                 &applied,
                 &statements
@@ -5170,6 +5208,7 @@ fn read_watched(
                         _ => Verdict::Change,
                     })
                 },
+                &|_| own_daemon.then_some(events::OWN_DAEMON_NOTE),
             )?;
             if events.iter().any(|(_, v)| *v == Verdict::FirstRead) && entry.is_none() {
                 *first_reads.entry(group(&e.unit)).or_default() += 1;
@@ -5186,9 +5225,10 @@ fn read_watched(
                     _ => e.watched_as,
                 })
                 .collect();
-            // A program a startup item runs, updated by its publisher, raises nothing: the
-            // journal holds the change.
-            let quiet = tg.is_some_and(|(t, _)| t.quiet(&e.unit));
+            // A program a startup item runs, updated by its publisher, or one of the collector's
+            // own launch daemons matching what this build installs, raises nothing: the journal
+            // holds the change.
+            let quiet = tg.is_some_and(|(t, _)| t.quiet(&e.unit)) || own_daemon;
             for &place in &changed {
                 if !(new.contains(&id) && place == e.watched_as) && !quiet {
                     observe("changed", place, &id);
@@ -7966,5 +8006,505 @@ mod tests {
             .unwrap();
         assert_eq!(after.chars().count(), status::TEXT_CAP);
         assert!(after.ends_with('…'));
+    }
+
+    #[test]
+    fn own_collector_daemons_added_and_changed_journal_without_autostart_finding_and_anything_else_raises()
+     {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = common::Scratch::new("main-own-collector-daemons");
+        let home = dir.join("home");
+        let sys = dir.join("sys");
+        let daemons = sys.join("Library/LaunchDaemons");
+        let sys_agents = sys.join("Library/LaunchAgents");
+        let user_agents = home.join("Library/LaunchAgents");
+        for folder in [&daemons, &sys_agents, &user_agents] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let store_path = dir.join("store.db");
+        let mut conn = store::open_or_make(&store_path).unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            store::put_entity(&tx, "machine:mac").unwrap();
+            tx.commit().unwrap();
+        }
+        let args = Args {
+            store: store_path.clone(),
+            machine: "mac".into(),
+            brew: None,
+            brew_input: None,
+            servers_input: None,
+            home: home.clone(),
+            checkouts_root: None,
+            sessions_root: None,
+            tailscale: None,
+            threats_input: None,
+            osv_crates_input: None,
+            osv_npm_input: None,
+            osv_pypi_input: None,
+            curl: None,
+            system_root: sys.clone(),
+            indicators: None,
+            form: answer::Form::Text,
+        };
+        let only = BTreeSet::from([(
+            "machine:mac".to_string(),
+            watched::AUTOSTART_KIND.to_string(),
+        )]);
+        let pass = |conn: &mut rusqlite::Connection, run_id: &str, at: i64| -> usize {
+            let tx = conn.transaction().unwrap();
+            store::journal_note(&tx, at, run_id, "run_started", "").unwrap();
+            let mut run = Run {
+                tx: &tx,
+                home: &dir,
+                run_id,
+                at,
+                machine: "machine:mac",
+                notes: Vec::new(),
+                readers: 0,
+                settle: Settle::default(),
+            };
+            let mut parsed = git_hooks::Parsed::default();
+            let (mut rows, mut opened) =
+                watch_places(&mut run, &args, &[], Some(&only), None, &mut parsed).unwrap();
+            opened += settled(&mut run, &mut rows).unwrap();
+            store::journal_note(&tx, at, run_id, "run_finished", "").unwrap();
+            tx.commit().unwrap();
+            opened
+        };
+        let autostart_findings = |conn: &rusqlite::Connection| -> Vec<(String, String, String)> {
+            findings::all(conn, 1000)
+                .unwrap()
+                .into_iter()
+                .filter(|f| f.rule == "watched.autostart")
+                .map(|f| (f.about, f.state, f.last_seen.1))
+                .collect()
+        };
+        let journal_notes = |conn: &rusqlite::Connection,
+                             run_id: &str,
+                             subject: &str|
+         -> Vec<(String, String, Option<String>)> {
+            conn.prepare(
+                "SELECT entry, predicate, text FROM journal
+                 WHERE run_id = ?1 AND subject = ?2 AND entry IN ('added', 'changed', 'removed')
+                 ORDER BY seq",
+            )
+            .unwrap()
+            .query_map(rusqlite::params![run_id, subject], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+
+        let filter_bytes: &[u8] =
+            include_bytes!("../scripts/event-level/ai.nuanu.immunity.core.event-filter.plist");
+        let eslogger_bytes: &[u8] =
+            include_bytes!("../scripts/event-level/ai.nuanu.immunity.core.eslogger.plist");
+        let tidy_bytes: &[u8] =
+            include_bytes!("../scripts/event-level/ai.nuanu.immunity.core.event-tidy.plist");
+
+        // Run 1: baseline with empty launch folders.
+        assert_eq!(pass(&mut conn, "run-1", 10), 0);
+        assert!(autostart_findings(&conn).is_empty());
+
+        // Run 2: add all three collector daemons with exact build content -> no findings,
+        // journaled with OWN_DAEMON_NOTE and visible in status's watched changes.
+        for (rel, bytes) in [
+            (events::FILTER_PLIST, filter_bytes),
+            (events::PLIST, eslogger_bytes),
+            (events::TIDY_PLIST, tidy_bytes),
+        ] {
+            std::fs::write(sys.join(rel), bytes).unwrap();
+        }
+        assert_eq!(pass(&mut conn, "run-2", 20), 0);
+        assert!(autostart_findings(&conn).is_empty());
+        for rel in [events::FILTER_PLIST, events::PLIST, events::TIDY_PLIST] {
+            let subject = format!("file:machine:mac//{rel}");
+            let notes = journal_notes(&conn, "run-2", &subject);
+            assert!(
+                notes.iter().any(|(e, p, t)| e == "added"
+                    && p == "watched_as"
+                    && t.as_deref() == Some(events::OWN_DAEMON_NOTE)),
+                "{rel}: {notes:?}"
+            );
+            assert!(
+                notes.iter().any(|(e, p, t)| e == "added"
+                    && p == "has_content"
+                    && t.as_deref() == Some(events::OWN_DAEMON_NOTE)),
+                "{rel}: {notes:?}"
+            );
+        }
+        let st = status::state(&conn, &dir, 20).unwrap();
+        let summary = st.summary.as_ref().unwrap();
+        for rel in [events::FILTER_PLIST, events::PLIST, events::TIDY_PLIST] {
+            let path = format!("/{rel}");
+            assert!(
+                summary
+                    .changes
+                    .iter()
+                    .any(|c| c.run_id == "run-2" && c.change == "new" && c.path == path),
+                "{path} missing from watched changes"
+            );
+        }
+
+        // Run 3: change all three to different valid build content -> no findings, journaled with
+        // OWN_DAEMON_NOTE.
+        std::fs::write(
+            sys.join(events::FILTER_PLIST),
+            plist::binary_of(filter_bytes),
+        )
+        .unwrap();
+        let eslogger_req = std::str::from_utf8(eslogger_bytes)
+            .unwrap()
+            .replace("\t\t<string>deleteextattr</string>\n", "")
+            .replace("\t\t<string>gatekeeper_user_override</string>\n", "");
+        std::fs::write(sys.join(events::PLIST), eslogger_req.as_bytes()).unwrap();
+        let tidy_3gib = std::str::from_utf8(tidy_bytes)
+            .unwrap()
+            .replace("2147483648", "3221225472");
+        std::fs::write(sys.join(events::TIDY_PLIST), tidy_3gib.as_bytes()).unwrap();
+        assert_eq!(pass(&mut conn, "run-3", 30), 0);
+        assert!(autostart_findings(&conn).is_empty());
+        for rel in [events::FILTER_PLIST, events::PLIST, events::TIDY_PLIST] {
+            let subject = format!("file:machine:mac//{rel}");
+            let notes = journal_notes(&conn, "run-3", &subject);
+            assert!(
+                notes.iter().any(|(e, p, t)| e == "changed"
+                    && p == "has_content"
+                    && t.as_deref() == Some(events::OWN_DAEMON_NOTE)),
+                "{rel}: {notes:?}"
+            );
+        }
+
+        // Run 4: tamper eslogger with an extra key -> finding raised, no OWN_DAEMON_NOTE.
+        let eslogger_tampered = std::str::from_utf8(eslogger_bytes)
+            .unwrap()
+            .replace("</dict>", "<key>Extra</key><true/></dict>");
+        std::fs::write(sys.join(events::PLIST), eslogger_tampered.as_bytes()).unwrap();
+        assert_eq!(pass(&mut conn, "run-4", 40), 1);
+        let eslogger_id = format!("file:machine:mac//{}", events::PLIST);
+        assert_eq!(
+            autostart_findings(&conn),
+            vec![(eslogger_id.clone(), "open".to_string(), "run-4".to_string())]
+        );
+        assert!(
+            journal_notes(&conn, "run-4", &eslogger_id)
+                .iter()
+                .all(|(_, _, t)| t.is_none())
+        );
+
+        // Run 5: put eslogger right again -> no new finding, existing finding stays open and
+        // unchanged at run-4, change journaled with OWN_DAEMON_NOTE.
+        std::fs::write(sys.join(events::PLIST), eslogger_bytes).unwrap();
+        assert_eq!(pass(&mut conn, "run-5", 50), 0);
+        assert_eq!(
+            autostart_findings(&conn),
+            vec![(eslogger_id.clone(), "open".to_string(), "run-4".to_string())]
+        );
+        assert!(
+            journal_notes(&conn, "run-5", &eslogger_id)
+                .iter()
+                .any(|(e, p, t)| e == "changed"
+                    && p == "has_content"
+                    && t.as_deref() == Some(events::OWN_DAEMON_NOTE))
+        );
+
+        // Run 6: replace event-filter with a symlink to valid bytes -> finding raised.
+        let outside = dir.join("outside-filter.plist");
+        std::fs::write(&outside, filter_bytes).unwrap();
+        std::fs::remove_file(sys.join(events::FILTER_PLIST)).unwrap();
+        std::os::unix::fs::symlink(&outside, sys.join(events::FILTER_PLIST)).unwrap();
+        assert_eq!(pass(&mut conn, "run-6", 60), 1);
+        let filter_id = format!("file:machine:mac//{}", events::FILTER_PLIST);
+        assert!(
+            autostart_findings(&conn)
+                .iter()
+                .any(|(a, s, r)| a == &filter_id && s == "open" && r == "run-6")
+        );
+
+        // Run 7: replace the symlink with the real regular file -> no new finding, existing
+        // finding stays at run-6, link removal journaled with OWN_DAEMON_NOTE.
+        std::fs::remove_file(sys.join(events::FILTER_PLIST)).unwrap();
+        std::fs::write(sys.join(events::FILTER_PLIST), filter_bytes).unwrap();
+        assert_eq!(pass(&mut conn, "run-7", 70), 0);
+        assert!(
+            autostart_findings(&conn)
+                .iter()
+                .any(|(a, s, r)| a == &filter_id && s == "open" && r == "run-6")
+        );
+        assert!(
+            journal_notes(&conn, "run-7", &filter_id)
+                .iter()
+                .any(|(e, p, t)| e == "removed"
+                    && p == "links_to"
+                    && t.as_deref() == Some(events::OWN_DAEMON_NOTE))
+        );
+
+        // Run 8: same names in ~/Library/LaunchAgents and /Library/LaunchAgents raise findings.
+        std::fs::write(
+            user_agents.join("ai.nuanu.immunity.core.eslogger.plist"),
+            eslogger_bytes,
+        )
+        .unwrap();
+        std::fs::write(
+            sys_agents.join("ai.nuanu.immunity.core.eslogger.plist"),
+            eslogger_bytes,
+        )
+        .unwrap();
+        assert_eq!(pass(&mut conn, "run-8", 80), 2);
+        let found = autostart_findings(&conn);
+        assert!(found.iter().any(|(a, _, _)| a
+            == "file:machine:mac/Library/LaunchAgents/ai.nuanu.immunity.core.eslogger.plist"));
+        assert!(found.iter().any(|(a, _, _)| a
+            == "file:machine:mac//Library/LaunchAgents/ai.nuanu.immunity.core.eslogger.plist"));
+
+        // Run 9: unreadable event-tidy raises finding, and unparsable bytes raise finding.
+        let tidy_path = sys.join(events::TIDY_PLIST);
+        std::fs::set_permissions(&tidy_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(pass(&mut conn, "run-9", 90), 1);
+        std::fs::set_permissions(&tidy_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&tidy_path, b"not a plist").unwrap();
+        let _ = pass(&mut conn, "run-10", 100);
+        let tidy_id = format!("file:machine:mac//{}", events::TIDY_PLIST);
+        assert!(
+            autostart_findings(&conn)
+                .iter()
+                .any(|(a, s, r)| a == &tidy_id && s == "open" && r == "run-10")
+        );
+
+        // Run 11: removing all three collector plists still raises watched.autostart (updating the
+        // open findings to run-11), because status reads as running or calm on removal.
+        for rel in [events::FILTER_PLIST, events::PLIST, events::TIDY_PLIST] {
+            std::fs::remove_file(sys.join(rel)).unwrap();
+        }
+        let _ = pass(&mut conn, "run-11", 110);
+        for rel in [events::FILTER_PLIST, events::PLIST, events::TIDY_PLIST] {
+            let subject = format!("file:machine:mac//{rel}");
+            assert!(
+                autostart_findings(&conn)
+                    .iter()
+                    .any(|(a, s, r)| a == &subject && s == "open" && r == "run-11"),
+                "{rel}: {:?}",
+                autostart_findings(&conn)
+            );
+        }
+    }
+
+    #[test]
+    fn own_collector_daemons_first_read_behaves_as_today() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = common::Scratch::new("main-own-collector-first-read");
+        let home = dir.join("home");
+        let sys = dir.join("sys");
+        let daemons = sys.join("Library/LaunchDaemons");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&daemons).unwrap();
+        std::fs::write(
+            sys.join(events::FILTER_PLIST),
+            include_bytes!("../scripts/event-level/ai.nuanu.immunity.core.event-filter.plist"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&daemons, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let store_path = dir.join("store.db");
+        let mut conn = store::open_or_make(&store_path).unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            store::put_entity(&tx, "machine:mac").unwrap();
+            // Prior full check so newly readable places are judged FirstRead, not Baseline.
+            store::put_coverage(
+                &tx,
+                &Reading {
+                    reader: checkouts::READER,
+                    scope: "machine:mac",
+                    kind: checkouts::KIND,
+                    run_id: "run-0",
+                    at: 1,
+                    observed_at: 1,
+                },
+                "full",
+                None,
+                &Gap::default(),
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        let args = Args {
+            store: store_path.clone(),
+            machine: "mac".into(),
+            brew: None,
+            brew_input: None,
+            servers_input: None,
+            home,
+            checkouts_root: None,
+            sessions_root: None,
+            tailscale: None,
+            threats_input: None,
+            osv_crates_input: None,
+            osv_npm_input: None,
+            osv_pypi_input: None,
+            curl: None,
+            system_root: sys,
+            indicators: None,
+            form: answer::Form::Text,
+        };
+        let only = BTreeSet::from([(
+            "machine:mac".to_string(),
+            watched::AUTOSTART_KIND.to_string(),
+        )]);
+        let pass = |conn: &mut rusqlite::Connection, run_id: &str, at: i64| {
+            let tx = conn.transaction().unwrap();
+            let mut run = Run {
+                tx: &tx,
+                home: &dir,
+                run_id,
+                at,
+                machine: "machine:mac",
+                notes: Vec::new(),
+                readers: 0,
+                settle: Settle::default(),
+            };
+            let mut parsed = git_hooks::Parsed::default();
+            watch_places(&mut run, &args, &[], Some(&only), None, &mut parsed).unwrap();
+            tx.commit().unwrap();
+        };
+
+        // Run 1: LaunchDaemons unreadable -> cannot read collector plist.
+        pass(&mut conn, "run-1", 10);
+        // Run 2: LaunchDaemons readable -> collector plist is FirstRead, raising watched.first-read
+        // and recording READ_FIRST (not OWN_DAEMON_NOTE).
+        std::fs::set_permissions(&daemons, std::fs::Permissions::from_mode(0o755)).unwrap();
+        pass(&mut conn, "run-2", 20);
+        let found = findings::all(&conn, 100).unwrap();
+        assert!(found.iter().any(|f| f.rule == findings::FIRST_READ_RULE));
+        assert!(!found.iter().any(|f| f.rule == "watched.autostart"));
+        let note: Option<String> = conn
+            .query_row(
+                "SELECT text FROM journal
+                 WHERE run_id = 'run-2' AND entry = 'added' AND predicate = 'watched_as'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(note.as_deref(), Some(store::READ_FIRST));
+    }
+
+    #[test]
+    fn login_job_plist_raises_watched_autostart_on_add_change_and_removal() {
+        // Establishes that the core's own login job (`ai.nuanu.immunity.core.watch.plist` in
+        // `~/Library/LaunchAgents`) raises `watched.autostart` when written after baseline,
+        // rewritten with new content, or removed.
+        let dir = common::Scratch::new("main-login-job-autostart");
+        let home = dir.join("home");
+        let sys = dir.join("sys");
+        let agents = home.join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::create_dir_all(&sys).unwrap();
+        let store_path = dir.join("store.db");
+        let mut conn = store::open_or_make(&store_path).unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            store::put_entity(&tx, "machine:mac").unwrap();
+            tx.commit().unwrap();
+        }
+        let args = Args {
+            store: store_path,
+            machine: "mac".into(),
+            brew: None,
+            brew_input: None,
+            servers_input: None,
+            home: home.clone(),
+            checkouts_root: None,
+            sessions_root: None,
+            tailscale: None,
+            threats_input: None,
+            osv_crates_input: None,
+            osv_npm_input: None,
+            osv_pypi_input: None,
+            curl: None,
+            system_root: sys,
+            indicators: None,
+            form: answer::Form::Text,
+        };
+        let only = BTreeSet::from([(
+            "machine:mac".to_string(),
+            watched::AUTOSTART_KIND.to_string(),
+        )]);
+        let pass = |conn: &mut rusqlite::Connection, run_id: &str, at: i64| {
+            let tx = conn.transaction().unwrap();
+            let mut run = Run {
+                tx: &tx,
+                home: &dir,
+                run_id,
+                at,
+                machine: "machine:mac",
+                notes: Vec::new(),
+                readers: 0,
+                settle: Settle::default(),
+            };
+            let mut parsed = git_hooks::Parsed::default();
+            let (mut rows, mut opened) =
+                watch_places(&mut run, &args, &[], Some(&only), None, &mut parsed).unwrap();
+            opened += settled(&mut run, &mut rows).unwrap();
+            tx.commit().unwrap();
+            opened
+        };
+        let plist = agents.join(format!("{}.plist", service::LABEL));
+        let job_id = format!(
+            "file:machine:mac/Library/LaunchAgents/{}.plist",
+            service::LABEL
+        );
+        let sample = |program: &str| {
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>{}</string>
+<key>ProgramArguments</key><array><string>{program}</string><string>watch</string><string>--background</string></array>
+<key>EnvironmentVariables</key><dict><key>HOME</key><string>/Users/example</string></dict>
+<key>StandardOutPath</key><string>/dev/null</string>
+<key>StandardErrorPath</key><string>/dev/null</string>
+<key>KeepAlive</key><true/>
+<key>ThrottleInterval</key><integer>30</integer>
+<key>AssociatedBundleIdentifiers</key><array><string>ai.nuanu.immunity.core</string></array>
+</dict></plist>"#,
+                service::LABEL
+            )
+        };
+
+        // Baseline: empty LaunchAgents.
+        assert_eq!(pass(&mut conn, "run-1", 10), 0);
+        // Add login job plist -> raises watched.autostart (`new`).
+        std::fs::write(&plist, sample("/Users/example/bin/immunity")).unwrap();
+        assert_eq!(pass(&mut conn, "run-2", 20), 1);
+        let f = findings::all(&conn, 100)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.rule == "watched.autostart" && f.about == job_id)
+            .unwrap();
+        assert_eq!(f.change.as_deref(), Some("new"));
+        // Rewrite login job plist -> updates finding (`changed`).
+        std::fs::write(
+            &plist,
+            sample("/Applications/Immunity.app/Contents/MacOS/immunity"),
+        )
+        .unwrap();
+        pass(&mut conn, "run-3", 30);
+        let f = findings::all(&conn, 100)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.rule == "watched.autostart" && f.about == job_id)
+            .unwrap();
+        assert_eq!(f.change.as_deref(), Some("changed"));
+        // Remove login job plist -> updates finding (`gone`).
+        std::fs::remove_file(&plist).unwrap();
+        pass(&mut conn, "run-4", 40);
+        let f = findings::all(&conn, 100)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.rule == "watched.autostart" && f.about == job_id)
+            .unwrap();
+        assert_eq!(f.change.as_deref(), Some("gone"));
     }
 }

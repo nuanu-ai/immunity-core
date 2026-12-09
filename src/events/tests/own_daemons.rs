@@ -1,0 +1,528 @@
+//! Tests for recognising the collector's own launch daemons and for what `immunity status`
+//! reports when one, two or all three of them are removed.
+
+use super::*;
+use crate::baseline::Unit;
+use crate::contract::v1::{CollectorState, Headline};
+use crate::watched::{Content, Entry};
+use std::sync::Arc;
+
+fn entry(path: &str, bytes: &[u8]) -> Entry {
+    Entry {
+        unit: Unit::whole(path),
+        watched_as: crate::watched::AUTOSTART,
+        content: Content::Hash(format!("sha256:{}", crate::sha256::hex(bytes))),
+        link: None,
+        bytes: Some(Arc::from(bytes)),
+    }
+}
+
+fn daemon_path(rel: &str) -> String {
+    format!("/{rel}")
+}
+
+fn replace_args(template: &[u8], args_xml: &str) -> Vec<u8> {
+    let text = std::str::from_utf8(template).unwrap();
+    let start = text.find("<array>").unwrap();
+    let end = text.find("</array>").unwrap() + "</array>".len();
+    format!("{}{args_xml}{}", &text[..start], &text[end..]).into_bytes()
+}
+
+fn string_array(items: &[&str]) -> String {
+    let inner: String = items
+        .iter()
+        .map(|s| format!("<string>{s}</string>"))
+        .collect();
+    format!("<array>{inner}</array>")
+}
+
+#[test]
+fn own_collector_daemons_match_exact_installed_content_for_all_three_files_and_valid_variations() {
+    // event-filter: shipped XML, reordered keys with comments, and binary form.
+    let filter_path = daemon_path(FILTER_PLIST);
+    assert!(own_collector_daemon(&entry(&filter_path, FILTER_TEMPLATE)));
+    let filter_bin = crate::plist::binary_of(FILTER_TEMPLATE);
+    assert!(own_collector_daemon(&entry(&filter_path, &filter_bin)));
+    let filter_reordered = std::str::from_utf8(FILTER_TEMPLATE)
+        .unwrap()
+        .replace(
+            "<key>ThrottleInterval</key>\n\t<integer>10</integer>\n\t<key>Umask</key>\n\t<integer>63</integer>",
+            "<key>Umask</key><integer>63</integer><key>ThrottleInterval</key><integer>10</integer>",
+        );
+    assert!(own_collector_daemon(&entry(
+        &filter_path,
+        filter_reordered.as_bytes()
+    )));
+
+    // eslogger: shipped copy, binary form, and all four subsets choose_events can write.
+    let eslogger_path = daemon_path(PLIST);
+    assert!(own_collector_daemon(&entry(
+        &eslogger_path,
+        ESLOGGER_TEMPLATE
+    )));
+    assert!(own_collector_daemon(&entry(
+        &eslogger_path,
+        &crate::plist::binary_of(ESLOGGER_TEMPLATE)
+    )));
+    for args in [
+        &["/usr/bin/eslogger", "exec", "create", "rename"][..],
+        &[
+            "/usr/bin/eslogger",
+            "exec",
+            "create",
+            "rename",
+            "deleteextattr",
+        ][..],
+        &[
+            "/usr/bin/eslogger",
+            "exec",
+            "create",
+            "rename",
+            "gatekeeper_user_override",
+        ][..],
+        &[
+            "/usr/bin/eslogger",
+            "exec",
+            "create",
+            "rename",
+            "deleteextattr",
+            "gatekeeper_user_override",
+        ][..],
+    ] {
+        let xml = replace_args(ESLOGGER_TEMPLATE, &string_array(args));
+        assert!(
+            own_collector_daemon(&entry(&eslogger_path, &xml)),
+            "{args:?}"
+        );
+        let bin = crate::plist::binary_of(&xml);
+        assert!(
+            own_collector_daemon(&entry(&eslogger_path, &bin)),
+            "{args:?}"
+        );
+    }
+
+    // event-tidy: shipped copy, binary form, 1 GiB minimum, kept non-whole GiB, and exact ceiling.
+    let tidy_path = daemon_path(TIDY_PLIST);
+    assert!(own_collector_daemon(&entry(&tidy_path, TIDY_TEMPLATE)));
+    assert!(own_collector_daemon(&entry(
+        &tidy_path,
+        &crate::plist::binary_of(TIDY_TEMPLATE)
+    )));
+    let shipped = program_arguments(TIDY_TEMPLATE).unwrap();
+    for cap in ["1073741824", "1500000000", "3221225472", "1125899906842624"] {
+        let xml = replace_args(
+            TIDY_TEMPLATE,
+            &string_array(&[&shipped[0], &shipped[1], &shipped[2], cap]),
+        );
+        assert!(own_collector_daemon(&entry(&tidy_path, &xml)), "{cap}");
+        let bin = crate::plist::binary_of(&xml);
+        assert!(own_collector_daemon(&entry(&tidy_path, &bin)), "{cap}");
+    }
+}
+
+#[test]
+fn own_collector_daemons_reject_any_single_defect_across_all_three_files() {
+    let filter_path = daemon_path(FILTER_PLIST);
+    let filter_text = std::str::from_utf8(FILTER_TEMPLATE).unwrap();
+    for bad in [
+        // Extra key.
+        filter_text
+            .replace("</dict>", "<key>WatchPaths</key><array/></dict>")
+            .into_bytes(),
+        // Missing key.
+        filter_text
+            .replace("<key>Umask</key>\n\t<integer>63</integer>", "")
+            .into_bytes(),
+        // Changed program.
+        filter_text
+            .replace("immunity-event-filter", "other-program")
+            .into_bytes(),
+        // Extra argument.
+        filter_text
+            .replace("</array>", "<string>--extra</string></array>")
+            .into_bytes(),
+        // Different value type (integer instead of bool).
+        filter_text
+            .replace("<true/>", "<integer>1</integer>")
+            .into_bytes(),
+        // Unparsable bytes and non-dictionary root.
+        b"not a plist".to_vec(),
+        b"<plist version=\"1.0\"><array/></plist>".to_vec(),
+    ] {
+        assert!(!own_collector_daemon(&entry(&filter_path, &bad)));
+    }
+
+    let eslogger_path = daemon_path(PLIST);
+    let eslogger_text = std::str::from_utf8(ESLOGGER_TEMPLATE).unwrap();
+    let eslogger_cases: Vec<Vec<u8>> = vec![
+        // Extra key.
+        eslogger_text
+            .replace("</dict>", "<key>RunAtLoad</key><true/></dict>")
+            .into_bytes(),
+        // Missing key.
+        eslogger_text
+            .replace("<key>Umask</key>\n\t<integer>63</integer>", "")
+            .into_bytes(),
+        // Missing ProgramArguments.
+        replace_args(ESLOGGER_TEMPLATE, "")
+            .into_iter()
+            .collect::<Vec<u8>>(),
+        // ProgramArguments not an array.
+        replace_args(ESLOGGER_TEMPLATE, "<string>/usr/bin/eslogger</string>"),
+        // Non-string element in ProgramArguments.
+        replace_args(
+            ESLOGGER_TEMPLATE,
+            "<array><string>/usr/bin/eslogger</string><string>exec</string><string>create</string><string>rename</string><integer>1</integer></array>",
+        ),
+        // Changed program.
+        replace_args(
+            ESLOGGER_TEMPLATE,
+            &string_array(&["/tmp/eslogger", "exec", "create", "rename"]),
+        ),
+        // Missing required kind.
+        replace_args(
+            ESLOGGER_TEMPLATE,
+            &string_array(&["/usr/bin/eslogger", "exec", "create"]),
+        ),
+        // Required kinds out of order.
+        replace_args(
+            ESLOGGER_TEMPLATE,
+            &string_array(&["/usr/bin/eslogger", "create", "exec", "rename"]),
+        ),
+        // Kind not on the script's list.
+        replace_args(
+            ESLOGGER_TEMPLATE,
+            &string_array(&["/usr/bin/eslogger", "exec", "create", "rename", "unlink"]),
+        ),
+        // Extra non-kind argument.
+        replace_args(
+            ESLOGGER_TEMPLATE,
+            &string_array(&["/usr/bin/eslogger", "exec", "create", "rename", "--format"]),
+        ),
+        // Duplicate optional kind.
+        replace_args(
+            ESLOGGER_TEMPLATE,
+            &string_array(&[
+                "/usr/bin/eslogger",
+                "exec",
+                "create",
+                "rename",
+                "deleteextattr",
+                "deleteextattr",
+            ]),
+        ),
+        // Optional kinds out of order.
+        replace_args(
+            ESLOGGER_TEMPLATE,
+            &string_array(&[
+                "/usr/bin/eslogger",
+                "exec",
+                "create",
+                "rename",
+                "gatekeeper_user_override",
+                "deleteextattr",
+            ]),
+        ),
+        // Unparsable bytes.
+        b"not a plist".to_vec(),
+    ];
+    for bad in eslogger_cases {
+        assert!(!own_collector_daemon(&entry(&eslogger_path, &bad)));
+    }
+    // Explicitly remove ProgramArguments key + array cleanly.
+    let no_args = {
+        let start = eslogger_text.find("<key>ProgramArguments</key>").unwrap();
+        let end = eslogger_text.find("</array>").unwrap() + "</array>".len();
+        format!("{}{}", &eslogger_text[..start], &eslogger_text[end..])
+    };
+    assert!(!own_collector_daemon(&entry(
+        &eslogger_path,
+        no_args.as_bytes()
+    )));
+
+    let tidy_path = daemon_path(TIDY_PLIST);
+    let tidy_text = std::str::from_utf8(TIDY_TEMPLATE).unwrap();
+    let shipped = program_arguments(TIDY_TEMPLATE).unwrap();
+    let tidy_cases: Vec<Vec<u8>> = vec![
+        // Extra key.
+        tidy_text
+            .replace("</dict>", "<key>KeepAlive</key><true/></dict>")
+            .into_bytes(),
+        // Missing key.
+        tidy_text
+            .replace("<key>StartInterval</key>\n\t<integer>600</integer>", "")
+            .into_bytes(),
+        // Changed program (arg 0).
+        replace_args(
+            TIDY_TEMPLATE,
+            &string_array(&["/bin/sh", &shipped[1], &shipped[2], &shipped[3]]),
+        ),
+        // Changed script (arg 1).
+        replace_args(
+            TIDY_TEMPLATE,
+            &string_array(&[&shipped[0], "/tmp/evil.sh", &shipped[2], &shipped[3]]),
+        ),
+        // Changed log folder (arg 2).
+        replace_args(
+            TIDY_TEMPLATE,
+            &string_array(&[&shipped[0], &shipped[1], "/tmp/log", &shipped[3]]),
+        ),
+        // Extra 5th argument.
+        replace_args(
+            TIDY_TEMPLATE,
+            &string_array(&[&shipped[0], &shipped[1], &shipped[2], &shipped[3], "extra"]),
+        ),
+        // Missing 4th argument.
+        replace_args(
+            TIDY_TEMPLATE,
+            &string_array(&[&shipped[0], &shipped[1], &shipped[2]]),
+        ),
+        // Integer cap instead of string cap.
+        replace_args(
+            TIDY_TEMPLATE,
+            &format!(
+                "<array><string>{}</string><string>{}</string><string>{}</string><integer>2147483648</integer></array>",
+                shipped[0], shipped[1], shipped[2]
+            ),
+        ),
+        // Cap below 1 GiB.
+        replace_args(
+            TIDY_TEMPLATE,
+            &string_array(&[&shipped[0], &shipped[1], &shipped[2], "1073741823"]),
+        ),
+        // Cap above install's ceiling (CEILING_GIB * GIB + 1).
+        replace_args(
+            TIDY_TEMPLATE,
+            &string_array(&[&shipped[0], &shipped[1], &shipped[2], "1125899906842625"]),
+        ),
+        // Leading zero cap.
+        replace_args(
+            TIDY_TEMPLATE,
+            &string_array(&[&shipped[0], &shipped[1], &shipped[2], "02147483648"]),
+        ),
+        // Signed cap.
+        replace_args(
+            TIDY_TEMPLATE,
+            &string_array(&[&shipped[0], &shipped[1], &shipped[2], "+2147483648"]),
+        ),
+        // Unparsable bytes.
+        b"not a plist".to_vec(),
+    ];
+    for bad in tidy_cases {
+        assert!(!own_collector_daemon(&entry(&tidy_path, &bad)));
+    }
+}
+
+#[test]
+fn own_collector_daemons_reject_other_paths_links_parts_and_non_regular_files() {
+    // Same names in ~/Library/LaunchAgents and /Library/LaunchAgents are never quieted.
+    for (name, bytes) in [
+        ("ai.nuanu.immunity.core.eslogger.plist", ESLOGGER_TEMPLATE),
+        ("ai.nuanu.immunity.core.event-filter.plist", FILTER_TEMPLATE),
+        ("ai.nuanu.immunity.core.event-tidy.plist", TIDY_TEMPLATE),
+    ] {
+        assert!(!own_collector_daemon(&entry(
+            &format!("Library/LaunchAgents/{name}"),
+            bytes
+        )));
+        assert!(!own_collector_daemon(&entry(
+            &format!("/Library/LaunchAgents/{name}"),
+            bytes
+        )));
+    }
+    // Another daemon in /Library/LaunchDaemons with valid plist content is never quieted.
+    assert!(!own_collector_daemon(&entry(
+        "/Library/LaunchDaemons/org.example.other.plist",
+        FILTER_TEMPLATE
+    )));
+
+    let filter_path = daemon_path(FILTER_PLIST);
+    // Symbolic link, even pointing to exact content.
+    let mut linked = entry(&filter_path, FILTER_TEMPLATE);
+    linked.link = Some("/tmp/copy.plist".to_string());
+    assert!(!own_collector_daemon(&linked));
+
+    // Not a regular file's hash (e.g. Value or Special).
+    let mut non_hash = entry(&filter_path, FILTER_TEMPLATE);
+    non_hash.content = Content::Special("fifo");
+    assert!(!own_collector_daemon(&non_hash));
+
+    // Missing kept bytes (e.g. file over targets::KEPT or unreadable).
+    let mut no_bytes = entry(&filter_path, FILTER_TEMPLATE);
+    no_bytes.bytes = None;
+    assert!(!own_collector_daemon(&no_bytes));
+
+    // Part unit rather than whole file.
+    let mut part = entry(&filter_path, FILTER_TEMPLATE);
+    part.unit = Unit::part(&filter_path, "/Label");
+    assert!(!own_collector_daemon(&part));
+}
+
+#[test]
+fn collector_status_when_one_two_or_all_three_daemons_are_removed() {
+    // Sets up a Mac with a fresh full check, a live watcher and a running collector with all three
+    // launch daemons, then tests every non-empty subset of the three files being removed.
+    // Whenever eslogger.plist remains ({event-filter}, {event-tidy}, {event-filter, event-tidy}),
+    // status still reports event_level.state == Running and headline == Calm.
+    // Whenever eslogger.plist is gone, event_level.state becomes NotInstalled (not running), while
+    // headline still reports Calm because NotInstalled is a limit with fault == false.
+    let all_daemons = [
+        (PLIST, ESLOGGER_TEMPLATE),
+        (FILTER_PLIST, FILTER_TEMPLATE),
+        (TIDY_PLIST, TIDY_TEMPLATE),
+    ];
+    let mac = "machine:example-mac";
+    let now = crate::now_secs();
+
+    let status_after = |remove_mask: u8| {
+        let tag = format!("own-daemons-rm-{remove_mask}");
+        let dir = crate::common::Scratch::new(&tag);
+        let root = dir.join("sys");
+        let log = root.join(LOG);
+        let daemons = root.join("Library/LaunchDaemons");
+        std::fs::create_dir_all(&log).unwrap();
+        std::fs::create_dir_all(&daemons).unwrap();
+        for (rel, bytes) in all_daemons {
+            std::fs::write(root.join(rel), bytes).unwrap();
+        }
+        std::fs::write(
+            root.join(COLLECTS),
+            br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
+        )
+        .unwrap();
+        // A recent exec event so the collector reads as running.
+        let line = r#"{"schema_version":1,"version":10,"seq_num":1,"time":"2026-10-04T00:00:01Z","event":{"exec":{"target":{"executable":{"path":"/usr/bin/true"},"audit_token":{"pid":100,"pidversion":1,"euid":501,"ruid":501,"egid":20,"rgid":20},"start_time":"2026-10-04T00:00:01Z","ppid":1,"codesigning_flags":0,"signing_id":"com.apple.true","is_platform_binary":true},"args":["/usr/bin/true"],"script":null}}}"#;
+        std::fs::write(
+            log.join("exec-20261004T000000-20261004T000000.jsonl"),
+            format!("{line}\n"),
+        )
+        .unwrap();
+
+        let store_path = dir.join("store.db");
+        let mut conn = crate::store::open_or_make(&store_path).unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            crate::store::put_entity(&tx, mac).unwrap();
+            crate::store::journal_note(&tx, now - 10, "run-1", "run_started", "").unwrap();
+            // Fresh full coverage of watched places and a finished full check.
+            crate::store::put_coverage(
+                &tx,
+                &crate::store::Reading {
+                    reader: crate::watched::READER,
+                    scope: mac,
+                    kind: crate::watched::AUTOSTART_KIND,
+                    run_id: "run-1",
+                    at: now - 5,
+                    observed_at: now - 5,
+                },
+                "full",
+                None,
+                &crate::store::Gap::default(),
+            )
+            .unwrap();
+            // Fresh vulnerability feeds so only the event level affects status conditions.
+            let iso = crate::view::iso(now - 5);
+            for feed in crate::vulnerabilities::matched_feeds() {
+                tx.execute(
+                    "INSERT INTO feed_reading (source, at, outcome, run_id)
+                     VALUES (?1, ?2, 'read', 'run-1')",
+                    params![feed.source, now - 5],
+                )
+                .unwrap();
+                tx.execute(
+                    "INSERT INTO advisory (source, id, modified, kind, cvss, aliases, cwe_ids,
+                                           first_run, first_seen_at, written_run, written_at)
+                     VALUES (?1, 'INVENTED-0001', ?2, 'vulnerability', '[]', '[]', '[]',
+                             'run-1', ?3, 'run-1', ?3)",
+                    params![feed.source, iso, now - 5],
+                )
+                .unwrap();
+            }
+            read(&tx, "run-1", mac, &root, now - 5).unwrap();
+            // Mark the evaluator current so the live watcher's evaluator is not behind.
+            tx.execute(
+                "UPDATE event_level SET evaluator = 1, evaluator_at_end = 1, evaluator_at = ?1",
+                [now - 5],
+            )
+            .unwrap();
+            crate::store::journal_note(&tx, now - 5, "run-1", "run_finished", "").unwrap();
+            tx.commit().unwrap();
+        }
+        // A live watcher heartbeat so watcher_off is not a condition.
+        use std::os::unix::fs::FileExt;
+        let lock = crate::store::lock_watch(&dir).unwrap().unwrap();
+        let lock_body = format!("{}\nheartbeat 1 {}\nready\n", now - 5, root.display());
+        lock.write_all_at(lock_body.as_bytes(), 0).unwrap();
+
+        // Verify running + calm before removal.
+        let before_state = crate::status::state(&conn, &dir, now).unwrap();
+        let before =
+            crate::status::message(Some(&conn), Some(&before_state), false, &store_path, now)
+                .unwrap();
+        assert_eq!(
+            before.event_level.as_ref().unwrap().state,
+            CollectorState::Running as i32
+        );
+        assert!(before.conditions.is_empty(), "{:?}", before.conditions);
+        assert_eq!(before.headline, Headline::Calm as i32);
+
+        // Remove the chosen subset of the three launch daemons and run the next event reading.
+        for (bit, (rel, _)) in all_daemons.iter().enumerate() {
+            if remove_mask & (1 << bit) != 0 {
+                std::fs::remove_file(root.join(rel)).unwrap();
+            }
+        }
+        {
+            let tx = conn.transaction().unwrap();
+            read(&tx, "run-2", mac, &root, now).unwrap();
+            tx.commit().unwrap();
+        }
+        let after_state = crate::status::state(&conn, &dir, now).unwrap();
+        let after =
+            crate::status::message(Some(&conn), Some(&after_state), false, &store_path, now)
+                .unwrap();
+        drop(lock);
+        after
+    };
+
+    // Bit 0 = eslogger, bit 1 = event-filter, bit 2 = event-tidy.
+    for mask in 1u8..=7u8 {
+        let eslogger_gone = mask & 1 != 0;
+        let tidy_gone = mask & 4 != 0;
+        let msg = status_after(mask);
+        let level = msg.event_level.as_ref().unwrap();
+        assert!(
+            msg.conditions.is_empty(),
+            "mask {mask}: {:?}",
+            msg.conditions
+        );
+        assert_eq!(msg.headline, Headline::Calm as i32, "mask {mask}");
+        if eslogger_gone {
+            assert_eq!(
+                level.state,
+                CollectorState::NotInstalled as i32,
+                "mask {mask}"
+            );
+            assert!(
+                msg.not_covered
+                    .iter()
+                    .any(|u| u.id == crate::covered::EVENTS_OFF.id && !u.fault),
+                "mask {mask}: {:?}",
+                msg.not_covered
+            );
+        } else {
+            assert_eq!(level.state, CollectorState::Running as i32, "mask {mask}");
+            if tidy_gone {
+                assert_eq!(level.log_cap_bytes, None, "mask {mask}");
+                assert_eq!(
+                    level.log_cap_reason_text.as_deref(),
+                    Some(NO_TIDY),
+                    "mask {mask}"
+                );
+            } else {
+                assert_eq!(level.log_cap_bytes, Some(2 << 30), "mask {mask}");
+                assert_eq!(level.log_cap_reason_text, None, "mask {mask}");
+            }
+        }
+    }
+}
