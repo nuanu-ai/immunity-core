@@ -22,8 +22,8 @@ pub const FORMAT_VERSION: &str = "14";
 mod latest;
 pub(crate) mod migrate;
 pub(crate) mod reset;
-pub use latest::{Latest, latest_coverage};
-pub(crate) use latest::{lacks_of, latest_all, latest_id_of, latest_reading_of};
+pub use latest::{Latest, latest_coverage, this_machine};
+pub(crate) use latest::{WATCHED_READER, lacks_of, latest_all, latest_id_of, latest_reading_of};
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -2172,7 +2172,7 @@ pub fn set_raw(
 pub fn this_mac(tx: &Connection, name: &str) -> rusqlite::Result<String> {
     let id = match held_mac(tx)? {
         Some((id, _)) => id,
-        None => crate::covered::this_machine(tx)?.unwrap_or_else(|| format!("machine:{name}")),
+        None => this_machine(tx)?.unwrap_or_else(|| format!("machine:{name}")),
     };
     tx.execute(
         "INSERT INTO meta (key, value) VALUES ('machine', ?1), ('machine_name', ?2)

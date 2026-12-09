@@ -3775,9 +3775,12 @@ fn a_watched_place_linked_into_documents_is_neither_entered_nor_subscribed_to_an
 }
 
 #[test]
-fn a_folder_only_a_program_a_startup_item_runs_led_into_stays_named_after_a_watchers_reading() {
+fn a_folder_only_a_program_a_startup_item_runs_led_into_stays_named_after_a_watchers_reading_until_a_check_no_longer_meets_it()
+ {
     // A watcher reads no program a startup item runs, so its reading of every place never
-    // takes back a folder macOS asks permission for that only such a program led into.
+    // takes back a folder macOS asks permission for that only such a program led into. What it
+    // keeps is what the latest reading named, so once a check no longer meets the folder, a
+    // watcher's reading does not bring it back.
     let mac = Mac::new("target-guarded");
     mac.put("Documents/runner", "#!/bin/sh\n");
     let linked = mac.sys().join("usr/local/bin/runner");
@@ -3801,10 +3804,12 @@ fn a_folder_only_a_program_a_startup_item_runs_led_into_stays_named_after_a_watc
     // A check reads the programs again and says what it met, which is no such folder now.
     std::fs::remove_file(&linked).unwrap();
     mac.run();
-    assert_eq!(
-        mac.rows(&said.replace("completeness || '|' || reason", "completeness")),
-        ["full"]
-    );
+    let full = said.replace("completeness || '|' || reason", "completeness");
+    assert_eq!(mac.rows(&full), ["full"]);
+    let mut w = mac.watch();
+    w.next("read");
+    assert!(w.stop().success());
+    assert_eq!(mac.rows(&full), ["full"]);
 }
 
 #[test]

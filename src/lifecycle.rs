@@ -147,16 +147,15 @@ pub const NO_LONGER_READ: &str = "no longer read by this version: ";
 pub fn retire(tx: &Transaction, r: &Reading, why: &str) -> rusqlite::Result<(usize, usize)> {
     let reason = format!("{NO_LONGER_READ}{why}");
     let scopes: Vec<String> = tx
-        .prepare(
+        .prepare(&format!(
             "SELECT scope FROM assertion WHERE layer = 'live' AND reader = ?1 AND kind = ?2
              UNION
              SELECT c.scope FROM coverage c
-             WHERE c.reader = ?1 AND c.kind = ?2
-               AND c.id = (SELECT MAX(id) FROM coverage
-                           WHERE reader = c.reader AND scope = c.scope AND kind = c.kind)
+             WHERE {}
                AND NOT (c.completeness = 'none' AND c.reason IS ?3)
              ORDER BY 1",
-        )?
+            crate::store::latest_reading_of("c", "?1", "?2")
+        ))?
         .query_map(params![r.reader, r.kind, reason], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let mut closed = 0;

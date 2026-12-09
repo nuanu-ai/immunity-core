@@ -3892,12 +3892,12 @@ fn carry_failed(
     outside: impl Fn(&str) -> bool,
 ) -> rusqlite::Result<bool> {
     let failed: Vec<(String, Option<i32>, Option<String>)> = tx
-        .prepare(
+        .prepare(&format!(
             "SELECT path, errno, said FROM coverage_unread
-             WHERE coverage = (SELECT MAX(id) FROM coverage WHERE reader = ?1 AND scope = ?2
-                                 AND kind = ?3)
+             WHERE coverage = {}
                AND cause = 'failed' AND path IS NOT NULL",
-        )?
+            store::latest_id_of("?1", "?2", "?3")
+        ))?
         .query_map(
             rusqlite::params![reading.reader, reading.scope, reading.kind],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -4115,7 +4115,8 @@ fn read_agent_folders(
 }
 
 /// `not_looked_into` for a reader that seldom meets a guarded folder: written when it did,
-/// and once more when it no longer does, so that what the latest run did is what is said.
+/// and once more when it no longer does, so that what the latest run did is what is said. Only
+/// the reader's latest reading of this machine counts, the one this writes over.
 fn not_looked_into_when_met(
     run: &mut Run,
     reader: &'static str,
@@ -4123,10 +4124,11 @@ fn not_looked_into_when_met(
     home: &Path,
 ) -> rusqlite::Result<()> {
     let held: bool = run.tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM coverage c WHERE c.reader = ?1 AND c.kind = ?2
-           AND c.id = (SELECT MAX(l.id) FROM coverage l WHERE l.reader = ?1 AND l.kind = ?2)
-           AND c.completeness != 'full')",
-        rusqlite::params![reader, guarded::KIND],
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM coverage WHERE id = {} AND completeness != 'full')",
+            store::latest_id_of("?1", "?2", "?3")
+        ),
+        rusqlite::params![reader, run.machine, guarded::KIND],
         |r| r.get(0),
     )?;
     if folders.is_empty() && !held {
@@ -5247,10 +5249,9 @@ fn read_watched(
     // check reads the programs again.
     if only.is_none() {
         if targets.is_none() {
-            let latest =
-                "SELECT MAX(id) FROM coverage WHERE reader = ?1 AND scope = ?2 AND kind = ?3";
+            let latest = format!("SELECT {}", store::latest_id_of("?1", "?2", "?3"));
             let named = [watched::READER, machine.as_str(), guarded::KIND];
-            let latest: Option<i64> = run.tx.query_row(latest, named, |r| r.get(0))?;
+            let latest: Option<i64> = run.tx.query_row(&latest, named, |r| r.get(0))?;
             let rows = store::unread_of(run.tx, &Vec::from_iter(latest))?;
             let paths = rows.into_iter().flatten().filter_map(|u| u.path);
             guarded.extend(paths.map(|path| args.home.join(path)));
@@ -6838,6 +6839,92 @@ mod tests {
             .unwrap();
         let docs = "~/Documents";
         assert_eq!(folders, format!("not looked into: {docs}, {docs}, {docs}"));
+    }
+
+    #[test]
+    fn whether_the_folders_macos_asks_permission_for_are_said_again_rests_on_this_machines_own_latest_reading()
+     {
+        // A reader that seldom meets such a folder writes its reading again when it met one or
+        // when its latest reading of this machine named one. A reading of the same reader and
+        // kind under another machine, newer or not, decides nothing about this one.
+        let dir = crate::common::Scratch::new("guarded-this-machine");
+        let home = dir.join("home");
+        let folder = home.join("Documents");
+        let mut conn = store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let (mac, other) = ("machine:mac", "machine:other");
+        for machine in [mac, other] {
+            store::put_entity(&tx, machine).unwrap();
+        }
+        let reader = lockfiles::READER;
+        let write = |machine: &str, run_id: &str, folders: &[PathBuf], when_met: bool| {
+            let mut run = Run {
+                tx: &tx,
+                home: &dir,
+                run_id,
+                at: 1,
+                machine,
+                notes: Vec::new(),
+                readers: 0,
+                settle: Settle::default(),
+            };
+            if when_met {
+                not_looked_into_when_met(&mut run, reader, folders, &home).unwrap();
+            } else {
+                not_looked_into(&mut run, reader, folders, &home).unwrap();
+            }
+        };
+        let latest_of_mac = || -> (String, String) {
+            tx.query_row(
+                "SELECT run_id, completeness FROM coverage
+                 WHERE reader = ?1 AND scope = ?2 AND kind = ?3 ORDER BY id DESC LIMIT 1",
+                [reader, mac, guarded::KIND],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+
+        // This Mac's latest reading named a folder; another machine's newer one named none.
+        write(mac, "run-1", std::slice::from_ref(&folder), false);
+        write(other, "run-2", &[], false);
+        write(mac, "run-3", &[], true);
+        assert_eq!(latest_of_mac(), ("run-3".into(), "full".into()));
+
+        // Another machine's newer reading names a folder; this Mac's named none.
+        write(other, "run-4", std::slice::from_ref(&folder), false);
+        write(mac, "run-5", &[], true);
+        assert_eq!(latest_of_mac(), ("run-3".into(), "full".into()));
+    }
+
+    #[test]
+    fn what_a_reading_did_not_look_at_carries_the_failures_of_its_latest_reading_alone() {
+        // An earlier reading failed to read `a` and the latest one failed to read `b`. A
+        // reading that looks at neither carries `b` alone.
+        let dir = crate::common::Scratch::new("carry-failed-latest");
+        let mut conn = store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        store::put_entity(&tx, "machine:mac").unwrap();
+        let reading = Reading {
+            reader: checkouts::READER,
+            scope: "machine:mac",
+            kind: checkouts::KIND,
+            run_id: "run-1",
+            at: 1,
+            observed_at: 1,
+        };
+        for failed in ["a", "b"] {
+            let mut look = look::Look::default();
+            look.not_looked_at(Unit::whole(failed), Some(13), "invented".to_string());
+            let gap = Gap {
+                not_read: look.not_read_rows(),
+                ..Gap::of(Cause::Failed)
+            };
+            store::put_coverage(&tx, &reading, "partial", Some("invented"), &gap).unwrap();
+        }
+        let mut look = look::Look::default();
+        assert!(carry_failed(&tx, &reading, &mut look, |_| true).unwrap());
+        let carried: Vec<&str> = look.not_read().map(|u| u.unit.path.as_str()).collect();
+        assert_eq!(carried, ["b"]);
     }
 
     #[test]
