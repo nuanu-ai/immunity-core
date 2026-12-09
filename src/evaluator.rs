@@ -723,7 +723,14 @@ mod tests {
         let mut conn = store::open(&store).unwrap();
         let tx = conn.transaction().unwrap();
         store::put_entity(&tx, "machine:mac").unwrap();
-        events::read(&tx, "events-1", "machine:mac", &root, crate::now_secs()).unwrap();
+        events::read(
+            &tx,
+            "events-1",
+            "machine:mac",
+            &root,
+            crate::figures::now_secs(),
+        )
+        .unwrap();
         tx.commit().unwrap();
         let line = HIGH.replace("password", "nothing");
         let n = events::BATCH_BUDGET as usize / line.len() + 100;
@@ -1070,7 +1077,7 @@ mod tests {
         // Seed a finished check and current feeds so `immunity status` starts calm and any change
         // to `InPart` / `Evaluator` comes solely from the evaluator falling behind.
         {
-            let now = crate::now_secs();
+            let now = crate::figures::now_secs();
             let modified = crate::figures::iso(now);
             let mut conn = store::open(&store).unwrap();
             let tx = conn.transaction().unwrap();
@@ -1104,7 +1111,7 @@ mod tests {
             dir.join(store::WATCH_LOCK),
             format!(
                 "{}\nheartbeat {} {}\nready",
-                crate::now_secs(),
+                crate::figures::now_secs(),
                 e.id(),
                 root.display()
             ),
@@ -1159,7 +1166,7 @@ mod tests {
 
         // While it waits on the backoff delay with unread lines, both `immunity status` and
         // `immunity matches` report the evaluator as behind (`not_advancing`), never current.
-        let late = crate::now_secs() + 10;
+        let late = crate::figures::now_secs() + 10;
         let status = crate::status_answer(&store, late).unwrap();
         let level = status.event_level.as_ref().unwrap();
         assert_eq!(

@@ -11,11 +11,12 @@
 //! ends in `_text`, shown as the terminal shows it and cut to `TEXT_CAP` characters. Every
 //! other string is a closed literal of the store or a sentence of the program's own.
 
+use crate::beyond::{self, ServerCounts};
 use crate::covered::Latest;
 use crate::figures;
 use crate::store::{self, Totals};
 use crate::view;
-use crate::{ServerCounts, covered, findings, resolver, servers, threats, watched};
+use crate::{covered, findings, resolver, servers, threats, watched};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -129,6 +130,25 @@ pub fn latest_finished(conn: &Connection) -> rusqlite::Result<Option<RunMark>> {
 /// what the event level counts since.
 pub fn latest_check(conn: &Connection) -> rusqlite::Result<Option<RunMark>> {
     latest_of(conn, FULL_CHECKS)
+}
+
+/// Whether the latest check that started holds the store now: its own lock is held
+/// (`osv::check_in_progress`) and its noted stage is one from `packages` to `saving`, during
+/// which it holds the run lock (also while it tidies after commit, before its locks drop).
+/// During `downloading`, or with no readable stage, it does not hold the store.
+pub fn check_holds_store(conn: &Connection, home: &Path) -> rusqlite::Result<bool> {
+    let latest: Option<String> = conn
+        .query_row(
+            "SELECT run_id FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(latest.is_some_and(|id| {
+        crate::osv::check_in_progress(home, &id).unwrap_or(false)
+            && crate::osv::check_stage(home, &id, false)
+                .is_some_and(|(stage, _)| stage != crate::contract::v1::CheckStage::Downloading)
+    }))
 }
 
 /// The latest run of the `run_finished` entries `finished` selects.
@@ -333,7 +353,7 @@ pub(crate) fn summary_with(
             |r| r.get(0),
         )?,
         totals: store::totals(conn, &run.id, cache.groups, cache.latest)?,
-        servers: crate::server_counts(conn, &machine, &skip, cache.groups, cache.standing)?,
+        servers: beyond::server_counts(conn, &machine, &skip, cache.groups, cache.standing)?,
         since: since(conn, &run.id, &base)?,
         set_aside: crate::lifecycle::set_aside(conn, &run.id, None)?,
         watched: watched_summary(conn, &run.id, &changes, cache.presence_only)?,
@@ -1011,10 +1031,10 @@ pub(crate) fn n<T: TryInto<u64>>(x: T) -> u64 {
 /// launchd. `None` for any other store, and when the place cannot be read or holds something
 /// other than a file.
 fn login_job_installed(store: &Path) -> Option<bool> {
-    if crate::default_store().ok()? != store {
+    if store::default_store().ok()? != store {
         return None;
     }
-    let plist = crate::user_home()
+    let plist = store::user_home()
         .ok()?
         .join("Library/LaunchAgents")
         .join(format!("{}.plist", crate::service::LABEL));
@@ -1042,7 +1062,7 @@ pub fn message(
     // The state's one reading of the watcher's lock file; without a store, a reading of its own.
     let watcher = match state {
         Some(st) => &st.watcher,
-        None => &crate::watcher::Lock::read(&crate::home(path)),
+        None => &crate::watcher::Lock::read(&store::home(path)),
     };
     let mut out = v1::Status {
         format: CONTRACT_FORMAT,

@@ -372,7 +372,7 @@ fn collector_status_when_one_two_or_all_three_daemons_are_removed() {
         (TIDY_PLIST, TIDY_TEMPLATE),
     ];
     let mac = "machine:example-mac";
-    let now = crate::now_secs();
+    let now = crate::figures::now_secs();
 
     let status_after = |remove_mask: u8| {
         let tag = format!("own-daemons-rm-{remove_mask}");

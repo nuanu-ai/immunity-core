@@ -15,6 +15,12 @@
 use crate::contract::v1;
 use std::error::Error;
 
+/// Misuse of the command line.
+pub const EXIT_USAGE: u8 = 2;
+/// The store is there and cannot be read.
+pub const EXIT_STORE: u8 = 3;
+/// Another run holds the store.
+pub const EXIT_RUN_IN_PROGRESS: u8 = 4;
 /// Another watcher holds the store.
 pub const EXIT_WATCHING: u8 = 5;
 
@@ -300,8 +306,8 @@ impl Outcome {
     pub fn exit(&self) -> u8 {
         match self.kind {
             Kind::Skip if self.code == Code::WatchRunning => EXIT_WATCHING,
-            Kind::Skip => crate::EXIT_RUN_IN_PROGRESS,
-            Kind::Refusal | Kind::StoreFailed => crate::EXIT_STORE,
+            Kind::Skip => EXIT_RUN_IN_PROGRESS,
+            Kind::Refusal | Kind::StoreFailed => EXIT_STORE,
             Kind::Failed => 1,
         }
     }

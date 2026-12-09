@@ -10,8 +10,9 @@
 //! reader checks it first. Every failure of the seven commands goes through `fail`.
 
 use crate::contract::v1;
+use crate::outcome::EXIT_STORE;
 use crate::screen::Screen;
-use crate::{EXIT_STORE, known, text};
+use crate::{known, text};
 use prost::Message;
 use std::io::Write;
 use std::process::ExitCode;
@@ -75,7 +76,9 @@ impl Options {
     }
 
     pub fn store(&self) -> Result<std::path::PathBuf, String> {
-        self.store.clone().map_or_else(crate::default_store, Ok)
+        self.store
+            .clone()
+            .map_or_else(crate::store::default_store, Ok)
     }
 
     /// Whether `--store` was given, for a command that reads no store and refuses it.

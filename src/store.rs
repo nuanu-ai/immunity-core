@@ -19,6 +19,30 @@ use std::time::{Duration, Instant};
 /// any other format is refused and left as it is.
 pub const FORMAT_VERSION: &str = "14";
 
+/// The store's folder inside the home folder, where every default path points.
+pub const STORE_FOLDER: &str = "Library/Application Support/ai.nuanu.immunity.core";
+/// The default store's name in `STORE_FOLDER`.
+pub const STORE_FILE: &str = "store.db";
+
+pub fn user_home() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME is not set".to_string())
+}
+
+pub fn default_store() -> Result<PathBuf, String> {
+    Ok(user_home()?.join(STORE_FOLDER).join(STORE_FILE))
+}
+
+/// The store's folder: raw input and the view live next to the store.
+pub fn home(store: &Path) -> PathBuf {
+    match store.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
 mod latest;
 pub(crate) mod migrate;
 pub(crate) mod reset;
@@ -789,7 +813,7 @@ fn no_orphan_wal(path: &Path) -> Res<()> {
 /// by a store moved or deleted without it, and SQLite would read it as part of the new store,
 /// so nothing is made there, nor where a rollback journal stands (`no_journal`).
 fn make(path: &Path) -> Res<()> {
-    make_at(path, crate::now_secs())
+    make_at(path, crate::figures::now_secs())
 }
 
 fn make_at(path: &Path, at: i64) -> Res<()> {
@@ -1623,7 +1647,7 @@ fn lock_run_waiting_with(
     plan: &migrate::Plan,
 ) -> Result<Option<File>, Outcome> {
     ready(path, plan)?;
-    lock_folder_waiting(&crate::home(path), wait).map_err(|e| crate::outcome::of(&e))
+    lock_folder_waiting(&home(path), wait).map_err(|e| crate::outcome::of(&e))
 }
 
 // --- End of the watcher's lock. ---

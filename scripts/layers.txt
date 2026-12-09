@@ -40,9 +40,8 @@ layer commands: background evaluator machine main program project service watch
 
 # The uses of a layer above that existed when the rule was made, as
 # `up <module> <uses> <places>`.
-up answer main 3
+up answer main 1
 up answer text 1
-up covered main 1
 up covered pages 1
 up covered project 2
 up events service 1
@@ -55,15 +54,11 @@ up integrity events 1
 up integrity findings 2
 up integrity known 2
 up integrity matches 2
-up known main 2
 up known text 1
-up look main 3
 up matches lists 1
-up matches main 7
+up matches main 3
 up osv background 1
 up outcome answer 1
-up outcome main 2
-up overview main 1
 up owner machine 2
 up plist watched 1
 up processes findings 2
@@ -73,7 +68,6 @@ up screen view 1
 up secrets view 4
 up sigma known 1
 up sigma matches 2
-up status main 5
 up status service 2
 up status view 1
 up store agent_folders 1
@@ -82,7 +76,6 @@ up store baseline 5
 up store events 4
 up store findings 4
 up store guarded 1
-up store main 6
 up store osv 1
 up store processes 3
 up store tailnet 1
@@ -90,13 +83,11 @@ up store verdict 1
 up store vulnerabilities 1
 up store watch 2
 up store watched 1
-up text main 1
 up verdict answer 2
 up verdict covered 1
 up verdict known 1
-up verdict main 3
+up verdict main 2
 up verdict matches 1
 up vulnerabilities covered 10
 up vulnerabilities known 1
-up vulnerabilities main 1
 up vulnerabilities status 1

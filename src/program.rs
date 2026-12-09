@@ -86,7 +86,7 @@ pub fn parse(
         store: options.store()?,
         form: options.form(),
         asked,
-        home: crate::user_home()?,
+        home: crate::store::user_home()?,
     })
 }
 
@@ -452,7 +452,7 @@ fn at_place(
     let unread = if inside > 0 {
         format!(
             "this folder is not a program the store knows, and it holds {}: ask about one of them by its id or its path",
-            crate::things(inside as i64, "program", "programs")
+            crate::figures::counted(inside as i64, "program", "programs")
         )
     } else {
         NOT_OPENED.to_string()
