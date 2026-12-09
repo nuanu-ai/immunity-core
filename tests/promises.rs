@@ -5196,6 +5196,136 @@ fn a_folder_macos_asks_permission_for_is_never_entered_through_a_link_and_what_w
 }
 
 #[test]
+fn the_mac_itself_is_never_a_place_whose_lockfiles_were_not_read_only_its_projects_are() {
+    // The lockfiles reader also writes, under the Mac's own scope, its reading of the folders
+    // macOS asks permission for that it did not enter. That reading says nothing of a project's
+    // lockfiles: taken for one, the Mac would be listed as a project whose lockfiles were not
+    // read, and every record would be "not known" there, on a Mac whose projects were all read.
+    let a = Agents::new("guarded-not-a-project");
+    osv_npm(&a.home, &["MAL-2021-1"]);
+    let shop = checkout(&a.home, "dev/shop");
+    put(&shop, "package-lock.json", PACKAGE_LOCK);
+    // A worktree whose git folder is in Documents: its commit is not looked up there.
+    let repo = checkout(&a.home, "Documents/repo");
+    put(
+        &repo,
+        ".git/worktrees/tree/HEAD",
+        "0123456789abcdef0123456789abcdef01234567\n",
+    );
+    let tree = a.home.join("dev/tree");
+    put(
+        &tree,
+        ".git",
+        &format!(
+            "gitdir: {}/Documents/repo/.git/worktrees/tree\n",
+            a.home.display()
+        ),
+    );
+    put(&tree, "package-lock.json", PACKAGE_LOCK);
+    let store = a.store();
+    let guarded = || {
+        rows(
+            &store,
+            "SELECT completeness || '|' || ifnull(reason, 'NULL') || '|' || run_id FROM coverage
+             WHERE reader = 'lockfiles' AND kind = 'folders macOS asks permission for'
+             ORDER BY id DESC LIMIT 1",
+        )
+    };
+    let latest_run = || {
+        rows(
+            &store,
+            "SELECT run_id FROM coverage WHERE reader = 'lockfiles' ORDER BY id DESC LIMIT 1",
+        )
+    };
+    // What the contract answers of the places not read: each place, the totals of the list and
+    // of the status, and the projects every record's answers are given for.
+    let unread = || {
+        let list: serde_json::Value = serde_json::from_str(&ok(immunity_cmd(&a.home)
+            .args(["vulnerabilities", "--json", "--store"])
+            .arg(&store)))
+        .unwrap();
+        let one: serde_json::Value = serde_json::from_str(&ok(immunity_cmd(&a.home)
+            .args(["vulnerability", "MAL-2021-1", "--json", "--store"])
+            .arg(&store)))
+        .unwrap();
+        let totals = &status_json(&store)["vulnerabilities"];
+        let places: Vec<String> = (list["unread"]["items"].as_array().unwrap().iter())
+            .map(|p| {
+                format!(
+                    "{} {} {} {}",
+                    p["project_text"].as_str().unwrap(),
+                    p["ecosystem"].as_str().unwrap(),
+                    p["lockfiles"].as_str().unwrap(),
+                    p["why_text"].as_str().unwrap_or("-")
+                )
+            })
+            .collect();
+        let answered: Vec<String> = (one["records"][0]["answers"].as_array().unwrap().iter())
+            .map(|a| {
+                format!(
+                    "{} {}",
+                    a["project_text"].as_str().unwrap(),
+                    a["answer"].as_str().unwrap()
+                )
+            })
+            .collect();
+        (
+            places,
+            [
+                &list["unread"]["total"],
+                &list["totals"]["places_not_read"],
+                &list["totals"]["projects_not_read"],
+                &totals["places_not_read"],
+                &totals["projects_not_read"],
+            ]
+            .map(|n| n.as_u64().unwrap()),
+            answered,
+        )
+    };
+    // The record is answered for the two projects and for nothing else.
+    let both_read = ["~/dev/shop not_affected", "~/dev/tree not_affected"];
+
+    // The check that met the folder: the reading of it is `none`, and no place is the Mac.
+    a.run();
+    let met = guarded();
+    assert!(
+        met[0].starts_with("none|not looked into: ~/Documents|"),
+        "{met:?}"
+    );
+    let (places, counts, answered) = unread();
+    assert_eq!(places, Vec::<String>::new());
+    assert_eq!(counts, [0; 5]);
+    assert_eq!(answered, both_read);
+
+    // The next check meets no such folder and says so once, in full.
+    std::fs::remove_file(tree.join(".git")).unwrap();
+    checkout(&a.home, "dev/tree");
+    a.run();
+    let cleared = guarded();
+    assert!(cleared[0].starts_with("full|NULL|"), "{cleared:?}");
+    let (places, counts, answered) = unread();
+    assert_eq!(places, Vec::<String>::new());
+    assert_eq!(counts, [0; 5]);
+    assert_eq!(answered, both_read);
+
+    // A later check writes nothing of the folders, so that reading is of an earlier check. The
+    // Mac is still no place; a project whose lockfiles this check could not open is one.
+    let shut = lock_mode(shop.clone());
+    a.run();
+    drop(shut);
+    assert_eq!(guarded(), cleared);
+    assert_ne!(latest_run(), [cleared[0].rsplit('|').next().unwrap()]);
+    let (places, counts, answered) = unread();
+    let why = "not_read its lockfiles were not read in the latest check";
+    assert_eq!(
+        places,
+        ["PyPI", "crates.io", "npm"].map(|e| format!("~/dev/shop {e} {why}"))
+    );
+    assert_eq!(counts, [3, 3, 1, 3, 1]);
+    assert_eq!(answered, ["~/dev/shop unknown", "~/dev/tree not_affected"]);
+}
+
+#[test]
 fn projects_kept_in_desktop_or_documents_are_said_not_looked_into_and_the_list_never_reads_as_all()
 {
     // The walk enters no folder macOS asks permission for, so a project kept in Documents is

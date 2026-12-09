@@ -681,18 +681,18 @@ type LockfileReading = (
     Vec<crate::store::Unread>,
 );
 
-/// The lockfiles reader's latest reading of each checkout that is still there.
+/// The lockfiles reader's latest reading of the lockfiles of each checkout that is still there.
 fn lockfile_readings(conn: &Connection) -> rusqlite::Result<Vec<LockfileReading>> {
     let readings: Vec<(i64, String, String, Option<String>, String)> = conn
         .prepare(&format!(
             "SELECT c.id, c.scope, c.completeness, c.reason, c.run_id FROM coverage c
-             WHERE c.reader = ?1
-               AND c.id = (SELECT MAX(l.id) FROM coverage l WHERE l.reader = c.reader AND l.scope = c.scope)
+             WHERE {}
                AND NOT {}
              ORDER BY c.scope",
+            crate::store::latest_reading_of("c", "?1", "?2"),
             crate::store::gone_entity("c.scope")
         ))?
-        .query_map([crate::lockfiles::READER], |r| {
+        .query_map([crate::lockfiles::READER, crate::lockfiles::KIND], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -2338,16 +2338,21 @@ pub fn unread_places(conn: &Connection) -> rusqlite::Result<Vec<UnreadPlace>> {
     let projects: Vec<(String, Option<String>, Option<String>)> = conn
         .prepare(&format!(
             "SELECT e.id, c.reason, c.run_id FROM entity e
-             LEFT JOIN coverage c ON c.id = (SELECT MAX(l.id) FROM coverage l
-                                             WHERE l.reader = ?2 AND l.scope = e.id)
+             LEFT JOIN coverage c ON c.id = {}
              WHERE e.type = ?1 AND NOT {}
                AND EXISTS (SELECT 1 FROM assertion a WHERE a.layer = 'live' AND a.subject = e.id)
              ORDER BY e.id",
+            crate::store::latest_id_of("?2", "e.id", "?3"),
             crate::store::gone_entity("e.id")
         ))?
-        .query_map([crate::checkouts::TYPE, crate::lockfiles::READER], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
+        .query_map(
+            [
+                crate::checkouts::TYPE,
+                crate::lockfiles::READER,
+                crate::lockfiles::KIND,
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
         .collect::<rusqlite::Result<_>>()?;
     for (checkout, reason, run) in projects {
         let none = reason.as_deref() == Some(crate::lockfiles::NONE_FOUND_NOTE);
@@ -2401,13 +2406,15 @@ const NO_ECOSYSTEM: &str = "none";
 fn not_full_readings(conn: &Connection) -> rusqlite::Result<Vec<(String, String, Option<String>)>> {
     conn.prepare(&format!(
         "SELECT c.scope, c.completeness, c.reason FROM coverage c
-         WHERE c.reader = ?1 AND c.completeness != 'full'
-           AND c.id = (SELECT MAX(l.id) FROM coverage l WHERE l.reader = c.reader AND l.scope = c.scope)
+         WHERE {} AND c.completeness != 'full'
            AND NOT {}
          ORDER BY c.scope",
+        crate::store::latest_reading_of("c", "?1", "?2"),
         crate::store::gone_entity("c.scope")
     ))?
-    .query_map([crate::lockfiles::READER], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+    .query_map([crate::lockfiles::READER, crate::lockfiles::KIND], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?
     .collect()
 }
 /// Why a project with no lockfile is not compared.
@@ -2451,14 +2458,18 @@ fn no_reader_places(
     let rows: Vec<(String, String)> = conn
         .prepare(&format!(
             "SELECT c.scope, l.name FROM coverage c JOIN coverage_lack l ON l.coverage = c.id
-             WHERE c.reader = ?1 AND l.what = ?2 AND l.name IS NOT NULL
-               AND c.id = (SELECT MAX(o.id) FROM coverage o WHERE o.reader = c.reader AND o.scope = c.scope)
+             WHERE {} AND l.what = ?2 AND l.name IS NOT NULL
                AND NOT {}
              ORDER BY c.scope, l.name",
+            crate::store::latest_reading_of("c", "?1", "?3"),
             crate::store::gone_entity("c.scope")
         ))?
         .query_map(
-            [crate::lockfiles::READER, crate::lockfiles::LOCKFILE_KIND],
+            [
+                crate::lockfiles::READER,
+                crate::lockfiles::LOCKFILE_KIND,
+                crate::lockfiles::KIND,
+            ],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?
         .collect::<rusqlite::Result<_>>()?;
