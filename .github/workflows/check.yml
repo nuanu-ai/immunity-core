@@ -1,8 +1,9 @@
 # Every change reaches main through a pull request that passed ./check here.
 #
 # ./check runs in three parts side by side, each a part of ./check called by name: `lint`
-# and the two halves of the test binaries, `tests 1/2` and `tests 2/2`. Run one after another
-# they took about ten minutes on this runner; the slowest part takes about four and a half.
+# and the two halves of the test binaries, `tests 1/2` and `tests 2/2`, dealt by the seconds
+# recorded in scripts/test-times.txt. Run one after another they take about thirteen minutes
+# on this runner; the slowest part takes about seven.
 # Runner minutes cost a public repository nothing. The job named `check`, which the branch
 # protection of main requires, succeeds only when every part did.
 #
