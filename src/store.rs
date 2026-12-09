@@ -2104,6 +2104,33 @@ pub fn read_full_before(
     )
 }
 
+/// Whether this reader made a reading before the run `run_id`, of any scope, kind and
+/// completeness, `none` included: a reader that tried and read nothing has still read. Before
+/// means earlier in the order rows are written in: a row of the reader counts when its id is
+/// lower than that of the first row the run wrote, of any reader, so a row that a later run or a
+/// watcher wrote never counts. Runs and watchers write their rows under the run lock, one after
+/// another, so no other run's row lies between the run's first and last row. Only rows the store
+/// still holds are seen: a reader that replaces its rows, as the sample and the event level do,
+/// is not asked about here.
+///
+/// A run that wrote no row at all has no place in that order. Then every reading of the reader
+/// counts as before it, so that a reading written after the run is never taken for its first.
+///
+/// The reader's first row is looked up kind by kind, one step in the index on reader and kind
+/// for each kind the store knows, so the answer costs the same however many readings came after.
+pub fn read_before_run(conn: &Connection, reader: &str, run_id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "WITH start AS (SELECT MIN(id) AS id FROM coverage WHERE run_id = ?2),
+              first AS (SELECT MIN((SELECT MIN(c.id) FROM coverage c
+                                    WHERE c.reader = ?1 AND c.kind = k.name)) AS id
+                        FROM coverage_kind k)
+         SELECT first.id IS NOT NULL AND (start.id IS NULL OR first.id < start.id)
+         FROM start, first",
+        params![reader, run_id],
+        |r| r.get(0),
+    )
+}
+
 /// Whether this reader ever made a reading.
 pub fn read_any(conn: &Connection, reader: &str) -> rusqlite::Result<bool> {
     conn.query_row(
@@ -3215,6 +3242,90 @@ pub(crate) mod tests {
                 ("brew".to_string(), at(1), at(6))
             ]
         );
+    }
+
+    #[test]
+    fn a_reading_written_after_a_run_never_makes_the_runs_reading_not_the_first() {
+        // The status reports the latest full check; a watcher or a later check that read after
+        // it has not read before it.
+        let mut k = Kept::new("before-run-later");
+        let check = k.run(true, &[("watched-places", MAC, PROFILES, FULL)]);
+        let watcher = k.run(false, &[("watched-places", MAC, PROFILES, FULL)]);
+        let next = k.run(true, &[("watched-places", MAC, PROFILES, FULL)]);
+        let before = |run: &str| read_before_run(&k.conn, "watched-places", run).unwrap();
+        assert!(!before(&check));
+        assert!(before(&watcher));
+        assert!(before(&next));
+        // The same of a run that read other things only: its place is its own first row.
+        let mut k = Kept::new("before-run-later-other");
+        let check = k.run(true, &[("brew", MAC, BREW, FULL)]);
+        k.run(false, &[("watched-places", MAC, PROFILES, FULL)]);
+        assert!(!read_before_run(&k.conn, "watched-places", &check).unwrap());
+    }
+
+    #[test]
+    fn an_earlier_reading_of_the_reader_of_any_completeness_and_kind_is_a_reading_before() {
+        // A reader that tried and read nothing has still read, as the baseline counts it.
+        for (full, said) in [
+            (true, FULL),
+            (true, partial("one file")),
+            (true, failed("not readable")),
+            (false, failed("not readable")),
+        ] {
+            let mut k = Kept::new("before-run-any");
+            k.run(full, &[("watched-places", MAC, BREW, said)]);
+            let run = k.run(true, &[("watched-places", MAC, PROFILES, FULL)]);
+            assert!(
+                read_before_run(&k.conn, "watched-places", &run).unwrap(),
+                "{}",
+                said.completeness
+            );
+        }
+    }
+
+    #[test]
+    fn another_readers_earlier_readings_are_no_reading_before_of_this_one() {
+        let mut k = Kept::new("before-run-other");
+        k.run(true, &[("brew", MAC, BREW, FULL)]);
+        let run = k.run(
+            true,
+            &[
+                ("brew", MAC, BREW, FULL),
+                ("watched-places", MAC, PROFILES, FULL),
+            ],
+        );
+        assert!(!read_before_run(&k.conn, "watched-places", &run).unwrap());
+        assert!(read_before_run(&k.conn, "brew", &run).unwrap());
+    }
+
+    #[test]
+    fn a_run_that_wrote_no_row_has_every_reading_of_the_reader_before_it() {
+        // Where the run has no place in the order of rows, no reading is taken for its first.
+        let mut k = Kept::new("before-run-none");
+        assert!(!read_before_run(&k.conn, "watched-places", "a run that wrote nothing").unwrap());
+        k.run(false, &[("watched-places", MAC, PROFILES, FULL)]);
+        assert!(read_before_run(&k.conn, "watched-places", "a run that wrote nothing").unwrap());
+        assert!(!read_before_run(&k.conn, "brew", "a run that wrote nothing").unwrap());
+    }
+
+    #[test]
+    fn folding_never_makes_a_later_runs_reading_the_first() {
+        // The fold keeps the first reading of each reader, scope and kind, and a run whose rows
+        // it took out wrote no row it could be placed by.
+        let mut k = Kept::new("before-run-folded");
+        let runs: Vec<String> = (0..(RUNS_KEPT + 4))
+            .map(|_| k.run(true, &[("watched-places", MAC, PROFILES, FULL)]))
+            .collect();
+        let answers = |k: &Kept| -> Vec<bool> {
+            runs.iter()
+                .map(|r| read_before_run(&k.conn, "watched-places", r).unwrap())
+                .collect()
+        };
+        let before = answers(&k);
+        assert!(k.fold() > 0);
+        assert_eq!(answers(&k), before);
+        assert_eq!(before.iter().filter(|b| !**b).count(), 1);
+        assert!(!before[0]);
     }
 
     #[test]

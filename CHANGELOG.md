@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Fixed
+
+- After a watcher has read, `immunity status` no longer reports the first reading of the watched places, made by the check it reports, as "0 new, 0 changed, 0 gone since the last reading". It says "first reading, kept as the baseline", with `watched.first_reading` true and no `since_last_reading`, until a later check compares with an earlier reading. Only a reading made before the reported check counts as an earlier one, for the watched places and for the integrity of installed software alike.
+
 ## 0.4.5 (2026-12-09)
 
 Tag `immunity-0.4.5`. Contract 1.58.0, store format 14. Everything since 2026-11-18.
