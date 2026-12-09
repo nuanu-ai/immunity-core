@@ -1305,11 +1305,7 @@ pub fn summary(conn: &Connection, run_id: &str) -> rusqlite::Result<Option<Summa
         readings.push(row?);
     }
     Ok(Some(Summary {
-        first: !conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM coverage WHERE reader = ?1 AND run_id != ?2)",
-            params![READER, run_id],
-            |r| r.get(0),
-        )?,
+        first: !crate::store::read_before_run(conn, READER, run_id)?,
         bundles,
         signers,
         not_verifying: not_verifying(None)?,
