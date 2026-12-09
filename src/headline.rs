@@ -501,7 +501,7 @@ fn event_losses(l: &v1::EventLevel) -> Vec<String> {
             since(&l.unknown_losses),
             restarted(
                 since(&l.unknown_losses),
-                "The collector restarted",
+                "The collector restarted or fell behind",
                 ", and program starts in those moments were not seen",
             ),
         ),
@@ -533,7 +533,7 @@ fn event_losses(l: &v1::EventLevel) -> Vec<String> {
             file_restarted,
             restarted(
                 file_restarted,
-                "The numbering of file events started again",
+                "The numbering of file events started again or the collector fell behind",
                 "",
             ),
         ),

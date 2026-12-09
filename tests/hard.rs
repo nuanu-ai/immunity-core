@@ -1602,7 +1602,7 @@ fn sensor_under_load() {
     tally.update();
     // What the core's reader counts in the log: every line a run of the filter took and let go
     // between two lines it wrote lies in a jump of the sensor's numbering, counted lost, and
-    // each new run is a loss of unknown size.
+    // each new run and each let-go line of the filter is a loss of unknown size.
     let read = sensor::read_by_the_core(&root);
     let reader_lost = read["lost"].as_u64();
     let reader_starts = read["program_starts"].as_u64();
@@ -1634,30 +1634,40 @@ fn sensor_under_load() {
     let held_ok = held_peak.is_some_and(|h| h < held_bound);
     let delay_ok = delay_peak.is_some_and(|d| d < bound_ms);
     let relief_ok = relief_after.is_some();
-    // Every line made is accounted for. A run of the sensor numbers its lines from 1, and the
-    // filter writes the first line of every run, so the lines of a run up to the last it wrote
-    // are written or counted lost by the reader. The lines of a run after the last it wrote
-    // (let go after it, left in the pipe, or held by the sensor when the run ended) and the
-    // lines made while no run was on are inside the reader's losses of unknown size, one for
-    // each restart.
+    // Every line made is accounted for, by what the reader counts. A run of the sensor numbers
+    // its lines from 1, and the filter writes the first line of every run, so the lines of a run
+    // up to the last it wrote are written or counted lost by the reader. The lines of a run that
+    // ended, after the last it wrote (let go after it, left in the pipe, or held by the sensor
+    // when the run ended), and the lines made while no run was on, are covered by the reader's
+    // loss of unknown size at the next run. The lines of the last run after the last it wrote
+    // are only those the sensor still held when the stand stopped it, after the log was level.
+    // The reader's losses of unknown size are one for each restart and one for each let-go line.
     let made_by_run = &sensor_end.runs;
-    let last_written = sensor::last_numbers(&log);
-    let tails: u64 = made_by_run
+    let logged = sensor::runs_in_log(&log);
+    let let_go_by_run: Vec<u64> = logged.iter().map(|r| r.let_go).collect();
+    let last_written: Vec<u64> = logged.iter().map(|r| r.last).collect();
+    let let_go_lines: u64 = let_go_by_run.iter().sum();
+    let written = tally.lines - let_go_lines;
+    let tails: Vec<u64> = made_by_run
         .iter()
         .zip(&last_written)
         .map(|(m, w)| m.saturating_sub(*w))
-        .sum();
+        .collect();
+    let (covered_by_restarts, tail_at_end) = match tails.split_last() {
+        Some((end, before)) => (before.iter().sum::<u64>(), *end),
+        None => (0, 0),
+    };
     let unseen = sensor_end.counts.lines_unseen;
     let dropped_at_restarts = sensor_end.counts.lines_dropped;
-    let dropped = dropped_at_restarts + sensor_end.lines_dropped;
     let made_in_runs: u64 = made_by_run.iter().sum();
     let counted = made_by_run.len() as u64 == restarts + 1
-        && last_written.len() == made_by_run.len()
+        && logged.len() == made_by_run.len()
         && made_in_runs + unseen == made
-        && reader_starts == Some(tally.lines)
-        && reader_lost.map(|l| tally.lines + l + tails + unseen) == Some(made)
-        && tails >= dropped
-        && reader_unknown == Some(restarts);
+        && reader_starts == Some(written)
+        && reader_unknown == Some(restarts + let_go_lines)
+        && tail_at_end == sensor_end.lines_dropped
+        && reader_lost.map(|l| written + l + covered_by_restarts + unseen + tail_at_end)
+            == Some(made);
     let passed = whole && held_ok && delay_ok && relief_ok && counted;
     let relief_words = match (relief_after, phase("relief")) {
         (Some(after), _) => format!("level {:.1}s after the load", after.as_secs_f64()),
@@ -1680,16 +1690,17 @@ fn sensor_under_load() {
         "the sensor held up to {} bytes against a bound of {held_bound} ({bound_secs} s of lines \
          at {} lines a second of {line_bytes} bytes), the log's delay reached {} ms against \
          {bound_ms} ms, and relief was {relief_words}; jq had {:.1} % of a processor under load; \
-         collect.sh was started again {restarts} times; lines made {made}: written {}, counted \
-         lost by the core's reader {}, past the last line a run wrote {tails} (of them dropped \
-         by the sensor at a restart {dropped_at_restarts} and at the end {}), made while no \
-         sensor ran {unseen}; the reader read {} and counted {} losses of unknown size; runs \
-         made {made_by_run:?} and wrote up to {last_written:?}",
+         collect.sh was started again {restarts} times; lines made {made}: written {written}, \
+         counted lost by the core's reader {}, past the last line a run that ended wrote \
+         {covered_by_restarts} (of them dropped by the sensor at a restart \
+         {dropped_at_restarts}), held by the sensor when the stand stopped {}, made while no \
+         sensor ran {unseen}; the filter wrote its let-go line {let_go_lines} times; the reader \
+         read {} and counted {} losses of unknown size; runs made {made_by_run:?}, wrote up to \
+         {last_written:?} and let lines go {let_go_by_run:?} times",
         held_peak.map_or_else(none, |h| h.to_string()),
         p.rate,
         delay_peak.map_or_else(none, |d| d.to_string()),
         phase("load").map_or(0.0, |ph| ph.jq_share() * 100.0),
-        tally.lines,
         reader_lost.map_or_else(none, |n| n.to_string()),
         sensor_end.lines_dropped,
         reader_starts.map_or_else(none, |n| n.to_string()),
@@ -1700,8 +1711,10 @@ fn sensor_under_load() {
     let accounts = json!({
         "restarts": restarts,
         "lines_made": made,
-        "lines_written": tally.lines,
-        "lines_past_last_written": tails,
+        "lines_written": written,
+        "let_go_lines": let_go_lines,
+        "let_go_by_run": let_go_by_run,
+        "lines_past_last_written_of_ended_runs": covered_by_restarts,
         "lines_dropped_at_restarts": dropped_at_restarts,
         "lines_dropped_at_end": sensor_end.lines_dropped,
         "bytes_dropped_at_end": sensor_end.bytes_dropped,
@@ -1748,14 +1761,14 @@ fn sensor_under_load() {
         "passed": passed,
         "note": format!(
             "{} held {} (bound {}) load {}/s delay {} (bound {bound_secs}s) relief {relief_words} \
-             jq {:.0}% restarts {restarts} written {} lost {} past last {tails} unseen {unseen}",
+             jq {:.0}% restarts {restarts} let go {let_go_lines} written {written} lost {} past \
+             last {covered_by_restarts} unseen {unseen}",
             if passed { "PASS" } else { "FAIL" },
             held_peak.map_or_else(none, |h| mib(h as f64)),
             mib(held_bound as f64),
             phase("load").map_or_else(none, |ph| mib(ph.held_growth())),
             secs(delay_peak),
             phase("load").map_or(0.0, |ph| ph.jq_share() * 100.0),
-            tally.lines,
             reader_lost.map_or_else(none, |n| n.to_string()),
         ),
     });

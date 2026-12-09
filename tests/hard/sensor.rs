@@ -960,11 +960,14 @@ impl LogTally {
             data.extend_from_slice(&new);
             match data.iter().rposition(|&b| b == b'\n') {
                 Some(end) => {
-                    let start = data[..end]
-                        .iter()
-                        .rposition(|&b| b == b'\n')
-                        .map_or(0, |i| i + 1);
-                    self.last = Some(data[start..end].to_vec());
+                    // The last whole line with a time: the filter's let-go line has none.
+                    if let Some(line) = data[..end]
+                        .split(|&b| b == b'\n')
+                        .rev()
+                        .find(|l| !l.is_empty() && *l != LET_GO)
+                    {
+                        self.last = Some(line.to_vec());
+                    }
                     *partial = data[end + 1..].to_vec();
                 }
                 None => *partial = data,
@@ -972,7 +975,7 @@ impl LogTally {
         }
     }
 
-    /// The `time` of the last whole line, as microseconds since the epoch.
+    /// The `time` of the last whole line with one, as microseconds since the epoch.
     pub fn last_time(&self) -> Option<i64> {
         let line: Value = serde_json::from_slice(self.last.as_deref()?).ok()?;
         epoch_micros(line["time"].as_str()?)
@@ -1010,30 +1013,46 @@ pub fn read_by_the_core(root: &Path) -> Value {
     )
 }
 
-/// The number of the last line each run of collect.sh wrote, in the order of the runs: a log
-/// file is `exec-<run>-<start>.jsonl`, and `<run>` is when its run began, to the second.
-pub fn last_numbers(log: &Path) -> Vec<u64> {
+/// The filter's own line when it begins letting lines go.
+pub const LET_GO: &[u8] = br#"{"let_go":true}"#;
+
+/// What one run of collect.sh wrote: the number of its last line, and how many times the filter
+/// wrote its let-go line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RunLog {
+    pub last: u64,
+    pub let_go: u64,
+}
+
+/// What each run of collect.sh wrote, in the order of the runs: a log file is
+/// `exec-<run>-<start>.jsonl`, and `<run>` is when its run began, to the second.
+pub fn runs_in_log(log: &Path) -> Vec<RunLog> {
     let mut names: Vec<String> = std::fs::read_dir(log)
         .unwrap()
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .filter(|n| n.starts_with("exec-") && n.ends_with(".jsonl"))
         .collect();
     names.sort();
-    let mut runs: Vec<(String, u64)> = Vec::new();
+    let mut runs: Vec<(String, RunLog)> = Vec::new();
     for name in names {
         let run = name["exec-".len()..][..15].to_string();
-        let text = std::fs::read_to_string(log.join(&name)).unwrap();
-        let last = text
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok()?["seq_num"].as_u64())
-            .max();
-        let Some(last) = last else { continue };
-        match runs.last_mut() {
-            Some((r, n)) if *r == run => *n = (*n).max(last),
-            _ => runs.push((run, last)),
+        let text = std::fs::read(log.join(&name)).unwrap();
+        if runs.last().is_none_or(|(r, _)| *r != run) {
+            runs.push((run, RunLog::default()));
+        }
+        let this = &mut runs.last_mut().unwrap().1;
+        for l in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+            if l == LET_GO {
+                this.let_go += 1;
+            } else if let Some(n) = serde_json::from_slice::<Value>(l)
+                .ok()
+                .and_then(|v| v["seq_num"].as_u64())
+            {
+                this.last = this.last.max(n);
+            }
         }
     }
-    runs.into_iter().map(|(_, n)| n).collect()
+    runs.into_iter().map(|(_, r)| r).collect()
 }
 
 /// Processor time since the last reading and the footprint now, of the processes of one part

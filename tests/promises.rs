@@ -14719,7 +14719,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     assert!(
         top.contains("data-live=\"last_day\">5</span>")
             && top.contains("data-lost=\"yes\"")
-            && second.contains("<p class=\"first\" data-live=\"lostline\">Events lost in the last day: <span data-live=\"lost\">some</span>. <span data-live=\"lost-note\">The collector restarted once; ")
+            && second.contains("<p class=\"first\" data-live=\"lostline\">Events lost in the last day: <span data-live=\"lost\">some</span>. <span data-live=\"lost-note\">The collector restarted or fell behind once; ")
             && second.contains("The collector installed here is an earlier one"),
         "{second}"
     );

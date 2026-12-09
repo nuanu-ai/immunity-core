@@ -84,13 +84,15 @@ GRACE=5
 SEGMENT_MIB=128
 # Two bounds on how far behind the events the log may fall, in seconds (filter.jq). eslogger
 # holds what the filter has not taken in its own memory, so they bound that too. Past BEHIND the
-# filter lets lines go, unread, until it is within half of BEHIND again; the reader counts each
-# line let go as lost, by the sensor's own numbers. Past ANEW while it already lets lines go, as
-# when it gets too little of a processor to take even those as fast as they come, jq ends and
-# says nothing, since this is no failure. The pipeline then ends as it does when jq fails, so this script asks
+# filter writes one line of its own, {"let_go":true}, and lets lines go, unread, until it is
+# within half of BEHIND again. The reader counts that line as a loss of unknown size for program
+# starts and one for file events, and counts the lines let go between two lines of a kind written
+# exactly, by the sensor's own numbers. Past ANEW while it already lets lines go, as when it gets
+# too little of a processor to take even those as fast as they come, jq ends and says nothing,
+# since this is no failure. The pipeline then ends as it does when jq fails, so this script asks
 # launchd to stop eslogger, what eslogger held is gone with it, and launchd starts the filter
-# again after its ThrottleInterval with a new eslogger. The reader counts what passed as a loss of
-# unknown size.
+# again after its ThrottleInterval with a new eslogger. The reader counts the new run as a loss
+# of unknown size.
 BEHIND=20
 ANEW=40
 # Whether the sensor's job runs, by the line `state = running` in what `launchctl print` says

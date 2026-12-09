@@ -78,22 +78,22 @@ Malformed or `path_truncated` file events become empty event objects with sequen
 The filter therefore bounds how far behind the log may fall, in time, with two numbers in `collect.sh`: 20 seconds (`BEHIND`) and 40 seconds (`ANEW`). `jq` runs once over the whole stream and keeps a little state between lines:
 
 - While the log keeps up, the filter reads every line and compares the `time` of every fiftieth line with the clock.
-- When a line is more than 20 seconds behind, the filter starts letting lines go. A line let go is not parsed and nothing is written for it, at about a tenth of the processor time a line read takes. One line in a hundred is still read and written as usual, and its `time` shows how far behind the log is.
-- Once a line read is less than 10 seconds behind, the filter reads every line again.
+- When a line is more than 20 seconds behind, the filter writes it, then one line of its own, `{"let_go":true}`, and starts letting lines go. A line let go is not parsed and nothing is written for it, at about a tenth of the processor time a line read takes. One line in a hundred is still read and written as usual, and its `time` shows how far behind the log is.
+- Once a line read is less than 10 seconds behind, the filter reads every line again. If it falls behind again later, it writes its line again.
 - When a line read while the filter already lets lines go is more than 40 seconds behind, the filter writes that line and ends. It writes nothing on `scripts.err`: such an end is the bound at work, and the level is not shown as `failing` for it. `collect.sh` then asks `launchd` to stop `eslogger`, and what `eslogger` held goes with it. `launchd` starts the filter again (`KeepAlive`, no sooner than ten seconds after its last start), and the filter starts a new `eslogger`, which holds nothing yet. `collect.sh` itself exits with `rotatelogs`'s status, 0, as when `jq` fails.
 - A single old line among fresh ones, as when a Mac wakes from sleep and the first lines are from before it slept, starts the letting go and ends nothing. The next line read, if fresh, has the filter read every line again.
-- A `time` not in `eslogger`'s form, one the filter cannot read, or one ahead of the clock never starts the letting go and never ends a run.
+- Only a `time` in `eslogger`'s own form counts: four digits, two, two, `T`, two, two, two, then nothing or a dot and digits, then `Z` and the end of the text, on a day that exists. Any other `time`, or one ahead of the clock, never starts the letting go and never ends a run.
 
-Nothing is written about the lines let go past 20 seconds. Each line keeps `eslogger`'s `seq_num`, which is numbered separately for each kind of event, so a line let go leaves a jump in its kind's numbering. The reader counts that jump as events of that kind lost, the same way it counts what Endpoint Security dropped ([Losses](#losses)). Past 40 seconds, what the filter let go after the last line it wrote, what `eslogger` held, and what happened before the new `eslogger` started are not counted one by one: the reader counts the new run as one loss of unknown size (`unknown_losses`). Rules never see those events, and coverage is partial for the next 24 hours.
+The reader counts the filter's `{"let_go":true}` as one loss of unknown size for program starts and one for file events (`unknown_losses`). It also keeps counting by number: each line keeps `eslogger`'s `seq_num`, which is numbered separately for each kind of event, so what the filter let go between two lines of a kind it wrote leaves a jump in that kind's numbering, and the reader counts the jump as that many events of that kind lost, the same way it counts what Endpoint Security dropped ([Losses](#losses)). What was let go before the first line of a kind written, or after the last, leaves no jump; the loss of unknown size is what covers it. Past 40 seconds, what `eslogger` held and what happened before the new `eslogger` started are covered by one more loss of unknown size, for the new run. Rules never see those events, and coverage is partial for the next 24 hours.
 
 The bounds were measured only with a stand-in for `eslogger` (the stand's `sensor_under_load`, which also plays `launchd`), never with `eslogger` itself. At 1,250 program starts a second with ten busy processes for each core:
 
-| Filter's class | Its share of a processor | Most the stand-in held | Most the log was behind | Runs ended past 40 seconds |
-|---|---|---|---|---|
-| default | about 10 % | 149 MB | 19.5 s | none |
-| utility | about 1 % | 316 MB | 48.3 s | 3 |
+| Filter's class | Its share of a processor | Most the stand-in held | Most the log was behind | Times it began letting lines go | Runs ended past 40 seconds |
+|---|---|---|---|---|---|
+| default | about 11 % | 150 MB | 19.6 s | 6 | none |
+| utility | about 1 % | 307 MB | 48.9 s | 4 | 3 |
 
-In both, the log was level again three seconds after the load ended, and every line the stand-in made was written, counted lost, or, in the utility class, inside one of the three losses of unknown size. In the utility class each new run took about five seconds to start reading, and the lines made meanwhile were seen by nobody.
+In both, the log was level again within four seconds after the load ended. Every line the stand-in made was written, counted lost by number, or covered by one of the reader's losses of unknown size: 6 in the default class, one for each `{"let_go":true}`, and 7 in the utility class, 4 for those lines and 3 for the new runs. In the utility class each new run took about six seconds to start reading, and the lines made meanwhile were seen by nobody.
 
 ## Who can read the log
 
@@ -146,8 +146,8 @@ The same table resolves `responsible_audit_token` within the segment as a stand-
 
 Every loss is counted, and a loss of unknown size is never counted as zero.
 
-- Drops: gaps in per-kind `seq_num` count events Endpoint Security dropped and lines the filter let go while the log was behind ([When the filter falls behind](#when-the-filter-falls-behind)), tracked separately for starts and each file event kind. The count does not tell the two apart.
-- Restarts: a `seq_num` at or below the previous one, or a new run of the filter, means `eslogger` started again (crash, reboot, a filter restart, or the filter ending its run past its second bound), counted as one unknown-size loss (`restarts` / `unknown_losses`).
+- Drops: gaps in per-kind `seq_num` count events Endpoint Security dropped and lines the filter let go between two lines of a kind it wrote while the log was behind ([When the filter falls behind](#when-the-filter-falls-behind)), tracked separately for starts and each file event kind. The count does not tell the two apart.
+- Restarts and letting go: a `seq_num` at or below the previous one, or a new run of the filter, means `eslogger` started again (crash, reboot, a filter restart, or the filter ending its run past its second bound), counted as one unknown-size loss (`restarts` / `unknown_losses`). The filter's `{"let_go":true}` is counted the same way, once for program starts and once for file events.
 - Unread deletions: a file deleted, replaced, or truncated before read to end counts in `files_removed_unread` (`deleted_unread`), reconciled against `removed` (by note hash). Cap deletions after full reading count in `files_removed_by_cap` (`deleted_early`) and are not a detection loss; they only shorten re-reads for `immunity matches` and verdicts.
 - Unreadable lines and events: `{"unreadable":true}` markers absorb into the next sequence gap so they count once as unreadable (one count may shift between kinds while the total stays exact). Oversized or non-JSON lines and malformed or truncated file events are also counted.
 

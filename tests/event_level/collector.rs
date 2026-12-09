@@ -24,6 +24,10 @@ pub const CWD: &str = "/Users/example/dev/site";
 /// but one in a hundred of them go.
 pub const UNBOUNDED: &str = "315360000";
 
+/// The file in the installed scripts' folder where the stand-in for launchctl adds the pid of
+/// each stand-in sensor it starts (`stand_in`).
+pub const SENSORS_STARTED: &str = "sensors-started";
+
 pub fn stat(ino: u64, size: u64) -> Value {
     let at = "2026-09-20T07:12:01.000000000Z";
     json!({
@@ -154,6 +158,9 @@ pub fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
 /// `STOP_ON_SLEEP` is set, waits for `SLEEP_HOLD` to appear (bounded) when set, and otherwise
 /// yields briefly (50 ms) when `HOLD` is set instead of sleeping real seconds.
 ///
+/// Every stand-in sensor started has its pid added as a line to `lib/` `SENSORS_STARTED`, which
+/// nothing removes, so a test can wait for each to be gone whenever its run ended.
+///
 /// The bound on the log's delay, `BEHIND`, becomes `UNBOUNDED` unless `KEEP_BEHIND` is set, when
 /// it stays the shipped one.
 pub fn stand_in(lib: &Path) {
@@ -277,6 +284,9 @@ writer_() {{
             select(undef, undef, undef, 0.01);
         }}
     ' -- "$fifo" "$1" </dev/null >/dev/null 2>&1 3>&- 4<&-
+    code_=$?
+    [ ! -s "$1" ] || /bin/cat "$1" >>'{started}'
+    return "$code_"
 }}
 sleep_() {{
     echo "sleep $*" >>'{calls}'
@@ -306,6 +316,7 @@ mkfifo_() {{
         late = lib.join("running-late").display(),
         live_done = lib.join("live-done").display(),
         gone_seen = lib.join("gone-seen").display(),
+        started = lib.join(SENSORS_STARTED).display(),
     );
     std::fs::write(&path, script.replacen("umask 077\n", &stand_ins, 1)).unwrap();
 }
