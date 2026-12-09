@@ -2583,8 +2583,7 @@ fn a_filter_still_past_its_second_bound_while_it_lets_lines_go_ends_its_run_and_
     // Letting lines go is not enough when the filter gets too little of a processor to take even
     // those as fast as eslogger writes them, and eslogger would hold the rest without bound. So
     // when a line the filter reads while it already lets lines go is more than its second bound
-    // (ANEW in collect.sh) behind the clock, it writes that line, says so in one line on its
-    // error stream, and ends. The pipeline ends as it does when jq fails: collect.sh asks
+    // (ANEW in collect.sh) behind the clock, it writes that line and ends, saying nothing. The pipeline ends as it does when jq fails: collect.sh asks
     // launchd to stop eslogger, and what eslogger held goes with it. The script's status is
     // rotatelogs's, 0 at the end of its input, as when jq fails; launchd starts the filter again
     // whatever the status (KeepAlive), and the filter starts a new eslogger. The stand-in for
@@ -2602,17 +2601,9 @@ fn a_filter_still_past_its_second_bound_while_it_lets_lines_go_ends_its_run_and_
         filtered_at(&sent, &[0, 100])
     );
     assert_eq!(out.status.code(), Some(0));
-    let said = String::from_utf8(out.stderr).unwrap();
-    let seconds: f64 = said
-        .strip_prefix("filter.jq: the log was ")
-        .and_then(|rest| {
-            rest.strip_suffix(&format!(
-                " seconds behind the events while lines were let go, more than {anew}; this run ends so that eslogger starts anew\n"
-            ))
-        })
-        .and_then(|n| n.parse().ok())
-        .unwrap_or_else(|| panic!("{said:?}"));
-    assert!(seconds >= (10 * anew) as f64, "{said}");
+    // Nothing on the error stream: what the scripts say there has the core call the level
+    // failing, and this end is the bound at work.
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), "");
     assert_eq!(calls, format!("{KICKSTART}\n{KILL}\n"));
 }
 
@@ -2725,7 +2716,7 @@ fn the_reader_counts_a_run_the_filter_ended_as_a_loss_of_unknown_size_and_what_i
         _ => past.clone(),
     });
     let (out, _, written) = collect_run(&dir, &dir.root(), "first.fifo", &first, true);
-    assert!(!out.stderr.is_empty());
+    assert!(out.stderr.is_empty());
     // Read while level: 0 to 100, the letting go starting at 100; then 200 and 300, between the
     // bounds; then 400, past the second bound, which ends the run.
     let read: Vec<usize> = (0..=100).chain([200, 300, 400]).collect();

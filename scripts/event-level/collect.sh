@@ -86,8 +86,8 @@ SEGMENT_MIB=128
 # holds what the filter has not taken in its own memory, so they bound that too. Past BEHIND the
 # filter lets lines go, unread, until it is within half of BEHIND again; the reader counts each
 # line let go as lost, by the sensor's own numbers. Past ANEW while it already lets lines go, as
-# when it gets too little of a processor to take even those as fast as they come, jq ends with
-# a line on stderr. The pipeline then ends as it does when jq fails, so this script asks
+# when it gets too little of a processor to take even those as fast as they come, jq ends and
+# says nothing, since this is no failure. The pipeline then ends as it does when jq fails, so this script asks
 # launchd to stop eslogger, what eslogger held is gone with it, and launchd starts the filter
 # again after its ThrottleInterval with a new eslogger. The reader counts what passed as a loss of
 # unknown size.

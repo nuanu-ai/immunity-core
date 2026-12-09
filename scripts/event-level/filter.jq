@@ -168,10 +168,12 @@ def behind:
 #
 # Letting lines go is not enough when the filter gets so little of a processor that it cannot
 # take even those as fast as they come. So when a line read while it already lets lines go is
-# more than $anew seconds behind, the filter writes that line, says on its error stream how far
-# behind it was, and ends, with a status that is not 0 and that nothing reads. collect.sh then asks launchd to stop
-# eslogger, and what eslogger held goes with it; launchd starts the filter again, which starts a
-# new eslogger. The reader counts the new run as a loss of unknown size. Only a line read while
+# more than $anew seconds behind, the filter writes that line and ends, saying nothing: an end
+# of this kind is the bound at work and no failure of the scripts, and a line on the error
+# stream would have the core call the level failing until the next run wrote. collect.sh then
+# asks launchd to stop eslogger, and what eslogger held goes with it; launchd starts the filter
+# again, which starts a new eslogger. The reader counts the new run as a loss of unknown size,
+# and that count is the record of the end. Only a line read while
 # lines are already let go ends the run: one old line among fresh ones, as after a Mac wakes
 # from sleep, starts the letting go, and the next line read, when it is fresh, has the filter
 # read every line again. A time that gives no number (null, below every number in jq), or one
@@ -186,11 +188,7 @@ foreach inputs as $line ({letting_go: false, since: 49, out: null};
           elif .letting_go then $behind >= $bound / 2
           else $behind > $bound end),
         since: 0, out: $out,
-        ends: (if .letting_go and $behind > $anew
-          then ($behind * 10 | floor) / 10 else null end)}
+        ends: (.letting_go and $behind > $anew)}
   end;
   (.out // empty),
-  (if .ends != null then
-    "filter.jq: the log was \(.ends) seconds behind the events while lines were let go, more than \($anew); this run ends so that eslogger starts anew\n"
-    | halt_error
-  else empty end))
+  (if .ends then halt else empty end))

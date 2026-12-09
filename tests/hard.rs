@@ -1620,11 +1620,9 @@ fn sensor_under_load() {
     let held_bound = p.rate * bound_secs * line_bytes;
     let restarts = ends.len() as u64;
     // Each run that ended, ended as the filter ends it past its second bound: collect.sh exits
-    // with rotatelogs's 0 and the filter's one line. The last run is ended by the stand, with
-    // nothing said.
-    let own_end = |(code, said): &sensor::RunEnd| {
-        *code == Some(0) && said.lines().count() == 1 && said.starts_with("filter.jq: the log was ")
-    };
+    // with rotatelogs's 0 and nothing said, since the filter ends its run in silence. The last
+    // run is ended by the stand, the same way.
+    let own_end = |(code, said): &sensor::RunEnd| *code == Some(0) && said.is_empty();
     let whole = sensor_end.write_error.is_none()
         && ends.iter().all(own_end)
         && last_end
