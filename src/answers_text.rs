@@ -870,6 +870,47 @@ fn fix_cell(screen: &Screen, fixed: &[String]) -> Cell {
     }
 }
 
+/// What fixes the releases of an affected row, each release once with the first fix the answer
+/// names for it. With no first fix named, as in an answer of a core before 1.60.0, every fix the
+/// record names (`fix_cell`). One release is fixed in its own; of several, each is named with
+/// its own, or as having none above it, and on a terminal the first and how many more.
+fn own_fix_cell(screen: &Screen, fixed: &[String], own: &[(String, Option<String>)]) -> Cell {
+    let quoted = |s: &str| Name::given(s).quoted();
+    match own {
+        _ if own.iter().all(|(_, fix)| fix.is_none()) => fix_cell(screen, fixed),
+        [(_, Some(fix))] => Cell::new(format!("fixed in {}", quoted(fix)), GREEN),
+        _ => {
+            let each: Vec<String> = (own.iter())
+                .map(|(release, fix)| match fix {
+                    Some(fix) => format!("{} fixed in {}", quoted(release), quoted(fix)),
+                    None => format!("{} with no fix above it", quoted(release)),
+                })
+                .collect();
+            let text = match each.as_slice() {
+                [first, rest @ ..] if screen.fits().is_some() => {
+                    format!("{first} +{}", grouped(rest.len() as u64))
+                }
+                all => all.join(", "),
+            };
+            Cell::new(text, GREEN)
+        }
+    }
+}
+
+/// Each of `releases` once, with the first fix `fix_of` gives it.
+fn own_fixes<'a>(
+    releases: &[&str],
+    fix_of: impl Fn(&str) -> Option<&'a str>,
+) -> Vec<(String, Option<String>)> {
+    let mut out: Vec<(String, Option<String>)> = Vec::new();
+    for release in releases {
+        if !out.iter().any(|(r, _)| r == release) {
+            out.push((release.to_string(), fix_of(release).map(str::to_string)));
+        }
+    }
+    out
+}
+
 /// `immunity vulnerabilities` for a person.
 pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> String {
     // With `--all`, every row the message carries; without it, the first `ROWS_SHOWN`.
@@ -1047,12 +1088,17 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
         .map(|a| {
             let r = a.record.clone().unwrap_or_default();
             let versions: Vec<&str> = a.releases.iter().map(|x| x.version_text.as_str()).collect();
+            let own = own_fixes(&versions, |v| {
+                (r.release_fixes.iter())
+                    .find(|f| f.version_text == v)
+                    .map(|f| f.first_fixed_text.as_str())
+            });
             vec![
                 Cell::new(r.label.clone(), label_style(&r.label)),
                 Cell::plain(Name::given(&r.id_text).bare()),
                 Cell::plain(package_said(&a.package_text, &versions)),
                 Cell::plain(Name::given(&a.project_text).bare()),
-                fix_cell(screen, &r.fixed_text),
+                own_fix_cell(screen, &r.fixed_text, &own),
             ]
         })
         .collect();
@@ -1279,13 +1325,14 @@ fn not_affected_said(openvex: Option<&str>, certainty: Option<&str>) -> String {
 }
 
 /// One row of a record's answer: the project, what it declares, the answer in words, and when it
-/// is affected the releases it is fixed in.
+/// is affected the releases it is fixed in, with each affected release's own first fix.
 struct Row {
     said: Said,
     project: String,
     what: String,
     answer: String,
     fixed: Vec<String>,
+    own: Vec<(String, Option<String>)>,
 }
 
 /// An answer in words, for what is not affected: why not, or why it cannot be told.
@@ -1320,6 +1367,7 @@ fn rows_of(answers: &[v1::PlaceAnswer]) -> Vec<Row> {
                     a.reason.as_deref(),
                 ),
                 fixed: Vec::new(),
+                own: Vec::new(),
             });
         }
         for p in &a.packages {
@@ -1330,6 +1378,11 @@ fn rows_of(answers: &[v1::PlaceAnswer]) -> Vec<Row> {
                 .filter(|e| said != Said::Affected || e.affected)
                 .filter_map(|e| e.version_text.as_deref())
                 .collect();
+            let own = own_fixes(&versions, |v| {
+                (p.entries.iter())
+                    .filter(|e| e.affected && e.version_text.as_deref() == Some(v))
+                    .find_map(|e| e.first_fixed_text.as_deref())
+            });
             out.push(Row {
                 said,
                 project: Name::given(&a.project_text).bare(),
@@ -1341,6 +1394,7 @@ fn rows_of(answers: &[v1::PlaceAnswer]) -> Vec<Row> {
                     p.reason.as_deref(),
                 ),
                 fixed: p.fixed_text.clone(),
+                own,
             });
         }
     }
@@ -1367,7 +1421,7 @@ fn answer_rows(screen: &Screen, rows: &[Row]) -> Vec<String> {
                 Cell::plain(r.project.clone()),
                 Cell::plain(r.what.clone()),
                 match r.said {
-                    Said::Affected => fix_cell(screen, &r.fixed),
+                    Said::Affected => own_fix_cell(screen, &r.fixed, &r.own),
                     Said::Untold => Cell::new(r.answer.clone(), YELLOW),
                     Said::NotAffected => Cell::plain(r.answer.clone()),
                 },

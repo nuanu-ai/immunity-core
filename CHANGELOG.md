@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Added
+
+- Each release a vulnerability record affects is given its own first fix: the lowest release the record names as a fix that is above it and that the record itself does not affect. A project on 7.0.6 of a record fixed in 6.0.7 and 7.1.0 is now told 7.1.0, where it was given both, one of them a downgrade. `DeclaredRelease` in `immunity vulnerability` carries `first_fixed_text`, and `PackageRecord` in `immunity vulnerabilities` and a vulnerable package's finding carries `release_fixes` (`ReleaseFix`: `version_text`, `first_fixed_text`). A release with no fix above it gets none. `fixed_text` still lists every fix the record names. The text of `immunity vulnerability` and `immunity vulnerabilities` says each affected release's own fix, and `immunity finding <id>` adds it under "Fixed in". An answer written by an earlier build names no first fix until the next check writes it again; the store's format does not change. The contract crate is 1.60.0.
+
 ## 0.4.5 (2026-12-09)
 
 Tag `immunity-0.4.5`. Contract 1.58.0, store format 14. Everything since 2026-11-18.

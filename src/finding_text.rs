@@ -759,6 +759,15 @@ fn package_lines(s: &Screen, f: &v1::Finding, p: &v1::VulnerablePackage) -> Vec<
             let fixed = crate::text::names(&r.fixed_text, ", ");
             out.extend(e("Fixed in", &[(&fixed, GREEN)]));
         }
+        // Which of those fixes each release: its own first fix, never a lower one.
+        for f in &r.release_fixes {
+            let own = format!(
+                "{} first fixed in {}",
+                Name::given(&f.version_text).quoted(),
+                Name::given(&f.first_fixed_text).quoted()
+            );
+            out.extend(e("", &[(&own, GREEN)]));
+        }
     }
     out
 }

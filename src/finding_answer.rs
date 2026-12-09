@@ -1030,6 +1030,7 @@ fn package_of(
         .collect();
     let current = current()?;
     for a in &mine {
+        let affected = a.affected_of(about);
         out.records.push(v1::PackageRecord {
             id_text: whole(&a.advisory),
             aliases_text: a.aliases.iter().map(|s| whole(s)).collect(),
@@ -1038,6 +1039,7 @@ fn package_of(
             exploited: vulnerabilities::exploited(a.exploited, current),
             summary_text: a.summary.as_deref().map(whole),
             fixed_text: a.fixed.iter().map(|s| whole(s)).collect(),
+            release_fixes: a.release_fixes(affected.iter().map(|(v, _)| v.as_str())),
         });
     }
     Ok(out)

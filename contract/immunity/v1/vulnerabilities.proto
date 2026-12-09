@@ -308,6 +308,8 @@ message PackageAnswerOf {
   // Each release declared, with its lockfile line, where it comes from, and whether the record
   // affects it.
   repeated DeclaredRelease entries = 4;
+  // Every release the record names as a fix: the fixes of every interval, some of which may be
+  // below a declared release. `first_fixed_text` of each entry says which one applies to it.
   repeated string fixed_text = 5;
   optional int64 data_read_at = 6;
   int64 since_at = 7;
@@ -332,4 +334,8 @@ message DeclaredRelease {
   // Where it comes from, the core's word, such as `registry`.
   string from = 3;
   bool affected = 4;
+  // For a release the record affects, the lowest release the record names as a fix that is above
+  // this one and that the record does not affect. Absent when the release is not affected, when
+  // the record names no such release, and in an answer made by a core before 1.60.0. Since 1.60.0.
+  optional string first_fixed_text = 5;
 }

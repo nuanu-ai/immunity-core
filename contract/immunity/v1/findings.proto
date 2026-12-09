@@ -605,8 +605,24 @@ message PackageRecord {
   // catalogue was never read or is not current, so that not known is never read as off the list.
   optional bool exploited = 5;
   optional string summary_text = 6;
-  // The releases it is fixed in, where the record gives them.
+  // The releases it is fixed in, where the record gives them: the fixes of every interval it
+  // names, some of which may be below a release the project declares. `release_fixes` says which
+  // one applies to which release.
   repeated string fixed_text = 7;
+  // Which of `fixed_text` belongs to which release: one entry for each release of `releases`
+  // (in `VulnerablePackage` or `AffectedPackage`) that this record affects and that has a first
+  // fix, each release once. A release with no entry has no fix the record names above it, or the
+  // answer was made by a core before 1.60.0. Since 1.60.0.
+  repeated ReleaseFix release_fixes = 8;
+}
+
+// The first fix of one release a record affects. Since 1.60.0.
+message ReleaseFix {
+  // A release of `releases` that the record affects.
+  string version_text = 1;
+  // The lowest release the record names as a fix that is above this one and that the record
+  // does not affect.
+  string first_fixed_text = 2;
 }
 
 // A published rule's matches. One finding stands for a rule on this Mac: a match of a rule whose

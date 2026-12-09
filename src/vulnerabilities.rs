@@ -140,7 +140,7 @@ pub const DECLARED: &str = "This speaks for what the project's lockfiles declare
 
 /// How the versions of an ecosystem are read and ordered. A string the scheme does not read is
 /// not a version and is never coerced.
-pub trait Scheme: Sized {
+pub trait Scheme: Sized + Clone {
     /// The scheme's name, in what is said.
     const NAME: &'static str;
     /// The kinds of OSV range ordered by it.
@@ -190,9 +190,18 @@ pub enum Release {
     Pep440(pep440_rs::Version),
 }
 
-#[cfg(test)]
 impl Release {
+    /// The order of the scheme the two releases share, as releases of one ecosystem do.
+    fn order(&self, other: &Release) -> Ordering {
+        match (self, other) {
+            (Release::SemVer(a), Release::SemVer(b)) => compare(a, b),
+            (Release::Pep440(a), Release::Pep440(b)) => compare(a, b),
+            _ => unreachable!("releases of one ecosystem share a scheme"),
+        }
+    }
+
     /// `judge` in the release's own scheme.
+    #[cfg(test)]
     pub fn judge(&self, ranges: &Value, versions: &Value) -> Verdict {
         match self {
             Release::SemVer(v) => judge(v, ranges, versions),
@@ -270,6 +279,8 @@ struct ParsedRange<R> {
     events: Vec<(EventKind, Bound<R>)>,
     limits: Vec<Option<R>>,
     has_fix: bool,
+    /// Its `fixed` events, each with the record's own text of it (`first_fixed`).
+    fixes: Vec<(R, String)>,
 }
 
 /// One affected entry of a record, parsed and sorted once under its ecosystem's scheme so
@@ -316,6 +327,7 @@ impl<R: Scheme> ParsedAffect<R> {
             }
             let mut events: Vec<(EventKind, Bound<R>)> = Vec::new();
             let mut limits: Vec<Option<R>> = Vec::new();
+            let mut fixes: Vec<(R, String)> = Vec::new();
             let mut bad = None;
             for e in range["events"].as_array().into_iter().flatten() {
                 let Some((key, value)) = e
@@ -331,10 +343,13 @@ impl<R: Scheme> ParsedAffect<R> {
                     ("limit", "*") => limits.push(None),
                     (key, value) => match version(value) {
                         Some(x) if key == "limit" => limits.push(Some(x)),
+                        Some(x) if key == "fixed" => {
+                            fixes.push((x.clone(), value.to_string()));
+                            events.push((EventKind::Fixed, Bound::At(x)));
+                        }
                         Some(x) => events.push((
                             match key {
                                 "introduced" => EventKind::Introduced,
-                                "fixed" => EventKind::Fixed,
                                 _ => EventKind::LastAffected,
                             },
                             Bound::At(x),
@@ -356,6 +371,7 @@ impl<R: Scheme> ParsedAffect<R> {
                 events,
                 limits,
                 has_fix,
+                fixes,
             });
         }
         Self {
@@ -458,6 +474,35 @@ impl PreparedAffect {
             _ => unreachable!("release and advisory share an ecosystem"),
         }
     }
+
+    /// The `fixed` events of the ranges `eval` walks, each with the record's own text of it.
+    fn fixes(&self) -> Vec<(Release, &str)> {
+        fn of<R: Scheme>(a: &ParsedAffect<R>, release: fn(R) -> Release) -> Vec<(Release, &str)> {
+            (a.ranges.iter().flat_map(|r| &r.fixes))
+                .map(|(x, text)| (release(x.clone()), text.as_str()))
+                .collect()
+        }
+        match self {
+            Self::SemVer(a) => of(a, Release::SemVer),
+            Self::Pep440(a) => of(a, Release::Pep440),
+        }
+    }
+}
+
+/// The first fix of a release a record affects, `affects` being every affected entry of the
+/// record for the package: the lowest release the record names as a fix (`PreparedAffect::fixes`)
+/// that is above `release` and that the record does not affect, each judged as a declared release
+/// is. A fix that another interval still affects, or that cannot be told, is passed over for the
+/// next one; with none left there is none, never a lower one. It is read only of a release whose
+/// verdict is "affected" and changes nothing of that verdict.
+fn first_fixed(affects: &[PreparedAffect], release: &Release) -> Option<String> {
+    let not_affected = |fix: &Release| {
+        (affects.iter()).all(|a| matches!(a.eval(fix), Verdict::NotAffected { .. }))
+    };
+    (affects.iter().flat_map(PreparedAffect::fixes))
+        .filter(|(fix, _)| fix.order(release) == Ordering::Greater && not_affected(fix))
+        .min_by(|(a, _), (b, _)| a.order(b))
+        .map(|(_, text)| text.to_string())
 }
 
 /// The OSV schema's `IsVulnerable` for one release and one affected entry of a record:
@@ -1129,12 +1174,19 @@ fn answer_one(
             Verdict::NotAffected { fixed } => all_fixed &= fixed,
             Verdict::Affected => {}
         }
-        shown.push(json!({
+        let mut one = json!({
             "version": e.version,
             "at": e.at,
             "from": e.source.said(),
             "affected": affected,
-        }));
+        });
+        // Read after the verdict, only of an affected release; an answer written before has none.
+        if let (true, Some(Ok(release))) = (affected, parsed)
+            && let Some(fix) = first_fixed(&n.affects, release)
+        {
+            one["first_fixed"] = json!(fix);
+        }
+        shown.push(one);
     }
     match place {
         Some(("full", _)) => {}
@@ -1449,6 +1501,28 @@ impl Affecting {
     /// The releases here the record affects, with where each is.
     pub fn affected(&self) -> Vec<(String, String)> {
         self.affected_from(None)
+    }
+
+    /// The first fix of each of `releases` that the answer names (`first_fixed`), each release
+    /// once, in their order. An answer written before it was kept names none.
+    pub fn release_fixes<'a>(
+        &self,
+        releases: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<v1::ReleaseFix> {
+        let entries = self.entries.as_array().map_or(&[][..], Vec::as_slice);
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        (releases.into_iter())
+            .filter(|v| seen.insert(v))
+            .filter_map(|v| {
+                let fix = (entries.iter())
+                    .filter(|e| e["affected"] == true && e["version"] == v)
+                    .find_map(|e| e["first_fixed"].as_str())?;
+                Some(v1::ReleaseFix {
+                    version_text: whole(v),
+                    first_fixed_text: whole(fix),
+                })
+            })
+            .collect()
     }
 
     /// The releases the record affects of the entries from `from`, or of every entry.
@@ -2594,6 +2668,7 @@ fn affected_message(
             exploited: exploited(a.exploited, listed),
             summary_text: a.summary.as_deref().map(whole),
             fixed_text: a.fixed.iter().map(|s| whole(s)).collect(),
+            release_fixes: a.release_fixes(a.affected().iter().map(|(v, _)| v.as_str())),
         }),
         feed: a.source.clone(),
         modified_text: whole(&a.modified),
@@ -2829,6 +2904,7 @@ pub fn one(conn: Option<&Connection>, id: &str, now: i64) -> rusqlite::Result<v1
                         at_text: e["at"].as_str().map(|a| whole(&at_shown(a))),
                         from: e["from"].as_str().unwrap_or_default().to_string(),
                         affected: e["affected"] == true,
+                        first_fixed_text: e["first_fixed"].as_str().map(whole),
                     })
                     .collect(),
                 fixed_text: serde_json::from_str::<Vec<String>>(&fixed)
@@ -3718,6 +3794,378 @@ mod tests {
             .map(|a| (a.advisory, a.exploited))
             .collect();
         assert_eq!(shown, [(LEFT_PAD.to_string(), true)]);
+    }
+
+    /// Ranges of the kind `eco`'s scheme orders, one for each list of events.
+    fn ranges_of(eco: &str, events: &[Value]) -> Value {
+        let kind = if eco == "PyPI" { "ECOSYSTEM" } else { "SEMVER" };
+        let ranges = events.iter().map(|e| json!({"type": kind, "events": e}));
+        Value::Array(ranges.collect())
+    }
+
+    /// The first fix the answer keeps for each declared release, by its source and version, of
+    /// one record of `eco` whose affected entries for the package are `affects`, each its ranges
+    /// and its listed releases.
+    fn first_fixes(
+        eco: &'static str,
+        affects: &[(Value, Value)],
+        releases: &[(Source, &str)],
+    ) -> Vec<Option<String>> {
+        let n = Named {
+            source: "osv-npm",
+            advisory: "GHSA-0000-0000-0009".to_string(),
+            modified: String::new(),
+            kind: "vulnerability".to_string(),
+            affects: (affects.iter())
+                .filter_map(|(r, v)| PreparedAffect::parse(eco, r, v))
+                .collect(),
+            fixed: affects.iter().flat_map(|(r, _)| fixes(r)).collect(),
+        };
+        let entries: Vec<Entry> = (releases.iter())
+            .map(|(source, release)| Entry {
+                component: String::new(),
+                source: *source,
+                version: Some(release.to_string()),
+                at: "dev/shop/lockfile#quill".to_string(),
+            })
+            .collect();
+        let parsed = parse_entries(eco, &entries);
+        let place = ("full", None);
+        let c = answer_one(
+            "shop",
+            eco,
+            "quill",
+            &entries,
+            &parsed,
+            &n,
+            Some(&place),
+            None,
+        );
+        (c.entries.as_array().unwrap().iter())
+            .map(|e| e["first_fixed"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    /// The first fix the answer keeps for one release from the registry.
+    fn first_fix(eco: &'static str, affects: &[(Value, Value)], release: &str) -> Option<String> {
+        first_fixes(eco, affects, &[(Source::Registry, release)])[0].clone()
+    }
+
+    #[test]
+    fn a_release_is_given_the_fix_of_its_own_interval_and_never_a_lower_release() {
+        // 6.0.7 closes the first interval and 7.1.0 the second, in one range and in two.
+        let none = json!([]);
+        for eco in ["npm", "PyPI"] {
+            let one = json!([{"introduced": "0"}, {"fixed": "6.0.7"},
+                             {"introduced": "7.0.0"}, {"fixed": "7.1.0"}]);
+            let first = json!([{"introduced": "0"}, {"fixed": "6.0.7"}]);
+            let second = json!([{"introduced": "7.0.0"}, {"fixed": "7.1.0"}]);
+            for ranges in [ranges_of(eco, &[one]), ranges_of(eco, &[first, second])] {
+                let affects = [(ranges, none.clone())];
+                let of = |release| first_fix(eco, &affects, release);
+                for (release, fix) in [("7.0.6", "7.1.0"), ("7.0.0", "7.1.0"), ("6.0.1", "6.0.7")] {
+                    assert_eq!(of(release).as_deref(), Some(fix), "{eco} {release}");
+                }
+            }
+        }
+        // The record's own text of the fix, as `fixed_text` gives it, ordered by PEP 440.
+        let affects = [(
+            ranges_of(
+                "PyPI",
+                &[json!([{"introduced": "7.0"}, {"fixed": "7.1"}, {"fixed": "7.1.0rc1"}])],
+            ),
+            none,
+        )];
+        assert_eq!(
+            first_fix("PyPI", &affects, "7.0.6").as_deref(),
+            Some("7.1.0rc1")
+        );
+    }
+
+    #[test]
+    fn a_fix_that_another_interval_of_the_record_still_affects_is_passed_over_for_the_next_one() {
+        let none = json!([]);
+        for eco in ["npm", "PyPI"] {
+            // Two overlapping ranges of one entry: 1.2.0 is still in the second.
+            let overlapping = [(
+                ranges_of(
+                    eco,
+                    &[
+                        json!([{"introduced": "1.0.0"}, {"fixed": "1.2.0"}]),
+                        json!([{"introduced": "1.1.0"}, {"fixed": "1.5.0"}]),
+                    ],
+                ),
+                none.clone(),
+            )];
+            assert_eq!(
+                first_fix(eco, &overlapping, "1.0.5").as_deref(),
+                Some("1.5.0")
+            );
+            // Three affected entries of one record: the second affects the first one's fix, the
+            // third lists the second one's.
+            let entries = [
+                (
+                    ranges_of(eco, &[json!([{"introduced": "1.0.0"}, {"fixed": "1.2.0"}])]),
+                    none.clone(),
+                ),
+                (
+                    ranges_of(
+                        eco,
+                        &[
+                            json!([{"introduced": "1.2.0"}, {"fixed": "1.3.0"}]),
+                            json!([{"introduced": "2.0.0"}, {"fixed": "2.1.0"}]),
+                        ],
+                    ),
+                    none.clone(),
+                ),
+                (json!([]), json!(["1.3.0"])),
+            ];
+            assert_eq!(first_fix(eco, &entries, "1.0.5").as_deref(), Some("2.1.0"));
+            // A fix another entry cannot tell about is passed over too, and with none left there
+            // is none.
+            let fixed = (
+                ranges_of(eco, &[json!([{"introduced": "1.0.0"}, {"fixed": "3.0.0"}])]),
+                none.clone(),
+            );
+            let untold = (
+                ranges_of(
+                    eco,
+                    &[json!([{"introduced": "2.0.0"}, {"last_affected": "2.1.0"}])],
+                ),
+                none.clone(),
+            );
+            let alone = [fixed.clone()];
+            assert_eq!(first_fix(eco, &alone, "1.5.0").as_deref(), Some("3.0.0"));
+            assert_eq!(first_fix(eco, &[fixed, untold], "1.5.0"), None);
+        }
+    }
+
+    #[test]
+    fn a_release_in_an_interval_that_no_fix_or_last_affected_closes_is_given_none() {
+        let none = json!([]);
+        for eco in ["npm", "PyPI"] {
+            for end in [json!([]), json!([{"last_affected": "2.5.0"}])] {
+                let mut events = json!([{"introduced": "0"}, {"fixed": "1.0.0"},
+                                        {"introduced": "2.0.0"}]);
+                events
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(end.as_array().unwrap().clone());
+                let affects = [(ranges_of(eco, &[events]), none.clone())];
+                assert_eq!(first_fix(eco, &affects, "2.1.0"), None, "{eco} {end}");
+                assert_eq!(
+                    first_fix(eco, &affects, "0.5.0").as_deref(),
+                    Some("1.0.0"),
+                    "{eco} {end}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_release_the_record_does_not_affect_or_cannot_tell_about_is_given_no_first_fix() {
+        let none = json!([]);
+        for (eco, cannot_be_read) in [("npm", "2.5"), ("PyPI", "2.5.0+local")] {
+            let affects = [(
+                ranges_of(eco, &[json!([{"introduced": "2.0.0"}, {"fixed": "3.0.0"}])]),
+                none.clone(),
+            )];
+            let given = first_fixes(
+                eco,
+                &affects,
+                &[
+                    (Source::Registry, "2.5.0"),
+                    // Below the record's range and at its fix: not affected.
+                    (Source::Registry, "1.0.0"),
+                    (Source::Registry, "3.0.0"),
+                    // Cannot be told: its index is not recorded, or it is not compared.
+                    (Source::UnrecordedIndex, "1.0.0"),
+                    (Source::Registry, cannot_be_read),
+                ],
+            );
+            assert_eq!(
+                given,
+                [Some("3.0.0".to_string()), None, None, None, None],
+                "{eco}"
+            );
+        }
+    }
+
+    /// Every order of `items`.
+    fn orders(items: &[Value]) -> Vec<Vec<Value>> {
+        if items.len() <= 1 {
+            return vec![items.to_vec()];
+        }
+        let mut out = Vec::new();
+        for i in 0..items.len() {
+            let mut rest = items.to_vec();
+            let first = rest.remove(i);
+            for mut order in orders(&rest) {
+                order.insert(0, first.clone());
+                out.push(order);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_events_of_a_range_in_any_order_give_the_same_first_fix() {
+        let events = [
+            json!({"introduced": "0"}),
+            json!({"fixed": "6.0.7"}),
+            json!({"introduced": "7.0.0"}),
+            json!({"fixed": "7.1.0"}),
+        ];
+        let none = json!([]);
+        let all = orders(&events);
+        assert_eq!(all.len(), 24);
+        for eco in ["npm", "PyPI"] {
+            for order in &all {
+                let affects = [(ranges_of(eco, &[Value::Array(order.clone())]), none.clone())];
+                let of = |release| first_fix(eco, &affects, release);
+                assert_eq!(of("7.0.6").as_deref(), Some("7.1.0"), "{eco} {order:?}");
+                assert_eq!(of("6.0.1").as_deref(), Some("6.0.7"), "{eco} {order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_and_a_finding_carry_each_releases_first_fix_through_the_store_and_one_kept_before_carries_none()
+     {
+        let dir = crate::common::Scratch::new("first-fixed");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let record = "GHSA-0000-0000-0003";
+        let ranges = r#"[{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "6.0.7"},
+                         {"introduced": "7.0.0"}, {"fixed": "7.1.0"}]}]"#;
+        let at = "package-lock.json#node_modules/quill";
+        by_hand(
+            &tx,
+            "quill",
+            &[
+                ("shop", Source::Registry, &["7.0.6", "6.0.1"], at),
+                ("site", Source::Registry, &["7.0.6"], at),
+            ],
+            &[(record, ranges)],
+        );
+        match_all(&tx, "r1", NOW).unwrap();
+
+        // Each release with its own fix, or none, by project: in `immunity vulnerability`, in
+        // `immunity vulnerabilities` and in a vulnerable package's finding.
+        type Fixes = BTreeMap<String, BTreeSet<(String, Option<String>)>>;
+        let project = |shown: &str| shown.rsplit('/').next().unwrap().to_string();
+        let answered = |tx: &Transaction| -> Fixes {
+            let m = one(Some(tx), record, NOW).unwrap();
+            let mut out = Fixes::new();
+            for a in &m.records[0].answers {
+                for e in a.packages.iter().flat_map(|p| &p.entries) {
+                    out.entry(project(&a.project_text))
+                        .or_default()
+                        .insert((e.version_text.clone().unwrap(), e.first_fixed_text.clone()));
+                }
+            }
+            out
+        };
+        let listed = |tx: &Transaction| -> Fixes {
+            // As `immunity vulnerabilities` gives each answer.
+            let mut out = Fixes::new();
+            for a in &affecting(tx).unwrap() {
+                let a = affected_message(a, None, false);
+                for f in &a.record.as_ref().unwrap().release_fixes {
+                    out.entry(project(&a.project_text))
+                        .or_default()
+                        .insert((f.version_text.clone(), Some(f.first_fixed_text.clone())));
+                }
+            }
+            out
+        };
+        let found = |tx: &Transaction, project: &str| -> Vec<(String, String)> {
+            let about = component(project, "quill", Source::Registry);
+            let p = crate::finding_answer::package(tx, &about, NOW).unwrap();
+            (p.records[0].release_fixes.iter())
+                .map(|f| (f.version_text.clone(), f.first_fixed_text.clone()))
+                .collect()
+        };
+        let own = |pairs: &[(&str, &str)]| -> BTreeSet<(String, Option<String>)> {
+            (pairs.iter())
+                .map(|(v, f)| (v.to_string(), Some(f.to_string())))
+                .collect()
+        };
+        let both = Fixes::from([
+            (
+                "shop".to_string(),
+                own(&[("7.0.6", "7.1.0"), ("6.0.1", "6.0.7")]),
+            ),
+            ("site".to_string(), own(&[("7.0.6", "7.1.0")])),
+        ]);
+        assert_eq!(answered(&tx), both);
+        assert_eq!(listed(&tx), both);
+        let shop = found(&tx, "shop");
+        assert_eq!(shop.len(), 2, "{shop:?}");
+        assert!(shop.contains(&("7.0.6".to_string(), "7.1.0".to_string())));
+        assert!(shop.contains(&("6.0.1".to_string(), "6.0.7".to_string())));
+        assert_eq!(
+            found(&tx, "site"),
+            [("7.0.6".to_string(), "7.1.0".to_string())]
+        );
+        // As a person reads the answer: each release with its own fix, never the whole list.
+        let text = crate::answers_text::vulnerability(
+            &one(Some(&tx), record, NOW).unwrap(),
+            &crate::screen::Screen::pipe(),
+        );
+        let row = |project: &str| {
+            let line = text.lines().find(|l| l.contains(project));
+            line.unwrap_or_else(|| panic!("{text}"))
+                .trim_end()
+                .to_string()
+        };
+        assert!(row("~/dev/site").ends_with(" fixed in \"7.1.0\""), "{text}");
+        assert!(
+            row("~/dev/shop")
+                .ends_with(" \"7.0.6\" fixed in \"7.1.0\", \"6.0.1\" fixed in \"6.0.7\"")
+                || row("~/dev/shop")
+                    .ends_with(" \"6.0.1\" fixed in \"6.0.7\", \"7.0.6\" fixed in \"7.1.0\""),
+            "{text}"
+        );
+
+        // An answer an older build kept has no first fix: none is given, and every fix of the
+        // record is said as before.
+        let kept: Vec<(String, String)> = tx
+            .prepare("SELECT checkout, entries FROM vulnerability_answer")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for (checkout, entries) in kept {
+            let mut entries: Value = serde_json::from_str(&entries).unwrap();
+            for e in entries.as_array_mut().unwrap() {
+                e.as_object_mut().unwrap().remove("first_fixed");
+            }
+            tx.execute(
+                "UPDATE vulnerability_answer SET entries = ?1 WHERE checkout = ?2",
+                params![entries.to_string(), checkout],
+            )
+            .unwrap();
+        }
+        let unnamed = |pairs: &[&str]| -> BTreeSet<(String, Option<String>)> {
+            pairs.iter().map(|v| (v.to_string(), None)).collect()
+        };
+        assert_eq!(
+            answered(&tx),
+            Fixes::from([
+                ("shop".to_string(), unnamed(&["7.0.6", "6.0.1"])),
+                ("site".to_string(), unnamed(&["7.0.6"])),
+            ])
+        );
+        assert_eq!(listed(&tx), Fixes::new());
+        assert_eq!(found(&tx, "shop"), Vec::<(String, String)>::new());
+        let text = crate::answers_text::vulnerability(
+            &one(Some(&tx), record, NOW).unwrap(),
+            &crate::screen::Screen::pipe(),
+        );
+        assert!(text.contains("fixed in \"6.0.7\", \"7.1.0\""), "{text}");
+        assert!(!text.contains("\"7.0.6\" fixed in"), "{text}");
     }
 
     fn v(s: &str) -> semver::Version {

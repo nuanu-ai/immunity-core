@@ -133,6 +133,7 @@ The store keeps only the ecosystem of each record's own feed. A project with a l
 - npm and crates.io use SemVer precedence via the `semver` crate and compare `SEMVER` and `ECOSYSTEM` ranges.
 - PyPI uses PEP 440 ("Version specifiers") via the `pep440_rs` crate, including PEP 440 normalisation (`1.0` equals `1.0.0`, `1.0-1` is a post release). Only `ECOSYSTEM` ranges are compared for PyPI; a `SEMVER` range there is an unknown range kind.
 - `introduced: "0"` sorts below every release.
+- A record's fixes are every `fixed` event of every range, kept as `fixed_text`, so they can include a release below a declared one. Each release the record affects also gets its own first fix (`first_fixed_text`, `release_fixes`): the lowest of those fixes that is above the release in its scheme's order and that the record itself does not affect, each candidate judged as a declared release is. A candidate another interval affects, or that cannot be told, is skipped. A release in an interval that no fix closes, or that `last_affected` closes, gets none. The first fix is read after the answer and does not change it.
 - Withdrawn records, records gone from the feed, and RustSec informational advisories are not answered.
 - Every check computes an answer per record, checkout and package, storing its basis: the lockfile lines with versions, the record's `modified`, the feed reading and when it was made. Changed answers move the previous answer to `vulnerability_answer_past`.
 
