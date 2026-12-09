@@ -1599,8 +1599,14 @@ fn sensor_under_load() {
     let last = base;
     let mut tally = recorder.finish();
     let sensor_end = sensor.finish();
+    let collector_root = collector.root.clone();
     let (collector_code, collector_said) = collector.finish();
     tally.update();
+    // What the core's reader counts in the log, lost among it: every line the filter took and
+    // let go lies in a jump of the sensor's numbering, as the reader counts what was lost.
+    let read = sensor::read_by_the_core(&collector_root);
+    let reader_lost = read["lost"].as_i64();
+    let reader_starts = read["program_starts"].as_i64();
 
     let phase = |name: &str| phases.iter().find(|ph| ph.name == name);
     let made = sensor_end.counts.lines_made;
@@ -1617,8 +1623,11 @@ fn sensor_under_load() {
     let held_ok = load_held.is_some_and(|h| h < held_bound);
     let delay_ok = load_delay.is_some_and(|d| d < bound_ms);
     let relief_ok = relief_after.is_some();
-    let passed = whole && held_ok && delay_ok && relief_ok;
-    let unaccounted = made as i64 - tally.lines as i64 - sensor_end.lines_dropped as i64;
+    // The lines the filter took from the pipe and wrote nothing for: what the sensor made, less
+    // what it still held at the end, which never reached the pipe, less what the log holds.
+    let let_go = made as i64 - tally.lines as i64 - sensor_end.lines_dropped as i64;
+    let counted = reader_lost == Some(let_go) && reader_starts == Some(tally.lines as i64);
+    let passed = whole && held_ok && delay_ok && relief_ok && counted;
     let relief_words = match (relief_after, phase("relief")) {
         (Some(after), _) => format!("level {:.1}s after the load", after.as_secs_f64()),
         (None, Some(ph)) => format!(
@@ -1639,7 +1648,8 @@ fn sensor_under_load() {
         "under load the sensor held up to {} bytes against a bound of {held_bound} ({} s of \
          lines at {} lines a second of {line_bytes} bytes), the log's delay reached {} ms against \
          {bound_ms} ms, and relief was {relief_words}; jq had {:.1} % of a processor under load; \
-         lines made {made}, written {}, dropped at the end {}",
+         lines made {made}, written {}, dropped at the end {}, let go by the filter {let_go}, \
+         counted lost by the core's reader {}, read by it {}",
         load_held.map_or("-".to_string(), |h| h.to_string()),
         p.bound_secs,
         p.rate,
@@ -1647,6 +1657,8 @@ fn sensor_under_load() {
         phase("load").map_or(0.0, |ph| ph.jq_share() * 100.0),
         tally.lines,
         sensor_end.lines_dropped,
+        reader_lost.map_or("-".to_string(), |n| n.to_string()),
+        reader_starts.map_or("-".to_string(), |n| n.to_string()),
     );
 
     figs.write(&json!({
@@ -1678,7 +1690,11 @@ fn sensor_under_load() {
         "lines_written": tally.lines,
         "lines_dropped_at_end": sensor_end.lines_dropped,
         "bytes_dropped_at_end": sensor_end.bytes_dropped,
-        "lines_unaccounted": unaccounted,
+        "lines_let_go": let_go,
+        "reader_lost": reader_lost,
+        "reader_unknown_losses": read["unknown_losses"],
+        "reader_program_starts": reader_starts,
+        "reader_counts_let_go": counted,
         "sensor_write_error": sensor_end.write_error,
         "collector_exit": collector_code,
         "collector_said": collector_said,
@@ -1686,7 +1702,7 @@ fn sensor_under_load() {
         "passed": passed,
         "note": format!(
             "{} held load {} (bound {}) {}/s delay load {} (bound {}s) relief {relief_words} \
-             jq {:.0}%",
+             jq {:.0}% let go {let_go} reader lost {}",
             if passed { "PASS" } else { "FAIL" },
             load_held.map_or("-".to_string(), |h| mib(h as f64)),
             mib(held_bound as f64),
@@ -1694,6 +1710,7 @@ fn sensor_under_load() {
             secs(load_delay),
             p.bound_secs,
             phase("load").map_or(0.0, |ph| ph.jq_share() * 100.0),
+            reader_lost.map_or("-".to_string(), |n| n.to_string()),
         ),
     }));
 
@@ -1703,5 +1720,5 @@ fn sensor_under_load() {
          figures say nothing of a slow reader: {:?}; collect.sh said: {collector_said}",
         sensor_end.write_error
     );
-    assert!(held_ok && delay_ok && relief_ok, "{figures}");
+    assert!(held_ok && delay_ok && relief_ok && counted, "{figures}");
 }

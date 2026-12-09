@@ -11,7 +11,7 @@
 
 #![allow(dead_code)]
 
-use crate::collector::{CAP, collector_at, ended, full, token};
+use crate::collector::{CAP, LIB, SCRIPTS, collector_at, ended, full, token};
 use crate::common::{self, Scratch};
 use crate::measure::{is_small, tree_readings};
 use serde_json::{Value, json};
@@ -122,7 +122,8 @@ pub fn now_micros() -> i64 {
         .as_micros() as i64
 }
 
-/// eslogger's `time` (`2026-10-04T00:00:02.000002Z`) as microseconds since the epoch.
+/// eslogger's `time` (`2026-10-04T00:00:02.000000002Z`, any number of digits after the seconds)
+/// as microseconds since the epoch.
 pub fn epoch_micros(text: &str) -> Option<i64> {
     let digits = text.strip_suffix('Z')?;
     let num = |from: usize, to: usize| digits.get(from..to)?.parse::<i32>().ok();
@@ -213,7 +214,7 @@ impl LineMaker {
     /// The longest a line can be: twenty digits for each number.
     pub fn max_len(&self) -> u64 {
         let mut out = Vec::new();
-        self.line(&mut out, u64::MAX, "2026-10-04T00:00:02.000002Z");
+        self.line(&mut out, u64::MAX, "2026-10-04T00:00:02.000000002Z");
         out.len() as u64
     }
 }
@@ -381,7 +382,8 @@ fn make(shared: &Shared, rate: u64, limit: u64, maker: &LineMaker) {
                 if second.0 != secs {
                     second = (secs, common::utc_iso(secs));
                 }
-                let time = format!("{}.{:06}Z", second.1, now.subsec_micros());
+                // Nine digits after the seconds, as eslogger writes its time.
+                let time = format!("{}.{:09}Z", second.1, now.subsec_nanos());
                 let mut batch = Vec::with_capacity((n * max_len) as usize);
                 for _ in 0..n {
                     seq += 1;
@@ -481,13 +483,15 @@ pub fn sensor_pipe(dir: &Path) -> (PathBuf, File) {
 // ---------------------------------------------------------------------------
 
 /// collect.sh as installed, with the stand-ins of `tests/event_level.rs` for launchctl, mkfifo
-/// and sleep, in a process group of its own. Its stand-in for launchctl starts a job that holds
-/// the pipe for a moment and ends; the lines come from the `Sensor`. The group is killed and
-/// reaped when the guard is dropped before `finish`, including on panic.
+/// and sleep, in a process group of its own, under a system root of its own. Its stand-in for
+/// launchctl starts a job that holds the pipe for a moment and ends; the lines come from the
+/// `Sensor`. The group is killed and reaped when the guard is dropped before `finish`, including
+/// on panic.
 pub struct Collector {
     child: Option<Child>,
     group: libc::pid_t,
     ended: bool,
+    pub root: PathBuf,
     pub lib: PathBuf,
     pub log: PathBuf,
     said: PathBuf,
@@ -495,7 +499,8 @@ pub struct Collector {
 
 impl Collector {
     pub fn start(dir: &Scratch, fifo: &Path, utility: bool) -> Collector {
-        let (lib, log) = collector_at(&dir.join("collector"), CAP);
+        let root = dir.join("collector");
+        let (lib, log) = collector_at(&root, CAP);
         let said = dir.join("collect.err");
         let mut command = if utility {
             let mut c = Command::new("/usr/sbin/taskpolicy");
@@ -507,6 +512,8 @@ impl Collector {
         command
             .env_clear()
             .env("PATH", "/nonexistent")
+            // The bound on the log's delay that collect.sh ships with, not the stand-ins'.
+            .env("KEEP_BEHIND", "1")
             .arg(lib.join("collect.sh"))
             .arg(&lib)
             .arg(fifo)
@@ -521,6 +528,7 @@ impl Collector {
             child: Some(child),
             group,
             ended: false,
+            root,
             lib,
             log,
             said,
@@ -666,6 +674,37 @@ impl LogTally {
         let line: Value = serde_json::from_slice(self.last.as_deref()?).ok()?;
         epoch_micros(line["time"].as_str()?)
     }
+}
+
+/// What the core's reader counts in the log the collector wrote under `root`, by
+/// `immunity rules --over-log --json`, once the system root also holds what an install leaves
+/// for the reader: eslogger's launch daemon and the record of what it collects. A reading that
+/// fails gives `failed` with what the command printed.
+pub fn read_by_the_core(root: &Path) -> Value {
+    let plist = root.join("Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist");
+    std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+    std::fs::copy(
+        Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"),
+        &plist,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(LIB.trim_start_matches('/')).join("collects"),
+        common::cached_collects(),
+    )
+    .unwrap();
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        .env_clear()
+        .env("HOME", &home)
+        .args(["rules", "--over-log", "--json", "--system-root"])
+        .arg(root)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout).unwrap_or_else(
+        |_| json!({"failed": String::from_utf8_lossy(&out.stderr), "code": out.status.code()}),
+    )
 }
 
 /// Processor time since the last reading and the footprint now, of the processes of one part

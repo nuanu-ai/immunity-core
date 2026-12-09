@@ -50,7 +50,7 @@ Scripts under `scripts/event-level/` are their own description:
 - `install`: checks root-only ownership on `/`, `/Library`, `/Library/Application Support`, `/Library/LaunchDaemons`, and its parent folder; installs scripts and plists; sets ACLs; writes `collects`; loads daemons.
 - `uninstall`: unloads the three daemons and deletes their plists and `event-level/`.
 - `collect.sh`: makes the FIFO if absent, kickstarts `eslogger`, pipes `jq` into `rotatelogs`, and asks `launchd` to stop `eslogger` and waits for the pipeline to drain whenever the filter ends.
-- `filter.jq`: allowlist filter keeping only fields Immunity Core reads.
+- `filter.jq`: allowlist filter keeping only fields Immunity Core reads, which lets lines go while the log is more than 20 seconds behind ([When the filter falls behind](#when-the-filter-falls-behind)).
 - `rotated.sh`: rotation hook reading the cap from the tidy plist and calling `tidy.sh`.
 - `tidy-job.sh`: checks whether `eslogger` runs while the filter is known not to, asks `launchd` to stop it and writes one line to `scripts.err` if so (or notes an unreadable filter state without stopping `eslogger`), then runs `tidy.sh`.
 - `tidy.sh`: enforces 24-hour age and cap retention under `tidy.lock`, and trims error logs.
@@ -70,6 +70,21 @@ A `pid` with its `pidversion` names one execution within a boot (`start_time` ma
 Never written: process environments, file descriptors, and file contents. Not collected: files modified in place, closed, or deleted; `fork` and `exit`; and network connections (`eslogger` emits no network events).
 
 Malformed or `path_truncated` file events become empty event objects with sequence numbers kept so the reader counts them as unreadable file events. Non-JSON lines (such as lone UTF-16 surrogates or raw control characters), non-objects, and lines without an event become `{"unreadable":true}` and count once as unreadable.
+
+## When the filter falls behind
+
+`eslogger` never waits for its reader and drops nothing itself: whatever the filter has not taken yet, `eslogger` keeps in its own memory, with no limit. On an overloaded Mac the filter was seen getting 1 to 10 % of a processor while `eslogger` held 6 GB and the log was 21 minutes behind.
+
+The filter therefore bounds how far behind the log may fall, in time: 20 seconds (`BEHIND` in `collect.sh`). `jq` runs once over the whole stream and keeps a little state between lines:
+
+- While the log keeps up, the filter reads every line and compares the `time` of every fiftieth line with the clock.
+- When a line is more than 20 seconds behind, the filter starts letting lines go. A line let go is not parsed and nothing is written for it, at about a tenth of the processor time a line read takes. One line in a hundred is still read and written as usual, and its `time` shows how far behind the log is.
+- Once a line read is less than 10 seconds behind, the filter reads every line again.
+- A `time` not in `eslogger`'s form, one the filter cannot read, or one ahead of the clock never starts the letting go.
+
+Nothing is written about the lines let go. Each line keeps `eslogger`'s `seq_num`, which is numbered separately for each kind of event, so a line let go leaves a jump in its kind's numbering. The reader counts that jump as events of that kind lost, the same way it counts what Endpoint Security dropped ([Losses](#losses)). Rules never see those events, and coverage is partial for the next 24 hours.
+
+Letting a line go costs far less than reading it, but not nothing. A filter given too little of a processor to take lines as fast as they come, even while it lets them go, still falls further behind, and `eslogger` still holds what it has not taken. With a stand-in for `eslogger` writing 1,250 program starts a second, the filter kept the log under 20 seconds behind with ten busy processes for each core; run in the utility class it got about 1 % of a processor and fell 151 seconds behind.
 
 ## Who can read the log
 
@@ -122,7 +137,7 @@ The same table resolves `responsible_audit_token` within the segment as a stand-
 
 Every loss is counted, and a loss of unknown size is never counted as zero.
 
-- Kernel drops: gaps in per-kind `seq_num` count events Endpoint Security dropped, tracked separately for starts and each file event kind.
+- Drops: gaps in per-kind `seq_num` count events Endpoint Security dropped and lines the filter let go while the log was behind ([When the filter falls behind](#when-the-filter-falls-behind)), tracked separately for starts and each file event kind. The count does not tell the two apart.
 - Restarts: a `seq_num` at or below the previous one means `eslogger` restarted (crash, reboot, or filter restart), counted as one unknown-size loss (`restarts` / `unknown_losses`).
 - Unread deletions: a file deleted, replaced, or truncated before read to end counts in `files_removed_unread` (`deleted_unread`), reconciled against `removed` (by note hash). Cap deletions after full reading count in `files_removed_by_cap` (`deleted_early`) and are not a detection loss; they only shorten re-reads for `immunity matches` and verdicts.
 - Unreadable lines and events: `{"unreadable":true}` markers absorb into the next sequence gap so they count once as unreadable (one count may shift between kinds while the total stays exact). Oversized or non-JSON lines and malformed or truncated file events are also counted.
@@ -282,7 +297,7 @@ They are populated only while the parent's `exec` line remains in the same run's
 - Field-group arrival: an unsigned Intel binary under Rosetta lacks `signing_id`, marking `signature` on file events `no_longer_arriving` until the next signed file event. 1,000 program starts without a script mark `script` `no_longer_arriving` until the next script start (crossing a rotation counts only the newer file).
 - Parent and responsible-process assumptions: parent resolution assumes macOS draws fork and `exec` `pidversion` from one counter (`bsd/kern/kern_fork.c`, `bsd/kern/kern_exec.c`), reparents orphans only to `launchd`, gives launch jobs parent pid `1`, and writes starts in `pidversion` order across boundaries and losses. Effective-parent substitution assumes `responsible_audit_token` names the responsible process within a boot; whether it equals Elastic's effective parent is undocumented. Restarts cannot be told from boots, resetting process memory and sequence state.
 - Sequence order and rule updates: sequences use log position, not timestamps, so out-of-order timestamps can diverge from Elasticsearch. Rules added in an update judge only lines read after the update (`immunity matches` does not flag older lines; use `immunity rules --over-log`).
-- Not yet observed in practice: a 24-hour run with `rotatelogs` rotating by time and size; a real Full Disk Access refusal after install; a split line across rotation; `eslogger` output on macOS 15; differing source/target `start_time` on one `exec`; a macOS update dropping a kept field; non-UTF-8 or lone-surrogate escapes from `eslogger`; a genuinely full disk; why a macOS update can remove the FIFO; `collect.sh` under `launchd` across multiple Macs; and whether `launchd` can report `state = running` before opening `StandardOutPath`.
+- Not yet observed in practice: a 24-hour run with `rotatelogs` rotating by time and size; a real Full Disk Access refusal after install; a split line across rotation; `eslogger` output on macOS 15; differing source/target `start_time` on one `exec`; a macOS update dropping a kept field; non-UTF-8 or lone-surrogate escapes from `eslogger`; a genuinely full disk; why a macOS update can remove the FIFO; `collect.sh` under `launchd` across multiple Macs; whether `launchd` can report `state = running` before opening `StandardOutPath`; and what `eslogger` itself holds while the filter lets lines go, which was measured only with a stand-in for it (the stand's `sensor_under_load`).
 
 ### `eslogger` is not a promised interface
 

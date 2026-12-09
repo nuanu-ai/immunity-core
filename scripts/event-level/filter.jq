@@ -1,6 +1,7 @@
 # The event level's filter, run by Apple's jq as root (collect.sh). One line of eslogger in,
 # one line out that keeps only what the reader uses: this is a list of what is kept, not of
-# what is removed.
+# what is removed. That holds while the log keeps up with the events; how far behind it may
+# fall is at the end of this file.
 #
 # A program start (exec) keeps eslogger's own names and nesting: the numbers that count
 # losses, the time, its image, arguments, working directory, ids, signer and parent image.
@@ -44,7 +45,7 @@
 # \ud800, a raw control character), a line that is not an object or has no event, and one it
 # cannot shape for any other reason, is written as the marker {"unreadable":true}: the reader
 # counts it as a line that could not be read, apart from what the kernel dropped, and the
-# stream goes on. Nothing here decides what matters: it only keeps fields.
+# stream goes on. Nothing here decides which event matters: it only keeps fields.
 def text: if type == "string" then . else null end;
 def whole: if type == "number" and . >= 0 and . <= 9007199254740991 and . == floor
     then . + 0 else null end;
@@ -80,12 +81,11 @@ def who: {audit_token: (at(.audit_token) | owned), start_time: (at(.start_time) 
     is_platform_binary: (at(.is_platform_binary) | flag),
     codesigning_flags: (at(.codesigning_flags) | whole)};
 def marker: {unreadable: true};
-# The kind is the event's one key. A message that is not an object, or whose event is not an
-# object with a key, has no kind as text: taking it, or making a key of it below, fails, and the
-# line is the marker.
-try (
-  fromjson
-  | . as $m
+# The line kept of one message read. The kind is the event's one key. A message that is not an
+# object, or whose event is not an object with a key, has no kind as text: taking it, or making
+# a key of it below, fails, and `read` writes the marker.
+def kept:
+  . as $m
   | ($m.event | keys_unsorted[0]) as $kind
   | if $kind == "create" or $kind == "rename" or $kind == "deleteextattr"
         or $kind == "gatekeeper_user_override" then
@@ -131,5 +131,49 @@ try (
                  is_platform_binary: (at(.is_platform_binary) | flag),
                  codesigning_flags: (at(.codesigning_flags) | whole)})})}}
           else {event: {($kind): {}}} end
-    end
-) catch marker
+    end;
+# One line of eslogger, read: what is written for it, and its `time` as eslogger gave it, null
+# when the line is the marker.
+def read: try (fromjson | [kept, .time]) catch [marker, null];
+# How many seconds a line's `time` is behind the clock, from eslogger's form in UTC
+# (2026-10-04T00:00:02.910230074Z, with nine digits after the seconds, or any other number of
+# them, or none), to the second: a time ahead of the clock gives a number below zero. jq's
+# strptime takes no fraction, so the time is cut after its seconds. A time in any other form,
+# or one jq cannot read, gives null.
+def behind:
+  if type == "string" and endswith("Z") and (.[19:20] == "." or .[19:20] == "Z")
+  then try (now - (.[0:19] | strptime("%Y-%m-%dT%H:%M:%S") | mktime)) catch null
+  else null end;
+# How far behind the log may fall. eslogger never waits for its reader and drops nothing: what
+# the filter has not taken it holds in its own memory, with no bound, and on a Mac too busy to
+# give the filter its share it was seen to hold gigabytes while the log fell many minutes behind.
+# So the filter bounds the delay itself. jq runs once over the whole stream (--null-input, every
+# line through `inputs`) and keeps between lines whether it is letting lines go, and how many
+# lines have passed since it last looked at a line's time.
+#
+# While it keeps up, the filter reads every line and looks at the time of every fiftieth, the
+# first line among them. On lines of program starts, the filter that looked at every line's time
+# took about 5 % more of a processor than the one before it kept any state; looking at every
+# fiftieth, about 1 %. A delay is then seen at most fifty lines late. When a time it looks at is
+# more than
+# $bound seconds behind the clock ($bound is BEHIND in collect.sh), it lets the lines after it go:
+# a line let go is not parsed and nothing is written for it, so the filter takes lines from the
+# pipe at a fraction of what reading costs. Every hundredth line is still read and written as
+# usual, and its time says how far behind the log is now. Once a line read is less than half of
+# $bound behind, the filter reads every line again. A time that gives no number changes nothing.
+#
+# The filter writes nothing for the lines it let go. Each line carries eslogger's seq_num,
+# numbered apart for each kind of event, and the reader already counts a jump in it as that
+# many events of that kind lost, as it counts what Endpoint Security dropped.
+foreach inputs as $line ({letting_go: false, since: 49, out: null};
+  if .since < (if .letting_go then 99 else 49 end) then
+    {letting_go, since: (.since + 1), out: (if .letting_go then null else $line | read[0] end)}
+  else
+    ($line | read) as [$out, $time]
+    | ($time | behind) as $behind
+    | {letting_go: (if $behind == null then .letting_go
+          elif .letting_go then $behind >= $bound / 2
+          else $behind > $bound end),
+        since: 0, out: $out}
+  end;
+  .out // empty)

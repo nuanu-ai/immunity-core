@@ -18,6 +18,11 @@ pub const CAP: &str = "2147483648";
 /// The tidy job's launch daemon, under a system root.
 pub const TIDY: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-tidy.plist";
 pub const CWD: &str = "/Users/example/dev/site";
+/// The bound on the log's delay the stand-ins give collect.sh, and the filter when a test runs it
+/// alone, unless a test keeps the shipped one: ten years, in seconds. The invented lines are
+/// dated 2026-10-04, which the real clock puts far behind, and the shipped bound would let all
+/// but one in a hundred of them go.
+pub const UNBOUNDED: &str = "315360000";
 
 pub fn stat(ino: u64, size: u64) -> Value {
     let at = "2026-09-20T07:12:01.000000000Z";
@@ -148,6 +153,9 @@ pub fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
 /// `lib/launchctl`, brings up a job started with `LATE`, stops the stand-in sensor when
 /// `STOP_ON_SLEEP` is set, waits for `SLEEP_HOLD` to appear (bounded) when set, and otherwise
 /// yields briefly (50 ms) when `HOLD` is set instead of sleeping real seconds.
+///
+/// The bound on the log's delay, `BEHIND`, becomes `UNBOUNDED` unless `KEEP_BEHIND` is set, when
+/// it stays the shipped one.
 pub fn stand_in(lib: &Path) {
     let path = lib.join("collect.sh");
     let mut script = std::fs::read_to_string(&path).unwrap();
@@ -161,6 +169,13 @@ pub fn stand_in(lib: &Path) {
         // A call the stand-in did not take would run the program itself.
         assert!(!script.contains(call.trim_end()), "{script}");
     }
+    assert_eq!(script.matches("\nBEHIND=").count(), 1, "{script}");
+    let set = script.find("\nBEHIND=").unwrap() + 1;
+    let after = set + script[set..].find('\n').unwrap() + 1;
+    script.insert_str(
+        after,
+        &format!("[ -n \"${{KEEP_BEHIND:-}}\" ] || BEHIND={UNBOUNDED}\n"),
+    );
     let stand_ins = format!(
         r#"umask 077
 launchctl_() {{
