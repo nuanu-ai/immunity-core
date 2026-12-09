@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Fixed
+
+- From the next check, `immunity vulnerabilities` and `immunity status` no longer list the Mac itself as a project whose lockfiles were not read. When a check met a project whose git folder is in a folder macOS asks permission for, the Mac had a place in `unread` for each of crates.io, npm and PyPI, was counted in `places_not_read` and `projects_not_read`, and the records answered for projects were answered "not known" for it too. This held in that check, and again in every check from the second one after it that met no such folder. Such folders are still named in `immunity status` under `not_covered` (`protected-folders`).
+
 ## 0.4.5 (2026-12-09)
 
 Tag `immunity-0.4.5`. Contract 1.58.0, store format 14. Everything since 2026-11-18.
