@@ -124,6 +124,11 @@ message ShippedRule {
   // no match: a start it could match where the responsible process is not found or is excluded is
   // not judged, and `immunity matches` gives it in `not_judged`. Since 1.48.0.
   bool reads_effective_parent = 17;
+  // What its authors say can match without harm: its `falsepositives` as published, each item
+  // whole, each run of white space written as one space; an item with no words is left out. Empty
+  // for a rule that names none and for one that could not be read. It describes the rule; the
+  // core decides nothing by it. Since 1.59.0.
+  repeated string false_positives_text = 18;
 }
 
 message NeverMatches {
