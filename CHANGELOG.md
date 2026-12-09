@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Added
+
+- `immunity rules` gives each rule's `false_positives_text` (`ShippedRule`, field 18): what the rule's authors say can match without harm, its `falsepositives` as published, one item per entry with each run of white space as one space. It is empty for a rule that names none, as no Elastic behaviour rule does. The core decides nothing by it. The contract crate is 1.59.0.
+
 ## 0.4.5 (2026-12-09)
 
 Tag `immunity-0.4.5`. Contract 1.58.0, store format 14. Everything since 2026-11-18.

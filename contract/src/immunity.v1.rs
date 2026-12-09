@@ -6166,6 +6166,12 @@ pub struct ShippedRule {
     /// not judged, and `immunity matches` gives it in `not_judged`. Since 1.48.0.
     #[prost(bool, tag = "17")]
     pub reads_effective_parent: bool,
+    /// What its authors say can match without harm: its `falsepositives` as published, each item
+    /// whole, each run of white space written as one space. Empty for a rule that names none and for
+    /// one that could not be read. It describes the rule; the core decides nothing by it. Since
+    /// 1.59.0.
+    #[prost(string, repeated, tag = "18")]
+    pub false_positives_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
