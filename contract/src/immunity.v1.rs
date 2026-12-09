@@ -2894,8 +2894,8 @@ pub struct PackageRecord {
     pub fixed_text: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     /// The first fix of each release of `releases` (in `VulnerablePackage` or `AffectedPackage`)
     /// that this record affects and that the core looked for, each release once. An affected
-    /// release with no entry: the answer was made by a core before 1.60.0, and its first fix is not
-    /// known. Since 1.60.0.
+    /// release with no entry: its first fix is not known, as in an answer made by a core before
+    /// 1.60.0. Since 1.60.0.
     #[prost(message, repeated, tag = "8")]
     pub release_fixes: ::prost::alloc::vec::Vec<ReleaseFix>,
 }
