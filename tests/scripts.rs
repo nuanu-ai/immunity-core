@@ -618,36 +618,192 @@ fn two_changes_that_each_add_a_line_to_the_changelog_merge_with_both_lines_and_n
     );
 }
 
-#[test]
-fn the_two_halves_of_the_tests_hold_every_test_binary_exactly_once() {
-    // The check on GitHub runs `./check tests 1/2` and `./check tests 2/2` side by side in
-    // place of `cargo test`: a binary in neither half would never run there.
-    let half = |share: &str| {
-        let out = Command::new(Path::new(ROOT).join("scripts/test-half.sh"))
-            .arg(share)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap()
-    };
-    let mut seen: Vec<String> = format!("{}{}", half("1/2"), half("2/2"))
-        .lines()
-        .map(str::to_string)
-        .collect();
-    seen.sort();
+/// The arguments scripts/test-half.sh prints for each share of `of`, in the real tree.
+fn shares(of: usize) -> Vec<Vec<String>> {
+    (1..=of)
+        .map(|share| {
+            let out = Command::new(Path::new(ROOT).join("scripts/test-half.sh"))
+                .arg(format!("{share}/{of}"))
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        })
+        .collect()
+}
 
-    let mut expected: Vec<String> = std::fs::read_dir(Path::new(ROOT).join("tests"))
+/// Every test binary of the real tree, as the arguments that run it.
+fn every_test_binary() -> Vec<String> {
+    let mut all: Vec<String> = std::fs::read_dir(Path::new(ROOT).join("tests"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
         .map(|path| format!("--test {}", path.file_stem().unwrap().to_str().unwrap()))
         .chain(["--bins".to_string()])
         .collect();
-    expected.sort();
-    assert_eq!(seen, expected);
-    // A library target's tests are in neither half: scripts/lint.sh refuses one.
+    all.sort();
+    all
+}
+
+#[test]
+fn the_halves_and_the_thirds_of_the_tests_each_hold_every_test_binary_exactly_once() {
+    // The check on GitHub runs `./check tests 1/2` and `./check tests 2/2` side by side in
+    // place of `cargo test`: a binary in no share would never run there.
+    for of in [2, 3] {
+        let mut seen: Vec<String> = shares(of).concat();
+        seen.sort();
+        assert_eq!(seen, every_test_binary(), "{of} shares");
+    }
+    // A library target's tests are in no share: scripts/lint.sh refuses one.
+}
+
+#[test]
+fn the_two_halves_of_the_check_take_about_the_same_time_by_the_recorded_seconds() {
+    let times = std::fs::read_to_string(Path::new(ROOT).join("scripts/test-times.txt")).unwrap();
+    let seconds = |argument: &str| -> u64 {
+        let target = argument.strip_prefix("--test ").unwrap_or(argument);
+        times
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.split_once(' '))
+            .find(|(_, name)| *name == target)
+            .map_or(1, |(seconds, _)| seconds.parse().unwrap())
+    };
+    let totals: Vec<u64> = shares(2)
+        .iter()
+        .map(|share| share.iter().map(|argument| seconds(argument)).sum())
+        .collect();
+    let (light, heavy) = (totals.iter().min().unwrap(), totals.iter().max().unwrap());
+    assert!(
+        heavy * 10 <= light * 11,
+        "the halves take {totals:?} seconds"
+    );
+}
+
+/// A temporary checkout of only scripts/test-half.sh, with `weights` as its times file (none
+/// when `None`) and an empty `tests/<name>.rs` for each of `files`.
+fn dealing(tag: &str, weights: Option<&str>, files: &[&str]) -> Tools {
+    let t = Tools::new(tag);
+    t.git(&["init", "-q"]);
+    let script = std::fs::read_to_string(Path::new(ROOT).join("scripts/test-half.sh")).unwrap();
+    t.put("scripts/test-half.sh", &script);
+    if let Some(weights) = weights {
+        t.put("scripts/test-times.txt", weights);
+    }
+    for file in files {
+        t.put(&format!("tests/{file}.rs"), "");
+    }
+    t
+}
+
+/// Share `share` of `of`: what the script prints, one argument to a line.
+fn share_of(t: &Tools, share: &str) -> Vec<String> {
+    let out = t.run("scripts/test-half.sh", &[share]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn one_binary_heavier_than_all_the_others_together_stands_alone_in_its_share() {
+    let t = dealing(
+        "deal-alone",
+        Some("50 zulu\n# a comment\n\n3 alpha\n2 bravo\n"),
+        &["alpha", "bravo", "zulu"],
+    );
+    assert_eq!(share_of(&t, "1/2"), ["--test zulu"]);
+    assert_eq!(
+        share_of(&t, "2/2"),
+        ["--test alpha", "--test bravo", "--bins"]
+    );
+}
+
+#[test]
+fn binaries_with_no_line_are_spread_over_the_shares_and_not_all_put_in_one() {
+    let t = dealing(
+        "deal-unlisted",
+        Some("# nothing is listed\n"),
+        &["a", "b", "c", "d"],
+    );
+    // Five binaries of one second each, `--bins` among them: the four files go two and two.
+    for share in ["1/2", "2/2"] {
+        let files = share_of(&t, share)
+            .iter()
+            .filter(|argument| argument.starts_with("--test "))
+            .count();
+        assert_eq!(files, 2, "{share}");
+    }
+}
+
+#[test]
+fn a_share_is_printed_in_name_order_with_the_unit_tests_last() {
+    // Dealt heaviest first, but printed by name: the order of dealing is not the order of the
+    // output.
+    let t = dealing(
+        "deal-order",
+        Some("9 --bins\n8 delta\n7 alpha\n6 charlie\n5 bravo\n"),
+        &["alpha", "bravo", "charlie", "delta"],
+    );
+    assert_eq!(
+        share_of(&t, "1/1"),
+        [
+            "--test alpha",
+            "--test bravo",
+            "--test charlie",
+            "--test delta",
+            "--bins"
+        ]
+    );
+}
+
+#[test]
+fn a_times_file_that_is_wrong_or_missing_fails_naming_it_and_prints_no_argument() {
+    let cases: [(&str, Option<&str>, &str); 7] = [
+        (
+            "gone",
+            Some("4 alpha\n9 vanished\n"),
+            "scripts/test-times.txt:2: ",
+        ),
+        (
+            "twice",
+            Some("# one\n4 alpha\n\n5 alpha\n"),
+            "scripts/test-times.txt:4: ",
+        ),
+        (
+            "third",
+            Some("4 alpha extra\n"),
+            "scripts/test-times.txt:1: ",
+        ),
+        ("zero", Some("0 alpha\n"), "scripts/test-times.txt:1: "),
+        (
+            "word",
+            Some("4 alpha\nslow alpha\n"),
+            "scripts/test-times.txt:2: ",
+        ),
+        ("single", Some("alpha\n"), "scripts/test-times.txt:1: "),
+        ("missing", None, "scripts/test-times.txt"),
+    ];
+    for (tag, weights, said) in cases {
+        let t = dealing(&format!("deal-{tag}"), weights, &["alpha", "bravo"]);
+        let out = t.run("scripts/test-half.sh", &["1/2"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{tag}: {stderr}");
+        assert!(out.stdout.is_empty(), "{tag}: {:?}", out.stdout);
+        assert!(stderr.starts_with(said), "{tag}: {stderr}");
+    }
 }

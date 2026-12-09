@@ -1,0 +1,27 @@
+# How scripts/test-half.sh weighs a test binary when it deals the binaries out to the shares
+# of `./check tests N/M`.
+#
+# Each line is `<whole seconds> <target>`. A target is the name of a file in tests/ without
+# `.rs`, or `--bins` for the unit tests of the program. A binary with no line weighs one
+# second, so a new test file needs no line here. A line whose file is gone fails the script.
+#
+# The numbers are the median over eight runs of the check on GitHub's macos-26 runner in
+# December 2026, each the time between one `Running` line of cargo and the next. Take them
+# again when the halves drift apart.
+182 --bins
+105 watch
+70 verdict
+60 promises
+58 runs_by_itself
+28 event_level
+23 core_service
+23 vulnerability_data
+20 scripts
+17 matches
+13 bounded_tools
+11 errors
+8 findings
+8 integrity
+8 program_and_machine
+8 skip_lockfiles
+6 contract_samples

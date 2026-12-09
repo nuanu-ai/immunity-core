@@ -18,7 +18,7 @@ Every commit has to pass `./check`, which runs:
 - `scripts/lint.sh` (the rules of `AGENTS.md` a grep can check)
 - `cargo test`
 
-A part can be run by name: `./check lint`, `./check tests`, or one half of the test binaries with `./check tests 1/2` or `./check tests 2/2`. The check on GitHub runs `lint` and the two halves side by side.
+A part can be run by name: `./check lint`, `./check tests`, or one half of the test binaries with `./check tests 1/2` or `./check tests 2/2`. The check on GitHub runs `lint` and the two halves side by side. The test binaries are dealt to the halves by the seconds recorded in `scripts/test-times.txt`.
 
 To try a debug build of the program on its own, run `cargo build` and call `./target/debug/immunity` with `--store <path>`, so that it does not touch the installed core's store. Tests run the real binary over a temporary home folder and a temporary system root (`--system-root`), so nothing real is read; `tests/event_level.rs` is a good example to start from.
 
