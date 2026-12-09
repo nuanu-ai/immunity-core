@@ -153,7 +153,7 @@ pub(crate) fn headline_of(s: &Status, conds: &[Condition]) -> (Headline, Vec<B>)
 pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
     let mut out = Vec::new();
 
-    let watch_case = crate::watch::case(s);
+    let watch_case = crate::watcher::case(s);
     if let Some(l) = s
         .last_run
         .as_ref()
@@ -161,7 +161,9 @@ pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
     {
         let watcher_live = matches!(
             watch_case,
-            crate::watch::Case::Live | crate::watch::Case::LiveFailed | crate::watch::Case::Failing
+            crate::watcher::Case::Live
+                | crate::watcher::Case::LiveFailed
+                | crate::watcher::Case::Failing
         );
         out.push(Condition {
             because: B::LastRun as i32,
@@ -278,11 +280,11 @@ pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
 }
 
 /// Conditions for the watcher: each standing failure, or why no watcher watches live.
-fn watcher_conditions(s: &Status, watch_case: crate::watch::Case, out: &mut Vec<Condition>) {
+fn watcher_conditions(s: &Status, watch_case: crate::watcher::Case, out: &mut Vec<Condition>) {
     for f in s.watching.iter().flat_map(|w| &w.failed) {
         // Passing for a failed full check because the watcher starts the next check, and when
         // checks stop finishing the status stops being fresh and the headline is stale.
-        let (course, rec) = if f.what == crate::watch::FULL_CHECK {
+        let (course, rec) = if f.what == crate::watcher::FULL_CHECK {
             (Course::Passing, recovery::CHECK_NOW)
         } else {
             (Course::Standing, recovery::TURN_ON)
@@ -295,13 +297,13 @@ fn watcher_conditions(s: &Status, watch_case: crate::watch::Case, out: &mut Vec<
             recovery: Some(rec.to_string()),
             words: format!(
                 "The watcher's latest {} failed",
-                crate::watch::failed_words(&f.what)
+                crate::watcher::failed_words(&f.what)
             ),
             said_text: non_empty(Some(f.detail_text.as_str())),
             not_covered_id: None,
         });
     }
-    use crate::watch::Case;
+    use crate::watcher::Case;
     let cond = match watch_case {
         Case::Live | Case::LiveFailed | Case::Failing => return,
         Case::Restarting => Condition {
@@ -310,7 +312,7 @@ fn watcher_conditions(s: &Status, watch_case: crate::watch::Case, out: &mut Vec<
             course: Course::Passing as i32,
             since_at: s.watcher_restarting_since_at,
             recovery: None,
-            words: sentence(crate::watch::RESTARTING_WORDS),
+            words: sentence(crate::watcher::RESTARTING_WORDS),
             said_text: None,
             not_covered_id: None,
         },
@@ -320,7 +322,7 @@ fn watcher_conditions(s: &Status, watch_case: crate::watch::Case, out: &mut Vec<
             course: Course::Passing as i32,
             since_at: s.watching.as_ref().and_then(|w| w.since_at),
             recovery: None,
-            words: sentence(crate::watch::STARTING_WORDS),
+            words: sentence(crate::watcher::STARTING_WORDS),
             said_text: None,
             not_covered_id: None,
         },
@@ -381,7 +383,7 @@ fn watcher_conditions(s: &Status, watch_case: crate::watch::Case, out: &mut Vec<
 /// already represented by the collector condition so it is not emitted again as `not_read`.
 fn event_conditions<'a>(
     l: &v1::EventLevel,
-    watch_case: crate::watch::Case,
+    watch_case: crate::watcher::Case,
     failed: &[&'a v1::Uncovered],
     out: &mut Vec<Condition>,
 ) -> Option<&'a str> {
@@ -545,7 +547,7 @@ fn event_losses(l: &v1::EventLevel) -> Vec<String> {
 }
 
 /// The evaluator condition while the event level runs and the evaluator is not current.
-fn evaluator_condition(l: &v1::EventLevel, watch_case: crate::watch::Case) -> Option<Condition> {
+fn evaluator_condition(l: &v1::EventLevel, watch_case: crate::watcher::Case) -> Option<Condition> {
     let state = l.evaluator_state?;
     let (reason_word, course, rec, words, said_text) = match EvaluatorState::try_from(state) {
         Ok(EvaluatorState::Current) => return None,
@@ -570,7 +572,7 @@ fn evaluator_condition(l: &v1::EventLevel, watch_case: crate::watch::Case) -> Op
             Some(BehindReason::NoWatcher) => {
                 let passing = matches!(
                     watch_case,
-                    crate::watch::Case::Restarting | crate::watch::Case::Starting
+                    crate::watcher::Case::Restarting | crate::watcher::Case::Starting
                 );
                 (
                     reason::EVALUATOR_NO_WATCHER,
@@ -790,7 +792,7 @@ pub(crate) mod tests {
                         ..Default::default()
                     });
                     s.watching.as_mut().unwrap().failed = vec![v1::WatcherFailure {
-                        what: crate::watch::FULL_CHECK.to_string(),
+                        what: crate::watcher::FULL_CHECK.to_string(),
                         at: now - 120,
                         detail_text: "timeout".to_string(),
                     }];
@@ -820,7 +822,7 @@ pub(crate) mod tests {
                         ..Default::default()
                     });
                     s.watching.as_mut().unwrap().failed = vec![v1::WatcherFailure {
-                        what: crate::watch::READ.to_string(),
+                        what: crate::watcher::READ.to_string(),
                         at: now - 120,
                         detail_text: "busy".to_string(),
                     }];
@@ -891,13 +893,13 @@ pub(crate) mod tests {
                 {
                     let mut s = calm();
                     s.watching.as_mut().unwrap().failed = [
-                        crate::watch::FULL_CHECK,
-                        crate::watch::READ,
-                        crate::watch::SAMPLED,
-                        crate::watch::RESUBSCRIBE,
-                        crate::watch::PLACES,
-                        crate::watch::EVENTS,
-                        crate::watch::STORE,
+                        crate::watcher::FULL_CHECK,
+                        crate::watcher::READ,
+                        crate::watcher::SAMPLED,
+                        crate::watcher::RESUBSCRIBE,
+                        crate::watcher::PLACES,
+                        crate::watcher::EVENTS,
+                        crate::watcher::STORE,
                         "added_later",
                     ]
                     .into_iter()
@@ -1258,7 +1260,7 @@ pub(crate) mod tests {
         for explain in [
             (|s: &mut Status| {
                 s.watching.as_mut().unwrap().failed = vec![v1::WatcherFailure {
-                    what: crate::watch::EVENTS.to_string(),
+                    what: crate::watcher::EVENTS.to_string(),
                     at: 1_800_000_000,
                     ..Default::default()
                 }];
@@ -1376,7 +1378,7 @@ pub(crate) mod tests {
         let standing: [(B, Change); 12] = [
             (B::Watcher, |s| {
                 s.watching.as_mut().unwrap().failed = vec![v1::WatcherFailure {
-                    what: crate::watch::READ.to_string(),
+                    what: crate::watcher::READ.to_string(),
                     at: 1_800_000_000,
                     ..Default::default()
                 }]
@@ -1461,7 +1463,7 @@ pub(crate) mod tests {
             (B::Watcher, |s| mac(s).live = false),
             (B::Watcher, |s| {
                 s.watching.as_mut().unwrap().failed = vec![v1::WatcherFailure {
-                    what: crate::watch::FULL_CHECK.to_string(),
+                    what: crate::watcher::FULL_CHECK.to_string(),
                     at: 1_800_000_000,
                     ..Default::default()
                 }]

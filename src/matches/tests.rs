@@ -628,15 +628,17 @@ fn a_level_is_served_failed_only_over_running_and_its_failure_is_named_once_with
 {
     let dir = crate::common::Scratch::new("matches-served");
     let conn = store::open_or_make(&dir.join("store.db")).unwrap();
-    let watcher = [crate::watch::Failure {
-        what: crate::watch::EVENTS.to_string(),
+    let watcher = [crate::watcher::Failure {
+        what: crate::watcher::EVENTS.to_string(),
         at: 5,
         detail: "invented".to_string(),
     }];
     let put = |state: &str| {
         let sql = "INSERT OR REPLACE INTO event_level (id, read_at, state) VALUES (1, 1, ?1)";
         conn.execute(sql, [state]).unwrap();
-        events::served(&conn, &watcher, 10).unwrap().unwrap()
+        events::served(&conn, crate::watcher::events_failed(&watcher), 10)
+            .unwrap()
+            .unwrap()
     };
     assert_eq!(put(events::SILENT).state, events::SILENT);
     let own = put(events::FAILED);

@@ -86,6 +86,7 @@ mod view;
 mod vulnerabilities;
 mod watch;
 mod watched;
+mod watcher;
 mod worktrees;
 mod yarn1;
 
@@ -2240,7 +2241,7 @@ fn view_basis(conn: &rusqlite::Connection, folder: &Path) -> Result<String, Box<
     for l in covered::latest_coverage(conn)? {
         (l.reader, l.scope, l.kind, l.completeness, l.reason, l.cause).hash(&mut covered);
     }
-    let watcher = watch::basis(conn, folder)?;
+    let watcher = watcher::basis(conn, folder)?;
     let program = std::env::current_exe()?;
     let meta = std::fs::metadata(&program)?;
     Ok(format!(
@@ -3161,8 +3162,8 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let needs = findings::needs(&tx, at)?;
     // What is not covered is one clause, never a count of things to look at, with the event level
     // as `immunity status` serves it.
-    let failed = watch::failures(&tx, &watch::Lock::read(&home))?;
-    let level = events::served(&tx, &failed, at)?;
+    let failed = watcher::failures(&tx, &watcher::Lock::read(&home))?;
+    let level = events::served(&tx, watcher::events_failed(&failed), at)?;
     let catalogue = summary.catalogue.as_ref();
     let not_covered = covered::not_covered_at_with(
         &tx,

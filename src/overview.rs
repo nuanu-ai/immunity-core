@@ -232,7 +232,7 @@ pub(crate) fn watching(s: &v1::Status, screen: &Screen) -> (String, Style) {
         .map(|w| {
             w.failed
                 .iter()
-                .map(|f| crate::watch::failed_words(&f.what))
+                .map(|f| crate::watcher::failed_words(&f.what))
                 .collect()
         })
         .unwrap_or_default();
@@ -243,13 +243,13 @@ pub(crate) fn watching(s: &v1::Status, screen: &Screen) -> (String, Style) {
     } else {
         YELLOW
     };
-    use crate::watch::Case;
-    let watcher = match crate::watch::case(s) {
+    use crate::watcher::Case;
+    let watcher = match crate::watcher::case(s) {
         Case::Live => "live".to_string(),
         Case::LiveFailed => format!("live, with a failed {}", failed.join(" and ")),
-        Case::Failing => crate::watch::failing_words(&failed),
-        Case::Starting => crate::watch::STARTING_WORDS.to_string(),
-        Case::Restarting => crate::watch::RESTARTING_WORDS.to_string(),
+        Case::Failing => crate::watcher::failing_words(&failed),
+        Case::Starting => crate::watcher::STARTING_WORDS.to_string(),
+        Case::Restarting => crate::watcher::RESTARTING_WORDS.to_string(),
         Case::OffNotByCommand { on, job } => format!(
             "Immunity Core is off, and immunity off did not turn it off. It was turned on {}{}. Turn it on with: immunity on",
             screen.time(on, s.answered_at),
@@ -431,8 +431,8 @@ fn format_condition(s: &v1::Status, c: &v1::Condition, screen: &Screen) -> Fault
         },
         reason::WATCHER_OFF => {
             not_live = true;
-            match crate::watch::case(s) {
-                crate::watch::Case::OffNotByCommand { on, job } => match job {
+            match crate::watcher::case(s) {
+                crate::watcher::Case::OffNotByCommand { on, job } => match job {
                     Some(false) => format!(
                         "Immunity Core is off: its job, turned on {}, is gone, and immunity off did not turn it off",
                         screen.time(on, now)
@@ -740,20 +740,20 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
         || look.is_some_and(|n| n.total > 0 || !n.items.is_empty() || !n.by_rule.is_empty());
     // Off is the headline only when it hides neither a finding nor a check that runs; otherwise
     // its own fault line says it.
-    let off = match crate::watch::case(s) {
-        crate::watch::Case::OffByCommand { off } => Some(off),
+    let off = match crate::watcher::case(s) {
+        crate::watcher::Case::OffByCommand { off } => Some(off),
         _ => None,
     }
     .filter(|_| !findings && !s.running);
     // An answer that is not fresh is said beside what was found, by the reason the message gives.
     if findings && !fresh {
         let no_watcher = !matches!(
-            crate::watch::case(s),
-            crate::watch::Case::Live
-                | crate::watch::Case::LiveFailed
-                | crate::watch::Case::Failing
-                | crate::watch::Case::Starting
-                | crate::watch::Case::Restarting
+            crate::watcher::case(s),
+            crate::watcher::Case::Live
+                | crate::watcher::Case::LiveFailed
+                | crate::watcher::Case::Failing
+                | crate::watcher::Case::Starting
+                | crate::watcher::Case::Restarting
         );
         let reason = m.and_then(|m| m.stale_reason.as_deref());
         faults.insert(
@@ -896,8 +896,8 @@ pub(crate) fn told(s: &v1::Status, screen: &Screen) -> Told {
     }
     // A watcher watching live says so under a headline that says what was found.
     let live = matches!(
-        crate::watch::case(s),
-        crate::watch::Case::Live | crate::watch::Case::LiveFailed
+        crate::watcher::case(s),
+        crate::watcher::Case::Live | crate::watcher::Case::LiveFailed
     );
     let calm = said.starts_with('✓') || headline == Ok(H::CatchingUp);
     if state.is_none() && live && (findings || calm) {
@@ -2503,7 +2503,7 @@ pub(crate) mod tests {
             }),
             watching: Some(v1::Watcher {
                 failed: vec![v1::WatcherFailure {
-                    what: crate::watch::STORE.to_string(),
+                    what: crate::watcher::STORE.to_string(),
                     at: CHECKED,
                     detail_text: odd.to_string(),
                 }],
@@ -3700,12 +3700,12 @@ pub(crate) mod tests {
         s.this_mac.as_mut().unwrap().live = false;
         s.watching.as_mut().unwrap().failed = vec![
             v1::WatcherFailure {
-                what: crate::watch::FULL_CHECK.to_string(),
+                what: crate::watcher::FULL_CHECK.to_string(),
                 at: NOW - 3600,
                 detail_text: "the store was busy".to_string(),
             },
             v1::WatcherFailure {
-                what: crate::watch::READ.to_string(),
+                what: crate::watcher::READ.to_string(),
                 at: NOW - 120,
                 detail_text: format!("could not be read: {LONG}"),
             },
@@ -3812,7 +3812,7 @@ pub(crate) mod tests {
     fn the_terminal_says_the_watchers_one_case_and_a_restart_only_while_no_watcher_holds_the_store()
     {
         // Live, with a watcher on the store, and a restart's time, which one reading never gives
-        // together: the watcher on the store is the case (`watch::case`), as on the pages.
+        // together: the watcher on the store is the case (`watcher::case`), as on the pages.
         let mut s = calm_status();
         s.watcher_restarting_since_at = Some(NOW - 30);
         let text = super::status(&s, &Screen::pipe(), false);
@@ -4642,7 +4642,7 @@ pub(crate) mod tests {
             }),
             watching: Some(v1::Watcher {
                 failed: vec![v1::WatcherFailure {
-                    what: crate::watch::READ.to_string(),
+                    what: crate::watcher::READ.to_string(),
                     at: CHECKED,
                     detail_text: "busy".to_string(),
                 }],
