@@ -611,7 +611,7 @@ mod tests {
             watched::content_coverage(&decided, true),
             not_given("partial")
         );
-        let latest = crate::covered::Latest {
+        let latest = crate::store::Latest {
             reader: watched::READER.to_string(),
             scope: format!("file:mac{BEHIND}"),
             kind: watched::CONTENT.to_string(),

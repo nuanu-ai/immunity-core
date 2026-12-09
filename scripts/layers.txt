@@ -47,7 +47,6 @@ up covered pages 1
 up covered project 2
 up covered view 1
 up covered watch 2
-up events covered 4
 up events service 1
 up events status 1
 up events view 4
@@ -94,7 +93,7 @@ up status watch 7
 up store agent_folders 1
 up store autorun 1
 up store baseline 5
-up store covered 2
+up store covered 1
 up store events 4
 up store findings 4
 up store guarded 1
@@ -114,7 +113,7 @@ up verdict covered 1
 up verdict known 1
 up verdict main 3
 up verdict matches 1
-up vulnerabilities covered 13
+up vulnerabilities covered 10
 up vulnerabilities known 1
 up vulnerabilities main 1
 up vulnerabilities status 1

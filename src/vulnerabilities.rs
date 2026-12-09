@@ -2059,13 +2059,13 @@ pub fn at_shown(at: &str) -> String {
     }
 }
 
-/// The totals `t` as the contract gives them, reusing `latest` (`covered::latest_coverage`) and
+/// The totals `t` as the contract gives them, reusing `latest` (`store::latest_coverage`) and
 /// `this_machine` (`covered::this_machine`) when given.
 pub(crate) fn totals_of_with(
     conn: &Connection,
     now: i64,
     t: &Totals,
-    latest: Option<&[crate::covered::Latest]>,
+    latest: Option<&[crate::store::Latest]>,
     this_machine: Option<Option<&str>>,
 ) -> rusqlite::Result<v1::VulnerabilityTotals> {
     let n = |x: usize| x as u64;
@@ -2120,7 +2120,7 @@ pub(crate) fn totals_of_with(
 /// that speaks of the projects as a whole, in the totals, for one id and on the page, speaks
 /// only for the projects found while not.
 pub fn projects_found(conn: &Connection) -> rusqlite::Result<v1::ProjectsFound> {
-    let latest = crate::covered::latest_coverage(conn)?;
+    let latest = crate::store::latest_coverage(conn)?;
     let this = crate::covered::this_machine(conn)?;
     Ok(crate::covered::projects_found(&latest, this.as_deref()))
 }
@@ -2445,7 +2445,7 @@ pub fn list(
 pub(crate) struct ListCache<'a> {
     pub affecting: &'a [Affecting],
     pub totals: Option<&'a Totals>,
-    pub latest: &'a [crate::covered::Latest],
+    pub latest: &'a [crate::store::Latest],
     pub this_machine: Option<&'a str>,
 }
 
