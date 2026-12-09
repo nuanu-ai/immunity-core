@@ -215,9 +215,9 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<WatchArgs, String> 
         }
     }
     Ok(WatchArgs {
-        store: store.map_or_else(crate::default_store, Ok)?,
+        store: store.map_or_else(store::default_store, Ok)?,
         system_root: system_root.unwrap_or_else(|| PathBuf::from("/")),
-        home: crate::user_home()?,
+        home: store::user_home()?,
         sample_input,
         sample_every,
         events_every,
@@ -358,7 +358,7 @@ pub fn watch(args: &WatchArgs) -> ExitCode {
     if let Err(e) = on_signals(tx.clone()) {
         return failed(&format!("the signal handlers could not be set: {e}"));
     }
-    let folder = crate::home(&args.store);
+    let folder = store::home(&args.store);
     // Why it does not start, as the one mapping of outcomes words it and with its exit code.
     let stopped = |o: Outcome, example: &str| {
         let e = o.error("watch", example);
@@ -379,7 +379,7 @@ pub fn watch(args: &WatchArgs) -> ExitCode {
     if let Err(e) = std::fs::create_dir_all(&folder) {
         return unreadable(Outcome::of_io(Code::Folder, &e, e.to_string()));
     }
-    let started = crate::now_secs();
+    let started = crate::figures::now_secs();
     let watch_lock = match store::lock_watch(&folder) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
@@ -494,7 +494,7 @@ fn emit(line: &Value) -> bool {
 fn line(event: &str, mut fields: Value) -> Value {
     fields["format"] = json!(status::FORMAT);
     fields["event"] = json!(event);
-    fields["at"] = json!(crate::figures::iso(crate::now_secs()));
+    fields["at"] = json!(crate::figures::iso(crate::figures::now_secs()));
     fields
 }
 
@@ -713,7 +713,7 @@ impl<'a> Heartbeat<'a> {
     /// in the file for as long as it is true.
     fn left(&mut self, any: bool) {
         if any != self.unwatched.is_some() {
-            self.unwatched = any.then(crate::now_secs);
+            self.unwatched = any.then(crate::figures::now_secs);
             let _ = self.write();
         }
     }
@@ -808,7 +808,8 @@ impl<'a> Heartbeat<'a> {
             .map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c })
             .take(UNRECORDED_CAP)
             .collect();
-        self.unrecorded.insert(what, (crate::now_secs(), said));
+        self.unrecorded
+            .insert(what, (crate::figures::now_secs(), said));
         let _ = self.write();
     }
 
@@ -1188,7 +1189,7 @@ impl Watcher<'_> {
     /// The run lock, for a wait that began at `waiting`, in awake time.
     fn lock_from(&mut self, waiting: Instant) -> Result<Option<std::fs::File>, Outcome> {
         let mut alive = Instant::now() + self.args.alive_every;
-        let since = crate::now_secs();
+        let since = crate::figures::now_secs();
         loop {
             if STOP.load(Ordering::SeqCst) || self.orphaned() {
                 return Ok(None);
@@ -1247,7 +1248,7 @@ impl Watcher<'_> {
         let Some(checks) = &mut self.checks else {
             return true;
         };
-        if let Some(result) = checks.tick(crate::now_secs(), Instant::now()) {
+        if let Some(result) = checks.tick(crate::figures::now_secs(), Instant::now()) {
             if let Err(why) = &result
                 && !emit(&problem("full_check_failed", why))
             {
@@ -1285,7 +1286,7 @@ impl Watcher<'_> {
             "immunity watch: the core this watcher was started from was replaced: {}; it leaves, and launchd starts it again from the new file",
             core.path.display()
         );
-        if let Err(e) = self.heartbeat.left_for_new_core(crate::now_secs()) {
+        if let Err(e) = self.heartbeat.left_for_new_core(crate::figures::now_secs()) {
             eprintln!("immunity watch: its lock file could not say so: {e}");
         }
         true
@@ -1582,7 +1583,7 @@ fn mark(
             Some(detail) => tx.execute(
                 "INSERT INTO watcher_failed (what, at, detail) VALUES (?1, ?2, ?3)
                  ON CONFLICT (what) DO UPDATE SET at = excluded.at, detail = excluded.detail",
-                params![what, crate::now_secs().max(since), detail],
+                params![what, crate::figures::now_secs().max(since), detail],
             )?,
             None => tx.execute("DELETE FROM watcher_failed WHERE what = ?1", [what])?,
         };
@@ -2088,12 +2089,12 @@ impl Seen {
 /// (`ThisMac.live`). `None` when that cannot be told: the store's folder or, for a watcher that is
 /// ready, the store cannot be read.
 pub fn seen(store: &Path) -> Option<Seen> {
-    let lock = Lock::read(&crate::home(store));
+    let lock = Lock::read(&store::home(store));
     if !lock.known() {
         return None;
     }
     Some(match lock.responsive() {
-        None => match lock.restarting_since(crate::now_secs()) {
+        None => match lock.restarting_since(crate::figures::now_secs()) {
             Some(_) => Seen::Restarting,
             None => Seen::Absent,
         },
@@ -2189,7 +2190,7 @@ mod tests {
     fn a_watcher_is_seen_live_only_when_ready_with_nothing_failed_and_unknown_is_none() {
         let (dir, lock) = held("watch-seen");
         let store_path = dir.join("store.db");
-        let since = crate::now_secs() - 10;
+        let since = crate::figures::now_secs() - 10;
         put_lock(&lock, &format!("{since}\nheartbeat"));
         assert_eq!(seen(&store_path), Some(Seen::Starting));
         put_lock(&lock, &format!("{since}\nheartbeat\nready"));
@@ -2219,7 +2220,10 @@ mod tests {
         put_lock(&lock, "damaged");
         assert_eq!(seen(&store_path), Some(Seen::Starting));
         // One that left for a new core a moment ago is restarting, until the time is over.
-        let left = format!("{since}\nheartbeat\ncore-replaced {}", crate::now_secs());
+        let left = format!(
+            "{since}\nheartbeat\ncore-replaced {}",
+            crate::figures::now_secs()
+        );
         put_lock(&lock, &left);
         crate::common::release(lock);
         assert_eq!(seen(&store_path), Some(Seen::Restarting));
@@ -2388,14 +2392,14 @@ mod tests {
     /// reading of watched places looks again at what to watch first.
     fn ready<'a>(args: &'a WatchArgs, lock: &'a std::fs::File) -> Watcher<'a> {
         let mut heartbeat =
-            Heartbeat::start(lock, crate::now_secs(), &args.system_root, STALLED).unwrap();
+            Heartbeat::start(lock, crate::figures::now_secs(), &args.system_root, STALLED).unwrap();
         heartbeat.read().unwrap();
         heartbeat.caught_up().unwrap();
         let (tx, _rx) = mpsc::channel();
         let pending = Arc::new(Pending::new(tx.clone()));
         let mut w = Watcher {
             args,
-            folder: crate::home(&args.store),
+            folder: store::home(&args.store),
             tx,
             pending,
             streams: Vec::new(),
@@ -2460,7 +2464,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let told = store::read(&args.store, |c| {
-            Ok(watcher(&Lock::read(&crate::home(&args.store)), Some(c))?.unwrap())
+            Ok(watcher(&Lock::read(&store::home(&args.store)), Some(c))?.unwrap())
         });
         let failed = told.unwrap().failed.into_iter();
         failed.map(|f| (f.what, f.detail_text)).collect()
@@ -2778,7 +2782,7 @@ mod tests {
             standalone: false,
             background: false,
         };
-        let folder = crate::home(&store);
+        let folder = store::home(&store);
         read_now(&w, &folder, None, &mut Default::default());
         (w, folder)
     }
@@ -3025,7 +3029,7 @@ mod tests {
         .unwrap();
         let snapshot = || -> Vec<(String, String, String, String, Option<i32>)> {
             let conn = Connection::open(&w.store).unwrap();
-            let list = crate::finding_answer::list(&conn, crate::now_secs()).unwrap();
+            let list = crate::finding_answer::list(&conn, crate::figures::now_secs()).unwrap();
             let mut mine: Vec<_> = list
                 .findings
                 .into_iter()
@@ -3536,7 +3540,7 @@ mod tests {
         let conn = store::open_or_make(&store_path).unwrap();
         let store_id = store::id(&conn).unwrap();
         drop(conn);
-        let since = crate::now_secs() - 10;
+        let since = crate::figures::now_secs() - 10;
         put_lock(&lock, &format!("{since}\nheartbeat\nready"));
         assert!(
             mark(
@@ -3619,7 +3623,7 @@ mod tests {
         let conn = store::open_or_make(&store_path).unwrap();
         let store_id = store::id(&conn).unwrap();
         drop(conn);
-        let since = crate::now_secs() + 600;
+        let since = crate::figures::now_secs() + 600;
         put_lock(&lock, &format!("{since}\nheartbeat\nready"));
         assert!(mark(&store_path, &store_id, PLACES, Some("invented"), since).unwrap());
         let conn = store::open_read_only(&store_path).unwrap();
@@ -3643,7 +3647,7 @@ mod tests {
         drop(conn);
         put_lock(
             &lock,
-            &format!("{}\nheartbeat\nready", crate::now_secs() - 10),
+            &format!("{}\nheartbeat\nready", crate::figures::now_secs() - 10),
         );
         let token = format!(
             "{}{}",
@@ -3662,7 +3666,7 @@ mod tests {
                 .unwrap()
             );
             store::read(&store_path, |c| {
-                Ok(watcher(&Lock::read(&crate::home(&store_path)), Some(c))?.unwrap())
+                Ok(watcher(&Lock::read(&store::home(&store_path)), Some(c))?.unwrap())
             })
             .unwrap()
             .failed[0]
@@ -3772,7 +3776,7 @@ mod tests {
         let odd = format!("not kept by this build ?t={token}");
         assert!(mark(&store_path, &store_id, PLACES, Some(&odd), 0).unwrap());
         let shown = store::read(&store_path, |c| {
-            Ok(watcher(&Lock::read(&crate::home(&store_path)), Some(c))?.unwrap())
+            Ok(watcher(&Lock::read(&store::home(&store_path)), Some(c))?.unwrap())
         })
         .unwrap()
         .failed[0]
@@ -3841,7 +3845,7 @@ mod tests {
         let read = read_held(
             &args,
             &old_id,
-            &crate::home(&args.store),
+            &store::home(&args.store),
             None,
             &mut Default::default(),
         )

@@ -8271,7 +8271,7 @@ mod tests {
             reading(conn, &dir, at);
             basis(conn).unwrap()
         };
-        let now = crate::now_secs();
+        let now = crate::figures::now_secs();
         let first = read(&mut conn, now);
         std::fs::write(log.join("exec-20261004T00.jsonl"), exec(1, OBJECT) + "\n").unwrap();
         let started = read(&mut conn, now + 10);
@@ -8435,7 +8435,7 @@ mod tests {
         std::fs::write(root.join(COLLECTS), collects).unwrap();
         let log = root.join(LOG).join("exec-20261004T00.jsonl");
         let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
-        let start = crate::now_secs();
+        let start = crate::figures::now_secs();
         let mut lines = String::new();
         // Program starts by their numbers, and file events by theirs, negative.
         let mut read = |conn: &mut Connection, at: i64, seqs: &[i64]| {
@@ -8483,7 +8483,7 @@ mod tests {
         let root = dir.to_path_buf();
         let log = root.join(LOG).join("exec-20261004T00.jsonl");
         let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
-        let start = crate::now_secs();
+        let start = crate::figures::now_secs();
         let mut lines = String::new();
         let mut read = |conn: &mut Connection, at: i64, seqs: &[u64]| {
             for &seq in seqs {
@@ -9910,7 +9910,7 @@ mod tests {
     fn a_reading_keeps_its_record_in_meta_and_the_store_still_opens_and_a_bad_record_is_none() {
         let dir = installed("awake");
         let path = dir.join("store.db");
-        let now = crate::now_secs();
+        let now = crate::figures::now_secs();
         write_at(
             &dir,
             "exec-20261004T00.jsonl",
@@ -10394,7 +10394,7 @@ mod tests {
         )
         .unwrap();
 
-        let now = crate::now_secs();
+        let now = crate::figures::now_secs();
         let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
         let tx = conn.transaction().unwrap();
         crate::store::put_entity(&tx, "machine:mac").unwrap();
@@ -10631,7 +10631,7 @@ mod tests {
         )
         .unwrap();
 
-        let now = crate::now_secs();
+        let now = crate::figures::now_secs();
         let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
         let tx = conn.transaction().unwrap();
         crate::store::put_entity(&tx, "machine:mac").unwrap();

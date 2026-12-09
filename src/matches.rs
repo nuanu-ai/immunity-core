@@ -203,7 +203,7 @@ pub(crate) enum Failure {
 /// Answers `immunity matches` in the form asked, or fails as every command of the contract does,
 /// with the exit codes the report commands use.
 pub fn matches_cmd(args: &MatchesArgs) -> ExitCode {
-    let (error, exit) = match read(args, crate::now_secs()) {
+    let (error, exit) = match read(args, crate::figures::now_secs()) {
         Ok(m) => {
             return answer::print("matches", args.form, &m, |m| {
                 crate::lists::matches(m, args.single, &crate::screen::Screen::of_stdout())
@@ -221,7 +221,7 @@ pub fn matches_cmd(args: &MatchesArgs) -> ExitCode {
         ),
         Err(Failure::Place) => (
             answer::error("usage", OTHER_STORE, "immunity matches --json", ""),
-            crate::EXIT_USAGE,
+            crate::outcome::EXIT_USAGE,
         ),
     };
     answer::fail("matches", args.form, error, exit)
@@ -276,7 +276,7 @@ fn answered(
             }
         }
     };
-    let home = crate::home(&args.store);
+    let home = store::home(&args.store);
     let lock = crate::watcher::Lock::read(&home);
     let failed = crate::watcher::failures(tx, &lock)?;
     let level = events::served(tx, crate::watcher::events_failed(&failed), now)?;
@@ -532,7 +532,7 @@ pub(crate) fn evaluator(
         return behind(Why::CatchingUp);
     }
     if waiting && (now - at).abs() > LATE {
-        return match crate::check_holds_store(tx, home)? {
+        return match crate::status::check_holds_store(tx, home)? {
             true => behind(Why::StoreHeld),
             false => behind(Why::NotAdvancing),
         };

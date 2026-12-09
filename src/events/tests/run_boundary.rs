@@ -876,7 +876,7 @@ fn the_evaluator_and_a_full_check_count_a_run_boundary_once_whichever_meets_it_f
     {
         let root = installed("run-gap-eval-first");
         let (f0, f1) = (run_file(0, 0), run_file(1, 1));
-        let now = crate::now_secs();
+        let now = crate::figures::now_secs();
         write_at(&root, &f0, &(plain(5) + &rename_line(1)), now - 60);
         let (_dir, store_path, mut conn) = fresh("run-gap-eval-first-store");
         reading(&mut conn, &root, now - 30);

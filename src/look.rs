@@ -181,14 +181,14 @@ impl Said {
             let said: Vec<String> = units.iter().map(|u| each(u)).collect();
             format!("{head}{}", said.join(sep))
         };
-        let counted = |one: &str, many: &str| crate::things(n, one, many);
+        let counted = |one: &str, many: &str| crate::figures::counted(n, one, many);
         match self {
             Said::Failed => named("could not be read: ", "; ", |u| {
                 format!("{} ({})", u.unit, u.why)
             }),
             Said::SessionFile => format!(
                 "{n} of {} could not be read",
-                crate::things(look.files_met() as i64, "session file", "session files")
+                crate::figures::counted(look.files_met() as i64, "session file", "session files")
             ),
             Said::SessionFolder => format!(
                 "{} could not be listed",
@@ -199,7 +199,7 @@ impl Said {
                     Said::Lines(n) => n as i64,
                     _ => 0,
                 });
-                let lines = crate::things(lines.sum(), "line", "lines");
+                let lines = crate::figures::counted(lines.sum(), "line", "lines");
                 format!("{lines} with a working folder could not be parsed")
             }
             Said::WorkingFolder => format!(

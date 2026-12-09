@@ -702,7 +702,7 @@ mod tests {
     #[test]
     fn one_status_reads_the_watchers_lock_file_once() {
         let (dir, lock, conn) = watcher_of("watch-one-reading");
-        let now = crate::now_secs();
+        let now = crate::figures::now_secs();
         let since = now - 10;
         put_lock(&lock, &format!("{since}\nheartbeat\nready"));
         // Counted through `READS`: the answer's state reads the file once and its message none.
@@ -776,7 +776,7 @@ mod tests {
     #[test]
     fn a_watcher_holding_an_empty_lock_after_immunity_on_is_starting_and_never_calm() {
         let (dir, lock, conn) = watcher_of("watch-empty-lock");
-        let now = crate::now_secs();
+        let now = crate::figures::now_secs();
         store::journal_note(
             &conn,
             now - 60,

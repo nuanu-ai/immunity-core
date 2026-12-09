@@ -318,7 +318,7 @@ fn refusals(launchctl: Launchctl<'_>, home: Option<&Path>) -> Result<(Places, bo
         Err(TryLockError::Error(e)) => return Err(unreadable(&home, &e.to_string())),
     }
     let domain = format!("gui/{uid}");
-    let store_folder = home.join(crate::STORE_FOLDER);
+    let store_folder = home.join(crate::store::STORE_FOLDER);
     let places = Places {
         _lock: lock,
         job: format!("{domain}/{LABEL}"),
@@ -329,7 +329,7 @@ fn refusals(launchctl: Launchctl<'_>, home: Option<&Path>) -> Result<(Places, bo
             .join(format!("{LABEL}.plist")),
         bin: store_folder.join(BIN),
         program: store_folder.join(BIN).join(PROGRAM),
-        store: store_folder.join(crate::STORE_FILE),
+        store: store_folder.join(crate::store::STORE_FILE),
         folder: store_folder,
         home,
     };
@@ -1389,11 +1389,11 @@ esac"#,
         let dir = crate::common::Scratch::new("service-in-place");
         let (launchctl, home) = stand_in(&dir);
         // A watcher that watches the store, so that `on` answers at once.
-        let folder = home.join(crate::STORE_FOLDER);
+        let folder = home.join(crate::store::STORE_FOLDER);
         fs::create_dir_all(&folder).unwrap();
-        crate::store::open_or_make(&folder.join(crate::STORE_FILE)).unwrap();
+        crate::store::open_or_make(&folder.join(crate::store::STORE_FILE)).unwrap();
         let mut lock = crate::store::lock_watch(&folder).unwrap().unwrap();
-        let since = crate::now_secs() - 1;
+        let since = crate::figures::now_secs() - 1;
         write!(lock, "{since}\nheartbeat\nready").unwrap();
         let copy = folder.join(BIN).join(PROGRAM);
         let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
@@ -1426,7 +1426,10 @@ esac"#,
     fn a_property_list_naming_another_file_changes_nothing_off_says_about_what_to_remove() {
         let dir = crate::common::Scratch::new("service-plist-names-another");
         let (launchctl, home) = stand_in(&dir);
-        let copy = home.join(crate::STORE_FOLDER).join(BIN).join(PROGRAM);
+        let copy = home
+            .join(crate::store::STORE_FOLDER)
+            .join(BIN)
+            .join(PROGRAM);
         let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
         let other = dir.join("other");
         fs::write(&other, "not the core").unwrap();
@@ -1565,11 +1568,11 @@ esac"#,
     /// `WATCHER_WITHIN`.
     fn watch_live(home: &Path) -> File {
         use std::io::Write;
-        let folder = home.join(crate::STORE_FOLDER);
+        let folder = home.join(crate::store::STORE_FOLDER);
         fs::create_dir_all(&folder).unwrap();
-        crate::store::open_or_make(&folder.join(crate::STORE_FILE)).unwrap();
+        crate::store::open_or_make(&folder.join(crate::store::STORE_FILE)).unwrap();
         let mut lock = crate::store::lock_watch(&folder).unwrap().unwrap();
-        write!(lock, "{}\nheartbeat\nready", crate::now_secs() - 1).unwrap();
+        write!(lock, "{}\nheartbeat\nready", crate::figures::now_secs() - 1).unwrap();
         lock
     }
 
@@ -1580,7 +1583,10 @@ esac"#,
         let (launchctl, home) = stand_in(&dir);
         // Install once cleanly with a live watcher so plist, copy, and loaded marker all exist.
         let _watcher = watch_live(&home);
-        let copy = home.join(crate::STORE_FOLDER).join(BIN).join(PROGRAM);
+        let copy = home
+            .join(crate::store::STORE_FOLDER)
+            .join(BIN)
+            .join(PROGRAM);
         let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
         done(|| on_with(answering(&launchctl), Some(&home), |_| false));
         assert!(plist.is_file() && copy.is_file() && dir.join("loaded").is_file());
@@ -1664,7 +1670,10 @@ esac"#,
         let dir = crate::common::Scratch::new("service-no-answer-outcome");
         let (launchctl, home) = stand_in(&dir);
         let _watcher = watch_live(&home);
-        let copy = home.join(crate::STORE_FOLDER).join(BIN).join(PROGRAM);
+        let copy = home
+            .join(crate::store::STORE_FOLDER)
+            .join(BIN)
+            .join(PROGRAM);
         let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
         done(|| on_with(answering(&launchctl), Some(&home), |_| false));
 
@@ -1905,7 +1914,10 @@ esac"#,
         let dir = crate::common::Scratch::new("service-bootout-no-answer-gone");
         let (launchctl, home) = stand_in(&dir);
         let _watcher = watch_live(&home);
-        let copy = home.join(crate::STORE_FOLDER).join(BIN).join(PROGRAM);
+        let copy = home
+            .join(crate::store::STORE_FOLDER)
+            .join(BIN)
+            .join(PROGRAM);
         let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
         done(|| on_with(answering(&launchctl), Some(&home), |_| false));
 

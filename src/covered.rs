@@ -1086,7 +1086,14 @@ pub fn not_covered(
     catalogue: Option<&Catalogue>,
     level: Option<&crate::events::Level>,
 ) -> rusqlite::Result<Vec<Uncovered>> {
-    not_covered_at(conn, latest, p, catalogue, level, crate::now_secs())
+    not_covered_at(
+        conn,
+        latest,
+        p,
+        catalogue,
+        level,
+        crate::figures::now_secs(),
+    )
 }
 
 /// Preloaded inputs for `not_covered_at_with` so a status or run closing computes each once.

@@ -438,7 +438,7 @@ impl Refusal {
 }
 
 fn refused(code: &'static str, message: &'static str, detail: impl Into<String>) -> Refusal {
-    Refusal::of(code, message, detail, crate::EXIT_USAGE)
+    Refusal::of(code, message, detail, crate::outcome::EXIT_USAGE)
 }
 
 fn not_a_verdict(detail: impl Into<String>) -> Refusal {

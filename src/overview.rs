@@ -33,7 +33,7 @@ const FINDINGS_SHOWN: usize = 200;
 
 /// `n one` or `n many`, with thousands grouped.
 pub(crate) fn count(n: u64, one: &str, many: &str) -> String {
-    crate::things(i64::try_from(n).unwrap_or(i64::MAX), one, many)
+    crate::figures::counted(i64::try_from(n).unwrap_or(i64::MAX), one, many)
 }
 
 /// Readings an earlier check made that the latest finished one did not make again, as the

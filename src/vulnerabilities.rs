@@ -3045,7 +3045,7 @@ fn no_record_said(answers: &[v1::PlaceAnswer], found: crate::covered::Found) -> 
         };
         return format!("{held}: it does not affect {of}, with no signs. {NOT_EVERY}");
     }
-    let projects_said = |n: usize| crate::things(n as i64, "project", "projects");
+    let projects_said = |n: usize| crate::figures::counted(n as i64, "project", "projects");
     // A place's answer is derived from its lockfiles and its data: these are its only reasons.
     // A project is counted once, under one of them or under both.
     const LOCKFILES: &str = "whose lockfiles were not all read";
@@ -3671,7 +3671,8 @@ mod tests {
             );
             let releases = BTreeSet::from([release.to_string()]);
             assert_eq!(packages.of(&about).unwrap().1, releases);
-            let whole = crate::finding_answer::package(&tx, &about, crate::now_secs()).unwrap();
+            let whole =
+                crate::finding_answer::package(&tx, &about, crate::figures::now_secs()).unwrap();
             let shown: Vec<(&str, &str)> = (whole.releases.iter())
                 .map(|r| (r.version_text.as_str(), r.at_text.as_str()))
                 .collect();

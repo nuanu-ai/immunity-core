@@ -83,7 +83,7 @@ pub enum Stage {
 pub fn run(req: &Request) -> Result<Done, Error> {
     execute(
         req,
-        crate::now_secs(),
+        crate::figures::now_secs(),
         #[cfg(test)]
         &mut |_| true,
     )
@@ -105,7 +105,7 @@ fn execute(
     if !hook(Stage::BeforeLock) {
         return Err(Error::Stopped);
     }
-    let folder = crate::home(req.path);
+    let folder = super::home(req.path);
     let _lock = super::lock_folder_waiting(&folder, super::LOCK_WAIT)
         .map_err(|e| Error::Outcome(crate::outcome::of(&e)))?
         .ok_or_else(|| Error::Outcome(Outcome::new(Code::RunLockHeld, "")))?;

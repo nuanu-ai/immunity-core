@@ -345,7 +345,7 @@ fn line(kind: &str, program: &str, path: &str, from: Option<&str>, at: i64) -> S
 const LOG: &str = "exec-20261004T000013-20261004T000000.jsonl";
 
 fn now() -> i64 {
-    crate::now_secs()
+    crate::figures::now_secs()
 }
 
 #[test]
