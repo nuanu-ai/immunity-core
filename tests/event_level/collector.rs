@@ -18,6 +18,13 @@ pub const CAP: &str = "2147483648";
 /// The tidy job's launch daemon, under a system root.
 pub const TIDY: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-tidy.plist";
 pub const CWD: &str = "/Users/example/dev/site";
+/// The bound on the log's delay the stand-ins give collect.sh, unless a test keeps the shipped
+/// one, as the filter has it when a test runs it alone (`common::UNBOUNDED`).
+pub const UNBOUNDED: &str = crate::common::UNBOUNDED;
+
+/// The file in the installed scripts' folder where the stand-in for launchctl adds the pid of
+/// each stand-in sensor it starts (`stand_in`).
+pub const SENSORS_STARTED: &str = "sensors-started";
 
 pub fn stat(ino: u64, size: u64) -> Value {
     let at = "2026-09-20T07:12:01.000000000Z";
@@ -148,6 +155,12 @@ pub fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
 /// `lib/launchctl`, brings up a job started with `LATE`, stops the stand-in sensor when
 /// `STOP_ON_SLEEP` is set, waits for `SLEEP_HOLD` to appear (bounded) when set, and otherwise
 /// yields briefly (50 ms) when `HOLD` is set instead of sleeping real seconds.
+///
+/// Every stand-in sensor started has its pid added as a line to `lib/` `SENSORS_STARTED`, which
+/// nothing removes, so a test can wait for each to be gone whenever its run ended.
+///
+/// The bound on the log's delay, `BEHIND`, becomes `UNBOUNDED` unless `KEEP_BEHIND` is set, when
+/// it stays the shipped one.
 pub fn stand_in(lib: &Path) {
     let path = lib.join("collect.sh");
     let mut script = std::fs::read_to_string(&path).unwrap();
@@ -161,6 +174,13 @@ pub fn stand_in(lib: &Path) {
         // A call the stand-in did not take would run the program itself.
         assert!(!script.contains(call.trim_end()), "{script}");
     }
+    assert_eq!(script.matches("\nBEHIND=").count(), 1, "{script}");
+    let set = script.find("\nBEHIND=").unwrap() + 1;
+    let after = set + script[set..].find('\n').unwrap() + 1;
+    script.insert_str(
+        after,
+        &format!("[ -n \"${{KEEP_BEHIND:-}}\" ] || BEHIND={UNBOUNDED}\n"),
+    );
     let stand_ins = format!(
         r#"umask 077
 launchctl_() {{
@@ -262,6 +282,9 @@ writer_() {{
             select(undef, undef, undef, 0.01);
         }}
     ' -- "$fifo" "$1" </dev/null >/dev/null 2>&1 3>&- 4<&-
+    code_=$?
+    [ ! -s "$1" ] || /bin/cat "$1" >>'{started}'
+    return "$code_"
 }}
 sleep_() {{
     echo "sleep $*" >>'{calls}'
@@ -291,6 +314,7 @@ mkfifo_() {{
         late = lib.join("running-late").display(),
         live_done = lib.join("live-done").display(),
         gone_seen = lib.join("gone-seen").display(),
+        started = lib.join(SENSORS_STARTED).display(),
     );
     std::fs::write(&path, script.replacen("umask 077\n", &stand_ins, 1)).unwrap();
 }

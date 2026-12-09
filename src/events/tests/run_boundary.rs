@@ -103,7 +103,8 @@ fn a_new_run_is_a_restart_for_each_held_kind_even_when_numbers_rise_and_drops_pe
         assert_eq!((f.files, f.lost, f.unknown_gaps), (4, 0, 1));
     }
 
-    // Only program starts held before the boundary: file events get no unknown gap.
+    // Only program starts held before the boundary: file events passed unseen between the two
+    // runs too, and get their unknown gap.
     {
         let root = installed("run-gap-starts-only");
         write_at(&root, &run_file(0, 0), &plain(5), NOW - 200);
@@ -117,10 +118,10 @@ fn a_new_run_is_a_restart_for_each_held_kind_even_when_numbers_rise_and_drops_pe
         reading(&mut conn, &root, NOW);
         let (t, f) = tallies(&conn, NOW);
         assert_eq!((t.starts, t.lost, t.unknown_gaps), (2, 0, 1));
-        assert_eq!((f.files, f.lost, f.unknown_gaps), (1, 0, 0));
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (1, 0, 1));
     }
 
-    // Only file events held before the boundary: program starts get no unknown gap.
+    // Only file events held before the boundary: program starts get their unknown gap too.
     {
         let root = installed("run-gap-files-only");
         write_at(&root, &run_file(0, 0), &rename_line(1), NOW - 200);
@@ -133,7 +134,7 @@ fn a_new_run_is_a_restart_for_each_held_kind_even_when_numbers_rise_and_drops_pe
         let (_dir, _, mut conn) = fresh("run-gap-files-only-store");
         reading(&mut conn, &root, NOW);
         let (t, f) = tallies(&conn, NOW);
-        assert_eq!((t.starts, t.lost, t.unknown_gaps), (1, 0, 0));
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (1, 0, 1));
         assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 1));
     }
 
@@ -357,6 +358,34 @@ fn rotation_within_one_run_counts_no_restart_and_joins_a_cut_line() {
         (3, 0, 0, 0)
     );
     assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 0));
+}
+
+#[test]
+fn a_new_run_after_one_that_wrote_only_program_starts_is_a_loss_of_unknown_size_for_file_events_whenever_it_is_read()
+ {
+    // A run that wrote only program starts, then a new run whose first file event comes after
+    // its starts: what file events passed between the two runs was not seen, though no file
+    // event's number was held. The same whether the new run is read in the reading that read the
+    // old one or in a later one, where the held run comes from the store.
+    for apart in [false, true] {
+        let tag = format!("run-gap-starts-then-file-{apart}");
+        let root = installed(&tag);
+        write_at(&root, &run_file(0, 0), &(plain(1) + &plain(2)), NOW - 300);
+        let (_dir, _, mut conn) = fresh(&format!("{tag}-store"));
+        if apart {
+            reading(&mut conn, &root, NOW - 200);
+        }
+        write_at(
+            &root,
+            &run_file(1, 1),
+            &(plain(1) + &create_line(1)),
+            NOW - 100,
+        );
+        reading(&mut conn, &root, NOW);
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (3, 0, 1), "{apart}");
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (1, 0, 1), "{apart}");
+    }
 }
 
 #[test]
@@ -667,6 +696,53 @@ fn a_migrated_store_with_unknown_run_and_held_numbers_crosses_once_at_the_first_
         assert_eq!((t.starts, t.lost, t.unknown_gaps), (1, 0, 0));
         assert_eq!((f.files, f.lost, f.unknown_gaps), (1, 0, 0));
         assert_eq!(stored_run(&conn), Some(run0));
+    }
+}
+
+#[test]
+fn a_migrated_store_with_unknown_run_and_only_one_group_held_counts_a_restart_for_both_groups() {
+    // 1. Unknown run with only program starts' number held (no file event number): the next line
+    // of a new run gives file events their loss of unknown size too.
+    {
+        let root = installed("run-gap-migrated-starts-only");
+        let f0 = run_file(0, 0);
+        write_at(&root, &f0, &plain(5), NOW - 300);
+        let (_dir, _, mut conn) = fresh("run-gap-migrated-starts-only-store");
+        reading(&mut conn, &root, NOW - 200);
+        conn.execute("UPDATE event_level SET last_run = NULL WHERE id = 1", [])
+            .unwrap();
+        write_at(
+            &root,
+            &run_file(1, 1),
+            &(plain(6) + &create_line(1)),
+            NOW - 100,
+        );
+        reading(&mut conn, &root, NOW);
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (2, 0, 1));
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (1, 0, 1));
+    }
+
+    // 2. Unknown run with only a file event's number held (no program starts' number): the next
+    // line of a new run gives program starts their loss of unknown size too.
+    {
+        let root = installed("run-gap-migrated-files-only");
+        let f0 = run_file(0, 0);
+        write_at(&root, &f0, &rename_line(1), NOW - 300);
+        let (_dir, _, mut conn) = fresh("run-gap-migrated-files-only-store");
+        reading(&mut conn, &root, NOW - 200);
+        conn.execute("UPDATE event_level SET last_run = NULL WHERE id = 1", [])
+            .unwrap();
+        write_at(
+            &root,
+            &run_file(1, 1),
+            &(rename_line(2) + &plain(1)),
+            NOW - 100,
+        );
+        reading(&mut conn, &root, NOW);
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (1, 0, 1));
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 1));
     }
 }
 

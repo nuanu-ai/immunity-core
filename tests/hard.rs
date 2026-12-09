@@ -26,9 +26,7 @@ use measure::{
     wait_measured,
 };
 use rusqlite::{Connection, OpenFlags};
-use sensor::{
-    Collector, LineMaker, PhaseStats, Recorder, Sensor, mib, round1, second_line, secs, sensor_pipe,
-};
+use sensor::{Launchd, PhaseStats, Recorder, Supervised, mib, round1, second_line, secs};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -1548,23 +1546,22 @@ fn lock_under_check() {
 // ---------------------------------------------------------------------------
 
 /// Question: When the Mac is so busy that the filter gets a small share of a processor, does
-/// what eslogger holds for it stay bounded, and is the log level again once the load is gone?
+/// what eslogger holds for it stay bounded, is the log level again once the load is gone, and
+/// is every line counted?
 ///
 /// The path is the collector's own: collect.sh, filter.jq, Apple's jq and rotatelogs, fed by a
-/// stand-in for eslogger (`tests/hard/sensor.rs`) that never waits for its reader. Three
-/// phases: calm, load (busy processes, many for each core) and relief. The case ends with what
-/// a bound on the filter's side must meet, after every figure is written.
+/// stand-in for eslogger (`tests/hard/sensor.rs`) that never waits for its reader, and a
+/// stand-in for launchd that stops it when collect.sh asks and starts collect.sh again when it
+/// ends. Three phases: calm, load (busy processes, many for each core) and relief. The case ends
+/// with what the filter's bound promises, after every figure is written.
 #[test]
 #[ignore]
 fn sensor_under_load() {
     let p = sensor::Params::read();
     let mut figs = Figures::create(p.case_name());
     let dir = common::Scratch::new("stand-sensor");
-    let (fifo, end) = sensor_pipe(&dir);
-    let mut collector = Collector::start(&dir, &fifo, p.utility);
-    collector.wait_reading(Duration::from_secs(30));
-    let sensor = Sensor::start(end, p.rate, p.queue_limit, LineMaker::new());
-    let recorder = Recorder::start(collector.pid(), &collector.log, sensor.gauge());
+    let launchd = Launchd::start(&dir, p.rate, p.queue_limit, p.utility);
+    let recorder = Recorder::start(&launchd);
 
     let first = recorder.next();
     let mut base = first;
@@ -1587,38 +1584,103 @@ fn sensor_under_load() {
         }
         figs.write(&phase.line(&p));
         base = phase.last;
-        let whole = phase.pipeline_whole;
         phases.push(phase);
-        if !whole {
-            break;
-        }
     }
     if let Some(b) = busy.take() {
         b.stop();
     }
     let last = base;
     let mut tally = recorder.finish();
+    let (root, log) = (launchd.root.clone(), launchd.log.clone());
+    let Supervised {
+        sensor,
+        collector,
+        ends,
+    } = launchd.finish();
     let sensor_end = sensor.finish();
-    let (collector_code, collector_said) = collector.finish();
+    let last_end = collector.map(|c| c.finish());
     tally.update();
+    // What the core's reader counts in the log: every line written is read as a program start,
+    // and each restart of the filter is one loss of unknown size for program starts and one for
+    // file events.
+    let read = sensor::read_by_the_core(&root);
+    let reader_starts = read["program_starts"]["since_check"].as_u64();
+    let reader_lost = read["lost"]["since_check"].as_u64();
+    let reader_unknown = read["unknown_losses"]["since_check"].as_u64();
+    let reader_file_unknown = read["file_events"]["unknown_losses"]["since_check"].as_u64();
 
     let phase = |name: &str| phases.iter().find(|ph| ph.name == name);
     let made = sensor_end.counts.lines_made;
-    let line_bytes = sensor_end.counts.bytes_made / made.max(1);
+    let line_bytes = sensor_end.counts.line_bytes();
     let run_secs = last.at.saturating_duration_since(first.at).as_secs_f64();
     let rate_reached =
         (last.counts.lines_made - first.counts.lines_made) as f64 / run_secs.max(1e-3);
-    let bound_ms = p.bound_secs as i64 * 1000;
-    let held_bound = p.rate * p.bound_secs * line_bytes;
-    let whole = phases.iter().all(|ph| ph.pipeline_whole) && sensor_end.write_error.is_none();
-    let load_held = phase("load").map(|ph| ph.held_peak);
-    let load_delay = phase("load").and_then(|ph| ph.delay_peak_ms);
+    let behind = sensor::shipped("BEHIND");
+    let bound_secs = behind + sensor::SLACK_SECS;
+    let bound_ms = bound_secs as i64 * 1000;
+    let held_bound = p.rate * bound_secs * line_bytes;
+    let restarts = ends.len() as u64;
+    let made_by_run = &sensor_end.runs;
+    let logged = sensor::runs_in_log(&log);
+    let last_written: Vec<u64> = logged.iter().map(|r| r.last).collect();
+    let written = tally.lines;
+    // Each run that ended, ended as the filter ends it past its bound: collect.sh exits with
+    // rotatelogs's 0 and nothing said, and the last line it wrote was more than BEHIND seconds
+    // behind the clock when written. The last run is ended by the stand, with status 0 and
+    // nothing said.
+    let own_end = |(code, said): &sensor::RunEnd| *code == Some(0) && said.is_empty();
+    let ended_delays_ms: Vec<Option<i64>> = logged
+        .iter()
+        .take(ends.len())
+        .map(|r| r.last_delay_micros().map(|us| us / 1_000))
+        .collect();
+    let ended_late = logged.len() == ends.len() + 1
+        && logged.iter().take(ends.len()).all(|r| {
+            r.last_delay_micros()
+                .is_some_and(|us| us > (behind as i64) * 1_000_000)
+        });
+    let whole = sensor_end.write_error.is_none()
+        && ends.iter().all(own_end)
+        && ended_late
+        && last_end
+            .as_ref()
+            .is_some_and(|(code, said)| *code == Some(0) && said.is_empty());
+    let held_peak = phases.iter().map(|ph| ph.held_peak).max();
+    let delay_peak = phases.iter().filter_map(|ph| ph.delay_peak_ms).max();
     let relief_after = phase("relief").and_then(|ph| ph.level_after);
-    let held_ok = load_held.is_some_and(|h| h < held_bound);
-    let delay_ok = load_delay.is_some_and(|d| d < bound_ms);
+    let held_ok = held_peak.is_some_and(|h| h < held_bound);
+    let delay_ok = delay_peak.is_some_and(|d| d < bound_ms);
     let relief_ok = relief_after.is_some();
-    let passed = whole && held_ok && delay_ok && relief_ok;
-    let unaccounted = made as i64 - tally.lines as i64 - sensor_end.lines_dropped as i64;
+    // Every line made is accounted for, by what the reader counts. A run of the sensor numbers
+    // its lines from 1, and the filter writes every line it reads up to the last it wrote. The
+    // lines of a run that ended, after the last it wrote (left in the pipe or held by the sensor
+    // when the run ended), and the lines made while no run was on, are covered by the reader's
+    // loss of unknown size at the next run. The lines of the last run after the last it wrote
+    // are only those the sensor still held when the stand stopped it, after the log was level.
+    // The reader's losses of unknown size equal the restarts, for program starts and for file
+    // events both.
+    let tails: Vec<u64> = made_by_run
+        .iter()
+        .zip(&last_written)
+        .map(|(m, w)| m.saturating_sub(*w))
+        .collect();
+    let (covered_by_restarts, tail_at_end) = match tails.split_last() {
+        Some((end, before)) => (before.iter().sum::<u64>(), *end),
+        None => (0, 0),
+    };
+    let unseen = sensor_end.counts.lines_unseen;
+    let dropped_at_restarts = sensor_end.counts.lines_dropped;
+    let made_in_runs: u64 = made_by_run.iter().sum();
+    let counted = made_by_run.len() as u64 == restarts + 1
+        && logged.len() == made_by_run.len()
+        && made_in_runs + unseen == made
+        && reader_starts == Some(written)
+        && reader_lost == Some(0)
+        && reader_unknown == Some(restarts)
+        && reader_file_unknown == Some(restarts)
+        && tail_at_end == sensor_end.lines_dropped
+        && written + covered_by_restarts + unseen + tail_at_end == made;
+    let passed = whole && held_ok && delay_ok && relief_ok && counted;
     let relief_words = match (relief_after, phase("relief")) {
         (Some(after), _) => format!("level {:.1}s after the load", after.as_secs_f64()),
         (None, Some(ph)) => format!(
@@ -1635,21 +1697,55 @@ fn sensor_under_load() {
             .collect::<serde_json::Map<String, Value>>()
             .into()
     };
+    let none = || "-".to_string();
     let figures = format!(
-        "under load the sensor held up to {} bytes against a bound of {held_bound} ({} s of \
-         lines at {} lines a second of {line_bytes} bytes), the log's delay reached {} ms against \
+        "the sensor held up to {} bytes against a bound of {held_bound} ({bound_secs} s of lines \
+         at {} lines a second of {line_bytes} bytes), the log's delay reached {} ms against \
          {bound_ms} ms, and relief was {relief_words}; jq had {:.1} % of a processor under load; \
-         lines made {made}, written {}, dropped at the end {}",
-        load_held.map_or("-".to_string(), |h| h.to_string()),
-        p.bound_secs,
+         collect.sh was started again {restarts} times (last-line delays {ended_delays_ms:?} ms \
+         against > {} ms); lines made {made}: written {written}, past the last line a run that \
+         ended wrote {covered_by_restarts} (of them dropped by the sensor at a restart \
+         {dropped_at_restarts}), held by the sensor when the stand stopped {}, made while no \
+         sensor ran {unseen}; the reader read {} starts ({} lost) and counted {} / {} losses of \
+         unknown size (starts / files); runs made {made_by_run:?} and wrote up to {last_written:?}",
+        held_peak.map_or_else(none, |h| h.to_string()),
         p.rate,
-        load_delay.map_or("-".to_string(), |d| d.to_string()),
+        delay_peak.map_or_else(none, |d| d.to_string()),
         phase("load").map_or(0.0, |ph| ph.jq_share() * 100.0),
-        tally.lines,
+        behind * 1000,
         sensor_end.lines_dropped,
+        reader_starts.map_or_else(none, |n| n.to_string()),
+        reader_lost.map_or_else(none, |n| n.to_string()),
+        reader_unknown.map_or_else(none, |n| n.to_string()),
+        reader_file_unknown.map_or_else(none, |n| n.to_string()),
     );
 
-    figs.write(&json!({
+    // The lines and the runs, apart: one `json!` of all would be too deep for its macro.
+    let accounts = json!({
+        "restarts": restarts,
+        "ended_run_last_delay_ms": ended_delays_ms,
+        "ended_late": ended_late,
+        "lines_made": made,
+        "lines_written": written,
+        "lines_past_last_written_of_ended_runs": covered_by_restarts,
+        "lines_dropped_at_restarts": dropped_at_restarts,
+        "lines_dropped_at_end": sensor_end.lines_dropped,
+        "bytes_dropped_at_end": sensor_end.bytes_dropped,
+        "lines_unseen": unseen,
+        "made_by_run": made_by_run,
+        "last_written_by_run": last_written,
+        "reader_lost": reader_lost,
+        "reader_unknown_losses": reader_unknown,
+        "reader_file_unknown_losses": reader_file_unknown,
+        "reader_program_starts": reader_starts,
+        "every_line_counted": counted,
+        "sensor_write_error": sensor_end.write_error,
+        "run_ends": ends.iter().map(|(code, said)| json!({"code": code, "said": said})).collect::<Vec<_>>(),
+        "collector_exit": last_end.as_ref().map(|(code, _)| *code),
+        "collector_said": last_end.as_ref().map(|(_, said)| said.clone()),
+        "pipeline_whole": whole,
+    });
+    let mut summary = json!({
         "case": p.case_name(),
         "kind": "summary",
         "item": "summary",
@@ -1665,43 +1761,42 @@ fn sensor_under_load() {
         "rate_reached": round1(rate_reached),
         "line_bytes": line_bytes,
         "queue_limit_bytes": p.queue_limit,
-        "bound_secs": p.bound_secs,
+        "behind_secs": behind,
+        "bound_secs": bound_secs,
         "held_bound_bytes": held_bound,
         "held_peak_bytes": peaks(|ph| json!(ph.held_peak)),
         "delay_peak_ms": peaks(|ph| json!(ph.delay_peak_ms)),
         "jq_share": peaks(|ph| json!(sensor::round3(ph.jq_share()))),
+        "restarts_by_phase": peaks(|ph| json!(ph.restarts())),
         "ended_by": peaks(|ph| json!(ph.ended_by)),
         "load_held_growth_bytes_per_sec": phase("load").map(|ph| ph.held_growth().round() as i64),
         "relief_level": relief_ok,
         "relief_ms": relief_after.map(|d| d.as_millis() as u64),
-        "lines_made": made,
-        "lines_written": tally.lines,
-        "lines_dropped_at_end": sensor_end.lines_dropped,
-        "bytes_dropped_at_end": sensor_end.bytes_dropped,
-        "lines_unaccounted": unaccounted,
-        "sensor_write_error": sensor_end.write_error,
-        "collector_exit": collector_code,
-        "collector_said": collector_said,
-        "pipeline_whole": whole,
         "passed": passed,
         "note": format!(
-            "{} held load {} (bound {}) {}/s delay load {} (bound {}s) relief {relief_words} \
-             jq {:.0}%",
+            "{} held {} (bound {}) load {}/s delay {} (bound {bound_secs}s) relief {relief_words} \
+             jq {:.0}% restarts {restarts} written {written} past last {covered_by_restarts} \
+             unseen {unseen}",
             if passed { "PASS" } else { "FAIL" },
-            load_held.map_or("-".to_string(), |h| mib(h as f64)),
+            held_peak.map_or_else(none, |h| mib(h as f64)),
             mib(held_bound as f64),
-            phase("load").map_or("-".to_string(), |ph| mib(ph.held_growth())),
-            secs(load_delay),
-            p.bound_secs,
+            phase("load").map_or_else(none, |ph| mib(ph.held_growth())),
+            secs(delay_peak),
             phase("load").map_or(0.0, |ph| ph.jq_share() * 100.0),
         ),
-    }));
+    });
+    summary
+        .as_object_mut()
+        .unwrap()
+        .extend(accounts.as_object().unwrap().clone());
+    figs.write(&summary);
 
     assert!(
         whole,
-        "the filter's pipeline ended, or refused the sensor's lines, during the run, so these \
-         figures say nothing of a slow reader: {:?}; collect.sh said: {collector_said}",
+        "a run of collect.sh ended otherwise than by the filter's bound, or the sensor's lines \
+         were refused: {:?}; ends: {ends:?}; ended_late: {ended_late} ({ended_delays_ms:?} ms); \
+         last: {last_end:?}",
         sensor_end.write_error
     );
-    assert!(held_ok && delay_ok && relief_ok, "{figures}");
+    assert!(held_ok && delay_ok && relief_ok && counted, "{figures}");
 }

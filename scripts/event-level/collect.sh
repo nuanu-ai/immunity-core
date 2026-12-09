@@ -82,6 +82,16 @@ GRACE=5
 # The most a log file holds before rotatelogs starts the next one, in MiB: 128 MiB, about ten
 # minutes of a building Mac's writing. The log can pass its cap by about this much.
 SEGMENT_MIB=128
+# How far behind the events the log may fall, in seconds (filter.jq), while the times the filter
+# looks at are ones it can read. eslogger holds what the filter has not taken in its own memory,
+# so this bounds that too. When two looks in a row (every fiftieth line) are more than BEHIND
+# seconds behind the clock, jq writes the second looked-at line and ends in silence, since this
+# is no failure. The pipeline then ends as it does when jq fails, so this script asks launchd to
+# stop eslogger, what eslogger held goes with it, and launchd starts the filter again after its
+# ThrottleInterval with a new eslogger. What eslogger held and what happened before the new
+# eslogger started are not seen, and the reader counts the new run as one loss of unknown size
+# for program starts and one for file events.
+BEHIND=30
 # Whether the sensor's job runs, by the line `state = running` in what `launchctl print` says
 # of it, as install and uninstall ask launchctl print about a job. That is launchd's own text:
 # when it cannot be read, or reads otherwise, the job counts as not running, and after TRIES the
@@ -164,6 +174,7 @@ done
 # the first end is closed, so that eslogger's end is the pipe's. The pipeline runs in the
 # background so a stop signal wakes wait at once and runs the trap.
 exec 4<"$fifo" 3>&-
-/usr/bin/jq --raw-input --compact-output --unbuffered -f "$lib/filter.jq" <&4 |
+/usr/bin/jq --null-input --raw-input --compact-output --unbuffered --argjson bound "$BEHIND" \
+    -f "$lib/filter.jq" <&4 |
     /usr/sbin/rotatelogs -p "$lib/rotated.sh" "$log/exec-$run-%Y%m%dT%H%M%S.jsonl" 3600 "${SEGMENT_MIB}M" &
 wait "$!"

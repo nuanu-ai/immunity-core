@@ -237,7 +237,11 @@ fn lost_said(s: &v1::Evaluated) -> Vec<String> {
             count(s.file_events_lost, "file event was", "file events were")
         ));
     }
-    let restarts = s.program_starts_unknown_losses + s.file_events_unknown_losses;
+    // One restart counts once in each group; take the larger of the two so one restart reads
+    // "once", not "2 times".
+    let restarts = s
+        .program_starts_unknown_losses
+        .max(s.file_events_unknown_losses);
     if restarts > 0 {
         said.push(format!(
             "it restarted {}, losing an unknown number of events",
@@ -2215,6 +2219,16 @@ mod tests {
                 && text.contains("restarted 2 times"),
             "{text}"
         );
+        // One restart counts once in each group and reads "once", not "2 times"; a larger file
+        // event count still wins.
+        let mut both = m.clone();
+        both.evaluated.as_mut().unwrap().file_events_unknown_losses = 1;
+        let text = matches(&both, false, &Screen::pipe());
+        assert!(text.contains("it restarted once"), "{text}");
+        let mut files = m.clone();
+        files.evaluated.as_mut().unwrap().file_events_unknown_losses = 3;
+        let text = matches(&files, false, &Screen::pipe());
+        assert!(text.contains("it restarted 3 times"), "{text}");
     }
 
     #[test]

@@ -232,10 +232,10 @@ fn spawned(
     })
 }
 
+/// Lines as the filter writes them from whole eslogger messages, run as collect.sh runs it and
+/// reading every line (`common::filter_jq`).
 fn filtered(events: &[Value]) -> String {
-    let mut child = Command::new("/usr/bin/jq")
-        .args(["--raw-input", "--compact-output", "-f"])
-        .arg(Path::new(SCRIPTS).join("filter.jq"))
+    let mut child = common::filter_jq(&Path::new(SCRIPTS).join("filter.jq"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

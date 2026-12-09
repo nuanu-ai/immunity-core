@@ -358,7 +358,7 @@ pub const FAILED: &str = "failed";
 pub const CANNOT_SEE: [&str; 6] = [
     "connections: eslogger gives no network event",
     "changes to files that already exist, and files removed: the only file events are files created and renamed, extended attributes removed and Gatekeeper overrides, each where the collector installed here records it",
-    "program starts and file events while the level is not running",
+    "program starts and file events while the level is not running, and those eslogger still held when the collector fell behind and started it anew",
     "program starts and file events the kernel dropped: counted, not seen",
     "program starts and file events deleted to keep the log under its size cap before they were read: counted, not seen",
     "a program's environment: it is never written",
@@ -3988,24 +3988,26 @@ impl Into<'_> {
     }
 
     /// Before a line's number is counted: when the line's file is of a run other than the one
-    /// the held numbers were taken in, or that run is not known (a store migrated from an earlier
-    /// format), counts one restart for every kind holding a last number and forgets every held
-    /// number and pending marker; the held run is then this file's. A new run of the filter is a
-    /// new `eslogger` numbered from its start, and what passed between the two was not seen,
-    /// whatever the numbers say. A line lost before its head was read holds no number and does
-    /// not cross: the next line that carries one does.
+    /// the held numbers were taken in, or that run is not known, counts one restart for program
+    /// starts and one for file events whenever anything was read before (the held run is known,
+    /// or any number is held), and forgets every held number and pending marker; the held run
+    /// is then this file's. Only when nothing at all was read before (no held run and no held
+    /// number) does it count nothing. A new run of the filter is a new `eslogger` numbered from
+    /// its start, and what passed between the two was not seen, whatever the numbers say, of
+    /// either group: a run that wrote only program starts still let file events pass unseen, and
+    /// so did the time before a migrated store's first run. A line lost before its head was read
+    /// holds no number and does not cross: the next line that carries one does.
     fn cross_run(&mut self) {
         if *self.last_run == Some(self.run) {
             return;
         }
-        if self.last_seq.take().is_some() {
-            self.batch.tally.unknown_gaps += 1;
-        }
+        let had_seq = self.last_seq.take().is_some();
         let mut had_file = false;
         for s in self.file_seq.iter_mut() {
             had_file |= s.take().is_some();
         }
-        if had_file {
+        if self.last_run.is_some() || had_seq || had_file {
+            self.batch.tally.unknown_gaps += 1;
             self.batch.file_tally.unknown_gaps += 1;
         }
         *self.pending = 0;
