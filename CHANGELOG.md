@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Fixed
+
+- From the next check, `immunity vulnerabilities` and `immunity status` no longer list the Mac itself as a project whose lockfiles were not read. When a check met a project whose git folder is in a folder macOS asks permission for, the Mac had a place in `unread` for each of crates.io, npm and PyPI, was counted in `places_not_read` and `projects_not_read`, and the records answered for projects were answered "not known" for it too. This held in that check, and again in every check from the second one after it that met no such folder. Such folders are still named in `immunity status` under `not_covered` (`protected-folders`).
+
 ### Added
 
 - `immunity rules` gives each rule's `false_positives_text` (`ShippedRule`, field 18): what the rule's authors say can match without harm, its `falsepositives` as published, one item per entry with each run of white space as one space, an item with no words left out. It is empty for a rule that names none, as no Elastic behaviour rule does. The core decides nothing by it. The contract crate is 1.59.0.
