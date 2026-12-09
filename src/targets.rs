@@ -429,8 +429,10 @@ fn previous(tx: &Transaction, id: &str) -> rusqlite::Result<Signature> {
     }
     let latest: Option<String> = tx
         .query_row(
-            "SELECT completeness FROM coverage WHERE reader = ?1 AND scope = ?2 AND kind = ?3
-             ORDER BY id DESC LIMIT 1",
+            &format!(
+                "SELECT completeness FROM coverage WHERE id = {}",
+                crate::store::latest_id_of("?1", "?2", "?3")
+            ),
             reading,
             |r| r.get(0),
         )
