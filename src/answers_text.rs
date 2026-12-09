@@ -867,31 +867,32 @@ fn fix_cell(screen: &Screen, fixed: &[String]) -> Cell {
         ),
         all => names(all, ", "),
     };
-    Cell::plain(format!("fixes the record names: {named}"))
+    Cell::plain(format!("{FIXES_NAMED} {named}"))
 }
+
+/// The words before every fix a record names, where no release's first fix is known.
+pub(crate) const FIXES_NAMED: &str = "fixes the record names:";
 
 /// Each release of an affected row with its first fix: `Some(Some(fix))`, `Some(None)` when the
 /// core looked and the record names none above it, `None` when it is not known.
-type OwnFixes = Vec<(String, Option<Option<String>>)>;
+pub(crate) type OwnFixes = Vec<(String, Option<Option<String>>)>;
 
-/// What fixes the releases of an affected row, each release once with the first fix the answer
-/// gives it. When no release's first fix is known, as in an answer of a core before 1.60.0, every
-/// fix the record names (`fix_cell`). One release is fixed in its own, or no fix is named above
-/// it; of several, each is said so, those with no fix named above them first, then those whose
-/// fix is not known, then those with a fix, so that a terminal, which shows the first and how
-/// many more, never leaves out a missing fix. Green only when every release has its fix.
-fn own_fix_cell(
-    screen: &Screen,
-    fixed: &[String],
+/// What fixes the releases of an affected row, in words, each name as `name` gives it. One
+/// release is fixed in its own, or no fix is named above it; of several, each is said so, those
+/// with no fix named above them first, then those whose fix is not known, then those with a fix,
+/// each group in the releases' own order, so that a terminal, which shows the first and how many
+/// more, never leaves out a missing fix. `None` when no release's first fix is known, as in an
+/// answer of a core before 1.60.0: then only every fix the record names can be said.
+pub(crate) fn own_fix_words(
     own: &[(String, Option<Option<String>>)],
-) -> Cell {
-    let quoted = |s: &str| Name::given(s).quoted();
-    let all_fixed = own.iter().all(|(_, fix)| matches!(fix, Some(Some(_))));
-    let style = if all_fixed { GREEN } else { PLAIN };
-    match own {
-        _ if own.iter().all(|(_, fix)| fix.is_none()) => fix_cell(screen, fixed),
-        [(_, Some(Some(fix)))] => Cell::new(format!("fixed in {}", quoted(fix)), GREEN),
-        [(release, Some(None))] => Cell::plain(format!("no fix named above {}", quoted(release))),
+    name: impl Fn(&str) -> String,
+) -> Option<Vec<String>> {
+    if own.iter().all(|(_, fix)| fix.is_none()) {
+        return None;
+    }
+    let said = match own {
+        [(_, Some(Some(fix)))] => format!("fixed in {}", name(fix)),
+        [(release, Some(None))] => format!("no fix named above {}", name(release)),
         _ => {
             let mut ordered: Vec<&(String, Option<Option<String>>)> = own.iter().collect();
             // A stable sort: each group keeps the releases' own order.
@@ -900,22 +901,44 @@ fn own_fix_cell(
                 None => 1,
                 Some(Some(_)) => 2,
             });
-            let each: Vec<String> = (ordered.into_iter())
-                .map(|(release, fix)| match fix {
-                    Some(Some(fix)) => format!("{} fixed in {}", quoted(release), quoted(fix)),
-                    Some(None) => format!("{} with no fix named above it", quoted(release)),
-                    None => format!("{} with its fix not known", quoted(release)),
-                })
-                .collect();
-            let text = match each.as_slice() {
-                [first, rest @ ..] if screen.fits().is_some() => {
-                    format!("{first} +{}", grouped(rest.len() as u64))
-                }
-                all => all.join(", "),
-            };
-            Cell::new(text, style)
+            let each = (ordered.into_iter()).map(|(release, fix)| match fix {
+                Some(Some(fix)) => format!("{} fixed in {}", name(release), name(fix)),
+                Some(None) => format!("{} with no fix named above it", name(release)),
+                None => format!("{} with its fix not known", name(release)),
+            });
+            return Some(each.collect());
         }
-    }
+    };
+    Some(vec![said])
+}
+
+/// What fixes the releases of an affected row (`own_fix_words`), or every fix the record names
+/// (`fix_cell`) when no release's first fix is known. Green only when every release has its fix.
+fn own_fix_cell(
+    screen: &Screen,
+    fixed: &[String],
+    own: &[(String, Option<Option<String>>)],
+) -> Cell {
+    let Some(each) = own_fix_words(own, |s| Name::given(s).quoted()) else {
+        return fix_cell(screen, fixed);
+    };
+    let all_fixed = own.iter().all(|(_, fix)| matches!(fix, Some(Some(_))));
+    let text = match each.as_slice() {
+        [first, rest @ ..] if screen.fits().is_some() && !rest.is_empty() => {
+            format!("{first} +{}", grouped(rest.len() as u64))
+        }
+        all => all.join(", "),
+    };
+    Cell::new(text, if all_fixed { GREEN } else { PLAIN })
+}
+
+/// Each of `releases` once, with the first fix the record's `release_fixes` gives it.
+pub(crate) fn record_fixes(r: &v1::PackageRecord, releases: &[&str]) -> OwnFixes {
+    own_fixes(releases, |v| {
+        (r.release_fixes.iter())
+            .find(|f| f.version_text == v)
+            .map(|f| f.first_fixed_text.as_deref())
+    })
 }
 
 /// Each of `releases` once, with the first fix `fix_of` gives it.
@@ -1107,11 +1130,7 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
         .map(|a| {
             let r = a.record.clone().unwrap_or_default();
             let versions: Vec<&str> = a.releases.iter().map(|x| x.version_text.as_str()).collect();
-            let own = own_fixes(&versions, |v| {
-                (r.release_fixes.iter())
-                    .find(|f| f.version_text == v)
-                    .map(|f| f.first_fixed_text.as_deref())
-            });
+            let own = record_fixes(&r, &versions);
             vec![
                 Cell::new(r.label.clone(), label_style(&r.label)),
                 Cell::plain(Name::given(&r.id_text).bare()),
@@ -2371,6 +2390,8 @@ mod tests {
             assert_eq!(plain.rsplit("  ").next(), Some(said), "{plain}");
             let coloured = row(&Screen::terminal(200, true));
             assert_eq!(coloured.contains("\u{1b}[32m"), green, "{coloured:?}");
+            // On a terminal one release is said whole, never with "+0" more.
+            assert!(!coloured.contains(" +0"), "{coloured:?}");
         }
     }
 
