@@ -539,8 +539,8 @@
     "cannot_see": [
       "connections: eslogger gives no network event",
       "changes to files that already exist, and files removed: the only file events are files created and renamed, extended attributes removed and Gatekeeper overrides, each where the collector installed here records it",
-      "program starts and file events while the level is not running",
-      "program starts and file events dropped before they reached the log, by the system or by the collector when it fell behind: counted, not seen",
+      "program starts and file events while the level is not running, and those eslogger still held when the collector fell behind and started it anew",
+      "program starts and file events the kernel dropped: counted, not seen",
       "program starts and file events deleted to keep the log under its size cap before they were read: counted, not seen",
       "a program's environment: it is never written"
     ],

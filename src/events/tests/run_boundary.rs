@@ -700,6 +700,53 @@ fn a_migrated_store_with_unknown_run_and_held_numbers_crosses_once_at_the_first_
 }
 
 #[test]
+fn a_migrated_store_with_unknown_run_and_only_one_group_held_counts_a_restart_for_both_groups() {
+    // 1. Unknown run with only program starts' number held (no file event number): the next line
+    // of a new run gives file events their loss of unknown size too.
+    {
+        let root = installed("run-gap-migrated-starts-only");
+        let f0 = run_file(0, 0);
+        write_at(&root, &f0, &plain(5), NOW - 300);
+        let (_dir, _, mut conn) = fresh("run-gap-migrated-starts-only-store");
+        reading(&mut conn, &root, NOW - 200);
+        conn.execute("UPDATE event_level SET last_run = NULL WHERE id = 1", [])
+            .unwrap();
+        write_at(
+            &root,
+            &run_file(1, 1),
+            &(plain(6) + &create_line(1)),
+            NOW - 100,
+        );
+        reading(&mut conn, &root, NOW);
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (2, 0, 1));
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (1, 0, 1));
+    }
+
+    // 2. Unknown run with only a file event's number held (no program starts' number): the next
+    // line of a new run gives program starts their loss of unknown size too.
+    {
+        let root = installed("run-gap-migrated-files-only");
+        let f0 = run_file(0, 0);
+        write_at(&root, &f0, &rename_line(1), NOW - 300);
+        let (_dir, _, mut conn) = fresh("run-gap-migrated-files-only-store");
+        reading(&mut conn, &root, NOW - 200);
+        conn.execute("UPDATE event_level SET last_run = NULL WHERE id = 1", [])
+            .unwrap();
+        write_at(
+            &root,
+            &run_file(1, 1),
+            &(rename_line(2) + &plain(1)),
+            NOW - 100,
+        );
+        reading(&mut conn, &root, NOW);
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (1, 0, 1));
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 1));
+    }
+}
+
+#[test]
 fn a_dropped_batch_leaves_the_held_run_where_the_store_has_it() {
     let f0 = run_file(0, 0);
     let f1 = run_file(1, 1);

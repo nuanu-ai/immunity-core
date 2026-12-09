@@ -2525,7 +2525,7 @@ pub(crate) mod tests {
                 in_words: Some(v1::EventLevelWords {
                     state: "on".to_string(),
                     notes: vec![
-                        "The collector restarted or fell behind once; program starts in that moment were not seen."
+                        "The collector restarted once; program starts in that moment were not seen."
                             .to_string(),
                         "1,234,567 program starts were missed because the collector fell behind."
                             .to_string(),
@@ -4163,11 +4163,11 @@ pub(crate) mod tests {
         assert_eq!(
             conditions_in(&s),
             ["! 3 program starts were missed since the latest check; \
-                 The collector restarted or fell behind once since the latest check, and program starts in those moments were not seen; \
+                 The collector restarted once since the latest check, and program starts in those moments were not seen; \
                  1,234,567 lines of the event log could not be read since the latest check; \
                  2 files of the event log were deleted before they were read since the latest check; \
                  5 file events were missed since the latest check; \
-                 The numbering of file events started again or the collector fell behind twice since the latest check"]
+                 The numbering of file events started again twice since the latest check"]
         );
         // Losses of the last day that a finished check has covered, a line that could not be
         // read among them, files the cap deleted once they were read, and file events not

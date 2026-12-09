@@ -1,8 +1,7 @@
 # The event level's filter, run by Apple's jq as root (collect.sh). One line of eslogger in,
 # one line out that keeps only what the reader uses: this is a list of what is kept, not of
-# what is removed. That holds while the log keeps up with the events; how far behind it may
-# fall, and the line of its own the filter writes while it lets lines go, are at the end of this
-# file.
+# what is removed. How far behind the events the log may fall before the filter ends its run
+# is at the end of this file.
 #
 # A program start (exec) keeps eslogger's own names and nesting: the numbers that count
 # losses, the time, its image, arguments, working directory, ids, signer and parent image.
@@ -84,7 +83,7 @@ def who: {audit_token: (at(.audit_token) | owned), start_time: (at(.start_time) 
 def marker: {unreadable: true};
 # The line kept of one message read. The kind is the event's one key. A message that is not an
 # object, or whose event is not an object with a key, has no kind as text: taking it, or making
-# a key of it below, fails, and `read` writes the marker.
+# a key of it below, fails, and `one` or `read` writes the marker.
 def kept:
   . as $m
   | ($m.event | keys_unsorted[0]) as $kind
@@ -133,8 +132,10 @@ def kept:
                  codesigning_flags: (at(.codesigning_flags) | whole)})})}}
           else {event: {($kind): {}}} end
     end;
-# One line of eslogger, read: what is written for it, and its `time` as eslogger gave it, null
-# when the line is the marker.
+# One line of eslogger, read: what is written for it.
+def one: try (fromjson | kept) catch marker;
+# One line of eslogger, read with its `time` as eslogger gave it, null when the line is the
+# marker.
 def read: try (fromjson | [kept, .time]) catch [marker, null];
 # How many seconds a line's `time` is behind the clock, from eslogger's form in UTC
 # (2026-10-04T00:00:02.910230074Z, with nine digits after the seconds, or any other number of
@@ -154,60 +155,40 @@ def behind:
 # How far behind the log may fall. eslogger never waits for its reader and drops nothing: what
 # the filter has not taken it holds in its own memory, with no bound, and on a Mac too busy to
 # give the filter its share it was seen to hold gigabytes while the log fell many minutes behind.
-# So the filter bounds the delay itself, with two numbers collect.sh gives it: $bound (BEHIND)
-# and $anew (ANEW). The bound holds while the times the filter looks at are ones it can read: a
-# time it cannot read changes nothing. jq runs once over the whole stream (--null-input, every
-# line through `inputs`) and keeps between lines whether it is letting lines go, and how many
-# lines have passed since it last looked at a line's time.
+# So the filter bounds the delay itself, with one number collect.sh gives it: $bound (BEHIND).
+# The bound holds while the times the filter looks at are ones it can read: a time it cannot
+# read changes nothing. jq runs once over the whole stream (--null-input, every line through
+# `inputs`) and keeps between lines only whether the last look was late and how many lines have
+# passed since that look.
 #
-# While it keeps up, the filter reads every line and looks at the time of every fiftieth, the
-# first line among them. On lines of program starts, the filter that looked at every line's time
-# took about 5 % more of a processor than the one before it kept any state; looking at every
-# fiftieth, about 1 %. A delay is then seen at most fifty lines late.
+# The filter reads and writes every line, always, and looks at the time of every fiftieth line,
+# the first line among them. A delay is then seen at most fifty lines late.
 #
-# When a time it looks at is more than $bound seconds behind the clock, it writes that line and
-# lets the lines after it go: a line let go is not parsed and nothing is written for it, so the
-# filter takes lines from the pipe at about a tenth of what reading costs. Every hundredth line
-# is still read and written as usual, and its time says how far behind the log is now. Once a
-# line read is less than half of $bound behind, the filter reads every line again.
+# A look whose time is more than $bound seconds behind the clock is a late look. A look at or
+# under the bound, or ahead of the clock, clears the late look. A look whose time gives no delay
+# (null) changes nothing.
 #
-# After the line it reads at a look, the filter writes one line of its own, {"let_go":true}, when
-# it was letting lines go before that look or is letting them go after it: at the look that
-# starts the letting go, at every look while it goes on, and at the look that ends it. So every
-# stretch of lines let go has that line on both sides, and a reader that starts anywhere among
-# them meets one. The reader counts each such line as a loss of unknown size for program starts
-# and one for file events, since lines let go before the first line of a kind written, or after
-# the last, leave no jump in that kind's numbering; the count grows with how long the log was
-# behind. Each line written also carries eslogger's seq_num, numbered apart for each kind of
-# event, and the reader counts a jump in it as that many events of that kind lost, as it counts
-# what Endpoint Security dropped: what was let go between two lines of a kind written is counted
-# exactly.
-#
-# Letting lines go is not enough when the filter gets so little of a processor that it cannot
-# take even those as fast as they come. So when a line read while it already lets lines go is
-# more than $anew seconds behind, the filter writes that line and its own line, and ends, saying
-# nothing: an end of this kind is the bound at work and no failure of the scripts, and a line on
-# the error stream would have the core call the level failing until the next run wrote.
-# collect.sh then asks launchd to stop eslogger, and what eslogger held goes with it; launchd
-# starts the filter again, which starts a new eslogger. The reader counts the new run as a loss
-# of unknown size, and that count is the record of the end. Only a line read while lines are
-# already let go ends the run: one old line among fresh ones, as after a Mac wakes from sleep,
-# starts the letting go, and the next line read, when it is fresh, has the filter read every line
-# again. A time that gives no number (null, below every number in jq), or one ahead of the clock,
-# ends nothing.
-foreach inputs as $line ({letting_go: false, since: 49, out: null};
-  if .since < (if .letting_go then 99 else 49 end) then
-    {letting_go, since: (.since + 1), out: (if .letting_go then null else $line | read[0] end)}
+# When two looks in a row are late, the filter writes the line it read at the second one and
+# ends in silence (halt): an end of this kind is the bound at work and no failure of the
+# scripts, and a line on the error stream would have the core call the level failing until the
+# next run wrote. collect.sh then asks launchd to stop eslogger, and what eslogger held goes
+# with it; launchd starts the filter again, which starts a new eslogger. The reader counts the
+# new run as a loss of unknown size for program starts and for file events, and that count is
+# the record of the end. Requiring two late looks in a row keeps one old line among fresh ones,
+# as after a Mac wakes from sleep, from ending the run.
+foreach inputs as $line ({late: false, since: 49, out: null};
+  if .since < 49 then
+    {late, since: (.since + 1), out: ($line | one)}
   else
     ($line | read) as [$out, $time]
     | ($time | behind) as $behind
-    | (if $behind == null then .letting_go
-        elif .letting_go then $behind >= $bound / 2
-        else $behind > $bound end) as $go
-    | {letting_go: $go, since: 0, out: $out,
-        let_go: (.letting_go or $go),
-        ends: (.letting_go and $behind > $anew)}
+    | if $behind == null then
+        {late, since: 0, out: $out}
+      elif $behind > $bound then
+        {late: true, since: 0, out: $out, ends: .late}
+      else
+        {late: false, since: 0, out: $out}
+      end
   end;
-  (.out // empty),
-  (if .let_go then {let_go: true} else empty end),
+  .out,
   (if .ends then halt else empty end))

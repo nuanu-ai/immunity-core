@@ -213,11 +213,11 @@ pub fn looks(status: &serde_json::Value) -> serde_json::Value {
 
 /// The bound on the log's delay a test gives the collector's filter when it is to read every
 /// line: ten years, in seconds. The invented lines are dated 2026-10-04, which the real clock puts
-/// far behind, and the shipped bound would let all but one in a hundred of them go.
+/// far behind, and the shipped bound would end the run after two looks.
 pub const UNBOUNDED: &str = "315360000";
 
 /// Apple's jq running the collector's filter at `filter` (`filter.jq`) as collect.sh runs it, with
-/// both bounds on the log's delay `UNBOUNDED`, so it reads every line: one jq over the whole
+/// the bound on the log's delay `UNBOUNDED`, so it reads every line: one jq over the whole
 /// stream, every line through `inputs`.
 pub fn filter_jq(filter: &Path) -> std::process::Command {
     let mut jq = std::process::Command::new("/usr/bin/jq");
@@ -228,8 +228,7 @@ pub fn filter_jq(filter: &Path) -> std::process::Command {
             "--compact-output",
             "--unbuffered",
         ])
-        .args(["--argjson", "bound", UNBOUNDED])
-        .args(["--argjson", "anew", UNBOUNDED, "-f"])
+        .args(["--argjson", "bound", UNBOUNDED, "-f"])
         .arg(filter);
     jq
 }

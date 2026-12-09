@@ -358,8 +358,8 @@ pub const FAILED: &str = "failed";
 pub const CANNOT_SEE: [&str; 6] = [
     "connections: eslogger gives no network event",
     "changes to files that already exist, and files removed: the only file events are files created and renamed, extended attributes removed and Gatekeeper overrides, each where the collector installed here records it",
-    "program starts and file events while the level is not running",
-    "program starts and file events dropped before they reached the log, by the system or by the collector when it fell behind: counted, not seen",
+    "program starts and file events while the level is not running, and those eslogger still held when the collector fell behind and started it anew",
+    "program starts and file events the kernel dropped: counted, not seen",
     "program starts and file events deleted to keep the log under its size cap before they were read: counted, not seen",
     "a program's environment: it is never written",
 ];
@@ -1022,12 +1022,6 @@ pub enum Line {
     /// shape (`scripts/event-level/filter.jq`). Counted as a line that could not be read, and
     /// the number it took in eslogger's numbering is not counted as lost by the kernel.
     Marker,
-    /// The filter's line `{"let_go":true}`, and nothing else in it: the log fell behind and the
-    /// filter began letting lines go from here, writing nothing for them. Counted as one loss of
-    /// unknown size for program starts and one for file events, whatever numbers are held, as
-    /// the lines let go before the first line of a kind written, or after the last, leave no jump
-    /// in that kind's numbering. The numbers held are kept, so a jump that follows is counted.
-    LetGo,
 }
 
 /// Reads one line. `Err` says the format changed: a message without a field this reader
@@ -1036,9 +1030,6 @@ pub fn line(bytes: &[u8]) -> Result<Line, String> {
     let Ok(m) = serde_json::from_slice::<RawLine>(bytes) else {
         return Ok(Line::Unreadable);
     };
-    if m.let_go == Some(true) && m.keys == 1 {
-        return Ok(Line::LetGo);
-    }
     if m.unreadable == Some(true) && m.event.is_none() {
         return Ok(Line::Marker);
     }
@@ -1615,10 +1606,7 @@ impl<'de> JsonKind<'de> for OptEvent {
 
 #[derive(Default)]
 struct RawLine {
-    /// How many keys the object has, each counted as often as it comes.
-    keys: u64,
     unreadable: Option<bool>,
-    let_go: Option<bool>,
     schema_version: Option<u64>,
     seq_num: Option<u64>,
     version: Option<u64>,
@@ -1639,12 +1627,10 @@ impl<'de> Deserialize<'de> for RawLine {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut line = RawLine::default();
                 while let Some(k) = map.next_key::<JsonKey<'de>>()? {
-                    line.keys += 1;
                     match k.0.as_ref() {
                         "unreadable" => {
                             line.unreadable = map.next_value_seed(Forgiving(OptBool))?;
                         }
-                        "let_go" => line.let_go = map.next_value_seed(Forgiving(OptBool))?,
                         "schema_version" => {
                             line.schema_version = map.next_value_seed(Forgiving(OptU64))?;
                         }
@@ -1698,7 +1684,7 @@ impl Tally {
         }
         if self.unknown_gaps > 0 {
             said.push(format!(
-                "times eslogger started again or the collector fell behind, each a loss of unknown size: {}",
+                "times eslogger started again, each a loss of unknown size: {}",
                 self.unknown_gaps
             ));
         }
@@ -1744,7 +1730,7 @@ impl FileTally {
         }
         if self.unknown_gaps > 0 {
             said.push(format!(
-                "times the numbering of file events started again or the collector fell behind, each a loss of unknown size: {}",
+                "times the numbering of file events started again, each a loss of unknown size: {}",
                 self.unknown_gaps
             ));
         }
@@ -4002,27 +3988,26 @@ impl Into<'_> {
     }
 
     /// Before a line's number is counted: when the line's file is of a run other than the one
-    /// the held numbers were taken in, counts one restart for program starts and one for file
-    /// events, whatever numbers are held, and forgets every held number and pending marker; the
-    /// held run is then this file's. A new run of the filter is a new `eslogger` numbered from its
-    /// start, and what passed between the two was not seen, whatever the numbers say, of either
-    /// group: a run that wrote only program starts still let file events pass unseen. When the
-    /// held run is not known (the very first line, or a store migrated from an earlier format),
-    /// only a group holding a last number counts one. A line lost before its head was read holds
-    /// no number and does not cross: the next line that carries one does.
+    /// the held numbers were taken in, or that run is not known, counts one restart for program
+    /// starts and one for file events whenever anything was read before (the held run is known,
+    /// or any number is held), and forgets every held number and pending marker; the held run
+    /// is then this file's. Only when nothing at all was read before (no held run and no held
+    /// number) does it count nothing. A new run of the filter is a new `eslogger` numbered from
+    /// its start, and what passed between the two was not seen, whatever the numbers say, of
+    /// either group: a run that wrote only program starts still let file events pass unseen, and
+    /// so did the time before a migrated store's first run. A line lost before its head was read
+    /// holds no number and does not cross: the next line that carries one does.
     fn cross_run(&mut self) {
         if *self.last_run == Some(self.run) {
             return;
         }
-        let known = self.last_run.is_some();
-        if self.last_seq.take().is_some() || known {
-            self.batch.tally.unknown_gaps += 1;
-        }
+        let had_seq = self.last_seq.take().is_some();
         let mut had_file = false;
         for s in self.file_seq.iter_mut() {
             had_file |= s.take().is_some();
         }
-        if had_file || known {
+        if self.last_run.is_some() || had_seq || had_file {
+            self.batch.tally.unknown_gaps += 1;
             self.batch.file_tally.unknown_gaps += 1;
         }
         *self.pending = 0;
@@ -4434,10 +4419,6 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
         Line::Marker => {
             into.batch.tally.unreadable += 1;
             *into.pending += 1;
-        }
-        Line::LetGo => {
-            into.batch.tally.unknown_gaps += 1;
-            into.batch.file_tally.unknown_gaps += 1;
         }
     }
     Ok(())
@@ -7396,7 +7377,7 @@ fn state_words(l: &Level) -> Said {
             if d.unknown_gaps > 0 {
                 short("restarts", d.unknown_gaps, "restart", "restarts");
                 notes.push(format!(
-                    "The collector restarted or fell behind {}; program starts in {} were not seen.",
+                    "The collector restarted {}; program starts in {} were not seen.",
                     how_often(d.unknown_gaps),
                     if d.unknown_gaps == 1 {
                         "that moment"
@@ -7504,7 +7485,6 @@ mod tests {
     mod batch;
     mod evidence;
     mod join;
-    mod let_go;
     mod own_daemons;
     mod run_boundary;
     mod sequences;
@@ -8735,9 +8715,7 @@ mod tests {
         assert_eq!(said.state, "on");
         assert_eq!(
             said.notes,
-            [
-                "The collector restarted or fell behind twice; program starts in those moments were not seen."
-            ]
+            ["The collector restarted twice; program starts in those moments were not seen."]
         );
         assert_eq!(
             said.caveats,
@@ -8747,9 +8725,7 @@ mod tests {
             }]
         );
         l.last_day.unknown_gaps = 1_200;
-        assert!(
-            words(&l).notes[0].starts_with("The collector restarted or fell behind 1,200 times;")
-        );
+        assert!(words(&l).notes[0].starts_with("The collector restarted 1,200 times;"));
         l.last_day = Tally::default();
         assert!(words(&l).notes.is_empty());
         l.state = NOT_INSTALLED.to_string();
@@ -8823,7 +8799,7 @@ mod tests {
             v["in_words"],
             json!({
                 "state": "on",
-                "notes": ["The collector restarted or fell behind once; program starts in that moment were not seen."],
+                "notes": ["The collector restarted once; program starts in that moment were not seen."],
                 "caveats": [{ "kind": "restarts", "short": "1 restart" }],
             })
         );

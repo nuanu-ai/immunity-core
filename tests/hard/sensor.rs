@@ -37,12 +37,13 @@ const WRITER_WAIT: Duration = Duration::from_millis(100);
 /// The log is level when its last line is at most this old and the sensor holds at most one
 /// second of lines.
 pub const LEVEL_DELAY_MS: i64 = 2_000;
-/// The seconds past the filter's second bound (ANEW in collect.sh) the stand allows for the stop
-/// itself: the filter sees the delay only on a line it reads, then collect.sh asks for
-/// eslogger's stop and ends, and launchd starts it again. The two waits the scripts name on that
-/// way are the 5 seconds collect.sh gives eslogger to stop (GRACE) and the 10 seconds launchd
-/// keeps between two starts of the filter (ThrottleInterval): 15 together. What the stand-in holds
-/// stays under the rate times the bound and this, and the log's delay under the bound and this.
+/// The seconds past the filter's bound (BEHIND in collect.sh) the stand allows for the stop
+/// itself: the filter sees the delay only on a line it reads (every fiftieth), then collect.sh
+/// asks for eslogger's stop and ends, and launchd starts it again. The two waits the scripts
+/// name on that way are the 5 seconds collect.sh gives eslogger to stop (GRACE) and the 10
+/// seconds launchd keeps between two starts of the filter (ThrottleInterval): 15 together. What
+/// the stand-in holds stays under the rate times the bound and this, and the log's delay under
+/// the bound and this.
 pub const SLACK_SECS: u64 = 15;
 
 /// The case's parameters: defaults for the full and the small mode, each changed by its
@@ -629,7 +630,7 @@ impl Collector {
         command
             .env_clear()
             .env("PATH", "/nonexistent")
-            // The bounds on the log's delay that collect.sh ships with, not the stand-ins'.
+            // The bound on the log's delay that collect.sh ships with, not the stand-ins'.
             .env("KEEP_BEHIND", "1")
             .arg(lib.join("collect.sh"))
             .arg(&lib)
@@ -960,11 +961,10 @@ impl LogTally {
             data.extend_from_slice(&new);
             match data.iter().rposition(|&b| b == b'\n') {
                 Some(end) => {
-                    // The last whole line with a time: the filter's let-go line has none.
                     if let Some(line) = data[..end]
                         .split(|&b| b == b'\n')
                         .rev()
-                        .find(|l| !l.is_empty() && *l != LET_GO)
+                        .find(|l| !l.is_empty())
                     {
                         self.last = Some(line.to_vec());
                     }
@@ -982,10 +982,10 @@ impl LogTally {
     }
 }
 
-/// What the core's reader counts in the log the collector wrote under `root`, by
-/// `immunity rules --over-log --json`, once the system root also holds what an install leaves
-/// for the reader: eslogger's launch daemon and the record of what it collects. A reading that
-/// fails gives `failed` with what the command printed.
+/// What the core's reader counts in the log the collector wrote under `root`, by running a check
+/// over that system root and reading `immunity status --json`'s `event_level` object, once the
+/// system root also holds what an install leaves for the reader: eslogger's launch daemon and the
+/// record of what it collects. A reading that fails gives `failed` with what the command printed.
 pub fn read_by_the_core(root: &Path) -> Value {
     let plist = root.join("Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist");
     std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
@@ -1000,28 +1000,73 @@ pub fn read_by_the_core(root: &Path) -> Value {
     )
     .unwrap();
     let home = root.join("home");
+    let absent = root.join("absent");
+    let store = root.join("store.db");
+    let brew = root.join("brew.json");
     std::fs::create_dir_all(&home).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-        .env_clear()
+    std::fs::write(&brew, r#"{"formulae": [], "casks": []}"#).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_immunity"))
         .env("HOME", &home)
-        .args(["rules", "--over-log", "--json", "--system-root"])
+        .current_dir(&home)
+        .args(["run", "--machine-name", "mac", "--store"])
+        .arg(&store)
+        .arg("--brew-input")
+        .arg(&brew)
+        .args(["--tailscale", "absent", "--threats-input", "absent"])
+        .args([
+            "--osv-crates-input",
+            "absent",
+            "--osv-npm-input",
+            "absent",
+            "--osv-pypi-input",
+            "absent",
+        ])
+        .args(["--curl", "/usr/bin/false"])
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--checkouts-root")
+        .arg(&home)
+        .arg("--sessions-root")
+        .arg(&absent)
+        .arg("--system-root")
         .arg(root)
         .output()
         .unwrap();
-    serde_json::from_slice(&out.stdout).unwrap_or_else(
-        |_| json!({"failed": String::from_utf8_lossy(&out.stderr), "code": out.status.code()}),
-    )
+    if !run.status.success() {
+        return json!({
+            "failed": String::from_utf8_lossy(&run.stderr),
+            "code": run.status.code(),
+        });
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+        .env("HOME", &home)
+        .current_dir(&home)
+        .args(["status", "--json", "--store"])
+        .arg(&store)
+        .output()
+        .unwrap();
+    serde_json::from_slice::<Value>(&out.stdout)
+        .map(|v| v["event_level"].clone())
+        .unwrap_or_else(
+            |_| json!({"failed": String::from_utf8_lossy(&out.stderr), "code": out.status.code()}),
+        )
 }
 
-/// The filter's own line when it begins letting lines go.
-pub const LET_GO: &[u8] = br#"{"let_go":true}"#;
-
-/// What one run of collect.sh wrote: the number of its last line, and how many times the filter
-/// wrote its let-go line.
+/// What one run of collect.sh wrote: the number of its last line, the whole second of that
+/// line's `time`, and when the file holding it was last modified (microseconds since the epoch).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RunLog {
     pub last: u64,
-    pub let_go: u64,
+    pub last_time_secs: Option<i64>,
+    pub written_at_micros: Option<i64>,
+}
+
+impl RunLog {
+    /// How far behind the clock the last line was when written, to the second as `filter.jq`'s
+    /// `behind` measures it, in microseconds.
+    pub fn last_delay_micros(&self) -> Option<i64> {
+        Some(self.written_at_micros? - self.last_time_secs? * 1_000_000)
+    }
 }
 
 /// What each run of collect.sh wrote, in the order of the runs: a log file is
@@ -1036,19 +1081,28 @@ pub fn runs_in_log(log: &Path) -> Vec<RunLog> {
     let mut runs: Vec<(String, RunLog)> = Vec::new();
     for name in names {
         let run = name["exec-".len()..][..15].to_string();
-        let text = std::fs::read(log.join(&name)).unwrap();
+        let path = log.join(&name);
+        let text = std::fs::read(&path).unwrap();
+        let mtime = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_micros() as i64);
         if runs.last().is_none_or(|(r, _)| *r != run) {
             runs.push((run, RunLog::default()));
         }
         let this = &mut runs.last_mut().unwrap().1;
         for l in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
-            if l == LET_GO {
-                this.let_go += 1;
-            } else if let Some(n) = serde_json::from_slice::<Value>(l)
-                .ok()
-                .and_then(|v| v["seq_num"].as_u64())
+            if let Ok(v) = serde_json::from_slice::<Value>(l)
+                && let Some(n) = v["seq_num"].as_u64()
+                && n >= this.last
             {
-                this.last = this.last.max(n);
+                this.last = n;
+                this.last_time_secs = v["time"]
+                    .as_str()
+                    .and_then(epoch_micros)
+                    .map(|us| us.div_euclid(1_000_000));
+                this.written_at_micros = mtime;
             }
         }
     }

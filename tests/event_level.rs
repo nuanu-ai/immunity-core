@@ -2241,42 +2241,21 @@ fn a_projected_line_costs_what_the_install_says_and_a_sixth_of_eslogger_s() {
     assert!(to <= said, "{to} bytes against the {said} the install says");
 }
 
-/// What a test sets for collect.sh to keep the bounds on the log's delay it ships with, in place
+/// What a test sets for collect.sh to keep the bound on the log's delay it ships with, in place
 /// of the stand-ins' `UNBOUNDED`.
 const KEEP_BEHIND: (&str, &str) = ("KEEP_BEHIND", "1");
 
-/// A number of seconds collect.sh ships, as it sets `name`.
-fn shipped(name: &str) -> i64 {
+/// How many seconds behind the clock the log may fall before two late looks in a row end the
+/// run, as collect.sh ships it (`BEHIND`).
+fn shipped_behind() -> i64 {
     let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
     let set: Vec<&str> = collect
         .lines()
-        .filter_map(|l| l.strip_prefix(name)?.strip_prefix('='))
+        .filter_map(|l| l.strip_prefix("BEHIND="))
         .collect();
-    assert_eq!(set.len(), 1, "{name}: {set:?}");
+    assert_eq!(set.len(), 1, "BEHIND: {set:?}");
     set[0].parse().unwrap()
 }
-
-/// How many seconds behind the clock the log may fall before the filter lets lines go, as
-/// collect.sh ships it (`BEHIND`).
-fn shipped_behind() -> i64 {
-    shipped("BEHIND")
-}
-
-/// How many seconds behind the clock the log may be, while the filter lets lines go, before the
-/// run ends (`ANEW`).
-fn shipped_anew() -> i64 {
-    shipped("ANEW")
-}
-
-/// A delay two seconds past the first bound: the filter lets lines go and its run goes on. Lines
-/// dated so stay short of the second bound for as long as the two bounds are apart less two
-/// seconds, 18 with the numbers shipped; a test dates them just before the collector starts.
-fn just_past_bound() -> i64 {
-    shipped_behind() + 2
-}
-
-/// The filter's own line at every look that starts, continues or ends the letting go.
-const LET_GO: &str = r#"{"let_go":true}"#;
 
 /// eslogger's `time` for `secs` seconds from now on the real clock, before now when negative.
 fn time_from_now(secs: i64) -> String {
@@ -2289,6 +2268,12 @@ fn fresh_time() -> Value {
     json!(time_from_now(60))
 }
 
+/// A time for lines that must be past the bound: at least 400 seconds behind the clock, so no
+/// test depends on the machine's speed.
+fn old_time() -> Value {
+    json!(time_from_now(-(shipped_behind() * 10).max(400)))
+}
+
 /// A whole `exec` message (`full`) numbered `seq` and dated `time`.
 fn exec_at(seq: u64, time: &Value) -> String {
     let mut m = full(seq, &["git", "status", "--short"], token(402));
@@ -2296,429 +2281,7 @@ fn exec_at(seq: u64, time: &Value) -> String {
     m.to_string()
 }
 
-/// The `seq_num` of each line written, in order, `None` for the filter's let-go line.
-fn seqs(written: &str) -> Vec<Option<u64>> {
-    written
-        .lines()
-        .map(|l| {
-            (l != LET_GO).then(|| {
-                serde_json::from_str::<Value>(l).unwrap()["seq_num"]
-                    .as_u64()
-                    .unwrap()
-            })
-        })
-        .collect()
-}
-
-/// Asserts that what collect.sh wrote is, byte for byte, what the filter writes for the lines of
-/// `sent` at the places `read` (from 1), each read as usual and in their order, with its let-go
-/// line after each of those at the places `let_go_after`.
-fn wrote_only(sent: &[String], read: &[u64], let_go_after: &[u64], written: &str) {
-    let picked: Vec<Vec<u8>> = read
-        .iter()
-        .map(|&n| sent[n as usize - 1].clone().into_bytes())
-        .collect();
-    let each = filtered(&picked);
-    assert_eq!(
-        each.len(),
-        read.len(),
-        "the filter, unbounded, writes every line it reads"
-    );
-    let (mut expected, mut numbers) = (Vec::new(), Vec::new());
-    for (&n, line) in read.iter().zip(each) {
-        expected.push(line);
-        numbers.push(seqs(&sent[n as usize - 1])[0]);
-        if let_go_after.contains(&n) {
-            expected.push(LET_GO.to_string());
-            numbers.push(None);
-        }
-    }
-    assert_eq!(seqs(written), numbers, "{written}");
-    assert_eq!(written.lines().collect::<Vec<_>>(), expected);
-}
-
-#[test]
-fn a_log_more_than_its_bound_behind_the_clock_lets_lines_go_and_still_writes_one_in_a_hundred() {
-    // eslogger never waits for the filter and holds what the filter has not taken, with no
-    // bound. When the lines the filter reads are more than its bound (BEHIND in collect.sh)
-    // behind the clock, it lets lines go: it does not parse them and writes nothing for them,
-    // so it takes them from the pipe at a fraction of what reading costs. One line in a hundred
-    // is still read and written as usual, and its time says how far behind the log is. The lines
-    // stand 18 seconds of delay before the second bound.
-    let dir = Dir::new("letting-go");
-    let old = json!(time_from_now(-just_past_bound()));
-    let sent: Vec<String> = (1..=1000).map(|n| exec_at(n, &old)).collect();
-    let written = collect_in(&dir, &dir.0.join("collector"), &sent, &[KEEP_BEHIND]);
-    // The first line is read, and its time starts the letting go; then every hundredth. The
-    // filter's line follows each, as each is a look while lines are let go.
-    let read: Vec<u64> = (0..10).map(|k| 1 + 100 * k).collect();
-    wrote_only(&sent, &read, &read, &written);
-}
-
-#[test]
-fn a_time_with_no_six_or_nine_digits_after_the_seconds_tells_the_filter_how_far_behind_the_log_is()
-{
-    // eslogger writes its time in UTC with nine digits after the seconds; the tests' own lines
-    // carry six, and a time may come with none. In each form a time behind the clock past the
-    // first bound starts the letting go. Each run dates its lines as it starts, so each stands
-    // 18 seconds of delay before the second bound.
-    for fraction in ["", ".910230", ".910230074"] {
-        let dir = Dir::new("time-forms");
-        let at = common::utc_iso(now_secs() as i64 - just_past_bound());
-        let old = json!(format!("{at}{fraction}Z"));
-        let sent: Vec<String> = (1..=200).map(|n| exec_at(n, &old)).collect();
-        let written = collect_in(&dir, &dir.0.join("collector"), &sent, &[KEEP_BEHIND]);
-        assert_eq!(seqs(&written), [Some(1), None, Some(101), None], "{old}");
-    }
-}
-
-#[test]
-fn once_lines_are_near_the_clock_again_the_filter_reads_every_line_again() {
-    // The filter lets lines go only while the log is behind. The lines it still reads say when
-    // the log is near the clock again, under half its bound, and from then it reads every line.
-    // The lines near the clock are a minute ahead of it, so no delay makes them old; those
-    // behind it stand 18 seconds of delay before the second bound.
-    let dir = Dir::new("level-again");
-    let old = json!(time_from_now(-just_past_bound()));
-    let near = fresh_time();
-    let sent: Vec<String> = (1..=600)
-        .map(|n| {
-            exec_at(
-                n,
-                if (101..=400).contains(&n) {
-                    &old
-                } else {
-                    &near
-                },
-            )
-        })
-        .collect();
-    let written = collect_in(&dir, &dir.0.join("collector"), &sent, &[KEEP_BEHIND]);
-    // Lines 1 to 100, near the clock, are each written. While it keeps up, the filter looks at the
-    // time of every fiftieth line: 101 is the first far behind it looks at, and it is written.
-    // Then it reads every hundredth line, 201 and 301, and lets the others go. 401, near the
-    // clock, is the hundredth after 301, and from it every line is written. The filter's line
-    // follows 101, 201, 301 and 401, the looks that start, continue and end the letting go.
-    let read: Vec<u64> = (1..=101).chain([201, 301]).chain(401..=600).collect();
-    wrote_only(&sent, &read, &[101, 201, 301, 401], &written);
-}
-
-#[test]
-fn the_filter_writes_its_let_go_line_at_every_look_that_starts_continues_or_ends_the_letting_go_and_none_while_level()
- {
-    // The filter's line says that lines were let go next to it: it follows the line read at the
-    // look that starts the letting go, at every look while it goes on, and at the look that ends
-    // it, so every stretch let go has one on each side. While the filter keeps up it writes
-    // none. Lines near the clock and behind it come in two rounds; those near it are a minute
-    // ahead of it, those behind it stand 18 seconds of delay before the second bound.
-    let dir = Dir::new("let-go-twice");
-    let old = json!(time_from_now(-just_past_bound()));
-    let near = fresh_time();
-    let behind = |n: u64| (101..=300).contains(&n) || (501..=700).contains(&n);
-    let sent: Vec<String> = (1..=800)
-        .map(|n| exec_at(n, if behind(n) { &old } else { &near }))
-        .collect();
-    let written = collect_in(&dir, &dir.0.join("collector"), &sent, &[KEEP_BEHIND]);
-    // 101 begins the letting go, 201 goes on with it, 301 is near the clock and ends it; the
-    // filter then looks at every fiftieth line, and 501 begins it again, 601 goes on, 701 ends it.
-    let read: Vec<u64> = (1..=101)
-        .chain([201])
-        .chain(301..=501)
-        .chain([601])
-        .chain(701..=800)
-        .collect();
-    wrote_only(&sent, &read, &[101, 201, 301, 501, 601, 701], &written);
-}
-
-#[test]
-fn the_reader_counts_what_the_filter_let_go_between_two_lines_of_a_kind_exactly_and_the_letting_go_as_a_loss_of_unknown_size_for_each()
- {
-    // The filter writes nothing for a line it lets go, and a line of its own at every look that
-    // starts, continues or ends the letting go. eslogger numbers each kind of event apart, the filter keeps that number
-    // in every line it writes, and the core's reader counts a jump in it as that many events of
-    // that kind lost, as it counts what Endpoint Security dropped: what the filter let go between
-    // two lines of a kind written is counted exactly, program starts on their own and file events
-    // on theirs. Each of the filter's lines is one loss of unknown size for program starts and
-    // one for file events. Program starts, files created and files renamed come in turn, 60
-    // lines near the clock, 600 behind it and 120 near again, through collect.sh into the log the
-    // reader reads; the lines near the clock are a minute ahead of it, those behind it stand 18
-    // seconds of delay before the second bound.
-    let dir = Dir::new("let-go-counted");
-    dir.install();
-    let old = json!(time_from_now(-just_past_bound()));
-    let near = fresh_time();
-    let mut numbers = [0u64; 3];
-    let sent: Vec<String> = (0..780)
-        .map(|i| {
-            let kind = i % 3;
-            numbers[kind] += 1;
-            let seq = numbers[kind];
-            let mut m = match kind {
-                0 => full(seq, &["git", "status", "--short"], token(402)),
-                1 => whole_file_event(
-                    seq,
-                    "create",
-                    "/usr/bin/touch",
-                    existing("/Users/example/a"),
-                    None,
-                ),
-                _ => whole_file_event(
-                    seq,
-                    "rename",
-                    "/bin/mv",
-                    new_path("/Users/example", "b"),
-                    Some("/Users/example/c"),
-                ),
-            };
-            m["time"] = if (60..660).contains(&i) {
-                old.clone()
-            } else {
-                near.clone()
-            };
-            m.to_string()
-        })
-        .collect();
-    let written = collect_in(&dir, &dir.root(), &sent, &[KEEP_BEHIND]);
-    // The kind of a line, none for anything else, such as a marker.
-    let kind_of = |line: &str| {
-        let v: Value = serde_json::from_str(line).unwrap();
-        ["exec", "create", "rename"]
-            .iter()
-            .position(|k| v["event"][k].is_object())
-    };
-    let (mut sent_by, mut written_by) = ([0i64; 3], [0i64; 3]);
-    for l in &sent {
-        sent_by[kind_of(l).unwrap()] += 1;
-    }
-    for kind in written.lines().filter_map(kind_of) {
-        written_by[kind] += 1;
-    }
-    let let_go: Vec<i64> = (0..3).map(|k| sent_by[k] - written_by[k]).collect();
-    // Lines of each kind were let go, and the first and the last of each kind were written, so
-    // each line let go lies between two numbers of its kind that the reader reads.
-    assert!(let_go.iter().all(|&n| n > 0), "{let_go:?}");
-    for (kind, &last) in sent_by.iter().enumerate() {
-        let numbers: Vec<u64> = written
-            .lines()
-            .filter(|l| kind_of(l) == Some(kind))
-            .map(|l| seqs(l)[0].unwrap())
-            .collect();
-        assert_eq!(
-            (numbers.first(), numbers.last()),
-            (Some(&1), Some(&(last as u64))),
-            "{kind}"
-        );
-    }
-    // The looks at 101 to 601 (1 in 50 while level, then 1 in 100) are behind the clock, and 701
-    // is near it again: seven of the filter's lines.
-    let markers = 7;
-    assert_eq!(written.lines().filter(|l| *l == LET_GO).count(), markers);
-    let (ok, out) = dir.replay(&["--json"]);
-    assert!(ok, "{out}");
-    let r: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(
-        (
-            &r["program_starts"],
-            &r["lost"],
-            &r["file_events"],
-            &r["file_events_lost"],
-            &r["unknown_losses"],
-            &r["unreadable_lines"],
-            &r["unreadable_file_events"]
-        ),
-        (
-            &json!(written_by[0]),
-            &json!(let_go[0]),
-            &json!(written_by[1] + written_by[2]),
-            &json!(let_go[1] + let_go[2]),
-            &json!(markers),
-            &json!(0),
-            &json!(0)
-        ),
-        "{r:#}"
-    );
-    // A check counts the same, and the loss of unknown size for file events, which the replay
-    // does not give.
-    dir.run();
-    let l = &dir.status()["event_level"];
-    assert_eq!(
-        (
-            since_check(l, &["program_starts", "lost", "unknown_losses"]),
-            since_check(&l["file_events"], &["events", "lost", "unknown_losses"])
-        ),
-        (
-            vec![written_by[0], let_go[0], markers as i64],
-            vec![
-                written_by[1] + written_by[2],
-                let_go[1] + let_go[2],
-                markers as i64
-            ]
-        ),
-        "{l:#}"
-    );
-}
-
-#[test]
-fn a_time_the_filter_cannot_read_or_one_ahead_of_the_clock_never_starts_letting_lines_go() {
-    // Only a time in eslogger's own form that is behind the clock says the log is behind. A
-    // time the filter cannot read gives no delay and changes nothing, and a time ahead of the
-    // clock is no delay, so neither ever starts the letting go. Each such time is on fifty lines
-    // in a row, so the filter, which looks at every fiftieth line while it keeps up, looks at
-    // each; lines far behind in eslogger's form come last, and the first of them starts the
-    // letting go. Only eslogger's own form is taken, from the start of the text to its end, and
-    // only a day that exists. The lines behind the clock stand 18 seconds of delay before the
-    // second bound.
-    let dir = Dir::new("times-unread");
-    let behind = shipped_behind();
-    let times = [
-        json!(time_from_now(100 * behind)),
-        json!(time_from_now(1)),
-        json!("t"),
-        json!(""),
-        json!(1791072002),
-        Value::Null,
-        json!("2026-10-04 00:00:02"),
-        json!("2026-10-04T00:00:02"),
-        json!("2026-10-04T00:00:02.000002+03:00"),
-        json!("2026-13-45T00:00:02.000002Z"),
-        json!("2026-10-04T00:00:02.nonsenseZ"),
-        json!("2026-10-04T00:00:02ZjunkZ"),
-        json!("2026-10-04T00:00:02.Z"),
-        json!("2026-10-04T00:00:02Z\n"),
-        json!("2026-02-31T00:00:02Z"),
-        json!("2026-10-04T24:00:02Z"),
-        json!("12026-10-04T00:00:02Z"),
-        json!("2026-10-04T00:00:02 2026-10-04T00:00:02Z"),
-    ];
-    let old = json!(time_from_now(-just_past_bound()));
-    let sent: Vec<String> = (0..times.len() * 50 + 150)
-        .map(|i| exec_at(i as u64 + 1, times.get(i / 50).unwrap_or(&old)))
-        .collect();
-    let written = collect_in(&dir, &dir.0.join("collector"), &sent, &[KEEP_BEHIND]);
-    let first_old = times.len() as u64 * 50 + 1;
-    let read: Vec<u64> = (1..=first_old).chain([first_old + 100]).collect();
-    wrote_only(&sent, &read, &[first_old, first_old + 100], &written);
-}
-
-#[test]
-fn events_of_a_kind_the_filter_let_go_with_no_jump_to_show_them_are_a_loss_of_unknown_size_for_file_events()
- {
-    // The reader takes the first number it sees of a kind as that kind's start, so what the
-    // filter lets go before the first line of a kind it writes leaves no jump, and neither does
-    // a kind it never writes. The filter's line when it begins letting lines go is what counts
-    // them: a loss of unknown size for program starts and one for file events. An old program
-    // start begins the letting go and the hundredth line after it is read; in between come 99
-    // events of one kind of file event, numbered from 1. The lines stand 18 seconds of delay.
-    let override_at = |seq: u64, time: &Value| {
-        json!({
-            "schema_version": 1, "seq_num": seq, "time": time,
-            "process": process("/usr/sbin/spctl", 401, token(402), "com.apple.spctl"),
-            "event": {"gatekeeper_user_override": {"file": "/Applications/Invented.app"}}
-        })
-        .to_string()
-    };
-    let create_at = |seq: u64, time: &Value| {
-        let mut m = whole_file_event(
-            seq,
-            "create",
-            "/usr/bin/touch",
-            existing("/Users/example/a"),
-            None,
-        );
-        m["time"] = time.clone();
-        m.to_string()
-    };
-    // Overrides 1 to 99 let go, the hundredth written: the first of its kind the reader sees.
-    // Files created 1 to 99 let go, and a second program start written: no file event written.
-    for (tag, files_written) in [("first-of-a-kind", 1), ("starts-only", 0)] {
-        let dir = Dir::new(tag);
-        dir.install();
-        let old = json!(time_from_now(-just_past_bound()));
-        let sent: Vec<String> = (1..=101u64)
-            .map(|n| match (n, files_written) {
-                (1, _) => exec_at(1, &old),
-                (101, 0) => exec_at(2, &old),
-                (_, 1) => override_at(n - 1, &old),
-                _ => create_at(n - 1, &old),
-            })
-            .collect();
-        let written = collect_in(&dir, &dir.root(), &sent, &[KEEP_BEHIND]);
-        wrote_only(&sent, &[1, 101], &[1, 101], &written);
-        dir.run();
-        let l = &dir.status()["event_level"];
-        assert_eq!(
-            (
-                since_check(l, &["program_starts", "lost", "unknown_losses"]),
-                since_check(&l["file_events"], &["events", "lost", "unknown_losses"])
-            ),
-            (vec![2 - files_written, 0, 2], vec![files_written, 0, 2]),
-            "{tag}: {l:#}"
-        );
-    }
-}
-
-#[test]
-fn a_reading_that_starts_after_the_filter_began_letting_lines_go_still_meets_a_loss_of_unknown_size_for_what_it_lets_go()
- {
-    // A reader that starts after the first of the filter's lines, as a client following
-    // `immunity matches --after` or a later check does, must not read a stretch where the filter
-    // still lets lines go as one with nothing lost. The first look is 25 seconds behind and
-    // starts the letting go; the next looks are 15 seconds behind, under the first bound and
-    // over half of it, so the filter goes on letting lines go. Program starts numbered one after
-    // another are at the looked-at lines and are written, and 99 files created lie between each
-    // two and are let go: no number of either kind jumps, and only the filter's lines say what
-    // went. The log is read twice: up to the first of the filter's lines, then the rest. The
-    // lines 15 seconds behind stand 25 seconds of delay before the second bound.
-    let dir = Dir::new("let-go-after-the-first");
-    dir.install();
-    let (first, next) = (json!(time_from_now(-25)), json!(time_from_now(-15)));
-    let mut created = 0;
-    let sent: Vec<String> = (0..400u64)
-        .map(|i| {
-            if i % 100 == 0 {
-                exec_at(i / 100 + 1, if i == 0 { &first } else { &next })
-            } else {
-                created += 1;
-                let mut m = whole_file_event(
-                    created,
-                    "create",
-                    "/usr/bin/touch",
-                    existing("/Users/example/a"),
-                    None,
-                );
-                m["time"] = next.clone();
-                m.to_string()
-            }
-        })
-        .collect();
-    let written = collect_in(&dir, &dir.root(), &sent, &[KEEP_BEHIND]);
-    let read = [1, 101, 201, 301];
-    wrote_only(&sent, &read, &read, &written);
-    // The log as the collector wrote it, cut after the first of the filter's lines.
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir.log())
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
-        .collect();
-    assert_eq!(files.len(), 1, "{files:?}");
-    let file = files.pop().unwrap();
-    let cut = written.find(LET_GO).unwrap() + LET_GO.len() + 1;
-    std::fs::write(&file, &written[..cut]).unwrap();
-    dir.run();
-    dir.append(file.file_name().unwrap().to_str().unwrap(), &written[cut..]);
-    dir.run();
-    let l = &dir.status()["event_level"];
-    assert_eq!(
-        (
-            since_check(l, &["program_starts", "lost", "unknown_losses"]),
-            since_check(&l["file_events"], &["events", "lost", "unknown_losses"])
-        ),
-        (vec![3, 0, 3], vec![0, 0, 3]),
-        "{l:#}"
-    );
-}
-
-/// Runs collect.sh as installed under the system root `top`, with the bounds it ships with, and
+/// Runs collect.sh as installed under the system root `top`, with the bound it ships with, and
 /// has the stand-in for eslogger write `lines` into a pipe of its own, `name`. With `hold` the
 /// stand-in keeps its end open after them, so only the filter can end the run. Returns what
 /// collect.sh printed and its exit status, the launchctl calls the stand-in recorded, and what
@@ -2781,63 +2344,81 @@ fn filtered_at(sent: &[String], at: &[usize]) -> Vec<String> {
 }
 
 #[test]
-fn a_filter_still_past_its_second_bound_while_it_lets_lines_go_ends_its_run_and_eslogger_with_it() {
-    // Letting lines go is not enough when the filter gets too little of a processor to take even
-    // those as fast as eslogger writes them, and eslogger would hold the rest without bound. So
-    // when a line the filter reads while it already lets lines go is more than its second bound
-    // (ANEW in collect.sh) behind the clock, it writes that line and its own, and ends, saying
-    // nothing. The pipeline ends as it does when jq fails: collect.sh asks launchd to stop eslogger, and what eslogger held goes with it. The script's status is
-    // rotatelogs's, 0 at the end of its input, as when jq fails; launchd starts the filter again
-    // whatever the status (KeepAlive), and the filter starts a new eslogger. The stand-in for
-    // eslogger keeps its end open, so only the filter can end this run.
-    let dir = Dir::new("second-bound");
-    let anew = shipped_anew();
-    let old = json!(time_from_now(-10 * anew));
-    let sent: Vec<String> = (1..=300).map(|n| exec_at(n, &old)).collect();
+fn two_late_looks_in_a_row_end_the_run_and_stop_eslogger() {
+    // eslogger never waits for its reader and holds what the filter has not taken, with no
+    // bound. The filter looks at every fiftieth line, the first among them. When two looks in a
+    // row are more than BEHIND seconds behind the clock, it writes the line at the second one
+    // and ends in silence: collect.sh asks launchd to stop eslogger and exits with rotatelogs's
+    // 0 and nothing on its error stream. The stand-in keeps its end open, so only the filter can
+    // end the run.
+    let dir = Dir::new("two-late-looks");
+    let old = old_time();
+    let sent: Vec<String> = (1..=120).map(|n| exec_at(n, &old)).collect();
     let (out, calls, written) =
         collect_run(&dir, &dir.0.join("collector"), "events.fifo", &sent, true);
-    // Line 1 starts the letting go and ends nothing; line 101 is the next line read, while lines
-    // are let go, and it is written before the run ends. The filter's line follows each.
-    let read = filtered_at(&sent, &[0, 100]);
+    let want: Vec<usize> = (0..51).collect();
     assert_eq!(
         written.lines().collect::<Vec<_>>(),
-        [read[0].as_str(), LET_GO, read[1].as_str(), LET_GO]
+        filtered_at(&sent, &want)
     );
     assert_eq!(out.status.code(), Some(0));
-    // Nothing on the error stream: what the scripts say there has the core call the level
-    // failing, and this end is the bound at work.
     assert_eq!(String::from_utf8(out.stderr).unwrap(), "");
     assert_eq!(calls, format!("{KICKSTART}\n{KILL}\n"));
 }
 
 #[test]
-fn one_old_line_among_fresh_ones_as_after_a_wake_from_sleep_lets_lines_go_and_never_ends_the_run() {
-    // A Mac that wakes from sleep reads lines from before it slept. The first old line the filter
-    // looks at, however old, only starts the letting go: the run ends only for a line read while
-    // lines are already let go. The next line it reads is fresh, and it reads every line again.
-    // The fresh lines are a minute ahead of the clock, so no delay makes them old.
+fn one_late_look_followed_by_a_fresh_one_ends_nothing_and_writes_every_line() {
+    // A Mac waking from sleep reads lines from before it slept. One late look followed by a
+    // fresh look clears the late look and ends nothing; a second isolated late look later also
+    // ends nothing, and every line is written.
     let dir = Dir::new("wake");
-    let old = json!(time_from_now(-10 * shipped_anew()));
+    let old = old_time();
     let near = fresh_time();
-    let sent: Vec<String> = (1..=300)
-        .map(|n| exec_at(n, if n == 51 { &old } else { &near }))
+    let sent: Vec<String> = (1..=200)
+        .map(|n| exec_at(n, if n == 1 || n == 101 { &old } else { &near }))
         .collect();
     let written = collect_in(&dir, &dir.0.join("collector"), &sent, &[KEEP_BEHIND]);
-    // 51 is looked at, as every fiftieth line is; 52 to 150 are let go; 151 is read, fresh. The
-    // filter's line follows 51 and 151, on either side of what was let go.
-    let read: Vec<u64> = (1..=51).chain(151..=300).collect();
-    wrote_only(&sent, &read, &[51, 151], &written);
+    let all: Vec<usize> = (0..sent.len()).collect();
+    assert_eq!(
+        written.lines().collect::<Vec<_>>(),
+        filtered_at(&sent, &all)
+    );
 }
 
 #[test]
-fn a_time_that_gives_no_delay_or_is_ahead_of_the_clock_never_ends_a_run_that_lets_lines_go() {
-    // While the filter lets lines go, a line it reads whose time it cannot read changes nothing,
-    // and one ahead of the clock has it read every line again; neither ends the run. A line far
-    // past both bounds starts the letting go; then each hundred lines carry one such time, so
-    // each is the time of a line the filter reads.
-    let dir = Dir::new("no-delay-letting-go");
-    let anew = shipped_anew();
-    let unread = [
+fn a_look_whose_time_cannot_be_read_between_two_late_looks_leaves_the_first_standing_and_ends_the_run()
+ {
+    // A look whose time gives no delay (null) changes nothing. So a late look at line 1, a look
+    // whose time cannot be read at line 51, and a late look at line 101 are two late looks in a
+    // row: lines 1 to 101 are written and the run ends.
+    let dir = Dir::new("null-between-late");
+    let old = old_time();
+    let sent: Vec<String> = (1..=200)
+        .map(|n| exec_at(n, if n == 51 { &Value::Null } else { &old }))
+        .collect();
+    let (out, calls, written) =
+        collect_run(&dir, &dir.0.join("collector"), "events.fifo", &sent, true);
+    let want: Vec<usize> = (0..101).collect();
+    assert_eq!(
+        written.lines().collect::<Vec<_>>(),
+        filtered_at(&sent, &want)
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), "");
+    assert_eq!(calls, format!("{KICKSTART}\n{KILL}\n"));
+}
+
+#[test]
+fn a_time_not_in_eslogger_s_form_not_a_real_day_or_ahead_of_the_clock_never_ends_a_run() {
+    // Only a time in eslogger's own form, on a day that exists, and behind the clock counts as
+    // late. Line 1 sets a late look; then every invalid or nonexistent time is looked at in
+    // turn (each on fifty lines in a row) and must neither end the run nor clear the late look;
+    // then times ahead of the clock clear it, so one final late look also ends nothing. Every
+    // line is written.
+    let dir = Dir::new("times-unread");
+    let old = old_time();
+    let times = [
+        old.clone(),
         json!("t"),
         json!(""),
         json!(1791072002),
@@ -2848,61 +2429,61 @@ fn a_time_that_gives_no_delay_or_is_ahead_of_the_clock_never_ends_a_run_that_let
         json!("2026-13-45T00:00:02.000002Z"),
         json!("2026-10-04T00:00:02.nonsenseZ"),
         json!("2026-10-04T00:00:02ZjunkZ"),
+        json!("2026-10-04T00:00:02.Z"),
+        json!("2026-10-04T00:00:02Z\n"),
         json!("2026-02-31T00:00:02Z"),
+        json!("2026-10-04T24:00:02Z"),
+        json!("12026-10-04T00:00:02Z"),
+        json!("2026-10-04T00:00:02 2026-10-04T00:00:02Z"),
+        fresh_time(),
+        json!(time_from_now(400)),
+        old,
     ];
-    let (old, ahead) = (
-        json!(time_from_now(-10 * anew)),
-        json!(time_from_now(10 * anew)),
-    );
-    // Line 1 is far past both bounds; each hundred lines after it carry one time that gives no
-    // delay, and then the time ahead of the clock.
-    let ahead_at = unread.len() as u64 * 100 + 101;
-    let sent: Vec<String> = (1..=ahead_at as usize + 99)
-        .map(|n| {
-            let time = if n == 1 {
-                &old
-            } else {
-                unread.get((n - 2) / 100).unwrap_or(&ahead)
-            };
-            exec_at(n as u64, time)
-        })
+    let sent: Vec<String> = (0..times.len() * 50)
+        .map(|i| exec_at(i as u64 + 1, &times[i / 50]))
         .collect();
     let written = collect_in(&dir, &dir.0.join("collector"), &sent, &[KEEP_BEHIND]);
-    // 101 to 1101 are read with a time that gives no delay; 1201, ahead of the clock, has the
-    // filter read every line after it again.
-    let looks: Vec<u64> = (0..=unread.len() as u64)
-        .map(|k| 1 + 100 * k)
-        .chain([ahead_at])
-        .collect();
-    let read: Vec<u64> = looks
-        .iter()
-        .copied()
-        .chain(ahead_at + 1..=ahead_at + 99)
-        .collect();
-    wrote_only(&sent, &read, &looks, &written);
+    let all: Vec<usize> = (0..sent.len()).collect();
+    assert_eq!(
+        written.lines().collect::<Vec<_>>(),
+        filtered_at(&sent, &all)
+    );
 }
 
 #[test]
-fn the_reader_counts_a_run_the_filter_ended_as_a_loss_of_unknown_size_and_what_it_let_go_before_as_lost_by_kind()
+fn a_time_with_no_six_or_nine_digits_after_the_seconds_tells_the_filter_how_far_behind_the_log_is()
+{
+    // eslogger writes its time in UTC with nine digits after the seconds; the tests' own lines
+    // carry six, and a time may come with none. In each form two late looks in a row end the
+    // run at line 51.
+    let past = (shipped_behind() * 10).max(400);
+    for fraction in ["", ".910230", ".910230074"] {
+        let dir = Dir::new("time-forms");
+        let at = common::utc_iso(now_secs() as i64 - past);
+        let old = json!(format!("{at}{fraction}Z"));
+        let sent: Vec<String> = (1..=120).map(|n| exec_at(n, &old)).collect();
+        let (out, calls, written) =
+            collect_run(&dir, &dir.0.join("collector"), "events.fifo", &sent, true);
+        let want: Vec<usize> = (0..51).collect();
+        assert_eq!(
+            written.lines().collect::<Vec<_>>(),
+            filtered_at(&sent, &want),
+            "{old}"
+        );
+        assert_eq!(out.status.code(), Some(0), "{old}");
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), "", "{old}");
+        assert_eq!(calls, format!("{KICKSTART}\n{KILL}\n"), "{old}");
+    }
+}
+
+#[test]
+fn the_reader_counts_a_run_the_filter_ended_as_one_loss_of_unknown_size_for_program_starts_and_for_file_events()
  {
-    // A new run of the filter is a loss of unknown size for each kind the reader held a number
-    // of (`a_new_run_is_a_restart_for_each_held_kind_even_when_numbers_rise_and_drops_pending_markers`
-    // in src/events/tests/run_boundary.rs). Here the first run is one the filter ended past its
-    // second bound, through collect.sh, and the second a new one, numbered from the start as a
-    // new eslogger numbers. What the filter let go between two lines of a kind it wrote is lost,
-    // counted by kind; what passed after the last line of a kind it wrote, and what eslogger
-    // held when it was stopped, is inside the losses of unknown size: the filter's lines at the
-    // looks while it let lines go, and the new run. The lines between the bounds stand 18
-    // seconds of delay before the second, and those near the clock are a minute ahead of it.
-    let dir = Dir::new("second-bound-counted");
-    dir.install();
-    let anew = shipped_anew();
-    let (near, between, past) = (
-        fresh_time(),
-        json!(time_from_now(-just_past_bound())),
-        json!(time_from_now(-10 * anew)),
-    );
-    let in_turn = |count: usize, time: &dyn Fn(usize) -> Value| -> Vec<String> {
+    // Through collect.sh and the real reader: a first run ended by the filter after two late
+    // looks, followed by a second run numbered from the start as a new eslogger numbers, gives
+    // one loss of unknown size for program starts and one for file events in `immunity status
+    // --json`, both when the first run wrote file events and when it wrote only program starts.
+    let in_turn = |count: usize, time: &Value| -> Vec<String> {
         let mut numbers = [0u64; 3];
         (0..count)
             .map(|i| {
@@ -2926,78 +2507,49 @@ fn the_reader_counts_a_run_the_filter_ended_as_a_loss_of_unknown_size_and_what_i
                         Some("/Users/example/c"),
                     ),
                 };
-                m["time"] = time(i);
+                m["time"] = time.clone();
                 m.to_string()
             })
             .collect()
     };
-    let first = in_turn(500, &|i| match i {
-        0..60 => near.clone(),
-        60..360 => between.clone(),
-        _ => past.clone(),
-    });
-    let (out, _, written) = collect_run(&dir, &dir.root(), "first.fifo", &first, true);
-    assert!(out.stderr.is_empty());
-    // Read while level: 0 to 100, the letting go starting at 100; then 200 and 300, between the
-    // bounds; then 400, past the second bound, which ends the run. The filter's line follows
-    // each of the four looks that touch the letting go.
-    let read: Vec<usize> = (0..=100).chain([200, 300, 400]).collect();
-    let mut expected = filtered_at(&first, &read);
-    // Each inserted after its line, from the last, so the places before stay as they were.
-    for at in [104, 103, 102, 101] {
-        expected.insert(at, LET_GO.to_string());
+    for (tag, first_has_files) in [("with-files", true), ("starts-only", false)] {
+        let dir = Dir::new(&format!("ended-counted-{tag}"));
+        dir.install();
+        let old = old_time();
+        let near = fresh_time();
+        let first: Vec<String> = if first_has_files {
+            in_turn(120, &old)
+        } else {
+            (1..=120).map(|n| exec_at(n, &old)).collect()
+        };
+        let (out, calls, written) = collect_run(&dir, &dir.root(), "first.fifo", &first, true);
+        assert_eq!(out.status.code(), Some(0), "{tag}");
+        assert!(out.stderr.is_empty(), "{tag}");
+        assert_eq!(calls, format!("{KICKSTART}\n{KILL}\n"), "{tag}");
+        let want: Vec<usize> = (0..51).collect();
+        assert_eq!(
+            written.lines().collect::<Vec<_>>(),
+            filtered_at(&first, &want),
+            "{tag}"
+        );
+        // A new run of collect.sh is named by the second it began.
+        common::next_second();
+        let second = in_turn(30, &near);
+        let (out, _, _) = collect_run(&dir, &dir.root(), "second.fifo", &second, false);
+        assert!(out.status.success() && out.stderr.is_empty(), "{tag}");
+        dir.run();
+        let l = &dir.status()["event_level"];
+        let first_starts = if first_has_files { 17 } else { 51 };
+        let first_files = if first_has_files { 34 } else { 0 };
+        assert_eq!(
+            (
+                since_check(l, &["program_starts", "lost", "unknown_losses"]),
+                since_check(&l["file_events"], &["events", "lost", "unknown_losses"]),
+            ),
+            (vec![first_starts + 10, 0, 1], vec![first_files + 20, 0, 1],),
+            "{tag}: {l:#}"
+        );
     }
-    assert_eq!(written.lines().collect::<Vec<_>>(), expected);
-    // What the reader counts as lost of each kind: the numbers missing between two lines of
-    // that kind written.
-    let lost: Vec<u64> = (0..3)
-        .map(|kind| {
-            let numbers: Vec<u64> = read
-                .iter()
-                .filter(|&&i| i % 3 == kind)
-                .map(|&i| i as u64 / 3 + 1)
-                .collect();
-            numbers.windows(2).map(|w| w[1] - w[0] - 1).sum()
-        })
-        .collect();
-    assert!(lost.iter().all(|&n| n > 0), "{lost:?}");
-    // A new run of collect.sh is named by the second it began.
-    common::next_second();
-    let second = in_turn(30, &|_| near.clone());
-    let (out, _, _) = collect_run(&dir, &dir.root(), "second.fifo", &second, false);
-    assert!(out.status.success() && out.stderr.is_empty());
-    let (ok, out) = dir.replay(&["--json"]);
-    assert!(ok, "{out}");
-    let r: Value = serde_json::from_str(&out).unwrap();
-    let starts = read.iter().filter(|&&i| i % 3 == 0).count() + 10;
-    assert_eq!(
-        (
-            &r["program_starts"],
-            &r["lost"],
-            &r["unknown_losses"],
-            &r["file_events"],
-            &r["file_events_lost"],
-            &r["unreadable_lines"]
-        ),
-        (
-            &json!(starts),
-            &json!(lost[0]),
-            &json!(5),
-            &json!(read.len() - starts + 10 + 20),
-            &json!(lost[1] + lost[2]),
-            &json!(0)
-        ),
-        "{r:#}"
-    );
-    // A check counts the same, and for file events a loss of unknown size for each of the
-    // filter's four lines and one for the new run, which the replay does not give.
-    dir.run();
-    let f = &dir.status()["event_level"]["file_events"];
-    assert_eq!(
-        since_check(f, &["lost", "unknown_losses"]),
-        [(lost[1] + lost[2]) as i64, 5],
-        "{f:#}"
-    );
 }
 
 #[test]
@@ -4372,7 +3924,7 @@ fn whole_lines_are_read_once_through_rotation_and_deletion_and_losses_are_counte
     assert_eq!(since_check(l, &["lost", "unknown_losses"]), [2, 1], "{l:#}");
     assert_eq!(
         coverage_of(&r).unwrap(),
-        "not_given|over the last day, program starts missing from the numbering: 2; times eslogger started again or the collector fell behind, each a loss of unknown size: 1"
+        "not_given|over the last day, program starts missing from the numbering: 2; times eslogger started again, each a loss of unknown size: 1"
     );
     dir.run_apart();
     assert!(
@@ -4403,7 +3955,7 @@ fn whole_lines_are_read_once_through_rotation_and_deletion_and_losses_are_counte
     // are an earlier collector's, and that is said last.
     assert_eq!(
         dir.words(),
-        "Event level: on, 11 events in the last day. The collector restarted or fell behind once; program starts in that moment were not seen. 3 program starts were missed because the collector fell behind. 2 lines of the log could not be read. The collector installed here is an earlier one and does not keep who each process is, the script a program start runs and code-signing details; installing the event level again adds them."
+        "Event level: on, 11 events in the last day. The collector restarted once; program starts in that moment were not seen. 3 program starts were missed because the collector fell behind. 2 lines of the log could not be read. The collector installed here is an earlier one and does not keep who each process is, the script a program start runs and code-signing details; installing the event level again adds them."
     );
 
     // Another file under a name already read, longer than where the old one was left: read
@@ -5906,7 +5458,7 @@ fn what_the_collector_keeps_is_told_by_what_its_lines_carry_and_never_by_a_recor
     );
     assert_eq!(
         words,
-        "Event level: on, 2 events in the last day. The collector restarted or fell behind once; program starts in that moment were not seen."
+        "Event level: on, 2 events in the last day. The collector restarted once; program starts in that moment were not seen."
     );
     // A file event that gives its program's start time and signer: both arrive, from the
     // later of the two kinds' first lines that gave them.
@@ -6301,7 +5853,7 @@ fn file_events_lost_or_unreadable_judge_files_in_part_and_leave_program_starts_w
     );
     assert!(
         files_coverage_of(&r).unwrap().contains(
-            "times the numbering of file events started again or the collector fell behind, each a loss of unknown size: 1"
+            "times the numbering of file events started again, each a loss of unknown size: 1"
         ),
         "{r:#}"
     );
