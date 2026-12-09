@@ -2386,6 +2386,48 @@ fn one_late_look_followed_by_a_fresh_one_ends_nothing_and_writes_every_line() {
 }
 
 #[test]
+fn a_look_behind_the_clock_but_within_the_bound_clears_a_late_look() {
+    // A look at or under the bound is not late even when its time is behind the clock, and
+    // clears a late look before it. The filter here runs with the stand-ins' bound of ten years
+    // (`filter_jq`), so no speed of the machine moves a line across it: a late look twenty
+    // years behind at line 1, a look a day behind at line 51, a late look at line 101. No two
+    // late looks are in a row, and every line is written. The same lines with the middle look
+    // late too end the run at line 51. jq reads from a file, so its early end breaks no pipe.
+    let dir = Dir::new("within-bound");
+    let written = |name: &str, lines: &[String]| -> usize {
+        let from = dir.0.join(name);
+        std::fs::write(
+            &from,
+            lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+        )
+        .unwrap();
+        let out = common::filter_jq(&Path::new(SCRIPTS).join("filter.jq"))
+            .stdin(std::fs::File::open(&from).unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().lines().count()
+    };
+    let late = json!(time_from_now(-20 * 365 * 86_400));
+    let within = json!(time_from_now(-86_400));
+    let cleared: Vec<String> = (1..=150)
+        .map(|n| {
+            exec_at(
+                n,
+                if (51..=100).contains(&n) {
+                    &within
+                } else {
+                    &late
+                },
+            )
+        })
+        .collect();
+    assert_eq!(written("cleared", &cleared), cleared.len());
+    let all_late: Vec<String> = (1..=150).map(|n| exec_at(n, &late)).collect();
+    assert_eq!(written("all-late", &all_late), 51);
+}
+
+#[test]
 fn a_look_whose_time_cannot_be_read_between_two_late_looks_leaves_the_first_standing_and_ends_the_run()
  {
     // A look whose time gives no delay (null) changes nothing. So a late look at line 1, a look

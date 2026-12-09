@@ -156,8 +156,9 @@ def behind:
 # the filter has not taken it holds in its own memory, with no bound, and on a Mac too busy to
 # give the filter its share it was seen to hold gigabytes while the log fell many minutes behind.
 # So the filter bounds the delay itself, with one number collect.sh gives it: $bound (BEHIND).
-# The bound holds while the times the filter looks at are ones it can read: a time it cannot
-# read changes nothing. jq runs once over the whole stream (--null-input, every line through
+# The bound holds while the times the filter looks at are ones it can read and the clock does
+# not step: a time it cannot read changes nothing, and a line dated ahead of the clock, as after
+# the clock is set back, is not late. jq runs once over the whole stream (--null-input, every line through
 # `inputs`) and keeps between lines only whether the last look was late and how many lines have
 # passed since that look.
 #
