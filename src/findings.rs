@@ -2103,16 +2103,18 @@ fn kinds() -> Vec<&'static str> {
 }
 
 /// The program's own words for a finding of a published rule, with the name of the set the rule
-/// came from: for a rule about program starts, then for one about file events, a file created or
-/// renamed into a place the rule names. The rule's title, its authors and the event it matched
+/// came from: for a rule about program starts, then for one about file events. A file rule's words
+/// fit every kind of file event it may read (a file created or renamed, an extended attribute
+/// removed, a Gatekeeper check overridden): what was done is in the finding's kind and in its
+/// event. The rule's title, its authors and the event it matched
 /// are text from a source and stand beside these, in fields of their own.
 const START_TITLE: &str =
     "A program started on this Mac in a way that a published detection rule marks as high risk.";
 const START_ORDINARY: &str = "Coding agents, build tools and people run the same commands for ordinary work, so a match is often harmless.";
 const START_ADVICE: &str = "Look at the program, its arguments and what started it, shown here. The finding keeps a few starts, and immunity matches --json gives every match the log still holds, each with its start. If you or a tool you use ran it, mark it expected; if nobody knows it, ask your agent to look into it.";
-const FILE_TITLE: &str = "A file was created or renamed on this Mac where a published detection rule marks it as high risk.";
-const FILE_ORDINARY: &str = "Installers, updaters and people put files in the same places for ordinary work, so a match is often harmless.";
-const FILE_ADVICE: &str = "Look at the file and the program that wrote it, shown here. The finding keeps a few file events, and immunity matches --json gives every match the log still holds, each with its event. If you or a tool you use put it there, mark it expected; if nobody knows it, ask your agent to look into it.";
+const FILE_TITLE: &str = "Something was done with a file on this Mac that a published detection rule marks as high risk.";
+const FILE_ORDINARY: &str = "Installers, updaters and people do the same things with files for ordinary work, so a match is often harmless.";
+const FILE_ADVICE: &str = "Look at the file, what was done with it and the program that did it, shown here. The finding keeps a few file events, and immunity matches --json gives every match the log still holds, each with its event. If you or a tool you use did it, mark it expected; if nobody knows it, ask your agent to look into it.";
 /// For a sequence rule, whatever the kind of its events: what happened is the sequence, never
 /// one event of it.
 const SEQUENCE_TITLE: &str =
