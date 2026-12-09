@@ -631,11 +631,18 @@ fn event_level_long(l: &v1::EventLevel) -> String {
     let words = l.in_words.clone().unwrap_or_default();
     let running = l.state == v1::CollectorState::Running as i32;
     let head = match (running, l.program_starts.as_ref()) {
-        (true, Some(p)) => format!(
-            "{}, {} in the last day.",
-            words.state,
-            count(p.last_day, "program start", "program starts")
-        ),
+        (true, Some(p)) => {
+            let files = l
+                .file_events
+                .as_ref()
+                .and_then(|f| f.events.as_ref())
+                .map_or(0, |e| e.last_day);
+            format!(
+                "{}, {} in the last day.",
+                words.state,
+                count(p.last_day.saturating_add(files), "event", "events")
+            )
+        }
         _ => format!("{}.", words.state),
     };
     let mut line: Vec<String> = std::iter::once(head).chain(words.notes).collect();
@@ -1600,10 +1607,14 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
                 .watched
                 .iter()
                 .map(|w| {
+                    let how = match w.how.as_str() {
+                        "events" => "as they happen",
+                        other => other,
+                    };
                     vec![
                         Cell::plain(w.what.clone()),
                         Cell::new(grouped(w.count), BOLD),
-                        Cell::plain(w.how.clone()),
+                        Cell::plain(how.to_string()),
                     ]
                 })
                 .collect();
@@ -3381,7 +3392,7 @@ pub(crate) mod tests {
         let mut s = status_of("x");
         if let Some(m) = s.this_mac.as_mut() {
             m.watched.push(v1::WatchedThing {
-                what: "program starts".to_string(),
+                what: "events".to_string(),
                 count: 35,
                 how: "events".to_string(),
             });
@@ -3399,7 +3410,7 @@ pub(crate) mod tests {
             "startup items 1,234,567 hourly",
             "{text}"
         );
-        assert_eq!(words(lines[at + 3]), "program starts 35 events", "{text}");
+        assert_eq!(words(lines[at + 3]), "events 35 as they happen", "{text}");
         // The counts stand to the right, in one column.
         assert_eq!(
             lines[at + 2]
@@ -4087,7 +4098,7 @@ pub(crate) mod tests {
             assert_eq!(
                 faults_in(&s),
                 [format!(
-                    "! Program starts are not seen; event level: {words}: \"eslogger: Not permitted\""
+                    "! Events are not seen; event level: {words}: \"eslogger: Not permitted\""
                 )]
             );
         }
@@ -4102,14 +4113,14 @@ pub(crate) mod tests {
                 "eslogger-refused",
                 "you",
                 false,
-                "Program starts are not seen: macOS refuses eslogger Full Disk Access.",
+                "Events are not seen: macOS refuses eslogger Full Disk Access.",
                 &[],
             )
         });
         assert_eq!(
             faults_in(&s),
             [
-                r#"! Program starts are not seen: macOS refuses eslogger Full Disk Access: "eslogger: Not permitted" Open System Settings and turn on eslogger."#
+                r#"! Events are not seen: macOS refuses eslogger Full Disk Access: "eslogger: Not permitted" Open System Settings and turn on eslogger."#
             ]
         );
         // Not installed is a limit and says nothing.
@@ -5294,10 +5305,7 @@ pub(crate) mod tests {
         let short = status(&headed, &Screen::pipe(), false);
         assert!(!short.contains("Not recorded here:"), "{short}");
         let cov = status(&headed, &Screen::pipe(), true);
-        assert!(
-            cov.contains("on, 2 program starts in the last day."),
-            "{cov}"
-        );
+        assert!(cov.contains("on, 2 events in the last day."), "{cov}");
         assert!(
             cov.contains(
                 "Not recorded here: deleteextattr, gatekeeper_user_override (earlier collector)"

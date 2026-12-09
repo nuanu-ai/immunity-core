@@ -413,7 +413,7 @@ fn event_conditions<'a>(
                         state
                     };
                     (
-                        format!("Program starts are not seen; event level: {state}"),
+                        format!("Events are not seen; event level: {state}"),
                         event_level_said(l),
                         None,
                     )
