@@ -219,12 +219,12 @@ impl Evaluator {
     }
 
     /// Whether it stalled: it has not advanced for three conclusions (`every`), or while it
-    /// waits for the run lock, for longer than a full check may take (`background::LIMIT`),
+    /// waits for the run lock, for longer than a full check may take (`watcher::CHECK_LIMIT`),
     /// which holds that lock for as long as it runs.
     pub fn stalled(&self, every: Duration) -> bool {
         let s = &self.shared;
         match s.since(&s.waiting) {
-            Some(waited) => waited >= crate::background::LIMIT,
+            Some(waited) => waited >= crate::watcher::CHECK_LIMIT,
             None => s.since(&s.advanced).is_some_and(|d| d > every * 3),
         }
     }
@@ -1006,7 +1006,7 @@ mod tests {
         assert!(!of(start, Duration::from_secs(3971), None).stalled(every));
         assert!(of(start, Duration::from_secs(3969), None).stalled(every));
         // It waits for the run lock: stalled only past the time a check may take.
-        let limit = crate::background::LIMIT.as_secs();
+        let limit = crate::watcher::CHECK_LIMIT.as_secs();
         let waiting = |s: u64| Some(Duration::from_secs(4000 - s));
         assert!(!of(start, Duration::ZERO, waiting(limit - 60)).stalled(every));
         assert!(of(start, Duration::ZERO, waiting(limit + 60)).stalled(every));

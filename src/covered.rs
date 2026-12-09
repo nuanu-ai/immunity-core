@@ -165,7 +165,7 @@ pub struct ThisMac {
     /// What is watched, its count, and `live`, `hourly` or `sampled`.
     pub watched: Vec<(&'static str, i64, &'static str)>,
     /// What has failed in the watcher running now and not succeeded since.
-    pub failed: Vec<crate::watch::Failure>,
+    pub failed: Vec<crate::watcher::Failure>,
     /// The machine its readings are scoped to (`this_machine`); `None` before any.
     pub machine: Option<String>,
     /// Its name now, as the latest full check kept it (`store::held_mac`); `None` before one.
@@ -249,7 +249,7 @@ pub(crate) fn this_mac_with(
 ) -> rusqlite::Result<ThisMac> {
     let this = this_machine(conn)?;
     let checked_at = status::latest_check(conn)?.and_then(|r| r.finished_at);
-    let live_read_at = crate::watch::last_read(conn)?;
+    let live_read_at = crate::watcher::last_read(conn)?;
     let sample = crate::processes::last_sample(conn)?;
     let Some(this) = this else {
         return Ok(ThisMac {

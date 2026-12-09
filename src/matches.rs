@@ -277,9 +277,9 @@ fn answered(
         }
     };
     let home = crate::home(&args.store);
-    let lock = crate::watch::Lock::read(&home);
-    let failed = crate::watch::failures(tx, &lock)?;
-    let level = events::served(tx, &failed, now)?;
+    let lock = crate::watcher::Lock::read(&home);
+    let failed = crate::watcher::failures(tx, &lock)?;
+    let level = events::served(tx, crate::watcher::events_failed(&failed), now)?;
     let refs = finding_refs(tx, now)?;
     let mut answer = v1::Matches {
         format: FORMAT,
@@ -505,7 +505,7 @@ fn answered(
 pub(crate) fn evaluator(
     tx: &Connection,
     home: &Path,
-    lock: &crate::watch::Lock,
+    lock: &crate::watcher::Lock,
     level: Option<&events::Level>,
     source: &events::Source,
     now: i64,

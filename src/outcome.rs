@@ -15,6 +15,9 @@
 use crate::contract::v1;
 use std::error::Error;
 
+/// Another watcher holds the store.
+pub const EXIT_WATCHING: u8 = 5;
+
 /// What an outcome is, for whoever acts on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -296,7 +299,7 @@ impl Outcome {
     /// failure of the store, 1 for a failure of the work.
     pub fn exit(&self) -> u8 {
         match self.kind {
-            Kind::Skip if self.code == Code::WatchRunning => crate::watch::EXIT_WATCHING,
+            Kind::Skip if self.code == Code::WatchRunning => EXIT_WATCHING,
             Kind::Skip => crate::EXIT_RUN_IN_PROGRESS,
             Kind::Refusal | Kind::StoreFailed => crate::EXIT_STORE,
             Kind::Failed => 1,

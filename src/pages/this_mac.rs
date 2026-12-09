@@ -350,7 +350,7 @@ fn kinds(out: &mut String, s: &Mac, r: &v1::Status, now: i64) -> Out {
         "<section id=\"{}\">\n<h2>{}</h2>\n<p class=\"muted\">While a watcher runs, it looks at the programs running under your user and where they connect, every {} seconds. Only a program or connection that needs a look is kept; no list of them is.</p>",
         anchor(covered::SAMPLED),
         esc(&capital(covered::SAMPLED)),
-        crate::watch::SAMPLE.as_secs()
+        crate::watcher::SAMPLE.as_secs()
     )?;
     told(out, &covered::rules_about(covered::SAMPLED))?;
     // Three states apart: never sampled, the latest sample with its time and counts, and

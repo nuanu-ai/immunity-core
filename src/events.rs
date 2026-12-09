@@ -6993,21 +6993,21 @@ pub fn level(conn: &Connection, now: i64) -> rusqlite::Result<Option<Level>> {
 }
 
 /// The level as `immunity status` serves it at `now`: as its latest reading left it, and failed
-/// while the store says it runs and the watcher's latest reading of it failed. `failed` is what
-/// has failed in the watcher (`watch::failures`), of the answer's one reading of its lock file.
-/// `None` before any reading of the level.
+/// while the store says it runs and the watcher's latest reading of it failed. `failed` is the
+/// time that reading failed and what the failure said, `None` when it has not failed. `None`
+/// before any reading of the level.
 pub fn served(
     conn: &Connection,
-    failed: &[crate::watch::Failure],
+    failed: Option<(i64, &str)>,
     now: i64,
 ) -> rusqlite::Result<Option<Level>> {
     let mut level = level(conn, now)?;
-    if let Some(f) = failed.iter().find(|f| f.what == crate::watch::EVENTS)
+    if let Some((at, detail)) = failed
         && let Some(l) = level.as_mut().filter(|l| l.state == RUNNING)
     {
         l.state = FAILED.into();
-        l.read_at = f.at;
-        l.reason = Some(f.detail.clone());
+        l.read_at = at;
+        l.reason = Some(detail.to_string());
     }
     Ok(level)
 }

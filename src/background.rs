@@ -5,15 +5,13 @@ use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// How often a full check starts, in seconds.
 pub const EVERY: i64 = 60 * 60;
 /// How soon a full check that could not get the store, another run or process holding it, is
 /// tried again: within minutes, not at the next hour.
 const RETRY: i64 = 5 * 60;
-/// How long a full check may run, in awake time: a sleep while it runs does not end it.
-pub const LIMIT: Duration = Duration::from_secs(30 * 60);
 pub const CHECK_ARG: &str = "--background-check";
 /// The most of a check's output the watcher keeps, to read the `Failure` it prints: the longest
 /// text the cut of secrets reads (`secrets::LINE_CAP`), as a detail longer is withheld whole.
@@ -58,7 +56,7 @@ pub fn supervise(parent: &str) -> io::Result<()> {
         ));
     }
     std::thread::Builder::new().spawn(move || {
-        let deadline = Instant::now() + LIMIT;
+        let deadline = Instant::now() + crate::watcher::CHECK_LIMIT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -198,10 +196,11 @@ impl Checks {
     }
 }
 
-/// Whether what began at `since` has gone on past `LIMIT` at `awake`, both `Instant`s, which
-/// count awake time: a check's own run, and the watcher's wait for the lock a check holds.
+/// Whether what began at `since` has gone on past `watcher::CHECK_LIMIT` at `awake`, both
+/// `Instant`s, which count awake time: a check's own run, and the watcher's wait for the lock a
+/// check holds.
 pub fn expired(since: Instant, awake: Instant) -> bool {
-    awake.saturating_duration_since(since) >= LIMIT
+    awake.saturating_duration_since(since) >= crate::watcher::CHECK_LIMIT
 }
 
 /// The first `SAID_CAP` bytes a check printed, the rest read and dropped to the end, so the check
@@ -281,6 +280,7 @@ impl Drop for Running {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn command(script: &str) -> Command {
         let mut cmd = Command::new("/bin/sh");
@@ -454,7 +454,7 @@ mod tests {
             }
             let (start, endless_result) = ended(endless);
             let early = endless.late_reason(Instant::now());
-            let given_up = endless.late_reason(start + LIMIT);
+            let given_up = endless.late_reason(start + crate::watcher::CHECK_LIMIT);
             let _ = said.send((
                 result,
                 reason,

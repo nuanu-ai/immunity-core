@@ -1054,7 +1054,7 @@ mod tests {
     fn a_started_watcher_on_its_first_check_is_a_plain_success_of_turning_on() {
         let first_check = v1::Service {
             watching: Some(false),
-            watcher_note: Some(crate::watch::STARTING_WORDS.to_string()),
+            watcher_note: Some(crate::watcher::STARTING_WORDS.to_string()),
             ..service_installed()
         };
         let text = service(&first_check, &Screen::pipe());
@@ -1063,7 +1063,7 @@ mod tests {
                 && text.contains("\n  ✓ Started             the watcher holds the store\n")
                 && text.contains(&format!(
                     "\n    Not watching yet    {}\n",
-                    crate::watch::STARTING_WORDS
+                    crate::watcher::STARTING_WORDS
                 ))
                 && text.ends_with("→ immunity status   when watching begins\n"),
             "{text}"

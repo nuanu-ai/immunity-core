@@ -545,8 +545,8 @@ mod tests {
         // of how much is read or of the failure, and the failure is never counted as something that
         // could not be read.
         for (what, words, passing) in [
-            (crate::watch::FULL_CHECK, "full check", true),
-            (crate::watch::EVENTS, "reading of events", false),
+            (crate::watcher::FULL_CHECK, "full check", true),
+            (crate::watcher::EVENTS, "reading of events", false),
         ] {
             let mut r = calm.clone();
             r.watching = Some(v1::Watcher {
@@ -620,7 +620,7 @@ mod tests {
     #[test]
     fn the_band_says_each_state_in_its_words_and_counts_each_reading_that_failed_as_the_text_lists_them()
      {
-        use crate::watch::{Case, EVENTS, READ};
+        use crate::watcher::{Case, EVENTS, READ};
         let now = 1_800_000_000;
         let on = now - 60;
         let failed = |what: &str| v1::Watcher {
@@ -647,7 +647,7 @@ mod tests {
         let mut live_failed = calm();
         live_failed.watching = Some(failed(EVENTS));
         let mut full_failed = calm();
-        full_failed.watching = Some(failed(crate::watch::FULL_CHECK));
+        full_failed.watching = Some(failed(crate::watcher::FULL_CHECK));
         let mut failing = off(None, (None, None, None));
         failing.watching = Some(failed(READ));
         let mut starting = off(None, (None, None, None));
@@ -725,7 +725,7 @@ mod tests {
         // store, not live, beside a restart's time is starting, and no restart is said.
         let mut left = calm();
         left.watching = None;
-        assert_eq!(crate::watch::case(&left), Case::NoWatcher);
+        assert_eq!(crate::watcher::case(&left), Case::NoWatcher);
         let mut both = calm();
         both.this_mac.as_mut().unwrap().live = false;
         both.watcher_restarting_since_at = Some(now - 5);
@@ -733,7 +733,7 @@ mod tests {
             exists: true,
             ..Default::default()
         });
-        assert_eq!(crate::watch::case(&both), Case::Starting);
+        assert_eq!(crate::watcher::case(&both), Case::Starting);
         let both = crate::headline::headed(both);
         let mut drawn_both = String::new();
         state(&mut drawn_both, &both, now).unwrap();
@@ -785,7 +785,7 @@ mod tests {
         for (case, s) in cases.into_iter().chain(others) {
             let s = crate::headline::headed(s);
             if let Some(case) = case {
-                assert_eq!(crate::watch::case(&s), case);
+                assert_eq!(crate::watcher::case(&s), case);
             }
             let mut page = String::new();
             state(&mut page, &s, now).unwrap();
@@ -1108,7 +1108,7 @@ mod tests {
         let mut r = real_size(now);
         r.watching = Some(v1::Watcher {
             failed: vec![v1::WatcherFailure {
-                what: crate::watch::FULL_CHECK.to_string(),
+                what: crate::watcher::FULL_CHECK.to_string(),
                 at: now - 5,
                 detail_text: "an invented refusal".to_string(),
             }],
