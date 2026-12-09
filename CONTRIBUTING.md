@@ -26,12 +26,14 @@ To try a debug build of the program on its own, run `cargo build` and call `./ta
 
 `tests/hard.rs` measures the release binary from outside (`proc_pid_rusage` on the process and its descendants) under heavy invented workloads: killed mid-check (`SIGKILL`), high-rate event streams, unread log backlogs, and a repeat check against an aged store under utility QoS and busy cores. Its tests are `#[ignore]`, so `./check` compiles them without running them.
 
+`sensor_under_load` measures the collector's filter instead of the core: `collect.sh`, `filter.jq`, Apple's `jq` and `rotatelogs`, fed through a FIFO by a stand-in for eslogger that never waits for its reader and holds what the pipe has not taken. It runs a calm phase, a load phase with ten busy processes for each core, and a relief phase that lasts until the log is level again (its last line at most two seconds old, and the stand-in holding at most one second of lines) or 120 seconds pass. It ends by asserting the bound a fix on the filter's side must meet, so it fails until that fix exists. Its environment variables are `IMMUNITY_STAND_SENSOR_RATE` (lines a second, 1250), `IMMUNITY_STAND_SENSOR_CALM_SECS` (20), `IMMUNITY_STAND_SENSOR_LOAD_SECS` (180), `IMMUNITY_STAND_SENSOR_RELIEF_SECS` (120), `IMMUNITY_STAND_SENSOR_BUSY_PER_CORE` (10), `IMMUNITY_STAND_SENSOR_QUEUE_MIB` (the stand-in's safety limit, 2048), `IMMUNITY_STAND_SENSOR_BOUND_SECS` (30) and `IMMUNITY_STAND_SENSOR_CLASS=utility`, which runs the filter under `taskpolicy -c utility` and writes `sensor_under_load_utility.jsonl`.
+
 ```sh
 IMMUNITY_STAND=small scripts/stand.sh   # small sizes, finishes in seconds
 scripts/stand.sh                        # full sizes, one case at a time
 ```
 
-Each case writes JSON lines under `target/stand/` and `scripts/stand.sh` prints them as one table. Pass a test name to run one case alone, such as `scripts/stand.sh event_storm`.
+Each case writes JSON lines under `target/stand/` and `scripts/stand.sh` prints them as one table, leaving out the per-second lines of `sensor_under_load`. When a case fails, the table is still printed, the failed cases are named after it, and the script exits with the test binary's status. Pass a test name to run one case alone, such as `scripts/stand.sh event_storm`.
 
 ## Rules and data
 

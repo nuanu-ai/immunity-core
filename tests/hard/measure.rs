@@ -329,12 +329,13 @@ fn tree_pids(root_pid: i32) -> Vec<i32> {
         out.push(pid);
         let bytes = (buf.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
         // SAFETY: buf is valid writable memory of `bytes` bytes.
-        let written = unsafe {
+        let count = unsafe {
             libc::proc_listchildpids(pid, buf.as_mut_ptr().cast::<libc::c_void>(), bytes)
         };
-        if written > 0 {
-            let count = (written as usize) / std::mem::size_of::<libc::pid_t>();
-            for &child in &buf[..count.min(buf.len())] {
+        // libproc's proc_listchildpids returns how many pids it wrote, not how many bytes
+        // (proc_listpids, which it calls, returns bytes, and it divides them by a pid's size).
+        if count > 0 {
+            for &child in &buf[..(count as usize).min(buf.len())] {
                 if child > 0 && !visited.contains(&child) {
                     stack.push(child);
                 }
@@ -342,6 +343,64 @@ fn tree_pids(root_pid: i32) -> Vec<i32> {
         }
     }
     out
+}
+
+/// One process as the outside measure reads it once: its program, its processor time so far,
+/// the QoS class most of that time ran at, and its footprint now.
+#[derive(Clone, Debug)]
+pub struct Reading {
+    pub pid: i32,
+    pub path: String,
+    pub user_ms: u64,
+    pub sys_ms: u64,
+    pub footprint_bytes: u64,
+    pub qos: &'static str,
+}
+
+/// Reads one process, or `None` when it is gone.
+pub fn reading(pid: i32) -> Option<Reading> {
+    let info = pid_rusage(pid)?;
+    let by_class = [
+        ("default", info.ri_cpu_time_qos_default),
+        ("maintenance", info.ri_cpu_time_qos_maintenance),
+        ("background", info.ri_cpu_time_qos_background),
+        ("utility", info.ri_cpu_time_qos_utility),
+        ("legacy", info.ri_cpu_time_qos_legacy),
+        ("user_initiated", info.ri_cpu_time_qos_user_initiated),
+        ("user_interactive", info.ri_cpu_time_qos_user_interactive),
+    ];
+    let qos = by_class
+        .into_iter()
+        .filter(|&(_, time)| time > 0)
+        .max_by_key(|&(_, time)| time)
+        .map_or("none", |(class, _)| class);
+    Some(Reading {
+        pid,
+        path: pid_path(pid),
+        user_ms: mach_ticks_to_ms(info.ri_user_time),
+        sys_ms: mach_ticks_to_ms(info.ri_system_time),
+        footprint_bytes: info.ri_phys_footprint,
+        qos,
+    })
+}
+
+/// Reads `root_pid` and every descendant of it once, the root first.
+pub fn tree_readings(root_pid: u32) -> Vec<Reading> {
+    tree_pids(root_pid as i32)
+        .into_iter()
+        .filter_map(reading)
+        .collect()
+}
+
+/// The program a process runs, or an empty text when it cannot be read.
+fn pid_path(pid: i32) -> String {
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: buf is writable memory of the length given; proc_pidpath writes at most that much.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf[..n as usize]).into_owned()
 }
 
 /// Returns `(store_bytes, wal_bytes)` for `store.db` and its `-wal` sibling.
@@ -391,28 +450,39 @@ impl Figures {
     }
 }
 
-/// Guard that runs one `/usr/bin/yes` per logical core with stdout discarded, and kills and reaps
-/// every child by PID when dropped, including on panic.
+/// Guard that runs `/usr/bin/yes` with stdout discarded, a number of them for each logical core,
+/// and kills and reaps every child by PID when dropped, including on panic.
 pub struct BusyLoops {
     children: Vec<Child>,
 }
 
 impl BusyLoops {
+    /// One busy process for each logical core: every core is taken.
     pub fn start_per_core() -> BusyLoops {
+        BusyLoops::start(1)
+    }
+
+    /// `per_core` busy processes for each logical core: with many more runnable processes than
+    /// cores, each process gets a small share of a processor, as on a Mac with a load average
+    /// of `per_core` times its cores.
+    pub fn start(per_core: usize) -> BusyLoops {
         let cores = std::thread::available_parallelism()
             .map(usize::from)
             .unwrap_or(4);
-        let mut children = Vec::with_capacity(cores);
-        for _ in 0..cores {
+        // The guard holds each child as it is started, so a failed start reaps the rest.
+        let mut busy = BusyLoops {
+            children: Vec::with_capacity(cores * per_core),
+        };
+        for _ in 0..cores * per_core {
             let child = Command::new("/usr/bin/yes")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
                 .expect("failed to spawn /usr/bin/yes");
-            children.push(child);
+            busy.children.push(child);
         }
-        BusyLoops { children }
+        busy
     }
 
     pub fn count(&self) -> usize {

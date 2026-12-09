@@ -4,6 +4,9 @@
 #
 # Set IMMUNITY_STAND=small for a quick run that finishes in seconds. Any arguments are passed
 # through to the test binary as filters (for example, `scripts/stand.sh event_storm`).
+#
+# A case that fails still leaves its figures: the table is printed for every case that wrote
+# any, then the failed cases are named and the script exits with the test binary's status.
 set -eu
 cd "$(dirname "$0")/.."
 . ./scripts/rust-path.sh
@@ -13,16 +16,24 @@ rust_prerequisites
 stand_dir="${CARGO_TARGET_DIR:-target}/stand"
 mkdir -p "$stand_dir"
 if [ $# -eq 0 ]; then
-  for f in killed_at_any_moment event_storm log_left_unread lock_under_check; do
+  for f in killed_at_any_moment event_storm log_left_unread lock_under_check sensor_under_load; do
     rm -f "$stand_dir/$f.jsonl"
   done
 fi
 
-cargo test --release --test hard -- --ignored --test-threads=1 "$@"
+# The test binary's output is kept to name the failed cases, and its status in a file, since a
+# pipeline's status is its last command's.
+output="$stand_dir/output.txt"
+status_file="$stand_dir/status.txt"
+rm -f "$status_file"
+{ cargo test --release --test hard -- --ignored --test-threads=1 "$@" 2>&1 ||
+  echo "$?" >"$status_file"; } | tee "$output"
+status=0
+[ ! -f "$status_file" ] || status=$(cat "$status_file")
 
 # Print all present JSONL files in fixed case order as one aligned table.
 files=
-for f in killed_at_any_moment event_storm log_left_unread lock_under_check; do
+for f in killed_at_any_moment event_storm log_left_unread lock_under_check sensor_under_load; do
   if [ -f "$stand_dir/$f.jsonl" ]; then
     files="$files $stand_dir/$f.jsonl"
   fi
@@ -30,11 +41,14 @@ done
 
 if [ -z "$files" ]; then
   echo "stand: no figure files found under $stand_dir" >&2
+  [ "$status" -eq 0 ] || exit "$status"
   exit 1
 fi
 
+# A case's lines of each second (kind "second") stay in its file and out of the table.
 # shellcheck disable=SC2086
 /usr/bin/jq -r '
+  select(.kind != "second") |
   def fmt_ms:
     if . == null then "-"
     elif . >= 1000 then (((. / 100.0) | round) / 10.0 | tostring) + "s"
@@ -83,3 +97,9 @@ fi
     }
   }
 '
+
+if [ "$status" -ne 0 ]; then
+  failed=$(/usr/bin/sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' "$output" | /usr/bin/tr '\n' ' ')
+  echo "stand: failed: ${failed:-the test binary, exit $status}" >&2
+  exit "$status"
+fi
