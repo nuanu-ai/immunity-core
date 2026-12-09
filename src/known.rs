@@ -227,10 +227,10 @@ pub fn command_told<M: Message + serde::Serialize>(
     text: impl FnOnce(&M) -> String,
     refused: impl FnOnce(&v1::Failure) -> String,
 ) -> ExitCode {
-    let read = store::read(store, |conn| Ok(ask(conn, crate::now_secs())?));
+    let read = store::read(store, |conn| Ok(ask(conn, crate::figures::now_secs())?));
     match read {
         Ok(Ok(m)) => answer::print(op, form, &m, text),
-        Ok(Err(r)) => answer::fail_as(op, form, r.error(), crate::EXIT_USAGE, refused),
+        Ok(Err(r)) => answer::fail_as(op, form, r.error(), crate::outcome::EXIT_USAGE, refused),
         Err(o) => {
             let error = o.error(op, "immunity status --json --store <file>");
             answer::fail(op, form, error, o.exit())

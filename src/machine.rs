@@ -82,7 +82,7 @@ pub fn parse(
         store: options.store()?,
         form: options.form(),
         asked,
-        home: crate::user_home()?,
+        home: crate::store::user_home()?,
         files_anywhere,
     })
 }

@@ -64,7 +64,7 @@ pub fn word<E: TryFrom<i32> + serde::Serialize>(value: i32) -> String {
 
 /// `n one` or `n many`, with thousands grouped.
 fn count(n: u64, one: &str, many: &str) -> String {
-    crate::things(i64::try_from(n).unwrap_or(i64::MAX), one, many)
+    crate::figures::counted(i64::try_from(n).unwrap_or(i64::MAX), one, many)
 }
 
 /// `n` with thousands grouped.

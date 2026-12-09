@@ -188,7 +188,7 @@ pub fn hash(shape: &Shape) -> String {
 /// lock is held, so a store another process migrated meanwhile is left as it is. `Ok` means the
 /// store is at `plan`'s format.
 pub fn run(path: &Path, found: u32, plan: &Plan) -> Res<()> {
-    let _lock = super::lock_folder_waiting(&crate::home(path), super::LOCK_WAIT)
+    let _lock = super::lock_folder_waiting(&super::home(path), super::LOCK_WAIT)
         .map_err(|e| crate::outcome::of(&e))?
         .ok_or_else(|| Outcome::new(Code::RunLockHeld, ""))?;
     run_held(path, found, plan)
@@ -248,7 +248,13 @@ fn migrated(path: &Path, plan: &Plan) -> Res<()> {
     }
     super::seed(&tx)?;
     let text = format!("from format {found} to format {}", plan.version);
-    super::journal_note(&tx, crate::now_secs(), JOURNAL_RUN, "migrated", &text)?;
+    super::journal_note(
+        &tx,
+        crate::figures::now_secs(),
+        JOURNAL_RUN,
+        "migrated",
+        &text,
+    )?;
     if let Some(why) = left(&tx, path, plan)? {
         return Err(format!("it did not end in format {}'s schema: {why}", plan.version).into());
     }

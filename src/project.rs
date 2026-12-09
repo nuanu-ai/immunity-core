@@ -77,7 +77,7 @@ pub fn parse(
 ) -> Result<ProjectArgs, String> {
     let words = known::words(it, options)?;
     let [asked] = <[String; 1]>::try_from(words).map_err(|_| WHAT.to_string())?;
-    let home = crate::user_home()?;
+    let home = crate::store::user_home()?;
     let word = contract::unescape(&asked);
     let (what, relative) = match known::path_of(&word, &home) {
         Some(rel) => (What::Path(rel), None),
@@ -172,7 +172,11 @@ pub fn project_cmd(args: &ProjectArgs) -> ExitCode {
                                 let unread = if inside > 0 {
                                     format!(
                                         "this folder is not a project the store knows, and it holds {}: ask about one of them by its id or its path",
-                                        crate::things(inside as i64, "project", "projects")
+                                        crate::figures::counted(
+                                            inside as i64,
+                                            "project",
+                                            "projects"
+                                        )
                                     )
                                 } else {
                                     NOT_OPENED.to_string()

@@ -132,7 +132,7 @@ impl Checks {
                 Ok(Some(status)) => {
                     let (since, expired) = (running.since, expired(running.since, awake));
                     self.running = None;
-                    if status.code() == Some(crate::EXIT_RUN_IN_PROGRESS.into()) {
+                    if status.code() == Some(crate::outcome::EXIT_RUN_IN_PROGRESS.into()) {
                         self.next = self.next.min(now.saturating_add(RETRY));
                         return None;
                     }

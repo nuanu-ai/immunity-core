@@ -98,18 +98,14 @@ mod common;
 
 use baseline::{Unit, Verdict};
 use contract::v1::CheckStage;
-use outcome::{Code, Outcome};
+use figures::now_secs;
+use outcome::{Code, EXIT_STORE, EXIT_USAGE, Outcome};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
-use store::{Cause, Event, Gap, Lack, Reading, Statement};
-
-/// The store's folder inside the home folder, where every default path points.
-const STORE_FOLDER: &str = "Library/Application Support/ai.nuanu.immunity.core";
-/// The default store's name in `STORE_FOLDER`.
-const STORE_FILE: &str = "store.db";
+use store::{Cause, Event, Gap, Lack, Reading, Statement, default_store, home, user_home};
 
 enum Cmd {
     Run(Box<Args>),
@@ -273,17 +269,6 @@ struct ViewArgs {
     open: bool,
     /// Write only when the pages are not current (`--if-stale`).
     if_stale: bool,
-}
-
-fn user_home() -> Result<PathBuf, String> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| "HOME is not set".to_string())
-}
-
-fn default_store() -> Result<PathBuf, String> {
-    Ok(user_home()?.join(STORE_FOLDER).join(STORE_FILE))
 }
 
 fn parse_args(
@@ -829,13 +814,6 @@ fn via_reset_once(
     }
     Ok(via)
 }
-
-/// Misuse of the command line.
-pub const EXIT_USAGE: u8 = 2;
-/// The store is there and cannot be read.
-const EXIT_STORE: u8 = 3;
-/// Another run holds the store.
-const EXIT_RUN_IN_PROGRESS: u8 = 4;
 
 /// Prints one machine-readable envelope on stdout, the only thing on stdout in that form.
 fn print_json(v: &serde_json::Value) {
@@ -1383,13 +1361,6 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
 
 // ---- End of `immunity rules`. ----
 
-/// Now, in UTC seconds.
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
-
 /// The contract's `Status` for `store` at `now`, read in one read transaction, so that every
 /// number is of one state of the store: a run that commits meanwhile waits for it, and it never
 /// sees half a run. Without a store it is the answer that there is none; a store that cannot be
@@ -1436,26 +1407,6 @@ fn status_answer_with(
             _ => return Ok(m),
         }
     }
-}
-
-/// Whether the latest check that started holds the store now: its own lock is held
-/// (`osv::check_in_progress`) and its noted stage is one from `packages` to `saving`, during
-/// which it holds the run lock (also while it tidies after commit, before its locks drop).
-/// During `downloading`, or with no readable stage, it does not hold the store.
-pub fn check_holds_store(conn: &rusqlite::Connection, home: &Path) -> rusqlite::Result<bool> {
-    use rusqlite::OptionalExtension;
-    let latest: Option<String> = conn
-        .query_row(
-            "SELECT run_id FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(latest.is_some_and(|id| {
-        osv::check_in_progress(home, &id).unwrap_or(false)
-            && osv::check_stage(home, &id, false)
-                .is_some_and(|(stage, _)| stage != CheckStage::Downloading)
-    }))
 }
 
 /// What the store holds and the contract's `Status` built from it, read in `tx`, a read of
@@ -1591,14 +1542,6 @@ fn unread(o: &Outcome) -> (contract::v1::Error, u8) {
                      be read back; nothing was run again"
         .to_string();
     (error, 1)
-}
-
-/// The store's folder: raw input and the view live next to the store.
-fn home(store: &Path) -> PathBuf {
-    match store.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => PathBuf::from("."),
-    }
 }
 
 /// `immunity findings`: every finding as the contract's `Findings`; for a person the open
@@ -2374,9 +2317,9 @@ fn survey(args: &ServersArgs) -> Result<Survey, Box<dyn Error>> {
             traces::Found::Read(seen) => {
                 let n = seen.hosts.len() as i64;
                 let mut line = if *kind == tailnet::KIND {
-                    format!("{kind}: {}", things(n, "peer", "peers"))
+                    format!("{kind}: {}", figures::counted(n, "peer", "peers"))
                 } else {
-                    format!("{kind}: {}", things(n, "server", "servers"))
+                    format!("{kind}: {}", figures::counted(n, "server", "servers"))
                 };
                 let relation = |r: &'static str| {
                     seen.hosts
@@ -2445,7 +2388,7 @@ fn survey(args: &ServersArgs) -> Result<Survey, Box<dyn Error>> {
             Ok(inputs) => {
                 said.push(format!(
                     "{SWEEP_FILE}s: {}",
-                    things(inputs.len() as i64, "server", "servers")
+                    figures::counted(inputs.len() as i64, "server", "servers")
                 ));
                 for input in inputs {
                     let id = format!("machine:{}", input.name);
@@ -2667,7 +2610,7 @@ fn servers_cmd(args: &ServersArgs) -> Result<(), Box<dyn Error>> {
         said: s.said.clone(),
         summary: format!(
             "{} known, {} of them under several names, {} offered for the sweep, {} left out as code hosting, {} as your other devices, {} as other users' devices, {} known and never read.",
-            things(s.rows.len() as i64, "server", "servers"),
+            figures::counted(s.rows.len() as i64, "server", "servers"),
             s.several_names,
             offered.len(),
             s.third_party,
@@ -2720,7 +2663,7 @@ fn word_line(standing: &[owner::Standing]) -> Option<String> {
         .collect();
     let mut line = format!(
         "The owner's word: {} retired or disowned",
-        things(standing.len() as i64, "machine", "machines")
+        figures::counted(standing.len() as i64, "machine", "machines")
     );
     if !seen.is_empty() {
         line.push_str(&format!(
@@ -3096,7 +3039,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         run.notes.push(format!(
             "No longer read by this version: what no row of its table of autorun points \
              names, {} set aside and not counted as removed.",
-            things(set_aside as i64, "fact", "facts")
+            figures::counted(set_aside as i64, "fact", "facts")
         ));
     }
     read_other_autoruns(&mut run, &args.home, &found, walk_failure)?;
@@ -3558,7 +3501,7 @@ fn retire(run: &mut Run, reader: &'static str, kinds: &[(&str, &str)]) -> rusqli
         if scopes > 0 {
             run.notes.push(format!(
                 "No longer read by this version: {kind}, {} set aside and not counted as removed.",
-                things(facts as i64, "fact", "facts")
+                figures::counted(facts as i64, "fact", "facts")
             ));
         }
     }
@@ -4314,94 +4257,6 @@ fn resolve(run: &mut Run) -> Result<(), Box<dyn Error>> {
     };
     run.apply_each(&reading, "full", None, &Gap::default(), &refs)?;
     Ok(())
-}
-
-/// Servers in the store, each counted once however many names it has, and the other devices
-/// beside them: `beyond.rs` tells them apart. A machine the owner retired or disowned is
-/// neither, unless it was seen alive after the statement.
-struct ServerCounts {
-    known: usize,
-    offered: usize,
-    read: usize,
-    /// Servers with a visit of any age, and of them those whose latest visit left a complete
-    /// file, of any age too: every run reads each server's file again, so a count says nothing
-    /// of when.
-    in_last_check: usize,
-    checked_in_last_check: usize,
-    /// When the server check last visited a server: the latest of each server's latest visit.
-    last_check_at: Option<i64>,
-    /// When the server read longest ago was read: the earliest, over the servers in
-    /// `checked_in_last_check`, of each one's complete latest visit.
-    oldest_check_at: Option<i64>,
-    /// The owner's own phones, tablets and computers in the private network.
-    own_devices: usize,
-    /// Other people's computers and phones seen in the private network.
-    other_devices: usize,
-    /// Servers known only from the private network, which gives no system for them.
-    system_not_given: usize,
-    /// Machines under a statement of the owner's that stands.
-    set_aside: usize,
-    /// Those of them seen alive after the statement.
-    seen: Vec<String>,
-}
-
-fn server_counts(
-    conn: &rusqlite::Connection,
-    machine: &str,
-    skip: &BTreeSet<String>,
-    groups: &[Vec<String>],
-    standing: &[owner::Standing],
-) -> rusqlite::Result<ServerCounts> {
-    let aliases = store::live_subjects(conn, ssh_config::READER)?;
-    let read = store::scopes_read(conn, servers::READER)?;
-    let offered = |id: &String| {
-        aliases.contains(id)
-            && sweep::not_offered(id.strip_prefix("machine:").unwrap_or(id), skip).is_none()
-    };
-    // The latest visit of each server, whether it read the server, and when it was.
-    let visits: BTreeMap<String, (bool, i64)> = conn
-        .prepare(
-            "SELECT scope, completeness = 'full', observed_at FROM coverage
-             WHERE reader = ?1 AND kind = ?2
-               AND id IN (SELECT MAX(id) FROM coverage WHERE reader = ?1 AND kind = ?2
-                          GROUP BY scope)",
-        )?
-        .query_map([servers::READER, servers::VISIT], |r| {
-            Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let beyond = beyond::split(conn, machine, groups, standing)?;
-    let mut counts = ServerCounts {
-        known: beyond.servers.len(),
-        offered: 0,
-        read: 0,
-        in_last_check: 0,
-        checked_in_last_check: 0,
-        last_check_at: visits.values().map(|(_, at)| *at).max(),
-        oldest_check_at: None,
-        own_devices: beyond.own_devices.len(),
-        other_devices: beyond.other_devices.len(),
-        system_not_given: beyond.system_not_given.len(),
-        set_aside: standing.len(),
-        seen: standing
-            .iter()
-            .filter(|s| s.seen.is_some())
-            .map(|s| s.name().to_string())
-            .collect(),
-    };
-    for group in &beyond.servers {
-        let word = standing.iter().find(|s| group.iter().any(|m| s.covers(m)));
-        counts.offered += usize::from(word.is_none() && group.iter().any(offered));
-        counts.read += usize::from(group.iter().any(|m| read.contains(m)));
-        // A server under several names was read when the newest of its names' complete latest
-        // visits was.
-        let visited = || group.iter().filter_map(|m| visits.get(m));
-        let full_at = (visited().filter(|(full, _)| *full).map(|(_, at)| *at)).max();
-        counts.in_last_check += usize::from(visited().next().is_some());
-        counts.checked_in_last_check += usize::from(full_at.is_some());
-        counts.oldest_check_at = counts.oldest_check_at.into_iter().chain(full_at).min();
-    }
-    Ok(counts)
 }
 
 fn read_lockfiles(
@@ -5355,24 +5210,24 @@ fn watched_sentence(w: Option<&status::Watched>) -> String {
     for (completeness, n) in &w.hooks_not_full {
         not_full.push(format!(
             "hooks in {} ({})",
-            things(*n as i64, "checkout", "checkouts"),
+            figures::counted(*n as i64, "checkout", "checkouts"),
             not_full_words(completeness)
         ));
     }
     if w.unread > 0 {
         not_full.push(format!(
             "the content of {}",
-            things(w.unread as i64, "file", "files")
+            figures::counted(w.unread as i64, "file", "files")
         ));
     }
     let presence = (w.presence_only > 0).then(|| {
         format!(
             "; {} watched only for presence: {}",
-            things(w.presence_only, "entry", "entries"),
+            figures::counted(w.presence_only, "entry", "entries"),
             watched::PRESENCE_ONLY
         )
     });
-    let files = things(w.files, "file", "files");
+    let files = figures::counted(w.files, "file", "files");
     let mut s = if w.first {
         format!("Watched places: {files}, first reading, kept as the baseline")
     } else {
@@ -5725,7 +5580,12 @@ fn read_other_autoruns(
     } else {
         let named: Vec<String> = present
             .iter()
-            .map(|(name, n)| format!("{name} in {}", things(*n as i64, "checkout", "checkouts")))
+            .map(|(name, n)| {
+                format!(
+                    "{name} in {}",
+                    figures::counted(*n as i64, "checkout", "checkouts")
+                )
+            })
             .collect();
         let lacks = present
             .keys()
@@ -5864,7 +5724,7 @@ fn read_indicators(
         let texts = lockfiles::read_as_text(c);
         let in_project = |rel: &str| format!("{}/{rel}", c.rel);
         if !texts.not_opened.is_empty() {
-            let n = things(texts.not_opened.len() as i64, "lockfile", "lockfiles");
+            let n = figures::counted(texts.not_opened.len() as i64, "lockfile", "lockfiles");
             let units = texts.not_opened.iter().map(|f| Unit::whole(in_project(f)));
             let why = format!("{n} found and not opened in {}", c.rel);
             look.short_of(units, Cause::NoReader, why);
@@ -5909,12 +5769,12 @@ fn read_indicators(
     let (failed, omitted): (Vec<&String>, Vec<&String>) =
         (visited.held.difference(&visited.looked)).partition(|rel| not_told.contains(*rel));
     if !failed.is_empty() {
-        let held = things(failed.len() as i64, "known checkout", "known checkouts");
+        let held = figures::counted(failed.len() as i64, "known checkout", "known checkouts");
         look.short(Cause::Failed, format!("{held} could not be looked at"));
     }
     if !omitted.is_empty() {
         let n = omitted.len() as i64;
-        let held = things(n, "known checkout was", "known checkouts were");
+        let held = figures::counted(n, "known checkout was", "known checkouts were");
         look.short(Cause::NotGiven, format!("{held} not looked into"));
     }
     // What the matching before it failed to read in a known checkout this run did not look
@@ -6011,7 +5871,7 @@ fn read_indicators(
         compared: "full",
     };
     if retired > 0 {
-        let n = things(retired as i64, "match", "matches");
+        let n = figures::counted(retired as i64, "match", "matches");
         run.notes.push(format!(
             "Set aside and not counted as removed: {n} of the indicator list whose file no \
              project this run looked into holds."
@@ -6273,7 +6133,7 @@ fn feed_clause(s: &osv::State, run_id: &str) -> String {
     let ecosystem = s.feed.ecosystem;
     let held = format!(
         "{}, {} of them on malicious packages",
-        things(s.records as i64, "record", "records"),
+        figures::counted(s.records as i64, "record", "records"),
         grouped(s.malicious as i64)
     );
     let Some((_, _, outcome, reason)) = &s.latest else {
@@ -6333,7 +6193,7 @@ fn catalogue_sentence(c: Option<&status::Catalogue>, compared: &[&str]) -> Strin
         return "CISA catalogue: never read; the program knows no exploited vulnerability yet, so whether any affects this estate is unknown.".to_string();
     };
     let held = |n: usize| {
-        things(
+        figures::counted(
             n as i64,
             "exploited vulnerability",
             "exploited vulnerabilities",
@@ -6399,7 +6259,7 @@ fn needs_sentence(total: usize, opened: usize) -> String {
     };
     format!(
         "{} a look, {new}.",
-        things(total as i64, "thing needs", "things need")
+        figures::counted(total as i64, "thing needs", "things need")
     )
 }
 
@@ -6409,7 +6269,7 @@ fn needs_sentence(total: usize, opened: usize) -> String {
 fn report(readers: usize, notes: &[String], s: &status::Summary, needs: &str) -> String {
     let mut line = format!(
         "{}, {} {needs}",
-        things(readers as i64, "reader", "readers"),
+        figures::counted(readers as i64, "reader", "readers"),
         summary_sentences(s)
     );
     for note in notes {
@@ -6425,15 +6285,15 @@ fn summary_sentences(s: &status::Summary) -> String {
     // Servers and other devices are counted apart, never as one number of machines.
     let mut line = format!(
         "{}, {}.",
-        things(t.checkouts, "checkout", "checkouts"),
-        things(t.components, "component", "components"),
+        figures::counted(t.checkouts, "checkout", "checkouts"),
+        figures::counted(t.components, "component", "components"),
     );
     if servers.known == 0 {
         line.push_str(" No servers known");
     } else {
         line.push_str(&format!(
             " {} known, {} offered for the sweep, {} read",
-            things(servers.known as i64, "server", "servers"),
+            figures::counted(servers.known as i64, "server", "servers"),
             grouped(servers.offered as i64),
             grouped(servers.read as i64)
         ));
@@ -6447,7 +6307,7 @@ fn summary_sentences(s: &status::Summary) -> String {
     if servers.other_devices > 0 {
         line.push_str(&format!(
             "; {} seen in the private network, not read",
-            things(
+            figures::counted(
                 servers.other_devices as i64,
                 "other person's device",
                 "other people's devices"
@@ -6471,19 +6331,19 @@ fn summary_sentences(s: &status::Summary) -> String {
     if t.machines_unread > 0 {
         gaps.push(format!(
             "{} could not be read",
-            things(t.machines_unread, "machine", "machines")
+            figures::counted(t.machines_unread, "machine", "machines")
         ));
     }
     if t.partial > 0 {
         gaps.push(format!(
             "{} partial",
-            things(t.partial, "reading was", "readings were")
+            figures::counted(t.partial, "reading was", "readings were")
         ));
     }
     if t.none > 0 {
         gaps.push(format!(
             "{} nothing",
-            things(t.none, "reading read", "readings read")
+            figures::counted(t.none, "reading read", "readings read")
         ));
     }
     if t.not_repeated > 0 {
@@ -6539,11 +6399,6 @@ fn since_last_run(since: &status::Since, t: &store::Totals) -> String {
         return "Since last run: no changes.".to_string();
     }
     format!("Since last run: {counts}.")
-}
-
-/// `1 machine`, `17,204 components`.
-fn things(n: i64, one: &str, many: &str) -> String {
-    format!("{} {}", grouped(n), if n == 1 { one } else { many })
 }
 
 /// `17204` as `17,204`.

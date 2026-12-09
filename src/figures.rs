@@ -1,5 +1,14 @@
-//! Dates and counts as the core writes them, for a person and for a machine. Nothing here reads
-//! the store or the Mac beyond the system's time zone.
+//! Dates and counts as the core writes them, for a person and for a machine, and the time now.
+//! Nothing here reads the store, and of the Mac only its clock and time zone.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Now, in UTC seconds.
+pub fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
 
 /// `15,617 components`.
 pub fn counted(n: i64, one: &str, many: &str) -> String {

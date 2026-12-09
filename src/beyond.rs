@@ -19,9 +19,9 @@
 //! none is counted. A machine under the owner's word that stands, retired or not theirs, is
 //! apart from all three.
 
-use crate::{owner, resolver, store, tailnet};
+use crate::{owner, resolver, servers, ssh_config, store, sweep, tailnet};
 use rusqlite::Connection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The machines beyond this Mac, each as the group of entities the resolver found to be one.
 pub struct Beyond {
@@ -113,4 +113,92 @@ pub fn split(
         }
     }
     Ok(out)
+}
+
+/// Servers in the store, each counted once however many names it has, and the other devices
+/// beside them: `beyond.rs` tells them apart. A machine the owner retired or disowned is
+/// neither, unless it was seen alive after the statement.
+pub struct ServerCounts {
+    pub known: usize,
+    pub offered: usize,
+    pub read: usize,
+    /// Servers with a visit of any age, and of them those whose latest visit left a complete
+    /// file, of any age too: every run reads each server's file again, so a count says nothing
+    /// of when.
+    pub in_last_check: usize,
+    pub checked_in_last_check: usize,
+    /// When the server check last visited a server: the latest of each server's latest visit.
+    pub last_check_at: Option<i64>,
+    /// When the server read longest ago was read: the earliest, over the servers in
+    /// `checked_in_last_check`, of each one's complete latest visit.
+    pub oldest_check_at: Option<i64>,
+    /// The owner's own phones, tablets and computers in the private network.
+    pub own_devices: usize,
+    /// Other people's computers and phones seen in the private network.
+    pub other_devices: usize,
+    /// Servers known only from the private network, which gives no system for them.
+    pub system_not_given: usize,
+    /// Machines under a statement of the owner's that stands.
+    pub set_aside: usize,
+    /// Those of them seen alive after the statement.
+    pub seen: Vec<String>,
+}
+
+pub fn server_counts(
+    conn: &Connection,
+    machine: &str,
+    skip: &BTreeSet<String>,
+    groups: &[Vec<String>],
+    standing: &[owner::Standing],
+) -> rusqlite::Result<ServerCounts> {
+    let aliases = store::live_subjects(conn, ssh_config::READER)?;
+    let read = store::scopes_read(conn, servers::READER)?;
+    let offered = |id: &String| {
+        aliases.contains(id)
+            && sweep::not_offered(id.strip_prefix("machine:").unwrap_or(id), skip).is_none()
+    };
+    // The latest visit of each server, whether it read the server, and when it was.
+    let visits: BTreeMap<String, (bool, i64)> = conn
+        .prepare(
+            "SELECT scope, completeness = 'full', observed_at FROM coverage
+             WHERE reader = ?1 AND kind = ?2
+               AND id IN (SELECT MAX(id) FROM coverage WHERE reader = ?1 AND kind = ?2
+                          GROUP BY scope)",
+        )?
+        .query_map([servers::READER, servers::VISIT], |r| {
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let beyond = split(conn, machine, groups, standing)?;
+    let mut counts = ServerCounts {
+        known: beyond.servers.len(),
+        offered: 0,
+        read: 0,
+        in_last_check: 0,
+        checked_in_last_check: 0,
+        last_check_at: visits.values().map(|(_, at)| *at).max(),
+        oldest_check_at: None,
+        own_devices: beyond.own_devices.len(),
+        other_devices: beyond.other_devices.len(),
+        system_not_given: beyond.system_not_given.len(),
+        set_aside: standing.len(),
+        seen: standing
+            .iter()
+            .filter(|s| s.seen.is_some())
+            .map(|s| s.name().to_string())
+            .collect(),
+    };
+    for group in &beyond.servers {
+        let word = standing.iter().find(|s| group.iter().any(|m| s.covers(m)));
+        counts.offered += usize::from(word.is_none() && group.iter().any(offered));
+        counts.read += usize::from(group.iter().any(|m| read.contains(m)));
+        // A server under several names was read when the newest of its names' complete latest
+        // visits was.
+        let visited = || group.iter().filter_map(|m| visits.get(m));
+        let full_at = (visited().filter(|(full, _)| *full).map(|(_, at)| *at)).max();
+        counts.in_last_check += usize::from(visited().next().is_some());
+        counts.checked_in_last_check += usize::from(full_at.is_some());
+        counts.oldest_check_at = counts.oldest_check_at.into_iter().chain(full_at).min();
+    }
+    Ok(counts)
 }
