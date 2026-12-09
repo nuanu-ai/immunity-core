@@ -236,15 +236,22 @@ fn lost_said(s: &v1::Evaluated) -> Vec<String> {
             count(s.file_events_lost, "file event was", "file events were")
         ));
     }
-    let restarts = s.program_starts_unknown_losses + s.file_events_unknown_losses;
-    if restarts > 0 {
-        said.push(format!(
-            "it restarted {}, losing an unknown number of events",
-            match restarts {
-                1 => "once".to_string(),
-                n => format!("{} times", grouped(n)),
-            }
-        ));
+    // Each group's own count of losses of unknown size: one for each new run of the collector,
+    // and one for each line it wrote while it fell behind and let lines go.
+    for (n, of) in [
+        (s.program_starts_unknown_losses, "program starts"),
+        (s.file_events_unknown_losses, "file events"),
+    ] {
+        if n > 0 {
+            said.push(format!(
+                "{} of {of}, where the collector restarted or fell behind",
+                count(
+                    n,
+                    "loss of an unknown number",
+                    "losses of an unknown number"
+                )
+            ));
+        }
     }
     if s.unreadable_lines > 0 {
         said.push(format!(
@@ -2164,7 +2171,7 @@ mod tests {
         for said in [
             "34 program starts were not recorded",
             "2 file events were not recorded",
-            "it restarted once",
+            "1 loss of an unknown number of program starts, where the collector restarted or fell behind",
             "3 lines could not be read",
             "4 file events could not be made out",
             "matches or counts after the place given went",
@@ -2211,7 +2218,15 @@ mod tests {
         let text = replay(&r, &Screen::pipe());
         assert!(
             text.contains("3 program starts were not recorded")
-                && text.contains("restarted 2 times"),
+                && text.contains("2 losses of an unknown number of program starts"),
+            "{text}"
+        );
+        // File events' losses of unknown size are said apart from program starts'.
+        let mut files = m.clone();
+        files.evaluated.as_mut().unwrap().file_events_unknown_losses = 3;
+        let text = matches(&files, false, &Screen::pipe());
+        assert!(
+            text.contains("3 losses of an unknown number of file events, where the collector"),
             "{text}"
         );
     }

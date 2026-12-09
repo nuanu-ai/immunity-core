@@ -18,11 +18,9 @@ pub const CAP: &str = "2147483648";
 /// The tidy job's launch daemon, under a system root.
 pub const TIDY: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-tidy.plist";
 pub const CWD: &str = "/Users/example/dev/site";
-/// The bound on the log's delay the stand-ins give collect.sh, and the filter when a test runs it
-/// alone, unless a test keeps the shipped one: ten years, in seconds. The invented lines are
-/// dated 2026-10-04, which the real clock puts far behind, and the shipped bound would let all
-/// but one in a hundred of them go.
-pub const UNBOUNDED: &str = "315360000";
+/// The bound on the log's delay the stand-ins give collect.sh, unless a test keeps the shipped
+/// one, as the filter has it when a test runs it alone (`common::UNBOUNDED`).
+pub const UNBOUNDED: &str = crate::common::UNBOUNDED;
 
 /// The file in the installed scripts' folder where the stand-in for launchctl adds the pid of
 /// each stand-in sensor it starts (`stand_in`).

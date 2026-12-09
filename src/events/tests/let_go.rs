@@ -101,18 +101,13 @@ fn events_of_a_kind_let_go_before_the_first_of_that_kind_written_are_a_loss_of_u
 
 #[test]
 fn file_events_let_go_in_a_log_where_only_program_starts_are_written_are_a_loss_of_unknown_size() {
-    // The filter writes only program starts, lets file events go among them, and ends its run;
-    // the next run holds program starts only. No number of a file event was ever held, so the new
-    // run gives file events no loss: the filter's line does.
-    let next = "exec-20261004T000113-20261004T000000.jsonl";
+    // The filter writes only program starts and lets file events go among them. No number of a
+    // file event is ever held, so no jump can show them: the filter's line does.
     let (t, f) = counted(
         "let-go-starts-only",
-        &[
-            (RUN, start(1) + LET_GO + &start(101)),
-            (next, start(1) + &start(2)),
-        ],
+        &[(RUN, start(1) + LET_GO + &start(101) + &start(102))],
     );
-    assert_eq!((t.starts, t.lost, t.unknown_gaps), (4, 99, 2));
+    assert_eq!((t.starts, t.lost, t.unknown_gaps), (3, 99, 1));
     assert_eq!((f.files, f.lost, f.unknown_gaps), (0, 0, 1));
 }
 

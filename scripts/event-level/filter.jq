@@ -1,8 +1,8 @@
 # The event level's filter, run by Apple's jq as root (collect.sh). One line of eslogger in,
 # one line out that keeps only what the reader uses: this is a list of what is kept, not of
 # what is removed. That holds while the log keeps up with the events; how far behind it may
-# fall, and the one line of its own the filter writes when it begins letting lines go, are at
-# the end of this file.
+# fall, and the line of its own the filter writes while it lets lines go, are at the end of this
+# file.
 #
 # A program start (exec) keeps eslogger's own names and nesting: the numbers that count
 # losses, the time, its image, arguments, working directory, ids, signer and parent image.
@@ -155,39 +155,46 @@ def behind:
 # the filter has not taken it holds in its own memory, with no bound, and on a Mac too busy to
 # give the filter its share it was seen to hold gigabytes while the log fell many minutes behind.
 # So the filter bounds the delay itself, with two numbers collect.sh gives it: $bound (BEHIND)
-# and $anew (ANEW). jq runs once over the whole stream (--null-input, every line through
-# `inputs`) and keeps between lines whether it is letting lines go, and how many lines have
-# passed since it last looked at a line's time.
+# and $anew (ANEW). The bound holds while the times the filter looks at are ones it can read: a
+# time it cannot read changes nothing. jq runs once over the whole stream (--null-input, every
+# line through `inputs`) and keeps between lines whether it is letting lines go, and how many
+# lines have passed since it last looked at a line's time.
 #
 # While it keeps up, the filter reads every line and looks at the time of every fiftieth, the
 # first line among them. On lines of program starts, the filter that looked at every line's time
 # took about 5 % more of a processor than the one before it kept any state; looking at every
 # fiftieth, about 1 %. A delay is then seen at most fifty lines late.
 #
-# When a time it looks at is more than $bound seconds behind the clock, it writes that line,
-# then one line of its own, {"let_go":true}, and lets the lines after it go: a line let go is
-# not parsed and nothing is written for it, so the filter takes lines from the pipe at about a
-# tenth of what reading costs. Every hundredth line is still read and written as usual, and its
-# time says how far behind the log is now. Once a line read is less than half of $bound behind,
-# the filter reads every line again; the next time it begins letting lines go it writes its line
-# again. A time that gives no number changes nothing. The reader counts the filter's line as a
-# loss of unknown size for program starts and one for file events, since lines let go before
-# the first line of a kind written, or after the last, leave no jump in that kind's numbering.
-# Each line written carries eslogger's seq_num, numbered apart for each kind of event, and the
-# reader counts a jump in it as that many events of that kind lost, as it counts what Endpoint
-# Security dropped: what was let go between two lines of a kind written is counted exactly.
+# When a time it looks at is more than $bound seconds behind the clock, it writes that line and
+# lets the lines after it go: a line let go is not parsed and nothing is written for it, so the
+# filter takes lines from the pipe at about a tenth of what reading costs. Every hundredth line
+# is still read and written as usual, and its time says how far behind the log is now. Once a
+# line read is less than half of $bound behind, the filter reads every line again.
+#
+# After the line it reads at a look, the filter writes one line of its own, {"let_go":true}, when
+# it was letting lines go before that look or is letting them go after it: at the look that
+# starts the letting go, at every look while it goes on, and at the look that ends it. So every
+# stretch of lines let go has that line on both sides, and a reader that starts anywhere among
+# them meets one. The reader counts each such line as a loss of unknown size for program starts
+# and one for file events, since lines let go before the first line of a kind written, or after
+# the last, leave no jump in that kind's numbering; the count grows with how long the log was
+# behind. Each line written also carries eslogger's seq_num, numbered apart for each kind of
+# event, and the reader counts a jump in it as that many events of that kind lost, as it counts
+# what Endpoint Security dropped: what was let go between two lines of a kind written is counted
+# exactly.
 #
 # Letting lines go is not enough when the filter gets so little of a processor that it cannot
 # take even those as fast as they come. So when a line read while it already lets lines go is
-# more than $anew seconds behind, the filter writes that line and ends, saying nothing: an end
-# of this kind is the bound at work and no failure of the scripts, and a line on the error
-# stream would have the core call the level failing until the next run wrote. collect.sh then
-# asks launchd to stop eslogger, and what eslogger held goes with it; launchd starts the filter
-# again, which starts a new eslogger. The reader counts the new run as a loss of unknown size,
-# and that count is the record of the end. Only a line read while lines are already let go ends
-# the run: one old line among fresh ones, as after a Mac wakes from sleep, starts the letting go,
-# and the next line read, when it is fresh, has the filter read every line again. A time that gives no number (null, below every number in jq), or one
-# ahead of the clock, ends nothing.
+# more than $anew seconds behind, the filter writes that line and its own line, and ends, saying
+# nothing: an end of this kind is the bound at work and no failure of the scripts, and a line on
+# the error stream would have the core call the level failing until the next run wrote.
+# collect.sh then asks launchd to stop eslogger, and what eslogger held goes with it; launchd
+# starts the filter again, which starts a new eslogger. The reader counts the new run as a loss
+# of unknown size, and that count is the record of the end. Only a line read while lines are
+# already let go ends the run: one old line among fresh ones, as after a Mac wakes from sleep,
+# starts the letting go, and the next line read, when it is fresh, has the filter read every line
+# again. A time that gives no number (null, below every number in jq), or one ahead of the clock,
+# ends nothing.
 foreach inputs as $line ({letting_go: false, since: 49, out: null};
   if .since < (if .letting_go then 99 else 49 end) then
     {letting_go, since: (.since + 1), out: (if .letting_go then null else $line | read[0] end)}
@@ -198,9 +205,9 @@ foreach inputs as $line ({letting_go: false, since: 49, out: null};
         elif .letting_go then $behind >= $bound / 2
         else $behind > $bound end) as $go
     | {letting_go: $go, since: 0, out: $out,
-        starts: ($go and (.letting_go | not)),
+        let_go: (.letting_go or $go),
         ends: (.letting_go and $behind > $anew)}
   end;
   (.out // empty),
-  (if .starts then {let_go: true} else empty end),
+  (if .let_go then {let_go: true} else empty end),
   (if .ends then halt else empty end))

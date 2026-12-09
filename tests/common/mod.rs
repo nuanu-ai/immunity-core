@@ -211,6 +211,29 @@ pub fn looks(status: &serde_json::Value) -> serde_json::Value {
         .collect()
 }
 
+/// The bound on the log's delay a test gives the collector's filter when it is to read every
+/// line: ten years, in seconds. The invented lines are dated 2026-10-04, which the real clock puts
+/// far behind, and the shipped bound would let all but one in a hundred of them go.
+pub const UNBOUNDED: &str = "315360000";
+
+/// Apple's jq running the collector's filter at `filter` (`filter.jq`) as collect.sh runs it, with
+/// both bounds on the log's delay `UNBOUNDED`, so it reads every line: one jq over the whole
+/// stream, every line through `inputs`.
+pub fn filter_jq(filter: &Path) -> std::process::Command {
+    let mut jq = std::process::Command::new("/usr/bin/jq");
+    jq.env_clear()
+        .args([
+            "--null-input",
+            "--raw-input",
+            "--compact-output",
+            "--unbuffered",
+        ])
+        .args(["--argjson", "bound", UNBOUNDED])
+        .args(["--argjson", "anew", UNBOUNDED, "-f"])
+        .arg(filter);
+    jq
+}
+
 /// Formats UTC seconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SS` via `libc::gmtime_r`.
 pub fn utc_iso(secs: i64) -> String {
     let t = secs as libc::time_t;

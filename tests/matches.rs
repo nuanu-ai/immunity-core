@@ -325,11 +325,9 @@ fn file_event(seq: u64, kind: &str, program: &str, path: &str) -> String {
 }
 
 /// Lines as the root side's filter writes them from whole eslogger messages: Apple's jq run
-/// with `filter.jq` as collect.sh runs it.
+/// with `filter.jq` as collect.sh runs it, reading every line (`common::filter_jq`).
 fn filtered(messages: &[Value]) -> String {
-    let mut jq = Command::new("/usr/bin/jq")
-        .args(["--raw-input", "--compact-output", "-f"])
-        .arg(Path::new(SCRIPTS).join("filter.jq"))
+    let mut jq = common::filter_jq(&Path::new(SCRIPTS).join("filter.jq"))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()

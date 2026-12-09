@@ -82,17 +82,18 @@ GRACE=5
 # The most a log file holds before rotatelogs starts the next one, in MiB: 128 MiB, about ten
 # minutes of a building Mac's writing. The log can pass its cap by about this much.
 SEGMENT_MIB=128
-# Two bounds on how far behind the events the log may fall, in seconds (filter.jq). eslogger
-# holds what the filter has not taken in its own memory, so they bound that too. Past BEHIND the
-# filter writes one line of its own, {"let_go":true}, and lets lines go, unread, until it is
-# within half of BEHIND again. The reader counts that line as a loss of unknown size for program
-# starts and one for file events, and counts the lines let go between two lines of a kind written
-# exactly, by the sensor's own numbers. Past ANEW while it already lets lines go, as when it gets
-# too little of a processor to take even those as fast as they come, jq ends and says nothing,
-# since this is no failure. The pipeline then ends as it does when jq fails, so this script asks
-# launchd to stop eslogger, what eslogger held is gone with it, and launchd starts the filter
-# again after its ThrottleInterval with a new eslogger. The reader counts the new run as a loss
-# of unknown size.
+# Two bounds on how far behind the events the log may fall, in seconds (filter.jq), while the
+# times the filter looks at are ones it can read. eslogger holds what the filter has not taken in
+# its own memory, so they bound that too. Past BEHIND the filter lets lines go, unread, until it
+# is within half of BEHIND again, and writes one line of its own, {"let_go":true}, when it starts,
+# at every hundredth line while it goes on, and when it ends. The reader counts each such line as
+# a loss of unknown size for program starts and one for file events, and counts the lines let go
+# between two lines of a kind written exactly, by the sensor's own numbers. Past ANEW while it
+# already lets lines go, as when it gets too little of a processor to take even those as fast as
+# they come, jq ends and says nothing, since this is no failure. The pipeline then ends as it
+# does when jq fails, so this script asks launchd to stop eslogger, what eslogger held is gone
+# with it, and launchd starts the filter again after its ThrottleInterval with a new eslogger.
+# The reader counts the new run as a loss of unknown size.
 BEHIND=20
 ANEW=40
 # Whether the sensor's job runs, by the line `state = running` in what `launchctl print` says
