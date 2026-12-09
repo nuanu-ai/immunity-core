@@ -131,6 +131,26 @@ pub fn values<'k>(
     Ok(out)
 }
 
+/// The whole top-level dictionary of a property list in the exact canonical encoding, optionally
+/// omitting one top-level key (`skip`) so the rest of the dictionary can be compared key by key
+/// and value by value while that key is checked separately.
+pub fn canonical(bytes: &[u8], skip: Option<&str>) -> Result<Vec<u8>, &'static str> {
+    let list = dictionary(bytes)?;
+    let omit = skip.map(|name| {
+        let units: Vec<u16> = name.encode_utf16().collect();
+        let mut out = Vec::new();
+        encode_units(&units, &mut out);
+        out
+    });
+    let mut budget = Budget {
+        nodes: NODES,
+        bytes: BYTES,
+    };
+    let mut out = Vec::new();
+    encode_dict(list.0, 0, &mut budget, &mut out, omit.as_deref())?;
+    Ok(out)
+}
+
 /// The file parsed by CoreFoundation, when its top is a dictionary.
 fn dictionary(bytes: &[u8]) -> Result<Owned, &'static str> {
     // SAFETY: the bytes are valid for their length; the call copies them. Owned: `Create`.
@@ -351,6 +371,53 @@ fn count(out: &mut Vec<u8>, n: usize) {
     out.extend_from_slice(&(n as u64).to_be_bytes());
 }
 
+/// Appends UTF-16 code units as a canonical string value.
+fn encode_units(units: &[u16], out: &mut Vec<u8>) {
+    out.push(b's');
+    count(out, units.len());
+    for unit in units {
+        out.extend_from_slice(&unit.to_be_bytes());
+    }
+}
+
+/// Encodes a live dictionary whose own node was already spent from `budget`, omitting an entry
+/// whose encoded key equals `omit`.
+fn encode_dict(
+    value: CFTypeRef,
+    depth: usize,
+    budget: &mut Budget,
+    out: &mut Vec<u8>,
+    omit: Option<&[u8]>,
+) -> Result<(), &'static str> {
+    // SAFETY: `value` is a live dictionary; both buffers hold exactly its count.
+    let n = unsafe { CFDictionaryGetCount(value) }.max(0) as usize;
+    // Its entries must fit before their buffers are made.
+    budget.fits(2 * n, 0)?;
+    let mut keys = vec![std::ptr::null(); n];
+    let mut values = vec![std::ptr::null(); n];
+    unsafe { CFDictionaryGetKeysAndValues(value, keys.as_mut_ptr(), values.as_mut_ptr()) };
+    let mut entries = Vec::with_capacity(n);
+    for (k, v) in keys.into_iter().zip(values) {
+        let mut key = Vec::new();
+        encode(k, depth + 1, budget, &mut key)?;
+        if omit == Some(key.as_slice()) {
+            continue;
+        }
+        let mut held = Vec::new();
+        encode(v, depth + 1, budget, &mut held)?;
+        entries.push((key, held));
+    }
+    // Keys are distinct, so their encodings are: the order is the same for every reading.
+    entries.sort();
+    out.push(b'd');
+    count(out, entries.len());
+    for (key, held) in entries {
+        out.extend_from_slice(&key);
+        out.extend_from_slice(&held);
+    }
+    Ok(())
+}
+
 /// Appends a live property list value in the exact encoding: a tag, a count, then what it
 /// holds. Lent values are used only while their container lives and are never released. Every
 /// value met, and every byte, is taken from `budget`, and nothing is made before it is known
@@ -373,11 +440,7 @@ fn encode(
         let length = unsafe { CFStringGetLength(value) }.max(0);
         budget.spend(0, 2 * length as usize)?;
         let units = units(value, length as usize);
-        out.push(b's');
-        count(out, units.len());
-        for unit in units {
-            out.extend_from_slice(&unit.to_be_bytes());
-        }
+        encode_units(&units, out);
     } else if id == unsafe { CFArrayGetTypeID() } {
         // SAFETY: `value` is a live array; each index is below its count.
         let n = unsafe { CFArrayGetCount(value) }.max(0);
@@ -389,28 +452,7 @@ fn encode(
             encode(item, depth + 1, budget, out)?;
         }
     } else if id == unsafe { CFDictionaryGetTypeID() } {
-        // SAFETY: `value` is a live dictionary; both buffers hold exactly its count.
-        let n = unsafe { CFDictionaryGetCount(value) }.max(0) as usize;
-        // Its entries must fit before their buffers are made.
-        budget.fits(2 * n, 0)?;
-        let mut keys = vec![std::ptr::null(); n];
-        let mut values = vec![std::ptr::null(); n];
-        unsafe { CFDictionaryGetKeysAndValues(value, keys.as_mut_ptr(), values.as_mut_ptr()) };
-        let mut entries = Vec::with_capacity(n);
-        for (k, v) in keys.into_iter().zip(values) {
-            let (mut key, mut held) = (Vec::new(), Vec::new());
-            encode(k, depth + 1, budget, &mut key)?;
-            encode(v, depth + 1, budget, &mut held)?;
-            entries.push((key, held));
-        }
-        // Keys are distinct, so their encodings are: the order is the same for every reading.
-        entries.sort();
-        out.push(b'd');
-        count(out, n);
-        for (key, held) in entries {
-            out.extend_from_slice(&key);
-            out.extend_from_slice(&held);
-        }
+        encode_dict(value, depth, budget, out, None)?;
     } else {
         // Data, the one other value that can be long, is measured before it is copied.
         if id == unsafe { CFDataGetTypeID() } {
@@ -720,5 +762,68 @@ mod tests {
 
     fn hook_of(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
         values(bytes, &["LoginHook"]).unwrap().remove(0).1
+    }
+
+    #[test]
+    fn canonical_matches_across_reordering_and_binary_and_catches_any_key_value_or_type_change() {
+        let base = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>org.example.job</string>
+<key>RunAtLoad</key><true/>
+<key>ThrottleInterval</key><integer>10</integer>
+<key>ProgramArguments</key><array><string>/usr/bin/true</string></array>
+</dict></plist>"#;
+        // Reordered keys, comments, whitespace and binary encoding match identically.
+        let reordered = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!-- comment -->
+<plist version="1.0"><dict>
+<key>ThrottleInterval</key><integer>10</integer>
+<key>ProgramArguments</key><array><string>/usr/bin/true</string></array>
+<key>Label</key><string>org.example.job</string>
+<key>RunAtLoad</key><true/>
+</dict></plist>"#;
+        let expected = canonical(base.as_bytes(), None).unwrap();
+        assert_eq!(canonical(reordered.as_bytes(), None).unwrap(), expected);
+        assert_eq!(
+            canonical(&binary_of(base.as_bytes()), None).unwrap(),
+            expected
+        );
+
+        // Skipping ProgramArguments matches when only ProgramArguments differs, and still rejects
+        // any change elsewhere (extra key, missing key, changed value, changed type).
+        let other_args = base.replace("/usr/bin/true", "/usr/bin/false");
+        assert_ne!(canonical(other_args.as_bytes(), None).unwrap(), expected);
+        let skip_base = canonical(base.as_bytes(), Some("ProgramArguments")).unwrap();
+        assert_eq!(
+            canonical(other_args.as_bytes(), Some("ProgramArguments")).unwrap(),
+            skip_base
+        );
+
+        for bad in [
+            // Extra key.
+            base.replace("</dict>", "<key>Extra</key><true/></dict>"),
+            // Missing key.
+            base.replace("<key>RunAtLoad</key><true/>", ""),
+            // Changed value.
+            base.replace("<integer>10</integer>", "<integer>11</integer>"),
+            // Different types for equal-looking values: bool vs int, int vs real, int vs string.
+            base.replace("<true/>", "<integer>1</integer>"),
+            base.replace("<integer>10</integer>", "<real>10.0</real>"),
+            base.replace("<integer>10</integer>", "<string>10</string>"),
+        ] {
+            assert_ne!(canonical(bad.as_bytes(), None).unwrap(), expected, "{bad}");
+            assert_ne!(
+                canonical(bad.as_bytes(), Some("ProgramArguments")).unwrap(),
+                skip_base,
+                "{bad}"
+            );
+        }
+
+        // Unparsable bytes and non-dictionary root are rejected.
+        assert_eq!(canonical(b"not a plist", None), Err(NOT_A_PLIST));
+        assert_eq!(
+            canonical(b"<plist version=\"1.0\"><array/></plist>", None),
+            Err(NOT_A_DICTIONARY)
+        );
     }
 }
