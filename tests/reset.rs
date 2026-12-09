@@ -175,7 +175,7 @@ fn a_readable_store_and_a_published_older_format_store_are_never_set_aside() {
     assert_eq!(f.errors[0].code, "store_readable");
     assert!(aside_files(s11.store().parent().unwrap()).is_empty());
     // Read `meta` directly with SQLite before any command opens the store again, so this proves
-    // `reset` itself migrated format 11 to format 13.
+    // `reset` itself migrated format 11 to format 14.
     let format: String = Connection::open_with_flags(s11.store(), OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap()
         .query_row(
@@ -184,7 +184,7 @@ fn a_readable_store_and_a_published_older_format_store_are_never_set_aside() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(format, "13");
+    assert_eq!(format, "14");
 }
 
 #[test]

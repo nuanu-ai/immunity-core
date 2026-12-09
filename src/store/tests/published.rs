@@ -92,6 +92,7 @@ const FORMAT_11_ALLOWED: &[Difference] = &[
         event_files_12_to_13,
     ),
     Difference::AddColumn("rule_file_evidence", "attribute", |_| Value::Null),
+    Difference::AddColumn("event_level", "last_run", |_| Value::Null),
 ];
 
 /// Each difference a step from format 12 to this build's format is allowed to make to the
@@ -103,7 +104,15 @@ const FORMAT_12_ALLOWED: &[Difference] = &[
         event_files_12_to_13,
     ),
     Difference::AddColumn("rule_file_evidence", "attribute", |_| Value::Null),
+    Difference::AddColumn("event_level", "last_run", |_| Value::Null),
 ];
+
+/// Each difference a step from format 13 to this build's format is allowed to make to the
+/// fixture's tables, columns and values.
+const FORMAT_13_ALLOWED: &[Difference] =
+    &[Difference::AddColumn("event_level", "last_run", |_| {
+        Value::Null
+    })];
 
 fn sort_rows(rows: &mut [Row]) {
     rows.sort_by_cached_key(|row| format!("{row:?}"));
@@ -309,11 +318,17 @@ pub(super) const FORMAT_12: &str = include_str!("../../../tests/stores/format-12
 /// What `immunity findings --json` printed on it at `FORMAT_11_LISTED_AT`.
 const FORMAT_12_FINDINGS: &str = include_str!("../../../tests/stores/format-12.findings.json");
 
-/// The fixture of format 13, this build's format.
-const FORMAT_13: &str = include_str!("../../../tests/stores/format-13.sql");
+/// The fixture of format 13.
+pub(super) const FORMAT_13: &str = include_str!("../../../tests/stores/format-13.sql");
 
 /// What `immunity findings --json` printed on it at `FORMAT_11_LISTED_AT`.
 const FORMAT_13_FINDINGS: &str = include_str!("../../../tests/stores/format-13.findings.json");
+
+/// The fixture of format 14, this build's format.
+const FORMAT_14: &str = include_str!("../../../tests/stores/format-14.sql");
+
+/// What `immunity findings --json` printed on it at `FORMAT_11_LISTED_AT`.
+const FORMAT_14_FINDINGS: &str = include_str!("../../../tests/stores/format-14.findings.json");
 
 /// The draft of format 12 that packages carried before `143f2b5` added `journal_entry_seq`: the
 /// fixture of format 12 without that index. The draft and the release differ in nothing else,
@@ -414,7 +429,7 @@ fn the_fixture_of_format_11_keeps_every_row_of_every_table_under_this_build_s_pl
 }
 
 #[test]
-fn the_fixture_of_format_12_migrates_to_format_13_keeps_every_row_and_lists_its_findings() {
+fn the_fixture_of_format_12_migrates_to_format_14_keeps_every_row_and_lists_its_findings() {
     let dir = crate::common::Scratch::new("format-12");
     let path = dir.join("store.db");
     loaded(FORMAT_12, &path);
@@ -431,7 +446,7 @@ fn the_fixture_of_format_12_migrates_to_format_13_keeps_every_row_and_lists_its_
     let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
     let mut beside: crate::contract::v1::Findings =
         serde_json::from_str(FORMAT_12_FINDINGS).unwrap();
-    // Opening migrated format 12 to format 13, which appended the one `migrated` journal entry.
+    // Opening migrated format 12 to format 14, which appended the one `migrated` journal entry.
     beside.journal_seq += 1;
     assert_eq!(listed, beside);
 }
@@ -562,7 +577,7 @@ fn a_format_12_store_migrated_to_format_13_carries_its_file_state_and_never_clai
 }
 
 #[test]
-fn the_fixture_of_format_12_draft_migrates_to_format_13_keeps_every_row_and_lists_its_findings() {
+fn the_fixture_of_format_12_draft_migrates_to_format_14_keeps_every_row_and_lists_its_findings() {
     let dir = crate::common::Scratch::new("format-12-draft");
     let path = dir.join("store.db");
     loaded(&format_12_draft(), &path);
@@ -573,13 +588,13 @@ fn the_fixture_of_format_12_draft_migrates_to_format_13_keeps_every_row_and_list
     let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
     let mut beside: crate::contract::v1::Findings =
         serde_json::from_str(FORMAT_12_FINDINGS).unwrap();
-    // Opening migrated the draft to format 13, which appended the one `migrated` journal entry.
+    // Opening migrated the draft to format 14, which appended the one `migrated` journal entry.
     beside.journal_seq += 1;
     assert_eq!(listed, beside);
 }
 
 #[test]
-fn the_fixture_of_format_13_opens_with_no_change_has_its_registered_shape_and_lists_its_findings() {
+fn the_fixture_of_format_13_migrates_to_format_14_keeps_every_row_held_numbers_and_unknown_run() {
     let dir = crate::common::Scratch::new("format-13");
     let path = dir.join("store.db");
     loaded(FORMAT_13, &path);
@@ -591,11 +606,65 @@ fn the_fixture_of_format_13_opens_with_no_change_has_its_registered_shape_and_li
     assert_eq!(migrate::hash(&shape(&conn).unwrap()), registered);
     drop(conn);
 
+    assert_carried(&path, 13, &migrate::this(), FORMAT_13_ALLOWED);
+    let conn = open(&path).unwrap();
+    let (last_seq, last_run): (Option<i64>, Option<i64>) = conn
+        .query_row(
+            "SELECT last_seq, last_run FROM event_level WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(last_seq, Some(1));
+    assert_eq!(last_run, None);
+    let file_seqs: Vec<(String, Option<i64>)> = conn
+        .prepare("SELECT kind, last_seq FROM event_files ORDER BY kind")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        file_seqs,
+        vec![
+            ("create".into(), Some(2)),
+            ("deleteextattr".into(), Some(5)),
+            ("gatekeeper_user_override".into(), Some(1)),
+            ("rename".into(), None),
+        ]
+    );
+    let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
+    let mut beside: crate::contract::v1::Findings =
+        serde_json::from_str(FORMAT_13_FINDINGS).unwrap();
+    // Opening migrated format 13 to format 14, which appended the one `migrated` journal entry.
+    beside.journal_seq += 1;
+    assert_eq!(listed, beside);
+}
+
+#[test]
+fn the_fixture_of_format_14_opens_with_no_change_has_its_registered_shape_and_lists_its_findings() {
+    let dir = crate::common::Scratch::new("format-14");
+    let path = dir.join("store.db");
+    loaded(FORMAT_14, &path);
+    let registered = migrate::PUBLISHED
+        .iter()
+        .find_map(|(f, h)| (*f == 14).then_some(*h))
+        .unwrap();
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(migrate::hash(&shape(&conn).unwrap()), registered);
+    drop(conn);
+
     // Opening leaves every table and row unchanged (no migration runs), and lists the findings
     // recorded beside it verbatim.
-    assert_carried(&path, 13, &migrate::this(), &[]);
+    assert_carried(&path, 14, &migrate::this(), &[]);
     let conn = open(&path).unwrap();
+    let last_run: Option<i64> = conn
+        .query_row("SELECT last_run FROM event_level WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(last_run, Some(20261007084500));
     let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
-    let beside: crate::contract::v1::Findings = serde_json::from_str(FORMAT_13_FINDINGS).unwrap();
+    let beside: crate::contract::v1::Findings = serde_json::from_str(FORMAT_14_FINDINGS).unwrap();
     assert_eq!(listed, beside);
 }

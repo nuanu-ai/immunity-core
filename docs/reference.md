@@ -246,17 +246,17 @@ Per-user files live under `~/Library/Application Support/ai.nuanu.immunity.core/
 
 The optional event collector keeps its files under `/Library/Application Support/ai.nuanu.immunity.core/event-level`.
 
-The store uses format 13 (`src/store.rs`). Only `immunity run`, `immunity sample`, and a newly starting `immunity watch` create a store when none exists (`immunity on` starts the watcher). `status`, `vulnerabilities`, `vulnerability`, `rules`, `rules --over-log`, `servers`, and `off` answer without creating a store. All other commands (including finding answers, `owner`, `verdict`, and an already-running watcher) refuse a missing store.
+The store uses format 14 (`src/store.rs`). Only `immunity run`, `immunity sample`, and a newly starting `immunity watch` create a store when none exists (`immunity on` starts the watcher). `status`, `vulnerabilities`, `vulnerability`, `rules`, `rules --over-log`, `servers`, and `off` answer without creating a store. All other commands (including finding answers, `owner`, `verdict`, and an already-running watcher) refuse a missing store.
 
 Creation builds `.store.db.making-…` beside the path in WAL mode with its schema, format, and `store_id` in one transaction, links it into place with `link(2)`, and opens it once to create `-wal` and `-shm`. When the last writer closes with no readers open, SQLite checkpoints the WAL and keeps empty `-wal` and `-shm` files so read-only callers can open the store in an unwritable folder. Orphan `-wal` or `-shm` files with no `store.db` fail with `not_a_store` (exit 3); a `store.db-journal` rollback file fails with `unknown_format` (exit 3).
 
-Every open validates format `13`, WAL mode, `store_id` (32 lowercase hex chars), and exact `sqlite_master` objects (tables, indexes, views, triggers, and normalized SQL text). Only a published older format or registered pre-release draft is migrated; any other mismatch, empty file, or non-SQLite file is refused unchanged.
+Every open validates format `14`, WAL mode, `store_id` (32 lowercase hex chars), and exact `sqlite_master` objects (tables, indexes, views, triggers, and normalized SQL text). Only a published older format or registered pre-release draft is migrated; any other mismatch, empty file, or non-SQLite file is refused unchanged.
 
 The store keeps every reading of the last 20 runs and of the latest finished run, folding older runs of unchanged readings to their first and last entries ([how-it-works.md](how-it-works.md#coverage)). Watcher partial readings keep `watched-places-touched.txt` separately from full-place readings.
 
 ## Updating and removing
 
-Stores of published older formats (format 11, format 12, and the pre-release draft of format 12) migrate automatically in place to format 13 on the first command that opens them, including read-only commands such as `immunity status` and watcher startup. Migration runs in one transaction under the run lock, commits only when the schema matches format 13 with no broken foreign keys, writes `migrated` to the journal, and keeps all findings, answers, owner statements, verdicts, and history. Failures roll back untouched; lacking write permission fails with `not_writable`. Stores of a newer format fail with `newer_format`.
+Stores of published older formats (format 11, format 12, the pre-release draft of format 12, and format 13) migrate automatically in place to format 14 on the first command that opens them, including read-only commands such as `immunity status` and watcher startup. Migration runs in one transaction under the run lock, commits only when the schema matches format 14 with no broken foreign keys, writes `migrated` to the journal, and keeps all findings, answers, owner statements, verdicts, and history. Failures roll back untouched; lacking write permission fails with `not_writable`. Stores of a newer format fail with `newer_format`.
 
 Stores of format 10 or earlier fail with `older_format`. Run `immunity reset --refused older_format` to set the old files aside and start a fresh store. Starting fresh leaves prior answers, owner statements, verdicts, and journal history in the set-aside file:
 
