@@ -23,7 +23,7 @@ mod latest;
 pub(crate) mod migrate;
 pub(crate) mod reset;
 pub use latest::{Latest, latest_coverage};
-pub(crate) use latest::{lacks_of, latest_all};
+pub(crate) use latest::{lacks_of, latest_all, latest_id_of, latest_reading_of};
 
 const SCHEMA: &str = "
 CREATE TABLE meta (

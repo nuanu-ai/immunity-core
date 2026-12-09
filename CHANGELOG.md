@@ -9,6 +9,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 ### Fixed
 
 - Installing or updating the event collector no longer raises `watched.autostart` about its own three launch daemons in `/Library/LaunchDaemons`. A file added or changed there that is exactly what this build's `scripts/event-level/install` writes is recorded in the journal with a note. Any other content at those paths, a link, the same names in another launch folder, and a removal raise the finding as before.
+- From the next check, `immunity vulnerabilities` and `immunity status` no longer list the Mac itself as a project whose lockfiles were not read. When a check met a project whose git folder is in a folder macOS asks permission for, the Mac had a place in `unread` for each of crates.io, npm and PyPI, was counted in `places_not_read` and `projects_not_read`, and the records answered for projects were answered "not known" for it too. This held in that check, and again in every check from the second one after it that met no such folder. Such folders are still named in `immunity status` under `not_covered` (`protected-folders`).
 
 ### Added
 
