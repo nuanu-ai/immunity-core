@@ -84,6 +84,7 @@ mod usage;
 mod verdict;
 mod view;
 mod vulnerabilities;
+mod vulnerability_answer;
 mod watch;
 mod watched;
 mod watcher;
@@ -1581,13 +1582,15 @@ fn vulnerabilities_cmd(args: &VulnerabilityArgs) -> ExitCode {
     };
     let now = now_secs();
     match &args.id {
-        None => match read_or_none(&args.store, |c| vulnerabilities::list(c, args.all, now)) {
+        None => match read_or_none(&args.store, |c| {
+            vulnerability_answer::list(c, args.all, now)
+        }) {
             Ok(m) => answer::print(op, args.form, &m, |m| {
                 answers_text::vulnerabilities(m, args.all, &screen::Screen::of_stdout())
             }),
             Err(o) => failed(o),
         },
-        Some(id) => match read_or_none(&args.store, |c| vulnerabilities::one(c, id, now)) {
+        Some(id) => match read_or_none(&args.store, |c| vulnerability_answer::one(c, id, now)) {
             Ok(m) => answer::print(op, args.form, &m, |m| {
                 answers_text::vulnerability(m, &screen::Screen::of_stdout())
             }),
@@ -2015,11 +2018,11 @@ fn write_view_with(
             }),
             vulnerabilities: all
                 .then(|| {
-                    vulnerabilities::list_with(
+                    vulnerability_answer::list_with(
                         Some(tx),
                         true,
                         now,
-                        Some(vulnerabilities::ListCache {
+                        Some(vulnerability_answer::ListCache {
                             affecting: &state.affecting,
                             totals: state.summary.as_ref().map(|s| &s.vulnerabilities),
                             latest: &state.coverage,
@@ -3964,7 +3967,7 @@ fn read_agent_folders(
     // found compared in full.
     let unread = agent_folders::unread_here(&args.home, &homes);
     if !unread.is_empty() {
-        let why = format!("sessions of {} are not read", covered::listed(&unread));
+        let why = format!("sessions of {} are not read", figures::listed(&unread));
         look.short(Cause::NoReader, why);
     }
     for agent in &unread {

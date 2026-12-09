@@ -29,7 +29,7 @@ layer readers: traces watched worktrees
 layer rules: events findings parents sequences sigma verdict vulnerabilities
 
 # What a command answers, as messages of the contract, read back from the store.
-layer answers: answer beyond covered fault finding_answer headline known matches owner status watcher
+layer answers: answer beyond covered fault finding_answer headline known matches owner status vulnerability_answer watcher
 
 # The text and the pages for a person.
 layer text: after_run answers_text finding_text happens lists not_read_here overview pages text
@@ -88,6 +88,4 @@ up verdict covered 1
 up verdict known 1
 up verdict main 2
 up verdict matches 1
-up vulnerabilities covered 10
 up vulnerabilities known 1
-up vulnerabilities status 1

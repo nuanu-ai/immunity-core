@@ -10,7 +10,7 @@
 use super::{THREAT_DATA_TITLE, anchor, capital, grouped, names, said, top};
 use crate::answers_text::{FIXES_NAMED, OwnFixes, own_fix_words, record_fixes};
 use crate::contract::v1;
-use crate::covered::{self, Found};
+use crate::covered::Found;
 use crate::figures::counted;
 use crate::secrets::{Name, Said};
 use crate::view::{FOOT, Out, esc, when};
@@ -350,7 +350,7 @@ fn threats(out: &mut String, r: &v1::Status, now: i64) -> Out {
         let names: Vec<&str> = read.iter().map(|(e, _)| *e).collect();
         let of = format!(
             "of known vulnerabilities and malicious packages, for {} packages",
-            covered::listed(&names)
+            crate::figures::listed(&names)
         );
         out.push_str(&figure(
             read.iter().map(|(_, n)| n).sum(),
