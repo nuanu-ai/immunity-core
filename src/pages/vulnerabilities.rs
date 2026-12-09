@@ -8,6 +8,7 @@
 //! attempt's outcome.
 
 use super::{THREAT_DATA_TITLE, anchor, capital, grouped, names, said, top};
+use crate::answers_text::{FIXES_NAMED, OwnFixes, own_fix_words, record_fixes};
 use crate::contract::v1;
 use crate::covered::{self, Found};
 use crate::secrets::{Name, Said};
@@ -160,10 +161,11 @@ fn body(out: &mut String, v: &v1::Vulnerabilities, r: &v1::Status) -> Out {
 }
 
 /// One record and everything it affects, as a row that opens in place. Its summary: the packages
-/// and their releases, the record's id and label and what it is fixed in, whether it is used in
-/// attacks, and in how many projects. Opened: the record once, then each package in each project
-/// on a line of its own. Its entries give the record the same id, source, label, other ids and
-/// summary; what it is fixed in and whether it is used in attacks are each entry's own. Used in
+/// and their releases, the record's id and label, the first fix where every release it affects
+/// here has the same one, whether it is used in attacks, and in how many projects. Opened: the
+/// record once, then each package in each project on a line of its own, with its own fixes where
+/// the row does not say one. Its entries give the record the same id, source, label, other ids
+/// and summary; its fixes and whether it is used in attacks are each entry's own. Used in
 /// attacks is `PackageRecord.exploited` alone: used when any of its answers says so, not known
 /// when any says nothing, else not listed.
 fn record_row(out: &mut String, of: &[&v1::AffectedPackage]) -> Out {
@@ -206,11 +208,18 @@ fn record_row(out: &mut String, of: &[&v1::AffectedPackage]) -> Out {
     } else {
         ("", "", "not listed as used in attacks")
     };
-    // What it is fixed in, said once where every package it affects is fixed in the same.
-    let fixed = (of.iter().map(|a| a.record.as_ref().map(|r| &r.fixed_text)))
-        .all(|f| f == Some(&record.fixed_text))
-        .then_some(&record.fixed_text)
-        .filter(|f| !f.is_empty());
+    // Each entry's releases with their first fix, as the text of `immunity vulnerabilities` says
+    // them. The fix is said once only where every release of every entry has the same known one.
+    let own: Vec<OwnFixes> = (of.iter())
+        .map(|a| {
+            let versions: Vec<&str> = a.releases.iter().map(|r| r.version_text.as_str()).collect();
+            record_fixes(a.record.as_ref().unwrap_or(&empty_record), &versions)
+        })
+        .collect();
+    let first = own.first().and_then(|o| o.first()).map(|(_, fix)| fix);
+    let fixed = first
+        .and_then(|fix| fix.as_ref()?.as_ref())
+        .filter(|_| own.iter().flatten().all(|(_, fix)| Some(fix) == first));
     let mut projects: Vec<&str> = of.iter().map(|a| a.project_text.as_str()).collect();
     projects.sort_unstable();
     projects.dedup();
@@ -224,7 +233,7 @@ fn record_row(out: &mut String, of: &[&v1::AffectedPackage]) -> Out {
         label_words(&record.label),
         fixed.map_or(String::new(), |f| format!(
             " <span class=\"t2\">· fixed in <span class=\"mono\">{}</span></span>",
-            names(f)
+            Name::given(f).html()
         )),
     )?;
     out.push_str("<div><dl class=\"facts\">");
@@ -237,7 +246,7 @@ fn record_row(out: &mut String, of: &[&v1::AffectedPackage]) -> Out {
         facts.insert(1, ("Also known as", names(&record.aliases_text)));
     }
     if let Some(f) = fixed {
-        facts.push(("Fixed in", names(f)));
+        facts.push(("Fixed in", Name::given(f).html()));
     }
     for (k, v) in facts {
         write!(out, "<dt>{k}</dt><dd>{v}</dd>")?;
@@ -255,11 +264,15 @@ fn record_row(out: &mut String, of: &[&v1::AffectedPackage]) -> Out {
         out,
         "</div>\n<div class=\"in\"><p class=\"wsh2\">In {projects}</p>\n<ul>"
     )?;
-    for a in of {
+    for (a, own) in of.iter().zip(&own) {
         let versions: Vec<String> = a.releases.iter().map(|r| r.version_text.clone()).collect();
-        let own_fix = (a.record.as_ref().map(|r| &r.fixed_text))
-            .filter(|f| fixed.is_none() && !f.is_empty())
-            .map_or(String::new(), |f| format!(" · fixed in {}", names(f)));
+        // Its own first fixes; where none is known, every fix the record names, never as a fix.
+        let named = (a.record.as_ref().map(|r| &r.fixed_text)).filter(|f| !f.is_empty());
+        let own_fix = match own_fix_words(own, |s| Name::given(s).html()) {
+            _ if fixed.is_some() => String::new(),
+            Some(each) => format!(" · {}", each.join(", ")),
+            None => named.map_or(String::new(), |f| format!(" · {FIXES_NAMED} {}", names(f))),
+        };
         writeln!(
             out,
             "<li><span class=\"p\">{}</span><span class=\"c\">{} {}{own_fix}</span></li>",
@@ -569,6 +582,10 @@ mod tests {
                     label: "high".to_string(),
                     exploited,
                     fixed_text: vec![fixed.to_string()],
+                    release_fixes: vec![v1::ReleaseFix {
+                        version_text: "1.0.0".to_string(),
+                        first_fixed_text: Some(fixed.to_string()),
+                    }],
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -620,17 +637,149 @@ mod tests {
                 .collect();
             assert_eq!(drawn, lines, "{row}");
         }
-        // What a record is fixed in is said once where every package is fixed in the same, and
+        // A first fix is said once where every release of every package has the same one, and
         // on each line where they differ.
         assert!(rows[0].contains("· fixed in <span class=\"mono\"><bdi class=\"src\">2.0.0"));
+        assert!(rows[0].contains("<dt>Fixed in</dt>"), "{}", rows[0]);
+        assert_eq!(rows[0].matches("fixed in").count(), 1, "{}", rows[0]);
         assert!(
-            !rows[3].contains("<span class=\"t2\">· fixed in"),
+            !rows[3].contains("<span class=\"t2\">· fixed in") && !rows[3].contains("<dt>Fixed in"),
             "{}",
             rows[3]
         );
         for fixed in ["1.0.1", "3.0.0"] {
             assert!(rows[3].contains(&format!(" · fixed in <bdi class=\"src\">{fixed}")));
         }
+    }
+
+    /// A release with its first fix: known, `Some(None)` when none is named above it, `None`
+    /// when not known.
+    type Release<'a> = (&'a str, Option<Option<&'a str>>);
+
+    /// The one row of a record that names `fixed` as fixes, with an entry for each package in
+    /// `~/dev/one`: its releases, each with its first fix, `None` where that is not known.
+    fn row_of(packages: &[(&str, &[Release])], fixed: &[&str]) -> String {
+        let items = (packages.iter())
+            .map(|(package, releases)| v1::AffectedPackage {
+                project_text: "~/dev/one".to_string(),
+                ecosystem: "npm".to_string(),
+                package_text: package.to_string(),
+                releases: (releases.iter())
+                    .map(|(v, _)| v1::PackageRelease {
+                        version_text: v.to_string(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                record: Some(v1::PackageRecord {
+                    id_text: "GHSA-a".to_string(),
+                    label: "high".to_string(),
+                    fixed_text: fixed.iter().map(|f| f.to_string()).collect(),
+                    release_fixes: (releases.iter())
+                        .filter_map(|(v, fix)| {
+                            fix.map(|fix| v1::ReleaseFix {
+                                version_text: v.to_string(),
+                                first_fixed_text: fix.map(str::to_string),
+                            })
+                        })
+                        .collect(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .collect();
+        let page = drawn(&v1::Vulnerabilities {
+            totals: Some(totals(1)),
+            affected: Some(v1::AffectedPackages {
+                total: packages.len() as u64,
+                items,
+            }),
+            ..Default::default()
+        });
+        let rows: Vec<&str> = page.split("<details class=\"fr vr").skip(1).collect();
+        assert_eq!(rows.len(), 1, "{page}");
+        rows[0].to_string()
+    }
+
+    /// A name as the page draws it.
+    fn html(n: &str) -> String {
+        Name::given(n).html()
+    }
+
+    #[test]
+    fn a_release_above_every_fix_the_record_names_says_no_fix_named_above_it_and_never_fixed_in() {
+        let row = row_of(&[("lantern", &[("3.2.0", Some(None))])], &["3.1.2"]);
+        let said = format!(" · no fix named above {}</span></li>", html("3.2.0"));
+        assert!(row.contains(&said), "{row}");
+        assert!(!row.to_lowercase().contains("fixed in"), "{row}");
+    }
+
+    #[test]
+    fn with_no_first_fix_known_a_row_lists_the_fixes_the_record_names_and_never_says_fixed_in() {
+        let row = row_of(&[("lantern", &[("3.1.1", None)])], &["3.0.1", "3.1.2"]);
+        let said = format!(
+            " · fixes the record names: {}, {}</span></li>",
+            html("3.0.1"),
+            html("3.1.2")
+        );
+        assert!(row.contains(&said), "{row}");
+        assert!(!row.to_lowercase().contains("fixed in"), "{row}");
+        // Where the record names none, nothing is said of a fix.
+        let row = row_of(&[("lantern", &[("3.1.1", None)])], &[]);
+        assert!(!row.contains("fixes the record names"), "{row}");
+        assert!(!row.to_lowercase().contains("fixed in"), "{row}");
+    }
+
+    #[test]
+    fn a_lower_release_the_record_names_is_never_shown_as_the_fix_of_a_higher_one() {
+        // The record names 6.0.7 and 7.1.0: the first fix of 7.0.6 is 7.1.0, of 6.0.0 it is 6.0.7.
+        let fixed = ["6.0.7", "7.1.0"];
+        let row = row_of(&[("lantern", &[("7.0.6", Some(Some("7.1.0")))])], &fixed);
+        assert!(!row.contains("6.0.7"), "{row}");
+        assert!(row.contains(&format!(
+            "· fixed in <span class=\"mono\">{}",
+            html("7.1.0")
+        )));
+        let row = row_of(
+            &[
+                ("lantern", &[("7.0.6", Some(Some("7.1.0")))]),
+                ("wick", &[("6.0.0", Some(Some("6.0.7")))]),
+            ],
+            &fixed,
+        );
+        assert!(!row.contains("<dt>Fixed in"), "{row}");
+        for (package, release, fix) in [("lantern", "7.0.6", "7.1.0"), ("wick", "6.0.0", "6.0.7")] {
+            let line = format!(
+                "{} {} · fixed in {}</span></li>",
+                html(package),
+                html(release),
+                html(fix)
+            );
+            assert!(row.contains(&line), "{line}: {row}");
+        }
+    }
+
+    #[test]
+    fn of_several_releases_each_says_its_own_fix_those_with_none_named_above_them_first() {
+        let row = row_of(
+            &[(
+                "lantern",
+                &[
+                    ("0.5.0", Some(Some("1.0.0"))),
+                    ("2.1.0", Some(None)),
+                    ("1.5.0", None),
+                ],
+            )],
+            &["1.0.0"],
+        );
+        let said = format!(
+            " · {} with no fix named above it, {} with its fix not known, {} fixed in {}</span></li>",
+            html("2.1.0"),
+            html("1.5.0"),
+            html("0.5.0"),
+            html("1.0.0")
+        );
+        assert!(row.contains(&said), "{row}");
+        assert!(!row.contains("<span class=\"t2\">· fixed in"), "{row}");
     }
 
     /// No false calm: a row says its record once, so entries share a row only where all it says

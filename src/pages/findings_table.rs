@@ -983,9 +983,19 @@ fn evidence(
             // Each record's words under its source and its id, so two records keep theirs apart.
             for r in &p.records {
                 facts.push(("Record", named(&r.id_text)));
-                if !r.fixed_text.is_empty() {
+                // Each release with its own first fix, as `immunity finding <id>` says it. Every
+                // fix the record names only where no release's first fix is known, and never as
+                // the fix of a release, since one of them may be below it.
+                if r.release_fixes.is_empty() && !r.fixed_text.is_empty() {
                     let fixed = super::names(&r.fixed_text);
-                    facts.push(("Fixed in", format!("<span class=\"mono\">{fixed}</span>")));
+                    facts.push((
+                        "Fixes named",
+                        format!("<span class=\"mono\">{fixed}</span>"),
+                    ));
+                }
+                for fix in &r.release_fixes {
+                    let said = crate::finding_text::release_fix_said(fix, named);
+                    facts.push(("Fixed in", said));
                 }
                 voices.push(Voice {
                     name: format!("{} · {}", esc(&r.source), Name::given(&r.id_text).html()),

@@ -766,17 +766,26 @@ fn package_lines(s: &Screen, f: &v1::Finding, p: &v1::VulnerablePackage) -> Vec<
         }
         for (n, f) in r.release_fixes.iter().enumerate() {
             let label = if n == 0 { "Fixed in" } else { "" };
-            let release = Name::given(&f.version_text).quoted();
-            out.extend(match &f.first_fixed_text {
-                Some(fix) => {
-                    let own = format!("{} for {release}", Name::given(fix).quoted());
-                    e(label, &[(&own, GREEN)])
-                }
-                None => e(label, &[(&format!("no fix named above {release}"), PLAIN)]),
-            });
+            let style = if f.first_fixed_text.is_some() {
+                GREEN
+            } else {
+                PLAIN
+            };
+            let said = release_fix_said(f, |s| Name::given(s).quoted());
+            out.extend(e(label, &[(&said, style)]));
         }
     }
     out
+}
+
+/// One release's first fix in words, each name as `name` gives it: the fix for the release, or
+/// that the record names no fix above it.
+pub(crate) fn release_fix_said(f: &v1::ReleaseFix, name: impl Fn(&str) -> String) -> String {
+    let release = name(&f.version_text);
+    match &f.first_fixed_text {
+        Some(fix) => format!("{} for {release}", name(fix)),
+        None => format!("no fix named above {release}"),
+    }
 }
 
 /// The evidence of a published rule's finding: the rule by its own title with its name dim, its

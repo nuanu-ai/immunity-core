@@ -413,21 +413,83 @@ fn a_digest_that_changed_is_read_from_the_latest_change_of_the_digest() {
 }
 
 #[test]
-fn a_record_says_what_fixes_it_only_when_its_source_names_a_release() {
-    let package = |fixed: &[&str]| {
+fn a_record_gives_each_release_its_own_first_fix_and_the_fixes_it_names_only_when_none_is_known() {
+    let package = |fixed: &[&str], own: &[(&str, Option<&str>)]| {
         let body = v1::evidence::Body::VulnerablePackage(v1::VulnerablePackage {
             records: vec![v1::PackageRecord {
                 id_text: "GHSA-a".to_string(),
                 fixed_text: fixed.iter().map(|s| s.to_string()).collect(),
+                release_fixes: (own.iter())
+                    .map(|(v, fix)| v1::ReleaseFix {
+                        version_text: v.to_string(),
+                        first_fixed_text: fix.map(str::to_string),
+                    })
+                    .collect(),
                 ..Default::default()
             }],
             ..Default::default()
         });
-        facts_under(&with_evidence(body, Vec::new()), "Fixed in")
+        let f = with_evidence(body, Vec::new());
+        (facts_under(&f, "Fixed in"), facts_under(&f, "Fixes named"))
     };
-    assert_eq!(package(&[]), Vec::<String>::new());
-    let fixed = package(&["1.0.1"]);
-    assert!(fixed.len() == 1 && fixed[0].contains("1.0.1"), "{fixed:?}");
+    let none = Vec::<String>::new();
+    // The record names no fix and no release's first fix is known: nothing of a fix.
+    assert_eq!(package(&[], &[]), (none.clone(), none.clone()));
+    // No release's first fix known, as in evidence kept by a core before 1.60.0: every fix the
+    // record names, and never as the fix of the release.
+    let all = format!(
+        "<span class=\"mono\">{}</span>",
+        super::super::names(&s(&["1.0.0", "2.0.1"]))
+    );
+    assert_eq!(package(&["1.0.0", "2.0.1"], &[]), (none.clone(), vec![all]));
+    // One fact a release, in the order the evidence gives them, in the words of the text.
+    assert_eq!(
+        package(&["1.0.0"], &[("0.5.0", Some("1.0.0")), ("2.1.0", None)]),
+        (
+            vec![
+                format!("{} for {}", named("1.0.0"), named("0.5.0")),
+                format!("no fix named above {}", named("2.1.0")),
+            ],
+            none
+        )
+    );
+}
+
+#[test]
+fn a_lower_release_the_record_names_is_never_shown_as_the_fix_of_a_higher_one() {
+    // The record names 6.0.7 and 7.1.0; the project declares 7.0.6, whose first fix is 7.1.0.
+    let body = v1::evidence::Body::VulnerablePackage(v1::VulnerablePackage {
+        package_text: Some("lantern".to_string()),
+        releases: vec![v1::PackageRelease {
+            version_text: "7.0.6".to_string(),
+            ..Default::default()
+        }],
+        records: vec![v1::PackageRecord {
+            id_text: "GHSA-a".to_string(),
+            fixed_text: s(&["6.0.7", "7.1.0"]),
+            release_fixes: vec![v1::ReleaseFix {
+                version_text: "7.0.6".to_string(),
+                first_fixed_text: Some("7.1.0".to_string()),
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let facts = facts_of(&with_evidence(body, Vec::new()));
+    assert!(facts.iter().all(|(_, v)| !v.contains("6.0.7")), "{facts:?}");
+    let fixed: Vec<&String> = (facts.iter())
+        .filter(|(k, _)| *k == "Fixed in")
+        .map(|(_, v)| v)
+        .collect();
+    assert_eq!(
+        fixed,
+        [&format!("{} for {}", named("7.1.0"), named("7.0.6"))]
+    );
+}
+
+/// Names as owned strings.
+fn s(all: &[&str]) -> Vec<String> {
+    all.iter().map(|n| n.to_string()).collect()
 }
 
 #[test]
