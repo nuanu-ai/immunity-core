@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use crate::store::{Cause, Gap, Lack};
 
-pub const READER: &str = "watched-places";
+pub const READER: &str = crate::store::WATCHED_READER;
 pub const BASIS: &str = "observed";
 /// The kind of the reading of one file's content, scoped to the file.
 pub const CONTENT: &str = "content of a watched file";

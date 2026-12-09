@@ -1228,7 +1228,7 @@ pub(crate) fn all_with(
     now: i64,
     preloaded_affecting: Option<&[crate::vulnerabilities::Affecting]>,
 ) -> rusqlite::Result<Vec<Found>> {
-    let this = This::of(conn, this_machine(conn)?)?;
+    let this = This::of(conn, crate::store::this_machine(conn)?)?;
     let checkouts = crate::baseline::past_checkouts(conn)?;
     let mut component_checkouts: std::collections::HashMap<String, Option<String>> =
         Default::default();
@@ -1932,16 +1932,6 @@ pub struct Answered {
     pub until: Option<i64>,
     /// It hides the finding now.
     pub in_force: bool,
-}
-
-/// The machine the latest run ran on: the scope of its resolver reading.
-fn this_machine(conn: &Connection) -> rusqlite::Result<Option<String>> {
-    conn.query_row(
-        "SELECT scope FROM coverage WHERE reader = ?1 ORDER BY id DESC LIMIT 1",
-        [crate::resolver::READER],
-        |r| r.get(0),
-    )
-    .optional()
 }
 
 /// This Mac as a place names it: its id in the store, and its name now where the store
@@ -3011,6 +3001,62 @@ mod tests {
         assert_eq!(named("machine:mac"), Some("mac-2".to_string()));
         assert_eq!(named("machine:other"), None);
         assert!(This::of(&conn, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn findings_place_things_from_the_one_answer_to_which_machine_this_mac_is() {
+        // Findings take this Mac from `store::this_machine`, as every other answer does: from
+        // a watcher's readings in a store no full run wrote yet, and from the id and the name
+        // the store keeps once one did.
+        let dir = crate::common::Scratch::new("findings-this-machine");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let (mac, server, blog) = (
+            "machine:mac",
+            "file:machine:web-1/.zshrc",
+            "container:machine:mac/blog",
+        );
+        let at = 1_791_000_000;
+        let read = |conn: &mut Connection, reader: &str, kind: &str| {
+            let tx = conn.transaction().unwrap();
+            let r = crate::store::Reading {
+                reader,
+                scope: mac,
+                kind,
+                run_id: "run",
+                at,
+                observed_at: at,
+            };
+            crate::store::put_coverage(&tx, &r, "full", None, &Default::default()).unwrap();
+            tx.commit().unwrap();
+        };
+        {
+            let tx = conn.transaction().unwrap();
+            for about in [mac, server, blog] {
+                crate::store::put_entity(&tx, about).unwrap();
+            }
+            for about in [server, blog] {
+                super::occur(&tx, "watched.authentication", about, "changed", "run", at).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let place = |conn: &Connection, about: &str| {
+            let found = super::all(conn, at).unwrap();
+            found.into_iter().find(|f| f.about == about).unwrap().place
+        };
+        read(
+            &mut conn,
+            crate::watched::READER,
+            crate::watched::PROFILE_KIND,
+        );
+        assert_eq!(place(&conn, server), "web-1: ~/.zshrc");
+        read(&mut conn, crate::resolver::READER, crate::resolver::KIND);
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('machine', ?1), ('machine_name', 'mac-2')",
+            [mac],
+        )
+        .unwrap();
+        assert_eq!(place(&conn, blog), "blog on mac-2");
+        assert_eq!(place(&conn, server), "web-1: ~/.zshrc");
     }
 
     #[test]
