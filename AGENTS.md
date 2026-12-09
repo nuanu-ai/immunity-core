@@ -62,5 +62,5 @@ One question decides: does it widen what published detection rules can be evalua
 - Commit messages follow Conventional Commits and are written in English.
 - `Cargo.lock` is committed.
 - A new file is at most 2,000 lines, the most one read of a file shows an agent. A file on the list in `scripts/lint.sh` is longer already and is split when it is next reworked; the list only shrinks.
-- A change that a person, their agent or a program built on the commands would notice gets a line in `CHANGELOG.md` under Unreleased, in the pull request that makes it.
+- A change that a person, their agent or a program built on the commands would notice gets a line in `CHANGELOG.md` under Unreleased, in the pull request that makes it. Two changes that each add a line there merge with both lines kept (`.gitattributes`). Two changes that reword the same line both keep their wording, so the diff of a merge is read for a doubled entry.
 - Never put anything real from your own Mac into the repository: paths, host names, addresses, command lines. Examples and fixtures are invented.

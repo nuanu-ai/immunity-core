@@ -1,2 +1,6 @@
 # Empty final TSV fields are part of the recorded results.
 docs/atomic/*.tsv whitespace=-blank-at-eol
+
+# Two changes that each add a line to the changelog keep both lines when one is merged into the
+# other, with no conflict. Git applies this in a local merge; GitHub's page does not.
+CHANGELOG.md merge=union
