@@ -458,7 +458,8 @@ fn files_of_two_runs_earlier_collector_files_and_clock_setback_files_are_never_j
     let split = plain(2);
     let (head, tail) = split.split_at(50);
 
-    // 1. Two different runs: never joined -> 2 unreadable, 1 lost, byte tally still exact.
+    // 1. Two different runs: never joined -> 2 unreadable, 1 unknown gap (restart at the new run,
+    // so seq 3 is not compared across runs), byte tally still exact.
     {
         let root = installed("join-two-runs");
         let (f0, f1) = (run_file(0, 0), run_file(1, 1));
@@ -472,8 +473,13 @@ fn files_of_two_runs_earlier_collector_files_and_clock_setback_files_are_never_j
         assert_eq!(bytes, (first.len() + second.len()) as u64);
         let l = level(&conn, NOW).unwrap().unwrap();
         assert_eq!(
-            (l.last_day.starts, l.last_day.lost, l.last_day.unreadable),
-            (2, 1, 2)
+            (
+                l.last_day.starts,
+                l.last_day.lost,
+                l.last_day.unknown_gaps,
+                l.last_day.unreadable
+            ),
+            (2, 0, 1, 2)
         );
         let ino0 = std::fs::metadata(root.join(LOG).join(&f0)).unwrap().ino();
         assert!(matches!(

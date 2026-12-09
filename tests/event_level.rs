@@ -5575,7 +5575,10 @@ fn what_the_collector_keeps_is_told_by_what_its_lines_carry_and_never_by_a_recor
             json!([])
         )
     );
-    assert_eq!(words, "Event level: on, 2 program starts in the last day.");
+    assert_eq!(
+        words,
+        "Event level: on, 2 program starts in the last day. The collector restarted once; program starts in that moment were not seen."
+    );
     // A file event that gives its program's start time and signer: both arrive, from the
     // later of the two kinds' first lines that gave them.
     dir.append(

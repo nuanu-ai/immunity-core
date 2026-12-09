@@ -2436,6 +2436,7 @@ impl Reader {
         let rules = self.rules;
         let Reader {
             root,
+            base,
             left,
             batch,
             parents,
@@ -2446,12 +2447,15 @@ impl Reader {
         let Some(k) = listed.iter().position(|f| f.name == name) else {
             return Ok(false);
         };
+        let run = listed[k].key.run;
+        let new_run = !(run_read(&left.files, run) || run_read(&base.files, run));
         let mut into = Into {
             root,
             batch,
             seq: sequences,
             window: rules.window(),
-            run: listed[k].key.run,
+            run,
+            new_run,
             inode: 0,
             last_seq: &mut left.last_seq,
             file_seq: &mut left.file_seq,
@@ -3833,6 +3837,9 @@ struct Into<'a> {
     seq: &'a mut crate::sequences::State,
     window: Option<i64>,
     run: u64,
+    /// No line of this file's run has been read yet (`run_read`): cleared once the first line
+    /// read in the file crosses into the run (`cross_run`).
+    new_run: bool,
     /// The inode of the file being read, as opened.
     inode: u64,
     last_seq: &'a mut Option<u64>,
@@ -3885,9 +3892,32 @@ impl Into<'_> {
         self.parents.place(p.files, p.k, from, &mut walk)
     }
 
+    /// At the first line read of a run of the filter, counts one restart for every kind holding
+    /// a last number and forgets every held number and pending marker: a new run of the filter
+    /// is a new `eslogger`, numbered from its start again, and what passed between the two runs
+    /// was not seen, whatever the numbers say.
+    fn cross_run(&mut self) {
+        if !self.new_run {
+            return;
+        }
+        self.new_run = false;
+        if self.last_seq.take().is_some() {
+            self.batch.tally.unknown_gaps += 1;
+        }
+        let mut had_file = false;
+        for s in self.file_seq.iter_mut() {
+            had_file |= s.take().is_some();
+        }
+        if had_file {
+            self.batch.file_tally.unknown_gaps += 1;
+        }
+        *self.pending = 0;
+    }
+
     /// A line was lost before its head was read: a shadow of the sequences opens at the next
     /// time read (`sequences::State::lost`).
     fn lost_line(&mut self) {
+        self.cross_run();
         if self.window.is_some() {
             self.seq.lost();
         }
@@ -4199,6 +4229,22 @@ fn same_run(a: Key, b: Key) -> bool {
     a.run != 0 && a.run == b.run
 }
 
+/// Whether a line of `run` of the collector's filter has been read: some log file of that run in
+/// `files` is still present with bytes read (`offset > 0`). The first line read of a run that
+/// has none is where the reader crosses into the run (`Into::cross_run`), so each run is crossed
+/// into once, whatever order the names of two runs sort in: after a clock set back or a
+/// downgrade the file being written sorts before one read earlier, and comparing with the
+/// newest name held would cross at every reading. Once every file read of a run has left, a
+/// further file of it is crossed into again: a loss of unknown size where none may have been,
+/// never a missed one.
+fn run_read(files: &BTreeMap<String, FileAt>, run: u64) -> bool {
+    files
+        .iter()
+        .filter(|(_, at)| !at.gone && at.offset > 0)
+        .filter_map(|(name, _)| key_of(name))
+        .any(|k| k.run == run)
+}
+
 /// The next log file in the order files are written when it belongs to the same run as `files[k]`
 /// and was written at or after it (`next.mtime >= f.mtime`): a line cut at the end of `files[k]`
 /// continues at the start of this file.
@@ -4223,7 +4269,9 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
     if let Some(w) = into.window {
         into.seq.begin(w, into.run, &crate::sequences::facts(bytes));
     }
-    match line(bytes).map_err(Stop::Schema)? {
+    let parsed = line(bytes).map_err(Stop::Schema)?;
+    into.cross_run();
+    match parsed {
         Line::Exec {
             seq,
             version: v,
@@ -7350,6 +7398,7 @@ mod tests {
     mod batch;
     mod evidence;
     mod join;
+    mod run_boundary;
     mod sequences;
     mod steps;
 
