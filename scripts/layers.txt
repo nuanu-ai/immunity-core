@@ -29,7 +29,7 @@ layer readers: traces watched worktrees
 layer rules: events findings parents sequences sigma verdict vulnerabilities
 
 # What a command answers, as messages of the contract, read back from the store.
-layer answers: answer beyond covered fault finding_answer headline known matches owner status
+layer answers: answer beyond covered fault finding_answer headline known matches owner status watcher
 
 # The text and the pages for a person.
 layer text: after_run answers_text finding_text happens lists not_read_here overview pages text
@@ -45,15 +45,12 @@ up answer text 1
 up covered main 1
 up covered pages 1
 up covered project 2
-up covered watch 2
 up events service 1
 up events status 1
-up events watch 2
 up findings covered 1
 up findings known 3
 up headline lists 3
 up headline overview 4
-up headline watch 14
 up integrity events 1
 up integrity findings 2
 up integrity known 2
@@ -63,15 +60,11 @@ up known text 1
 up look main 3
 up matches lists 1
 up matches main 7
-up matches watch 3
 up osv background 1
 up outcome answer 1
 up outcome main 2
-up outcome watch 1
 up overview main 1
-up overview watch 19
 up owner machine 2
-up pages watch 1
 up plist watched 1
 up processes findings 2
 up resolver servers 2
@@ -83,7 +76,6 @@ up sigma matches 2
 up status main 5
 up status service 2
 up status view 1
-up status watch 7
 up store agent_folders 1
 up store autorun 1
 up store baseline 5

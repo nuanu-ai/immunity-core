@@ -738,7 +738,7 @@ pub struct State {
         Option<String>,
     )>,
     /// The one reading of the watcher's lock file that the answer rests on.
-    pub watcher: crate::watch::Lock,
+    pub watcher: crate::watcher::Lock,
     /// The machine groups (`store::machine_groups`), when already read for `summary`, reused by
     /// `view`.
     pub(crate) groups: Option<Vec<Vec<String>>>,
@@ -792,13 +792,13 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
     // Watched live while a watcher runs and its latest reading, sample and look at what to
     // watch did not fail, by one reading of its lock file. A failed reading of the event level
     // stands for program starts alone, which are then not claimed as seen.
-    let watcher = crate::watch::Lock::read(home);
-    let failed = crate::watch::failures(conn, &watcher)?;
-    let events_failed = failed.iter().any(|f| f.what == crate::watch::EVENTS);
-    let full_check_failed = failed.iter().any(|f| f.what == crate::watch::FULL_CHECK);
+    let watcher = crate::watcher::Lock::read(home);
+    let failed = crate::watcher::failures(conn, &watcher)?;
+    let events_failed = failed.iter().any(|f| f.what == crate::watcher::EVENTS);
+    let full_check_failed = failed.iter().any(|f| f.what == crate::watcher::FULL_CHECK);
     let mut this_mac =
         crate::covered::this_mac_with(conn, &coverage, &lost, Some(&files), watcher.live(&failed))?;
-    let event_level = crate::events::served(conn, &failed, now)?;
+    let event_level = crate::events::served(conn, crate::watcher::events_failed(&failed), now)?;
     let evaluator = match event_level
         .as_ref()
         .filter(|l| l.state != crate::events::NOT_INSTALLED)
@@ -1042,7 +1042,7 @@ pub fn message(
     // The state's one reading of the watcher's lock file; without a store, a reading of its own.
     let watcher = match state {
         Some(st) => &st.watcher,
-        None => &crate::watch::Lock::read(&crate::home(path)),
+        None => &crate::watcher::Lock::read(&crate::home(path)),
     };
     let mut out = v1::Status {
         format: CONTRACT_FORMAT,
@@ -1057,7 +1057,7 @@ pub fn message(
             ))
             .collect(),
         rules: Some(rules_now(state.and_then(|s| s.event_level.as_ref()))),
-        watching: crate::watch::watcher(watcher, conn)?,
+        watching: crate::watcher::watcher(watcher, conn)?,
         answers_note: findings::ANSWERS_NOTE.to_string(),
         login_job_installed: login_job_installed(path),
         watcher_restarting_since_at: watcher.restarting_since(now),
