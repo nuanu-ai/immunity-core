@@ -518,7 +518,7 @@ pub fn watch(args: &WatchArgs) -> ExitCode {
         "format": status::FORMAT,
         "event": "watching",
         "places": w.paths.len(),
-        "at": crate::view::iso(started),
+        "at": crate::figures::iso(started),
         "cannot_see": CANNOT_SEE,
     });
     if !emit(&watching) || problems.iter().any(|p| !emit(p)) {
@@ -550,7 +550,7 @@ fn emit(line: &Value) -> bool {
 fn line(event: &str, mut fields: Value) -> Value {
     fields["format"] = json!(status::FORMAT);
     fields["event"] = json!(event);
-    fields["at"] = json!(crate::view::iso(crate::now_secs()));
+    fields["at"] = json!(crate::figures::iso(crate::now_secs()));
     fields
 }
 
@@ -567,7 +567,7 @@ fn starts_line(read: &crate::evaluator::Read) -> Value {
     json!({
         "state": crate::happens::known(Some(l)),
         "starts": read.starts,
-        "read_at": crate::view::iso(l.read_at),
+        "read_at": crate::figures::iso(l.read_at),
         "program_starts_last_day": l.last_day.starts,
         "program_starts_by_minute": crate::events::minutes(&l.starts_by_minute),
         "in_words": { "state": words["state"], "caveats": words["caveats"] },
@@ -2208,7 +2208,7 @@ fn unwatched_said(detail: &str) -> Option<String> {
     };
     Some(format!(
         "{} not watched live: {}{more}",
-        crate::view::plural(count, "place", "places"),
+        crate::figures::plural(count, "place", "places"),
         named.join("; ")
     ))
 }
@@ -2652,7 +2652,7 @@ pub fn failures(conn: &Connection, lock: &Lock) -> rusqlite::Result<Vec<Failure>
             *at,
             format!(
                 "the watcher has waited for the run lock since {}, longer than a full check may take ({} minutes), so no reading has taken place since",
-                crate::view::utc(*at),
+                crate::figures::utc(*at),
                 crate::background::LIMIT.as_secs() / 60
             ),
         )),

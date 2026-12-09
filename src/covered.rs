@@ -958,7 +958,7 @@ impl Uncovered {
     fn fill(&self, words: &str) -> String {
         let date = self
             .since
-            .map_or("the first check".to_string(), crate::view::utc);
+            .map_or("the first check".to_string(), crate::figures::utc);
         let reasons = self.reasons.join("; ");
         let what = listed(&self.what);
         let mut chars = what.chars();

@@ -4,6 +4,7 @@
 
 use super::{COPY, NOT_READ, grouped, not_read};
 use crate::contract::v1;
+use crate::figures;
 use crate::overview::Of;
 use crate::secrets::Name;
 use crate::view::{self, Out, esc};
@@ -111,7 +112,7 @@ pub(super) fn state(out: &mut String, r: &v1::Status, now: i64) -> Out {
     // the headline, followed by this Mac's name now, which can differ from the one in its id.
     let mut parts: Vec<String> = Vec::new();
     if matches!(headline, Ok(H::NeedsALook)) && grouped_total != total {
-        parts.push(view::counted(total as i64, "finding", "findings"));
+        parts.push(figures::counted(total as i64, "finding", "findings"));
     }
     parts.extend(m.name_text.iter().map(|n| Name::given(n).html()));
     parts.extend(why);

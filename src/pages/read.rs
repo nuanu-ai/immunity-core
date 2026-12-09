@@ -10,7 +10,8 @@ use super::{
 };
 use crate::contract::v1;
 use crate::covered::{self, Count};
-use crate::view::{self, DETAILS, Out, counted, esc};
+use crate::figures::counted;
+use crate::view::{self, DETAILS, Out, esc};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
@@ -561,6 +562,7 @@ mod tests {
     use super::super::tests::{real_size, section_of};
     use super::*;
     use crate::covered::YOU;
+    use crate::figures;
 
     /// The state and the last read of the row of what is read whose kind starts with `what`, as
     /// a row is drawn, folded or not.
@@ -1392,7 +1394,7 @@ mod tests {
                 "{i}: {out}"
             );
         }
-        let whole = format!("datetime=\"{}\"", view::iso(now - 86_400));
+        let whole = format!("datetime=\"{}\"", figures::iso(now - 86_400));
         assert_eq!(out.matches(&whole).count(), times.len(), "{out}");
         assert!(!out.contains("<wbr") && !out.contains("<br"), "{out}");
         let head = view::head("");

@@ -26,6 +26,7 @@ mod covered;
 mod evaluator;
 mod events;
 mod fault;
+mod figures;
 mod finding_answer;
 mod finding_text;
 mod findings;
@@ -2965,7 +2966,7 @@ fn last_reading(dir: &Path, names: &[&str]) -> (String, bool) {
         return (
             format!(
                 "read, taken {}",
-                at.map_or("at an unknown time".to_string(), view::utc)
+                at.map_or("at an unknown time".to_string(), figures::utc)
             ),
             true,
         );
@@ -3656,7 +3657,7 @@ fn visit_note(name: &str, last: Option<i64>, f: &servers::Failure) -> String {
         known::whole(name),
         last.map_or("was never read".to_string(), |t| format!(
             "was last read {}",
-            view::utc(t)
+            figures::utc(t)
         )),
         sweep::failed_visit(f.at, &f.reason)
     )
@@ -6277,7 +6278,7 @@ fn feed_clause(s: &osv::State, run_id: &str) -> String {
     let Some((_, _, outcome, reason)) = &s.latest else {
         return format!("{ecosystem} never read");
     };
-    let since = view::utc_or(s.changed_at.or(s.good_at), "an unknown time");
+    let since = figures::utc_or(s.changed_at.or(s.good_at), "an unknown time");
     let said = match outcome.as_str() {
         "failed" => {
             // What the download said: cut on its own, as every source's text in the run's line.
@@ -6285,7 +6286,7 @@ fn feed_clause(s: &osv::State, run_id: &str) -> String {
             match s.good_at {
                 Some(at) => format!(
                     "{ecosystem} not read: {reason}; the {held}, read {}, are kept",
-                    view::utc(at)
+                    figures::utc(at)
                 ),
                 None => format!("{ecosystem} not read: {reason}; nothing of it is known yet"),
             }
@@ -6370,7 +6371,7 @@ fn catalogue_sentence(c: Option<&status::Catalogue>, compared: &[&str]) -> Strin
             "CISA catalogue not read: {}; what is new is unknown, and the {} it held at its last reading, {}, are {judged}.",
             secrets::said(reason),
             held(*total),
-            view::utc(*at)
+            figures::utc(*at)
         ),
         Catalogue::Failed {
             reason, last: None, ..

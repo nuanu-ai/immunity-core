@@ -13,8 +13,9 @@
 use super::masthead::GLYPH_FOLDER_GONE;
 use super::{COPY, capital};
 use crate::contract::v1;
+use crate::figures::counted;
 use crate::secrets::{Name, Said};
-use crate::view::{self, Answers, counted, esc};
+use crate::view::{self, Answers, esc};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt::Write;

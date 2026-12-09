@@ -1575,6 +1575,7 @@ pub fn answered(f: &v1::Finding, s: &Screen) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::figures;
     use crate::screen::test_v1::{
         self, MARK, NOW, assert_lines_fit, assert_styles_own, finding_ref, pkg_record, release,
         rule, screens,
@@ -2047,7 +2048,7 @@ mod tests {
         let pipe = texts(&Screen::pipe(), "odd").concat();
         let shown = "~/dev/design-tokens/odd/.mcp.json#/mcpServers/helper";
         assert!(pipe.contains(shown), "{pipe}");
-        assert!(pipe.contains(&view::utc(NOW - 7200)), "{pipe}");
+        assert!(pipe.contains(&figures::utc(NOW - 7200)), "{pipe}");
         assert!(!pipe.contains(" ago"), "{pipe}");
         let terminal = texts(&Screen::terminal(40, false), "odd").concat();
         assert!(!terminal.contains(shown), "{terminal}");
@@ -2117,8 +2118,8 @@ mod tests {
             [
                 format!(
                     "    Written      by the event log since {}; it reaches back only to {}; 1 writer not listed",
-                    view::utc(NOW - 7_200),
-                    view::utc(NOW - 3_600)
+                    figures::utc(NOW - 7_200),
+                    figures::utc(NOW - 3_600)
                 ),
                 "    By           1,200 created or renamed: \"/opt/homebrew/bin/node\" (\"node\")".to_string(),
                 "                 0 created or renamed, 7 came with a folder it renamed into place: \"/bin/mv\" (part of macOS), not the application's team".to_string(),
@@ -2136,7 +2137,7 @@ mod tests {
             written_lines(&s, Some(&calm), NOW).join("\n"),
             format!(
                 "    Written      by the event log since {}\n    No writer    3 no record names",
-                view::utc(NOW - 60)
+                figures::utc(NOW - 60)
             )
         );
         let empty = v1::FilesWritten {
@@ -2156,7 +2157,7 @@ mod tests {
             written_lines(&s, Some(&outside), NOW).join("\n"),
             format!(
                 "    Written      by the event log since {}\n    No writer    2 came with a folder renamed in from outside",
-                view::utc(NOW - 60)
+                figures::utc(NOW - 60)
             )
         );
         assert_eq!(
@@ -2595,7 +2596,7 @@ mod tests {
             lines[0],
             format!(
                 "✓ Marked f1e26d7c725 expected until {}",
-                view::utc(NOW + 14 * 86_400)
+                figures::utc(NOW + 14 * 86_400)
             )
         );
         assert!(
@@ -3024,20 +3025,23 @@ mod tests {
         assert!(
             text.contains(&format!(
                 "    Program start, the one that raised the finding · {}\n",
-                view::utc(NOW - 600)
+                figures::utc(NOW - 600)
             )),
             "{text}"
         );
         // An event alone keeps its own time.
         assert!(
-            text.contains(&format!("    Program start · {}\n", view::utc(NOW - 601))),
+            text.contains(&format!(
+                "    Program start · {}\n",
+                figures::utc(NOW - 601)
+            )),
             "{text}"
         );
         assert!(
             text.contains(&format!(
                 "    File event · 2 times, first {}, last {}\n",
-                view::utc(NOW - 602),
-                view::utc(NOW - 601)
+                figures::utc(NOW - 602),
+                figures::utc(NOW - 601)
             )),
             "{text}"
         );
@@ -3048,8 +3052,8 @@ mod tests {
         assert!(
             text.contains(&format!(
                 "    Program start · 5 times, first {}, last {}\n",
-                view::utc(NOW - 840),
-                view::utc(NOW - 600)
+                figures::utc(NOW - 840),
+                figures::utc(NOW - 600)
             )),
             "{text}"
         );

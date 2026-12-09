@@ -1921,7 +1921,7 @@ impl Rules {
 
 /// How many times, as a number with its thousands separated.
 pub fn times(n: i64) -> String {
-    crate::view::counted(n, "time", "times")
+    crate::figures::counted(n, "time", "times")
 }
 
 /// The rules as they are read, with the texts each layout's rules need.

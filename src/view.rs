@@ -237,19 +237,6 @@ pub fn head(title: &str) -> String {
     )
 }
 
-/// `15,617 components`.
-pub fn counted(n: i64, one: &str, many: &str) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    format!("{out} {}", if n == 1 { one } else { many })
-}
-
 /// Who gave an answer, as the owner reads it after the answer.
 pub fn given_by(via: crate::findings::Via) -> &'static str {
     match via {
@@ -293,77 +280,20 @@ pub fn shown(s: &str) -> String {
     out
 }
 
-/// UTC seconds as `YYYY-MM-DD HH:MM UTC`.
-pub fn utc(secs: i64) -> String {
-    let (date, rest) = civil(secs);
-    format!("{date} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60)
-}
-
-/// UTC seconds as ISO 8601 in UTC, `YYYY-MM-DDTHH:MM:SSZ`, for the machine-readable form.
-pub fn iso(secs: i64) -> String {
-    let (date, rest) = civil(secs);
-    format!(
-        "{date}T{:02}:{:02}:{:02}Z",
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
-}
-/// The date `YYYY-MM-DD` and the seconds into that day, from the civil-from-days algorithm.
-fn civil(secs: i64) -> (String, i64) {
-    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (format!("{year:04}-{month:02}-{day:02}"), rest)
-}
-
-/// The date `YYYY-MM-DD` and the time `HH:MM` of UTC seconds in the Mac's own time zone, as
-/// macOS converts them (`localtime_r`, which reads the zone the system or `TZ` names). Turning
-/// a time into a zone's is someone else's logic, with its rules of summer time; it is not
-/// written here. `None` when the system cannot convert it.
-pub fn local(secs: i64) -> Option<(String, String)> {
-    let t: libc::time_t = secs;
-    // SAFETY: `localtime_r` writes only into `tm`, which lives through the call, and reads `t`.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
-        return None;
-    }
-    Some((
-        format!(
-            "{:04}-{:02}-{:02}",
-            i64::from(tm.tm_year) + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday
-        ),
-        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min),
-    ))
-}
-
 /// A time as the person's pages show it: in the Mac's time zone, the time alone on the day of
 /// `now` and the date with it on any other, with the time in UTC as its tooltip and its machine
 /// form in `datetime`. Only digits and fixed words: nothing from the Mac enters it.
 pub fn when(secs: i64, now: i64) -> String {
-    let shown = match (local(secs), local(now)) {
+    let shown = match (crate::figures::local(secs), crate::figures::local(now)) {
         (Some((day, time)), Some((today, _))) if day == today => time,
         (Some((day, time)), _) => format!("{day} {time}"),
-        (None, _) => utc(secs),
+        (None, _) => crate::figures::utc(secs),
     };
     format!(
         "<time datetime=\"{}\" title=\"{}\">{shown}</time>",
-        iso(secs),
-        utc(secs)
+        crate::figures::iso(secs),
+        crate::figures::utc(secs)
     )
-}
-
-pub fn utc_or(secs: Option<i64>, missing: &str) -> String {
-    secs.map(utc).unwrap_or_else(|| missing.to_string())
 }
 
 /// Place, ecosystem and name from `component:<place>/<ecosystem>/<name>`. The place is
@@ -449,10 +379,6 @@ pub(crate) fn badge(out: &mut String, completeness: &str, note: Option<&str>) ->
         esc(completeness_label(completeness, note))
     )?;
     Ok(())
-}
-
-pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
-    counted(i64::try_from(n).unwrap_or(i64::MAX), one, many)
 }
 
 const HEAD: &str = r#"<!doctype html>
@@ -1002,7 +928,7 @@ footer.links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: var(--
 
 #[cfg(test)]
 mod tests {
-    use super::{esc, shown, utc, when};
+    use super::{esc, shown, when};
     use crate::secrets::{Name, Said};
 
     #[test]
@@ -1118,15 +1044,6 @@ mod tests {
                      नमस्ते 한국어 ไทย ጤና Ꭰ 𝔘 😀";
         assert_eq!(shown(plain), plain);
         assert_eq!(Name::of(plain).attr(), plain);
-    }
-
-    #[test]
-    fn times_are_shown_as_utc_calendar_dates() {
-        // The owner reads every time on the page; a wrong date misleads silently.
-        assert_eq!(utc(0), "1970-01-01 00:00 UTC");
-        assert_eq!(utc(951_782_400), "2000-02-29 00:00 UTC");
-        assert_eq!(utc(1_731_196_800), "2024-11-10 00:00 UTC");
-        assert_eq!(utc(4_107_542_340), "2100-02-28 23:59 UTC");
     }
 
     #[test]

@@ -330,7 +330,7 @@ fn block(
         write!(
             out,
             " <span class=\"badge bad\">{}</span>",
-            crate::view::plural(open, "finding needs a look", "findings need a look")
+            crate::figures::plural(open, "finding needs a look", "findings need a look")
         )?;
     }
     // Read when a reading of substance read something; a full visit alone read nothing of it.
@@ -451,7 +451,7 @@ fn block(
         writeln!(
             out,
             "<h3>{}</h3>\n<div class=\"scroll\"><table class=\"dense\">",
-            crate::view::counted(packages.len() as i64, "package", "packages")
+            crate::figures::counted(packages.len() as i64, "package", "packages")
         )?;
         thead(out, &["Name", "Ecosystem", "Version", "Built from"]);
         for id in packages {
