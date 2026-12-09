@@ -19,8 +19,11 @@ use std::time::{Duration, Instant};
 /// any other format is refused and left as it is.
 pub const FORMAT_VERSION: &str = "14";
 
+mod latest;
 pub(crate) mod migrate;
 pub(crate) mod reset;
+pub use latest::{Latest, latest_coverage};
+pub(crate) use latest::{lacks_of, latest_all};
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -1927,7 +1930,7 @@ pub fn totals(
     tx: &Connection,
     run_id: &str,
     groups: &[Vec<String>],
-    latest: &[crate::covered::Latest],
+    latest: &[crate::store::Latest],
 ) -> rusqlite::Result<Totals> {
     let all = |sql: &str| tx.query_row(sql, [], |row| row.get::<_, i64>(0));
     let one = |sql: &str| tx.query_row(sql, [run_id], |row| row.get::<_, i64>(0));
@@ -3124,7 +3127,7 @@ pub(crate) mod tests {
         }
         let answers = |k: &Kept| {
             let c = &k.conn;
-            let latest: Vec<_> = crate::covered::latest_coverage(c)
+            let latest: Vec<_> = crate::store::latest_coverage(c)
                 .unwrap()
                 .into_iter()
                 .map(|l| {
@@ -3141,7 +3144,7 @@ pub(crate) mod tests {
                 })
                 .collect();
             let problems =
-                crate::status::problems(c, &crate::covered::latest_coverage(c).unwrap()).unwrap();
+                crate::status::problems(c, &crate::store::latest_coverage(c).unwrap()).unwrap();
             let unreached: Vec<_> = problems
                 .unreached
                 .iter()
@@ -3257,7 +3260,7 @@ pub(crate) mod tests {
         .unwrap();
         tx.commit().unwrap();
         let answers = |k: &Kept| {
-            let last_full = crate::covered::latest_coverage(&k.conn)
+            let last_full = crate::store::latest_coverage(&k.conn)
                 .unwrap()
                 .into_iter()
                 .find(|l| l.scope == server)
@@ -3416,7 +3419,7 @@ pub(crate) mod tests {
         }
         let per_run = |k: &Kept, run: &str| {
             let groups = machine_groups(&k.conn).unwrap();
-            let latest = crate::covered::latest_coverage(&k.conn).unwrap();
+            let latest = crate::store::latest_coverage(&k.conn).unwrap();
             let t = totals(&k.conn, run, &groups, &latest).unwrap();
             (t.partial, t.none, t.machines_unread, t.not_repeated)
         };
@@ -3471,7 +3474,7 @@ pub(crate) mod tests {
         }
         let run = k.run(true, &[("watched-places", MAC, PROFILES, FULL)]);
         let groups = machine_groups(&k.conn).unwrap();
-        let latest = crate::covered::latest_coverage(&k.conn).unwrap();
+        let latest = crate::store::latest_coverage(&k.conn).unwrap();
         assert_eq!(
             totals(&k.conn, &run, &groups, &latest)
                 .unwrap()

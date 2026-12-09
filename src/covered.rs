@@ -12,10 +12,8 @@ use crate::{autorun, findings, guarded, integrity, resolver, servers, store, wat
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 
-mod latest;
-pub(crate) use latest::lacks_of;
-pub(crate) use latest::latest_all;
-pub use latest::{Latest, latest_coverage};
+pub use crate::store::{Latest, latest_coverage};
+pub(crate) use crate::store::{lacks_of, latest_all};
 mod watched_kinds;
 pub use watched_kinds::{kinds_read_by, watched_message};
 

@@ -6930,14 +6930,14 @@ pub fn served(
 /// and the headline alone say it.
 pub fn served_readings<'a>(
     level: Option<&Level>,
-    latest: &'a [crate::covered::Latest],
+    latest: &'a [crate::store::Latest],
     this: Option<&str>,
-) -> std::borrow::Cow<'a, [crate::covered::Latest]> {
+) -> std::borrow::Cow<'a, [crate::store::Latest]> {
     let kept = std::borrow::Cow::Borrowed(latest);
     let Some(l) = level.filter(|l| l.state == FAILED) else {
         return kept;
     };
-    let mine = |r: &&crate::covered::Latest| {
+    let mine = |r: &&crate::store::Latest| {
         r.reader == READER && r.kind == KIND && this.is_none_or(|t| r.scope == t)
     };
     let stored = latest.iter().find(mine);
@@ -6948,7 +6948,7 @@ pub fn served_readings<'a>(
     if stored.is_some_and(|r| r.cause.as_deref() == Some(failed)) {
         return kept;
     }
-    let said = crate::covered::Latest {
+    let said = crate::store::Latest {
         reader: READER.into(),
         scope: scope.into(),
         kind: KIND.into(),
