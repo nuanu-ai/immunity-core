@@ -1,4 +1,5 @@
 use super::*;
+use crate::figures;
 
 #[test]
 fn a_row_prints_names_and_what_a_source_said_as_text_cut_and_its_command_escaped_beside_the_copy_button()
@@ -245,11 +246,11 @@ fn a_finding_with_two_signer_entries_says_the_latest_entry_s_two_values_with_its
     for line in [
         format!(
             "    Signer       until the reading of {}: \"second before\"\n",
-            view::utc(latest)
+            figures::utc(latest)
         ),
         format!(
             "                 from the reading of {}: \"second after \\cut{{gitleaks:github-pat 40}}\"\n",
-            view::utc(latest)
+            figures::utc(latest)
         ),
     ] {
         assert!(text.contains(&line), "{line}\n{text}");
@@ -280,7 +281,7 @@ fn a_finding_with_two_signer_entries_says_the_latest_entry_s_two_values_with_its
     );
     for page_or_text in [text, format!("{signers:?}")] {
         assert!(!page_or_text.contains("first signer") && !page_or_text.contains("apple"));
-        assert!(!page_or_text.contains(&view::utc(first)));
+        assert!(!page_or_text.contains(&figures::utc(first)));
     }
 }
 

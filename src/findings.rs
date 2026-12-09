@@ -363,7 +363,7 @@ fn first_read_thing(read: &[(String, String)]) -> String {
         .filter(|(subject, _)| subject.starts_with("checkout:"))
         .count() as i64;
     let others = read.len() as i64 - projects;
-    let counted = crate::view::counted;
+    let counted = crate::figures::counted;
     match (projects, others) {
         (0, n) => counted(n, "place", "places"),
         (p, 0) => counted(p, "project", "projects"),
@@ -2334,7 +2334,7 @@ pub fn not_read_words(kind: &'static str, at: i64) -> Words {
     Words {
         title: Cow::Owned(format!(
             "At {} Immunity Core could not read a watched {kind}, so it is not known whether it was added, changed or removed.",
-            crate::view::utc(at)
+            crate::figures::utc(at)
         )),
         // The kind as a person reads it, so that each kind's short title is its own and fits.
         short: Cow::Owned(format!("Not read: {}", kind_title(kind))),
@@ -3105,7 +3105,7 @@ mod tests {
             assert!(matches!(w.short, std::borrow::Cow::Owned(_)));
             assert!(
                 w.title
-                    .starts_with(&format!("At {} ", crate::view::utc(at))),
+                    .starts_with(&format!("At {} ", crate::figures::utc(at))),
                 "{}",
                 w.title
             );
@@ -3149,7 +3149,7 @@ mod tests {
             let shown = super::item(&f);
             assert!(matches!(shown.words.title, std::borrow::Cow::Owned(_)));
             assert!(matches!(shown.words.short, std::borrow::Cow::Owned(_)));
-            assert!(shown.words.title.contains(&crate::view::utc(at)));
+            assert!(shown.words.title.contains(&crate::figures::utc(at)));
         }
         // Dropping each `Item` frees its owned strings; two live items for the same reading hold
         // separate heap allocations rather than references into a growing static cache.

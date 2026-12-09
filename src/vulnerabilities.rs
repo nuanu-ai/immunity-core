@@ -601,9 +601,9 @@ fn freshness_of(
         )?;
         // The newest change is the source's time, compared as text in the same form and said as
         // every time in the core's words is.
-        let ahead = crate::view::iso(now + crate::store::AHEAD_ALLOWED);
+        let ahead = crate::figures::iso(now + crate::store::AHEAD_ALLOWED);
         let changed = |t: &str| match record_time(t) {
-            Some(at) => crate::view::utc(at),
+            Some(at) => crate::figures::utc(at),
             None => "at a time this version cannot read as a date".to_string(),
         };
         let read = reading.map(|r| r.1);
@@ -613,7 +613,7 @@ fn freshness_of(
                 changed(&t),
                 crate::store::AHEAD
             )),
-            Some(t) if t.as_str() >= crate::view::iso(now - NEWEST_CHANGE).as_str() => None,
+            Some(t) if t.as_str() >= crate::figures::iso(now - NEWEST_CHANGE).as_str() => None,
             Some(t) => Some(format!(
                 "its newest record changed {}, more than 7 days before this check",
                 changed(&t)
@@ -646,12 +646,12 @@ pub fn read_not_current(read_at: Option<i64>, now: i64, current_for: i64) -> Opt
         None => Some("it has never been read".to_string()),
         Some((at, None)) => Some(format!(
             "it was last read {}, and {}",
-            crate::view::utc(at),
+            crate::figures::utc(at),
             crate::store::AHEAD
         )),
         Some((at, Some(age))) if age > current_for => Some(format!(
             "it was last read {}, more than {} hours before this check",
-            crate::view::utc(at),
+            crate::figures::utc(at),
             current_for / 3600
         )),
         _ => None,
@@ -664,7 +664,7 @@ pub fn read_not_current(read_at: Option<i64>, now: i64, current_for: i64) -> Opt
 /// `timegm` carries a 31 February into March. The fraction of a second is never said.
 fn record_time(t: &str) -> Option<i64> {
     let (secs, _) = crate::events::instant(&format!("{}Z", t.get(..19)?))?;
-    (crate::view::utc(secs).get(..16)? == t.get(..16)?.replace('T', " ")).then_some(secs)
+    (crate::figures::utc(secs).get(..16)? == t.get(..16)?.replace('T', " ")).then_some(secs)
 }
 
 /// A checkout's lockfiles reading: its scope, completeness, reason, run, the names of what it
@@ -3471,7 +3471,7 @@ mod tests {
                 "INSERT INTO advisory (source, id, modified, kind, cvss, aliases, cwe_ids,
                                        first_run, first_seen_at, written_run, written_at)
                  VALUES (?1, ?2, ?3, 'vulnerability', '[]', '[]', '[]', 'r1', ?4, 'r1', ?4)",
-                params![feed, id, crate::view::iso(NOW - 3600), NOW],
+                params![feed, id, crate::figures::iso(NOW - 3600), NOW],
             )
             .unwrap();
             tx.execute(
@@ -5000,7 +5000,7 @@ mod tests {
                                    first_run, first_seen_at, written_run, written_at)
              VALUES ('osv-pypi', 'GHSA-pypi-0001', ?1, 'vulnerability', '[]', '[]', '[]',
                      'r1', ?2, 'r1', ?2)",
-            params![crate::view::iso(NOW - 3600), NOW],
+            params![crate::figures::iso(NOW - 3600), NOW],
         )
         .unwrap();
         // First row affects 2.1, second row does not: merged into one answer, affected wins
@@ -5084,7 +5084,7 @@ mod tests {
                      'r1', ?2, 'r1', ?2),
                     ('osv-pypi', 'GHSA-2', ?1, 'vulnerability', 'HIGH', '[]', '[]', '[]',
                      'r1', ?2, 'r1', ?2)",
-            params![crate::view::iso(NOW - 3600), NOW],
+            params![crate::figures::iso(NOW - 3600), NOW],
         )
         .unwrap();
         tx.execute(

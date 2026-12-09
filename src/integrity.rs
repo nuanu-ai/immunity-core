@@ -955,7 +955,7 @@ fn bundles(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<
                 oldest = oldest.min(at);
                 (
                     seal,
-                    format!("carried forward from {}", crate::view::iso(at)),
+                    format!("carried forward from {}", crate::figures::iso(at)),
                 )
             }
             // A thread that could not record its answer: never taken for a bundle gone.
@@ -985,7 +985,7 @@ fn bundles(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<
     if carried > 0 {
         note.push_str(&format!(
             ", carried forward for {carried} whose digest and version did not change, from their last verification, the oldest {}",
-            crate::view::utc(oldest)
+            crate::figures::utc(oldest)
         ));
     }
     if kind.look.present > 0 {

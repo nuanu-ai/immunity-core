@@ -176,7 +176,7 @@ const HOST_KEY: &str = "Connect to this server once by hand and check its host k
 pub fn failed_visit(at: i64, reason: &str) -> String {
     let mut out = format!(
         "the latest visit failed {}: {}.",
-        crate::view::utc(at),
+        crate::figures::utc(at),
         crate::secrets::said(reason.trim_end_matches('.'))
     );
     if let Some(advice) = advice(reason) {

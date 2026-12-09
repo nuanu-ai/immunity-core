@@ -245,7 +245,7 @@ const SET_ASIDE: &str = "sweep of a machine set aside by the owner";
 /// owner said, of the closed words a statement takes, and the day. Nothing else of the
 /// statement, whose reason is the owner's own text.
 fn set_aside(w: &owner::Word) -> String {
-    let day = crate::view::iso(w.made_at);
+    let day = crate::figures::iso(w.made_at);
     format!(
         "the owner set this machine aside as {} on {}, so the server check no longer visits it",
         w.said,

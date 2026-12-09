@@ -19,6 +19,7 @@
 //! default text whenever the message holds it, in words, and never dim.
 
 use crate::contract::v1;
+use crate::figures;
 use crate::findings::SHORT_MAX;
 use crate::overview::{count, grouped, words};
 use crate::screen::{
@@ -1561,7 +1562,7 @@ pub fn servers(s: &Servers, screen: &Screen) -> String {
                 vec![
                     Cell::plain(w.machine.clone()),
                     Cell::plain(w.said.clone()),
-                    Cell::new(view::utc(w.at), DIM),
+                    Cell::new(figures::utc(w.at), DIM),
                     Cell::plain(w.reason.clone()),
                     Cell::plain(w.others.clone()),
                 ]
@@ -2068,12 +2069,12 @@ mod tests {
     fn in_a_pipe_nothing_is_cut_and_times_are_exact() {
         let text = matches(&matches_of(ODD), false, &Screen::pipe());
         assert!(text.contains(&view::shown(&src(&format!("OSACompile Run-Only {ODD}")))));
-        assert!(text.contains(&view::utc(NOW - 3600)), "{text}");
+        assert!(text.contains(&figures::utc(NOW - 3600)), "{text}");
         assert!(
             text.lines()
                 .next()
                 .unwrap()
-                .ends_with(&format!("   log written {}", view::utc(NOW - 240))),
+                .ends_with(&format!("   log written {}", figures::utc(NOW - 240))),
             "{text}"
         );
         assert!(!text.contains(" ago"), "{text}");
@@ -2182,7 +2183,7 @@ mod tests {
         assert!(
             text.contains(&format!(
                 "immunity status, from its reading {}, says running",
-                view::utc(NOW - 7200)
+                figures::utc(NOW - 7200)
             )),
             "{text}"
         );

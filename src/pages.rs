@@ -30,8 +30,9 @@ pub(crate) mod vulnerabilities;
 
 use crate::contract::v1;
 use crate::covered::Latest;
+use crate::figures::counted;
 use crate::secrets::{Name, Said};
-use crate::view::{self, DETAILS, FOOT, Out, counted, esc};
+use crate::view::{self, DETAILS, FOOT, Out, esc};
 // The band is read by the tests of the status's text, which say the same faults.
 #[cfg(test)]
 pub(crate) use masthead::{Band, band};

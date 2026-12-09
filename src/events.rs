@@ -7278,7 +7278,7 @@ pub fn message(l: &Level) -> crate::contract::v1::EventLevel {
 /// `program_starts_by_minute`, in the status and in what a watcher says after a reading.
 pub fn minutes(s: &Series) -> Value {
     json!({
-        "ends_at": crate::view::iso(s.ends_at),
+        "ends_at": crate::figures::iso(s.ends_at),
         "minute_seconds": MINUTE,
         "counts": s.counts,
         "last_hour": s.counts.iter().sum::<i64>(),
@@ -7319,7 +7319,7 @@ fn how_often(n: i64) -> String {
     match n {
         1 => "once".to_string(),
         2 => "twice".to_string(),
-        n => crate::view::counted(n, "time", "times"),
+        n => crate::figures::counted(n, "time", "times"),
     }
 }
 
@@ -7355,7 +7355,7 @@ pub fn words(l: &Level) -> Said {
 
 /// The level's state in words, before what its collector does not keep.
 fn state_words(l: &Level) -> Said {
-    let counted = crate::view::counted;
+    let counted = crate::figures::counted;
     let not_seen = |state: &'static str, why: String| Said {
         state,
         notes: vec![why],
@@ -7465,7 +7465,7 @@ fn state_words(l: &Level) -> Said {
                 l.written
                     .map_or("since it was installed".to_string(), |t| format!(
                         "since {}",
-                        crate::view::utc(t)
+                        crate::figures::utc(t)
                     ))
             ),
         ),
@@ -9220,7 +9220,7 @@ mod tests {
             r#""seq_num":7,"global_seq_num":7"#,
             &format!(r#""seq_num":{seq},"global_seq_num":{seq}"#),
         )
-        .replace("2026-10-04T00:00:02.000002Z", &crate::view::iso(second));
+        .replace("2026-10-04T00:00:02.000002Z", &crate::figures::iso(second));
         if identity {
             line + "\n"
         } else {

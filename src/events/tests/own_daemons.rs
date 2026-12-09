@@ -421,7 +421,7 @@ fn collector_status_when_one_two_or_all_three_daemons_are_removed() {
             )
             .unwrap();
             // Fresh vulnerability feeds so only the event level affects status conditions.
-            let iso = crate::view::iso(now - 5);
+            let iso = crate::figures::iso(now - 5);
             for feed in crate::vulnerabilities::matched_feeds() {
                 tx.execute(
                     "INSERT INTO feed_reading (source, at, outcome, run_id)

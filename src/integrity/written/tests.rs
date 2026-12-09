@@ -338,7 +338,7 @@ fn line(kind: &str, program: &str, path: &str, from: Option<&str>, at: i64) -> S
         .unwrap_or_default();
     format!(
         r#"{{"schema_version":1,"seq_num":1,"time":"{}","process":{{"executable":{{"path":"{program}"}},"signing_id":"com.example.tool","team_id":null}},"event":{{"{kind}":{{"destination":"{path}"{source}}}}}}}"#,
-        crate::view::iso(at)
+        crate::figures::iso(at)
     ) + "\n"
 }
 
@@ -740,11 +740,11 @@ fn rare_file_event_kinds_are_not_credited_as_creating_or_moving_a_file() {
     let since = now() - 3_600;
     let del = format!(
         r#"{{"schema_version":1,"seq_num":1,"time":"{}","process":{{"executable":{{"path":"/usr/bin/xattr"}}}},"event":{{"deleteextattr":{{"target":"/x/keg/lib/a.js","extattr":"com.apple.quarantine"}}}}}}"#,
-        crate::view::iso(since + 1)
+        crate::figures::iso(since + 1)
     );
     let gk = format!(
         r#"{{"schema_version":1,"seq_num":1,"time":"{}","process":{{"executable":{{"path":"/usr/sbin/spctl"}}}},"event":{{"gatekeeper_user_override":{{"file":"/x/keg/lib/b.js"}}}}}}"#,
-        crate::view::iso(since + 2)
+        crate::figures::iso(since + 2)
     );
     std::fs::write(dir.join(LOG), format!("{del}\n{gk}\n")).unwrap();
     let (files, _) = crate::events::list(&dir).unwrap();

@@ -57,7 +57,7 @@ impl Standing {
         format!(
             "{} by the owner on {}: {}",
             self.word.said,
-            crate::view::utc(self.word.made_at),
+            crate::figures::utc(self.word.made_at),
             self.word.reason.said()
         )
     }
@@ -66,7 +66,7 @@ impl Standing {
     pub fn contradiction(&self) -> Option<String> {
         self.seen
             .as_ref()
-            .map(|e| format!("{}, {}", crate::view::utc(e.at), e.what))
+            .map(|e| format!("{}, {}", crate::figures::utc(e.at), e.what))
     }
 }
 

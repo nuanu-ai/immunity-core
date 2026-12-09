@@ -11,8 +11,9 @@ use super::{THREAT_DATA_TITLE, anchor, capital, grouped, names, said, top};
 use crate::answers_text::{FIXES_NAMED, OwnFixes, own_fix_words, record_fixes};
 use crate::contract::v1;
 use crate::covered::{self, Found};
+use crate::figures::counted;
 use crate::secrets::{Name, Said};
-use crate::view::{FOOT, Out, counted, esc, when};
+use crate::view::{FOOT, Out, esc, when};
 use std::collections::HashMap;
 use std::fmt::Write;
 

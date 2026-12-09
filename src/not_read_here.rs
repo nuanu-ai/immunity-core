@@ -6,7 +6,8 @@
 
 use crate::contract::v1::Uncovered;
 use crate::covered::YOU;
-use crate::view::{Out, counted, esc};
+use crate::figures::counted;
+use crate::view::{Out, esc};
 use std::fmt::Write;
 
 /// The section's anchor.

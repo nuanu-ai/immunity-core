@@ -1071,7 +1071,7 @@ mod tests {
         // to `InPart` / `Evaluator` comes solely from the evaluator falling behind.
         {
             let now = crate::now_secs();
-            let modified = crate::view::iso(now);
+            let modified = crate::figures::iso(now);
             let mut conn = store::open(&store).unwrap();
             let tx = conn.transaction().unwrap();
             store::put_entity(&tx, "machine:mac").unwrap();
