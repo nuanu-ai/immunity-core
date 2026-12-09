@@ -572,6 +572,53 @@ fn a_module_in_no_layer_or_twice_a_layer_of_no_module_a_stray_line_or_no_file_fa
 }
 
 #[test]
+fn two_changes_that_each_add_a_line_to_the_changelog_merge_with_both_lines_and_no_conflict() {
+    let t = Tools::new("changelog-union");
+    let git = |args: &[&str]| {
+        let invented = [
+            "-c",
+            "user.name=invented",
+            "-c",
+            "user.email=invented@example.invalid",
+        ];
+        t.git(&[&invented[..], &["-c", "commit.gpgsign=false"], args].concat());
+    };
+    // Every entry goes to the top of its heading, so two changes add a line at the same place.
+    let changelog = |new: &str| {
+        format!("# Changelog\n\n## Unreleased\n\n### Fixed\n\n{new}- An older entry.\n")
+    };
+    git(&["init", "-q", "-b", "main"]);
+    let attributes = std::fs::read_to_string(Path::new(ROOT).join(".gitattributes")).unwrap();
+    t.put(".gitattributes", &attributes);
+    t.put("CHANGELOG.md", &changelog(""));
+    git(&["commit", "-qm", "the start"]);
+    for (branch, entry) in [
+        ("one", "- The first new entry.\n"),
+        ("two", "- The second.\n"),
+    ] {
+        git(&["checkout", "-q", "-b", branch, "main"]);
+        t.put("CHANGELOG.md", &changelog(entry));
+        git(&["commit", "-qm", branch]);
+    }
+
+    // `Tools::git` fails the test when git does, as it does on a conflict.
+    git(&["merge", "-q", "--no-edit", "one"]);
+    let merged = std::fs::read_to_string(t.0.join("CHANGELOG.md")).unwrap();
+    for line in [
+        "- The first new entry.",
+        "- The second.",
+        "- An older entry.",
+    ] {
+        assert_eq!(merged.matches(line).count(), 1, "{merged}");
+    }
+    assert_eq!(
+        merged.lines().count(),
+        changelog("").lines().count() + 2,
+        "{merged}"
+    );
+}
+
+#[test]
 fn the_two_halves_of_the_tests_hold_every_test_binary_exactly_once() {
     // The check on GitHub runs `./check tests 1/2` and `./check tests 2/2` side by side in
     // place of `cargo test`: a binary in neither half would never run there.
