@@ -29,76 +29,7 @@ use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-/// The tables of the answers, part of the store's schema (`store::schema`).
-pub const SCHEMA: &str = "
--- One answer per advisory, checkout and package the checkout's lockfiles hold, as the latest
--- run gave it.
-CREATE TABLE vulnerability_answer (
-    checkout   TEXT NOT NULL,      -- the checkout's entity id
-    ecosystem  TEXT NOT NULL,
-    package    TEXT NOT NULL,      -- the package's name in the registry
-    source     TEXT NOT NULL,      -- the feed, such as 'osv-npm'
-    advisory   TEXT NOT NULL,
-    modified   TEXT NOT NULL,      -- the record's `modified` the answer rests on
-    answer     TEXT NOT NULL CHECK (answer IN ('affected', 'unknown', 'not_affected')),
-    -- unknown: one of the closed list of reasons; not_affected: 'fixed' or 'not_in_range'
-    reason     TEXT NOT NULL,
-    detail     TEXT NOT NULL,      -- in the program's words
-    entries    TEXT NOT NULL,      -- JSON: [{version, at, from, affected}], at as the lockfile's line
-    fixed      TEXT NOT NULL,      -- JSON: the releases the record names as fixing it here
-    reading    INTEGER,            -- the feed_reading the data rests on
-    read_at    INTEGER,            -- when that reading was made, UTC seconds
-    since_run  TEXT NOT NULL,      -- when this answer began
-    since_at   INTEGER NOT NULL,
-    run_id     TEXT NOT NULL,      -- the run that last gave it
-    at         INTEGER NOT NULL,
-    PRIMARY KEY (checkout, ecosystem, package, source, advisory)
-);
--- An answer that changed or went, with when it stopped holding.
-CREATE TABLE vulnerability_answer_past (
-    checkout   TEXT NOT NULL,
-    ecosystem  TEXT NOT NULL,
-    package    TEXT NOT NULL,
-    source     TEXT NOT NULL,
-    advisory   TEXT NOT NULL,
-    modified   TEXT NOT NULL,
-    answer     TEXT NOT NULL,
-    reason     TEXT NOT NULL,
-    detail     TEXT NOT NULL,
-    entries    TEXT NOT NULL,
-    fixed      TEXT NOT NULL,
-    reading    INTEGER,
-    read_at    INTEGER,
-    since_run  TEXT NOT NULL,
-    since_at   INTEGER NOT NULL,
-    run_id     TEXT NOT NULL,
-    at         INTEGER NOT NULL,
-    until_run  TEXT NOT NULL,
-    until_at   INTEGER NOT NULL
-);
--- One row per checkout and matched ecosystem: whether the conditions for 'does not affect me,
--- known for certain' hold there, so the answer for any advisory is derived on demand.
-CREATE TABLE vulnerability_place (
-    checkout        TEXT NOT NULL,
-    ecosystem       TEXT NOT NULL,
-    lockfiles       TEXT NOT NULL CHECK (lockfiles IN ('full', 'partial', 'not_read')),
-    lockfiles_why   TEXT,
-    feed            TEXT NOT NULL CHECK (feed IN ('current', 'not_current')),
-    feed_why        TEXT,
-    reading         INTEGER,
-    read_at         INTEGER,
-    run_id          TEXT NOT NULL,
-    at              INTEGER NOT NULL,
-    PRIMARY KEY (checkout, ecosystem)
-);
--- The catalogue's exploited CVEs that records of the data are linked to through aliases.
-CREATE TABLE vulnerability_linked (
-    cve       TEXT NOT NULL,
-    source    TEXT NOT NULL,
-    advisory  TEXT NOT NULL,
-    PRIMARY KEY (cve, source, advisory)
-);
-";
+// The tables are defined in `store/schema.rs` (`VULNERABILITIES`).
 
 // ---- Why an answer is "don't know": a closed list. ----
 

@@ -30,55 +30,7 @@ use crate::{agent_folders, autorun, checkouts, store};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{BTreeSet, HashMap};
 
-/// The baseline's tables, part of the store's schema (`store::schema`).
-pub const SCHEMA: &str = "
--- Every unit a reader met, by the first run that read it in full and the first that saw it
--- present. Rows are only added; their order is the order units were first met.
-CREATE TABLE unit_read (
-    reader TEXT NOT NULL,
-    kind   TEXT NOT NULL,
-    unit   TEXT NOT NULL,     -- a path as ids name it: a file, or a folder that was listed
-    how    TEXT NOT NULL CHECK (how IN ('read', 'seen')),
-    run_id TEXT NOT NULL,     -- the first run that did
-    at     INTEGER NOT NULL,  -- UTC seconds
-    PRIMARY KEY (reader, kind, unit, how)
-);
--- Every unit that was there and could not be read when a reading judged it. It is judged once
--- while it stays so; the row goes when the unit is read again.
-CREATE TABLE unit_unread (
-    reader TEXT NOT NULL,
-    kind   TEXT NOT NULL,
-    unit   TEXT NOT NULL,
-    run_id TEXT NOT NULL,     -- the run that judged it
-    PRIMARY KEY (reader, kind, unit)
-);
--- A selected part of a file read, or that could not be read, apart from whole units.
-CREATE TABLE part_read (
-    reader TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    unit TEXT NOT NULL,
-    part TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    PRIMARY KEY (reader, kind, unit, part)
-);
-CREATE TABLE part_unread (
-    reader TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    unit TEXT NOT NULL,
-    part TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    PRIMARY KEY (reader, kind, unit, part)
-);
--- The physical unit of a watched assertion, scoped to the reading that made it.
-CREATE TABLE watched_unit (
-    kind TEXT NOT NULL,
-    scope TEXT NOT NULL,
-    subject TEXT NOT NULL,
-    path TEXT NOT NULL,
-    part TEXT NOT NULL,
-    PRIMARY KEY (kind, scope, subject)
-);
-";
+// The tables are defined in `store/schema.rs` (`BASELINE`).
 
 pub fn remember_units(
     tx: &Transaction,
