@@ -1,7 +1,6 @@
 //! Promises of `immunity reset` (`store::reset`) and of store history metadata.
 
 use super::*;
-use crate::findings::Via;
 use crate::outcome::{Cause, Code};
 use crate::store::reset::{self, AfterSetAside, Error, Request, Stage};
 use std::os::unix::fs::PermissionsExt;

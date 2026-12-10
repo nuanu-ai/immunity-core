@@ -1151,8 +1151,8 @@ mod tests {
 
     #[test]
     fn prepared_caches_findings_and_packages_and_matches_one_answers() {
-        use crate::findings::{Found, Via};
-        use crate::store::{journal_note, open_or_make, put_entity};
+        use crate::findings::Found;
+        use crate::store::{Via, journal_note, open_or_make, put_entity};
 
         let scratch = crate::common::Scratch::new("finding-answer-cache");
         let mut conn = open_or_make(&scratch.join("store.db")).unwrap();

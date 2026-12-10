@@ -2453,8 +2453,8 @@ pub(crate) mod tests {
     fn a_lockfile_in_a_folder_whose_name_holds_a_semicolon_leaves_only_its_own_ecosystem_unknown() {
         // An entry of a PyPI lockfile whose package cannot be told leaves PyPI in part unknown
         // and crates.io, read in full beside it, known, whatever its folder is named.
-        use crate::baseline::Unit;
         use crate::look::{Look, Said};
+        use crate::unit::Unit;
         let mut look = Look::default();
         look.present = 1;
         look.read(Unit::whole("dev/shop/Cargo.lock"));

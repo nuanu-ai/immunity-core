@@ -28,10 +28,11 @@
 //!    reading of its kind was full. It only ever removes a line beside another fault of the
 //!    same kind, never the last one.
 
-use crate::baseline::{self, Unit};
+use crate::baseline;
 use crate::covered::Latest;
 use crate::covered::{self, Cause, Example, Uncovered};
 use crate::store;
+use crate::unit::Unit;
 use crate::watched;
 use rusqlite::Connection;
 use std::collections::BTreeSet;

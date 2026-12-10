@@ -42,7 +42,7 @@ use serde_json::json;
 use crate::checkouts::Checkout;
 use crate::guarded::{self, Real};
 use crate::store::Reading;
-use crate::{baseline::Unit, watched::Entry};
+use crate::{unit::Unit, watched::Entry};
 
 /// The journal's entry for a place that appeared the same as in another checkout.
 pub const SAME: &str = "same_as_sibling";

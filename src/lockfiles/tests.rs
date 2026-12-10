@@ -7,8 +7,8 @@ use super::{
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
-use crate::baseline::Unit;
 use crate::store::{Cause, Unread};
+use crate::unit::Unit;
 use std::path::PathBuf;
 
 /// The rows a reading writes of what it did not read, as they are read back.

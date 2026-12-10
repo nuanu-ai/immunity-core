@@ -319,9 +319,9 @@ pub fn settle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::baseline::Unit;
     use crate::guarded::{self, Real};
     use crate::store::{Gap, Reading};
+    use crate::unit::Unit;
     use crate::watched::Entry;
 
     /// A store and the roots a reading is made under, the system's root made real.

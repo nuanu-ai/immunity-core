@@ -7,7 +7,7 @@
 //! path is never moved. A stop between the link and the removal leaves the refused store whole at
 //! its path with one more name for the same file.
 
-use crate::findings::Via;
+use super::Via;
 use crate::outcome::{Cause as OutcomeCause, Code, Outcome, Recovery};
 use rusqlite::params;
 use std::path::{Path, PathBuf};

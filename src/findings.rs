@@ -12,6 +12,7 @@
 //!
 //! What a finding rests on is kept by reference, as journal entries, never as content.
 
+use crate::store::Via;
 use crate::{autorun, indicators, integrity, sha256, watched};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -1483,45 +1484,6 @@ pub enum Answer {
 pub enum Act {
     Answer(Answer),
     Reopen,
-}
-
-/// How an answer was given: in the app, by the owner's agent with their agreement, or from
-/// the command line, which is what an answer that names neither is. `Unknown` is an answer
-/// given before this was kept: most were given in the app, so it is never taken for one given
-/// outside it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Via {
-    App,
-    Agent,
-    Command,
-    Unknown,
-}
-
-impl Via {
-    pub fn literal(self) -> &'static str {
-        match self {
-            Via::App => "app",
-            Via::Agent => "agent",
-            Via::Command => "command",
-            Via::Unknown => "unknown",
-        }
-    }
-
-    /// How a stored answer or statement was given: none, or a value this build does not know,
-    /// is `Unknown`.
-    pub fn stored(v: Option<&str>) -> Via {
-        match v {
-            Some("app") => Via::App,
-            Some("agent") => Via::Agent,
-            Some("command") => Via::Command,
-            _ => Via::Unknown,
-        }
-    }
-
-    /// Given outside the app, as far as is known: by an agent or from the command line.
-    pub fn outside_app(self) -> bool {
-        matches!(self, Via::Agent | Via::Command)
-    }
 }
 
 /// Why an answer was not taken.
@@ -3250,7 +3212,7 @@ mod tests {
                 reason: "invented".into(),
                 days: 1,
             };
-            super::answer(&tx, f, &a, super::Via::Command, at, "answer").unwrap();
+            super::answer(&tx, f, &a, crate::store::Via::Command, at, "answer").unwrap();
             tx.commit().unwrap();
         };
         let (same, back, none) = (

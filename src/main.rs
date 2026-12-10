@@ -81,6 +81,7 @@ mod threats;
 mod tools;
 mod traces;
 mod unchanged;
+mod unit;
 mod usage;
 mod verdict;
 mod verdict_command;
@@ -99,7 +100,7 @@ mod yarn1;
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-use baseline::{Unit, Verdict};
+use baseline::Verdict;
 use contract::v1::CheckStage;
 use figures::now_secs;
 use outcome::{Code, EXIT_STORE, EXIT_USAGE, Outcome};
@@ -109,6 +110,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 use store::{Cause, Event, Gap, Lack, Reading, Statement, default_store, home, user_home};
+use unit::Unit;
 
 enum Cmd {
     Run(Box<Args>),
@@ -135,7 +137,7 @@ enum Cmd {
 struct ResetArgs {
     store: PathBuf,
     refused: String,
-    via: findings::Via,
+    via: store::Via,
     reason: Option<String>,
     form: answer::Form,
 }
@@ -178,7 +180,7 @@ struct FindingArgs {
     form: answer::Form,
     id: String,
     act: Option<findings::Act>,
-    via: findings::Via,
+    via: store::Via,
     /// The other findings named with `--with`, in the order given: the other finding of the pair,
     /// or findings of one group, given the same answer in the same transaction
     /// (`findings::together`).
@@ -258,7 +260,7 @@ struct OwnerArgs {
     act: Option<(String, Act)>,
     /// Who makes or withdraws the statement: in the app, the owner's agent, or the command
     /// line when neither is named.
-    via: findings::Via,
+    via: store::Via,
     form: answer::Form,
 }
 
@@ -438,7 +440,7 @@ fn parse_args(
                     tailscale,
                 },
                 act,
-                via: via.unwrap_or(findings::Via::Command),
+                via: via.unwrap_or(store::Via::Command),
                 form: options.form(),
             }))
         }
@@ -516,7 +518,7 @@ fn parse_args(
             // An agent answers only with the reason the owner agreed to, so that what was
             // quieted through it always says why.
             let blank = reason.as_deref().is_none_or(|r| r.trim().is_empty());
-            if via == Some(findings::Via::Agent)
+            if via == Some(store::Via::Agent)
                 && matches!(verb, Some(FindingVerb::Expected | FindingVerb::Seen))
                 && blank
             {
@@ -538,13 +540,13 @@ fn parse_args(
                         .to_string(),
                 );
             }
-            if via == Some(findings::Via::Agent) && quiets && seq.is_none() {
+            if via == Some(store::Via::Agent) && quiets && seq.is_none() {
                 return Err(
                     "an answer through an agent needs --journal-seq <n>, the journal_seq of the answer (immunity finding <id> --json) in which the owner was shown the finding"
                         .to_string(),
                 );
             }
-            if via == Some(findings::Via::App) && quiets && seq.is_none() {
+            if via == Some(store::Via::App) && quiets && seq.is_none() {
                 return Err(
                     "an answer from the app needs --journal-seq <n>, the journal_seq of the answer (immunity finding <id> --json or immunity status --json) the person answered on"
                         .to_string(),
@@ -601,7 +603,7 @@ fn parse_args(
                 form: options.form(),
                 id: words[0].clone(),
                 act,
-                via: via.unwrap_or(findings::Via::Command),
+                via: via.unwrap_or(store::Via::Command),
                 with,
                 journal_seq,
                 typed,
@@ -707,7 +709,7 @@ fn parse_args(
                 );
             };
             let blank = reason.as_deref().is_none_or(|r| r.trim().is_empty());
-            if via == Some(findings::Via::Agent) && blank {
+            if via == Some(store::Via::Agent) && blank {
                 return Err(
                     "a reset through an agent needs the reason the person agreed to: --reason <text>"
                         .to_string(),
@@ -717,7 +719,7 @@ fn parse_args(
             Ok(Cmd::Reset(ResetArgs {
                 store: options.store()?,
                 refused,
-                via: via.unwrap_or(findings::Via::Command),
+                via: via.unwrap_or(store::Via::Command),
                 reason,
                 form: options.form(),
             }))
@@ -777,20 +779,20 @@ fn once(
 }
 
 /// The value of `--via`: who gives an answer or a statement.
-fn via_value(it: &mut impl Iterator<Item = String>, arg: &str) -> Result<findings::Via, String> {
+fn via_value(it: &mut impl Iterator<Item = String>, arg: &str) -> Result<store::Via, String> {
     match answer::value(it, arg)?.as_str() {
-        "app" => Ok(findings::Via::App),
-        "agent" => Ok(findings::Via::Agent),
+        "app" => Ok(store::Via::App),
+        "agent" => Ok(store::Via::Agent),
         _ => Err("--via takes app or agent".to_string()),
     }
 }
 
 /// The value of `--via`, given once: a second says two things of who gave it.
 fn via_once(
-    before: Option<findings::Via>,
+    before: Option<store::Via>,
     it: &mut impl Iterator<Item = String>,
     arg: &str,
-) -> Result<findings::Via, String> {
+) -> Result<store::Via, String> {
     let via = via_value(it, arg)?;
     if before.is_some() {
         return Err(format!("{arg} is given once"));
@@ -800,14 +802,14 @@ fn via_once(
 
 /// The value of `--via` for `immunity reset`, given once: `app`, `agent` or `command`.
 fn via_reset_once(
-    before: Option<findings::Via>,
+    before: Option<store::Via>,
     it: &mut impl Iterator<Item = String>,
     arg: &str,
-) -> Result<findings::Via, String> {
+) -> Result<store::Via, String> {
     let via = match answer::value(it, arg)?.as_str() {
-        "app" => findings::Via::App,
-        "agent" => findings::Via::Agent,
-        "command" => findings::Via::Command,
+        "app" => store::Via::App,
+        "agent" => store::Via::Agent,
+        "command" => store::Via::Command,
         _ => return Err("--via takes app, agent or command".to_string()),
     };
     if before.is_some() {
@@ -1023,7 +1025,7 @@ pub fn sample_held(
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let run_id = format!(
         "{}{}-{:09}",
-        processes::RUN_PREFIX,
+        store::SAMPLE_RUN,
         now.as_secs(),
         now.subsec_nanos()
     );
@@ -4676,7 +4678,7 @@ fn read_watched(
     // and settled: a program another kind reads is that kind's alone, and what this pass read is
     // evidence for one that could not be opened (`targets::read`). At a check only, since a
     // watcher neither subscribes to them nor reads them.
-    let targets = if only.is_none() && !run_id.starts_with(watch::RUN_PREFIX) {
+    let targets = if only.is_none() && !run_id.starts_with(store::WATCH_RUN) {
         let all: Vec<&look::Look> = placed.iter().map(|p| &p.look).collect();
         let items: Vec<&look::Look> = (placed.iter())
             .filter(|p| targets::runs_of(p.watched_as).is_some())
@@ -6993,7 +6995,7 @@ mod tests {
                 &["machine:db-1".to_string()],
                 owner::RETIRED,
                 "moved",
-                crate::findings::Via::Command,
+                crate::store::Via::Command,
                 1_767_412_800, // 2026-01-03 04:00:00 UTC
                 "owner-1",
             )?)

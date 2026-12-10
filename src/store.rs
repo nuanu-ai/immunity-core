@@ -516,7 +516,7 @@ impl Lack {
 /// cut, in the store's form.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NotRead {
-    pub unit: Option<crate::baseline::Unit>,
+    pub unit: Option<crate::unit::Unit>,
     pub cause: Cause,
     pub how: &'static str,
     pub errno: Option<i32>,
@@ -526,12 +526,12 @@ pub struct NotRead {
 impl NotRead {
     /// What a reading said as a whole, of a unit or of none: with no reader, or else said by the
     /// reading's source.
-    pub fn short(unit: Option<crate::baseline::Unit>, cause: Cause) -> NotRead {
+    pub fn short(unit: Option<crate::unit::Unit>, cause: Cause) -> NotRead {
         NotRead::said(unit, cause, NotRead::word(cause))
     }
 
     /// The same, said by `how`, a word of `unread_how` of its own.
-    pub fn said(unit: Option<crate::baseline::Unit>, cause: Cause, how: &'static str) -> NotRead {
+    pub fn said(unit: Option<crate::unit::Unit>, cause: Cause, how: &'static str) -> NotRead {
         NotRead {
             unit,
             cause,
@@ -576,7 +576,7 @@ impl Unread {
 
     /// Whether its unit is the place at `path`, as ids name it, or holds it.
     pub fn hides(&self, path: &str) -> bool {
-        use crate::baseline::Unit;
+        use crate::unit::Unit;
         (self.path.as_ref()).is_some_and(|p| Unit::part(p, &self.part).hides(&Unit::whole(path)))
     }
 
@@ -1012,11 +1012,50 @@ pub struct History {
     pub reset: Option<ResetRecord>,
 }
 
+/// How an answer was given: in the app, by the owner's agent with their agreement, or from
+/// the command line, which is what an answer that names neither is. `Unknown` is an answer
+/// given before this was kept: most were given in the app, so it is never taken for one given
+/// outside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    App,
+    Agent,
+    Command,
+    Unknown,
+}
+
+impl Via {
+    pub fn literal(self) -> &'static str {
+        match self {
+            Via::App => "app",
+            Via::Agent => "agent",
+            Via::Command => "command",
+            Via::Unknown => "unknown",
+        }
+    }
+
+    /// How a stored answer or statement was given: none, or a value this build does not know,
+    /// is `Unknown`.
+    pub fn stored(v: Option<&str>) -> Via {
+        match v {
+            Some("app") => Via::App,
+            Some("agent") => Via::Agent,
+            Some("command") => Via::Command,
+            _ => Via::Unknown,
+        }
+    }
+
+    /// Given outside the app, as far as is known: by an agent or from the command line.
+    pub fn outside_app(self) -> bool {
+        matches!(self, Via::Agent | Via::Command)
+    }
+}
+
 /// The record of the `immunity reset` that made this store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResetRecord {
     pub at: i64,
-    pub via: crate::findings::Via,
+    pub via: Via,
     pub reason: Option<crate::secrets::Text>,
     pub set_aside: String,
 }
@@ -1036,7 +1075,7 @@ pub fn history(conn: &Connection) -> rusqlite::Result<History> {
     ) {
         (Some(at), Some(set_aside)) => Some(ResetRecord {
             at,
-            via: crate::findings::Via::stored(get("reset_via")?.as_deref()),
+            via: Via::stored(get("reset_via")?.as_deref()),
             reason: get("reset_reason")?.map(|r| crate::secrets::Kept::ResetReason.read(&r)),
             set_aside,
         }),
@@ -1768,6 +1807,11 @@ pub fn put_coverage(
 /// How many of the latest runs the fold keeps whole, each with every reading it made.
 pub const RUNS_KEPT: i64 = 20;
 
+/// How the run id of a watcher's reading begins; it writes no `run_started` or `run_finished`.
+pub const WATCH_RUN: &str = "watch-";
+/// How the run id of a sample begins.
+pub const SAMPLE_RUN: &str = "sample-";
+
 /// The runs the fold keeps whole, by their id, newest first: the last `RUNS_KEPT` the journal
 /// holds. A run is what the journal says started as one, a watcher's reading or a sample; an
 /// answer, a statement or a verdict is not a run, whatever its id. The fold keeps every reading
@@ -1780,11 +1824,7 @@ pub fn listed_runs(conn: &Connection) -> rusqlite::Result<Vec<String>> {
          ORDER BY MAX(seq) DESC LIMIT ?1",
     )?
     .query_map(
-        params![
-            RUNS_KEPT,
-            format!("{}%", crate::watch::RUN_PREFIX),
-            format!("{}%", crate::processes::RUN_PREFIX)
-        ],
+        params![RUNS_KEPT, format!("{WATCH_RUN}%"), format!("{SAMPLE_RUN}%")],
         |r| r.get(0),
     )?
     .collect()
@@ -2029,23 +2069,6 @@ pub fn machine_groups(conn: &Connection) -> rusqlite::Result<Vec<Vec<String>>> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(resolver::groups(machines_known(conn)?, &links))
-}
-
-/// Machine entities known only as another user's device: the reader that says so is the
-/// only one that names them, besides the resolver, and nothing was ever read on them.
-pub fn other_users_devices(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
-    conn.prepare(
-        "SELECT DISTINCT a.subject FROM assertion a
-         WHERE a.layer = 'live' AND a.predicate = 'relation_to_owner' AND a.object = ?1
-           AND NOT EXISTS (SELECT 1 FROM assertion o
-                           WHERE o.layer = 'live' AND o.subject = a.subject
-                             AND o.reader NOT IN (a.reader, ?2))
-           AND NOT EXISTS (SELECT 1 FROM coverage c WHERE c.scope = a.subject)",
-    )?
-    .query_map(params![crate::tailnet::OTHER_USER, resolver::READER], |r| {
-        r.get(0)
-    })?
-    .collect()
 }
 
 /// Whether a machine, as a group of entities, is another user's device and nothing more.
@@ -3388,7 +3411,7 @@ pub(crate) mod tests {
             &[server.to_string()],
             "retired",
             "moved",
-            crate::findings::Via::Command,
+            Via::Command,
             150,
             "owner-1",
         )

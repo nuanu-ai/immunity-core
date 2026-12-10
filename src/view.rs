@@ -239,12 +239,12 @@ pub fn head(title: &str) -> String {
 }
 
 /// Who gave an answer, as the owner reads it after the answer.
-pub fn given_by(via: crate::findings::Via) -> &'static str {
+pub fn given_by(via: crate::store::Via) -> &'static str {
     match via {
-        crate::findings::Via::App => "in the app",
-        crate::findings::Via::Agent => "through your agent",
-        crate::findings::Via::Command => "from the command line",
-        crate::findings::Via::Unknown => "how it came is not recorded",
+        crate::store::Via::App => "in the app",
+        crate::store::Via::Agent => "through your agent",
+        crate::store::Via::Command => "from the command line",
+        crate::store::Via::Unknown => "how it came is not recorded",
     }
 }
 

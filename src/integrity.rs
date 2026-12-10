@@ -33,10 +33,10 @@
 //! forward, and the reading's note says from when. Who signed it is asked on every reading:
 //! that takes the signature alone.
 
-use crate::baseline::Unit;
 use crate::codesign;
 use crate::look::{Look, NOT_HERE, Said};
 use crate::store::{Gap, Statement};
+use crate::unit::Unit;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;

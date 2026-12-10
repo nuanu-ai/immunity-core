@@ -44,8 +44,8 @@
 //! This does not protect against a process running as the owner, which can replace a tool in
 //! any folder the owner can write, the Homebrew prefix included.
 
-use crate::baseline::Unit;
 use crate::store::{Cause, Gap, NotRead};
+use crate::unit::Unit;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;

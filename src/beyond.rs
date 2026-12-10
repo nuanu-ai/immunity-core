@@ -20,7 +20,7 @@
 //! apart from all three.
 
 use crate::{owner, resolver, servers, ssh_config, store, sweep, tailnet};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The machines beyond this Mac, each as the group of entities the resolver found to be one.
@@ -62,6 +62,21 @@ fn tailnet_only(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Said>> {
     .collect()
 }
 
+/// Machine entities known only as another user's device: the reader that says so is the
+/// only one that names them, besides the resolver, and nothing was ever read on them.
+fn other_users_devices(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+    conn.prepare(
+        "SELECT DISTINCT a.subject FROM assertion a
+         WHERE a.layer = 'live' AND a.predicate = 'relation_to_owner' AND a.object = ?1
+           AND NOT EXISTS (SELECT 1 FROM assertion o
+                           WHERE o.layer = 'live' AND o.subject = a.subject
+                             AND o.reader NOT IN (a.reader, ?2))
+           AND NOT EXISTS (SELECT 1 FROM coverage c WHERE c.scope = a.subject)",
+    )?
+    .query_map(params![tailnet::OTHER_USER, resolver::READER], |r| r.get(0))?
+    .collect()
+}
+
 /// The machines beyond `this`, the entity of this Mac, told apart, using already-computed
 /// `groups` (`store::machine_groups`) and `standing` (`owner::standing`).
 pub fn split(
@@ -70,7 +85,7 @@ pub fn split(
     groups: &[Vec<String>],
     standing: &[owner::Standing],
 ) -> rusqlite::Result<Beyond> {
-    let theirs = store::other_users_devices(conn)?;
+    let theirs = other_users_devices(conn)?;
     let only = tailnet_only(conn)?;
     let own = |m: &String| {
         only.get(m).is_some_and(|(relation, platform)| {

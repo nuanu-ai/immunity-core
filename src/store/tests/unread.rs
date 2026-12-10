@@ -2,8 +2,8 @@
 //! journal's words as vocabulary.
 
 use super::*;
-use crate::baseline::Unit;
 use crate::look::Look;
+use crate::unit::Unit;
 
 /// A row of `coverage_unread`: path, part, cause, how, errno and said.
 type Row = (

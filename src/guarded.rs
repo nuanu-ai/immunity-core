@@ -16,8 +16,8 @@
 //! A volume is anything under `/Volumes`: removable and network volumes are mounted there.
 //! Nothing there is looked at to tell them apart, since looking could itself ask.
 
-use crate::baseline::Unit;
 use crate::store::{Cause, Gap, NotRead};
+use crate::unit::Unit;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Component, Components, Path, PathBuf};

@@ -20,7 +20,7 @@ use crate::contract::v1;
 use crate::overview::{count, level, unstopped, words};
 use crate::screen::{self, BOLD, CYAN, DIM, GREEN, PLAIN, RED, Screen, Style};
 use crate::secrets::{Name, Said};
-use crate::{escaped, findings, view};
+use crate::{escaped, findings, store, view};
 
 /// The labels beside the core's words and the person's answer: "Your answer" is the widest.
 const LABEL: usize = 11;
@@ -1245,10 +1245,10 @@ fn verdict_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
 /// Who gave an answer, as a person reads it.
 pub(crate) fn given_by(via: i32) -> &'static str {
     view::given_by(match v1::Via::try_from(via) {
-        Ok(v1::Via::App) => findings::Via::App,
-        Ok(v1::Via::Agent) => findings::Via::Agent,
-        Ok(v1::Via::Command) => findings::Via::Command,
-        _ => findings::Via::Unknown,
+        Ok(v1::Via::App) => store::Via::App,
+        Ok(v1::Via::Agent) => store::Via::Agent,
+        Ok(v1::Via::Command) => store::Via::Command,
+        _ => store::Via::Unknown,
     })
 }
 

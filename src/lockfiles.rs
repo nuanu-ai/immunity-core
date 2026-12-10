@@ -12,11 +12,11 @@
 //! package of the same name are two components and never one. No registry name holds a space,
 //! so such a name can never equal one an advisory gives.
 
-use crate::baseline::Unit;
 use crate::checkouts::Checkout;
 use crate::look::{Look, Said, Unread};
 use crate::store::Statement;
 use crate::store::{Cause, Gap, Lack};
+use crate::unit::Unit;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 

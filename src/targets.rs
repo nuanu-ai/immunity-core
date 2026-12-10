@@ -6,13 +6,13 @@
 //! `docs/readers.md` and `docs/how-it-works.md`.
 
 use crate::autorun::{self, Runs};
-use crate::baseline::Unit;
 use crate::closed::By;
 use crate::codesign;
 use crate::guarded::{self, Real, Stopped};
 use crate::look::{Absent, Look};
 use crate::plist::{self, Text};
 use crate::store::{Cause, Gap, Lack, Statement};
+use crate::unit::Unit;
 use crate::watched::{self, Content, Entry, Roots};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};

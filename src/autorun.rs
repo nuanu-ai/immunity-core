@@ -57,8 +57,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::baseline::Unit;
 use crate::look::{Absent, Look};
+use crate::unit::Unit;
 use crate::watched::{self, Content, Entry};
 
 /// Where a row's paths are looked for.
