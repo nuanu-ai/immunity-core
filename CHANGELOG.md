@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+## 0.4.6 (2026-12-10)
+
+`main` at `e2d1fc88`. Contract 1.61.0, store format 14.
+
 ### Fixed
 
 - On an overloaded Mac the event level's log no longer falls minutes behind while `eslogger` holds more and more memory. When the log is more than 30 seconds behind the events, the collector stops `eslogger` with what it held and starts it anew, and `immunity status` and `immunity matches` count the events in between as one loss of unknown size. This was measured with a stand-in for `eslogger`, never with `eslogger` itself. The event level must be installed again (`scripts/event-level/install`) to get it.
