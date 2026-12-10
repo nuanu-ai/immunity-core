@@ -9,6 +9,7 @@
 //! are the threat list and the vulnerability data of each ecosystem in `osv::FEEDS`, each
 //! fetched whole with the system curl.
 
+mod account;
 mod after_run;
 mod agent_folders;
 mod answer;
@@ -913,7 +914,7 @@ fn main() -> ExitCode {
             let typed = &args[1..];
             let text = || usage::misuse(op, typed, &e, &screen);
             if let Some(example) = contract {
-                let error = answer::error(
+                let error = outcome::error(
                     "usage",
                     "the command line is not one Immunity Core understands; the usage is on stderr",
                     example,
@@ -1068,7 +1069,7 @@ fn sample_cmd(args: &SampleArgs) -> ExitCode {
             let (error, exit) = if e.is::<Outcome>() || o.kind == outcome::Kind::Skip {
                 (o.error("sample", "immunity sample --json"), o.exit())
             } else {
-                let error = answer::error(
+                let error = outcome::error(
                     "sample_failed",
                     "the sample failed and nothing was committed to the store",
                     "immunity sample --json",
@@ -1153,7 +1154,7 @@ fn reset_cmd(args: &ResetArgs) -> ExitCode {
         Err(store::reset::Error::StoreReadable) => answer::fail(
             "reset",
             args.form,
-            answer::error(
+            outcome::error(
                 "store_readable",
                 "the store is readable; nothing was set aside",
                 "immunity status --json",
@@ -1164,7 +1165,7 @@ fn reset_cmd(args: &ResetArgs) -> ExitCode {
         Err(store::reset::Error::NameTaken(taken)) => answer::fail(
             "reset",
             args.form,
-            answer::error(
+            outcome::error(
                 "command_failed",
                 "the set-aside name is already taken; nothing was moved",
                 example,
@@ -1291,7 +1292,7 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
             m.reason = Some("the event level is not installed".to_string());
         }
         events::Replay::Failed(why) => {
-            let error = answer::error(
+            let error = outcome::error(
                 "log_unreadable",
                 "the event log could not be read, so nothing was evaluated",
                 "immunity rules --over-log --json",
@@ -1341,7 +1342,7 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
             m.matched = hits
                 .iter()
                 .map(|(meta, count)| v1::ReplayMatch {
-                    rule: Some(matches::rule(file_of(meta), meta)),
+                    rule: Some(sigma::rule(file_of(meta), meta)),
                     status: meta.status.as_str().to_string(),
                     matches: *count,
                 })
@@ -1350,7 +1351,7 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
             m.not_judged = undecided
                 .iter()
                 .map(|(meta, starts)| v1::ReplayNotJudged {
-                    rule: Some(matches::rule(file_of(meta), meta)),
+                    rule: Some(sigma::rule(file_of(meta), meta)),
                     status: meta.status.as_str().to_string(),
                     starts: *starts,
                 })
@@ -1523,7 +1524,7 @@ fn not_run(e: &(dyn Error + 'static)) -> (contract::v1::Error, u8) {
     if e.is::<Outcome>() || o.kind == outcome::Kind::Skip || o.code == Code::DiskFull {
         return (o.error("run", "immunity run --json"), o.exit());
     }
-    let error = answer::error(
+    let error = outcome::error(
         "run_failed",
         "the run failed and nothing it read was committed to the store",
         "immunity run --json",
@@ -1749,7 +1750,7 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
             ),
             findings::Refused::With(_, _) => unreachable!(),
         };
-        let error = answer::error(code, &message, example, detail.unwrap_or_default());
+        let error = outcome::error(code, &message, example, detail.unwrap_or_default());
         let next = usage::finding_next(&args.typed, next);
         answer::fail_as("finding", args.form, error, EXIT_USAGE, |f| {
             text::refusal(f, &next, &screen::Screen::of_stderr())
@@ -2686,7 +2687,7 @@ fn owner_cmd(args: &OwnerArgs) -> ExitCode {
     use contract::{v1, value_of};
     // A refusal's message is the core's own words; what was asked, which may hold a secret, is
     // its `detail_text`, cut in every form.
-    let refused = answer::error;
+    let refused = outcome::error;
     let failed = |e: &(dyn Error + 'static)| {
         let o = outcome::of(e);
         answer::fail(
@@ -2701,7 +2702,7 @@ fn owner_cmd(args: &OwnerArgs) -> ExitCode {
         Ok(true) => {}
         Ok(false) => {
             // A code and a detail of its own, the path alone, with the outcome every command gives.
-            let mut error = answer::error(
+            let mut error = outcome::error(
                 "no_store",
                 "there is no store at the path given; `immunity run` makes it",
                 "immunity run --json",

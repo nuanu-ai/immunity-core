@@ -2503,7 +2503,7 @@ mod tests {
 
     #[test]
     fn a_full_check_that_failed_stands_in_the_status_with_the_reason_it_printed() {
-        let error = crate::answer::error("run_failed", "the run failed", "", "held");
+        let error = crate::outcome::error("run_failed", "the run failed", "", "held");
         let why = "the full check failed (exit status: 1): run_failed: held";
         assert_eq!(
             after_check("watch-check-reason", error),

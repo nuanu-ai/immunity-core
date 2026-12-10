@@ -1106,6 +1106,32 @@ impl Meta {
     }
 }
 
+/// A rule's level as the contract gives it: `not_stated` for a rule whose set states none.
+/// A reader built before that value was added reads it as one it does not know, so as the
+/// highest level; whether the match raised a finding is `raised`'s to say, never the level's.
+pub(crate) fn level(m: &Meta) -> i32 {
+    m.level_name().map_or(
+        crate::contract::v1::Level::NotStated as i32,
+        crate::contract::value_of::<crate::contract::v1::Level>,
+    )
+}
+
+pub fn rule(file: &str, m: &Meta) -> crate::contract::v1::Rule {
+    use crate::escaped::whole;
+    crate::contract::v1::Rule {
+        name: m.name.clone(),
+        file: file.to_string(),
+        id_text: whole(&m.id),
+        title_text: whole(&m.title),
+        level: level(m),
+        techniques_text: m.techniques.iter().map(|t| whole(t)).collect(),
+        author_text: m.author.as_deref().map(whole),
+        source: m.source.name.to_string(),
+        set: m.source.set.to_string(),
+        steps: m.steps as u32,
+    }
+}
+
 /// What this level does with a rule. Whether a rule it can evaluate watches this Mac now is
 /// another question, the level's state and what its collector records:
 /// `crate::status::rules_section`.
@@ -1750,7 +1776,7 @@ impl Rules {
         };
         let shipped = |l: &Loaded, counted: bool| {
             let mut v = v1::ShippedRule {
-                rule: l.meta.as_ref().map(|m| crate::matches::rule(l.file, m)),
+                rule: l.meta.as_ref().map(|m| rule(l.file, m)),
                 file: l.file.to_string(),
                 source: l.source.name.to_string(),
                 set: l.source.set.to_string(),
@@ -1849,10 +1875,7 @@ impl Rules {
                         arguments: args.iter().map(|a| a.to_string()).collect(),
                         must_raise: DRILL_RULE.to_string(),
                         raised: matches.iter().any(|m| m.meta.id == DRILL_RULE),
-                        matches: matches
-                            .iter()
-                            .map(|m| crate::matches::rule(m.file, m.meta))
-                            .collect(),
+                        matches: matches.iter().map(|m| rule(m.file, m.meta)).collect(),
                     }
                 })
                 .collect(),

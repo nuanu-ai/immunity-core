@@ -117,12 +117,12 @@ impl Written {
             return None;
         }
         let writers = self.writers.iter().map(|w| v1::Writer {
-            program: Some(crate::matches::with_signature(
+            program: Some(crate::codesign::with_signature(
                 v1::Process {
                     executable_text: crate::escaped::whole(cut(&w.program.executable)),
                     ..Default::default()
                 },
-                crate::matches::Signed {
+                crate::codesign::Signed {
                     signing_id: w.program.signing_id.as_deref().map(cut),
                     team_id: w.program.team_id.as_deref().map(cut),
                     platform_binary: w.program.platform_binary,

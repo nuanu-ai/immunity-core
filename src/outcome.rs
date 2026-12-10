@@ -327,11 +327,26 @@ impl Outcome {
             Kind::Failed => format!("immunity {op} could not finish"),
             _ => self.code.words().to_string(),
         };
-        let mut error = crate::answer::error(code, &message, example, &self.detail);
+        let mut error = error(code, &message, example, &self.detail);
         error.outcome = Some(self.code.literal().to_string());
         error.cause = self.cause.map(|c| c.literal().to_string());
         error.recovery = self.code.recovery().map(|r| r.literal().to_string());
         error
+    }
+}
+
+/// One reason a command did not answer. `detail` is what the failure quotes, escaped one to one
+/// and given whole; empty when it quotes nothing.
+pub fn error(code: &str, message: &str, example: &str, detail: &str) -> v1::Error {
+    v1::Error {
+        code: code.to_string(),
+        message: message.to_string(),
+        example: (!example.is_empty()).then(|| example.to_string()),
+        detail_text: (!detail.is_empty()).then(|| crate::escaped::whole(detail)),
+        ids_text: Vec::new(),
+        outcome: None,
+        cause: None,
+        recovery: None,
     }
 }
 

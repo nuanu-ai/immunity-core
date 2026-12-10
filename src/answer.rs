@@ -10,9 +10,9 @@
 //! reader checks it first. Every failure of the seven commands goes through `fail`.
 
 use crate::contract::v1;
-use crate::outcome::EXIT_STORE;
+use crate::outcome::{self, EXIT_STORE};
 use crate::screen::Screen;
-use crate::{escaped, text};
+use crate::text;
 use prost::Message;
 use std::io::Write;
 use std::process::ExitCode;
@@ -85,21 +85,6 @@ impl Options {
     }
 }
 
-/// One reason a command did not answer. `detail` is what the failure quotes, escaped one to one
-/// and given whole; empty when it quotes nothing.
-pub fn error(code: &str, message: &str, example: &str, detail: &str) -> v1::Error {
-    v1::Error {
-        code: code.to_string(),
-        message: message.to_string(),
-        example: (!example.is_empty()).then(|| example.to_string()),
-        detail_text: (!detail.is_empty()).then(|| escaped::whole(detail)),
-        ids_text: Vec::new(),
-        outcome: None,
-        cause: None,
-        recovery: None,
-    }
-}
-
 /// Prints the answer in the form asked: the text for a person is `text` of the same message.
 pub fn print<M: Message + serde::Serialize>(
     op: &str,
@@ -115,7 +100,7 @@ pub fn print<M: Message + serde::Serialize>(
                 return fail(
                     op,
                     form,
-                    error(
+                    outcome::error(
                         "store_unreadable",
                         "the answer holds a value this build cannot print; nothing was changed",
                         "",

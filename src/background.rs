@@ -7,8 +7,6 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Instant;
 
-/// How often a full check starts, in seconds.
-pub const EVERY: i64 = 60 * 60;
 /// How soon a full check that could not get the store, another run or process holding it, is
 /// tried again: within minutes, not at the next hour.
 const RETRY: i64 = 5 * 60;
@@ -160,7 +158,7 @@ impl Checks {
                 ));
             }
         } else if now >= self.next {
-            self.next = now.saturating_add(EVERY);
+            self.next = now.saturating_add(crate::store::CHECK_EVERY);
             match self.command.spawn() {
                 Ok(mut child) => {
                     let (sent, said) = mpsc::channel();
@@ -356,7 +354,7 @@ mod tests {
     /// A `Failure` as `immunity run --json` prints it, with `detail` as the check said it, and
     /// none when it is empty.
     fn failure_json(detail: &str) -> String {
-        let mut error = crate::answer::error("run_failed", "the run failed", "", "");
+        let mut error = crate::outcome::error("run_failed", "the run failed", "", "");
         error.detail_text = (!detail.is_empty()).then(|| crate::secrets::said(detail));
         serde_json::to_string(&crate::contract::v1::Failure {
             operation: "run".into(),

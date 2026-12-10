@@ -1205,7 +1205,7 @@ mod tests {
     #[test]
     fn a_program_past_a_watched_files_cap_is_hashed_whole_up_to_its_own() {
         let (_removed, dir) = scratch("large");
-        let bytes = vec![b'x'; (watched::CAP + 1) as usize];
+        let bytes = vec![b'x'; (crate::open::CAP + 1) as usize];
         std::fs::write(dir.join("runner"), &bytes).unwrap();
         let mut at = || Real::At(dir.join("runner"));
         let (content, _) = read_at(&dir, &mut at, &Signature::default());

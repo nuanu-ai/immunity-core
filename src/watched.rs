@@ -20,7 +20,7 @@ use crate::closed::{By, Failure};
 use crate::git_hooks::{Folder, Unread};
 use crate::guarded::{self, Real};
 use crate::look::{Absent, Look};
-use crate::open::{Reach, Refused};
+use crate::open::{self, Reach, Refused};
 use crate::unit::Unit;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
@@ -35,8 +35,6 @@ pub const CONTENT: &str = "content of a watched file";
 pub const RAW: &str = "watched-places.txt";
 /// The same, of a watcher's reading of the places a change touched.
 pub const RAW_SOME: &str = "watched-places-touched.txt";
-/// A file larger than this is not read.
-pub const CAP: u64 = 8 * 1024 * 1024;
 /// The note of a full reading of a checkout's hooks when it has none.
 pub const NO_HOOKS: &str = "the checkout has no hooks";
 /// Journal note for a removal from one scope while a reading of its kind in another, as another
@@ -625,7 +623,7 @@ fn counted(
     keys: Option<&'static [&'static str]>,
     link: Option<String>,
 ) -> Examined {
-    let bytes = match bytes(path, meta, CAP) {
+    let bytes = match bytes(path, meta, open::CAP) {
         Ok(bytes) => bytes,
         Err(not) if keys.is_none() => return Examined::Present(not, link, None),
         Err(Content::Unread(_, why, errno)) => return Examined::Unread(why, errno),
@@ -753,7 +751,7 @@ mod tests {
         // The file as looked at before the open and as it is after the refusal, which may be
         // two objects: here one of root's was looked at.
         let before = std::fs::metadata("/usr/bin/true").unwrap();
-        let Err(Content::Failed(f)) = bytes(&path, &before, CAP) else {
+        let Err(Content::Failed(f)) = bytes(&path, &before, open::CAP) else {
             panic!("read");
         };
         let why = "Permission denied (os error 13)";
@@ -884,7 +882,7 @@ mod tests {
 
         let (tx, rx) = std::sync::mpsc::channel();
         let swapped = path.clone();
-        std::thread::spawn(move || tx.send(bytes(&swapped, &looked, CAP).err()).unwrap());
+        std::thread::spawn(move || tx.send(bytes(&swapped, &looked, open::CAP).err()).unwrap());
         let got = rx.recv_timeout(std::time::Duration::from_secs(10));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(got, Ok(Some(Content::Special("fifo"))));
@@ -898,7 +896,7 @@ mod tests {
         let over = dir.join("over");
         std::fs::File::create(&over)
             .unwrap()
-            .set_len(CAP + 1)
+            .set_len(open::CAP + 1)
             .unwrap();
         let examined = |p: PathBuf| {
             let d = dir.to_path_buf();
@@ -930,6 +928,6 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("four"), &link).unwrap();
         let looked = std::fs::metadata(&link).unwrap();
         let changed = Content::Unread(Cause::Failed, crate::open::CHANGED.to_string(), None);
-        assert_eq!(bytes(&link, &looked, CAP), Err(changed));
+        assert_eq!(bytes(&link, &looked, open::CAP), Err(changed));
     }
 }

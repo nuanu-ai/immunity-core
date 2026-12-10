@@ -1666,11 +1666,11 @@ pub fn servers(s: &Servers, screen: &Screen) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screen::test_v1::{
+    use crate::screen::visible;
+    use crate::text::test_v1::{
         self, NOW, assert_lines_fit, assert_styles_own, finding_ref, rule_match, screens, src,
         unevaluated,
     };
-    use crate::screen::visible;
 
     /// A style sequence, a title sequence, a C1 control, a right-to-left override, a zero-width
     /// space, a line break and a line shaped like Immunity Core's own, as a source may hold them.

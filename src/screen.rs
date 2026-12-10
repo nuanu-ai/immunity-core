@@ -1008,9 +1008,6 @@ impl Screen {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod test_v1;
-
 /// What a line shows on a terminal, without the style sequences this module writes, for tests.
 #[cfg(test)]
 pub fn visible(line: &str) -> String {

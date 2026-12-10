@@ -397,6 +397,34 @@ impl Code {
     }
 }
 
+/// Code-signing flags as the contract gives them: the kernel's 32 bits, or absent.
+fn flags(f: Option<i64>) -> Option<u32> {
+    f.and_then(|f| u32::try_from(f).ok())
+}
+
+/// Code-signing fields of a process, as the contract's `v1::Process` carries them.
+pub struct Signed<'a> {
+    pub signing_id: Option<&'a str>,
+    pub team_id: Option<&'a str>,
+    pub platform_binary: Option<bool>,
+    pub codesigning_flags: Option<i64>,
+}
+
+/// Attaches code-signing fields to `base` in the contract's form.
+pub fn with_signature(
+    base: crate::contract::v1::Process,
+    s: Signed<'_>,
+) -> crate::contract::v1::Process {
+    use crate::escaped::whole;
+    crate::contract::v1::Process {
+        signing_id_text: s.signing_id.map(whole),
+        team_id_text: s.team_id.map(whole),
+        platform_binary: s.platform_binary,
+        codesigning_flags: flags(s.codesigning_flags),
+        ..base
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

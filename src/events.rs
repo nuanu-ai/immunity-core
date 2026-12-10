@@ -642,7 +642,7 @@ pub const ECS_FIELDS: [(&str, Take); 17] = [
 /// renamed since is given its new name. None for an id that is no account's, and for one that
 /// is no user id at all, which is never taken for another by wrapping.
 fn user_name(uid: i64) -> Option<String> {
-    let name = crate::service::user_database(u32::try_from(uid).ok()?, |e| e.pw_name)?;
+    let name = crate::account::user_database(u32::try_from(uid).ok()?, |e| e.pw_name)?;
     String::from_utf8(name).ok()
 }
 
