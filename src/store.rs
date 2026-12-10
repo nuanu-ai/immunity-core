@@ -925,8 +925,8 @@ fn opened(path: &Path, plan: &migrate::Plan) -> Res<Connection> {
 fn seed(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(VOCABULARY)?;
     conn.execute_batch(&journal_seed())?;
-    conn.execute_batch(crate::processes::KINDS)?;
-    conn.execute_batch(crate::events::KINDS)?;
+    conn.execute_batch(schema::PROCESS_KINDS)?;
+    conn.execute_batch(schema::EVENT_KINDS)?;
     crate::autorun::add_kinds(conn)?;
     crate::watched::add_kinds(conn)
 }

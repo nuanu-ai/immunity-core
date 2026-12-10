@@ -1,7 +1,7 @@
 //! The parts of the schema of the tables that modules above the store read and write, kept here
 //! because the store makes, checks and migrates them. Each part is named for the module that
 //! queries it; the store's own tables are in `store.rs`. A part changes only with the format
-//! (`AGENTS.md`).
+//! (`AGENTS.md`). It also holds the coverage kinds seeded for two of those modules.
 
 /// The tables of the vulnerability data. Advisories are not facts: like threats they live in
 /// their own tables and never touch assertions. Part of the store's schema (`store::schema`). Text in them is the
@@ -529,4 +529,18 @@ CREATE TABLE watcher_failed (
     at     INTEGER NOT NULL,  -- when it failed, UTC seconds
     detail TEXT NOT NULL      -- what the failure said
 );
+";
+
+/// The coverage kinds of a sample, vocabulary applied on every open that may write.
+pub(super) const PROCESS_KINDS: &str = "
+INSERT OR IGNORE INTO coverage_kind (name) VALUES
+    ('running programs of this user, sampled'),
+    ('internet connections of this user''s programs, sampled');
+";
+
+/// The coverage kinds of the event level, vocabulary applied on every open that may write.
+pub(super) const EVENT_KINDS: &str = "
+INSERT OR IGNORE INTO coverage_kind (name) VALUES
+    ('program starts on this Mac, from Apple''s eslogger'),
+    ('file events on this Mac, from Apple''s eslogger');
 ";

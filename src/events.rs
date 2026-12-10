@@ -373,14 +373,7 @@ pub const EXTATTR_NOT_SEEN: &str =
 pub const GATEKEEPER_NOT_SEEN: &str =
     "Gatekeeper overrides: the collector installed here does not record them";
 
-// The tables are defined in `store/schema.rs` (`EVENTS`).
-
-/// The coverage kinds of the event level, vocabulary applied on every open that may write.
-pub const KINDS: &str = "
-INSERT OR IGNORE INTO coverage_kind (name) VALUES
-    ('program starts on this Mac, from Apple''s eslogger'),
-    ('file events on this Mac, from Apple''s eslogger');
-";
+// The tables are defined in `store/schema.rs` (`EVENTS`), and the kinds are seeded from `EVENT_KINDS`.
 
 /// One program start, as the published rules (`src/sigma.rs`) read it and as a finding's
 /// evidence keeps it. Built from an `exec` message, whose `event.exec.target` is the program
