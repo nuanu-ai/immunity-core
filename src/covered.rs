@@ -960,7 +960,7 @@ impl Uncovered {
             .since
             .map_or("the first check".to_string(), crate::figures::utc);
         let reasons = self.reasons.join("; ");
-        let what = listed(&self.what);
+        let what = crate::figures::listed(&self.what);
         let mut chars = what.chars();
         let what: String = chars
             .next()
@@ -1018,15 +1018,6 @@ fn numbers(words: &str, cause: &Cause) -> String {
     words
         .replace("{read}", &read.to_string())
         .replace("{known}", &known.to_string())
-}
-
-/// `a`, `a and b`, `a, b and c`.
-pub fn listed(items: &[&str]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.to_string(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
 }
 
 /// Where a reading's scope belongs, for a person.
@@ -1774,7 +1765,7 @@ impl Found {
                 if !folders.is_empty() {
                     said.push(format!(
                         "Projects in {} were not looked for.",
-                        listed(&folders)
+                        crate::figures::listed(&folders)
                     ));
                 }
                 (Found::NotEntered, Some(said.join(" ")))
