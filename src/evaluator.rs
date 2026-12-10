@@ -1451,6 +1451,47 @@ mod tests {
     }
 
     #[test]
+    fn a_match_that_follows_another_inside_the_group_is_written_when_the_group_ends() {
+        // The evaluator wakes for the end of the group: a match read inside it does not wait for
+        // the idle write, a second after the last one.
+        let (dir, root, store) = scene("evaluator-group-end");
+        let (mut e, _rx) = started_with_group(&store, &root, Duration::from_millis(200));
+        append(&root, &with_seq(HIGH, 1));
+        let t = Instant::now();
+        while match_rows(&store) == 0 {
+            assert!(t.elapsed() < TICK / 2, "the first match was not written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let t = Instant::now();
+        append(&root, &with_seq(HIGH, 2));
+        while match_rows(&store) < 2 {
+            assert!(
+                t.elapsed() < Duration::from_millis(700),
+                "the match inside the group waited for the idle write: {:?}",
+                t.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        e.stop();
+        drop(dir);
+    }
+
+    #[test]
+    fn an_evaluator_with_nothing_to_read_sleeps_until_it_is_woken() {
+        // With nothing read and nothing owed it waits for the log or the tick, and does not go
+        // round: an idle Mac spends nothing on it.
+        let (dir, root, store) = scene("evaluator-sleeps");
+        let (mut e, _rx) = started(&store, &root);
+        wait_turn(&e, 0);
+        let before = e.shared.turns.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(300));
+        let went = e.shared.turns.load(Ordering::SeqCst) - before;
+        assert!(went < 10, "the evaluator went round {went} times in 300 ms");
+        e.stop();
+        drop(dir);
+    }
+
+    #[test]
     fn matches_that_keep_coming_are_grouped_and_written_no_more_often_than_group() {
         // Under sustained matches, writes happen at most once per `GROUP` (50 ms), gathering
         // arriving matches into each transaction while losing none.
