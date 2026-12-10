@@ -17,7 +17,13 @@
 //! the latest about once a second (`IDLE`), with how far the log was read when nothing matched,
 //! and nothing is written while nothing is read. Every `--events-every` the write also
 //! concludes: the level's state, what the collector said, whether file events are collected, and
-//! the coverage.
+//! the coverage. When asked to stop while it still holds what it read, it makes one last write,
+//! tried once under the run lock, so what it read is not dropped if the log is removed before the
+//! next reading. It is the write the loop owed, with the stamp of the turn that read. It says
+//! nothing of the level's state (it is not made while the store holds no conclusion of the level,
+//! after a look that failed, or after one that found no collector, each of which is the next
+//! reader's to say), and nothing of how current the evaluator is: which evaluator wrote last,
+//! whether it was at the end of the log and when stay as the loop's last write left them.
 //!
 //! Each write takes the run lock, as every writer of the store does, and opens the store under
 //! it, so nothing is written outside the run lock and a store put in place of another under it
@@ -115,9 +121,32 @@ struct Shared {
     /// with this false is the idle one or a conclusion.
     #[cfg(test)]
     for_a_match: AtomicU64,
+    /// When set by a test, asks for a stop as soon as the evaluator holds back its first pass.
+    #[cfg(test)]
+    stop_on_hold_back: AtomicBool,
 }
 
 impl Shared {
+    fn new() -> Arc<Shared> {
+        Arc::new(Shared {
+            stop: AtomicBool::new(false),
+            stopping: Mutex::new(false),
+            wake: Condvar::new(),
+            store_replaced: AtomicBool::new(false),
+            advanced: AtomicU64::new(1),
+            waiting: AtomicU64::new(0),
+            held: AtomicU64::new(0),
+            started: Instant::now(),
+            #[cfg(test)]
+            attempts: AtomicU64::new(0),
+            #[cfg(test)]
+            turns: AtomicU64::new(0),
+            #[cfg(test)]
+            for_a_match: AtomicU64::new(0),
+            #[cfg(test)]
+            stop_on_hold_back: AtomicBool::new(false),
+        })
+    }
     fn now(&self) -> u64 {
         self.started.elapsed().as_millis() as u64 + 1
     }
@@ -199,22 +228,18 @@ impl Evaluator {
         group: Duration,
         tell: impl Fn(Said) -> bool + Send + 'static,
     ) -> std::io::Result<Evaluator> {
-        let shared = Arc::new(Shared {
-            stop: AtomicBool::new(false),
-            stopping: Mutex::new(false),
-            wake: Condvar::new(),
-            store_replaced: AtomicBool::new(false),
-            advanced: AtomicU64::new(1),
-            waiting: AtomicU64::new(0),
-            held: AtomicU64::new(0),
-            started: Instant::now(),
-            #[cfg(test)]
-            attempts: AtomicU64::new(0),
-            #[cfg(test)]
-            turns: AtomicU64::new(0),
-            #[cfg(test)]
-            for_a_match: AtomicU64::new(0),
-        });
+        Evaluator::spawn(store, store_id, root, every, group, Shared::new(), tell)
+    }
+
+    fn spawn(
+        store: PathBuf,
+        store_id: String,
+        root: PathBuf,
+        every: Duration,
+        group: Duration,
+        shared: Arc<Shared>,
+        tell: impl Fn(Said) -> bool + Send + 'static,
+    ) -> std::io::Result<Evaluator> {
         let theirs = shared.clone();
         let mut bytes = [0u8; 8];
         // SAFETY: arc4random_buf(3) fills exactly the bytes it is given and cannot fail.
@@ -265,8 +290,13 @@ impl Evaluator {
         self.handle.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
-    /// Asks it to stop and waits for it: it stops between two transactions, at its next wake,
-    /// within `TICK` or one wait for the store's lock.
+    /// Asks it to stop and waits for it: it stops between two transactions, at its next wake
+    /// (within `TICK`), after at most one last write of what it had read and not yet written,
+    /// which says nothing of the level's state (`events::Reader::silent_on_the_level`) and is tried once.
+    /// That try waits once for the run lock (`store::LOCK_WAIT`) and opens the store once. A stop that
+    /// comes while a write of the loop waits for the run lock ends that wait first, so two such
+    /// waits are the most, and a store held by a tool outside Immunity Core can make the open
+    /// wait as it can for any write.
     pub fn stop(&mut self) {
         self.shared.request_stop();
         if let Some(handle) = self.handle.take() {
@@ -332,8 +362,12 @@ fn run(
     let mut last_match: Option<Instant> = None;
     let mut last_conclusion: Option<Instant> = None;
     let (mut starts, mut state) = (0, None);
+    // The time and the run of the loop's last turn: what a write of that turn is stamped with,
+    // the last write at a stop too.
+    let mut stamp = crate::covered::stamped_run(events::RUN_PREFIX);
     while !shared.stop.load(Ordering::SeqCst) {
-        let (now, run_id) = crate::covered::stamped_run(events::RUN_PREFIX);
+        stamp = crate::covered::stamped_run(events::RUN_PREFIX);
+        let (now, run_id) = (stamp.0, stamp.1.clone());
         let due = last_conclusion.is_none_or(|t| t.elapsed() >= every);
         // A conclusion rests on a look at the whole log, and lines left by a budget are read on
         // in the order of the files, from a look.
@@ -421,6 +455,10 @@ fn run(
             shared.advance();
         }
         if reader.more() {
+            #[cfg(test)]
+            if reader.holds_back() && shared.stop_on_hold_back.load(Ordering::SeqCst) {
+                shared.request_stop();
+            }
             continue;
         }
         // Wake for the group of matches, the idle write or the conclusion, whichever is first.
@@ -442,6 +480,25 @@ fn run(
             Woken::Folder => look = true,
         }
     }
+    // The last write is the write the loop owed for what it read, made one turn early: it
+    // records the matches and the rows not judged, moves the frontier, and lets go of a file a
+    // look saw leave, as any write does. It says nothing of the level's state. A first
+    // conclusion, a look that failed and a collector not found are left to the next reader, which
+    // looks again: a collector missing for the moment of an upgrade is not written as removed by
+    // a watcher on its way out.
+    if !shared.store_replaced.load(Ordering::SeqCst)
+        && reader.owed()
+        && reader.silent_on_the_level()
+    {
+        #[cfg(test)]
+        shared.attempts.fetch_add(1, Ordering::SeqCst);
+        // Stamped as the turn that read it was, and with the evaluator's own state left as the
+        // loop's last write put it (`Reader::leaving`): an evaluator on its way out does not say
+        // it is at the end of the log, so `immunity status` and `immunity matches` answer of it
+        // what they would have with no last write.
+        reader.leaving();
+        write_once(store, store_id, &mut reader, stamp.0, &stamp.1, shared);
+    }
 }
 
 /// A reader of the log under `root` from where the store's frontier stands.
@@ -459,6 +516,66 @@ fn connect(store: &Path) -> Result<rusqlite::Connection, crate::outcome::Outcome
     Ok(conn)
 }
 
+type Wrote = Result<Option<(events::Outcome, Option<events::Level>)>, String>;
+
+/// Result of one attempt to write under the run lock.
+enum Attempt {
+    /// Committed, frontier moved, store replaced, or failed; boxed: `events::Level` is large.
+    Done(Box<Wrote>),
+    /// The run lock was held for `store::LOCK_WAIT`.
+    LockHeld,
+    /// Under the run lock, the store was busy or skipped.
+    StoreBusy,
+}
+
+/// One attempt to write what `reader` read, in one transaction under the run lock: one wait for
+/// `store::LOCK_WAIT`, one open of the store, one check of `store_id`, then `written`.
+fn try_write(
+    store: &Path,
+    store_id: &str,
+    reader: &mut events::Reader,
+    now: i64,
+    run_id: &str,
+    conclude: bool,
+    shared: &Shared,
+) -> Attempt {
+    let _lock = match store::lock_run(store) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => return Attempt::LockHeld,
+        Err(e) => return Attempt::Done(Box::new(Err(format!("the run lock: {e}")))),
+    };
+    // Held by a tool outside Immunity Core, at the open, which seeds the vocabulary, or at
+    // the transaction: the run lock is let go of for a while.
+    match connect(store) {
+        Ok(mut conn) => match conn.transaction() {
+            Ok(tx) => {
+                shared.waiting.store(0, Ordering::SeqCst);
+                shared.held.store(0, Ordering::SeqCst);
+                match store::id(&tx) {
+                    Ok(id) if id != store_id => {
+                        shared.store_replaced.store(true, Ordering::SeqCst);
+                        shared.stop.store(true, Ordering::SeqCst);
+                        return Attempt::Done(Box::new(Ok(None)));
+                    }
+                    Ok(_) => {}
+                    Err(e) => return Attempt::Done(Box::new(Err(e.to_string()))),
+                }
+                Attempt::Done(Box::new(
+                    written(tx, reader, now, run_id, conclude).map_err(|e| e.to_string()),
+                ))
+            }
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::DatabaseBusy =>
+            {
+                Attempt::StoreBusy
+            }
+            Err(e) => Attempt::Done(Box::new(Err(e.to_string()))),
+        },
+        Err(o) if o.kind == crate::outcome::Kind::Skip => Attempt::StoreBusy,
+        Err(o) => Attempt::Done(Box::new(Err(o.to_string()))),
+    }
+}
+
 /// Writes what `reader` read, in one transaction under the run lock, waited for in turns of
 /// `store::LOCK_WAIT` for as long as it takes: a full check holds it, and the store, for its
 /// whole length. The store is opened again for each write, under the lock, so a store put in
@@ -473,7 +590,7 @@ fn write(
     run_id: &str,
     conclude: bool,
     shared: &Shared,
-) -> Result<Option<(events::Outcome, Option<events::Level>)>, String> {
+) -> Wrote {
     let _ = shared
         .waiting
         .compare_exchange(0, shared.now(), Ordering::SeqCst, Ordering::SeqCst);
@@ -481,47 +598,41 @@ fn write(
         if shared.stop.load(Ordering::SeqCst) {
             break Ok(None);
         }
-        let _lock = match store::lock_run(store) {
-            Ok(Some(lock)) => lock,
-            Ok(None) => continue,
-            Err(e) => break Err(format!("the run lock: {e}")),
-        };
-        // Held by a tool outside Immunity Core, at the open, which seeds the vocabulary, or at
-        // the transaction: the run lock is let go of for a while.
-        match connect(store) {
-            Ok(mut conn) => match conn.transaction() {
-                Ok(tx) => {
-                    shared.waiting.store(0, Ordering::SeqCst);
-                    shared.held.store(0, Ordering::SeqCst);
-                    match store::id(&tx) {
-                        Ok(id) if id != store_id => {
-                            shared.store_replaced.store(true, Ordering::SeqCst);
-                            shared.stop.store(true, Ordering::SeqCst);
-                            break Ok(None);
-                        }
-                        Ok(_) => {}
-                        Err(e) => break Err(e.to_string()),
-                    }
-                    break written(tx, reader, now, run_id, conclude).map_err(|e| e.to_string());
-                }
-                Err(rusqlite::Error::SqliteFailure(e, _))
-                    if e.code == rusqlite::ErrorCode::DatabaseBusy => {}
-                Err(e) => break Err(e.to_string()),
-            },
-            Err(o) if o.kind == crate::outcome::Kind::Skip => {}
-            Err(o) => break Err(o.to_string()),
+        match try_write(store, store_id, reader, now, run_id, conclude, shared) {
+            Attempt::Done(res) => break *res,
+            Attempt::LockHeld => continue,
+            Attempt::StoreBusy => {
+                let _ = shared.held.compare_exchange(
+                    0,
+                    shared.now(),
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                );
+                std::thread::sleep(BUSY);
+            }
         }
-        drop(_lock);
-        let _ = shared
-            .held
-            .compare_exchange(0, shared.now(), Ordering::SeqCst, Ordering::SeqCst);
-        std::thread::sleep(BUSY);
     };
     shared.waiting.store(0, Ordering::SeqCst);
     if wrote.is_err() {
         shared.held.store(0, Ordering::SeqCst);
     }
     wrote
+}
+
+/// The last write of an evaluator that is stopping, of a reader whose write says nothing of the
+/// level's state: one wait for the run lock (`store::LOCK_WAIT`), one open of the store, one transaction
+/// checked against `store_id`, never retried. Leaves `waiting` and `held` at 0.
+fn write_once(
+    store: &Path,
+    store_id: &str,
+    reader: &mut events::Reader,
+    now: i64,
+    run_id: &str,
+    shared: &Shared,
+) {
+    let _ = try_write(store, store_id, reader, now, run_id, false, shared);
+    shared.waiting.store(0, Ordering::SeqCst);
+    shared.held.store(0, Ordering::SeqCst);
 }
 
 /// `write` in `tx`, under the run lock: committed and taken as the frontier, or, when the
@@ -1085,6 +1196,7 @@ mod tests {
                 attempts: AtomicU64::new(0),
                 turns: AtomicU64::new(0),
                 for_a_match: AtomicU64::new(0),
+                stop_on_hold_back: AtomicBool::new(false),
             });
             Evaluator {
                 handle: None,
@@ -1107,6 +1219,8 @@ mod tests {
     fn an_evaluator_stops_without_writing_when_the_store_id_changes() {
         let (dir, root, store) = scene("evaluator-new-store-id");
         let (mut e, _rx) = started(&store, &root);
+        wait_turn(&e, 0);
+        let attempts_before = e.shared.attempts.load(Ordering::SeqCst);
         let held = store::lock_run(&store).unwrap().unwrap();
         // Replace the store with a brand-new store that has a different store_id.
         let replacement = dir.join("replacement.db");
@@ -1131,13 +1245,22 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         e.stop();
-        // Nothing was written into the new store.
+        // Nothing was written into the new store, and the stop did not try a second write.
+        assert_eq!(
+            e.shared.attempts.load(Ordering::SeqCst),
+            attempts_before + 1
+        );
         let conn = store::open_read_only(&store).unwrap();
         assert_eq!(store::id(&conn).unwrap(), new_id);
         let findings: i64 = conn
             .query_row("SELECT COUNT(*) FROM finding", [], |r| r.get(0))
             .unwrap();
         assert_eq!(findings, 0);
+        assert_eq!(rows(&store), 0);
+        let files: i64 = conn
+            .query_row("SELECT COUNT(*) FROM event_file", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(files, 0);
         drop(dir);
     }
 
@@ -1545,6 +1668,305 @@ mod tests {
         );
         assert_eq!(match_rows(&store), sent);
         e.stop();
+        drop(dir);
+    }
+
+    #[test]
+    fn a_start_a_rule_could_not_judge_that_was_read_is_written_when_the_evaluator_stops() {
+        // A start a rule could not judge waits for the idle write; stopping before that write
+        // flushes it once without concluding, so removing the log meanwhile leaves a record.
+        let (dir, root, store) = scene("evaluator-stop-not-judged");
+        let (mut e, rx) = started(&store, &root);
+        wait_turn(&e, 0);
+        // Drain the startup conclusion so we can confirm the stop write does not conclude.
+        while rx.try_recv().is_ok() {}
+        let base_turns = e.shared.turns.load(Ordering::SeqCst);
+        append(&root, NOT_JUDGED);
+        wait_turn(&e, base_turns);
+        assert_eq!(not_judged_rows(&store), 0);
+        assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 0);
+        e.stop();
+        assert!(not_judged_rows(&store) > 0);
+        assert_eq!(match_rows(&store), 0);
+        assert_eq!(e.shared.waiting.load(Ordering::SeqCst), 0);
+        assert_eq!(e.shared.held.load(Ordering::SeqCst), 0);
+        assert!(
+            rx.try_recv().is_err(),
+            "stop write should not tell or conclude"
+        );
+        drop(dir);
+    }
+
+    #[test]
+    fn a_match_that_waited_in_its_group_is_written_when_the_evaluator_stops() {
+        // A match read inside a match-grouping window is written at stop with its record row,
+        // offset, finding count, evidence and journal entry.
+        let (dir, root, store) = scene("evaluator-stop-group");
+        let (mut e, _rx) = started_with_group(&store, &root, IDLE * 10);
+        wait_turn(&e, 0);
+        let t1 = e.shared.turns.load(Ordering::SeqCst);
+        append(&root, &with_seq(HIGH, 1));
+        wait_turn(&e, t1);
+        assert_eq!(match_rows(&store), 1);
+        let offset = || -> i64 {
+            let conn = store::open_read_only(&store).unwrap();
+            conn.query_row("SELECT COALESCE(MAX(offset), 0) FROM event_file", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        let offset_after_first = offset();
+        let t2 = e.shared.turns.load(Ordering::SeqCst);
+        append(&root, &with_seq(HIGH, 2));
+        wait_turn(&e, t2);
+        assert_eq!(match_rows(&store), 1);
+        e.stop();
+        assert_eq!(match_rows(&store), 2);
+        assert!(offset() > offset_after_first);
+        let conn = store::open_read_only(&store).unwrap();
+        let finding_matches: i64 = conn
+            .query_row("SELECT matches FROM rule_finding", [], |r| r.get(0))
+            .unwrap();
+        let evidence: i64 = conn
+            .query_row("SELECT COUNT(*) FROM rule_evidence", [], |r| r.get(0))
+            .unwrap();
+        let journal: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM journal WHERE entry = 'matched'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!((finding_matches, evidence, journal), (2, 2, 2));
+        assert_eq!(e.shared.waiting.load(Ordering::SeqCst), 0);
+        assert_eq!(e.shared.held.load(Ordering::SeqCst), 0);
+        drop(dir);
+    }
+
+    #[test]
+    fn the_last_write_at_a_stop_is_stamped_as_the_turn_that_read_and_says_nothing_of_the_evaluator()
+    {
+        // A write waits for the run lock for seconds, then the watcher is stopped and the lock is
+        // let go. What the last try writes carries the time of the turn that owed it, and leaves
+        // the evaluator's own state alone: an old read is not made to look fresh, which would let
+        // `immunity status` and `immunity matches` say current with lines unread.
+        let (dir, root, store) = scene("evaluator-stop-stamp");
+        let (mut e, _rx) = started_with_group(&store, &root, IDLE * 10);
+        wait_turn(&e, 0);
+        let t1 = e.shared.turns.load(Ordering::SeqCst);
+        append(&root, &with_seq(HIGH, 1));
+        wait_turn(&e, t1);
+        assert_eq!(match_rows(&store), 1);
+
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let store_for_lock = store.clone();
+        let holder = std::thread::spawn(move || {
+            let _held = store::lock_run(&store_for_lock).unwrap().unwrap();
+            locked_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(30));
+        });
+        locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let before = events::evaluator(&store::open_read_only(&store).unwrap()).unwrap();
+        assert!(before.is_some());
+        append(&root, &with_seq(HIGH, 2));
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !done() {
+                assert!(t.elapsed() < Duration::from_secs(10), "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until("the loop's write did not wait for the run lock", &|| {
+            e.shared.waiting.load(Ordering::SeqCst) != 0
+        });
+        let waited_from = crate::covered::stamped_run(events::RUN_PREFIX).0;
+        std::thread::sleep(Duration::from_secs(2));
+        let attempts = e.shared.attempts.load(Ordering::SeqCst);
+        e.shared.request_stop();
+        until("the last try did not begin", &|| {
+            e.shared.attempts.load(Ordering::SeqCst) > attempts
+        });
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        e.stop();
+
+        assert_eq!(match_rows(&store), 2, "the last try wrote the match");
+        let conn = store::open_read_only(&store).unwrap();
+        let evaluated_at: i64 = conn
+            .query_row("SELECT evaluated_at FROM event_level", [], |r| r.get(0))
+            .unwrap();
+        assert!(
+            evaluated_at <= waited_from,
+            "stamped {evaluated_at}, the write waited from {waited_from}"
+        );
+        assert_eq!(
+            events::evaluator(&conn).unwrap(),
+            before,
+            "the evaluator's own state is as its loop's last write left it"
+        );
+        drop(dir);
+    }
+
+    #[test]
+    fn a_stop_while_the_run_lock_is_held_ends_within_one_lock_wait_and_the_next_evaluator_writes_once()
+     {
+        // When another holds the run lock, a stopping evaluator tries once (one `LOCK_WAIT`),
+        // writes nothing and leaves the next evaluator to record those rows once, not twice.
+        let (dir, root, store) = scene("evaluator-stop-lock-held");
+        let (mut e, _rx) = started_with_group(&store, &root, IDLE * 10);
+        wait_turn(&e, 0);
+        let t1 = e.shared.turns.load(Ordering::SeqCst);
+        append(&root, &with_seq(HIGH, 1));
+        wait_turn(&e, t1);
+        assert_eq!(match_rows(&store), 1);
+        let t2 = e.shared.turns.load(Ordering::SeqCst);
+        append(
+            &root,
+            &format!("{}\n{}", with_seq(HIGH, 2), with_seq(NOT_JUDGED, 3)),
+        );
+        wait_turn(&e, t2);
+        assert_eq!(match_rows(&store), 1);
+        assert_eq!(not_judged_rows(&store), 0);
+
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let store_for_lock = store.clone();
+        let holder = std::thread::spawn(move || {
+            let _held = store::lock_run(&store_for_lock).unwrap().unwrap();
+            locked_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(store::LOCK_WAIT * 3);
+        });
+        locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let t_stop = Instant::now();
+        e.stop();
+        let elapsed = t_stop.elapsed();
+        let _ = release_tx.send(());
+        holder.join().unwrap();
+
+        assert!(
+            elapsed < store::LOCK_WAIT * 2 + Duration::from_millis(500),
+            "stop waited longer than wake + one LOCK_WAIT: {elapsed:?}"
+        );
+        assert_eq!(match_rows(&store), 1);
+        assert_eq!(not_judged_rows(&store), 0);
+        assert_eq!(e.shared.waiting.load(Ordering::SeqCst), 0);
+        assert_eq!(e.shared.held.load(Ordering::SeqCst), 0);
+
+        let (mut e2, _rx2) = started(&store, &root);
+        e2.stop();
+        assert_eq!(match_rows(&store), 2);
+        let nj = not_judged_rows(&store);
+        assert!(nj > 0);
+        let conn = store::open_read_only(&store).unwrap();
+        let distinct_rules: i64 = conn
+            .query_row(
+                "SELECT COUNT(DISTINCT rule) FROM rule_line WHERE not_judged IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(nj, distinct_rules);
+        drop(dir);
+    }
+
+    #[test]
+    fn a_stop_with_nothing_read_makes_no_write() {
+        let (dir, root, store) = scene("evaluator-stop-nothing-read");
+        let (mut e, _rx) = started(&store, &root);
+        wait_turn(&e, 0);
+        let attempts_before = e.shared.attempts.load(Ordering::SeqCst);
+        e.stop();
+        assert_eq!(e.shared.attempts.load(Ordering::SeqCst), attempts_before);
+        assert_eq!(e.shared.waiting.load(Ordering::SeqCst), 0);
+        assert_eq!(e.shared.held.load(Ordering::SeqCst), 0);
+        drop(dir);
+    }
+
+    #[test]
+    fn a_stop_whose_last_write_meets_another_store_writes_nothing_into_it() {
+        // Even when the store is replaced only after a line was read and before the stop write,
+        // the last write checks `store_id` and writes nothing into the new store.
+        let (dir, root, store) = scene("evaluator-stop-new-store-id");
+        let (mut e, _rx) = started(&store, &root);
+        wait_turn(&e, 0);
+        let base_turns = e.shared.turns.load(Ordering::SeqCst);
+        append(&root, NOT_JUDGED);
+        wait_turn(&e, base_turns);
+        assert_eq!(not_judged_rows(&store), 0);
+
+        let held = store::lock_run(&store).unwrap().unwrap();
+        let replacement = dir.join("replacement.db");
+        let new_conn = store::open_or_make(&replacement).unwrap();
+        let new_id = store::id(&new_conn).unwrap();
+        drop(new_conn);
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{end}", store.display()));
+            let src = format!("{}{end}", replacement.display());
+            if std::path::Path::new(&src).exists() {
+                std::fs::rename(&src, format!("{}{end}", store.display())).unwrap();
+            }
+        }
+        drop(held);
+
+        e.stop();
+        assert!(e.store_replaced());
+        let conn = store::open_read_only(&store).unwrap();
+        assert_eq!(store::id(&conn).unwrap(), new_id);
+        assert_eq!(rows(&store), 0);
+        let files: i64 = conn
+            .query_row("SELECT COUNT(*) FROM event_file", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(files, 0);
+        drop(dir);
+    }
+
+    #[test]
+    fn an_evaluator_holding_back_its_first_pass_writes_no_part_of_it_at_a_stop() {
+        // On a fresh store with a backlog past the budget, stopping while holding back writes no
+        // partial pass into the store.
+        let (dir, root, store) = scene("evaluator-stop-holds-back");
+        let quiet = HIGH.replace("password", "nothing");
+        let n = events::BATCH_BUDGET as usize / quiet.len() + 100;
+        let mut backlog = format!("{HIGH}\n");
+        for i in 2..=n + 1 {
+            backlog.push_str(&quiet.replace("_num\":1,", &format!("_num\":{i},")));
+            backlog.push('\n');
+        }
+        backlog.push_str(&HIGH.replace("_num\":1,", &format!("_num\":{},", n + 2)));
+        backlog.push('\n');
+        std::fs::write(root.join(events::LOG).join(NAME), backlog).unwrap();
+
+        let (tx, _rx) = mpsc::channel();
+        let shared = Shared::new();
+        shared.stop_on_hold_back.store(true, Ordering::SeqCst);
+        let mut e = Evaluator::spawn(
+            store.clone(),
+            store_id_of(&store),
+            root.clone(),
+            Duration::from_secs(10),
+            GROUP,
+            shared,
+            move |said| tx.send(said).is_ok(),
+        )
+        .unwrap();
+        let t = Instant::now();
+        while !e.shared.stop.load(Ordering::SeqCst) {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "evaluator did not reach hold-back"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        e.stop();
+        assert_eq!(e.shared.attempts.load(Ordering::SeqCst), 0);
+        assert_eq!(rows(&store), 0);
+        let conn = store::open_read_only(&store).unwrap();
+        let files: i64 = conn
+            .query_row("SELECT COUNT(*) FROM event_file", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(files, 0);
         drop(dir);
     }
 }

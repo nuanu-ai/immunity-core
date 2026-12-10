@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Fixed
+
+- A watcher that is stopped tries once to write the starts a rule could not judge and the matches it had read and not yet written. Before, they were read again by the next watcher or check, and lost when the collector was removed in between.
+
 ### Changed
 
 - Under `immunity watch`, a start a rule could not judge is written with the watcher's next write, about a second after its line when nothing else is written sooner and the store is free, where it was written at once: `immunity matches` gives it, and stops being quiet for it, that much later. The first rule match after a quiet spell is written at once, as before; one that follows another within 50 ms is written up to 50 ms after it, where that was 5 ms. A stream of either no longer makes the watcher write a hundred times a second.
