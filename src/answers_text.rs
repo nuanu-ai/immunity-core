@@ -2778,6 +2778,14 @@ mod tests {
                 },
                 "No project's lockfiles were compared",
             ),
+            // None compared and projects with no lockfile this version reads: the same.
+            (
+                v1::VulnerabilityTotals {
+                    projects_without_lockfile: 2,
+                    ..Default::default()
+                },
+                "No project's lockfiles were compared",
+            ),
             (
                 v1::VulnerabilityTotals {
                     projects_compared: 3,
