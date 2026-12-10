@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Fixed
+
+- The event level's log, which holds command lines as they were typed, is kept out of Time Machine backups: the installer asks Time Machine to skip the log folder, and says so in one line if it cannot. Backups made earlier, local snapshots, other backup tools and clones of the disk may still hold command lines. On a Mac that has the event level already, this takes effect when the event level is next installed.
+
 ### Changed
 
 - Under `immunity watch`, a start a rule could not judge is written with the watcher's next write, about a second after its line when nothing else is written sooner and the store is free, where it was written at once: `immunity matches` gives it, and stops being quiet for it, that much later. The first rule match after a quiet spell is written at once, as before; one that follows another within 50 ms is written up to 50 ms after it, where that was 5 ms. A stream of either no longer makes the watcher write a hundred times a second.

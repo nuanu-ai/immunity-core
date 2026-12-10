@@ -30,7 +30,7 @@
 # stop eslogger, and tidy-job.sh asks launchd to stop eslogger if it runs without the filter. The log is
 # readable by root and by one account, the one --reader names or else the one that ran this
 # through sudo, and by no other account: an access-control entry for that one account, narrower
-# than a group.
+# than a group. Each install also asks Time Machine to skip the log folder.
 #
 # It is idempotent: run again, it stops what it started before, puts every file back and
 # starts it again, keeping the logs. Run over an earlier installation, it is the upgrade: the
@@ -412,7 +412,8 @@ This installs the event level, and changes nothing else on this Mac:
   $RUN
       root, 700: events.fifo, the pipe from eslogger to the filter (root, 600)
   $LOG
-      root, 700, readable by $user alone through an access-control entry:
+      root, 700, readable by $user alone through an access-control entry, asked to be excluded
+      from Time Machine backups:
       exec-<run>-<start>.jsonl, a new file at each hour and at 128 MiB, named by when the
       filter's run began and when the file was started (UTC); eslogger.err and scripts.err,
       what eslogger and these scripts print; removed, what was deleted and why
@@ -475,6 +476,28 @@ step /usr/bin/find "$LOG" -type f -exec /bin/chmod -N {} +
 step /usr/bin/find "$LOG" -type f -exec /usr/sbin/chown root:wheel {} +
 step /usr/bin/find "$LOG" -type f -exec /bin/chmod 600 {} +
 step /usr/bin/find "$LOG" -type f -exec /bin/chmod +a "user:$user allow read,readattr,readextattr,readsecurity" {} +
+
+# Ask Time Machine to skip the log folder. Without -p, tmutil marks the folder itself, which
+# Apple documents covers files made in it later and travels with the folder; a folder already
+# marked stays marked. Unlike every other step here, this does not use `step` and does not
+# stop the install on failure, because detection does not depend on Time Machine.
+tm_excluded=
+tm_said=$(/usr/bin/tmutil addexclusion "$LOG" 2>&1)
+tm_code=$?
+if [ "$tm_code" -ne 0 ]; then
+    tm_cmd=addexclusion
+else
+    tm_cmd=isexcluded
+    tm_said=$(/usr/bin/tmutil isexcluded "$LOG" 2>&1)
+    tm_code=$?
+    case "$tm_code:$tm_said" in
+    0:'[Excluded]'[[:blank:]]*) tm_excluded=1 ;;
+    esac
+fi
+if [ -z "$tm_excluded" ]; then
+    tm_said=$(printf '%s' "$tm_said" | /usr/bin/tr '\n' ' ')
+    echo "install: $LOG could not be kept out of Time Machine backups; /usr/bin/tmutil $tm_cmd returned $tm_code${tm_said:+: $tm_said}" >&2
+fi
 
 # What an earlier install started is stopped, so that it is replaced whole.
 for l in $LABELS; do
