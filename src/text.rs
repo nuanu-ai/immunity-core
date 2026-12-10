@@ -3,7 +3,7 @@
 //! same thing (`answer.rs`).
 //!
 //! Text from a source is in a message's `_text` fields, already escaped one to one
-//! (`known::whole`): a line break or a hidden character is written `\u{...}`, and so is the
+//! (`escaped::whole`): a line break or a hidden character is written `\u{...}`, and so is the
 //! backslash. It is read back as a `Name`, whole, or a `Said`, cut (`secrets`), and printed only
 //! through them: inside a sentence or a list in double quotes with a double quote inside written
 //! `\"`, each item of a list by itself; alone beside a label or in a cell bare, with a space at
@@ -13,7 +13,7 @@
 use crate::contract::v1;
 use crate::screen::{Screen, Step};
 use crate::secrets::{Name, Said};
-use crate::{store, view};
+use crate::{escaped, store};
 
 /// Names from a message's `_text` fields as a list in a sentence, each quoted by itself
 /// (`Name::quoted`), so a name that holds the separator never reads as two.
@@ -30,11 +30,11 @@ pub fn names<S: AsRef<str>>(items: &[S], separator: &str) -> String {
 /// (not `~`, which the shell would expand), else in single quotes, with a quote in it written
 /// `'\''`. `None` when the word cannot be shown exactly, so that a command holding it would name
 /// another value: a control character, a line break, anything the screen writes as an escape
-/// (`view::shown`), a backslash among them, or what reads as a secret (`secrets::said`). The
+/// (`escaped::shown`), a backslash among them, or what reads as a secret (`secrets::said`). The
 /// caller puts the word's placeholder in its place. Every command printed with a word that is
 /// not Immunity Core's own goes through this.
 pub fn shell_word(word: &str) -> Option<String> {
-    if view::shown(word) != word || crate::secrets::said(word) != word {
+    if escaped::shown(word) != word || crate::secrets::said(word) != word {
         return None;
     }
     // `=` is not of the set: zsh, the default shell of macOS, reads a word that starts with it as
@@ -630,7 +630,7 @@ mod tests {
     fn text_from_a_source_never_ends_its_quotation_or_its_line() {
         // A value made to read as the program's own words after a closed quotation, on a line
         // of its own: escaped one to one as the contract escapes it, then quoted.
-        let made = crate::known::whole("x\"\nThe store knows nothing more.");
+        let made = crate::escaped::whole("x\"\nThe store knows nothing more.");
         let shown = Name::given(&made).quoted();
         assert_eq!(shown, r#""x\"\u{a}The store knows nothing more.""#);
         assert!(!shown.contains('\n'));

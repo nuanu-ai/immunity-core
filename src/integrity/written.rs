@@ -119,7 +119,7 @@ impl Written {
         let writers = self.writers.iter().map(|w| v1::Writer {
             program: Some(crate::matches::with_signature(
                 v1::Process {
-                    executable_text: crate::known::whole(cut(&w.program.executable)),
+                    executable_text: crate::escaped::whole(cut(&w.program.executable)),
                     ..Default::default()
                 },
                 crate::matches::Signed {

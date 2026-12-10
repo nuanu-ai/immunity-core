@@ -27,7 +27,8 @@
 //! on a machine that could not be read.
 
 use crate::answer::{self, Form};
-use crate::contract::{self, v1, value_of};
+use crate::contract::{v1, value_of};
+use crate::escaped::whole;
 use crate::{checkouts, findings, guarded, status, store};
 use prost::Message;
 use rusqlite::{Connection, OptionalExtension};
@@ -654,12 +655,6 @@ pub fn within(rel: &str, folder: &str) -> bool {
             .strip_prefix(folder)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/')),
     }
-}
-
-/// Text from the Mac as the contract gives it: hidden characters and the backslash escaped, so
-/// that the shown form is unique and asks back the same thing (`contract::unescape`).
-pub fn whole(s: &str) -> String {
-    contract::escape(s, crate::icu::hidden)
 }
 
 fn entity(id: &str, ty: &str) -> v1::Entity {

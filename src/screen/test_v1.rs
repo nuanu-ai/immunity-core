@@ -17,7 +17,7 @@ pub const MARK: &str = r"\cut{immunity:flag-value 18}";
 
 /// Text as the contract carries it from a source: escaped one to one.
 pub fn src(s: &str) -> String {
-    crate::known::whole(s)
+    crate::escaped::whole(s)
 }
 
 /// Every screen a text is checked on: a pipe, and terminals of widths 20, 40, 80, and 120,

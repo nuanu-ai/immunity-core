@@ -1058,7 +1058,7 @@ pub fn message(
     now: i64,
 ) -> Res<crate::contract::v1::Status> {
     use crate::contract::v1;
-    use crate::known::whole;
+    use crate::escaped::whole;
     // The state's one reading of the watcher's lock file; without a store, a reading of its own.
     let watcher = match state {
         Some(st) => &st.watcher,
@@ -1496,8 +1496,8 @@ fn this_mac_message(m: &crate::covered::ThisMac, now: i64) -> crate::contract::v
         fresh: stale_reason.is_none(),
         stale_reason,
         fresh_for_seconds: n(FRESH_FOR),
-        id_text: m.machine.as_deref().map(crate::known::whole),
-        name_text: m.named().map(crate::known::whole),
+        id_text: m.machine.as_deref().map(crate::escaped::whole),
+        name_text: m.named().map(crate::escaped::whole),
         latest_sample: m
             .sample
             .map(|(at, programs, connections)| v1::LatestSample {
@@ -1518,7 +1518,7 @@ pub(crate) fn cause_class(c: crate::store::Cause) -> crate::contract::v1::Cause 
 }
 
 pub(crate) fn uncovered_message(u: &crate::covered::Uncovered) -> crate::contract::v1::Uncovered {
-    use crate::known::whole;
+    use crate::escaped::whole;
     crate::contract::v1::Uncovered {
         id: u.cause.id.to_string(),
         who: u.cause.who.to_string(),
@@ -1642,7 +1642,7 @@ fn feed_message(s: &crate::osv::State, run_id: &str) -> crate::contract::v1::Fee
 
 fn coverage_message(p: &Problems) -> crate::contract::v1::CoverageSummary {
     use crate::contract::{v1, value_of};
-    use crate::known::whole;
+    use crate::escaped::whole;
     let class = |c: &str| n(p.classes.get(c).copied().unwrap_or_default());
     v1::CoverageSummary {
         readings: n(p.readings),
@@ -1694,7 +1694,7 @@ pub(crate) fn rules_now_of(
     level: Option<&crate::events::Level>,
 ) -> crate::contract::v1::RulesNow {
     use crate::contract::{v1, value_of};
-    use crate::known::whole;
+    use crate::escaped::whole;
     use crate::sigma::Kind;
     let (evaluated, in_part, not_evaluated) = rules.groups();
     let watching = level.filter(|l| l.state == crate::events::RUNNING);

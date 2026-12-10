@@ -518,7 +518,7 @@ pub fn withdrawn(conn: &Connection) -> rusqlite::Result<i64> {
 /// source's text, so they are only in `_text` fields, whole.
 pub fn statement(s: &Standing) -> crate::contract::v1::Statement {
     use crate::contract::{v1, value_of};
-    use crate::known::whole;
+    use crate::escaped::whole;
     v1::Statement {
         machine_text: whole(s.name()),
         entity_text: whole(&s.word.entity),
@@ -554,7 +554,7 @@ pub(crate) fn statements_with(
     preloaded_standing: Option<&[Standing]>,
 ) -> rusqlite::Result<crate::contract::v1::Statements> {
     use crate::contract::v1;
-    use crate::known::whole;
+    use crate::escaped::whole;
     let this = crate::covered::this_machine(conn)?.unwrap_or_default();
     let owned_groups;
     let groups = match preloaded_groups {

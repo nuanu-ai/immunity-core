@@ -23,8 +23,8 @@
 //! moment. A store that is not there, or cannot be read, is a failure.
 
 use crate::contract::{v1, value_of};
+use crate::escaped::whole;
 use crate::events::{self, Arrival, Arrivals, AtLine, Evidence, Lacked};
-use crate::known::whole;
 use crate::outcome::Outcome;
 use crate::secrets::Args;
 use crate::sigma::{Kind, Loaded, Meta, Placement, Reason, Rules};

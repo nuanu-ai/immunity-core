@@ -8,9 +8,10 @@
 use super::{COPY, NOT_READ, NOT_READ_TITLE, TERMINAL, apart, fault_html, grouped};
 use crate::contract::v1;
 use crate::covered::YOU;
+use crate::escaped::esc;
 use crate::figures::counted;
 use crate::overview::Of;
-use crate::view::{Out, esc};
+use crate::view::Out;
 use std::fmt::Write;
 
 /// What could not be read, as the band counts it and its section tells it: each cause the status

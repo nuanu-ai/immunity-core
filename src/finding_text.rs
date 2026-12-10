@@ -10,7 +10,7 @@
 //! (`text::refusal`), with the command typed in its right form (`usage::finding_next`).
 //!
 //! Text from a source is in a message's `_text` fields, already escaped one to one
-//! (`known::whole`), and every piece is escaped again as it reaches the screen, before it is
+//! (`escaped::whole`), and every piece is escaped again as it reaches the screen, before it is
 //! measured, cut, broken into lines or styled (`screen.rs`). It is never placed at the start of
 //! a line: every line that holds it is indented, so it cannot pass for a line of Immunity Core's own
 //! (`✓`, `→ immunity …`, `error:`). Alone beside a label it goes without quotes (`Name::bare`);
@@ -20,7 +20,7 @@ use crate::contract::v1;
 use crate::overview::{count, level, unstopped, words};
 use crate::screen::{self, BOLD, CYAN, DIM, GREEN, PLAIN, RED, Screen, Style};
 use crate::secrets::{Name, Said};
-use crate::{findings, view};
+use crate::{escaped, findings, view};
 
 /// The labels beside the core's words and the person's answer: "Your answer" is the widest.
 const LABEL: usize = 11;
@@ -98,7 +98,7 @@ fn first_line(s: &Screen, f: &v1::Finding) -> Vec<String> {
         None => ("severity not known".to_string(), PLAIN),
         Some(_) => level(r.severity),
     };
-    let marked = view::shown(&format!("● {said}"));
+    let marked = escaped::shown(&format!("● {said}"));
     let mut fixed = s.paint(style, &marked);
     let mut fixed_w = screen::columns(&marked);
     if r.urgent {
@@ -106,8 +106,8 @@ fn first_line(s: &Screen, f: &v1::Finding) -> Vec<String> {
         fixed.push_str(&s.paint(RED, "urgent"));
         fixed_w += screen::columns(" · urgent");
     }
-    let title = view::shown(short_of(f));
-    let id = view::shown(&r.id);
+    let title = escaped::shown(short_of(f));
+    let id = escaped::shown(&r.id);
     let (title_w, id_w) = (screen::columns(&title), screen::columns(&id));
     let Some(width) = s.fits() else {
         return vec![format!(
@@ -178,11 +178,11 @@ fn state_said(s: &Screen, f: &v1::Finding) -> String {
 /// thing less than half the line, the state is on a line of its own, at the right.
 fn second_line(s: &Screen, f: &v1::Finding) -> Vec<String> {
     let place = Name::given(&f.where_text).quoted();
-    let thing = view::shown(&match &f.thing {
+    let thing = escaped::shown(&match &f.thing {
         Some(t) => format!("{t} on {place}"),
         None => place,
     });
-    let state = view::shown(&state_said(s, f));
+    let state = escaped::shown(&state_said(s, f));
     let Some(width) = s.fits() else {
         return vec![format!("  {thing}   {state}")];
     };
@@ -814,7 +814,7 @@ fn published_lines(s: &Screen, f: &v1::Finding, p: &v1::PublishedRuleMatched) ->
     let set = format!("{}, under the {licence}", rule.set);
     out.extend(e("Set", &[(&set, PLAIN)]));
     if !rule.file.is_empty() {
-        out.extend(e("File", &[(&crate::known::whole(&rule.file), PLAIN)]));
+        out.extend(e("File", &[(&crate::escaped::whole(&rule.file), PLAIN)]));
     }
     let (one, many) = match (rule.steps, f.kind == findings::PUBLISHED_FILE_KIND) {
         (0, true) => ("file event", "file events"),
@@ -1989,7 +1989,7 @@ mod tests {
 
     #[test]
     fn text_from_a_source_never_styles_never_hides_and_never_starts_a_line_of_immunitys_own() {
-        for odd in [ODD.to_string(), crate::known::whole(ODD)] {
+        for odd in [ODD.to_string(), crate::escaped::whole(ODD)] {
             for s in screens() {
                 for text in texts(&s, &odd) {
                     assert_styles_own(&text, s.colour, &format!("{s:?}"));

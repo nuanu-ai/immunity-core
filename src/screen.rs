@@ -11,12 +11,12 @@
 //! pipe. Nothing here is Immunity Core's own design.
 //!
 //! The one rule a review tries to break: every text this module measures, cuts or styles is
-//! already escaped (`view::shown`, on what `known::whole` made), and a style sequence is written
+//! already escaped (`escaped::shown`, on what `escaped::whole` made), and a style sequence is written
 //! only here, around such text. `paint` escapes what it is given once more, which changes
 //! nothing in escaped text, so text from a source can never open or close a style.
 
+use crate::escaped;
 use crate::figures;
-use crate::view;
 use std::io::IsTerminal;
 
 /// Where the text goes: see the module.
@@ -102,7 +102,7 @@ impl Screen {
     /// else the text alone. The text is escaped once more first, so nothing in it can open or
     /// close a style of its own.
     pub fn paint(&self, style: Style, text: &str) -> String {
-        let text = view::shown(text);
+        let text = escaped::shown(text);
         if !self.colour || style == PLAIN || text.is_empty() {
             return text;
         }
@@ -296,7 +296,7 @@ pub fn columns(s: &str) -> usize {
 }
 
 /// The pieces a cut or a line break may fall between: one character, a whole escape `\u{…}` as
-/// `view::shown` and `known::whole` write a hidden character, or a whole mark `\cut{<kind>
+/// `escaped::shown` and `escaped::whole` write a hidden character, or a whole mark `\cut{<kind>
 /// <length>}` where a secret was cut out (`secrets::marks`), so neither is ever left in halves.
 fn units(s: &str) -> Vec<&str> {
     // In the order they begin. Each begins where a unit does: a backslash is only ever the
@@ -571,7 +571,7 @@ impl Screen {
             .map(|row| {
                 row.into_iter()
                     .map(|c| Cell {
-                        text: view::shown(&c.text),
+                        text: escaped::shown(&c.text),
                         ..c
                     })
                     .collect()
@@ -634,7 +634,7 @@ impl Screen {
     /// right edge; where both do not fit, the time goes on a line of its own below. In a pipe
     /// the time follows the answer.
     pub fn headline(&self, answer: &str, style: Style, right: Option<&str>) -> Vec<String> {
-        let (answer, right) = (view::shown(answer), right.map(view::shown));
+        let (answer, right) = (escaped::shown(answer), right.map(escaped::shown));
         let right = right.as_deref();
         let mut out: Vec<String> = Vec::new();
         let lines = wrap(&answer, self.fits());
@@ -707,12 +707,12 @@ impl Screen {
         command: Option<&str>,
         value_width: usize,
     ) -> Vec<String> {
-        let label = &view::shown(label);
+        let label = &escaped::shown(label);
         // The style of each byte of the value, to paint each line by the parts it holds.
         let mut joined = String::new();
         let mut styles: Vec<Style> = Vec::new();
         for (text, style) in parts {
-            let text = view::shown(text);
+            let text = escaped::shown(text);
             styles.extend(std::iter::repeat_n(*style, text.len()));
             joined.push_str(&text);
         }
@@ -798,7 +798,7 @@ impl Screen {
     /// Text escaped, broken into lines after `indent` on a terminal, in one style, without
     /// trailing space.
     pub fn para(&self, indent: usize, text: &str, style: Style) -> Vec<String> {
-        let text = view::shown(text);
+        let text = escaped::shown(text);
         let room = self.fits().map(|w| w.saturating_sub(indent));
         wrap(&text, room)
             .iter()
@@ -853,7 +853,7 @@ impl Screen {
         };
         let sizes: Vec<(usize, usize)> = steps
             .iter()
-            .map(|(c, d)| (columns(c), columns(&view::shown(d))))
+            .map(|(c, d)| (columns(c), columns(&escaped::shown(d))))
             .collect();
         let column = sizes
             .iter()
@@ -872,7 +872,7 @@ impl Screen {
 
     /// One next command, what it does starting three columns after a column of `column`.
     fn next_in(&self, command: &str, does: &str, column: usize) -> String {
-        let does = &view::shown(does);
+        let does = &escaped::shown(does);
         let gap = " ".repeat(column.saturating_sub(columns(command)) + 3);
         let line = format!("→ {command}{gap}{does}");
         match self.fits() {
@@ -915,7 +915,10 @@ impl Screen {
     pub fn error(&self, cause: &str, steps: &[Step], detail: &[(&str, &str)]) -> String {
         let room = |indent: usize| self.fits().map(|w| w.saturating_sub(indent).max(1));
         let mut out = Vec::new();
-        for (i, l) in wrap(&view::shown(cause), room(CAUSE_AT)).iter().enumerate() {
+        for (i, l) in wrap(&escaped::shown(cause), room(CAUSE_AT))
+            .iter()
+            .enumerate()
+        {
             out.push(match i {
                 0 => format!("{} {l}", self.paint(RED.bold(), "error:")),
                 _ => format!("{}{l}", " ".repeat(CAUSE_AT)),
@@ -932,7 +935,7 @@ impl Screen {
                 // a command that means something else. It is never cut either; it may be wider
                 // than the screen.
                 Step::Command(command) => {
-                    out.push(format!("  {}", self.paint(CYAN, &view::shown(command))));
+                    out.push(format!("  {}", self.paint(CYAN, &escaped::shown(command))));
                 }
             }
         }
@@ -952,7 +955,7 @@ impl Screen {
         // Words as the spaces part them, each in pieces of one style.
         let mut tokens: Vec<Vec<(String, Style)>> = Vec::new();
         let mut parted = true;
-        for (i, segment) in view::shown(words).split('`').enumerate() {
+        for (i, segment) in escaped::shown(words).split('`').enumerate() {
             let style = if i % 2 == 1 { CYAN } else { PLAIN };
             for (j, piece) in segment.split(' ').enumerate() {
                 parted |= j > 0;

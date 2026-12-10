@@ -31,10 +31,11 @@
 //! `secrets::Name`.
 
 use crate::contract::v1;
+use crate::escaped::esc;
 use crate::events::{self, Level};
 use crate::secrets::Name;
 use crate::sigma::{self, Rules};
-use crate::view::{DETAILS, Out, esc};
+use crate::view::{DETAILS, Out};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt::Write;

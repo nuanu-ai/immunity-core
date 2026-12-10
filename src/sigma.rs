@@ -1734,7 +1734,7 @@ impl Rules {
     /// rule matched in the last day and week by its id, where the store says.
     pub fn message(&self, matched: Option<MatchedByRule>) -> crate::contract::v1::Rules {
         use crate::contract::{v1, value_of};
-        use crate::known::whole;
+        use crate::escaped::whole;
         let wholes = |items: &[String]| items.iter().map(|s| whole(s)).collect::<Vec<_>>();
         let totals = |rules: &[&Loaded]| {
             let count =

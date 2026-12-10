@@ -1600,7 +1600,7 @@ mod tests {
             let typed = words(&["f0", "seen", "--with", "", "--store", value]);
             let (_, form) = right_form("finding", &typed, "--with needs a value that is not empty");
             // As the screen shows it (`Step::Command`), and as the shell would read it back.
-            let split = shell_split(&crate::view::shown(&form.command));
+            let split = shell_split(&crate::escaped::shown(&form.command));
             let at = split.iter().position(|w| w == "--store").unwrap();
             let shown = &split[at + 1];
             if shown == "<path>" {

@@ -1706,7 +1706,7 @@ pub fn projects_found(latest: &[Latest], this: Option<&str>) -> v1::ProjectsFoun
             crate::contract::value_of::<v1::Cause>(c.literal())
         }),
         why: worst.map(|(_, why)| why),
-        folders_text: folders.iter().map(|f| crate::known::whole(f)).collect(),
+        folders_text: folders.iter().map(|f| crate::escaped::whole(f)).collect(),
     }
 }
 

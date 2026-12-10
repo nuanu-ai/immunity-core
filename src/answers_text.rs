@@ -13,7 +13,7 @@
 //! calm only when its totals allow it; an answer of `unknown` is never said as not affected.
 //!
 //! Text from a source is in a message's `_text` fields, already escaped one to one
-//! (`known::whole`), and is escaped again as it reaches the screen, before it is measured, cut or
+//! (`escaped::whole`), and is escaped again as it reaches the screen, before it is measured, cut or
 //! styled (`screen.rs`). Alone beside a label or in a cell it goes without quotes (`Name::bare`);
 //! after the core's words or in a list it is quoted, each name by itself (`Name::quoted`). No line begins with text from a source: each begins with Immunity Core's own
 //! words, an indent or a mark of Immunity Core's, so a name made to look like `✓ Nothing needs a look`
@@ -24,6 +24,7 @@
 
 use crate::contract::v1;
 use crate::covered::Found;
+use crate::escaped;
 use crate::overview::{count, grouped, level, rank, short_title, urgent_cell};
 use crate::pages::findings_table::is_open;
 use crate::screen::{self, BOLD, Cell, Column, Cut, DIM, GREEN, PLAIN, RED, Screen, Style, YELLOW};
@@ -50,7 +51,7 @@ const ITEM_WIDTH: usize = 40;
 /// broken into lines that fit, and every line after the first two columns further in, so that no
 /// text from a source begins a line.
 fn sentence(screen: &Screen, indent: usize, text: &str, style: Style) -> Vec<String> {
-    let text = view::shown(text);
+    let text = escaped::shown(text);
     let room = screen.fits().map(|w| w.saturating_sub(indent + 2).max(1));
     screen::wrap(&text, room)
         .iter()
@@ -68,7 +69,7 @@ fn pieces(screen: &Screen, indent: usize, parts: &[(String, Style)]) -> Vec<Stri
     let mut out = Vec::new();
     let (mut line, mut used) = (" ".repeat(indent), indent);
     for (i, (text, style)) in parts.iter().enumerate() {
-        let text = view::shown(text);
+        let text = escaped::shown(text);
         let w = screen::columns(&text);
         if i > 0 {
             match screen.fits() {
@@ -95,7 +96,7 @@ fn pieces(screen: &Screen, indent: usize, parts: &[(String, Style)]) -> Vec<Stri
 /// both do not fit, the time goes on a line of its own below. In a pipe the time follows.
 fn first_line(screen: &Screen, label: &str, what: &str, right: &str) -> Vec<String> {
     let what = Name::given(what).quoted();
-    let right = view::shown(right);
+    let right = escaped::shown(right);
     let fixed = screen::columns(label) + 2;
     let start = |what: &str| {
         format!(
@@ -386,7 +387,7 @@ fn known_lines(screen: &Screen, k: &v1::Known, what: &str) -> Vec<(String, Strin
     own.extend(k.same_as.iter().map(|e| e.id_text.as_str()));
     // What it is, when what was asked names it otherwise: its folder, or its name.
     let name = name_of(&thing.id_text);
-    if name != view::shown(what) {
+    if name != escaped::shown(what) {
         let label = match crate::known::place_of(&thing.id_text) {
             Some(_) => "Where",
             None => "Name",
@@ -775,7 +776,7 @@ fn not_full_lines(screen: &Screen, k: &v1::Known, not_full: &[&v1::Coverage]) ->
     let shown = &not_full[..not_full.len().min(NOT_FULL_SHOWN)];
     let width = shown
         .iter()
-        .map(|c| screen::columns(&view::shown(&c.reader)))
+        .map(|c| screen::columns(&escaped::shown(&c.reader)))
         .max()
         .unwrap_or(0);
     let mut own: Vec<&str> = k.thing.iter().map(|t| t.id_text.as_str()).collect();
@@ -788,14 +789,14 @@ fn not_full_lines(screen: &Screen, k: &v1::Known, not_full: &[&v1::Coverage]) ->
         } else {
             format!(" on {}", Name::given(&name_of(&c.scope_text)).quoted())
         };
-        let why = view::shown(&why_said(c));
+        let why = escaped::shown(&why_said(c));
         // A reason that already says how much was read is not preceded by the same words.
         let words = completeness_said(c);
         let words = match &c.reason_text {
             Some(r) if r.starts_with(words) => String::new(),
             _ => format!("{words}, "),
         };
-        let said = view::shown(&format!("{}{on}: {words}", c.kind));
+        let said = escaped::shown(&format!("{}{on}: {words}", c.kind));
         // On a terminal a reading takes two lines at most, the rest cut with the mark, escaped
         // before it is cut. The pipe form keeps it whole.
         let whole = format!("{said}{why}");
@@ -1184,7 +1185,7 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
     let width_of = |i: usize| {
         cells
             .iter()
-            .map(|r| screen::columns(&view::shown(&r[i].text)))
+            .map(|r| screen::columns(&escaped::shown(&r[i].text)))
             .max()
             .unwrap_or(0)
     };
@@ -1713,8 +1714,8 @@ pub fn vulnerability(m: &v1::Vulnerability, screen: &Screen) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::escaped::whole;
     use crate::figures;
-    use crate::known::whole;
     use crate::screen::test_v1::{
         HOSTILE, NOW, affected_pkg, asked_coverage as asked, assert_lines_fit, assert_styles_own,
         declared_fact, entity, fact, known_project as project, lack, open_finding as finding,
