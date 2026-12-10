@@ -190,26 +190,7 @@ pub fn unread_here(home: &Path, homes: &[&Path]) -> Vec<&'static str> {
         .collect()
 }
 
-/// Part of the store's schema (`store::schema`). A new store has no positions, so its first
-/// reading is from the first byte of every file.
-pub const SCHEMA: &str = "
--- Where each agent session file was read up to, see agent_folders.rs. Every byte before
--- `position` is whole lines already read; `digest` is the SHA-256 of those bytes; `folders`
--- are the working folders they name, as a JSON array, and `unparsed` their lines with a
--- working folder that are not JSON. The inode and change time are the file's at that
--- reading; `settled` is 0 when the file had changed too shortly before for an unchanged
--- change time to stand for it.
-CREATE TABLE session_file (
-    path     BLOB PRIMARY KEY,
-    inode    INTEGER NOT NULL,
-    ctime_ns INTEGER NOT NULL,
-    settled  INTEGER NOT NULL,
-    position INTEGER NOT NULL,
-    digest   TEXT NOT NULL,
-    folders  TEXT NOT NULL,
-    unparsed INTEGER NOT NULL
-);
-";
+// The table is defined in `store/schema.rs` (`AGENT_FOLDERS`).
 
 /// How long after a file's last change its stat starts to stand for its content.
 const SETTLE_NS: i64 = 1_000_000_000;

@@ -27,53 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
 
-/// The tables of the vulnerability data. Advisories are not facts: like threats they live in
-/// their own tables and never touch assertions. Part of the store's schema (`store::schema`). Text in them is the
-/// feed's own and is partly written by an attacker.
-pub const SCHEMA: &str = "
-CREATE TABLE advisory (
-    source        TEXT NOT NULL,     -- the feed, such as 'osv-npm'
-    id            TEXT NOT NULL,
-    modified      TEXT NOT NULL,     -- as the record gives it
-    withdrawn     TEXT,              -- as the record gives it, when it is withdrawn
-    kind          TEXT NOT NULL CHECK (kind IN ('malicious', 'informational', 'vulnerability')),
-    summary       TEXT,
-    severity      TEXT,              -- GitHub's label, database_specific.severity
-    cvss          TEXT NOT NULL,     -- severity[] as a JSON array of {type, score}
-    aliases       TEXT NOT NULL,     -- JSON array
-    cwe_ids       TEXT NOT NULL,     -- JSON array, database_specific.cwe_ids
-    first_run     TEXT NOT NULL,
-    first_seen_at INTEGER NOT NULL,  -- UTC seconds
-    written_run   TEXT NOT NULL,     -- the reading that wrote this version of it
-    written_at    INTEGER NOT NULL,
-    gone_at       INTEGER,           -- when it left the feed, UTC seconds
-    gone_run      TEXT,
-    PRIMARY KEY (source, id),
-    CHECK ((gone_at IS NULL) = (gone_run IS NULL))
-);
--- What an advisory affects, one row per affected package of the feed's own ecosystem.
-CREATE TABLE advisory_affects (
-    source        TEXT NOT NULL,
-    advisory      TEXT NOT NULL,
-    ecosystem     TEXT NOT NULL,     -- as the record gives it
-    name          TEXT NOT NULL,     -- as the record gives it
-    normalized    TEXT NOT NULL,     -- what a lockfile's name is compared with
-    ranges        TEXT NOT NULL,     -- JSON array of {type, events, repo}, events as given
-    versions      TEXT NOT NULL,     -- JSON array, as given
-    informational TEXT,              -- RustSec's kind of informational advisory
-    FOREIGN KEY (source, advisory) REFERENCES advisory (source, id)
-);
-CREATE INDEX advisory_affects_name ON advisory_affects (ecosystem, normalized);
-CREATE INDEX advisory_affects_advisory ON advisory_affects (source, advisory);
--- What the status, the view and every run ask of the records held now: how many there are of
--- each kind (`held`), the newest change (`freshness`) and how many are informational. Each was
--- a read of the whole table, about 235,000 rows and 40 MB for npm, several times per
--- `immunity status`. Each index holds what its question reads, so it is answered from the index
--- alone: `advisory_held` by a pass over its entries for one feed, the other two by a look-up.
-CREATE INDEX advisory_held ON advisory (source, gone_at, kind, withdrawn);
-CREATE INDEX advisory_newest ON advisory (source, gone_at, modified);
-CREATE INDEX advisory_informational ON advisory (kind, withdrawn, gone_at);
-";
+// The tables are defined in `store/schema.rs` (`OSV`).
 
 /// One feed of vulnerability data.
 pub struct Feed {

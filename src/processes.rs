@@ -20,7 +20,8 @@
 //! other command line is dropped there. The environment is never read.
 //!
 //! What is kept: a small table of the processes the rule is tracking and one of connections
-//! that matched an indicator, see `SCHEMA`, both trimmed of what has been gone for `KEEP`.
+//! that matched an indicator, see `store/schema.rs` (`PROCESSES`), both trimmed of what has been
+//! gone for `KEEP`.
 //! A process is not an entity with a lifecycle: it lives for minutes or days, and the facts
 //! and their lifecycle are for what the owner has. A process with a stable identity belongs in
 //! a table of events, which is not built; these tables are its first rough form, for two rules.
@@ -45,44 +46,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// Part of the store's schema (`store::schema`). One row per process the rule is tracking: an
-/// interpreter given code on its command line whose parent was gone or was launchd when a
-/// sample saw it.
-pub const SCHEMA: &str = "
-CREATE TABLE tracked_process (
-    pid            INTEGER NOT NULL,  -- process.pid
-    start          INTEGER NOT NULL,  -- process.start, microseconds since the epoch
-    executable     TEXT NOT NULL,     -- process.executable
-    interpreter    TEXT NOT NULL,     -- the kind in the interpreter table
-    shape          TEXT NOT NULL,     -- what the rule derived from the command line
-    -- process.interactive: some sample saw it with a controlling terminal.
-    interactive    INTEGER NOT NULL,
-    code_signature TEXT,              -- who signed the executable, as `signed_by` says it
-    first_seen_at  INTEGER NOT NULL,
-    first_seen_run TEXT NOT NULL,
-    last_seen_at   INTEGER NOT NULL,
-    last_seen_run  TEXT NOT NULL,
-    PRIMARY KEY (pid, start)
-);
--- A connection of a process to an address on the indicator list, once per process and
--- indicator, so that a connection that stays raises its finding once.
-CREATE TABLE matched_connection (
-    pid           INTEGER NOT NULL,
-    start         INTEGER NOT NULL,
-    indicator     TEXT NOT NULL,     -- the STIX comparison it matched
-    executable    TEXT NOT NULL,
-    first_seen_at INTEGER NOT NULL,
-    last_seen_at  INTEGER NOT NULL,
-    PRIMARY KEY (pid, start, indicator)
-);
--- The latest sample, for the status: when, and how many processes and connections it read.
-CREATE TABLE last_sample (
-    id          INTEGER PRIMARY KEY CHECK (id = 1),
-    at          INTEGER NOT NULL,
-    processes   INTEGER NOT NULL,
-    connections INTEGER NOT NULL
-);
-";
+// The tables are defined in `store/schema.rs` (`PROCESSES`).
 
 /// The coverage kinds of a sample, vocabulary applied on every open that may write.
 pub const KINDS: &str = "

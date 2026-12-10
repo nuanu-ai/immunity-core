@@ -18,36 +18,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
-/// Part of the store's schema (`store::schema`).
-pub const SCHEMA: &str = "
-CREATE TABLE finding (
-    id             TEXT PRIMARY KEY,
-    rule           TEXT NOT NULL,
-    about          TEXT NOT NULL REFERENCES entity (id),
-    -- 1 for the first finding of a rule about a thing; one more each time it is found again
-    -- after the owner has seen the one before.
-    occurrence     INTEGER NOT NULL,
-    state          TEXT NOT NULL CHECK (state IN ('open', 'expected', 'seen', 'cleared')),
-    change         TEXT,  -- what the latest occurrence was: new, changed, gone, not read or
-                          -- first read
-    first_seen_at  INTEGER NOT NULL,
-    first_seen_run TEXT NOT NULL,
-    last_seen_at   INTEGER NOT NULL,
-    last_seen_run  TEXT NOT NULL,
-    answered_at    INTEGER,  -- the owner's latest answer
-    -- 1 once it was found again after that answer, whatever the clock; an answer sets it to 0.
-    found_since_answer INTEGER NOT NULL DEFAULT 0 CHECK (found_since_answer IN (0, 1)),
-    reason         TEXT,     -- given with `expected`, and with `seen` when one was given
-    until_at       INTEGER,  -- when an `expected` mark ends
-    via            TEXT,     -- how the answer was given: app, agent or command
-    UNIQUE (rule, about, occurrence)
-);
--- What a finding rests on: journal entries by their sequence number.
-CREATE TABLE finding_basis (
-    finding TEXT NOT NULL REFERENCES finding (id),
-    journal INTEGER NOT NULL
-);
-";
+// The tables are defined in `store/schema.rs` (`FINDINGS`).
 
 /// The levels of how bad, OCSF's `severity_id` names.
 pub const SEVERITIES: [&str; 5] = ["informational", "low", "medium", "high", "critical"];

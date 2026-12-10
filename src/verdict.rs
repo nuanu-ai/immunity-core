@@ -55,31 +55,7 @@ pub fn words(verdicts: Option<&Summary>) -> Words {
     }
 }
 
-/// Part of the store's schema (`store::schema`).
-pub const SCHEMA: &str = "
-CREATE TABLE verdict (
-    id         INTEGER PRIMARY KEY,
-    at         INTEGER NOT NULL,
-    journal    INTEGER NOT NULL,  -- its entry in the journal, `verdict`
-    kind       TEXT NOT NULL CHECK (kind IN ('suspicious', 'harmless')),
-    named      TEXT,              -- the finding it named, as sent
-    position   TEXT,              -- or the match it named: its position and its rule, as sent
-    rule       TEXT,
-    finding    TEXT REFERENCES finding (id),  -- the `verdict.suspicious` finding; NULL when harmless
-    raised     INTEGER NOT NULL,  -- it raised that occurrence
-    severity   TEXT,
-    confidence TEXT,
-    reason     TEXT NOT NULL,     -- text from the response layer
-    case_ref   TEXT NOT NULL,     -- text from the response layer
-    verdict_id TEXT,              -- the response layer's id for it, a token kept as sent; NULL when not given
-    event_gone INTEGER NOT NULL,  -- about a match whose line was no longer in the log: no event read
-    CHECK ((named IS NULL) = (position IS NOT NULL AND rule IS NOT NULL))
-);
-CREATE INDEX verdict_named ON verdict (named);
-CREATE INDEX verdict_finding ON verdict (finding);
-CREATE INDEX verdict_match ON verdict (position, rule);
-CREATE UNIQUE INDEX verdict_by_id ON verdict (verdict_id) WHERE verdict_id IS NOT NULL;
-";
+// The table is defined in `store/schema.rs` (`VERDICT`).
 
 /// What the response layer concluded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

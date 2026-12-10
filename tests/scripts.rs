@@ -336,9 +336,11 @@ fn a_use_of_a_layer_above_fails_the_lint_naming_where_and_both_layers_and_one_be
  {
     let t = Tools::new("layers-above");
     t.checkout();
-    // `open` is in the lowest layer, `watch` in the highest. Uses in a comment, in a test module,
-    // in a test file and on the line after a `#[cfg(test)]` are not read.
+    // `open` is in the lowest layer, `watch` in the highest. Uses in a comment, in a comment of
+    // the SQL a string holds, in a test module, in a test file and on the line after a
+    // `#[cfg(test)]` are not read.
     let read = "fn a() {\n    crate::sha256::digest();\n}\n// crate::watch::run();\n\
+        const S: &str = \"\n    -- kept as (`crate::watch::run`) reads it\n\";\n\
         #[cfg(test)]\nuse crate::watch::run;\n#[cfg(test)]\nmod tests {\n    fn b() {\n        \
         crate::watch::run();\n    }\n}\n";
     t.put("src/open/extra.rs", read);

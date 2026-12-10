@@ -143,24 +143,7 @@ const PARENT: Duration = Duration::from_secs(1);
 /// freshness of the reading among them, goes by this period.
 pub const EVENTS_EVERY: Duration = Duration::from_secs(10);
 
-/// The watcher's tables, part of the store's schema (`store::schema`).
-pub const SCHEMA: &str = "
--- The watcher's state: one row, written by its first reading, in the reading's transaction.
--- When the watcher started is not here but in its lock file, which it writes as it takes the
--- lock, so that nothing is written to the store outside the run lock.
-CREATE TABLE watcher (
-    id        INTEGER PRIMARY KEY CHECK (id = 1),
-    last_read INTEGER NOT NULL   -- when a watcher last read every watched place, UTC seconds
-);
--- What failed in a watcher and has not succeeded since: one row per kind, written by its first
--- failure, under the run lock, as `watcher` is. A row older than the watcher that holds the
--- lock now is a past watcher's and is not read.
-CREATE TABLE watcher_failed (
-    what   TEXT PRIMARY KEY,  -- `read`, `sample`, `resubscribe`, `places`, `events` or `full_check`
-    at     INTEGER NOT NULL,  -- when it failed, UTC seconds
-    detail TEXT NOT NULL      -- what the failure said
-);
-";
+// The tables are defined in `store/schema.rs` (`WATCH`).
 
 pub struct WatchArgs {
     pub store: PathBuf,

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 /// The store's format. This build reads only what a build of format 14 wrote, with every table
 /// and column this build reads, text from a source kept cut, in the store's form (see `secrets`),
-/// and every match of every rule kept by the place of its line (`events::SCHEMA`, `rule_line`). A
+/// and every match of every rule kept by the place of its line (`schema::EVENTS`, `rule_line`). A
 /// store of an older format a release carried is migrated to it in place (`migrate`); a store of
 /// any other format is refused and left as it is.
 pub const FORMAT_VERSION: &str = "14";
@@ -46,6 +46,7 @@ pub fn home(store: &Path) -> PathBuf {
 mod latest;
 pub(crate) mod migrate;
 pub(crate) mod reset;
+mod schema;
 pub use latest::{Latest, latest_coverage, this_machine};
 pub(crate) use latest::{WATCHED_READER, lacks_of, latest_all, latest_id_of, latest_reading_of};
 
@@ -694,15 +695,15 @@ fn schema() -> String {
         JOURNAL,
         OWNER,
         THREATS,
-        crate::osv::SCHEMA,
-        crate::vulnerabilities::SCHEMA,
-        crate::findings::SCHEMA,
-        crate::agent_folders::SCHEMA,
-        crate::verdict::SCHEMA,
-        crate::events::SCHEMA,
-        crate::processes::SCHEMA,
-        crate::baseline::SCHEMA,
-        crate::watch::SCHEMA,
+        schema::OSV,
+        schema::VULNERABILITIES,
+        schema::FINDINGS,
+        schema::AGENT_FOLDERS,
+        schema::VERDICT,
+        schema::EVENTS,
+        schema::PROCESSES,
+        schema::BASELINE,
+        schema::WATCH,
         crate::unchanged::SCHEMA,
         INDEXES,
         JOURNAL_INDEXES,

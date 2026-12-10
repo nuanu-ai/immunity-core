@@ -112,7 +112,8 @@ fi
 
 # The modules under src/ are in layers, lowest first, and a module uses its own layer and the
 # layers below (scripts/layers.txt). A module is a file or a folder directly under src/; what
-# main.rs itself defines is the module `main`. Read is every `crate::` path outside a comment,
+# main.rs itself defines is the module `main`. Read is every `crate::` path outside a comment
+# (a Rust `//` comment or a SQL `-- ` comment inside a schema string),
 # and every chain of `super::` that reaches the crate (as many as the file is deep under src/,
 # and one more inside a module written in the file), with the tests left out as in the rules
 # above, and the line after a `#[cfg(test)]`. A use of a layer above is refused unless the file
@@ -158,7 +159,7 @@ if upward=$(printf '%s\n' "$sources" | /usr/bin/grep -vE '^src/.*/tests(\.rs|/.*
   skip { if ($0 ~ /^}/) skip = 0; next }
   test { test = 0; if ($0 ~ /^(pub(\([a-z]+\))? )?mod [a-z0-9_]+ \{$/) skip = 1; next }
   /^[[:space:]]*#\[cfg\(test\)\]$/ { test = 1; next }
-  /^[[:space:]]*\/\// { next }
+  /^[[:space:]]*(\/\/|-- )/ { next }
   /^(pub(\([a-z]+\))? )?mod [a-z0-9_]+ \{$/ { inner = 1 }
   /^}/ { inner = 0 }
   {
