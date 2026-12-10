@@ -10,8 +10,9 @@ use super::{
 };
 use crate::contract::v1;
 use crate::covered::{self, Count};
+use crate::escaped::esc;
 use crate::figures::counted;
-use crate::view::{self, DETAILS, Out, esc};
+use crate::view::{self, DETAILS, Out};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 

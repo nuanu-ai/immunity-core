@@ -21,7 +21,7 @@
 //! `vulnerability_answer.rs`.
 
 use crate::contract::v1;
-use crate::known::whole;
+use crate::escaped::whole;
 use crate::lockfiles::Source;
 use crate::osv::{FEEDS, Feed};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};

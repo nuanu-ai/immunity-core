@@ -281,7 +281,7 @@ fn message(c: &Changes) -> Option<v1::FilesChanged> {
         t.entries
             .iter()
             .map(|e| v1::ChangedPath {
-                path_text: crate::known::whole(cut(&e.path)),
+                path_text: crate::escaped::whole(cut(&e.path)),
                 folder: e.folder,
                 files: e.files,
             })

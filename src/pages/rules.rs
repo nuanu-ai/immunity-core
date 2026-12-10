@@ -7,8 +7,9 @@
 
 use super::{RULES_TITLE, capital, top};
 use crate::contract::v1;
+use crate::escaped::esc;
 use crate::secrets::Name;
-use crate::view::{FOOT, esc, when};
+use crate::view::{FOOT, when};
 
 /// The two places of a rule this version checks, as the rules page names them: its anchor
 /// there, its heading, and what being there means. A rule that cannot be checked is not on the

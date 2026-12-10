@@ -13,10 +13,11 @@ use super::{FOOT, NOT_READ, THIS_MAC_TITLE, VULNERABILITIES, anchor, capital};
 use super::{NOT_READ_YET, coverage_of_list, grouped, installed_whole, said, top, unread};
 use crate::contract::{self, v1};
 use crate::covered::{self, Count, Latest};
+use crate::escaped::esc;
 use crate::figures::counted;
 use crate::findings::{self, This};
 use crate::secrets::{Name, Said};
-use crate::view::{self, Out, cell, esc, when};
+use crate::view::{self, Out, cell, when};
 use crate::{autorun, integrity, watched};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
@@ -622,11 +623,11 @@ fn ways(out: &mut String, s: &Mac) -> Out {
     use autorun::{Part, Scope};
     let this = s.this.as_ref().map_or(String::new(), |t| t.id.clone());
     let (machine, checkouts) = (
-        crate::known::whole(&this),
-        crate::known::whole(&format!("checkout:{this}/")),
+        crate::escaped::whole(&this),
+        crate::escaped::whole(&format!("checkout:{this}/")),
     );
     let holding = |name: &str, home: bool| -> usize {
-        let name = crate::known::whole(name);
+        let name = crate::escaped::whole(name);
         (s.m.facts.iter())
             .filter(|f| f.predicate == autorun::HOLDS && f.object_text == name)
             .filter(|f| match home {

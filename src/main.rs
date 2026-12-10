@@ -23,6 +23,7 @@ mod closed;
 mod codesign;
 mod contract;
 mod covered;
+mod escaped;
 mod evaluator;
 mod events;
 mod fault;
@@ -1121,7 +1122,7 @@ fn after_set_aside_error(
     let mut err = outcome.error("reset", example);
     err.message = message.to_string();
     let detail = format!("set aside as {set_aside}; {what}: {}", outcome.detail);
-    err.detail_text = Some(known::whole(&detail));
+    err.detail_text = Some(escaped::whole(&detail));
     err
 }
 
@@ -1140,7 +1141,7 @@ fn reset_cmd(args: &ResetArgs) -> ExitCode {
                 answered_at: now_secs(),
                 store_id: Some(done.store_id),
                 at: done.at,
-                set_aside_text: known::whole(&done.set_aside),
+                set_aside_text: escaped::whole(&done.set_aside),
                 outcome: done.outcome.literal().to_string(),
                 cause: done.cause.map(|c| c.literal().to_string()),
             };
@@ -2315,7 +2316,7 @@ fn survey(args: &ServersArgs) -> Result<Survey, Box<dyn Error>> {
             traces::Found::Off(why) => said.push(format!("{kind}: not read, {why}")),
             traces::Found::Guarded(folder) => said.push(format!(
                 "{kind}: not read, it leads into {}, which macOS asks permission for",
-                known::whole(&guarded::shown(folder, &args.home))
+                escaped::whole(&guarded::shown(folder, &args.home))
             )),
             traces::Found::Read(seen) => {
                 let n = seen.hosts.len() as i64;
@@ -2458,15 +2459,15 @@ fn survey(args: &ServersArgs) -> Result<Survey, Box<dyn Error>> {
             format!(
                 "not offered: {}; seen alive after it: {}",
                 w.summary(),
-                known::whole(&w.contradiction().unwrap_or_default())
+                escaped::whole(&w.contradiction().unwrap_or_default())
             )
         } else if let Some(first) = offered.first() {
             let rest: Vec<String> = with_alias
                 .iter()
                 .filter(|a| *a != first)
                 .map(|a| match sweep::not_offered(a, &skip) {
-                    Some(why) => format!("{} ({why})", known::whole(a)),
-                    None => known::whole(a),
+                    Some(why) => format!("{} ({why})", escaped::whole(a)),
+                    None => escaped::whole(a),
                 })
                 .collect();
             // The alias visited is the server's name in the row, so it is not said again.
@@ -2579,11 +2580,11 @@ fn servers_cmd(args: &ServersArgs) -> Result<(), Box<dyn Error>> {
     let listed = |rows: &[&ServerRow]| -> Vec<lists::Server> {
         rows.iter()
             .map(|r| lists::Server {
-                name: known::whole(&r.name),
+                name: escaped::whole(&r.name),
                 known_from: r.traces.join(", "),
                 sweep: r.sweep.clone(),
                 last_file: r.file.clone(),
-                others: known::whole(&r.others.join(", ")),
+                others: escaped::whole(&r.others.join(", ")),
             })
             .collect()
     };
@@ -2595,11 +2596,11 @@ fn servers_cmd(args: &ServersArgs) -> Result<(), Box<dyn Error>> {
             .iter()
             .filter(|w| w.seen.is_none())
             .map(|w| lists::SetAside {
-                machine: known::whole(w.name()),
+                machine: escaped::whole(w.name()),
                 said: w.word.said.clone(),
                 at: w.word.made_at,
                 reason: w.word.reason.said(),
-                others: known::whole(&w.names[1..].join(", ")),
+                others: escaped::whole(&w.names[1..].join(", ")),
             })
             .collect(),
         own: names(&s.own)
@@ -2629,7 +2630,7 @@ fn servers_cmd(args: &ServersArgs) -> Result<(), Box<dyn Error>> {
         },
         spare: s.machines.iter().map(|m| m.len() as u64 - 1).sum(),
         never_read: s.rows.iter().filter(|r| !r.read).count() as u64,
-        folder: known::whole(&s.dir.display().to_string()),
+        folder: escaped::whole(&s.dir.display().to_string()),
         // A script not written now is not offered to run (`lists::servers`).
         not_written: (!written).then(|| SWEEP_HELD.to_string()),
         // The script's path as the shell reads it back, or where it is when that cannot be shown.
@@ -2647,10 +2648,10 @@ fn servers_cmd(args: &ServersArgs) -> Result<(), Box<dyn Error>> {
 }
 
 /// Rows of names alone, as every surface shows a name: a backslash written `\u{5c}`, so none
-/// reads as a mark (`known::whole`).
+/// reads as a mark (`escaped::whole`).
 fn names(rows: &[Vec<String>]) -> Vec<Vec<String>> {
     rows.iter()
-        .map(|row| row.iter().map(|cell| known::whole(cell)).collect())
+        .map(|row| row.iter().map(|cell| escaped::whole(cell)).collect())
         .collect()
 }
 
@@ -2757,10 +2758,10 @@ fn owner_cmd(args: &OwnerArgs) -> ExitCode {
             format: 1,
             answered_at: at,
             store_id: store::id(tx).ok(),
-            machine_text: known::whole(owner::bare(&entity)),
+            machine_text: escaped::whole(owner::bare(&entity)),
             names_text: machine
                 .iter()
-                .map(|n| known::whole(owner::bare(n)))
+                .map(|n| escaped::whole(owner::bare(n)))
                 .collect(),
             via: value_of::<v1::Via>(args.via.literal()),
             ..Default::default()
@@ -2791,7 +2792,7 @@ fn owner_cmd(args: &OwnerArgs) -> ExitCode {
                     statements: withdrawn
                         .iter()
                         .map(|(e, said)| v1::WithdrawnStatement {
-                            machine_text: known::whole(owner::bare(e)),
+                            machine_text: escaped::whole(owner::bare(e)),
                             said: said.clone(),
                         })
                         .collect(),
@@ -2868,7 +2869,7 @@ fn rewrite_sweep(args: &ServersArgs) -> Result<usize, Box<dyn Error>> {
         let left = if script.exists() {
             format!(
                 "delete {} before you run it",
-                known::whole(&script.display().to_string())
+                escaped::whole(&script.display().to_string())
             )
         } else {
             "no sweep script is left; run `immunity servers`".to_string()
@@ -3071,7 +3072,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let narrowed = narrowed(&start);
     if let Some(what) = &narrowed {
         run.notes
-            .push(format!("Not a full check: {}.", known::whole(what)));
+            .push(format!("Not a full check: {}.", escaped::whole(what)));
     }
 
     // What the line counts is read back from what the run wrote, by the code `immunity status`
@@ -3477,8 +3478,8 @@ fn tool_not_found(
         &[],
     )?;
     // The places are names of places, never cut: written as the contract writes a name, so no
-    // backslash in one reads as a mark in the run's line (`known::whole`).
-    let shown: Vec<String> = places.iter().map(|p| known::whole(p)).collect();
+    // backslash in one reads as a mark in the run's line (`escaped::whole`).
+    let shown: Vec<String> = places.iter().map(|p| escaped::whole(p)).collect();
     run.notes.push(format!(
         "{name}{}{}; what was read from it is kept, not counted as removed.",
         tools::READ_BEFORE,
@@ -3520,7 +3521,7 @@ fn read_servers(run: &mut Run, dir: Option<&Path>) -> Result<(), Box<dyn Error>>
         run.notes.push(match dir {
             Some(dir) => format!(
                 "No server files: {} is not a folder.",
-                known::whole(&dir.display().to_string())
+                escaped::whole(&dir.display().to_string())
             ),
             None => "No server sweep has been run.".to_string(),
         });
@@ -3597,11 +3598,11 @@ fn read_servers(run: &mut Run, dir: Option<&Path>) -> Result<(), Box<dyn Error>>
 /// What the run's line says of a server whose latest visit failed. The reason is cut on its own
 /// (`sweep::failed_visit`): the line is put together from cut pieces and never cut whole, which
 /// could take the core's words with it. The name is a name, never cut, and written as the
-/// contract writes one, so no backslash in it reads as a mark (`known::whole`).
+/// contract writes one, so no backslash in it reads as a mark (`escaped::whole`).
 fn visit_note(name: &str, last: Option<i64>, f: &servers::Failure) -> String {
     format!(
         "{} {}; {}",
-        known::whole(name),
+        escaped::whole(name),
         last.map_or("was never read".to_string(), |t| format!(
             "was last read {}",
             figures::utc(t)
@@ -3621,9 +3622,9 @@ fn not_read_note(what: &str, reason: &str) -> String {
 }
 
 /// What the run's line says of folders that could not be listed: their names, never cut, each
-/// written as the contract writes a name (`known::whole`).
+/// written as the contract writes a name (`escaped::whole`).
 fn unlisted_note(folders: &[String]) -> String {
-    let shown: Vec<String> = folders.iter().map(|f| known::whole(f)).collect();
+    let shown: Vec<String> = folders.iter().map(|f| escaped::whole(f)).collect();
     format!("Folders that could not be listed: {}.", shown.join(", "))
 }
 
@@ -3662,7 +3663,7 @@ fn read_checkouts(
     if !root.is_dir() {
         run.notes.push(format!(
             "Could not look for checkouts in {}: not a folder.",
-            known::whole(&root.display().to_string())
+            escaped::whole(&root.display().to_string())
         ));
         let reason = format!(
             "could not look for checkouts in {}: not a folder",
@@ -6327,7 +6328,7 @@ fn summary_sentences(s: &status::Summary) -> String {
     if !servers.seen.is_empty() {
         line.push_str(&format!(
             " Seen alive after the owner's word: {}.",
-            known::whole(&servers.seen.join(", "))
+            escaped::whole(&servers.seen.join(", "))
         ));
     }
     let mut gaps = Vec::new();

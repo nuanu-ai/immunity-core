@@ -250,7 +250,7 @@ pub struct Name(String);
 pub struct Said(Text);
 
 impl Name {
-    /// A name as a contract's `_text` field holds it, escaped one to one (`known::whole`).
+    /// A name as a contract's `_text` field holds it, escaped one to one (`escaped::whole`).
     pub fn given(text: &str) -> Name {
         Name(crate::contract::unescape(text))
     }
@@ -299,10 +299,10 @@ impl Name {
                 out.push_str("<wbr>");
             }
             match p.chars().all(whole) {
-                true => out.push_str(&crate::view::esc(p)),
+                true => out.push_str(&crate::escaped::esc(p)),
                 false => out.push_str(&format!(
                     "<span class=\"sg\">{}</span>",
-                    crate::view::esc(p)
+                    crate::escaped::esc(p)
                 )),
             }
             after = p.chars().last();
@@ -313,7 +313,7 @@ impl Name {
 
     /// Inside an attribute's double quotes on a page: the entities of its shown form.
     pub fn attr(&self) -> String {
-        crate::view::esc(&self.shown())
+        crate::escaped::esc(&self.shown())
     }
 }
 
@@ -367,7 +367,7 @@ fn bare(mut shown: String) -> String {
 /// its own, `<bdi class="src">`, so a tag in it is shown as text and right-to-left letters in it
 /// never reorder the core's words around it. The core's own words are never inside one.
 fn html(shown: &str) -> String {
-    format!("<bdi class=\"src\">{}</bdi>", crate::view::esc(shown))
+    format!("<bdi class=\"src\">{}</bdi>", crate::escaped::esc(shown))
 }
 
 /// Names and what their sources said, already printed for a sentence (`quoted`), such as the
@@ -2031,8 +2031,12 @@ mod tests {
         // leaves the first part of a secret it would have split.
         let token = format!("{}{}", ["gh", "p_"].concat(), body(ALNUM, 36, 23));
         let arg = format!("{}={token}", "x".repeat(240));
-        let shown =
-            crate::status::capped(Args::raw(&[arg]).shown(crate::view::shown).pop().unwrap());
+        let shown = crate::status::capped(
+            Args::raw(&[arg])
+                .shown(crate::escaped::shown)
+                .pop()
+                .unwrap(),
+        );
         assert!(!shown.contains("ghp"), "{shown}");
         assert!(!shown.contains(&token[4..10]), "{shown}");
     }
@@ -3413,7 +3417,7 @@ mod tests {
         // break are written out, and a space at an end of a bare value too.
         let token = github_token();
         let raw = format!(" a\"b\\c\nd ?t={token} ");
-        let name = Name::given(&crate::known::whole(&raw));
+        let name = Name::given(&crate::escaped::whole(&raw));
         let shown = format!(" a\\\"b\\u{{5c}}c\\u{{a}}d ?t={token} ");
         assert_eq!(name.quoted(), format!("\"{shown}\""));
         let bare = format!("\\u{{20}}a\"b\\u{{5c}}c\\u{{a}}d ?t={token}\\u{{20}}");
@@ -3505,13 +3509,13 @@ mod tests {
         let hidden = "a\u{202E}b\u{200B}c";
         let long = format!("{hidden} {}", "word ".repeat(80));
         for s in ["", "Permission denied (publickey).", hidden, long.as_str()] {
-            assert_eq!(said(s), crate::view::shown(s), "{s}");
+            assert_eq!(said(s), crate::escaped::shown(s), "{s}");
             assert_eq!(
                 said_within(s, crate::status::TEXT_CAP),
-                crate::status::capped(crate::view::shown(s)),
+                crate::status::capped(crate::escaped::shown(s)),
                 "{s}"
             );
-            assert_eq!(said(s), crate::known::whole(s), "{s}");
+            assert_eq!(said(s), crate::escaped::whole(s), "{s}");
         }
     }
 }
