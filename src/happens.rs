@@ -641,7 +641,7 @@ fn matched_rows(out: &mut String, rows: &mut [Row]) -> Out {
         writeln!(
             out,
             "<div class=\"sh grp\"><h4>{}</h4><span class=\"n\">{}, counted and not ranked by severity</span></div>",
-            esc(&crate::pages::capital(sigma::NO_LEVEL_GROUP)),
+            esc(&crate::figures::capital(sigma::NO_LEVEL_GROUP)),
             crate::figures::counted(unranked.len() as i64, "rule", "rules")
         )?;
         for row in unranked.iter().take(ROWS_SHOWN) {

@@ -42,6 +42,11 @@ pub const UNREACHED_SHOWN: usize = 100;
 pub const NO_READER_SHOWN: usize = 100;
 /// At most this many things that need a look are listed; the total is always given.
 pub const NEEDS_SHOWN: usize = 50;
+/// The job's label in launchd.
+pub const LABEL: &str = "ai.nuanu.immunity.core.watch";
+/// The run of every `turned_on` and `turned_off`: one id, so that the latest entry of each kind is
+/// one look-up of the journal's index by run (`status`).
+pub const JOURNAL_RUN: &str = "service";
 /// What this build cannot answer at all, in its own words. One sentence a line: the builder
 /// who closes a gap deletes its line, and nothing else changes.
 pub const CANNOT_JUDGE: &[&str] = &[
@@ -1037,7 +1042,7 @@ fn login_job_installed(store: &Path) -> Option<bool> {
     let plist = store::user_home()
         .ok()?
         .join("Library/LaunchAgents")
-        .join(format!("{}.plist", crate::service::LABEL));
+        .join(format!("{LABEL}.plist"));
     match std::fs::symlink_metadata(plist) {
         Ok(m) => m.is_file().then_some(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
@@ -1138,7 +1143,7 @@ pub fn message(
         conn.query_row(
             "SELECT seq, at FROM journal WHERE run_id = ?1 AND entry = ?2
              ORDER BY seq DESC LIMIT 1",
-            [crate::service::JOURNAL_RUN, entry],
+            [JOURNAL_RUN, entry],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
         )
         .optional()

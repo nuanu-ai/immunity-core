@@ -1660,9 +1660,17 @@ pub fn projects_gap(latest: &[Latest], this: Option<&str>) -> Option<String> {
     projects_found(latest, this).why
 }
 
+/// The readings that find projects on a Mac, as reader and kind. Their latest reading of this
+/// Mac speaks for every project, known or not: a project the walk did not reach is unknown for
+/// that reason. Every project was found only when each of them was full (`covered::projects_gap`).
+pub const PROJECTS_FOUND_BY: [(&str, &str); 2] = [
+    (crate::checkouts::READER, crate::checkouts::KIND),
+    (crate::agent_folders::READER, crate::agent_folders::KIND),
+];
+
 /// Whether every place this version looks for projects in was looked into at the latest check,
 /// as the contract gives it: the latest reading of this Mac by each reader that finds projects
-/// (`project::FOUND_BY`) was full, and no reading named a folder macOS protects that it left
+/// (`PROJECTS_FOUND_BY`) was full, and no reading named a folder macOS protects that it left
 /// out. What this version does not look in by design (the walk's pruned folders) is a limit of the
 /// version, not a gap here. A finder with no reading of this Mac has not looked here: every
 /// check makes one of each, full when there is nothing to read. Each gap carries its reading's
@@ -1670,7 +1678,7 @@ pub fn projects_gap(latest: &[Latest], this: Option<&str>) -> Option<String> {
 /// worst one is the answer's, with its why. The folders are data, whole as in `examples_text`.
 pub fn projects_found(latest: &[Latest], this: Option<&str>) -> v1::ProjectsFound {
     let mut gaps: Vec<(store::Cause, String)> = Vec::new();
-    for (reader, kind) in crate::project::FOUND_BY {
+    for (reader, kind) in PROJECTS_FOUND_BY {
         let r = latest
             .iter()
             .find(|r| r.reader == reader && r.kind == kind && this.is_some_and(|t| r.scope == t));
@@ -1751,7 +1759,7 @@ impl Found {
                 // each disk said once as other disks.
                 let mut said = Vec::new();
                 if why != PROTECTED {
-                    said.push(format!("{}.", crate::pages::capital(why)));
+                    said.push(format!("{}.", crate::figures::capital(why)));
                 }
                 let mut folders: Vec<&str> = p
                     .folders_text

@@ -472,7 +472,7 @@ fn block(
     for (ty, heading) in [("container", "Containers"), ("checkout", "Projects")] {
         let list: Vec<String> = (parts(ty).into_iter())
             .map(|id| {
-                let name = match crate::known::place_of(id) {
+                let name = match crate::unit::place_of(id) {
                     Some((_, rel)) => rel,
                     None => id.rsplit('/').next().unwrap_or(id),
                 };

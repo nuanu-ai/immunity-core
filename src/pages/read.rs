@@ -5,13 +5,11 @@
 //! fault. The page of this Mac opens with the same table for this Mac and its projects
 //! (`read_index`). Every row is drawn from the status alone.
 
-use super::{
-    BEYOND, NOT_READ, NOT_READ_TITLE, THIS_MAC, VULNERABILITIES, anchor, capital, grouped,
-};
+use super::{BEYOND, NOT_READ, NOT_READ_TITLE, THIS_MAC, VULNERABILITIES, anchor, grouped};
 use crate::contract::v1;
 use crate::covered::{self, Count};
 use crate::escaped::esc;
-use crate::figures::counted;
+use crate::figures::{capital, counted};
 use crate::view::{self, DETAILS, Out};
 use std::collections::BTreeSet;
 use std::fmt::Write;

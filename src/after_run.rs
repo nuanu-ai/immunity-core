@@ -101,7 +101,7 @@ pub fn run(s: &v1::Status, screen: &Screen) -> String {
     if let Some(f) = finished.filter(|f| f.set_aside > 0) {
         own.push(format!(
             "{} set aside as no longer read by this version, not counted as removed",
-            overview::count(f.set_aside, "fact", "facts")
+            crate::figures::count(f.set_aside, "fact", "facts")
         ));
     }
     screen::joined(&overview::answer(s, screen, &tail, took, &own))
@@ -377,7 +377,7 @@ pub fn sample(m: &v1::Sample, screen: &Screen) -> String {
     let p = m.processes.unwrap_or_default();
     let i = m.interpreters.unwrap_or_default();
     let c = m.connections.unwrap_or_default();
-    let count = overview::count;
+    let count = crate::figures::count;
     let unread = p.unreadable + i.arguments_unreadable + c.unreadable;
     let (answer, style) = match m.findings_opened {
         0 if unread > 0 => (
@@ -704,7 +704,7 @@ mod tests {
 
     fn service_installed() -> v1::Service {
         v1::Service {
-            label: crate::service::LABEL.into(),
+            label: crate::status::LABEL.into(),
             program_path_text:
                 "/Users/example/Library/Application Support/ai.nuanu.immunity.core/bin/immunity"
                     .into(),
@@ -986,7 +986,7 @@ mod tests {
     fn source_text_in_on_and_off_cannot_style_hide_or_start_a_line_of_its_own() {
         for installed in [true, false] {
             let m = v1::Service {
-                label: crate::service::LABEL.to_string(),
+                label: crate::status::LABEL.to_string(),
                 // The home the property list names is not where the core is: both shown whole.
                 program_path_text: format!("/Users/example/{HOSTILE}/bin/immunity"),
                 plist_path_text: format!(

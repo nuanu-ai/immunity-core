@@ -25,7 +25,8 @@
 use crate::contract::v1;
 use crate::covered::Found;
 use crate::escaped;
-use crate::overview::{count, grouped, level, rank, short_title, urgent_cell};
+use crate::figures::count;
+use crate::overview::{grouped, level, rank, short_title, urgent_cell};
 use crate::pages::findings_table::is_open;
 use crate::screen::{self, BOLD, Cell, Column, Cut, DIM, GREEN, PLAIN, RED, Screen, Style, YELLOW};
 use crate::secrets::{self, Name};
@@ -150,7 +151,7 @@ fn name_of(id: &str) -> String {
     if id.starts_with("component:") {
         return view::component_name(id).1.to_string();
     }
-    if let Some((_, rel)) = crate::known::place_of(id) {
+    if let Some((_, rel)) = crate::unit::place_of(id) {
         return path_shown(rel);
     }
     match id.split_once(':') {
@@ -388,7 +389,7 @@ fn known_lines(screen: &Screen, k: &v1::Known, what: &str) -> Vec<(String, Strin
     // What it is, when what was asked names it otherwise: its folder, or its name.
     let name = name_of(&thing.id_text);
     if name != escaped::shown(what) {
-        let label = match crate::known::place_of(&thing.id_text) {
+        let label = match crate::unit::place_of(&thing.id_text) {
             Some(_) => "Where",
             None => "Name",
         };
@@ -429,7 +430,7 @@ fn known_lines(screen: &Screen, k: &v1::Known, what: &str) -> Vec<(String, Strin
     }
     // The things inside it, by kind.
     let mut by_type: BTreeMap<u8, (String, Vec<String>)> = BTreeMap::new();
-    let folder = crate::known::place_of(&thing.id_text).map(|(_, rel)| rel);
+    let folder = crate::unit::place_of(&thing.id_text).map(|(_, rel)| rel);
     for p in &k.parts {
         let (at, label) = match p.r#type.as_str() {
             "checkout" => (0, "Projects".to_string()),
@@ -441,11 +442,7 @@ fn known_lines(screen: &Screen, k: &v1::Known, what: &str) -> Vec<(String, Strin
             "container" => (3, "Containers".to_string()),
             other => (4, screen::capital(&format!("{other}s"))),
         };
-        let mut item = match (
-            p.r#type.as_str(),
-            crate::known::place_of(&p.id_text),
-            folder,
-        ) {
+        let mut item = match (p.r#type.as_str(), crate::unit::place_of(&p.id_text), folder) {
             // A file inside the thing's folder, by its path in it.
             ("file", Some((_, rel)), Some(f)) if rel.starts_with(&format!("{f}/")) => {
                 rel[f.len() + 1..].to_string()
