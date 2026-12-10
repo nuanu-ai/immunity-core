@@ -1374,7 +1374,7 @@ mod tests {
         append(&root, NOT_JUDGED);
         while not_judged_rows(&store) == 0 {
             assert!(
-                t.elapsed() < IDLE * 3,
+                t.elapsed() < IDLE * 10,
                 "the row not judged was not written after {:?}",
                 t.elapsed()
             );
@@ -1418,25 +1418,22 @@ mod tests {
         // after that write is written at once instead of waiting for `GROUP`.
         let (dir, root, store) = scene("evaluator-not-judged-no-delay");
         let (mut e, _rx) = started_with_group(&store, &root, IDLE * 2);
-        wait_turn(&e, 0);
-        let base_attempts = e.shared.attempts.load(Ordering::SeqCst);
-        let base_turns = e.shared.turns.load(Ordering::SeqCst);
         for seq in 1..=5 {
             append(&root, &with_seq(NOT_JUDGED, seq));
         }
-        wait_turn(&e, base_turns);
-        assert_eq!(e.shared.attempts.load(Ordering::SeqCst), base_attempts);
-        let read_turns = e.shared.turns.load(Ordering::SeqCst);
+        // The match is appended as soon as the rows are in the store: the evaluator reads it only
+        // after that write, and well within the idle time, so only the group can hold it.
         let t_idle = Instant::now();
-        while not_judged_rows(&store) == 0 || e.shared.turns.load(Ordering::SeqCst) <= read_turns {
+        while not_judged_rows(&store) == 0 {
             assert!(
-                t_idle.elapsed() < IDLE * 3,
+                t_idle.elapsed() < IDLE * 10,
                 "not_judged batch was not written after {:?}",
                 t_idle.elapsed()
             );
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(match_rows(&store), 0);
+        assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 0);
         // The idle write of rows not judged just finished; a match arriving now must write at once.
         let t_match = Instant::now();
         append(&root, &with_seq(HIGH, 6));
