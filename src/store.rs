@@ -1963,21 +1963,6 @@ pub fn tidy(conn: &Connection) {
 
 // --- End of folding. ---
 
-/// What the report line says about the store after a run.
-pub struct Totals {
-    /// Machines, each counted once however many names it has.
-    pub machines: i64,
-    pub checkouts: i64,
-    pub components: i64,
-    pub partial: i64,
-    pub none: i64,
-    /// Machines this run tried to read and could read nothing on.
-    pub machines_unread: i64,
-    /// Readings made by earlier runs whose scope this run did not read at all:
-    /// nothing is known about what changed in them. A scope that is gone is not counted.
-    pub not_repeated: i64,
-}
-
 /// How many projects the store holds.
 pub fn checkouts(conn: &Connection) -> rusqlite::Result<i64> {
     // Every checkout id begins with `checkout:`, up to `;`, the character after `:`: a range of
@@ -1989,54 +1974,6 @@ pub fn checkouts(conn: &Connection) -> rusqlite::Result<i64> {
         [],
         |row| row.get(0),
     )
-}
-
-pub fn totals(
-    tx: &Connection,
-    run_id: &str,
-    groups: &[Vec<String>],
-    latest: &[crate::store::Latest],
-) -> rusqlite::Result<Totals> {
-    let all = |sql: &str| tx.query_row(sql, [], |row| row.get::<_, i64>(0));
-    let one = |sql: &str| tx.query_row(sql, [run_id], |row| row.get::<_, i64>(0));
-    let run_scopes: std::collections::HashSet<String> = tx
-        .prepare("SELECT DISTINCT scope FROM coverage WHERE run_id = ?1")?
-        .query_map([run_id], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let not_repeated = latest
-        .iter()
-        .filter(|r| !run_scopes.contains(&r.scope))
-        .count() as i64;
-    Ok(Totals {
-        machines: groups.len() as i64,
-        checkouts: checkouts(tx)?,
-        components: all("SELECT COUNT(DISTINCT subject) FROM assertion
-             WHERE layer = 'live' AND predicate = 'part_of'")?,
-        // A partial reading that never made an assertion has nothing that could be removed.
-        partial: one("SELECT COUNT(*) FROM coverage c
-             WHERE run_id = ?1 AND completeness = 'partial'
-               AND EXISTS (SELECT 1 FROM assertion a WHERE a.layer IN ('live', 'retracted')
-                             AND a.reader = c.reader
-                             AND a.scope = c.scope AND a.kind = c.kind)")?,
-        // Folders macOS asks permission for were not looked into, which is not a reading
-        // that read nothing: they are told apart, under what is not covered. The event level
-        // keeps no facts, so a reading of it that read nothing hides no change of one.
-        none: tx.query_row(
-            "SELECT COUNT(*) FROM coverage WHERE run_id = ?1 AND completeness = 'none'
-               AND kind NOT IN (?2, ?3, ?4)",
-            params![
-                run_id,
-                crate::guarded::KIND,
-                crate::events::KIND,
-                crate::events::KIND_FILES
-            ],
-            |row| row.get::<_, i64>(0),
-        )?,
-        machines_unread: one("SELECT COUNT(*) FROM (SELECT scope FROM coverage
-             WHERE run_id = ?1 AND scope IN (SELECT id FROM entity WHERE type = 'machine')
-             GROUP BY scope HAVING MAX(completeness != 'none') = 0)")?,
-        not_repeated,
-    })
 }
 
 /// The ids of machines the store knows now: something live names them, or a reading
@@ -3579,7 +3516,7 @@ pub(crate) mod tests {
         let per_run = |k: &Kept, run: &str| {
             let groups = machine_groups(&k.conn).unwrap();
             let latest = crate::store::latest_coverage(&k.conn).unwrap();
-            let t = totals(&k.conn, run, &groups, &latest).unwrap();
+            let t = crate::status::totals(&k.conn, run, &groups, &latest).unwrap();
             (t.partial, t.none, t.machines_unread, t.not_repeated)
         };
         let kept: Vec<&String> = runs[runs.len() - RUNS_KEPT as usize..]
@@ -3635,7 +3572,7 @@ pub(crate) mod tests {
         let groups = machine_groups(&k.conn).unwrap();
         let latest = crate::store::latest_coverage(&k.conn).unwrap();
         assert_eq!(
-            totals(&k.conn, &run, &groups, &latest)
+            crate::status::totals(&k.conn, &run, &groups, &latest)
                 .unwrap()
                 .not_repeated,
             2
