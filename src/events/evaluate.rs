@@ -209,7 +209,7 @@ fn load_parent_args(root: &Path, s: &mut ProcessStart) -> std::io::Result<()> {
 /// recorded by the reading that evaluated the line.
 pub(crate) struct Walk<'a> {
     pub(crate) state: &'a mut crate::sequences::State,
-    pub(super) rules: &'static Rules,
+    pub(crate) rules: &'static Rules,
     pub(super) root: &'a Path,
     /// The longest `maxspan` and τ (`Rules::window`); `None` without a sequence rule, and then
     /// nothing of the sequences is done.
@@ -268,7 +268,7 @@ impl<'a> Walk<'a> {
             return Ok(());
         };
         self.state
-            .begin(w, f.key.run, &crate::sequences::facts(bytes));
+            .begin(self.rules, f.key.run, &crate::sequences::facts(bytes));
         // A line before the window is not parsed. A line with no time of its own, which may run
         // its shadow into the window, was taken in by its head (`State::begin`), as every reader
         // takes it. Any other shadow it would open, as a line with a time that cannot be read or a
@@ -329,8 +329,9 @@ struct Upto {
 /// bytes on disk (its newline included).
 fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<(), Stop> {
     into.batch.bytes += len;
-    if let Some(w) = into.window {
-        into.seq.begin(w, into.run, &crate::sequences::facts(bytes));
+    if into.window.is_some() {
+        into.seq
+            .begin(into.rules, into.run, &crate::sequences::facts(bytes));
     }
     let parsed = line(bytes).map_err(Stop::Schema)?;
     into.cross_run();
