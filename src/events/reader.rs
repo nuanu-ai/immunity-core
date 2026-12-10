@@ -256,6 +256,14 @@ impl Reader {
         self.evaluator = Some(id);
     }
 
+    /// This reader's evaluator is leaving: a write from here on records what was read and leaves
+    /// alone which evaluator wrote last, whether it had reached the end of the log, and when. An
+    /// evaluator on its way out says nothing of how current it is; what the store says of it stays
+    /// what its loop's last write said (`evaluator.rs`).
+    pub fn leaving(&mut self) {
+        self.evaluator = None;
+    }
+
     /// Forgets what was read since the last write and takes the frontier the store holds. The
     /// memory of processes and the state of the sequences are kept, and brought to the new
     /// frontier by the next read as to any place (`Table::place`).

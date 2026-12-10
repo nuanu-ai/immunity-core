@@ -19,10 +19,11 @@
 //! concludes: the level's state, what the collector said, whether file events are collected, and
 //! the coverage. When asked to stop while it still holds what it read, it makes one last write,
 //! tried once under the run lock, so what it read is not dropped if the log is removed before the
-//! next reading. It is the write the loop owed, with the stamp of the turn that read, and says
-//! nothing of the level's state: it is not made while the store holds no conclusion of the level,
+//! next reading. It is the write the loop owed, with the stamp of the turn that read. It says
+//! nothing of the level's state (it is not made while the store holds no conclusion of the level,
 //! after a look that failed, or after one that found no collector, each of which is the next
-//! reader's to say.
+//! reader's to say), and nothing of how current the evaluator is: which evaluator wrote last,
+//! whether it was at the end of the log and when stay as the loop's last write left them.
 //!
 //! Each write takes the run lock, as every writer of the store does, and opens the store under
 //! it, so nothing is written outside the run lock and a store put in place of another under it
@@ -491,8 +492,11 @@ fn run(
     {
         #[cfg(test)]
         shared.attempts.fetch_add(1, Ordering::SeqCst);
-        // Stamped as the turn that read it was, as a write of the loop that waited would be: a
-        // stop that ends a long wait for the run lock does not make an old read look fresh.
+        // Stamped as the turn that read it was, and with the evaluator's own state left as the
+        // loop's last write put it (`Reader::leaving`): an evaluator on its way out does not say
+        // it is at the end of the log, so `immunity status` and `immunity matches` answer of it
+        // what they would have with no last write.
+        reader.leaving();
         write_once(store, store_id, &mut reader, stamp.0, &stamp.1, shared);
     }
 }
@@ -1740,10 +1744,11 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_that_ends_a_wait_for_the_run_lock_stamps_the_last_write_as_the_turn_that_read() {
+    fn the_last_write_at_a_stop_is_stamped_as_the_turn_that_read_and_says_nothing_of_the_evaluator()
+    {
         // A write waits for the run lock for seconds, then the watcher is stopped and the lock is
-        // let go. What the last try writes carries the time of the turn that owed it, as the
-        // write that waited would: an old read is not made to look fresh, which would let
+        // let go. What the last try writes carries the time of the turn that owed it, and leaves
+        // the evaluator's own state alone: an old read is not made to look fresh, which would let
         // `immunity status` and `immunity matches` say current with lines unread.
         let (dir, root, store) = scene("evaluator-stop-stamp");
         let (mut e, _rx) = started_with_group(&store, &root, IDLE * 10);
@@ -1762,6 +1767,8 @@ mod tests {
             let _ = release_rx.recv_timeout(Duration::from_secs(30));
         });
         locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let before = events::evaluator(&store::open_read_only(&store).unwrap()).unwrap();
+        assert!(before.is_some());
         append(&root, &with_seq(HIGH, 2));
         let until = |what: &str, done: &dyn Fn() -> bool| {
             let t = Instant::now();
@@ -1792,6 +1799,11 @@ mod tests {
         assert!(
             evaluated_at <= waited_from,
             "stamped {evaluated_at}, the write waited from {waited_from}"
+        );
+        assert_eq!(
+            events::evaluator(&conn).unwrap(),
+            before,
+            "the evaluator's own state is as its loop's last write left it"
         );
         drop(dir);
     }
