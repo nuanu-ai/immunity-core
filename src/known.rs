@@ -124,7 +124,7 @@ impl Refused {
     pub fn error(&self) -> v1::Error {
         v1::Error {
             ids_text: self.ids.iter().map(|id| whole(id)).collect(),
-            ..answer::error(self.code, self.message, self.example, "")
+            ..crate::outcome::error(self.code, self.message, self.example, "")
         }
     }
 }

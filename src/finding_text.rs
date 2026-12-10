@@ -1577,11 +1577,11 @@ pub fn answered(f: &v1::Finding, s: &Screen) -> String {
 mod tests {
     use super::*;
     use crate::figures;
-    use crate::screen::test_v1::{
+    use crate::screen::visible;
+    use crate::text::test_v1::{
         self, MARK, NOW, assert_lines_fit, assert_styles_own, finding_ref, pkg_record, release,
         rule, screens,
     };
-    use crate::screen::visible;
     use v1::evidence::Body;
 
     /// What a file on the Mac or a feed may hold: a style, a C1 control, a right-to-left

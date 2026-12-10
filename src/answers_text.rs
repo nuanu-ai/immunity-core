@@ -1712,12 +1712,12 @@ mod tests {
     use super::*;
     use crate::escaped::whole;
     use crate::figures;
-    use crate::screen::test_v1::{
+    use crate::screen::visible;
+    use crate::text::test_v1::{
         HOSTILE, NOW, affected_pkg, asked_coverage as asked, assert_lines_fit, assert_styles_own,
         declared_fact, entity, fact, known_project as project, lack, open_finding as finding,
         pkg_record, place_answer, reading, release, screens, unread_place,
     };
-    use crate::screen::visible;
 
     /// The words that say a thing is calm, each allowed only where the message says it.
     const CALM: [&str; 5] = [

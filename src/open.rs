@@ -35,6 +35,10 @@ pub enum Reach {
 /// No cap: for a reader that has none today.
 pub const UNCAPPED: u64 = u64::MAX;
 
+/// The cap the readers of watched files and of property lists give: a file larger than this is
+/// not read by them.
+pub const CAP: u64 = 8 * 1024 * 1024;
+
 /// Why a file was not read.
 #[derive(Debug)]
 pub enum Refused {

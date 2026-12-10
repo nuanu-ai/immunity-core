@@ -25,10 +25,10 @@
 use crate::contract::{v1, value_of};
 use crate::escaped::whole;
 use crate::events::{self, Arrival, Arrivals, AtLine, Evidence, Lacked};
-use crate::outcome::Outcome;
+use crate::outcome::{self, Outcome};
 use crate::secrets::Args;
-use crate::sigma::{Kind, Loaded, Meta, Placement, Reason, Rules};
-use crate::{answer, findings, known, store, verdict};
+use crate::sigma::{self, Kind, Loaded, Meta, Placement, Reason, Rules};
+use crate::{answer, codesign, findings, known, store, verdict};
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -211,7 +211,7 @@ pub fn matches_cmd(args: &MatchesArgs) -> ExitCode {
         }
         Err(Failure::Store(o)) => (o.error("matches", "immunity matches --json"), o.exit()),
         Err(Failure::Log(why)) => (
-            answer::error(
+            outcome::error(
                 "log_unreadable",
                 "the event log could not be read, so the events of the matches cannot be read again",
                 "immunity matches --json",
@@ -220,7 +220,7 @@ pub fn matches_cmd(args: &MatchesArgs) -> ExitCode {
             1,
         ),
         Err(Failure::Place) => (
-            answer::error("usage", OTHER_STORE, "immunity matches --json", ""),
+            outcome::error("usage", OTHER_STORE, "immunity matches --json", ""),
             crate::outcome::EXIT_USAGE,
         ),
     };
@@ -324,7 +324,7 @@ fn answered(
         let (rule, (raised, mut findings)) =
             match loaded.and_then(|l| Some((l.file, l.meta.as_ref()?))) {
                 Some((file, meta)) => (
-                    rule(file, meta),
+                    sigma::rule(file, meta),
                     raised(meta, row.finding.as_deref(), &refs),
                 ),
                 // A rule this build no longer ships, recorded by an earlier build of the same format:
@@ -587,29 +587,6 @@ fn happened(e: &Evidence) -> Option<(i64, u32)> {
     })
 }
 
-/// A rule's level as the contract gives it: `not_stated` for a rule whose set states none.
-/// A reader built before that value was added reads it as one it does not know, so as the
-/// highest level; whether the match raised a finding is `raised`'s to say, never the level's.
-fn level(m: &Meta) -> i32 {
-    m.level_name()
-        .map_or(v1::Level::NotStated as i32, value_of::<v1::Level>)
-}
-
-pub fn rule(file: &str, m: &Meta) -> v1::Rule {
-    v1::Rule {
-        name: m.name.clone(),
-        file: file.to_string(),
-        id_text: whole(&m.id),
-        title_text: whole(&m.title),
-        level: level(m),
-        techniques_text: m.techniques.iter().map(|t| whole(t)).collect(),
-        author_text: m.author.as_deref().map(whole),
-        source: m.source.name.to_string(),
-        set: m.source.set.to_string(),
-        steps: m.steps as u32,
-    }
-}
-
 /// An opaque word of the core's own that names one image of one process within one run of the
 /// collector's filter: `p` and 32 hexadecimal digits of the SHA-256 (128 bits) of the run, pid
 /// and pid version. Given only when all three are known, so two processes never share a word.
@@ -645,30 +622,6 @@ fn identity(who: &events::Identity, run: Option<u64>) -> Option<v1::Identity> {
         pid_version: who.pid_version,
         instance: instance(run, Some(pid), who.pid_version),
     })
-}
-
-/// Code-signing flags as the contract gives them: the kernel's 32 bits, or absent.
-fn flags(f: Option<i64>) -> Option<u32> {
-    f.and_then(|f| u32::try_from(f).ok())
-}
-
-/// Code-signing fields of a process, as the contract's `v1::Process` carries them.
-pub(crate) struct Signed<'a> {
-    pub signing_id: Option<&'a str>,
-    pub team_id: Option<&'a str>,
-    pub platform_binary: Option<bool>,
-    pub codesigning_flags: Option<i64>,
-}
-
-/// Attaches code-signing fields to `base` in the contract's form.
-pub(crate) fn with_signature(base: v1::Process, s: Signed<'_>) -> v1::Process {
-    v1::Process {
-        signing_id_text: s.signing_id.map(whole),
-        team_id_text: s.team_id.map(whole),
-        platform_binary: s.platform_binary,
-        codesigning_flags: flags(s.codesigning_flags),
-        ..base
-    }
 }
 
 /// An event as the contract gives it: every field the log holds, each whole, but for the
@@ -707,7 +660,7 @@ fn event_with(
             Evidence::Start(s) => Body::ProgramStart(v1::ProgramStart {
                 happened_at,
                 happened_nanos,
-                process: Some(with_signature(
+                process: Some(codesign::with_signature(
                     program(
                         &s.executable,
                         &events::Identity {
@@ -719,7 +672,7 @@ fn event_with(
                         },
                         run,
                     ),
-                    Signed {
+                    codesign::Signed {
                         signing_id: s.signing_id.as_deref(),
                         team_id: s.team_id.as_deref(),
                         platform_binary: s.platform_binary,
@@ -727,9 +680,9 @@ fn event_with(
                     },
                 )),
                 instigator: s.parent_executable.as_deref().map(|p| {
-                    with_signature(
+                    codesign::with_signature(
                         program(p, &s.who.instigator, run),
-                        Signed {
+                        codesign::Signed {
                             signing_id: s.who.instigator_signing_id.as_deref(),
                             team_id: s.who.instigator_team_id.as_deref(),
                             platform_binary: s.who.instigator_platform_binary,
@@ -758,9 +711,9 @@ fn event_with(
                 path_text: whole(&f.path),
                 source_text: f.source.as_deref().map(whole),
                 attribute_text: f.attribute.as_deref().map(whole),
-                instigator: Some(with_signature(
+                instigator: Some(codesign::with_signature(
                     program(&f.executable, &f.instigator, run),
-                    Signed {
+                    codesign::Signed {
                         signing_id: f.signing_id.as_deref(),
                         team_id: f.team_id.as_deref(),
                         platform_binary: f.platform_binary,
@@ -996,7 +949,7 @@ fn listed(l: &Loaded, why: v1::UnevaluatedReason) -> v1::Unevaluated {
         name: meta.map(|m| m.name.clone()),
         id_text: meta.map(|m| whole(&m.id)),
         title_text: meta.map(|m| whole(&m.title)),
-        level: meta.map(level),
+        level: meta.map(sigma::level),
         reason: why as i32,
         source: l.source.name.to_string(),
         set: l.source.set.to_string(),

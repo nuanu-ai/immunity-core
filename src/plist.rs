@@ -197,7 +197,7 @@ pub enum Text {
 /// `texts` of the property list at `path`, `None` when nothing is there. Anything there but a
 /// regular file (a link, a folder, a pipe, a device) is the error without being opened. The file
 /// is read by `open::read` as a file of the core's own: a regular file only, opened without
-/// waiting and without following a link in its last part, at most `watched::CAP` bytes. Why it
+/// waiting and without following a link in its last part, at most `open::CAP` bytes. Why it
 /// was not read, or not taken as a property list, is the error.
 #[allow(clippy::type_complexity)]
 pub fn texts_at<'k>(
@@ -205,7 +205,7 @@ pub fn texts_at<'k>(
     keys: &[&'k str],
 ) -> Result<Option<Vec<(&'k str, Text)>>, NotRead> {
     use crate::open::Refused;
-    match crate::open::read(path, crate::open::Reach::Own, crate::watched::CAP) {
+    match crate::open::read(path, crate::open::Reach::Own, crate::open::CAP) {
         Err(Refused::Look(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(refused) => Err(NotRead::Refused(refused)),
         Ok(bytes) => texts(&bytes, keys).map(Some).map_err(NotRead::Texts),

@@ -385,6 +385,9 @@ fn example_for_a_person(example: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+pub(crate) mod test_v1;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -470,7 +473,7 @@ mod tests {
     #[test]
     fn every_refusal_is_told_as_one_error_with_one_cause_and_never_the_usage() {
         for code in CODES {
-            let e = crate::answer::error(
+            let e = crate::outcome::error(
                 code,
                 "a cause in the core's words; nothing was changed",
                 "ask for one of them by its id, as in: immunity project <id> --json",
@@ -497,7 +500,7 @@ mod tests {
     fn a_failure_says_what_was_done_and_its_example_only_where_it_says_more_than_a_command() {
         let said = |code: &str, example: &str| {
             error(
-                &crate::answer::error(code, "a cause; nothing was recorded", example, "what"),
+                &crate::outcome::error(code, "a cause; nothing was recorded", example, "what"),
                 &Screen::pipe(),
             )
         };
@@ -528,7 +531,7 @@ mod tests {
             " ".repeat(90)
         );
         for code in ["store_unreadable", "run_failed", "unknown_finding", "usage"] {
-            let e = crate::answer::error(code, "a cause", "", &hostile);
+            let e = crate::outcome::error(code, "a cause", "", &hostile);
             for screen in [
                 Screen::pipe(),
                 Screen::terminal(80, true),
@@ -621,7 +624,8 @@ mod tests {
             );
         }
         // Without the outcome, a store error is shown under Reason as said.
-        let unmarked = crate::answer::error("store_unreadable", "m", "", "the store at /x is from");
+        let unmarked =
+            crate::outcome::error("store_unreadable", "m", "", "the store at /x is from");
         assert!(error(&unmarked, &Screen::pipe()).contains("Reason   the store at"));
         assert!(!error(&unmarked, &Screen::pipe()).contains("another build"));
     }

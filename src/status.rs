@@ -921,7 +921,7 @@ pub fn failure(
 ) -> Value {
     failure_of(
         operation,
-        &crate::answer::error(code, message, example, detail),
+        &crate::outcome::error(code, message, example, detail),
     )
 }
 
@@ -1696,7 +1696,7 @@ pub(crate) fn rules_now_of(
         .iter()
         .filter_map(|l| Some((l, l.meta.as_ref()?, unwatched(l)?)))
         .map(|(l, m, (reason, not_arriving))| v1::NotWatching {
-            rule: Some(crate::matches::rule(l.file, m)),
+            rule: Some(crate::sigma::rule(l.file, m)),
             reason: value_of::<v1::NotWatchingReason>(reason),
             not_arriving: not_arriving.into_iter().map(str::to_string).collect(),
         })
@@ -1729,7 +1729,7 @@ pub(crate) fn rules_now_of(
                 id_text: whole(id),
                 rule: rules
                     .by_id(id)
-                    .and_then(|l| l.meta.as_ref().map(|m| crate::matches::rule(l.file, m))),
+                    .and_then(|l| l.meta.as_ref().map(|m| crate::sigma::rule(l.file, m))),
                 matches: n(**count),
             })
             .collect(),

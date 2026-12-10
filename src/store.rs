@@ -52,6 +52,9 @@ pub use latest::{Latest, latest_coverage, this_machine};
 pub(crate) use latest::{WATCHED_READER, lacks_of, latest_all, latest_id_of, latest_reading_of};
 pub use runs::{FULL_CHECKS, RunMark, latest_check, latest_finished, latest_run};
 
+/// The reader of what is installed on servers (`servers::READER`), named here for the store's layer.
+pub const SERVERS_READER: &str = "servers";
+
 const SCHEMA: &str = "
 CREATE TABLE meta (
     key   TEXT PRIMARY KEY,
@@ -1814,6 +1817,8 @@ pub const RUNS_KEPT: i64 = 20;
 pub const WATCH_RUN: &str = "watch-";
 /// How the run id of a sample begins.
 pub const SAMPLE_RUN: &str = "sample-";
+/// How often a full check starts, in seconds.
+pub const CHECK_EVERY: i64 = 60 * 60;
 
 /// The runs the fold keeps whole, by their id, newest first: the last `RUNS_KEPT` the journal
 /// holds. A run is what the journal says started as one, a watcher's reading or a sample; an

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-pub const READER: &str = "servers";
+pub const READER: &str = crate::store::SERVERS_READER;
 pub const BASIS: &str = "observed";
 pub const PACKAGES: &str = "system packages";
 /// The source package and version each system package was built from.

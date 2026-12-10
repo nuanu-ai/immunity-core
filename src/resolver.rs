@@ -110,7 +110,10 @@ fn rank(basis: &str) -> u8 {
 pub fn links(known: &[Known]) -> Vec<Link> {
     // What each sweep file says its server is.
     let mut own: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    for k in known.iter().filter(|k| k.reader == crate::servers::READER) {
+    for k in known
+        .iter()
+        .filter(|k| k.reader == crate::store::SERVERS_READER)
+    {
         if let Some(key) = key(&k.value) {
             own.entry(k.entity.as_str()).or_default().insert(key);
         }
@@ -122,7 +125,7 @@ pub fn links(known: &[Known]) -> Vec<Link> {
     // Key -> entity -> its strongest basis for that key.
     let mut by_key: BTreeMap<String, BTreeMap<&str, &str>> = BTreeMap::new();
     for k in known {
-        if k.reader == crate::servers::READER && !names_one_machine(&k.value) {
+        if k.reader == crate::store::SERVERS_READER && !names_one_machine(&k.value) {
             continue;
         }
         let Some(key) = key(&k.value).filter(|key| !ambiguous(key)) else {

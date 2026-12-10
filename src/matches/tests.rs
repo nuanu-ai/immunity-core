@@ -1380,9 +1380,9 @@ fn with_signature_maps_codesign_fields_and_preserves_base_process() {
         pid: Some(42),
         ..Default::default()
     };
-    let out = with_signature(
+    let out = codesign::with_signature(
         base,
-        Signed {
+        codesign::Signed {
             signing_id: Some("com.example.tool"),
             team_id: Some("TEAM123456"),
             platform_binary: Some(false),
@@ -1396,9 +1396,9 @@ fn with_signature_maps_codesign_fields_and_preserves_base_process() {
     assert_eq!(out.platform_binary, Some(false));
     assert_eq!(out.codesigning_flags, Some(0x2200_0001));
     // Negative or out-of-u32 flags become absent rather than wrapping.
-    let bad = with_signature(
+    let bad = codesign::with_signature(
         v1::Process::default(),
-        Signed {
+        codesign::Signed {
             signing_id: None,
             team_id: None,
             platform_binary: None,

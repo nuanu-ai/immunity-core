@@ -57,7 +57,7 @@ pub struct Feed {
 /// time and not a count of checks: two checks run by hand a few minutes apart can both fail while
 /// it is current, and after a long sleep the first failure finds it not current. The OSV data of
 /// crates.io and the CISA catalogue (`threats::CURRENT_FOR`) are both asked for at every check.
-pub const CURRENT_FOR_EVERY_CHECK: i64 = 2 * crate::background::EVERY;
+pub const CURRENT_FOR_EVERY_CHECK: i64 = 2 * crate::store::CHECK_EVERY;
 
 // The time limits of one background check, which has 30 minutes in all: crates.io 120 s, npm
 // 900 s, PyPI 180 s, the catalogue 300 s and a watcher's reading waited out for up to 60 s.

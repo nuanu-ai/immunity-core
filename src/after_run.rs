@@ -532,10 +532,10 @@ pub fn reset(m: &v1::Reset, screen: &Screen) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screen::test_v1::{
+    use crate::screen::visible;
+    use crate::text::test_v1::{
         HOSTILE, NOW, assert_lines_fit, assert_styles_own, finding_ref, visible_lines,
     };
-    use crate::screen::visible;
 
     /// The text of a run's status made by hand, with the headline `status::message` would give
     /// it, computed from the message as it stands.

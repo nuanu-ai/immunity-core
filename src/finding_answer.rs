@@ -848,7 +848,7 @@ pub fn published(
         occurrences.push(v1::Occurrence { steps });
     }
     Ok(Some(v1::PublishedRuleMatched {
-        rule: Some(matches::rule(l.file, meta)),
+        rule: Some(sigma::rule(l.file, meta)),
         matches: rule_count(conn, finding)?,
         events: events::raised_first(events),
         source: meta.source.url.to_string(),

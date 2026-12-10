@@ -103,7 +103,7 @@ impl Refusal {
     /// A refusal with a stable code, the core's words, what was found, and the exit code.
     fn of(code: &str, message: &str, detail: impl Into<String>, exit: u8) -> Refusal {
         Refusal {
-            error: Box::new(answer::error(code, message, EXAMPLE, &detail.into())),
+            error: Box::new(outcome::error(code, message, EXAMPLE, &detail.into())),
             exit,
         }
     }

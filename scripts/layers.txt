@@ -13,7 +13,7 @@
 # A layer is the place of its first line: a later line of the same name adds modules to it.
 
 # Helpers over macOS and over formats someone else defines. They know nothing of the store.
-layer base: codesign contract escaped figures fsevents icu jsonc open plist screen secrets sha256 spelling unit yarn1
+layer base: account codesign contract escaped figures fsevents icu jsonc open plist screen secrets sha256 spelling unit yarn1
 
 # The store, how an access to it ends, and how a reading becomes live.
 layer store: lifecycle outcome resolver store unchanged
@@ -41,20 +41,12 @@ layer commands: background evaluator machine main program project service verdic
 # The uses of a layer above that existed when the rule was made, as
 # `up <module> <uses> <places>`.
 up answer text 1
-up events service 1
 up findings covered 1
 up integrity events 1
 up integrity findings 2
-up integrity matches 2
 up known text 1
 up matches lists 1
-up osv background 1
-up outcome answer 1
-up plist watched 1
 up processes findings 2
-up resolver servers 2
-up screen known 2
-up sigma matches 2
 up status view 1
 up store autorun 1
 up store watched 1
