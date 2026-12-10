@@ -53,6 +53,7 @@ mod managers;
 mod matches;
 mod matches_command;
 mod not_read_here;
+mod observed;
 mod open;
 mod osv;
 mod outcome;
@@ -1019,8 +1020,11 @@ fn sample(args: &SampleArgs) -> Result<(processes::Report, String), Box<dyn Erro
 }
 
 /// One sample in the transaction `tx`, under the run lock: of the system, or of the reading in
-/// `input`. Returns its report and how many things need a look after it. `immunity sample` and
-/// the watcher both take their samples here.
+/// `input`. `processes::take` records the sample and returns what it saw, and this function calls
+/// `findings::detect` in the same transaction, for every sample and also when it saw nothing: that
+/// opens again a finding whose `expected` mark has ended and whose thing happened again, and
+/// raises what the rules find. Returns its report and how many things need a look after it.
+/// `immunity sample` and the watcher both take their samples here.
 pub fn sample_held(
     tx: &rusqlite::Transaction,
     path: &Path,
@@ -1051,7 +1055,9 @@ pub fn sample_held(
         home: &user_home()?,
         folder: &home(path),
     };
-    let report = processes::take(tx, &at, reading, took, signers)?;
+    let taken = processes::take(tx, &at, reading, took, signers)?;
+    let opened = findings::detect(tx, &run_id, taken.sample.at, &taken.seen)?;
+    let report = taken.report(opened);
     let needs = status::needs(tx, report.sample.at)?.items.len();
     Ok((report, needs))
 }
@@ -3302,7 +3308,7 @@ impl Run<'_> {
     /// inside it, whatever order the readers came in. A watched entry is gone unless a reading
     /// of its kind still places it, as another checkout's reading of the same hook. Returns the
     /// rows of what is gone and what the rules look at.
-    fn settle(&mut self) -> rusqlite::Result<(Rows, Vec<findings::Observed>)> {
+    fn settle(&mut self) -> rusqlite::Result<(Rows, Vec<observed::Observed>)> {
         let settle = std::mem::take(&mut self.settle);
         let (tx, run_id, at) = (self.tx, self.run_id, self.at);
         fn of<'a>([reader, scope, kind]: &'a [String; 3], run_id: &'a str, at: i64) -> Reading<'a> {
@@ -3331,7 +3337,7 @@ impl Run<'_> {
             }
             watched::content_gone(tx, &r, &e.subject)?;
             let file = e.subject.clone();
-            seen.push(findings::Observed {
+            seen.push(observed::Observed {
                 change: "gone",
                 place,
                 file,
@@ -4471,7 +4477,7 @@ fn read_watched(
     only: Option<&BTreeSet<watch::Reading>>,
     walk_failure: Option<&str>,
     parsed: &mut git_hooks::Parsed,
-) -> Result<(Rows, Vec<findings::Observed>), Box<dyn Error>> {
+) -> Result<(Rows, Vec<observed::Observed>), Box<dyn Error>> {
     let (run_id, machine) = (run.run_id.to_string(), run.machine.to_string());
     let wanted = |scope: &str, kind: &str| {
         only.is_none_or(|o| o.contains(&(scope.to_string(), kind.to_string())))
@@ -4479,7 +4485,7 @@ fn read_watched(
     let mut rows: Rows = Vec::new();
     let mut seen = Vec::new();
     let mut observe = |change: &'static str, place: &str, file: &str| {
-        seen.push(findings::Observed {
+        seen.push(observed::Observed {
             change,
             place: place.to_string(),
             file: file.to_string(),
@@ -5232,7 +5238,7 @@ fn watched_sentence(w: Option<&status::Watched>) -> String {
 /// Application Support, one reading per kind scoped to this machine. A first reading of a kind
 /// is its baseline, which `immunity status` counts as nothing new. Returns what changed while its
 /// version stayed, for the rules.
-fn read_integrity(run: &mut Run, args: &Args) -> Result<Vec<findings::Observed>, Box<dyn Error>> {
+fn read_integrity(run: &mut Run, args: &Args) -> Result<Vec<observed::Observed>, Box<dyn Error>> {
     let (run_id, machine) = (run.run_id.to_string(), run.machine.to_string());
     let roots = integrity::Roots {
         home: &args.home,
@@ -5625,7 +5631,7 @@ fn read_indicators(
     found: &[checkouts::Checkout],
     walk_failure: Option<&str>,
     not_told: &[String],
-) -> Result<Vec<findings::Observed>, Box<dyn Error>> {
+) -> Result<Vec<observed::Observed>, Box<dyn Error>> {
     let path = args
         .indicators
         .clone()
@@ -5894,7 +5900,7 @@ fn read_indicators(
         .collect();
     Ok(new
         .into_iter()
-        .map(|file| findings::Observed {
+        .map(|file| observed::Observed {
             change: "new",
             place: indicators::MATCHED.to_string(),
             file: file.clone(),
@@ -8437,5 +8443,93 @@ mod tests {
             .find(|f| f.rule == "watched.autostart" && f.about == job_id)
             .unwrap();
         assert_eq!(f.change.as_deref(), Some("gone"));
+    }
+
+    #[test]
+    fn a_sample_that_sees_nothing_still_opens_again_a_finding_whose_expected_mark_has_ended() {
+        let dir = common::Scratch::new("main-sample-reopens-expected");
+        let store_path = dir.join("store.db");
+        let mut conn = store::open_or_make(&store_path).unwrap();
+        let at = 1_800_000_000;
+        let about = "file:machine:mac/.zshrc";
+        let id = {
+            let tx = conn.transaction().unwrap();
+            store::this_mac(&tx, "mac").unwrap();
+            store::put_entity(&tx, about).unwrap();
+            let (id, _) =
+                findings::occur(&tx, "watched.shell-profile", about, "changed", "run-1", at)
+                    .unwrap();
+            tx.commit().unwrap();
+            id
+        };
+        let found = findings::all(&conn, at).unwrap();
+        let f = found.iter().find(|f| f.id == id).unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            let answer = findings::Answer::Expected {
+                reason: "invented".into(),
+                days: 1,
+            };
+            findings::answer(&tx, f, &answer, store::Via::Command, at, "answer-1").unwrap();
+            // Seen again while the expected mark is in force, so it must reopen when the mark ends.
+            findings::occur(
+                &tx,
+                "watched.shell-profile",
+                about,
+                "changed",
+                "run-2",
+                at + 60,
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        let state_of = |conn: &rusqlite::Connection| -> String {
+            conn.query_row("SELECT state FROM finding WHERE id = ?1", [&id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(state_of(&conn), "expected");
+
+        let input = dir.join("reading-empty.json");
+        let after = at + 2 * 86_400;
+        std::fs::write(
+            &input,
+            format!(r#"{{"at": {after}, "processes": [], "connections": []}}"#),
+        )
+        .unwrap();
+        let mut signers = processes::Signers::default();
+        {
+            let tx = conn.transaction().unwrap();
+            let (report, _) = sample_held(&tx, &store_path, Some(&input), &mut signers).unwrap();
+            assert_eq!(report.findings_opened, 0);
+            tx.commit().unwrap();
+        }
+
+        assert_eq!(state_of(&conn), "open");
+        // One entry of the journal says so, under the sample's own run and at the sample's time.
+        let reopened: Vec<(String, String, i64)> = conn
+            .prepare(
+                "SELECT subject, run_id, at FROM journal
+                 WHERE entry = 'finding_reopened' AND subject = ?1",
+            )
+            .unwrap()
+            .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(reopened.len(), 1, "{reopened:?}");
+        let (subject, run, when) = &reopened[0];
+        assert_eq!(subject, &id);
+        let sample_run: String = conn
+            .query_row(
+                "SELECT DISTINCT run_id FROM coverage WHERE reader = ?1",
+                [processes::READER],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(run, &sample_run);
+        assert!(run.starts_with(store::SAMPLE_RUN), "{run}");
+        assert_eq!(*when, after);
     }
 }

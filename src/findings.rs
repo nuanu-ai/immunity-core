@@ -12,6 +12,7 @@
 //!
 //! What a finding rests on is kept by reference, as journal entries, never as content.
 
+use crate::observed::Observed;
 use crate::store::Via;
 use crate::{autorun, indicators, integrity, sha256, watched};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -57,16 +58,6 @@ impl Words {
             advice: Cow::Borrowed(advice),
         }
     }
-}
-
-/// What a run saw in a watched place, as the rules read it.
-pub struct Observed {
-    /// `new`, `changed`, `gone` or `not read`.
-    pub change: &'static str,
-    /// The kind of place, the literal of `watched_as`.
-    pub place: String,
-    /// The file's id.
-    pub file: String,
 }
 
 pub struct Rule {

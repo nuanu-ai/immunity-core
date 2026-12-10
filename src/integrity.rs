@@ -1182,14 +1182,14 @@ pub fn changed_in_place(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec
 pub fn observed(
     conn: &Connection,
     run_id: &str,
-) -> rusqlite::Result<Vec<crate::findings::Observed>> {
+) -> rusqlite::Result<Vec<crate::observed::Observed>> {
     let mut out = Vec::new();
     for (kind, subject, predicate, new) in changed_in_place(conn, run_id)? {
         if kind == BUNDLES && predicate == "has_seal" && new.as_deref() == Some(codesign::VERIFIES)
         {
             continue;
         }
-        out.push(crate::findings::Observed {
+        out.push(crate::observed::Observed {
             change: "changed",
             place: place(&kind, &predicate).to_string(),
             file: subject,

@@ -34,7 +34,7 @@
 //! thirty seconds would otherwise outgrow every other reading's history.
 
 use crate::codesign;
-use crate::findings::Observed;
+use crate::observed::Observed;
 use crate::open::{Reach, UNCAPPED};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -470,6 +470,31 @@ pub struct Report {
     pub findings_opened: usize,
 }
 
+/// What one sample recorded and what it saw, before the caller runs the rules over it.
+pub struct Taken {
+    pub sample: Sample,
+    pub took_ms: u128,
+    pub tracked_new: usize,
+    pub tracked_again: usize,
+    /// Connections to an address on the indicator list.
+    pub matched: usize,
+    pub seen: Vec<Observed>,
+}
+
+impl Taken {
+    /// Turns what was recorded into the sample's report once the caller has run the rules.
+    pub fn report(self, findings_opened: usize) -> Report {
+        Report {
+            sample: self.sample,
+            took_ms: self.took_ms,
+            tracked_new: self.tracked_new,
+            tracked_again: self.tracked_again,
+            matched: self.matched,
+            findings_opened,
+        }
+    }
+}
+
 /// Where a sample is recorded: its run id, this machine, the home folder, and the store's
 /// folder, where the indicator list the last run read is kept.
 pub struct At<'a> {
@@ -480,15 +505,15 @@ pub struct At<'a> {
 }
 
 /// Records a sample: the processes the rule tracks, the connections that match the indicator
-/// list, the sample's coverage, and the findings. The watcher calls this on a timer; `immunity
-/// sample` calls it once.
+/// list, and the sample's coverage, returning what was recorded and what it saw. The caller
+/// (`sample_held`) raises findings from `seen` in the same transaction.
 pub fn take(
     tx: &Transaction,
     w: &At,
     reading: Reading,
     took: Instant,
     signers: &mut Signers,
-) -> Result<Report, Box<dyn std::error::Error>> {
+) -> Result<Taken, Box<dyn std::error::Error>> {
     let addresses = listed_addresses(tx, w.folder)?;
     let listed = connections_to(&reading.connections, &addresses)
         .iter()
@@ -595,14 +620,13 @@ pub fn take(
         [at - KEEP],
     )?;
     cover(tx, w, &sample, &guarded)?;
-    let findings_opened = crate::findings::detect(tx, w.run_id, at, &seen)?;
-    Ok(Report {
+    Ok(Taken {
         sample,
         took_ms,
         tracked_new,
         tracked_again,
         matched,
-        findings_opened,
+        seen,
     })
 }
 
