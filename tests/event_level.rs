@@ -6155,14 +6155,17 @@ fn cap_code(script: &str) -> (i32, String, String) {
 /// root and without changing the system: `step` records each step and runs none but the
 /// stand-in for launchctl, and the first step that contains `fail_at` fails. `running` says
 /// whether a collector ran before. `account` is shell code run before the steps that sets
-/// `user`, the account that may read the log. Its exit code, its stderr and the steps it took.
+/// `user`, the account that may read the log, and may set `TM` to how the stand-in for `tmutil`
+/// answers: `refused`, `included`, `silent`, `fails` or `another`, and without it as Time Machine does for
+/// a folder it skips. Its exit code, its stderr and the steps it took.
 fn install_steps(dir: &Dir, fail_at: &str, running: bool, account: &str) -> (i32, String, String) {
     let fail = install_part("left=\nfail() {", "# BEGIN the arguments\n");
     let steps = install_part(
         "# What can fail without touching the collector that runs now",
         "\n# The verdict",
     )
-    .replace("/bin/launchctl", "launchctl_");
+    .replace("/bin/launchctl", "launchctl_")
+    .replace("/usr/bin/tmutil", "tmutil_");
     assert!(steps.contains("step launchctl_ bootout") && steps.ends_with("left=\n"));
     let t = dir.0.join("steps");
     std::fs::create_dir_all(&t).unwrap();
@@ -6186,6 +6189,17 @@ launchctl_() {{
     bootout) : >"$T/out-${{2#system/}}" ;;
     esac
 }}
+tmutil_() {{
+    echo "/usr/bin/tmutil $*" >>"$T/log"
+    case "$1:${{TM:-excluded}}" in
+    addexclusion:refused) printf 'no such\nitem\n'; return 5 ;;
+    isexcluded:included) printf '[Included]    %s\n' "$2" ;;
+    isexcluded:silent) ;;
+    isexcluded:fails) echo 'cannot tell'; return 3 ;;
+    isexcluded:another) printf '[Excluded]    %s/other\n' "$2" ;;
+    isexcluded:*) printf '[Excluded]    %s\n' "$2" ;;
+    esac
+}}
 {steps}
 echo "left=[$left]" >>"$T/log"
 "#,
@@ -6207,6 +6221,83 @@ echo "left=[$left]" >>"$T/log"
         String::from_utf8(out.stderr).unwrap(),
         log,
     )
+}
+
+#[test]
+fn an_install_asks_time_machine_to_skip_the_log_folder_once_it_is_made_and_before_any_job_is_loaded()
+ {
+    // The log holds command lines as typed, and a line that lives a day in the log would live on
+    // in every backup of that day. The folder itself is marked, without -p, which leaves nothing
+    // on the Mac once the folder is removed; a first install and one over a collector that runs
+    // both ask, and then check.
+    for running in [false, true] {
+        let dir = Dir::new("install-backups");
+        let log_dir = dir
+            .0
+            .join("steps/top/event-level/log")
+            .display()
+            .to_string();
+        let (code, err, log) = install_steps(&dir, "nothing fails", running, SOMEONE);
+        assert_eq!((code, err.as_str()), (0, ""), "{running}: {log}");
+        let at = |line: &str| {
+            log.find(line)
+                .unwrap_or_else(|| panic!("{line} in:\n{log}"))
+        };
+        let asked = at(&format!("/usr/bin/tmutil addexclusion {log_dir}\n"));
+        let checked = at(&format!("/usr/bin/tmutil isexcluded {log_dir}\n"));
+        assert!(at(&format!("/bin/chmod -N {log_dir}\n")) < asked, "{log}");
+        assert!(
+            asked < checked && checked < at("launchctl_ bootstrap"),
+            "{log}"
+        );
+        assert_eq!(log.matches("/usr/bin/tmutil ").count(), 2, "{log}");
+        // Before the collector that runs is stopped: a tool that never returned would leave it
+        // running.
+        assert_eq!(log.contains("launchctl_ bootout"), running, "{log}");
+        if running {
+            assert!(checked < at("launchctl_ bootout"), "{log}");
+        }
+    }
+}
+
+#[test]
+fn an_install_goes_on_and_says_so_in_one_line_when_the_log_folder_is_not_kept_out_of_backups() {
+    // Detection does not depend on Time Machine: a request it refuses, or a check that does not
+    // say the folder is skipped, stops nothing, and is said once on stderr with the folder, what
+    // was asked, the tool's code and its words on one line.
+    for (tm, said) in [
+        ("refused", " addexclusion returned 5: no such item"),
+        ("included", " isexcluded returned 0: [Included]"),
+        ("silent", " isexcluded returned 0\n"),
+        ("fails", " isexcluded returned 3: cannot tell"),
+        ("another", " isexcluded returned 0: [Excluded]"),
+    ] {
+        let dir = Dir::new("install-backups-not-kept");
+        let log_dir = dir
+            .0
+            .join("steps/top/event-level/log")
+            .display()
+            .to_string();
+        let account = format!("{SOMEONE}\nTM={tm}");
+        let (code, err, log) = install_steps(&dir, "nothing fails", false, &account);
+        assert_eq!(code, 0, "{tm}: {err}");
+        assert!(
+            log.contains("launchctl_ bootstrap") && log.ends_with("left=[]\n"),
+            "{tm}: {log}"
+        );
+        assert_eq!(err.lines().count(), 1, "{tm}: {err}");
+        assert!(
+            err.starts_with(&format!(
+                "install: {log_dir} could not be kept out of Time Machine backups; "
+            )) && err.contains(said),
+            "{tm}: {err}"
+        );
+        assert_eq!(
+            log.contains("tmutil isexcluded"),
+            tm != "refused",
+            "{tm}: {log}"
+        );
+    }
 }
 
 /// The install's text from `from` to where `to` follows it.

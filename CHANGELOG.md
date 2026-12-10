@@ -8,6 +8,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
+- The installer of the event level asks Time Machine to skip the log folder, which holds command lines as they were typed, in the backups it makes from then on, and says so in one line if Time Machine does not confirm it. Backups made earlier, local snapshots, other backup tools and clones of the disk may still hold command lines. On a Mac that has the event level already, the installer asks when the event level is next installed.
 - A watcher that is stopped tries once to write the starts a rule could not judge and the matches it had read and not yet written. Before, they were read again by the next watcher or check, and lost when the collector was removed in between.
 
 ### Changed
