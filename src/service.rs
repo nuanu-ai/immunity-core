@@ -62,6 +62,7 @@
 use crate::answer::{self, Form, Options};
 use crate::contract::v1;
 use crate::escaped::whole;
+use crate::status::{JOURNAL_RUN, LABEL};
 use crate::tools::{Answered, Failed as ToolFailed, Run};
 use std::ffi::{CStr, OsStr};
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
@@ -72,8 +73,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// The job's label in launchd.
-pub const LABEL: &str = "ai.nuanu.immunity.core.watch";
 /// launchd's tool, where every Mac has it.
 const LAUNCHCTL: &str = "/bin/launchctl";
 /// The system's own tool for property lists, which writes the job's.
@@ -830,10 +829,6 @@ fn answered_at() -> i64 {
         .unwrap_or_default()
         .as_secs() as i64
 }
-
-/// The run of every `turned_on` and `turned_off`: one id, so that the latest entry of each kind is
-/// one look-up of the journal's index by run (`status`).
-pub const JOURNAL_RUN: &str = "service";
 
 /// The job's watcher's word that Immunity Core is on, in the transaction of its reading: `turned_on`,
 /// unless it is already the latest of the two in the journal's order. So it is written once for

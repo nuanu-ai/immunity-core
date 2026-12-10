@@ -1,6 +1,7 @@
 //! `immunity project <what>`: what the store knows of one project, a checkout, printed as the
 //! contract's `Known` message. The answer is built by `known::known_of`; what is particular to a
-//! project is only how the question names it and which readings find projects (`FOUND_BY`).
+//! project is only how the question names it and which readings find projects
+//! (`covered::PROJECTS_FOUND_BY`).
 //!
 //! An answer is about a project the store holds, never about a path inside one. A path, or the
 //! id of a file or a checkout of this Mac, is first put into one form (`known::place_asked`) and
@@ -24,14 +25,6 @@ use crate::{autorun, checkouts, covered, guarded, watched};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-
-/// The readings that find projects on a Mac, as reader and kind. Their latest reading of this
-/// Mac speaks for every project, known or not: a project the walk did not reach is unknown for
-/// that reason. Every project was found only when each of them was full (`covered::projects_gap`).
-pub const FOUND_BY: [(&str, &str); 2] = [
-    (checkouts::READER, checkouts::KIND),
-    (crate::agent_folders::READER, crate::agent_folders::KIND),
-];
 
 /// Why an answer about a path under no project the store holds is not "looked, and not there".
 const NOT_OPENED: &str =
@@ -142,7 +135,7 @@ pub fn project_cmd(args: &ProjectArgs) -> ExitCode {
                 What::Id(id) => (Some(id.clone()), None, None),
                 What::Path(rel) => match holding(conn, &this, rel)? {
                     Some(id) => {
-                        let inside = known::place_of(&id).is_some_and(|(_, f)| f != rel);
+                        let inside = crate::unit::place_of(&id).is_some_and(|(_, f)| f != rel);
                         (
                             Some(id),
                             Some(rel.clone()),
@@ -217,11 +210,11 @@ fn question<'a>(
         asked,
         id,
         also: &[],
-        folder: id.and_then(known::place_of),
+        folder: id.and_then(crate::unit::place_of),
         place,
         unread,
         machine,
-        found_by: &FOUND_BY,
+        found_by: &covered::PROJECTS_FOUND_BY,
         inside,
         files_anywhere: false,
     }

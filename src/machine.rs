@@ -27,18 +27,10 @@
 
 use crate::contract::{self, v1};
 use crate::known::{self, Question, Refused};
-use crate::{covered, known_hosts, owner, servers, ssh_config, tailnet};
+use crate::{covered, owner, servers};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-
-/// The readings that find machines, as reader and kind. Their latest reading of this Mac speaks
-/// for every machine, known or not.
-pub const FOUND_BY: [(&str, &str); 3] = [
-    (ssh_config::READER, ssh_config::KIND),
-    (known_hosts::READER, known_hosts::KIND),
-    (tailnet::READER, tailnet::KIND),
-];
 
 /// What `immunity machine` takes as a machine.
 const WHAT: &str = "immunity machine takes nothing for this Mac, or one machine: its name as the store shows it, a name or address it is known by, or its id, beginning with machine:, and --files-anywhere to give every file watched on it among its parts";
@@ -185,7 +177,7 @@ pub(crate) fn answer_with_cache(
             }
         }
     };
-    let found_by = known::found_by(conn, id.as_deref(), &FOUND_BY)?;
+    let found_by = known::found_by(conn, id.as_deref(), &owner::MACHINES_FOUND_BY)?;
     let q = Question {
         places: &[],
         question: v1::Question::Machine,

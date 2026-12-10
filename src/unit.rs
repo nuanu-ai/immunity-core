@@ -1,4 +1,5 @@
-//! What a reading names a thing it read or did not read by: a path, or one selected part of it.
+//! What a reading names a thing it read or did not read by: a path, or one selected part of it;
+//! it also reads the place out of an id.
 
 /// A physical path, or one selected part of it. Only the public name combines the two.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -62,6 +63,14 @@ pub fn under(path: &str, unit: &str) -> bool {
             .strip_prefix(unit)
             .is_some_and(|rest| rest.starts_with('/'))
         || (unit == "/" && path.starts_with('/'))
+}
+
+/// The machine and the path an id of a checkout or a file names.
+pub fn place_of(id: &str) -> Option<(&str, &str)> {
+    ["checkout:", "file:"]
+        .iter()
+        .find_map(|p| id.strip_prefix(p))
+        .and_then(|rest| rest.split_once('/'))
 }
 
 #[cfg(test)]

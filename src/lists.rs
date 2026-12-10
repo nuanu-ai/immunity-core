@@ -20,9 +20,9 @@
 
 use crate::contract::v1;
 use crate::escaped;
-use crate::figures;
+use crate::figures::{self, count};
 use crate::findings::SHORT_MAX;
-use crate::overview::{count, grouped, words};
+use crate::overview::{grouped, words};
 use crate::screen::{
     self, BOLD, CYAN, Cell, Column, Cut, DIM, GREEN, PLAIN, RED, Screen, Style, YELLOW,
 };
@@ -302,22 +302,6 @@ fn shadow_said(s: &v1::Evaluated) -> Option<String> {
     })
 }
 
-/// Why the evaluator is behind the log, in a person's words (`BehindReason`).
-pub(crate) fn behind_reason(behind: i32) -> &'static str {
-    use v1::BehindReason as Why;
-    match Why::try_from(behind) {
-        Ok(Why::NoWatcher) => {
-            "no watcher runs, so lines written since the latest full check are not read"
-        }
-        Ok(Why::StoreHeld) => "a full check holds the store, and the evaluator waits for it",
-        Ok(Why::CatchingUp) => {
-            "the watcher started a moment ago and is reading what was written while none read"
-        }
-        Ok(Why::NotAdvancing) => "lines have waited in the log and the evaluator has not read them",
-        _ => "for a reason this version cannot judge",
-    }
-}
-
 /// How far the evaluator has read the log, in a person's words, and its style.
 fn evaluator_said(screen: &Screen, e: &v1::Evaluated, now: i64) -> (String, Style) {
     use v1::EvaluatorState as State;
@@ -328,7 +312,10 @@ fn evaluator_said(screen: &Screen, e: &v1::Evaluated, now: i64) -> (String, Styl
     match State::try_from(e.state) {
         Ok(State::Current) => (format!("current{until}"), PLAIN),
         Ok(State::Behind) => (
-            format!("behind: {}{until}", behind_reason(e.behind)),
+            format!(
+                "behind: {}{until}",
+                crate::headline::behind_reason(e.behind)
+            ),
             YELLOW,
         ),
         Ok(State::Failed) => {

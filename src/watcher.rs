@@ -740,7 +740,7 @@ mod tests {
             m.unwrap().turned_on_latest
         };
         assert_eq!(latest(&conn), None);
-        let run = crate::service::JOURNAL_RUN;
+        let run = crate::status::JOURNAL_RUN;
         store::journal_note(&conn, 50, run, "turned_off", "").unwrap();
         assert_eq!(latest(&conn), Some(false));
         store::journal_note(&conn, 40, run, "turned_on", "").unwrap();
@@ -777,14 +777,7 @@ mod tests {
     fn a_watcher_holding_an_empty_lock_after_immunity_on_is_starting_and_never_calm() {
         let (dir, lock, conn) = watcher_of("watch-empty-lock");
         let now = crate::figures::now_secs();
-        store::journal_note(
-            &conn,
-            now - 60,
-            crate::service::JOURNAL_RUN,
-            "turned_on",
-            "",
-        )
-        .unwrap();
+        store::journal_note(&conn, now - 60, crate::status::JOURNAL_RUN, "turned_on", "").unwrap();
         put_lock(&lock, "");
         let st = status::state(&conn, &dir, now).unwrap();
         let m = status::message(Some(&conn), Some(&st), false, &dir.join("store.db"), now);

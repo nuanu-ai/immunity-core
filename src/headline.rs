@@ -209,7 +209,7 @@ pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
             course: Course::Standing as i32,
             since_at: None,
             recovery: rec.map(str::to_string),
-            words: crate::overview::unstopped(&u.title).to_string(),
+            words: crate::figures::unstopped(&u.title).to_string(),
             said_text: non_empty(u.value_text.as_deref()),
             not_covered_id: Some(u.id.clone()),
         });
@@ -403,7 +403,7 @@ fn event_conditions<'a>(
                 .find(|u| EVENT_CAUSES.contains(&u.id.as_str()));
             let (words, said_text, not_covered_id) = match cause {
                 Some(u) => (
-                    crate::overview::unstopped(&u.title).to_string(),
+                    crate::figures::unstopped(&u.title).to_string(),
                     non_empty(u.value_text.as_deref()).or_else(|| event_level_said(l)),
                     Some(u.id.clone()),
                 ),
@@ -482,7 +482,7 @@ fn event_losses(l: &v1::EventLevel) -> Vec<String> {
     let counted = |n: u64, one: &str, many: &str| {
         format!(
             "{} since the latest check",
-            crate::overview::count(n, one, many)
+            crate::figures::count(n, one, many)
         )
     };
     let restarted = |n: u64, what: &str, after: &str| {
@@ -566,7 +566,7 @@ fn evaluator_condition(l: &v1::EventLevel, watch_case: crate::watcher::Case) -> 
                 reason::EVALUATOR_CATCHING_UP,
                 Course::Passing,
                 None,
-                sentence(crate::lists::behind_reason(BehindReason::CatchingUp as i32)),
+                sentence(behind_reason(BehindReason::CatchingUp as i32)),
                 None,
             ),
             Some(BehindReason::NoWatcher) => {
@@ -582,7 +582,7 @@ fn evaluator_condition(l: &v1::EventLevel, watch_case: crate::watcher::Case) -> 
                         Course::Standing
                     },
                     (!passing).then_some(recovery::TURN_ON),
-                    sentence(crate::lists::behind_reason(BehindReason::NoWatcher as i32)),
+                    sentence(behind_reason(BehindReason::NoWatcher as i32)),
                     None,
                 )
             }
@@ -590,9 +590,7 @@ fn evaluator_condition(l: &v1::EventLevel, watch_case: crate::watcher::Case) -> 
                 reason::EVALUATOR_NOT_ADVANCING,
                 Course::Standing,
                 Some(recovery::TURN_ON),
-                sentence(crate::lists::behind_reason(
-                    BehindReason::NotAdvancing as i32,
-                )),
+                sentence(behind_reason(BehindReason::NotAdvancing as i32)),
                 None,
             ),
             _ => (
@@ -705,12 +703,28 @@ pub(crate) fn sentence(s: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Why the evaluator is behind the log, in a person's words (`BehindReason`).
+pub(crate) fn behind_reason(behind: i32) -> &'static str {
+    use v1::BehindReason as Why;
+    match Why::try_from(behind) {
+        Ok(Why::NoWatcher) => {
+            "no watcher runs, so lines written since the latest full check are not read"
+        }
+        Ok(Why::StoreHeld) => "a full check holds the store, and the evaluator waits for it",
+        Ok(Why::CatchingUp) => {
+            "the watcher started a moment ago and is reading what was written while none read"
+        }
+        Ok(Why::NotAdvancing) => "lines have waited in the log and the evaluator has not read them",
+        _ => "for a reason this version cannot judge",
+    }
+}
+
 /// How often, in words: once, twice, or a count of times.
 fn times(n: u64) -> String {
     match n {
         1 => "once".to_string(),
         2 => "twice".to_string(),
-        n => crate::overview::count(n, "time", "times"),
+        n => crate::figures::count(n, "time", "times"),
     }
 }
 

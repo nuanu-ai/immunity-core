@@ -939,13 +939,13 @@ pub fn group(i: &Item) -> Option<[&str; 5]> {
     if i.about.contains('#') || i.first_seen_run != i.last_seen_run {
         return None;
     }
-    let (machine, unit) = crate::known::place_of(&i.about)?;
+    let (machine, unit) = crate::unit::place_of(&i.about)?;
     let rule = GROUPED.into_iter().find(|r| *r == i.rule)?;
     let change = i.change.as_deref()?;
     let place = i
         .checkout
         .as_deref()
-        .and_then(crate::known::place_of)
+        .and_then(crate::unit::place_of)
         .map(|(_, rel)| rel)
         .unwrap_or_else(|| crate::baseline::parent(unit));
     Some([rule, machine, change, place, i.last_seen_run.as_str()])
@@ -1271,7 +1271,7 @@ pub(crate) fn all_with(
             (r.get(3)?, r.get(9)?, r.get(11)?, r.get(7)?);
         let again = r.get::<_, Option<bool>>(17)?.unwrap_or(false);
         let about: String = r.get(2)?;
-        let checkout = crate::known::place_of(&about).and_then(|(machine, unit)| {
+        let checkout = crate::unit::place_of(&about).and_then(|(machine, unit)| {
             crate::baseline::deepest_checkout(&checkouts, machine, unit)
                 .map(|rel| format!("checkout:{machine}/{rel}"))
         });

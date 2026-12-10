@@ -400,7 +400,7 @@ pub(crate) fn known_of_with_refs(
     // it is answered.
     let mut links = links(conn)?;
     let at_place = |at: &str, machine: &str, rel: &str| {
-        place_of(at).is_some_and(|(m, path)| m == machine && same_place(path, rel))
+        crate::unit::place_of(at).is_some_and(|(m, path)| m == machine && same_place(path, rel))
     };
     let theirs = |at: &str| {
         subjects.contains_key(at)
@@ -490,11 +490,11 @@ fn presence<'a>(
         .collect();
     let hidden = units
         .iter()
-        .filter_map(|u| place_of(u))
+        .filter_map(|u| crate::unit::place_of(u))
         .any(|(machine, path)| {
             latest.iter().any(|r| {
-                let on_its_mac =
-                    r.scope == machine || place_of(&r.scope).is_some_and(|(m, _)| m == machine);
+                let on_its_mac = r.scope == machine
+                    || crate::unit::place_of(&r.scope).is_some_and(|(m, _)| m == machine);
                 on_its_mac
                     && readers.contains(r.reader.as_str())
                     && r.unread.iter().any(|u| u.hides(path))
@@ -736,14 +736,6 @@ fn parts_held(conn: &Connection) -> rusqlite::Result<BTreeMap<String, i64>> {
 /// that it is spelled otherwise.
 pub fn same_place(rel: &str, folder: &str) -> bool {
     within(&crate::spelling::key(rel), &crate::spelling::key(folder))
-}
-
-/// The machine and the path an id of a checkout or a file names.
-pub fn place_of(id: &str) -> Option<(&str, &str)> {
-    ["checkout:", "file:"]
-        .iter()
-        .find_map(|p| id.strip_prefix(p))
-        .and_then(|rest| rest.split_once('/'))
 }
 
 /// The folder macOS asks permission for that holds a path as ids name it, by its path as ids
@@ -1149,7 +1141,10 @@ mod tests {
                 .0
         };
         assert_eq!(presence(&[]), v1::Presence::Unknown);
-        assert_eq!(presence(&crate::project::FOUND_BY), v1::Presence::Unknown);
+        assert_eq!(
+            presence(&crate::covered::PROJECTS_FOUND_BY),
+            v1::Presence::Unknown
+        );
         // Elsewhere, the folder hides nothing of it.
         conn.execute(
             "UPDATE coverage_unread SET path = 'Desktop' WHERE path = 'Documents'",

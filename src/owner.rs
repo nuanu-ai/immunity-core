@@ -14,6 +14,14 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 pub const RETIRED: &str = "retired";
 pub const NOT_MINE: &str = "not mine";
 
+/// The readings that find machines, as reader and kind. Their latest reading of this Mac speaks
+/// for every machine, known or not.
+pub const MACHINES_FOUND_BY: [(&str, &str); 3] = [
+    (crate::ssh_config::READER, crate::ssh_config::KIND),
+    (crate::known_hosts::READER, crate::known_hosts::KIND),
+    (crate::tailnet::READER, crate::tailnet::KIND),
+];
+
 /// One statement as it was made.
 pub struct Word {
     pub entity: String,
@@ -651,7 +659,7 @@ pub(crate) fn statements_with(
     let mut taken = Vec::new();
     for r in crate::known::latest(conn)? {
         let key = (r.reader.clone(), r.kind.clone());
-        let finds = crate::machine::FOUND_BY.contains(&(key.0.as_str(), key.1.as_str()));
+        let finds = MACHINES_FOUND_BY.contains(&(key.0.as_str(), key.1.as_str()));
         // A reading under a former id of this Mac neither stands for this Mac's nor is its gap.
         if !finds || r.scope != this {
             continue;
@@ -661,7 +669,7 @@ pub(crate) fn statements_with(
             machines_not_read.push(crate::known::coverage(conn, r)?);
         }
     }
-    for (reader, kind) in crate::machine::FOUND_BY {
+    for (reader, kind) in MACHINES_FOUND_BY {
         if !taken.contains(&(reader.to_string(), kind.to_string())) {
             machines_not_read.push(v1::Coverage {
                 reader: reader.to_string(),

@@ -1,4 +1,5 @@
-//! Dates, counts and lists as the core writes them, for a person and for a machine, and the time now.
+//! Dates, counts, lists, capitalised line starts and unstopped text as the core writes them,
+//! for a person and for a machine, and the time now.
 //! Nothing here reads the store, and of the Mac only its clock and time zone.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -25,6 +26,28 @@ pub fn counted(n: i64, one: &str, many: &str) -> String {
 
 pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     counted(i64::try_from(n).unwrap_or(i64::MAX), one, many)
+}
+
+/// `n one` or `n many`, with thousands grouped.
+pub(crate) fn count(n: u64, one: &str, many: &str) -> String {
+    counted(i64::try_from(n).unwrap_or(i64::MAX), one, many)
+}
+
+/// Words as they begin a line: `Startup items`. A name written in lower case stays so.
+pub fn capital(s: &str) -> String {
+    if s.starts_with("npm ") {
+        return s.to_string();
+    }
+    let mut chars = s.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// A text without the period that ends it, for a cell or a value beside a label.
+pub(crate) fn unstopped(s: &str) -> &str {
+    s.strip_suffix('.').unwrap_or(s)
 }
 
 /// `a`, `a and b`, `a, b and c`.
