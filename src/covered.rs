@@ -8,7 +8,7 @@
 
 use crate::contract::v1;
 use crate::status::{self, Catalogue, Problems};
-use crate::{autorun, findings, guarded, integrity, servers, store, watched};
+use crate::{autorun, findings, guarded, integrity, observed, servers, store, watched};
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -130,7 +130,7 @@ pub fn rules_about(what: &str) -> Vec<findings::Rule> {
         .filter(|r| {
             places.iter().any(|p| {
                 ["new", "changed", "gone"].into_iter().any(|change| {
-                    (r.fires)(&findings::Observed {
+                    (r.fires)(&observed::Observed {
                         change,
                         place: p.to_string(),
                         file: String::new(),
