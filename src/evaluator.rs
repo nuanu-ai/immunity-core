@@ -17,9 +17,11 @@
 //! the latest about once a second (`IDLE`), with how far the log was read when nothing matched,
 //! and nothing is written while nothing is read. Every `--events-every` the write also
 //! concludes: the level's state, what the collector said, whether file events are collected, and
-//! the coverage. When asked to stop while it still holds what it read and is not holding back its
-//! first pass, it makes one last write without concluding, tried once under the run lock, so what
-//! it read is not dropped if the log is removed before the next reading.
+//! the coverage. When asked to stop while it still holds what it read, it makes one last write,
+//! tried once under the run lock, so what it read is not dropped if the log is removed before the
+//! next reading. That write only adds to the record: it is not made while the store holds no
+//! conclusion of the level, after a look that failed, or after one that found no collector, each
+//! of which is the next reader's to say.
 //!
 //! Each write takes the run lock, as every writer of the store does, and opens the store under
 //! it, so nothing is written outside the run lock and a store put in place of another under it
@@ -287,11 +289,12 @@ impl Evaluator {
     }
 
     /// Asks it to stop and waits for it: it stops between two transactions, at its next wake
-    /// (within `TICK`), after at most one last non-concluding write of what it had read and not
-    /// yet written, tried once without retrying. That takes its next wake, then at most one wait
-    /// for the run lock (`store::LOCK_WAIT`) and one short wait for the store (`BUSY`). A stop
-    /// that comes while a write of the loop waits for the run lock ends that wait first, so the
-    /// most is two such waits.
+    /// (within `TICK`), after at most one last write of what it had read and not yet written,
+    /// which only adds to the record (`events::Reader::adds_only`) and is tried once. That try
+    /// waits once for the run lock (`store::LOCK_WAIT`) and opens the store once. A stop that
+    /// comes while a write of the loop waits for the run lock ends that wait first, so two such
+    /// waits are the most, and a store held by a tool outside Immunity Core can make the open
+    /// wait as it can for any write.
     pub fn stop(&mut self) {
         self.shared.request_stop();
         if let Some(handle) = self.handle.take() {
@@ -471,7 +474,11 @@ fn run(
             Woken::Folder => look = true,
         }
     }
-    if !shared.store_replaced.load(Ordering::SeqCst) && reader.owed() && !reader.holds_back() {
+    // The last write only adds what was read to the record. A first conclusion, a look that
+    // failed and a collector not found are left to the next reader, which looks again: a
+    // collector missing for the moment of an upgrade is not written as removed by a watcher on
+    // its way out.
+    if !shared.store_replaced.load(Ordering::SeqCst) && reader.owed() && reader.adds_only() {
         #[cfg(test)]
         shared.attempts.fetch_add(1, Ordering::SeqCst);
         let (now, run_id) = crate::covered::stamped_run(events::RUN_PREFIX);
@@ -597,9 +604,9 @@ fn write(
     wrote
 }
 
-/// One last non-concluding write when the evaluator is stopping: one wait for the run lock
-/// (`store::LOCK_WAIT`), one open of the store, one transaction checked against `store_id`, never
-/// retried. Leaves `waiting` and `held` at 0.
+/// The last write of an evaluator that is stopping, of a reader whose write only adds to the
+/// record: one wait for the run lock (`store::LOCK_WAIT`), one open of the store, one transaction
+/// checked against `store_id`, never retried. Leaves `waiting` and `held` at 0.
 fn write_once(
     store: &Path,
     store_id: &str,

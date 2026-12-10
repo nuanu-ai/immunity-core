@@ -844,6 +844,29 @@ fn a_pass_that_left_a_file_out_concludes_the_reading_failed_and_never_the_log_re
 }
 
 #[test]
+fn a_write_only_adds_to_the_record_when_the_store_has_a_conclusion_and_the_log_was_read() {
+    // What an evaluator on its way out may write. A store with no conclusion of the level would
+    // get its first one; a collector not found would be written as removed, and its files let go.
+    // Neither adds only.
+    let root = installed("steps-adds-only");
+    write_at(&root, &named(0), &plain(1), NOW - 300);
+    let (_dir, mut conn) = fresh("steps-adds-only-store");
+    let mut r = Reader::load(&conn, &root).unwrap();
+    r.relist(NOW - 250, u64::MAX, |_, _| {});
+    assert!(r.owed() && !r.adds_only(), "no conclusion yet");
+    write(&mut conn, &mut r, NOW - 250, true, true);
+    write_at(&root, &named(0), &high(2), NOW - 200);
+    r.relist(NOW - 150, u64::MAX, |_, _| {});
+    assert!(
+        r.owed() && r.adds_only(),
+        "a match read, a conclusion in the store"
+    );
+    uninstall(&root);
+    r.relist(NOW - 100, u64::MAX, |_, _| {});
+    assert!(r.owed() && !r.adds_only(), "the collector is not found");
+}
+
+#[test]
 fn a_match_read_in_a_file_that_becomes_another_before_it_is_written_is_never_recorded_against_it() {
     // No row of the record names bytes that were not judged. A first reading of a store with no
     // conclusion holds back: it read a match of a high rule at the start of the file and has

@@ -312,6 +312,14 @@ impl Reader {
         self.more && !self.concluded
     }
 
+    /// Whether a write of what was read would only add to the record: the log was found and read
+    /// and the store holds a conclusion already. Such a write says nothing of the level's state:
+    /// it makes no first conclusion, tells of no look that failed and lets go of no file for a
+    /// collector not found. An evaluator asked to stop writes nothing else (`evaluator.rs`).
+    pub fn adds_only(&self) -> bool {
+        self.concluded && matches!(self.found, Found::Read)
+    }
+
     /// A look at the source: whether the collector is installed and records file events, the root
     /// side's notes of deletions since the last look, the files gone, and the log folder's listing
     /// with one open handle per file. Before any file is read, `watch` is told the log's folder
