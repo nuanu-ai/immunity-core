@@ -27,6 +27,7 @@ mod contract;
 mod covered;
 mod escaped;
 mod evaluator;
+mod event_log;
 mod events;
 mod fault;
 mod figures;

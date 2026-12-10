@@ -51,13 +51,13 @@ fi
 
 # Every file the core reads is opened one way, by src/open.rs. Left out: the store (SQLite and
 # its locks), the install (service.rs), tests (a test module, or a `#[cfg(test)]` module, which
-# rustfmt closes at the first column), and src/events.rs, whose readers of what the collector
+# rustfmt closes at the first column), and src/event_log/files.rs, whose readers of what the collector
 # and its installer write (the log read by offset, the record of what is collected, the notes
 # of what was removed) are not yet moved and are their own change.
 sources=$(git -c core.quotePath=false ls-files 'src/*.rs') ||
   fail "could not list the sources, whose reads of files are checked"
 if reads=$(printf '%s\n' "$sources" | /usr/bin/grep -vxE \
-  'src/(open|store|service|events)\.rs|src/.*/tests(\.rs|/.*)' | /usr/bin/tr '\n' '\0' |
+  'src/(open|store|service|event_log/files)\.rs|src/.*/tests(\.rs|/.*)' | /usr/bin/tr '\n' '\0' |
   /usr/bin/xargs -0 /usr/bin/awk '
   skip { if ($0 ~ /^}/) skip = 0; next }
   test { test = 0; if ($0 ~ /^(pub(\([a-z]+\))? )?mod [a-z0-9_]+ \{$/) { skip = 1; next } }

@@ -13,7 +13,8 @@
 
 use super::{APP_SUPPORT, BUNDLES, Changes, Kind, Roots, Thing, changes::cut};
 use crate::contract::v1;
-use crate::events::{self, LogFile};
+use crate::event_log::files::{self, LogFile};
+use crate::event_log::{self, decode, types};
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::ffi::OsStrExt;
@@ -52,13 +53,13 @@ pub struct Program {
     team_id: Option<String>,
     platform_binary: Option<bool>,
     codesigning_flags: Option<i64>,
-    /// Whether the line kept the signer (`events::SIGNATURE`): a collector that keeps none gives
+    /// Whether the line kept the signer (`event_log::SIGNATURE`): a collector that keeps none gives
     /// no team, which says nothing of the program's.
     signature: bool,
 }
 
 impl Program {
-    fn of(e: &events::FileEvent) -> Program {
+    fn of(e: &types::FileEvent) -> Program {
         let text = |s: &Option<String>| s.as_deref().map(|s| cut(s).to_string());
         Program {
             executable: cut(&e.executable).to_string(),
@@ -66,7 +67,7 @@ impl Program {
             team_id: text(&e.team_id),
             platform_binary: e.platform_binary,
             codesigning_flags: e.codesigning_flags,
-            signature: e.kept & events::SIGNATURE != 0,
+            signature: e.kept & event_log::SIGNATURE != 0,
         }
     }
 
@@ -176,7 +177,7 @@ pub fn ask(roots: &Roots, kinds: &[Kind], asked: &mut [Ask]) {
     if asked.is_empty() {
         return;
     }
-    let Some(files) = events::file_log(roots.system) else {
+    let Some(files) = files::file_log(roots.system) else {
         return;
     };
     let [home, real_home] = crate::watched::homes(roots.home);
@@ -285,7 +286,7 @@ struct Held {
 }
 
 /// One pass over the log files last written at or after the earliest time asked, in the order
-/// they were written, each line as a reading reads it (`events::line`). `None` when a file cannot
+/// they were written, each line as a reading reads it (`decode::line`). `None` when a file cannot
 /// be read, when a line is of a format this build does not read, and past `most` bytes held
 /// (`HELD`).
 fn pass(looks: &[Option<Look>], files: &[LogFile], most: usize) -> Option<Held> {
@@ -299,8 +300,8 @@ fn pass(looks: &[Option<Look>], files: &[LogFile], most: usize) -> Option<Held> 
     let (mut bytes, mut order, mut failed) = (0usize, 0u64, false);
     for f in files.iter().filter(|f| f.written_at() >= from) {
         let read = f.each_line(|line| {
-            let e = match events::line(line) {
-                Ok(events::Line::File { event: Some(e), .. })
+            let e = match decode::line(line) {
+                Ok(decode::Line::File { event: Some(e), .. })
                     if matches!(e.action, "create" | "rename") =>
                 {
                     e
@@ -312,7 +313,7 @@ fn pass(looks: &[Option<Look>], files: &[LogFile], most: usize) -> Option<Held> 
                 }
             };
             order += 1;
-            let Some((at, _)) = events::instant(&e.timestamp) else {
+            let Some((at, _)) = decode::instant(&e.timestamp) else {
                 return true;
             };
             held.log_from = Some(held.log_from.map_or(at, |l| l.min(at)));

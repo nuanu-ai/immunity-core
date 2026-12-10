@@ -1,9 +1,8 @@
 //! The fields of an event the published rules read, under Sigma's names and under the Elastic
 //! Common Schema's, and which of them a line keeps.
 
-use super::types::{FileEvent, ProcessStart};
-use super::{IDENTITY, Keeps, SCRIPT, SIGNATURE};
-
+use crate::event_log::types::{FileEvent, ProcessStart};
+use crate::event_log::{IDENTITY, Keeps, SCRIPT, SIGNATURE};
 /// Where a line marks each of `KEEPS`, by the kind of event it is about: a program start carries
 /// all three, a file event who the process that acted is and its signer. Each is marked by one
 /// key, which the filter that keeps it writes on every line of the kind, null when eslogger gave

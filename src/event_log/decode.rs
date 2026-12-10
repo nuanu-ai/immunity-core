@@ -127,7 +127,7 @@ fn kept(marks: &[(bool, Keeps)]) -> Keeps {
 }
 
 /// Which of `KEEPS` a program start gives a value for, by the keys that mark them (`MARKS`).
-pub(super) fn filled_start(s: &ProcessStart) -> Keeps {
+pub(crate) fn filled_start(s: &ProcessStart) -> Keeps {
     kept(&[
         (s.who.started.is_some(), IDENTITY),
         (s.who.script.is_some(), SCRIPT),
@@ -136,7 +136,7 @@ pub(super) fn filled_start(s: &ProcessStart) -> Keeps {
 }
 
 /// Which of `KEEPS` a file event gives a value for, by the keys that mark them (`MARKS`).
-pub(super) fn filled_file(f: &FileEvent) -> Keeps {
+pub(crate) fn filled_file(f: &FileEvent) -> Keeps {
     kept(&[
         (f.instigator.started.is_some(), IDENTITY),
         (f.signing_id.is_some(), SIGNATURE),
@@ -144,7 +144,7 @@ pub(super) fn filled_file(f: &FileEvent) -> Keeps {
 }
 
 /// When a line happened, in seconds, as its time gives it, or else `now`.
-pub(super) fn second_of(timestamp: &str, now: i64) -> i64 {
+pub(crate) fn second_of(timestamp: &str, now: i64) -> i64 {
     instant(timestamp).map_or(now, |(secs, _)| secs)
 }
 
