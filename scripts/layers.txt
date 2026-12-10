@@ -42,7 +42,6 @@ layer commands: background evaluator machine main program project service verdic
 # `up <module> <uses> <places>`.
 up answer text 1
 up events service 1
-up events status 1
 up findings covered 1
 up integrity events 1
 up integrity findings 2

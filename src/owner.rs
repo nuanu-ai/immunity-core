@@ -654,7 +654,7 @@ pub(crate) fn statements_with(
     }
     // What the list rests on: the readings on this Mac that find machines, each taken in full by
     // the latest run that finished, or it may not be whole.
-    let latest_run = crate::status::latest_finished(conn)?.map(|r| r.started_at);
+    let latest_run = crate::store::latest_finished(conn)?.map(|r| r.started_at);
     let mut machines_not_read = Vec::new();
     let mut taken = Vec::new();
     for r in crate::known::latest(conn)? {

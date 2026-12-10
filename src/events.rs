@@ -6885,7 +6885,7 @@ impl Since {
 /// The journal sequence number of the `run_started` of the latest finished full check, `None`
 /// when none has finished. One that left no start is 0, so every reading counts as since it.
 fn check_seq(conn: &Connection) -> rusqlite::Result<Option<i64>> {
-    let Some(check) = crate::status::latest_check(conn)? else {
+    let Some(check) = crate::store::latest_check(conn)? else {
         return Ok(None);
     };
     conn.query_row(

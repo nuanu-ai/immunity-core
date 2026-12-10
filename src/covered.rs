@@ -248,7 +248,7 @@ pub(crate) fn this_mac_with(
     live: bool,
 ) -> rusqlite::Result<ThisMac> {
     let this = this_machine(conn)?;
-    let checked_at = status::latest_check(conn)?.and_then(|r| r.finished_at);
+    let checked_at = store::latest_check(conn)?.and_then(|r| r.finished_at);
     let live_read_at = crate::watcher::last_read(conn)?;
     let sample = crate::processes::last_sample(conn)?;
     let Some(this) = this else {
@@ -1510,7 +1510,7 @@ pub(crate) fn not_covered_at_with(
     // line of downloads alone.
     let has_finished = match cache.has_finished {
         Some(b) => b,
-        None => status::latest_finished(conn)?.is_some(),
+        None => store::latest_finished(conn)?.is_some(),
     };
     if has_finished {
         let fresh = crate::vulnerabilities::matched_freshness(conn, now)?;

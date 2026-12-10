@@ -559,7 +559,7 @@ pub fn failures(conn: &Connection, lock: &Lock) -> rusqlite::Result<Vec<Failure>
             "SELECT what, at, detail FROM watcher_failed AS f WHERE at >= ?1
              AND NOT (what = ?2 AND EXISTS (SELECT 1 FROM ({}) c WHERE c.at > f.at))
              ORDER BY what",
-            crate::status::FULL_CHECKS
+            crate::store::FULL_CHECKS
         ))?
         .query_map(params![since, FULL_CHECK], |r| {
             Ok(Failure {

@@ -14,7 +14,7 @@ use crate::events::{self, Evidence, FileEvent, ProcessStart};
 use crate::findings::{self, Found, Item};
 use crate::known::{self, Refused};
 use crate::secrets::Args;
-use crate::{matches, sigma, status, store, targets, verdict, vulnerabilities, watched};
+use crate::{matches, sigma, store, targets, verdict, vulnerabilities, watched};
 use rusqlite::{Connection, OptionalExtension};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -143,7 +143,7 @@ fn list_of_with(
     Ok(Ok(v1::Findings {
         format: FORMAT,
         answered_at: now,
-        latest_run_at: status::latest_finished(conn)?.and_then(|r| r.finished_at),
+        latest_run_at: store::latest_finished(conn)?.and_then(|r| r.finished_at),
         findings: listed_findings,
         store_id: Some(store_id),
         answers_note: findings::ANSWERS_NOTE.to_string(),
