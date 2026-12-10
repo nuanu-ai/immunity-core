@@ -111,8 +111,8 @@ struct Shared {
     attempts: AtomicU64,
     #[cfg(test)]
     turns: AtomicU64,
-    /// Writes taken because a match waited, for the tests: the other writes are the idle one and
-    /// a conclusion.
+    /// Writes attempted while a match waited and its group had ended, for the tests. A write
+    /// with this false is the idle one or a conclusion.
     #[cfg(test)]
     for_a_match: AtomicU64,
 }
@@ -1367,7 +1367,7 @@ mod tests {
     fn a_start_a_rule_could_not_judge_is_written_without_a_write_of_its_own() {
         // A row for a start a rule could not judge is not a match: it reaches the store with the
         // idle write, and no write is taken for it as for a match. Counted by the path the write
-        // took and never by the clock, so a slow machine cannot fail it.
+        // took: the clock only bounds how long the test waits for the row.
         let (dir, root, store) = scene("evaluator-not-judged-idle");
         let (mut e, _rx) = started(&store, &root);
         let t = Instant::now();
