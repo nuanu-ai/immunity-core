@@ -605,18 +605,15 @@ impl State {
     }
 
     /// Drops every pending sequence whose first event is more than its own rule's `maxspan` and τ
-    /// before the clock. When the map's capacity is more than four times what is left, shrinks it
+    /// before the clock, and one whose rule is not a sequence of `rules`, which a reader with one
+    /// set of rules never holds. When the map's capacity is more than four times what is left, shrinks it
     /// to twice what is left (0 when empty) so a peak does not hold its buckets until the next
     /// reset.
     pub fn evict(&mut self, rules: &Rules) {
         let Some(c) = self.clock else { return };
         self.pending.retain(|(r, _, _), p| {
-            let maxspan = rules.rules[*r]
-                .sequence
-                .as_deref()
-                .expect("a pending sequence names a sequence rule")
-                .maxspan;
-            p.first >= c - (maxspan + TAU)
+            let sequence = rules.rules.get(*r).and_then(|l| l.sequence.as_deref());
+            sequence.is_some_and(|s| p.first >= c - (s.maxspan + TAU))
         });
         let left = self.pending.len();
         if self.pending.capacity() > left.saturating_mul(4) {
