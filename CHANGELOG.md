@@ -8,7 +8,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
-- A watcher that is stopped writes, in one try, the starts a rule could not judge and the matches it had read and not yet written. Before, they were read again by the next watcher or check, and lost when the collector was removed in between.
+- A watcher that is stopped tries once to write the starts a rule could not judge and the matches it had read and not yet written. Before, they were read again by the next watcher or check, and lost when the collector was removed in between.
 
 ### Changed
 

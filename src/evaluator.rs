@@ -19,9 +19,10 @@
 //! concludes: the level's state, what the collector said, whether file events are collected, and
 //! the coverage. When asked to stop while it still holds what it read, it makes one last write,
 //! tried once under the run lock, so what it read is not dropped if the log is removed before the
-//! next reading. That write only adds to the record: it is not made while the store holds no
-//! conclusion of the level, after a look that failed, or after one that found no collector, each
-//! of which is the next reader's to say.
+//! next reading. It is the write the loop owed, with the stamp of the turn that read, and says
+//! nothing of the level's state: it is not made while the store holds no conclusion of the level,
+//! after a look that failed, or after one that found no collector, each of which is the next
+//! reader's to say.
 //!
 //! Each write takes the run lock, as every writer of the store does, and opens the store under
 //! it, so nothing is written outside the run lock and a store put in place of another under it
@@ -290,8 +291,8 @@ impl Evaluator {
 
     /// Asks it to stop and waits for it: it stops between two transactions, at its next wake
     /// (within `TICK`), after at most one last write of what it had read and not yet written,
-    /// which only adds to the record (`events::Reader::adds_only`) and is tried once. That try
-    /// waits once for the run lock (`store::LOCK_WAIT`) and opens the store once. A stop that
+    /// which says nothing of the level's state (`events::Reader::silent_on_the_level`) and is tried once.
+    /// That try waits once for the run lock (`store::LOCK_WAIT`) and opens the store once. A stop that
     /// comes while a write of the loop waits for the run lock ends that wait first, so two such
     /// waits are the most, and a store held by a tool outside Immunity Core can make the open
     /// wait as it can for any write.
@@ -360,8 +361,12 @@ fn run(
     let mut last_match: Option<Instant> = None;
     let mut last_conclusion: Option<Instant> = None;
     let (mut starts, mut state) = (0, None);
+    // The time and the run of the loop's last turn: what a write of that turn is stamped with,
+    // the last write at a stop too.
+    let mut stamp = crate::covered::stamped_run(events::RUN_PREFIX);
     while !shared.stop.load(Ordering::SeqCst) {
-        let (now, run_id) = crate::covered::stamped_run(events::RUN_PREFIX);
+        stamp = crate::covered::stamped_run(events::RUN_PREFIX);
+        let (now, run_id) = (stamp.0, stamp.1.clone());
         let due = last_conclusion.is_none_or(|t| t.elapsed() >= every);
         // A conclusion rests on a look at the whole log, and lines left by a budget are read on
         // in the order of the files, from a look.
@@ -474,15 +479,21 @@ fn run(
             Woken::Folder => look = true,
         }
     }
-    // The last write only adds what was read to the record. A first conclusion, a look that
-    // failed and a collector not found are left to the next reader, which looks again: a
-    // collector missing for the moment of an upgrade is not written as removed by a watcher on
-    // its way out.
-    if !shared.store_replaced.load(Ordering::SeqCst) && reader.owed() && reader.adds_only() {
+    // The last write is the write the loop owed for what it read, made one turn early: it
+    // records the matches and the rows not judged, moves the frontier, and lets go of a file a
+    // look saw leave, as any write does. It says nothing of the level's state. A first
+    // conclusion, a look that failed and a collector not found are left to the next reader, which
+    // looks again: a collector missing for the moment of an upgrade is not written as removed by
+    // a watcher on its way out.
+    if !shared.store_replaced.load(Ordering::SeqCst)
+        && reader.owed()
+        && reader.silent_on_the_level()
+    {
         #[cfg(test)]
         shared.attempts.fetch_add(1, Ordering::SeqCst);
-        let (now, run_id) = crate::covered::stamped_run(events::RUN_PREFIX);
-        write_once(store, store_id, &mut reader, now, &run_id, shared);
+        // Stamped as the turn that read it was, as a write of the loop that waited would be: a
+        // stop that ends a long wait for the run lock does not make an old read look fresh.
+        write_once(store, store_id, &mut reader, stamp.0, &stamp.1, shared);
     }
 }
 
@@ -604,8 +615,8 @@ fn write(
     wrote
 }
 
-/// The last write of an evaluator that is stopping, of a reader whose write only adds to the
-/// record: one wait for the run lock (`store::LOCK_WAIT`), one open of the store, one transaction
+/// The last write of an evaluator that is stopping, of a reader whose write says nothing of the
+/// level's state: one wait for the run lock (`store::LOCK_WAIT`), one open of the store, one transaction
 /// checked against `store_id`, never retried. Leaves `waiting` and `held` at 0.
 fn write_once(
     store: &Path,
@@ -1725,6 +1736,63 @@ mod tests {
         assert_eq!((finding_matches, evidence, journal), (2, 2, 2));
         assert_eq!(e.shared.waiting.load(Ordering::SeqCst), 0);
         assert_eq!(e.shared.held.load(Ordering::SeqCst), 0);
+        drop(dir);
+    }
+
+    #[test]
+    fn a_stop_that_ends_a_wait_for_the_run_lock_stamps_the_last_write_as_the_turn_that_read() {
+        // A write waits for the run lock for seconds, then the watcher is stopped and the lock is
+        // let go. What the last try writes carries the time of the turn that owed it, as the
+        // write that waited would: an old read is not made to look fresh, which would let
+        // `immunity status` and `immunity matches` say current with lines unread.
+        let (dir, root, store) = scene("evaluator-stop-stamp");
+        let (mut e, _rx) = started_with_group(&store, &root, IDLE * 10);
+        wait_turn(&e, 0);
+        let t1 = e.shared.turns.load(Ordering::SeqCst);
+        append(&root, &with_seq(HIGH, 1));
+        wait_turn(&e, t1);
+        assert_eq!(match_rows(&store), 1);
+
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let store_for_lock = store.clone();
+        let holder = std::thread::spawn(move || {
+            let _held = store::lock_run(&store_for_lock).unwrap().unwrap();
+            locked_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(30));
+        });
+        locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        append(&root, &with_seq(HIGH, 2));
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !done() {
+                assert!(t.elapsed() < Duration::from_secs(10), "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until("the loop's write did not wait for the run lock", &|| {
+            e.shared.waiting.load(Ordering::SeqCst) != 0
+        });
+        let waited_from = crate::covered::stamped_run(events::RUN_PREFIX).0;
+        std::thread::sleep(Duration::from_secs(2));
+        let attempts = e.shared.attempts.load(Ordering::SeqCst);
+        e.shared.request_stop();
+        until("the last try did not begin", &|| {
+            e.shared.attempts.load(Ordering::SeqCst) > attempts
+        });
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        e.stop();
+
+        assert_eq!(match_rows(&store), 2, "the last try wrote the match");
+        let conn = store::open_read_only(&store).unwrap();
+        let evaluated_at: i64 = conn
+            .query_row("SELECT evaluated_at FROM event_level", [], |r| r.get(0))
+            .unwrap();
+        assert!(
+            evaluated_at <= waited_from,
+            "stamped {evaluated_at}, the write waited from {waited_from}"
+        );
         drop(dir);
     }
 

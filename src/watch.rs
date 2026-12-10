@@ -923,7 +923,8 @@ impl Watcher<'_> {
     /// evaluator of the event level's log. The stream is running already (`subscribe`). Before
     /// the watcher leaves, for good or for a new core, the evaluator is stopped between two
     /// transactions: it tries one last write of what it had read and not yet written, taking its
-    /// next wake, then at most one wait for the run lock and one short wait for the store.
+    /// next wake and the wait of a write already under way, then at most one wait for the run
+    /// lock and one open of the store (`Evaluator::stop`).
     fn run(&mut self, rx: mpsc::Receiver<Msg>) {
         self.evaluate();
         self.turns(rx);

@@ -312,11 +312,12 @@ impl Reader {
         self.more && !self.concluded
     }
 
-    /// Whether a write of what was read would only add to the record: the log was found and read
-    /// and the store holds a conclusion already. Such a write says nothing of the level's state:
-    /// it makes no first conclusion, tells of no look that failed and lets go of no file for a
-    /// collector not found. An evaluator asked to stop writes nothing else (`evaluator.rs`).
-    pub fn adds_only(&self) -> bool {
+    /// Whether a write of what was read would say nothing of the level's state: the log was found
+    /// and read and the store holds a conclusion already. Such a write records what was read,
+    /// moves the frontier and lets go of a file the look saw leave, as any write does; it makes
+    /// no first conclusion, tells of no look that failed and of no collector not found. An
+    /// evaluator asked to stop writes nothing else (`evaluator.rs`).
+    pub fn silent_on_the_level(&self) -> bool {
         self.concluded && matches!(self.found, Found::Read)
     }
 
