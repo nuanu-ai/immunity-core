@@ -8,10 +8,11 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## 0.4.6 (2026-12-10)
 
-`main` at `e2d1fc88`. Contract 1.61.0, store format 14.
+`main` at `f8562769`. Contract 1.61.0, store format 14.
 
 ### Fixed
 
+- `immunity vulnerabilities` no longer opens with "None of the known vulnerabilities affects what could be compared" when no project was compared, as when the vulnerability data of every package is not current. It opens with "No project's lockfiles were compared in full with current vulnerability data, so none is known to be affected or not", as it already did when a lockfile was not read. The JSON, the status and the pages are unchanged.
 - On an overloaded Mac the event level's log no longer falls minutes behind while `eslogger` holds more and more memory. When the log is more than 30 seconds behind the events, the collector stops `eslogger` with what it held and starts it anew, and `immunity status` and `immunity matches` count the events in between as one loss of unknown size. This was measured with a stand-in for `eslogger`, never with `eslogger` itself. The event level must be installed again (`scripts/event-level/install`) to get it.
 - A restart of the event level's collector is a loss of unknown size for program starts and for file events both. Before, file events were counted whole when the run before the restart had written none. One restart still reads "once" in `immunity matches`.
 - The servers row of the summary that `immunity view` writes says "checked", or "N checked", where it said "checked at the last server check". Once the oldest complete visit of a server is a day old, the row says it with its age, such as "checked · oldest visit 2026-11-18 10:00 · 21 days ago", from `server_check_oldest_at`, and so does the line of "Beyond this Mac" above it, which stays in sight when the rows are folded away. The last read stays the latest visit, `server_check_at`. Every run reads each server's file again, so a server visited three weeks ago beside one visited today read as checked today.
