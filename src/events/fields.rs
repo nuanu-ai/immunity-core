@@ -1,0 +1,313 @@
+//! The fields of an event the published rules read, under Sigma's names and under the Elastic
+//! Common Schema's, and which of them a line keeps.
+
+use super::types::{FileEvent, ProcessStart};
+use super::{IDENTITY, Keeps, SCRIPT, SIGNATURE};
+
+/// Where a line marks each of `KEEPS`, by the kind of event it is about: a program start carries
+/// all three, a file event who the process that acted is and its signer. Each is marked by one
+/// key, which the filter that keeps it writes on every line of the kind, null when eslogger gave
+/// nothing: `event.exec.target.start_time`, `event.exec.script` and
+/// `event.exec.target.codesigning_flags` in a program start; `process.start_time` and
+/// `process.signing_id` in a file event. That last one is the field a rule reads
+/// (`ECS_KEPT`), so whether it arrives is decided by the field itself.
+///
+/// Each mark also says how many lines of its kind in a row that carry the key and no value tell
+/// that the collector no longer fills it (`Arrival::NoLonger`). The rule is how often eslogger
+/// fills the field by nature. A start time, an audit token and code-signing flags belong to
+/// every process, and a signing id to all code that runs natively on Apple silicon, which is
+/// signed at least ad hoc: on the first install on a Mac each was filled on all 1,060 program
+/// starts and 483 file events, so one line without a value is the collector not filling it. An
+/// unsigned Intel program run by Rosetta has no signing id, and a file it creates makes the
+/// signer of file events not arrive until the next file event that gives one. A script
+/// belongs only to an interpreter started on a script file: 33 of those 1,060 starts, about one
+/// in 32, gave one. A thousand starts in a row without one, about thirty times that gap, tell
+/// that it stopped. A Mac that runs no script for longer is told the same: not watching, which
+/// is never calm, until the next script arrives. The lines counted are those of the file the
+/// collector is writing, as the core reads it (`writing`): a reading that finds new lines in two
+/// files, across a new file, counts only the newer one's, so a run that crosses the turn of a
+/// file is told up to that file's starts later.
+pub const MARKS: [(crate::sigma::Kind, Keeps, u64); 5] = [
+    (crate::sigma::Kind::Process, IDENTITY, 1),
+    (crate::sigma::Kind::Process, SCRIPT, 1000),
+    (crate::sigma::Kind::Process, SIGNATURE, 1),
+    (crate::sigma::Kind::File, IDENTITY, 1),
+    (crate::sigma::Kind::File, SIGNATURE, 1),
+];
+/// The fields rules are given that only a collector that keeps one of `KEEPS` fills, by the
+/// kind of event, the field's name under the Elastic Common Schema, and what fills it. A rule
+/// that reads one is not asked about a line whose collector did not keep it, and watches only
+/// while values of it arrive (`Arrival`); otherwise it is named as not watching, with which.
+/// The parent's fields come from the parent's audit token, and the effective parent's from the
+/// responsible process's audit token, both of which only a collector that keeps `IDENTITY` writes;
+/// where a line that keeps it gives no token, the process is not found and its fields are not
+/// known (`crate::sigma::unknown`).
+pub const ECS_KEPT: [(crate::sigma::Kind, &str, Keeps); 8] = [
+    (
+        crate::sigma::Kind::File,
+        "process.code_signature.signing_id",
+        SIGNATURE,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.parent.executable",
+        IDENTITY,
+    ),
+    (crate::sigma::Kind::Process, "process.parent.name", IDENTITY),
+    (crate::sigma::Kind::Process, "process.parent.args", IDENTITY),
+    (
+        crate::sigma::Kind::Process,
+        "process.parent.args_count",
+        IDENTITY,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.parent.command_line",
+        IDENTITY,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.Ext.effective_parent.executable",
+        IDENTITY,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.Ext.effective_parent.name",
+        IDENTITY,
+    ),
+];
+/// The same for SigmaHQ's names.
+pub const SIGMA_KEPT: [(crate::sigma::Kind, &str, Keeps); 1] =
+    [(crate::sigma::Kind::Process, "ParentImage", IDENTITY)];
+/// How a Sigma field's value is taken from a program start; `None` leaves the field absent,
+/// and an absent field matches nothing.
+pub type Take = fn(&ProcessStart) -> Option<String>;
+
+/// The Sigma fields a program start gives the published rules, and how each is taken. Sigma's
+/// taxonomy names no macOS fields; these are the three of Windows' `process_creation` that
+/// `eslogger` can fill, as `docs/event-level.md` maps them. A field a rule names that
+/// is not here is one this level does not have, and `src/sigma.rs` names such rules.
+pub const SIGMA_FIELDS: [(&str, Take); 3] = [
+    ("Image", |s| Some(s.executable.clone())),
+    // The arguments joined by single spaces, the first included: Sigma's command lines on
+    // other systems hold the program too. An argument with no characters adds nothing. An
+    // argument holding a space is not quoted, as `eslogger` gives the arguments apart and no
+    // shell's quoting is the right one.
+    ("CommandLine", command_line),
+    // The program of the parent the memory of processes found (`parents`): the process
+    // `parent_audit_token` names, Elastic's `process.parent`. Not the image the same process ran
+    // before its `exec`, eslogger's `process`, which is the parent only after a fork: a wrapper
+    // that replaces itself (`nohup`, `env`, `xcrun`) would be named there. Absent, and not known,
+    // when the parent was not found (`crate::sigma::unknown`).
+    ("ParentImage", parent_program),
+];
+
+/// The command line a rule reads, `CommandLine` and `process.command_line` alike: the arguments
+/// joined by single spaces, the first included. An argument with no characters adds nothing,
+/// so a program run with an empty argument has no space in its line that no argument holds.
+/// An argument that ends in a space, or is only spaces, is kept as it is. This is Immunity
+/// Core's own choice; `process.args` keeps every argument.
+fn command_line(s: &ProcessStart) -> Option<String> {
+    joined(&s.args)
+}
+
+/// Arguments joined as a command line is (`command_line`).
+fn joined(args: &[String]) -> Option<String> {
+    let given: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|a| !a.is_empty())
+        .collect();
+    Some(given.join(" "))
+}
+
+/// Elastic's `process.args` is an array, and a Sigma field holds one value. The arguments are one
+/// text here, each preceded by NUL and the last followed by one, so that a translated rule finds
+/// one argument whole between two NULs, or its start after one. Absent when there are none, as
+/// Elasticsearch treats an empty array.
+fn nul_joined(args: &[String]) -> Option<String> {
+    (!args.is_empty()).then(|| {
+        let mut text = String::from("\0");
+        for a in args {
+            text.push_str(a);
+            text.push('\0');
+        }
+        text
+    })
+}
+
+/// The program of the parent the memory of processes found, when it was found.
+fn parent_program(s: &ProcessStart) -> Option<String> {
+    s.parent_seen
+        .as_deref()?
+        .program
+        .as_deref()
+        .map(str::to_string)
+}
+
+/// The arguments of that parent, when they were read from its own line.
+fn parent_args(s: &ProcessStart) -> Option<&[String]> {
+    s.parent_seen.as_deref()?.args.as_deref()
+}
+
+/// The program of the responsible process the memory of processes found, when it was found.
+fn responsible_program(s: &ProcessStart) -> Option<String> {
+    s.responsible_program.as_deref().map(str::to_string)
+}
+
+/// The last component of a path, as Elastic's `process.name` and `file.name` give it.
+fn basename(p: &str) -> &str {
+    p.rsplit('/').next().unwrap_or(p)
+}
+
+/// What follows the last dot of a file's name, as Elastic's `file.extension` gives it: none
+/// when the name has no dot, begins with its only one, or ends with one.
+fn extension(name: &str) -> Option<&str> {
+    match name.rfind('.') {
+        Some(i) if i > 0 && i + 1 < name.len() => Some(&name[i + 1..]),
+        _ => None,
+    }
+}
+
+/// The fields a program start gives the rules translated from Elastic's, under the Elastic
+/// Common Schema's names, and how each is taken. The translation into Sigma was checked on
+/// events built exactly this way (`rules/elastic/NOTICE`), so this is the mapping it rests on.
+/// Each is filled from what the event level records, as far as Elastic's own rules for macOS
+/// show how Elastic Defend fills it; how Elastic fills `process.name` and `process.command_line`
+/// on macOS is not documented, and these are assumptions, said in `docs/event-level.md`. Every
+/// text is also given folded (`crate::sigma::ECS`). `process.args_count` is a number.
+pub const ECS_FIELDS: [(&str, Take); 17] = [
+    // What Elastic Defend writes for every program start on macOS, as Elastic's rules ask for
+    // it: `event.type == "start" and event.action == "exec"`.
+    ("event.type", |_| Some("start".into())),
+    ("event.action", |_| Some("exec".into())),
+    ("process.executable", |s| Some(s.executable.clone())),
+    ("process.name", |s| {
+        Some(basename(&s.executable).to_string())
+    }),
+    ("process.args", |s| nul_joined(&s.args)),
+    ("process.args_count", |s| Some(s.args.len().to_string())),
+    // The arguments joined by single spaces, as `CommandLine` is.
+    ("process.command_line", command_line),
+    // The parent the memory of processes found, as `ParentImage` is: its program, and from its
+    // own start line, read again only when a rule asked about the start reads one of them, its
+    // arguments as `process.args`, `process.args_count` and `process.command_line` give the
+    // start's own. Each is absent, and not known, where `crate::sigma::unknown` says.
+    ("process.parent.executable", parent_program),
+    ("process.parent.name", |s| {
+        parent_program(s).map(|p| basename(&p).to_string())
+    }),
+    ("process.parent.args", |s| {
+        parent_args(s).and_then(nul_joined)
+    }),
+    ("process.parent.args_count", |s| {
+        parent_args(s).map(|a| a.len().to_string())
+    }),
+    ("process.parent.command_line", |s| {
+        parent_args(s).and_then(joined)
+    }),
+    // The program of the process macOS holds responsible (`who.responsible`), as a stand-in for
+    // Elastic's `process.Ext.effective_parent`: used only where a wrong value cannot silence a
+    // rule (`crate::sigma::unknown`).
+    (
+        "process.Ext.effective_parent.executable",
+        responsible_program,
+    ),
+    ("process.Ext.effective_parent.name", |s| {
+        responsible_program(s).map(|p| basename(&p).to_string())
+    }),
+    ("process.working_directory", |s| s.working_directory.clone()),
+    // The effective user id, as text, as Elastic gives it.
+    ("user.id", |s| s.user_id.map(|u| u.to_string())),
+    // The name of the same user, `user.id`'s, looked up when the line is read.
+    ("user.name", |s| s.user_id.and_then(user_name)),
+];
+
+/// The short name of the account with user id `uid`, as Elastic's `user.name` gives it:
+/// `pw_name` in the system's user database, looked up when the log is read, so an account
+/// renamed since is given its new name. None for an id that is no account's, and for one that
+/// is no user id at all, which is never taken for another by wrapping.
+fn user_name(uid: i64) -> Option<String> {
+    let name = crate::account::user_database(u32::try_from(uid).ok()?, |e| e.pw_name)?;
+    String::from_utf8(name).ok()
+}
+
+/// The folders at the top of every Mac that are links into `/private`. Endpoint Security
+/// gives the path it resolved, `/private/tmp/x`, while a rule's author writes `/tmp/x`, as a
+/// person and a shell do.
+const LINKED: [&str; 3] = ["/private/etc/", "/private/tmp/", "/private/var/"];
+
+impl FileEvent {
+    /// The names a rule may know the file by: its path as Endpoint Security gives it, and,
+    /// under one of macOS's links into `/private`, the same path through the link. A rule
+    /// matches the event when it matches either: "Axios NPM Compromise File Creation
+    /// Indicators" asks for `/tmp/6202033`, which Endpoint Security reports as
+    /// `/private/tmp/6202033`, and "MacOS Emond Launch Daemon" asks for `/private/var/db/…`.
+    pub fn names(&self) -> Vec<&str> {
+        let mut names = vec![self.path.as_str()];
+        if LINKED.iter().any(|l| self.path.starts_with(l)) {
+            names.push(&self.path["/private".len()..]);
+        }
+        names
+    }
+}
+
+/// How a Sigma field's value is taken from a file event under one of its names.
+pub type FileTake = fn(&FileEvent, &str) -> Option<String>;
+
+/// The Sigma fields a file event gives the rules for file events, and how each is taken; the
+/// table above `FileEvent` says why.
+pub const FILE_SIGMA_FIELDS: [(&str, FileTake); 2] = [
+    ("TargetFilename", |_, name| Some(name.to_string())),
+    ("Image", |f, _| Some(f.executable.clone())),
+];
+
+/// The fields a file event gives the rules translated from Elastic's, as `ECS_FIELDS` does for
+/// a program start. The path is given as Endpoint Security gives it, and only so: the translation
+/// was checked without a second name through macOS's links into `/private`, and Elastic's rules
+/// write `/private/...` where they mean it.
+///
+/// Where each constant comes from: Elastic's rules name the actions `extended_attributes_delete`
+/// and `gatekeeper_override`; a rule of theirs takes `extended_attributes_delete` out of
+/// `event.type:change`; and no rule shows an `event.type`, an outcome or a process for a
+/// Gatekeeper override, so none is given. The removed attribute's name is not given to rules.
+pub const FILE_ECS_FIELDS: [(&str, FileTake); 9] = [
+    ("event.type", |f, _| match f.action {
+        "create" => Some("creation".into()),
+        "rename" | "deleteextattr" => Some("change".into()),
+        _ => None,
+    }),
+    ("event.action", |f, _| match f.action {
+        "create" => Some("creation".into()),
+        "rename" => Some("rename".into()),
+        "deleteextattr" => Some("extended_attributes_delete".into()),
+        "gatekeeper_user_override" => Some("gatekeeper_override".into()),
+        _ => None,
+    }),
+    // Endpoint Security reports a file created, renamed or with an attribute removed after it
+    // happened, so each is one that succeeded.
+    ("event.outcome", |f, _| match f.action {
+        "create" | "rename" | "deleteextattr" => Some("success".into()),
+        _ => None,
+    }),
+    ("file.path", |_, name| Some(name.to_string())),
+    ("file.name", |_, name| Some(basename(name).to_string())),
+    ("file.extension", |_, name| {
+        extension(basename(name)).map(str::to_string)
+    }),
+    ("process.executable", |f, _| match f.action {
+        "create" | "rename" | "deleteextattr" => Some(f.executable.clone()),
+        _ => None,
+    }),
+    ("process.name", |f, _| match f.action {
+        "create" | "rename" | "deleteextattr" => Some(basename(&f.executable).to_string()),
+        _ => None,
+    }),
+    // The signing id of the program that did it, as Endpoint Security gives it: Elastic's
+    // `process.code_signature.signing_id`, "the identifier used to sign the process", on a
+    // file event. Only a collector that keeps `SIGNATURE` writes it (`ECS_KEPT`).
+    ("process.code_signature.signing_id", |f, _| match f.action {
+        "create" | "rename" | "deleteextattr" => f.signing_id.clone(),
+        _ => None,
+    }),
+];

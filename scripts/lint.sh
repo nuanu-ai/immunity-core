@@ -261,7 +261,6 @@ ceiling=2000
 longer_today='
 src/answers_text.rs
 src/autorun.rs
-src/events.rs
 src/finding_text.rs
 src/findings.rs
 src/lists.rs

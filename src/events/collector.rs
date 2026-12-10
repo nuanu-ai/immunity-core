@@ -1,0 +1,450 @@
+//! The collector as it is installed: its own launch daemons, the cap of its log, whether it
+//! runs or has gone silent while the Mac was awake, and a look at its files beside what the
+//! store says was read.
+
+use super::counts::left;
+use super::reader::open;
+use super::{
+    AWAKE, ESLOGGER_SAID, ESLOGGER_TEMPLATE, FAILING, FILE_KINDS, FILTER_PLIST, FILTER_TEMPLATE,
+    NO_TIDY, NOT_PERMITTED, PLIST, REFUSED, RUNNING, SCRIPTS_SAID, SILENT, SILENT_AFTER,
+    TIDY_PLIST, TIDY_TEMPLATE, head_of, tail, whole_line_from,
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+/// The cap of the log under `root`, in bytes, as the installed tidy job is given it: the fourth
+/// argument of its launch daemon, read as `plist::texts_at` reads a file. A launch daemon that
+/// is there and cannot be read, or whose argument is not a whole number of bytes, is a failed
+/// reading with its reason, never a guess.
+///
+/// The cap is read only from that launch daemon, which belongs to root and which only the
+/// installer writes. No file or setting a program running as the user can change sets it: a
+/// cap such a program could shrink would let it empty the log, and that is quieting.
+pub(super) fn log_cap(root: &Path) -> Result<u64, String> {
+    let failed = |e: &str| format!("the cap of the event level's log could not be read: {e}");
+    let arguments = match crate::plist::texts_at(&root.join(TIDY_PLIST), &["ProgramArguments"]) {
+        Ok(None) => return Err(NO_TIDY.to_string()),
+        Err(why) => return Err(failed(&why.to_string())),
+        Ok(Some(texts)) => texts,
+    };
+    match arguments.first() {
+        Some((_, crate::plist::Text::List(list))) => list.get(3).cloned().flatten(),
+        _ => None,
+    }
+    .as_deref()
+    .and_then(bytes_of)
+    .ok_or_else(|| {
+        failed("its fourth argument is not a cap tidy.sh takes, a whole number of bytes of at least 1 GiB")
+    })
+}
+
+/// A cap as tidy.sh takes one: digits only, so no sign, without a leading zero, at most 16 of
+/// them, and at least 1 GiB, the smallest the installer writes. tidy.sh refuses anything else
+/// and deletes nothing to keep the log under it.
+pub(super) fn bytes_of(text: &str) -> Option<u64> {
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let form = digits && text.len() <= 16 && !text.starts_with('0');
+    form.then(|| text.parse().ok())
+        .flatten()
+        .filter(|n| *n >= 1 << 30)
+}
+
+/// Required and optional event kinds `scripts/event-level/install` (`choose_events`) writes into
+/// `ai.nuanu.immunity.core.eslogger.plist`, in the exact order the script writes them.
+const REQUIRED_EVENTS: [&str; 3] = ["exec", FILE_KINDS[0], FILE_KINDS[1]];
+const OPTIONAL_EVENTS: [&str; 2] = [FILE_KINDS[2], FILE_KINDS[3]];
+/// The largest log cap in bytes `scripts/event-level/install` (`CEILING_GIB * GIB`) writes into
+/// `ai.nuanu.immunity.core.event-tidy.plist`: 1,048,576 GiB (1 PiB).
+const CAP_CEILING: u64 = 1_048_576 * (1 << 30);
+
+/// Whether `entry` is one of this build's three event-level launch daemons in
+/// `/Library/LaunchDaemons`, read as a regular file (never a link) whose parsed property list
+/// equals what this build's `scripts/event-level/install` writes. Judged on the bytes the run
+/// already read and hashed (`entry.bytes`), never on a second read.
+pub fn own_collector_daemon(entry: &crate::watched::Entry) -> bool {
+    if !entry.unit.part.is_empty()
+        || entry.link.is_some()
+        || !matches!(entry.content, crate::watched::Content::Hash(_))
+    {
+        return false;
+    }
+    let Some(rel) = entry.unit.path.strip_prefix('/') else {
+        return false;
+    };
+    let Some(bytes) = entry.bytes.as_deref() else {
+        return false;
+    };
+    own_collector_bytes(rel, bytes)
+}
+
+fn own_collector_bytes(rel: &str, bytes: &[u8]) -> bool {
+    match rel {
+        FILTER_PLIST => same_plist(bytes, FILTER_TEMPLATE, None),
+        PLIST => {
+            same_plist(bytes, ESLOGGER_TEMPLATE, Some("ProgramArguments"))
+                && program_arguments(bytes).is_some_and(|args| valid_eslogger_args(&args))
+        }
+        TIDY_PLIST => {
+            same_plist(bytes, TIDY_TEMPLATE, Some("ProgramArguments"))
+                && program_arguments(bytes).is_some_and(|args| valid_tidy_args(&args))
+        }
+        _ => false,
+    }
+}
+
+fn same_plist(bytes: &[u8], template: &[u8], skip: Option<&str>) -> bool {
+    let want = crate::plist::canonical(template, skip).expect("shipped plist is valid");
+    crate::plist::canonical(bytes, skip).is_ok_and(|got| got == want)
+}
+
+pub(super) fn program_arguments(bytes: &[u8]) -> Option<Vec<String>> {
+    let texts = crate::plist::texts(bytes, &["ProgramArguments"]).ok()?;
+    match texts.into_iter().next() {
+        Some((_, crate::plist::Text::List(items))) => items.into_iter().collect(),
+        _ => None,
+    }
+}
+
+fn valid_eslogger_args(args: &[String]) -> bool {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let Some(rest) = args.strip_prefix(&["/usr/bin/eslogger"]) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(&REQUIRED_EVENTS) else {
+        return false;
+    };
+    let mut optional = OPTIONAL_EVENTS.iter().copied();
+    rest.iter()
+        .all(|&arg| optional.any(|candidate| candidate == arg))
+}
+
+fn valid_tidy_args(args: &[String]) -> bool {
+    let shipped =
+        program_arguments(TIDY_TEMPLATE).expect("shipped tidy plist has ProgramArguments");
+    args.len() == shipped.len()
+        && args[..3] == shipped[..3]
+        && bytes_of(&args[3]).is_some_and(|n| n <= CAP_CEILING)
+}
+
+/// The state the root side's own evidence gives: refused or failing when `eslogger` or the
+/// scripts printed something after the log was last written to, silent when the Mac has been
+/// awake for more than `SILENT_AFTER` with nothing written since the last write or, before any,
+/// the install (`quiet_awake`), else running. With it, what the next reading counts from, when
+/// the clocks can be read and the time has an age.
+/// `times` is when each log file was last written to. A time ahead of `now` by more than
+/// the clock's allowance (`store::age`) is no sign of life: a file's time can be set ahead, and
+/// a clock set back leaves the times written before ahead of it. A time ahead by less is the
+/// collector writing while this reading went on, since `now` is when the reading began.
+pub(super) fn judge(
+    dir: &Path,
+    installed_at: i64,
+    times: &[i64],
+    now: i64,
+    awake: &Awake,
+) -> (&'static str, Option<(&'static str, String)>, Option<Before>) {
+    let written = times
+        .iter()
+        .copied()
+        .filter(|w| crate::store::age(*w, now).is_some())
+        .max();
+    let quiet = quiet_awake(
+        written.unwrap_or(installed_at),
+        written,
+        awake.before.as_ref(),
+        awake.clocks.as_ref(),
+        now,
+    );
+    // The last write kept never goes down, so a line out of sight for one reading, as after a
+    // clock set back, is not taken for a new one when it is seen again.
+    let latest = written.max(awake.before.as_ref().and_then(|b| b.written));
+    let kept = awake
+        .clocks
+        .clone()
+        .zip(quiet)
+        .map(|(clocks, quiet)| Before {
+            clocks,
+            written: latest,
+            quiet,
+        });
+    for (by, name) in [("eslogger", ESLOGGER_SAID), ("scripts", SCRIPTS_SAID)] {
+        let path = dir.join(name);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if meta.len() == 0 || written.is_some_and(|w| meta.mtime() <= w) {
+            continue;
+        }
+        let tail = tail(&path).unwrap_or_default();
+        let last = tail
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let state = if by == "eslogger" && tail.contains(NOT_PERMITTED) {
+            REFUSED
+        } else {
+            FAILING
+        };
+        return (state, Some((by, last)), kept);
+    }
+    match quiet.is_none_or(|q| q > SILENT_AFTER) {
+        true => (SILENT, None, kept),
+        false => (RUNNING, None, kept),
+    }
+}
+
+/// What the clocks say at a reading: which boot this is, as `kern.bootsessionuuid` names it,
+/// and how long the Mac has been awake since, in whole seconds, by `CLOCK_UPTIME_RAW`, which
+/// does not go on while the system is asleep (`clock_gettime(3)`).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Clocks {
+    pub(super) boot: String,
+    pub(super) up: i64,
+}
+
+impl Clocks {
+    /// The clocks now, or `None` when one cannot be read.
+    pub(super) fn now() -> Option<Clocks> {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `t` is a plain C structure that clock_gettime fills, and it outlives the call.
+        if unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut t) } != 0 {
+            return None;
+        }
+        let mut buf = [0u8; 64];
+        let mut len = buf.len();
+        // SAFETY: the name ends in NUL, `buf` holds `len` bytes, and nothing is set.
+        let r = unsafe {
+            libc::sysctlbyname(
+                c"kern.bootsessionuuid".as_ptr(),
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        // sysctl(3) does not say what the buffer holds after a failure.
+        if r != 0 {
+            return None;
+        }
+        Some(Clocks {
+            boot: boot_id(buf.get(..len)?)?,
+            up: t.tv_sec,
+        })
+    }
+}
+
+/// The boot's id from the bytes `sysctlbyname` gave, with or without the NUL that ends a string:
+/// a text that is not empty and holds no space or control character, or `None`.
+pub(super) fn boot_id(bytes: &[u8]) -> Option<String> {
+    let id = std::str::from_utf8(bytes.strip_suffix(b"\0").unwrap_or(bytes)).ok()?;
+    let fit = !id.is_empty() && !id.chars().any(|c| c == ' ' || c.is_control());
+    fit.then(|| id.to_string())
+}
+
+/// What a reading keeps for the next: the clocks then, the log's last write as it saw it, and
+/// how long the Mac had been awake with no new line.
+#[derive(Debug, PartialEq)]
+pub(super) struct Before {
+    pub(super) clocks: Clocks,
+    pub(super) written: Option<i64>,
+    pub(super) quiet: i64,
+}
+
+/// What a reading counts the time the Mac was awake from: what the reading before kept, and
+/// the clocks now. With either missing, the calendar decides.
+#[derive(Default)]
+pub struct Awake {
+    pub(super) before: Option<Before>,
+    pub(super) clocks: Option<Clocks>,
+}
+
+impl Awake {
+    /// What the reading before kept in `conn`, and the clocks now.
+    pub fn read(conn: &Connection) -> rusqlite::Result<Awake> {
+        Ok(Awake {
+            before: before(conn)?,
+            clocks: Clocks::now(),
+        })
+    }
+}
+
+/// What the reading before kept, read from its row of `meta` alone: `<boot> <up> <written> <quiet>`,
+/// with `-` for no write. A value of any other shape is no record, and the calendar decides: one
+/// that is not text, not UTF-8 or longer than 128 bytes among them. What the value holds never
+/// fails the reading.
+pub(super) fn before(conn: &Connection) -> rusqlite::Result<Option<Before>> {
+    let value = conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [AWAKE], |r| {
+            Ok(match r.get_ref(0)? {
+                rusqlite::types::ValueRef::Text(t) if t.len() <= 128 => {
+                    std::str::from_utf8(t).ok().map(str::to_string)
+                }
+                _ => None,
+            })
+        })
+        .optional()?
+        .flatten();
+    Ok(value.and_then(|v| {
+        let [boot, up, written, quiet] = v.split(' ').collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let written = match written {
+            "-" => None,
+            w => Some(w.parse().ok()?),
+        };
+        let clocks = Clocks {
+            boot: boot.to_string(),
+            up: up.parse().ok()?,
+        };
+        let quiet = quiet.parse().ok()?;
+        Some(Before {
+            clocks,
+            written,
+            quiet,
+        })
+    }))
+}
+
+/// Keeps what this reading counts the next from, or nothing when it is not known.
+pub(super) fn put_awake(tx: &Transaction, kept: Option<&Before>) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM meta WHERE key = ?1", [AWAKE])?;
+    if let Some(b) = kept {
+        let written = b.written.map_or("-".to_string(), |w| w.to_string());
+        let value = format!("{} {} {written} {}", b.clocks.boot, b.clocks.up, b.quiet);
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            params![AWAKE, value],
+        )?;
+    }
+    Ok(())
+}
+
+/// How long the Mac has been awake with nothing written since `quiet_since`, at `now`; `None`
+/// when that time has no age (`store::age`). The count is never more than the calendar's.
+///
+/// With no record, or clocks that cannot be read, the calendar decides. After a boot it is the
+/// time awake since the boot: awake time before the shutdown is not known, so after a boot the
+/// count starts again. In the same boot, `d` is the time awake since the reading before. When
+/// the log's last write `written` is later than the one the record saw, the line came after that
+/// reading, so the count is `d`, never less than the time awake since the line: it errs toward
+/// silent by at most the time awake between that reading and the line. An older write or none,
+/// as when the tidy job removed a file, is not a new line, and the count adds `d`.
+///
+/// Two limits are taken. When more than `SILENT_AFTER` of awake time with sleep among it passes
+/// between two readings and a line was written early in it, a collector that runs can be told
+/// silent once. A clock set back shortens the count at that reading.
+///
+/// The record is data a program could write. One row written once can delay silent by up to
+/// `SILENT_AFTER` of awake time; holding it longer takes writing it again before the readings,
+/// as rewriting the level's own row could already.
+pub(super) fn quiet_awake(
+    quiet_since: i64,
+    written: Option<i64>,
+    before: Option<&Before>,
+    clocks: Option<&Clocks>,
+    now: i64,
+) -> Option<i64> {
+    let calendar = crate::store::age(quiet_since, now)?;
+    let counted = || {
+        let (b, c) = (before?, clocks?);
+        if b.quiet < 0 || b.clocks.up < 0 {
+            return None;
+        }
+        if b.clocks.boot != c.boot {
+            return Some(c.up);
+        }
+        let d = Some(c.up - b.clocks.up).filter(|d| *d >= 0)?;
+        Some(match written > b.written {
+            true => d,
+            false => b.quiet.saturating_add(d),
+        })
+    };
+    Some(counted().map_or(calendar, |q| q.min(calendar)))
+}
+
+/// The collector as its own files say at `now`, the way a reading judges it (`open`, `judge`),
+/// beside what the store says was read of the log. Nothing is evaluated and nothing is written.
+pub enum Source {
+    NotInstalled,
+    /// The launch daemon is there and the log folder, or a file in it, cannot be read: why, in the
+    /// program's words. A folder that is not there is one of these.
+    Failed(String),
+    Read(Box<Looked>),
+}
+
+/// What a look at an installed collector's files found.
+pub struct Looked {
+    /// `running`, `silent`, `refused` or `failing`, by `judge`.
+    pub state: &'static str,
+    /// Who printed what, when the root side printed something after the log was last written.
+    pub said: Option<(&'static str, crate::secrets::Text)>,
+    /// When a log file was last written to.
+    pub written: Option<i64>,
+    pub collects: bool,
+    /// Whether the collector's record as it is now establishes that each kind in `FILE_KINDS`
+    /// is collected, and why not when it does not.
+    pub kinds: [Result<(), String>; FILE_KINDS.len()],
+    /// Whether a whole line waits past where the store says its file was read: a file the store
+    /// holds no place for, or holds one for another generation of, from its start.
+    pub waiting: bool,
+    /// How many files in the log folder are not the collector's.
+    pub foreign: u64,
+}
+
+/// Looks at the source at `now` for `immunity matches`, as a reading does before it reads.
+pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<Source> {
+    let opened = match open(root, None) {
+        Ok(opened) => opened,
+        Err(None) => return Ok(Source::NotInstalled),
+        Err(Some((why, _))) => return Ok(Source::Failed(why)),
+    };
+    let left = left(conn)?;
+    let mut waiting = false;
+    for f in &opened.files {
+        // The file read on, as the reader takes it (`FileAt::goes_on`); any other from its start.
+        let held = left.files.get(&f.name).filter(|p| !p.gone);
+        let waits = f.handle().and_then(|file| {
+            let from = match held {
+                Some(p) if p.goes_on(f.inode, &head_of(file, f.len)?, f.len) => p.offset,
+                _ => 0,
+            };
+            whole_line_from(file, from)
+        });
+        match waits {
+            Ok(true) => {
+                waiting = true;
+                break;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                let why = format!("{} in the event level's log: {e}", f.name);
+                return Ok(Source::Failed(why));
+            }
+        }
+    }
+    let times: Vec<i64> = opened.files.iter().map(|f| f.mtime.0).collect();
+    let (state, said, _) = judge(
+        &opened.dir,
+        opened.installed_at,
+        &times,
+        now,
+        &Awake::read(conn)?,
+    );
+    let collects = opened.collects.create_rename().is_ok();
+    let kinds = opened.collects.0.map(|r| r.map_err(|n| n.reason()));
+    Ok(Source::Read(Box::new(Looked {
+        state,
+        said: said.map(|(by, text)| (by, crate::secrets::Text::source(&text))),
+        written: times.iter().copied().max(),
+        collects,
+        kinds,
+        waiting,
+        foreign: opened.foreign,
+    })))
+}

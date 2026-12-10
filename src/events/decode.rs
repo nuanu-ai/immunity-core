@@ -1,0 +1,703 @@
+//! The decoder of one line of the log, and the instant an event's time names.
+
+use super::types::{FileEvent, Identity, ProcessStart, Users, Who};
+use super::{FILE_KINDS, IDENTITY, Keeps, SCHEMA_VERSIONS, SCRIPT, SIGNATURE};
+use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use std::borrow::Cow;
+
+/// One line of the log, as read.
+#[derive(Debug, PartialEq)]
+pub enum Line {
+    /// An `exec` message: its sequence number, its message version, and the start.
+    Exec {
+        seq: u64,
+        version: Option<u64>,
+        start: Box<ProcessStart>,
+    },
+    /// A file event: its kind by its place in `FILE_KINDS`, its sequence number when the line
+    /// has one, and the event, or `None` when the filter or this reader could not make it out.
+    File {
+        kind: usize,
+        seq: Option<u64>,
+        event: Option<Box<FileEvent>>,
+    },
+    /// A message of another kind.
+    Other,
+    /// Not a JSON object.
+    Unreadable,
+    /// The filter's marker, `{"unreadable":true}`: a message of eslogger it could not read or
+    /// shape (`scripts/event-level/filter.jq`). Counted as a line that could not be read, and
+    /// the number it took in eslogger's numbering is not counted as lost by the kernel.
+    Marker,
+}
+
+/// Reads one line. `Err` says the format changed: a message without a field this reader
+/// needs, or with a `schema_version` it does not know. That fails the reading.
+pub fn line(bytes: &[u8]) -> Result<Line, String> {
+    let Ok(m) = serde_json::from_slice::<RawLine>(bytes) else {
+        return Ok(Line::Unreadable);
+    };
+    if m.unreadable == Some(true) && m.event.is_none() {
+        return Ok(Line::Marker);
+    }
+    let changed = |what: &str| {
+        format!("a message without {what}: the format of eslogger or of its filter has changed")
+    };
+    let schema = m.schema_version.ok_or_else(|| changed("schema_version"))?;
+    if !SCHEMA_VERSIONS.contains(&schema) {
+        return Err(format!(
+            "eslogger writes schema_version {schema}, which this version does not read"
+        ));
+    }
+    let mut event = m.event.flatten().ok_or_else(|| changed("an event"))?;
+    // A file event without its number is not made out: what was lost around it could not be
+    // counted.
+    if let Some(kind) = event.files.iter().position(Option::is_some) {
+        let seq = m.seq_num;
+        let raw = event.files[kind].take().flatten();
+        return Ok(Line::File {
+            kind,
+            seq,
+            event: seq
+                .and_then(|_| file(m.time, m.process, raw?, FILE_KINDS[kind]))
+                .map(Box::new),
+        });
+    }
+    let Some(exec) = event.exec else {
+        return Ok(Line::Other);
+    };
+    let seq = m.seq_num.ok_or_else(|| changed("seq_num"))?;
+    let start = start(m.time, m.process, exec).map_err(changed)?;
+    Ok(Line::Exec {
+        seq,
+        version: m.version,
+        start: Box::new(start),
+    })
+}
+
+/// The file event a `create`, `rename`, `deleteextattr` or `gatekeeper_user_override` line
+/// describes, as the filter writes it, or `None` when a part it needs is missing or is not an
+/// absolute path: the filter writes such a line for an event whose shape it did not know.
+fn file(
+    time: Option<String>,
+    process: Option<RawProcess>,
+    e: RawFile,
+    action: &'static str,
+) -> Option<FileEvent> {
+    let path = |s: Option<String>| s.filter(|p| p.starts_with('/'));
+    let process = process?;
+    let (file_path, source, attribute) = match action {
+        "create" => (path(e.destination)?, None, None),
+        "rename" => (path(e.destination)?, Some(path(e.source)?), None),
+        "deleteextattr" => (
+            path(e.target)?,
+            None,
+            Some(e.extattr.filter(|a| !a.is_empty())?),
+        ),
+        "gatekeeper_user_override" => (path(e.file)?, None, None),
+        _ => return None,
+    };
+    Some(FileEvent {
+        timestamp: time?,
+        action,
+        path: file_path,
+        source,
+        attribute,
+        executable: path(process.executable)?,
+        instigator: process.audit_token.into_identity(process.start_time),
+        signing_id: process.signing_id,
+        team_id: process.team_id,
+        platform_binary: process.is_platform_binary,
+        codesigning_flags: process.codesigning_flags,
+        kept: kept(&[
+            (process.has_start_time, IDENTITY),
+            (process.has_signing_id, SIGNATURE),
+        ]),
+    })
+}
+
+/// Which of `KEEPS` a line's collector kept, from the keys the line holds: the filter that keeps
+/// one writes its key on every line, null when eslogger gave nothing, and an earlier filter
+/// never writes it.
+fn kept(marks: &[(bool, Keeps)]) -> Keeps {
+    marks
+        .iter()
+        .filter(|(has, _)| *has)
+        .fold(0, |kept, (_, k)| kept | k)
+}
+
+/// Which of `KEEPS` a program start gives a value for, by the keys that mark them (`MARKS`).
+pub(super) fn filled_start(s: &ProcessStart) -> Keeps {
+    kept(&[
+        (s.who.started.is_some(), IDENTITY),
+        (s.who.script.is_some(), SCRIPT),
+        (s.who.codesigning_flags.is_some(), SIGNATURE),
+    ])
+}
+
+/// Which of `KEEPS` a file event gives a value for, by the keys that mark them (`MARKS`).
+pub(super) fn filled_file(f: &FileEvent) -> Keeps {
+    kept(&[
+        (f.instigator.started.is_some(), IDENTITY),
+        (f.signing_id.is_some(), SIGNATURE),
+    ])
+}
+
+/// When a line happened, in seconds, as its time gives it, or else `now`.
+pub(super) fn second_of(timestamp: &str, now: i64) -> i64 {
+    instant(timestamp).map_or(now, |(secs, _)| secs)
+}
+
+/// The program start an `exec` message describes, or the name of a field it needs and lacks.
+fn start(
+    time: Option<String>,
+    instigator: Option<RawProcess>,
+    exec: Option<RawExec>,
+) -> Result<ProcessStart, &'static str> {
+    const ARGS: &str = "event.exec.args";
+    const TOKEN: &str = "event.exec.target.audit_token";
+    let exec = exec.ok_or("event.exec.target")?;
+    let target = exec.target.ok_or("event.exec.target")?.ok_or(TOKEN)?;
+    let pid = target.audit_token.pid.ok_or(TOKEN)?;
+    let instigator = instigator.unwrap_or_default();
+    let (user_id, users) = target.audit_token.users();
+    Ok(ProcessStart {
+        timestamp: time.ok_or("time")?,
+        executable: target
+            .executable
+            .ok_or("event.exec.target.executable.path")?,
+        args: exec.args.ok_or(ARGS)?,
+        parent_executable: instigator.executable,
+        working_directory: exec.cwd,
+        pid,
+        parent_pid: target.ppid,
+        user_id,
+        signing_id: target.signing_id,
+        team_id: target.team_id,
+        platform_binary: target.is_platform_binary,
+        who: Box::new(Who {
+            pid_version: target.audit_token.pid_version,
+            started: target.start_time,
+            parent: target.parent_audit_token.pid_identity(),
+            instigator: instigator.audit_token.into_identity(instigator.start_time),
+            script: exec.script,
+            codesigning_flags: target.codesigning_flags,
+            instigator_codesigning_flags: instigator.codesigning_flags,
+            instigator_signing_id: instigator.signing_id,
+            instigator_team_id: instigator.team_id,
+            instigator_platform_binary: instigator.is_platform_binary,
+            users,
+            responsible: target.responsible_audit_token.pid_identity(),
+            process_group: target.group_id,
+        }),
+        kept: kept(&[
+            (target.has_start_time, IDENTITY),
+            (exec.has_script, SCRIPT),
+            (target.has_codesigning_flags, SIGNATURE),
+        ]),
+        parent_seen: None,
+        responsible_program: None,
+    })
+}
+
+/// A JSON object key, borrowed from the input slice whenever it contains no escape sequences.
+struct JsonKey<'de>(Cow<'de, str>);
+
+impl<'de> Deserialize<'de> for JsonKey<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = JsonKey<'de>;
+            #[allow(clippy::unit_arg)]
+            fn expecting(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                Ok(Default::default())
+            }
+            fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(JsonKey(Cow::Borrowed(v)))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(JsonKey(Cow::Owned(v.to_owned())))
+            }
+        }
+        d.deserialize_str(V)
+    }
+}
+
+/// Reads one JSON kind into `Out`, skipping any other valid JSON value as `Out::default()` so a
+/// mismatched type on a field leaves it absent instead of making the line `Line::Unreadable`.
+trait JsonKind<'de>: Sized {
+    type Out: Default;
+    fn bool(self, _: bool) -> Self::Out {
+        Default::default()
+    }
+    fn i64(self, _: i64) -> Self::Out {
+        Default::default()
+    }
+    fn u64(self, _: u64) -> Self::Out {
+        Default::default()
+    }
+    fn str(self, _: &str) -> Self::Out {
+        Default::default()
+    }
+    fn seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Out, A::Error> {
+        while seq.next_element::<SkipJson>()?.is_some() {}
+        Ok(Default::default())
+    }
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        while map.next_entry::<SkipJson, SkipJson>()?.is_some() {}
+        Ok(Default::default())
+    }
+}
+
+/// Validates and discards a JSON value through `deserialize_any` (rather than `IgnoredAny`'s raw
+/// skip path) so lone UTF-16 surrogates, out-of-range floats and excess nesting return `Unreadable`
+/// just as `serde_json::Value` did, with zero heap allocations.
+#[derive(Default)]
+struct SkipJson;
+impl<'de> JsonKind<'de> for SkipJson {
+    type Out = ();
+}
+impl<'de> Deserialize<'de> for SkipJson {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Forgiving(SkipJson).deserialize(d).map(|()| SkipJson)
+    }
+}
+
+struct Forgiving<K>(K);
+
+impl<'de, K: JsonKind<'de>> Visitor<'de> for Forgiving<K> {
+    type Value = K::Out;
+    #[allow(clippy::unit_arg)]
+    fn expecting(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(Default::default())
+    }
+    fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+        Ok(self.0.bool(v))
+    }
+    fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+        Ok(self.0.i64(v))
+    }
+    fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(self.0.u64(v))
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(Default::default())
+    }
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(self.0.str(v))
+    }
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(Default::default())
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        self.0.seq(seq)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        self.0.map(map)
+    }
+}
+
+impl<'de, K: JsonKind<'de>> DeserializeSeed<'de> for Forgiving<K> {
+    type Value = K::Out;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+struct OptStr;
+impl<'de> JsonKind<'de> for OptStr {
+    type Out = Option<String>;
+    fn str(self, v: &str) -> Self::Out {
+        Some(v.to_owned())
+    }
+}
+
+struct OptBool;
+impl<'de> JsonKind<'de> for OptBool {
+    type Out = Option<bool>;
+    fn bool(self, v: bool) -> Self::Out {
+        Some(v)
+    }
+}
+
+struct OptU64;
+impl<'de> JsonKind<'de> for OptU64 {
+    type Out = Option<u64>;
+    fn u64(self, v: u64) -> Self::Out {
+        Some(v)
+    }
+}
+
+struct OptI64;
+impl<'de> JsonKind<'de> for OptI64 {
+    type Out = Option<i64>;
+    fn i64(self, v: i64) -> Self::Out {
+        Some(v)
+    }
+    fn u64(self, v: u64) -> Self::Out {
+        i64::try_from(v).ok()
+    }
+}
+
+/// An object carrying a string `"path"` field (such as `executable`, `cwd` or `script`).
+struct PathField;
+impl<'de> JsonKind<'de> for PathField {
+    type Out = Option<String>;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut path = None;
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            if k.0 == "path" {
+                path = map.next_value_seed(Forgiving(OptStr))?;
+            } else {
+                map.next_value::<SkipJson>()?;
+            }
+        }
+        Ok(path)
+    }
+}
+
+/// An array of strings (`event.exec.args`); any non-string element makes the whole list absent.
+struct OptArgs;
+impl<'de> JsonKind<'de> for OptArgs {
+    type Out = Option<Vec<String>>;
+    fn seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Out, A::Error> {
+        let mut args = Some(Vec::new());
+        while let Some(a) = seq.next_element_seed(Forgiving(OptStr))? {
+            match (&mut args, a) {
+                (Some(list), Some(s)) => list.push(s),
+                _ => args = None,
+            }
+        }
+        Ok(args)
+    }
+}
+
+/// The fields this reader takes from an audit token, parsed from either the named-field object or
+/// the eight words of `audit_token_t` (auid, euid, egid, ruid, rgid, pid, asid, pidversion).
+/// Mullvad's parser accepts both the same way.
+#[derive(Clone, Copy, Default)]
+struct RawToken {
+    pid: Option<i64>,
+    euid: Option<i64>,
+    ruid: Option<i64>,
+    egid: Option<i64>,
+    rgid: Option<i64>,
+    pid_version: Option<i64>,
+}
+
+impl RawToken {
+    fn into_identity(self, started: Option<String>) -> Identity {
+        let (user_id, users) = self.users();
+        Identity {
+            pid: self.pid,
+            pid_version: self.pid_version,
+            started,
+            user_id,
+            users,
+        }
+    }
+
+    fn pid_identity(self) -> Identity {
+        Identity {
+            pid: self.pid,
+            pid_version: self.pid_version,
+            ..Identity::default()
+        }
+    }
+
+    fn users(&self) -> (Option<i64>, Users) {
+        (
+            self.euid,
+            Users {
+                real_user_id: self.ruid,
+                group_id: self.egid,
+                real_group_id: self.rgid,
+            },
+        )
+    }
+}
+
+struct OptToken;
+impl<'de> JsonKind<'de> for OptToken {
+    type Out = RawToken;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut t = RawToken::default();
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            match k.0.as_ref() {
+                "pid" => t.pid = map.next_value_seed(Forgiving(OptI64))?,
+                "euid" => t.euid = map.next_value_seed(Forgiving(OptI64))?,
+                "ruid" => t.ruid = map.next_value_seed(Forgiving(OptI64))?,
+                "egid" => t.egid = map.next_value_seed(Forgiving(OptI64))?,
+                "rgid" => t.rgid = map.next_value_seed(Forgiving(OptI64))?,
+                "pidversion" => t.pid_version = map.next_value_seed(Forgiving(OptI64))?,
+                _ => {
+                    map.next_value::<SkipJson>()?;
+                }
+            }
+        }
+        Ok(t)
+    }
+    fn seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Out, A::Error> {
+        let mut words = [None; 8];
+        let mut len = 0usize;
+        while let Some(v) = seq.next_element_seed(Forgiving(OptI64))? {
+            if let Some(slot) = words.get_mut(len) {
+                *slot = v;
+            }
+            len += 1;
+        }
+        if len != 8 {
+            return Ok(RawToken::default());
+        }
+        Ok(RawToken {
+            euid: words[1],
+            egid: words[2],
+            ruid: words[3],
+            rgid: words[4],
+            pid: words[5],
+            pid_version: words[7],
+        })
+    }
+}
+
+#[derive(Default)]
+struct RawFile {
+    destination: Option<String>,
+    source: Option<String>,
+    target: Option<String>,
+    extattr: Option<String>,
+    file: Option<String>,
+}
+
+struct OptFile;
+impl<'de> JsonKind<'de> for OptFile {
+    type Out = Option<RawFile>;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut f = RawFile::default();
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            match k.0.as_ref() {
+                "destination" => f.destination = map.next_value_seed(Forgiving(OptStr))?,
+                "source" => f.source = map.next_value_seed(Forgiving(OptStr))?,
+                "target" => f.target = map.next_value_seed(Forgiving(OptStr))?,
+                "extattr" => f.extattr = map.next_value_seed(Forgiving(OptStr))?,
+                "file" => f.file = map.next_value_seed(Forgiving(OptStr))?,
+                _ => {
+                    map.next_value::<SkipJson>()?;
+                }
+            }
+        }
+        Ok(Some(f))
+    }
+}
+
+#[derive(Default)]
+struct RawProcess {
+    executable: Option<String>,
+    audit_token: RawToken,
+    parent_audit_token: RawToken,
+    responsible_audit_token: RawToken,
+    ppid: Option<i64>,
+    group_id: Option<i64>,
+    signing_id: Option<String>,
+    team_id: Option<String>,
+    is_platform_binary: Option<bool>,
+    codesigning_flags: Option<i64>,
+    start_time: Option<String>,
+    has_start_time: bool,
+    has_signing_id: bool,
+    has_codesigning_flags: bool,
+}
+
+struct OptProcess;
+impl<'de> JsonKind<'de> for OptProcess {
+    type Out = Option<RawProcess>;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut p = RawProcess::default();
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            match k.0.as_ref() {
+                "executable" => p.executable = map.next_value_seed(Forgiving(PathField))?,
+                "audit_token" => p.audit_token = map.next_value_seed(Forgiving(OptToken))?,
+                "parent_audit_token" => {
+                    p.parent_audit_token = map.next_value_seed(Forgiving(OptToken))?;
+                }
+                "responsible_audit_token" => {
+                    p.responsible_audit_token = map.next_value_seed(Forgiving(OptToken))?;
+                }
+                "ppid" => p.ppid = map.next_value_seed(Forgiving(OptI64))?,
+                "group_id" => p.group_id = map.next_value_seed(Forgiving(OptI64))?,
+                "signing_id" => {
+                    p.has_signing_id = true;
+                    p.signing_id = map.next_value_seed(Forgiving(OptStr))?;
+                }
+                "team_id" => p.team_id = map.next_value_seed(Forgiving(OptStr))?,
+                "is_platform_binary" => {
+                    p.is_platform_binary = map.next_value_seed(Forgiving(OptBool))?;
+                }
+                "codesigning_flags" => {
+                    p.has_codesigning_flags = true;
+                    p.codesigning_flags = map.next_value_seed(Forgiving(OptI64))?;
+                }
+                "start_time" => {
+                    p.has_start_time = true;
+                    p.start_time = map.next_value_seed(Forgiving(OptStr))?;
+                }
+                _ => {
+                    map.next_value::<SkipJson>()?;
+                }
+            }
+        }
+        Ok(Some(p))
+    }
+}
+
+#[derive(Default)]
+struct RawExec {
+    target: Option<Option<RawProcess>>,
+    args: Option<Vec<String>>,
+    cwd: Option<String>,
+    has_script: bool,
+    script: Option<String>,
+}
+
+struct OptExec;
+impl<'de> JsonKind<'de> for OptExec {
+    type Out = Option<RawExec>;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut e = RawExec::default();
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            match k.0.as_ref() {
+                "target" => e.target = Some(map.next_value_seed(Forgiving(OptProcess))?),
+                "args" => e.args = map.next_value_seed(Forgiving(OptArgs))?,
+                "cwd" => e.cwd = map.next_value_seed(Forgiving(PathField))?,
+                "script" => {
+                    e.has_script = true;
+                    e.script = map.next_value_seed(Forgiving(PathField))?;
+                }
+                _ => {
+                    map.next_value::<SkipJson>()?;
+                }
+            }
+        }
+        Ok(Some(e))
+    }
+}
+
+#[derive(Default)]
+struct RawEvent {
+    files: [Option<Option<RawFile>>; FILE_KINDS.len()],
+    exec: Option<Option<RawExec>>,
+}
+
+struct OptEvent;
+impl<'de> JsonKind<'de> for OptEvent {
+    type Out = Option<RawEvent>;
+    fn map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Out, A::Error> {
+        let mut e = RawEvent::default();
+        while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+            match k.0.as_ref() {
+                "create" => e.files[0] = Some(map.next_value_seed(Forgiving(OptFile))?),
+                "rename" => e.files[1] = Some(map.next_value_seed(Forgiving(OptFile))?),
+                "deleteextattr" => e.files[2] = Some(map.next_value_seed(Forgiving(OptFile))?),
+                "gatekeeper_user_override" => {
+                    e.files[3] = Some(map.next_value_seed(Forgiving(OptFile))?)
+                }
+                "exec" => e.exec = Some(map.next_value_seed(Forgiving(OptExec))?),
+                _ => {
+                    map.next_value::<SkipJson>()?;
+                }
+            }
+        }
+        Ok(Some(e))
+    }
+}
+
+#[derive(Default)]
+struct RawLine {
+    unreadable: Option<bool>,
+    schema_version: Option<u64>,
+    seq_num: Option<u64>,
+    version: Option<u64>,
+    time: Option<String>,
+    event: Option<Option<RawEvent>>,
+    process: Option<RawProcess>,
+}
+
+impl<'de> Deserialize<'de> for RawLine {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = RawLine;
+            #[allow(clippy::unit_arg)]
+            fn expecting(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                Ok(Default::default())
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut line = RawLine::default();
+                while let Some(k) = map.next_key::<JsonKey<'de>>()? {
+                    match k.0.as_ref() {
+                        "unreadable" => {
+                            line.unreadable = map.next_value_seed(Forgiving(OptBool))?;
+                        }
+                        "schema_version" => {
+                            line.schema_version = map.next_value_seed(Forgiving(OptU64))?;
+                        }
+                        "seq_num" => line.seq_num = map.next_value_seed(Forgiving(OptU64))?,
+                        "version" => line.version = map.next_value_seed(Forgiving(OptU64))?,
+                        "time" => line.time = map.next_value_seed(Forgiving(OptStr))?,
+                        "event" => line.event = Some(map.next_value_seed(Forgiving(OptEvent))?),
+                        "process" => line.process = map.next_value_seed(Forgiving(OptProcess))?,
+                        _ => {
+                            map.next_value::<SkipJson>()?;
+                        }
+                    }
+                }
+                Ok(line)
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+/// The time eslogger gives an event, RFC 3339 in UTC as it writes it
+/// (`2026-10-04T00:00:02.000002Z`), as seconds since the epoch and the nanoseconds within the
+/// second; `None` for any other form. The date and time are read by the C library's
+/// `strptime(3)` and `timegm(3)`, which macOS ships; the fraction, up to nine digits, is ours.
+pub fn instant(text: &str) -> Option<(i64, u32)> {
+    let (whole, rest) = text.split_at_checked(19)?;
+    let nanos = match rest.strip_suffix('Z')? {
+        "" => 0,
+        fraction => {
+            let digits = fraction.strip_prefix('.')?;
+            if digits.is_empty() || digits.len() > 9 || !digits.bytes().all(|c| c.is_ascii_digit())
+            {
+                return None;
+            }
+            digits.parse::<u32>().ok()? * 10u32.pow(9 - digits.len() as u32)
+        }
+    };
+    let key: [u8; 19] = whole.as_bytes().try_into().ok()?;
+    thread_local! {
+        static LAST: std::cell::Cell<Option<([u8; 19], i64)>> =
+            const { std::cell::Cell::new(None) };
+    }
+    if let Some((prev, secs)) = LAST.get()
+        && prev == key
+    {
+        return Some((secs, nanos));
+    }
+    let mut buf = [0u8; 20];
+    buf[..19].copy_from_slice(&key);
+    // SAFETY: `tm` is a plain C structure that strptime fills; `buf` ends in NUL at index 19 and
+    // outlives the calls; strptime returns NULL or a pointer into `buf`.
+    let secs = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        let start = buf.as_ptr().cast::<libc::c_char>();
+        let end = libc::strptime(start, c"%Y-%m-%dT%H:%M:%S".as_ptr(), &mut tm);
+        if end.cast_const() != start.add(19) {
+            return None;
+        }
+        libc::timegm(&mut tm)
+    };
+    LAST.set(Some((key, secs)));
+    Some((secs, nanos))
+}
