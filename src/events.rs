@@ -1524,8 +1524,11 @@ impl FileTally {
 #[derive(Clone, Debug, Default)]
 pub struct Matched {
     pub rules: BTreeMap<&'static str, Hits>,
-    /// Every match, line by line, and on one line in the order the rules are shipped.
+    /// Every match and every start a rule could not judge, line by line, and on one line in the
+    /// order the rules are shipped.
     pub order: Vec<Judged>,
+    /// Entries in `order` that matched a rule (`not_judged` is `None`), leaving out rows not judged.
+    matches: usize,
     /// Bytes kept by the rows in `order`, charged against `BATCH_BUDGET` beside the lines read.
     bytes: u64,
 }
@@ -1678,6 +1681,9 @@ impl Matched {
                     steps: steps.clone(),
                 });
             }
+            if not_judged.is_none() {
+                self.matches += 1;
+            }
             let row = Judged {
                 at: at.clone(),
                 line: line.to_string(),
@@ -1712,6 +1718,9 @@ impl Matched {
             let keep = j.at.file != name;
             if !keep {
                 self.bytes = self.bytes.saturating_sub(j.charge());
+                if j.not_judged.is_none() {
+                    self.matches = self.matches.saturating_sub(1);
+                }
             }
             keep
         });
@@ -1926,8 +1935,8 @@ pub struct Reader {
 }
 
 /// What a reader wrote, for the caller: the state, the reason when it failed, how many program
-/// starts and matches it took, how many findings the rules opened, and whether it had read every
-/// whole line it listed.
+/// starts and matches (leaving out rows a rule could not judge) it took, how many findings the
+/// rules opened, and whether it had read every whole line it listed.
 #[derive(Debug, Default)]
 pub struct Outcome {
     pub state: &'static str,
@@ -2016,9 +2025,9 @@ impl Reader {
         self.batch.owed() || matches!(self.found, Found::Failed(..))
     }
 
-    /// The matches read since the last write.
+    /// The matches read since the last write, leaving out rows a rule could not judge.
     pub fn matched(&self) -> usize {
-        self.batch.matched.order.len()
+        self.batch.matched.matches
     }
 
     /// Whole lines were left that the budget of the latest read did not take.
@@ -2450,8 +2459,8 @@ impl Reader {
                     }
                     out.opened = record(tx, &at, &b.matched, &files)?;
                     out.starts = b.tally.starts;
-                    // Every row of the record, the starts not judged among them: a change of the answer.
-                    out.matches = b.matched.order.len();
+                    // Matches only, leaving out rows a rule could not judge.
+                    out.matches = b.matched.matches;
                 }
                 WriteMode::Piece(d) | WriteMode::Finish(d) => {
                     d.removed_seq = d.removed_seq.max(removed);
@@ -3063,7 +3072,7 @@ impl Drain {
         self.last_run = left.last_run;
         self.version = b.version.or(self.version);
         self.counted.clone_from(&left.counted);
-        self.matches += b.matched.order.len();
+        self.matches += b.matched.matches;
         for (id, hits) in b.matched.rules {
             let entry = self.rules.entry(id).or_insert(Hits {
                 meta: hits.meta,

@@ -10,12 +10,14 @@
 //! Each whole line is parsed once and every rule of its kind evaluated on it (`events::Reader`).
 //!
 //! What it read is written in one transaction (`events::Reader::write`): a row of the record for
-//! every match, how far the log was read, the counts, and for a rule that raises a finding, the
-//! finding with its evidence and journal entry. A match is written at once, and under matches
-//! that keep coming, writes are grouped by `GROUP`. With no match, how far it read is written
-//! about once a second (`IDLE`), and nothing is written while nothing is read. Every
-//! `--events-every` the write also concludes: the level's state, what the collector said,
-//! whether file events are collected, and the coverage.
+//! every match and every start a rule could not judge, how far the log was read, the counts, and
+//! for a rule that raises a finding, the finding with its evidence and journal entry. A match is
+//! written at once, and under matches that keep coming, writes are grouped by `GROUP` (50 ms). A
+//! start a rule could not judge does not trigger that write: it goes with the next write and at
+//! the latest about once a second (`IDLE`), with how far the log was read when nothing matched,
+//! and nothing is written while nothing is read. Every `--events-every` the write also
+//! concludes: the level's state, what the collector said, whether file events are collected, and
+//! the coverage.
 //!
 //! Each write takes the run lock, as every writer of the store does, and opens the store under
 //! it, so nothing is written outside the run lock and a store put in place of another under it
@@ -57,12 +59,13 @@ pub const TICK: Duration = Duration::from_secs(1);
 /// can be trimmed before a waiting evaluator reads it; the core counts that as a loss.
 const RETRY_MAX: Duration = Duration::from_secs(60);
 /// How long matches that keep coming are gathered before they are written. The first match of a
-/// quiet spell is written at once. Measured on the prototype of this design with 3,000 lines a
-/// second of which 100 matched: a line known 0.19 ms after it was written at the median and
-/// 2.4 ms at the 95th percentile, and the writes took 0.6% of a core.
-const GROUP: Duration = Duration::from_millis(5);
-/// How long lines that matched nothing wait before how far they were read is written: an idle
-/// Mac is not made to write at every line.
+/// quiet spell is written at once. A match that follows another within 50 ms is known up to 50 ms
+/// later, in return for at most about 20 writes a second while matches keep coming. Measured on
+/// the stand, a write costs about 2 ms (two opens of the store with their checks, the commit and
+/// the close); at 5 ms, 500 matches a second made the evaluator commit about 100 times a second.
+const GROUP: Duration = Duration::from_millis(50);
+/// How long lines that matched nothing, or rows a rule could not judge, wait before they are
+/// written: an idle Mac is not made to write at every line.
 const IDLE: Duration = Duration::from_secs(1);
 /// How long a write waits for SQLite's write lock under the run lock, before it lets go of the
 /// run lock for as long again and tries anew. No writer of Immunity Core holds the store without
@@ -106,6 +109,12 @@ struct Shared {
     started: Instant,
     #[cfg(test)]
     attempts: AtomicU64,
+    #[cfg(test)]
+    turns: AtomicU64,
+    /// Writes attempted while a match waited and its group had ended, for the tests. A write
+    /// with this false is the idle one or a conclusion.
+    #[cfg(test)]
+    for_a_match: AtomicU64,
 }
 
 impl Shared {
@@ -179,6 +188,17 @@ impl Evaluator {
         every: Duration,
         tell: impl Fn(Said) -> bool + Send + 'static,
     ) -> std::io::Result<Evaluator> {
+        Evaluator::start_with(store, store_id, root, every, GROUP, tell)
+    }
+
+    fn start_with(
+        store: PathBuf,
+        store_id: String,
+        root: PathBuf,
+        every: Duration,
+        group: Duration,
+        tell: impl Fn(Said) -> bool + Send + 'static,
+    ) -> std::io::Result<Evaluator> {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             stopping: Mutex::new(false),
@@ -190,6 +210,10 @@ impl Evaluator {
             started: Instant::now(),
             #[cfg(test)]
             attempts: AtomicU64::new(0),
+            #[cfg(test)]
+            turns: AtomicU64::new(0),
+            #[cfg(test)]
+            for_a_match: AtomicU64::new(0),
         });
         let theirs = shared.clone();
         let mut bytes = [0u8; 8];
@@ -199,7 +223,7 @@ impl Evaluator {
         let id = (u64::from_ne_bytes(bytes) >> 1) as i64;
         let handle = std::thread::Builder::new()
             .name("evaluator".into())
-            .spawn(move || run(&store, &store_id, &root, every, id, &theirs, &tell))?;
+            .spawn(move || run(&store, &store_id, &root, every, group, id, &theirs, &tell))?;
         Ok(Evaluator {
             handle: Some(handle),
             shared,
@@ -258,11 +282,13 @@ impl Drop for Evaluator {
 }
 
 /// The evaluator's loop, until it is asked to stop or `tell` says nobody listens.
+#[allow(clippy::too_many_arguments)]
 fn run(
     store: &Path,
     store_id: &str,
     root: &Path,
     every: Duration,
+    group: Duration,
     id: i64,
     shared: &Shared,
     tell: &dyn Fn(Said) -> bool,
@@ -323,11 +349,16 @@ fn run(
         // A pass concludes once it reached the end of the log: one that stopped at its budget
         // writes what it read and reads on, and concludes when it is through.
         let conclude = due && !reader.more();
-        let matched = reader.matched() > 0 && last_match.is_none_or(|t| t.elapsed() >= GROUP);
+        let matched = reader.matched() > 0 && last_match.is_none_or(|t| t.elapsed() >= group);
         let idle = reader.owed() && (last_write.elapsed() >= IDLE || reader.more());
         if (matched || idle || conclude) && !reader.holds_back() {
             #[cfg(test)]
-            shared.attempts.fetch_add(1, Ordering::SeqCst);
+            {
+                shared.attempts.fetch_add(1, Ordering::SeqCst);
+                if matched {
+                    shared.for_a_match.fetch_add(1, Ordering::SeqCst);
+                }
+            }
             let wrote = write(store, store_id, &mut reader, now, &run_id, conclude, shared);
             let (out, level) = match wrote {
                 Ok(Some(written)) => {
@@ -395,7 +426,7 @@ fn run(
         // Wake for the group of matches, the idle write or the conclusion, whichever is first.
         let mut wait = TICK;
         if reader.matched() > 0 {
-            wait = wait.min(GROUP.saturating_sub(last_match.map_or(GROUP, |t| t.elapsed())));
+            wait = wait.min(group.saturating_sub(last_match.map_or(group, |t| t.elapsed())));
         }
         if reader.owed() {
             wait = wait.min(IDLE.saturating_sub(last_write.elapsed()));
@@ -403,6 +434,8 @@ fn run(
         if let Some(t) = last_conclusion {
             wait = wait.min(every.saturating_sub(t.elapsed()));
         }
+        #[cfg(test)]
+        shared.turns.fetch_add(1, Ordering::SeqCst);
         match kq.wait(wait) {
             Woken::Nothing => look |= reader.matched() == 0 && !reader.owed(),
             Woken::File => {}
@@ -657,6 +690,9 @@ mod tests {
     /// launchd, by its token: a start without a parent token leaves a sequence keyed by the parent
     /// not judged, which would be a row of its own.
     const HIGH: &str = r#"{"schema_version":1,"version":7,"seq_num":1,"global_seq_num":1,"time":"2026-10-04T00:00:02.000002Z","process":{"executable":{"path":"/bin/zsh"}},"event":{"exec":{"args":["grep","-r","password","."],"cwd":{"path":"/Users/example"},"target":{"executable":{"path":"/usr/bin/grep"},"audit_token":{"pid":402,"euid":501},"parent_audit_token":{"pid":1,"pidversion":1},"ppid":1,"signing_id":"com.apple.grep","team_id":null,"is_platform_binary":true}}}}"#;
+    /// A program start whose parent is not in the log: rules that read the parent cannot judge it,
+    /// leaving rows with `not_judged` set and matching no rule.
+    const NOT_JUDGED: &str = r#"{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":1,"time":"2026-10-04T00:00:02.000002Z","process":{"executable":{"path":"/bin/zsh"},"audit_token":{"pid":402,"euid":501,"pidversion":9402},"start_time":"2026-10-04T00:00:01.900000Z"},"event":{"exec":{"args":["true"],"cwd":{"path":"/Users/example"},"target":{"executable":{"path":"/usr/bin/true"},"audit_token":{"pid":402,"euid":501,"pidversion":9403},"start_time":"2026-10-04T00:00:01.900000Z","parent_audit_token":{"pid":300,"euid":501,"pidversion":9000},"ppid":300,"signing_id":"com.apple.true","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385}}}}"#;
     const NAME: &str = "exec-20261004T000013-20261004T000000.jsonl";
 
     /// A store that knows its Mac, and a system root with the collector installed and an empty
@@ -691,18 +727,64 @@ mod tests {
             .unwrap()
     }
 
+    fn match_rows(store: &Path) -> i64 {
+        let conn = store::open_read_only(store).unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM rule_line WHERE not_judged IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    fn not_judged_rows(store: &Path) -> i64 {
+        let conn = store::open_read_only(store).unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM rule_line WHERE not_judged IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    fn with_seq(line: &str, seq: u64) -> String {
+        line.replace("_num\":1,", &format!("_num\":{seq},"))
+    }
+
+    fn wait_turn(e: &Evaluator, after: u64) {
+        let t = Instant::now();
+        while e.shared.turns.load(Ordering::SeqCst) <= after {
+            assert!(
+                t.elapsed() < TICK / 2,
+                "evaluator did not finish a turn after {:?}",
+                t.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn store_id_of(store: &Path) -> String {
         store::id(&store::open_read_only(store).unwrap()).unwrap()
     }
 
     /// Starts an evaluator and waits for it to say it caught up.
     fn started(store: &Path, root: &Path) -> (Evaluator, mpsc::Receiver<Said>) {
+        started_with_group(store, root, GROUP)
+    }
+
+    /// Starts an evaluator with a chosen match-grouping window and waits for it to catch up.
+    fn started_with_group(
+        store: &Path,
+        root: &Path,
+        group: Duration,
+    ) -> (Evaluator, mpsc::Receiver<Said>) {
         let (tx, rx) = mpsc::channel();
-        let e = Evaluator::start(
+        let e = Evaluator::start_with(
             store.to_path_buf(),
             store_id_of(store),
             root.to_path_buf(),
             Duration::from_secs(10),
+            group,
             move |said| tx.send(said).is_ok(),
         )
         .unwrap();
@@ -1001,6 +1083,8 @@ mod tests {
                 held: AtomicU64::new(0),
                 started,
                 attempts: AtomicU64::new(0),
+                turns: AtomicU64::new(0),
+                for_a_match: AtomicU64::new(0),
             });
             Evaluator {
                 handle: None,
@@ -1276,6 +1360,191 @@ mod tests {
             "stop waited for retry delay: {:?}",
             t.elapsed()
         );
+        drop(dir);
+    }
+
+    #[test]
+    fn a_start_a_rule_could_not_judge_is_written_without_a_write_of_its_own() {
+        // A row for a start a rule could not judge is not a match: it reaches the store with the
+        // idle write, and no write is taken for it as for a match. Counted by the path the write
+        // took: the clock only bounds how long the test waits for the row.
+        let (dir, root, store) = scene("evaluator-not-judged-idle");
+        let (mut e, _rx) = started(&store, &root);
+        let t = Instant::now();
+        append(&root, NOT_JUDGED);
+        while not_judged_rows(&store) == 0 {
+            assert!(
+                t.elapsed() < IDLE * 10,
+                "the row not judged was not written after {:?}",
+                t.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(match_rows(&store), 0);
+        assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 0);
+        e.stop();
+        drop(dir);
+    }
+
+    #[test]
+    fn a_match_is_written_at_once_and_rows_not_judged_that_waited_are_in_the_store_with_it() {
+        // After a quiet spell a match is written at once, whether or not rows not judged wait in
+        // the batch, and once it is in the store so are they.
+        let (dir, root, store) = scene("evaluator-match-with-not-judged");
+        let (mut e, _rx) = started(&store, &root);
+        let base_turns = e.shared.turns.load(Ordering::SeqCst);
+        append(&root, NOT_JUDGED);
+        wait_turn(&e, base_turns);
+        assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 0);
+        let t = Instant::now();
+        append(&root, &with_seq(HIGH, 2));
+        while match_rows(&store) == 0 {
+            assert!(
+                t.elapsed() < TICK / 2,
+                "match was not written at once: {:?}",
+                t.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(not_judged_rows(&store) > 0);
+        assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 1);
+        e.stop();
+        drop(dir);
+    }
+
+    #[test]
+    fn a_stream_of_starts_not_judged_does_not_put_off_a_match() {
+        // Writing a batch of rows not judged must not set `last_match`: a match arriving right
+        // after that write is written at once instead of waiting for `GROUP`.
+        let (dir, root, store) = scene("evaluator-not-judged-no-delay");
+        let (mut e, _rx) = started_with_group(&store, &root, IDLE * 2);
+        for seq in 1..=5 {
+            append(&root, &with_seq(NOT_JUDGED, seq));
+        }
+        // The match is appended as soon as the rows are in the store: the evaluator reads it only
+        // after that write, and well within the idle time, so only the group can hold it.
+        let t_idle = Instant::now();
+        while not_judged_rows(&store) == 0 {
+            assert!(
+                t_idle.elapsed() < IDLE * 10,
+                "not_judged batch was not written after {:?}",
+                t_idle.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(match_rows(&store), 0);
+        assert_eq!(e.shared.for_a_match.load(Ordering::SeqCst), 0);
+        // The idle write of rows not judged just finished; a match arriving now must write at once.
+        let t_match = Instant::now();
+        append(&root, &with_seq(HIGH, 6));
+        while match_rows(&store) == 0 {
+            assert!(
+                t_match.elapsed() < TICK / 2,
+                "match was put off after rows not judged were written: {:?}",
+                t_match.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(match_rows(&store), 1);
+        e.stop();
+        drop(dir);
+    }
+
+    #[test]
+    fn a_match_that_follows_another_inside_the_group_is_written_when_the_group_ends() {
+        // The evaluator wakes for the end of the group: a match read inside it does not wait for
+        // the idle write, a second after the last one.
+        let (dir, root, store) = scene("evaluator-group-end");
+        let (mut e, _rx) = started_with_group(&store, &root, Duration::from_millis(200));
+        append(&root, &with_seq(HIGH, 1));
+        let t = Instant::now();
+        while match_rows(&store) == 0 {
+            assert!(t.elapsed() < TICK / 2, "the first match was not written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let t = Instant::now();
+        append(&root, &with_seq(HIGH, 2));
+        while match_rows(&store) < 2 {
+            assert!(
+                t.elapsed() < Duration::from_millis(700),
+                "the match inside the group waited for the idle write: {:?}",
+                t.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        e.stop();
+        drop(dir);
+    }
+
+    #[test]
+    fn an_evaluator_with_nothing_to_read_sleeps_until_it_is_woken() {
+        // With nothing read and nothing owed it waits for the log or the tick, and does not go
+        // round: an idle Mac spends nothing on it.
+        let (dir, root, store) = scene("evaluator-sleeps");
+        let (mut e, _rx) = started(&store, &root);
+        wait_turn(&e, 0);
+        let before = e.shared.turns.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(300));
+        let went = e.shared.turns.load(Ordering::SeqCst) - before;
+        assert!(went < 10, "the evaluator went round {went} times in 300 ms");
+        e.stop();
+        drop(dir);
+    }
+
+    #[test]
+    fn matches_that_keep_coming_are_grouped_and_written_no_more_often_than_group() {
+        // Under sustained matches, writes happen at most once per `GROUP` (50 ms), gathering
+        // arriving matches into each transaction while losing none.
+        let (dir, root, store) = scene("evaluator-group");
+        let (mut e, _rx) = started(&store, &root);
+        wait_turn(&e, 0);
+        let base = e.shared.attempts.load(Ordering::SeqCst);
+        // First match of a quiet spell writes at once and sets `last_match`.
+        append(&root, &with_seq(HIGH, 1));
+        let t_first = Instant::now();
+        while match_rows(&store) == 0 {
+            assert!(
+                t_first.elapsed() < TICK / 2,
+                "first match was not written at once: {:?}",
+                t_first.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let after_first = e.shared.attempts.load(Ordering::SeqCst);
+        let burst = Instant::now();
+        let mut seq = 2u64;
+        while burst.elapsed() < Duration::from_millis(350) {
+            append(&root, &with_seq(HIGH, seq));
+            append(&root, &with_seq(HIGH, seq + 1));
+            seq += 2;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let elapsed = burst.elapsed();
+        let writes_during = e.shared.attempts.load(Ordering::SeqCst) - after_first;
+        // At 50 ms per group, at most one write per 50 ms of the burst (plus slack for boundaries).
+        let max_at_50ms = elapsed.as_millis() as u64 / 50 + 2;
+        assert!(
+            writes_during <= max_at_50ms,
+            "expected at most {max_at_50ms} writes in {elapsed:?} at 50 ms grouping, got {writes_during}"
+        );
+        let sent = (seq - 1) as i64;
+        let t_flush = Instant::now();
+        while match_rows(&store) < sent {
+            assert!(
+                t_flush.elapsed() < Duration::from_secs(5),
+                "only {}/{sent} matches written after {:?}",
+                match_rows(&store),
+                t_flush.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let total_writes = e.shared.attempts.load(Ordering::SeqCst) - base;
+        assert!(
+            (total_writes as i64) < sent,
+            "expected grouping across {sent} matches, got {total_writes} writes"
+        );
+        assert_eq!(match_rows(&store), sent);
+        e.stop();
         drop(dir);
     }
 }
