@@ -262,7 +262,7 @@ Event-to-field mapping and Elastic translation counts live in [event-level.md](e
 - Secret-redaction gaps: [reference.md](reference.md#secrets-in-what-immunity-core-keeps-and-prints).
 - Operating assumptions: answers hold only when one Mac writes the store, the clock moves forward, only the collector writes logs, only the core writes the store folder, and system developer tools are intact. Planted links or mounts, hand-edited lockfiles or logs, shared or symlinked store folders, listable-but-unsearchable folders, volume-folded names or `/` in a machine name can produce undetected wrong answers.
 - Answers and verdicts are unsigned; any user-level process can edit the store or run `immunity verdict`.
-- Collector files in `src/events.rs` bypass `src/open.rs`, and a folder swapped for a symlink during path resolution is not prevented.
+- Collector files in `src/event_log/files.rs` bypass `src/open.rs`, and a folder swapped for a symlink during path resolution is not prevented.
 - FSEvents matches paths as spelled, so alternate case, Unicode normalization or hard links wait up to a minute for a full rescan; a watched place blocked by a file or dangling link waits for the next periodic look or full check.
 - Baseline marks (`read-before-not-read-now`) compare paths as written: renamed files or new symlink names start unbaselined, and a nested checkout whose `core.hooksPath` points into an outer checkout (or uses `..`) belongs to the outer checkout, so its mark can clear while unread.
 - A startup executable inside the home folder named by its full path is recorded under both its full path and its home-relative id.

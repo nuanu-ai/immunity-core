@@ -11,9 +11,11 @@ use super::evaluate::{Into, Placing, read_file, unwritten};
 #[cfg(test)]
 use super::records::Judged;
 use super::records::{Hits, Matched, Write, insert_order, record, record_evidence, record_rules};
-use super::{
-    BATCH_BUDGET, EVIDENCE, FAILED, FILE_KINDS, FileCollects, HEAD, Key, LOG, LogFile,
-    NOT_INSTALLED, PLIST, REMOVED, collects, list, listed_len, next_of, notes, unread, writing,
+use super::{BATCH_BUDGET, EVIDENCE, FAILED, NOT_INSTALLED};
+use crate::event_log::FILE_KINDS;
+use crate::event_log::files::{
+    FileCollects, HEAD, Key, LOG, LogFile, PLIST, REMOVED, collects, list, listed_len, next_of,
+    notes, unread, writing,
 };
 use crate::sigma::{Meta, Rules};
 use rusqlite::{Connection, Transaction, params};

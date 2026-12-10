@@ -2,13 +2,14 @@
 //! counted, and the walk that builds the memory of processes.
 
 use super::arrivals::Arrivals;
-use super::decode::{Line, filled_file, filled_start, line, second_of};
 use super::reader::{Batch, FileAt};
 use super::records::{LineAt, line_hash};
-use super::types::ProcessStart;
-use super::{
-    At, FILE_KINDS, HEAD, Joined, Keeps, LogFile, Next, head_of, join_line, next_line, next_of,
+use crate::event_log::decode::{Line, filled_file, filled_start, line, second_of};
+use crate::event_log::files::{
+    At, HEAD, Joined, LogFile, Next, head_of, join_line, next_line, next_of,
 };
+use crate::event_log::types::ProcessStart;
+use crate::event_log::{FILE_KINDS, Keeps};
 use crate::sigma::{Judgement, Rules, Subject};
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::MetadataExt;
