@@ -258,6 +258,14 @@ impl Reader {
         self.evaluator = Some(id);
     }
 
+    /// This reader's evaluator is leaving: a write from here on records what was read and leaves
+    /// alone which evaluator wrote last, whether it had reached the end of the log, and when. An
+    /// evaluator on its way out says nothing of how current it is; what the store says of it stays
+    /// what its loop's last write said (`evaluator.rs`).
+    pub fn leaving(&mut self) {
+        self.evaluator = None;
+    }
+
     /// Forgets what was read since the last write and takes the frontier the store holds. The
     /// memory of processes and the state of the sequences are kept, and brought to the new
     /// frontier by the next read as to any place (`Table::place`).
@@ -312,6 +320,15 @@ impl Reader {
     /// conclusion yet, which a write of part of the log would make.
     pub fn holds_back(&self) -> bool {
         self.more && !self.concluded
+    }
+
+    /// Whether a write of what was read would say nothing of the level's state: the log was found
+    /// and read and the store holds a conclusion already. Such a write records what was read,
+    /// moves the frontier and lets go of a file the look saw leave, as any write does; it makes
+    /// no first conclusion, tells of no look that failed and of no collector not found. An
+    /// evaluator asked to stop writes nothing else (`evaluator.rs`).
+    pub fn silent_on_the_level(&self) -> bool {
+        self.concluded && matches!(self.found, Found::Read)
     }
 
     /// A look at the source: whether the collector is installed and records file events, the root
