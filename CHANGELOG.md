@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Changed
+
+- Under `immunity watch`, a start a rule could not judge appears in `immunity matches` up to about a second after its line, where it appeared at once; rule matches are as prompt as before (grouped every 50 ms while they keep coming), and a stream of unjudged starts no longer makes the watcher write a hundred times a second.
+
 ## 0.4.6 (2026-12-10)
 
 `main` at `f8562769`. Contract 1.61.0, store format 14.
