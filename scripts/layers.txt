@@ -58,7 +58,6 @@ up screen known 2
 up sigma matches 2
 up status view 1
 up store autorun 1
-up store events 3
-up store guarded 1
+up store events 1
 up store processes 1
 up store watched 1

@@ -14,13 +14,16 @@
 use crate::beyond::{self, ServerCounts};
 use crate::covered::Latest;
 use crate::figures;
-use crate::store::{self, Totals};
+use crate::store;
 use crate::view;
 use crate::{covered, findings, resolver, servers, threats, watched};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+
+mod totals;
+pub use totals::{Totals, totals};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -357,7 +360,7 @@ pub(crate) fn summary_with(
             [&run.id],
             |r| r.get(0),
         )?,
-        totals: store::totals(conn, &run.id, cache.groups, cache.latest)?,
+        totals: totals(conn, &run.id, cache.groups, cache.latest)?,
         servers: beyond::server_counts(conn, &machine, &skip, cache.groups, cache.standing)?,
         since: since(conn, &run.id, &base)?,
         set_aside: crate::lifecycle::set_aside(conn, &run.id, None)?,

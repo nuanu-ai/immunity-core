@@ -112,8 +112,10 @@ fi
 
 # The modules under src/ are in layers, lowest first, and a module uses its own layer and the
 # layers below (scripts/layers.txt). A module is a file or a folder directly under src/; what
-# main.rs itself defines is the module `main`. Read is every `crate::` path outside a comment
-# (a Rust `//` comment or a SQL `-- ` comment inside a schema string),
+# main.rs itself defines is the module `main`. Read is every `crate::` path outside a comment:
+# a line that begins with `//`, or with `-- `, which is a comment of the SQL a string holds (a
+# line of Rust that began so would be a double negation, which rustfmt rewrites and the compiler
+# warns of),
 # and every chain of `super::` that reaches the crate (as many as the file is deep under src/,
 # and one more inside a module written in the file), with the tests left out as in the rules
 # above, and the line after a `#[cfg(test)]`. A use of a layer above is refused unless the file

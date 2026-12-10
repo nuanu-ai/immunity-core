@@ -6388,7 +6388,7 @@ fn summary_sentences(s: &status::Summary) -> String {
     line
 }
 
-fn since_last_run(since: &status::Since, t: &store::Totals) -> String {
+fn since_last_run(since: &status::Since, t: &status::Totals) -> String {
     let (added, changed, removed) = (since.added, since.changed, since.removed);
     let counts = format!(
         "+{} added, {} changed, {} removed",
