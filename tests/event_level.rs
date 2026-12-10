@@ -6156,7 +6156,7 @@ fn cap_code(script: &str) -> (i32, String, String) {
 /// stand-in for launchctl, and the first step that contains `fail_at` fails. `running` says
 /// whether a collector ran before. `account` is shell code run before the steps that sets
 /// `user`, the account that may read the log, and may set `TM` to how the stand-in for `tmutil`
-/// answers: `refused`, `included`, `silent` or `fails`, and without it as Time Machine does for
+/// answers: `refused`, `included`, `silent`, `fails` or `another`, and without it as Time Machine does for
 /// a folder it skips. Its exit code, its stderr and the steps it took.
 fn install_steps(dir: &Dir, fail_at: &str, running: bool, account: &str) -> (i32, String, String) {
     let fail = install_part("left=\nfail() {", "# BEGIN the arguments\n");
@@ -6196,6 +6196,7 @@ tmutil_() {{
     isexcluded:included) printf '[Included]    %s\n' "$2" ;;
     isexcluded:silent) ;;
     isexcluded:fails) echo 'cannot tell'; return 3 ;;
+    isexcluded:another) printf '[Excluded]    %s/other\n' "$2" ;;
     isexcluded:*) printf '[Excluded]    %s\n' "$2" ;;
     esac
 }}
@@ -6250,6 +6251,12 @@ fn an_install_asks_time_machine_to_skip_the_log_folder_once_it_is_made_and_befor
             "{log}"
         );
         assert_eq!(log.matches("/usr/bin/tmutil ").count(), 2, "{log}");
+        // Before the collector that runs is stopped: a tool that never returned would leave it
+        // running.
+        assert_eq!(log.contains("launchctl_ bootout"), running, "{log}");
+        if running {
+            assert!(checked < at("launchctl_ bootout"), "{log}");
+        }
     }
 }
 
@@ -6263,6 +6270,7 @@ fn an_install_goes_on_and_says_so_in_one_line_when_the_log_folder_is_not_kept_ou
         ("included", " isexcluded returned 0: [Included]"),
         ("silent", " isexcluded returned 0\n"),
         ("fails", " isexcluded returned 3: cannot tell"),
+        ("another", " isexcluded returned 0: [Excluded]"),
     ] {
         let dir = Dir::new("install-backups-not-kept");
         let log_dir = dir

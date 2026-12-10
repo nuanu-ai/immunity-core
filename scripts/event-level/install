@@ -491,7 +491,7 @@ else
     tm_said=$(/usr/bin/tmutil isexcluded "$LOG" 2>&1)
     tm_code=$?
     case "$tm_code:$tm_said" in
-    0:'[Excluded]'[[:blank:]]*) tm_excluded=1 ;;
+    0:'[Excluded]'[[:blank:]]*"$LOG") tm_excluded=1 ;;
     esac
 fi
 if [ -z "$tm_excluded" ]; then

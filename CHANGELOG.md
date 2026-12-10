@@ -8,7 +8,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
-- The event level's log, which holds command lines as they were typed, is kept out of Time Machine backups: the installer asks Time Machine to skip the log folder, and says so in one line if it cannot. Backups made earlier, local snapshots, other backup tools and clones of the disk may still hold command lines. On a Mac that has the event level already, this takes effect when the event level is next installed.
+- The installer of the event level asks Time Machine to skip the log folder, which holds command lines as they were typed, in the backups it makes from then on, and says so in one line if Time Machine does not confirm it. Backups made earlier, local snapshots, other backup tools and clones of the disk may still hold command lines. On a Mac that has the event level already, the installer asks when the event level is next installed.
 
 ### Changed
 
