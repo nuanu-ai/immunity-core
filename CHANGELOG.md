@@ -8,7 +8,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## 0.4.6 (2026-12-10)
 
-`main` at `82e52183`. Contract 1.61.0, store format 14.
+`main` at `e2d1fc88`. Contract 1.61.0, store format 14.
 
 ### Fixed
 
