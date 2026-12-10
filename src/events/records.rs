@@ -2,9 +2,10 @@
 //! line found again in the log.
 
 use super::counts::give_gone;
-use super::decode::{Line, instant};
-use super::types::{FileEvent, ProcessStart};
-use super::{EVIDENCE, HOUR, Held, PREFIX, READER, SUFFIX, key_of, line_at};
+use super::{EVIDENCE, HOUR, READER};
+use crate::event_log::decode::{Line, instant};
+use crate::event_log::files::{Held, PREFIX, SUFFIX, key_of, line_at};
+use crate::event_log::types::{FileEvent, ProcessStart};
 use crate::sigma::{Judgement, Meta, Rules, Subject};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::json;
@@ -738,7 +739,7 @@ pub fn at_line(root: &Path, at: &LineAt, inode: u64, line: &str) -> Result<AtLin
         return Ok(AtLine::Gone);
     }
     let n = bytes.len() + 1;
-    Ok(match super::decode::line(&bytes)? {
+    Ok(match crate::event_log::decode::line(&bytes)? {
         Line::Exec { start, .. } => AtLine::Event(Box::new(Evidence::Start(*start)), n),
         Line::File {
             event: Some(event), ..

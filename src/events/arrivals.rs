@@ -1,7 +1,8 @@
 //! Which fields the collector's lines still carry, and since when one stopped arriving.
 
 use super::fields::MARKS;
-use super::{KEEPS, Keeps, NEVER_FILLED, NO_LONGER, NOT_KEPT, NOT_YET_KNOWN};
+use super::{KEEPS, NEVER_FILLED, NO_LONGER, NOT_KEPT, NOT_YET_KNOWN};
+use crate::event_log::Keeps;
 
 /// What the lines read so far say of one of `KEEPS` in one kind of event (`MARKS`). Kept is
 /// decided by what arrives, never by a record: a field counts only once a line carried a value

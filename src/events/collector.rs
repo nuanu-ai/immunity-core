@@ -5,10 +5,11 @@
 use super::counts::left;
 use super::reader::open;
 use super::{
-    AWAKE, ESLOGGER_SAID, ESLOGGER_TEMPLATE, FAILING, FILE_KINDS, FILTER_PLIST, FILTER_TEMPLATE,
-    NO_TIDY, NOT_PERMITTED, PLIST, REFUSED, RUNNING, SCRIPTS_SAID, SILENT, SILENT_AFTER,
-    TIDY_PLIST, TIDY_TEMPLATE, head_of, tail, whole_line_from,
+    AWAKE, ESLOGGER_TEMPLATE, FAILING, FILTER_PLIST, FILTER_TEMPLATE, NO_TIDY, NOT_PERMITTED,
+    REFUSED, RUNNING, SILENT, SILENT_AFTER, TIDY_PLIST, TIDY_TEMPLATE,
 };
+use crate::event_log::FILE_KINDS;
+use crate::event_log::files::{ESLOGGER_SAID, PLIST, SCRIPTS_SAID, head_of, tail, whole_line_from};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;

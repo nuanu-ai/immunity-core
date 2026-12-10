@@ -3,10 +3,12 @@
 use super::arrivals::{Arrival, Arrivals, of};
 use super::counts::{COUNTS, FileTally, TOTAL_COLUMNS, Tally, arrivals, collected, tallies};
 use super::{
-    CANNOT_SEE, DAY, EXTATTR_NOT_SEEN, FAILED, FAILING, FILE_KINDS, FILES_NOT_SEEN, FileKinds,
-    GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES, KIND, KIND_NOT_COLLECTED, Keeps, LEVEL, NOT_INSTALLED,
-    READER, REFUSED, RUNNING, SILENT, SILENT_AFTER, missing_kind_why,
+    CANNOT_SEE, DAY, EXTATTR_NOT_SEEN, FAILED, FAILING, FILES_NOT_SEEN, FileKinds,
+    GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES, KIND, LEVEL, NOT_INSTALLED, READER, REFUSED, RUNNING,
+    SILENT, SILENT_AFTER,
 };
+use crate::event_log::files::{KIND_NOT_COLLECTED, missing_kind_why};
+use crate::event_log::{FILE_KINDS, Keeps};
 use crate::store::Cause;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
