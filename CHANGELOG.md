@@ -6,21 +6,14 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+## 0.4.6 (2026-12-10)
+
+`main` at `15f2c8bf`. Contract 1.61.0, store format 14.
+
 ### Fixed
 
 - The installer of the event level asks Time Machine to skip the log folder, which holds command lines as they were typed, in the backups it makes from then on, and says so in one line if Time Machine does not confirm it. Backups made earlier, local snapshots, other backup tools and clones of the disk may still hold command lines. On a Mac that has the event level already, the installer asks when the event level is next installed.
 - A watcher that is stopped tries once to write the starts a rule could not judge and the matches it had read and not yet written. Before, they were read again by the next watcher or check, and lost when the collector was removed in between.
-
-### Changed
-
-- Under `immunity watch`, a start a rule could not judge is written with the watcher's next write, about a second after its line when nothing else is written sooner and the store is free, where it was written at once: `immunity matches` gives it, and stops being quiet for it, that much later. The first rule match after a quiet spell is written at once, as before; one that follows another within 50 ms is written up to 50 ms after it, where that was 5 ms. A stream of either no longer makes the watcher write a hundred times a second.
-
-## 0.4.6 (2026-12-10)
-
-`main` at `f8562769`. Contract 1.61.0, store format 14.
-
-### Fixed
-
 - `immunity vulnerabilities` no longer opens with "None of the known vulnerabilities affects what could be compared" when no project was compared, as when the vulnerability data of every package is not current. It opens with "No project's lockfiles were compared in full with current vulnerability data, so none is known to be affected or not", as it already did when a lockfile was not read. The JSON, the status and the pages are unchanged.
 - On an overloaded Mac the event level's log no longer falls minutes behind while `eslogger` holds more and more memory. When the log is more than 30 seconds behind the events, the collector stops `eslogger` with what it held and starts it anew, and `immunity status` and `immunity matches` count the events in between as one loss of unknown size. This was measured with a stand-in for `eslogger`, never with `eslogger` itself. The event level must be installed again (`scripts/event-level/install`) to get it.
 - A restart of the event level's collector is a loss of unknown size for program starts and for file events both. Before, file events were counted whole when the run before the restart had written none. One restart still reads "once" in `immunity matches`.
@@ -33,6 +26,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Changed
 
+- Under `immunity watch`, a start a rule could not judge is written with the watcher's next write, about a second after its line when nothing else is written sooner and the store is free, where it was written at once: `immunity matches` gives it, and stops being quiet for it, that much later. The first rule match after a quiet spell is written at once, as before; one that follows another within 50 ms is written up to 50 ms after it, where that was 5 ms. A stream of either no longer makes the watcher write a hundred times a second.
 - The core now names what the event level records "events" in the status, in what is not seen and in the headline, where it said "program starts". The "events" row of what is watched (`this_mac.watched`) and the event-level line of `immunity status --coverage` count program starts and file events of the last day together, and the "How often" column of that table prints `as they happen` for that row (`how` in the message stays `"events"`). The cause ids (`program-starts-not-seen`, `eslogger-refused`, `event-level-failing`, `event-level-silent`) and all field names are unchanged.
 
 ### Added
