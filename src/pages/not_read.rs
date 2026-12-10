@@ -419,7 +419,11 @@ mod tests {
         };
         let this_mac = |r: &v1::Status| {
             let pages = view::pages(r, &view::Answers::none(), now).unwrap();
-            let name = format!("{}/{}.html", view::DETAILS, super::super::THIS_MAC);
+            let name = format!(
+                "{}/{}.html",
+                crate::view_paths::DETAILS,
+                super::super::THIS_MAC
+            );
             pages.into_iter().find(|(n, _)| *n == name).unwrap().1
         };
         assert!(!this_mac(&calm).contains("<p class=\"meta fault\">"));

@@ -81,7 +81,7 @@ pub fn parse(
 
 /// Answers `immunity machine`.
 pub fn machine_cmd(args: &MachineArgs) -> ExitCode {
-    known::command(
+    crate::command_output::command(
         "machine",
         &args.store,
         args.form,

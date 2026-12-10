@@ -27,7 +27,7 @@ use crate::outcome::{self, Outcome};
 use crate::secrets::{Text, holds};
 use crate::sigma::Rules;
 use crate::verdict::{COLUMNS, FORMAT, Kind, PREFIX, recorded, row};
-use crate::{answer, store};
+use crate::{answer, command_output, store};
 use prost::Message;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -205,7 +205,7 @@ fn read(bytes: &[u8], json: bool) -> Result<Sent, Refusal> {
         ));
     }
     // The reason is prose, cut where it is kept (`Sent::kept`); the keys are checked here. What
-    // a refusal repeats of what was sent is cut where the refusal is printed (`answer::fail`).
+    // a refusal repeats of what was sent is cut where the refusal is printed (`command_output::fail`).
     let sent = parsed(bytes, json)?;
     match secret_field(&sent)? {
         Some(field) => Err(holds_secret(field)),
@@ -397,8 +397,8 @@ fn unknown_key(sent: &Value, back: &Value, at: &str) -> Option<String> {
 pub fn verdict_cmd(args: &VerdictArgs) -> ExitCode {
     match take(args) {
         // The form is binary or JSON (`parse`), so there is no text to give.
-        Ok(m) => answer::print("verdict", args.form, &m, |_| String::new()),
-        Err(r) => answer::fail("verdict", args.form, *r.error, r.exit),
+        Ok(m) => command_output::print("verdict", args.form, &m, |_| String::new()),
+        Err(r) => command_output::fail("verdict", args.form, *r.error, r.exit),
     }
 }
 

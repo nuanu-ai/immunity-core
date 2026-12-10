@@ -89,7 +89,7 @@ pub fn parse(
 
 /// Answers `immunity project`.
 pub fn project_cmd(args: &ProjectArgs) -> ExitCode {
-    known::command(
+    crate::command_output::command(
         "project",
         &args.store,
         args.form,

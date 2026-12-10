@@ -7,15 +7,7 @@
 //!
 //! A failure is the message `Failure` in the same three projections, except that for a person it
 //! is on stderr and nothing is on stdout. Its exit code says which kind of failure it is, and a
-//! reader checks it first. Every failure of the seven commands goes through `fail`.
-
-use crate::contract::v1;
-use crate::outcome::{self, EXIT_STORE};
-use crate::screen::Screen;
-use crate::text;
-use prost::Message;
-use std::io::Write;
-use std::process::ExitCode;
+//! reader checks it first. Every failure of the seven commands goes through `command_output::fail`.
 
 /// The form a command of the contract answers in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,82 +75,6 @@ impl Options {
     pub fn store_named(&self) -> bool {
         self.store.is_some()
     }
-}
-
-/// Prints the answer in the form asked: the text for a person is `text` of the same message.
-pub fn print<M: Message + serde::Serialize>(
-    op: &str,
-    form: Form,
-    answer: &M,
-    text: impl FnOnce(&M) -> String,
-) -> ExitCode {
-    let written = match form {
-        Form::Proto => std::io::stdout().write_all(&answer.encode_to_vec()),
-        Form::Json => match serde_json::to_string(answer) {
-            Ok(line) => writeln!(std::io::stdout(), "{line}"),
-            Err(e) => {
-                return fail(
-                    op,
-                    form,
-                    outcome::error(
-                        "store_unreadable",
-                        "the answer holds a value this build cannot print; nothing was changed",
-                        "",
-                        &e.to_string(),
-                    ),
-                    EXIT_STORE,
-                );
-            }
-        },
-        Form::Text => std::io::stdout().write_all(text(answer).as_bytes()),
-    };
-    match written {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
-    }
-}
-
-/// Every failure of a command of the contract: the message `Failure`, binary or JSON on stdout,
-/// or for a person on stderr with nothing on stdout; and the exit code given, which says which
-/// kind of failure it is. What its detail repeats of what it was given, an argument, a key or a
-/// value a caller sent, is cut here, as it is printed, in every form (`secrets::Text`).
-pub fn fail(op: &str, form: Form, error: v1::Error, exit: u8) -> ExitCode {
-    fail_as(op, form, error, exit, |failure| {
-        text::failure(failure, &Screen::of_stderr())
-    })
-}
-
-/// The same, with the text for a person made by `text`: for a misuse, whose right form is made
-/// from the command line as typed (`usage::misuse`), which the message does not hold.
-pub fn fail_as(
-    op: &str,
-    form: Form,
-    mut error: v1::Error,
-    exit: u8,
-    text: impl FnOnce(&v1::Failure) -> String,
-) -> ExitCode {
-    error.detail_text = error
-        .detail_text
-        .as_deref()
-        .map(|s| crate::secrets::said(&crate::contract::unescape(s)));
-    let failure = v1::Failure {
-        operation: op.to_string(),
-        ok: false,
-        errors: vec![error],
-    };
-    match form {
-        Form::Proto => {
-            let _ = std::io::stdout().write_all(&failure.encode_to_vec());
-        }
-        // A failure holds no enum, so it always prints.
-        Form::Json => {
-            if let Ok(line) = serde_json::to_string(&failure) {
-                println!("{line}");
-            }
-        }
-        Form::Text => eprint!("{}", text(&failure)),
-    }
-    ExitCode::from(exit)
 }
 
 /// Takes the next argument as the value of `arg`, or fails naming the flag.

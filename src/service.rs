@@ -60,6 +60,7 @@
 //! it is: the unit tests give `on` and `off` that judgement directly.
 
 use crate::answer::{self, Form, Options};
+use crate::command_output;
 use crate::contract::v1;
 use crate::escaped::whole;
 use crate::status::{JOURNAL_RUN, LABEL};
@@ -218,12 +219,12 @@ pub fn service_cmd(args: &ServiceArgs) -> ExitCode {
         Verb::Off => off(&args.launchctl, home, root_only),
     };
     match done {
-        Ok(m) => answer::print(op, args.form, &m, |m| {
+        Ok(m) => command_output::print(op, args.form, &m, |m| {
             crate::after_run::service(m, &crate::screen::Screen::of_stdout())
         }),
         Err(f) => {
             let example = format!("immunity {op} --json");
-            answer::fail(
+            command_output::fail(
                 op,
                 args.form,
                 crate::outcome::error(f.code, &f.message, &example, &f.detail),

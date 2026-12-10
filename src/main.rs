@@ -22,6 +22,7 @@ mod brew;
 mod checkouts;
 mod closed;
 mod codesign;
+mod command_output;
 mod contract;
 mod covered;
 mod escaped;
@@ -50,6 +51,7 @@ mod look;
 mod machine;
 mod managers;
 mod matches;
+mod matches_command;
 mod not_read_here;
 mod open;
 mod osv;
@@ -63,6 +65,7 @@ mod processes;
 mod program;
 mod project;
 mod resolver;
+mod rules_answer;
 mod screen;
 mod secrets;
 mod sequences;
@@ -87,6 +90,7 @@ mod usage;
 mod verdict;
 mod verdict_command;
 mod view;
+mod view_paths;
 mod vulnerabilities;
 mod vulnerability_answer;
 mod watch;
@@ -921,7 +925,7 @@ fn main() -> ExitCode {
                     &e,
                 );
                 let form = options.form();
-                let exit = answer::fail_as(op, form, error, EXIT_USAGE, |_| text());
+                let exit = command_output::fail_as(op, form, error, EXIT_USAGE, |_| text());
                 // In a machine form the message says the usage is on stderr, and it is: what was
                 // wrong with the command typed, then the command's own help.
                 if form != answer::Form::Text {
@@ -961,7 +965,7 @@ fn main() -> ExitCode {
         Cmd::Project(args) => return project::project_cmd(&args),
         Cmd::Program(args) => return program::program_cmd(&args),
         Cmd::Machine(args) => return machine::machine_cmd(&args),
-        Cmd::Matches(args) => return matches::matches_cmd(&args),
+        Cmd::Matches(args) => return matches_command::matches_cmd(&args),
         Cmd::Verdict(args) => return verdict_command::verdict_cmd(&args),
         Cmd::Service(args) => return service::service_cmd(&args),
         Cmd::Reset(args) => return reset_cmd(&args),
@@ -1058,7 +1062,7 @@ fn sample_cmd(args: &SampleArgs) -> ExitCode {
             let mut m = report.message();
             m.answered_at = now_secs();
             m.store_id = Some(id);
-            answer::print("sample", args.form, &m, |m| {
+            command_output::print("sample", args.form, &m, |m| {
                 after_run::sample(m, &screen::Screen::of_stdout())
             })
         }
@@ -1077,7 +1081,7 @@ fn sample_cmd(args: &SampleArgs) -> ExitCode {
                 );
                 (error, 1)
             };
-            answer::fail("sample", args.form, error, exit)
+            command_output::fail("sample", args.form, error, exit)
         }
     }
 }
@@ -1147,11 +1151,11 @@ fn reset_cmd(args: &ResetArgs) -> ExitCode {
                 outcome: done.outcome.literal().to_string(),
                 cause: done.cause.map(|c| c.literal().to_string()),
             };
-            answer::print("reset", args.form, &m, |m| {
+            command_output::print("reset", args.form, &m, |m| {
                 after_run::reset(m, &screen::Screen::of_stdout())
             })
         }
-        Err(store::reset::Error::StoreReadable) => answer::fail(
+        Err(store::reset::Error::StoreReadable) => command_output::fail(
             "reset",
             args.form,
             outcome::error(
@@ -1162,7 +1166,7 @@ fn reset_cmd(args: &ResetArgs) -> ExitCode {
             ),
             EXIT_USAGE,
         ),
-        Err(store::reset::Error::NameTaken(taken)) => answer::fail(
+        Err(store::reset::Error::NameTaken(taken)) => command_output::fail(
             "reset",
             args.form,
             outcome::error(
@@ -1179,9 +1183,9 @@ fn reset_cmd(args: &ResetArgs) -> ExitCode {
             outcome,
         }) => {
             let err = after_set_aside_error(&set_aside, &step, &outcome);
-            answer::fail("reset", args.form, err, outcome.exit())
+            command_output::fail("reset", args.form, err, outcome.exit())
         }
-        Err(store::reset::Error::Outcome(o)) => answer::fail(
+        Err(store::reset::Error::Outcome(o)) => command_output::fail(
             "reset",
             args.form,
             o.error("reset", reset_outcome_example(o.code)),
@@ -1221,7 +1225,7 @@ fn rules_cmd(args: &RulesArgs) -> ExitCode {
         Ok(present) => present,
         Err(o) => {
             let error = o.error("rules", "immunity rules --json");
-            return answer::fail("rules", args.form, error, o.exit());
+            return command_output::fail("rules", args.form, error, o.exit());
         }
     };
     let read = match present {
@@ -1234,45 +1238,13 @@ fn rules_cmd(args: &RulesArgs) -> ExitCode {
         Ok(read) => read,
         Err(o) => {
             let error = o.error("rules", "immunity rules --json");
-            return answer::fail("rules", args.form, error, o.exit());
+            return command_output::fail("rules", args.form, error, o.exit());
         }
     };
-    let m = rules_answer(level.as_ref(), store_id, present, now);
-    answer::print("rules", args.form, &m, |m| {
+    let m = rules_answer::rules_answer(level.as_ref(), store_id, present, now);
+    command_output::print("rules", args.form, &m, |m| {
         lists::rules(m, args.all, &screen::Screen::of_stdout())
     })
-}
-
-/// The answer of `immunity rules` from the event level as a store's read left it: the pages are
-/// drawn from it too.
-fn rules_answer(
-    level: Option<&events::Level>,
-    store_id: Option<String>,
-    store_exists: bool,
-    now: i64,
-) -> contract::v1::Rules {
-    let mut m =
-        sigma::Rules::shipped().message(level.map(|l| (&l.matches_last_day, &l.matches_last_week)));
-    m.format = 1;
-    m.answered_at = now;
-    m.store_id = store_id;
-    m.now = Some(status::rules_now(level));
-    m.matches_last_week = level.map(|l| l.matches_last_week.values().sum::<i64>().max(0) as u64);
-    if level.is_none() {
-        let reason = if store_exists {
-            "events have not been looked for yet; the next check does"
-        } else {
-            store::NO_STORE_REASON
-        };
-        m.not_computed.push(contract::v1::NotComputed {
-            section: "matches".to_string(),
-            reason: reason.to_string(),
-        });
-    }
-    // Every rule of the core's own and every cause of what is not covered, with its words, for an
-    // agent to learn what each can say.
-    m.catalogue = Some(findings::catalogue());
-    m
 }
 
 /// `immunity rules --over-log`: the rules evaluated over the event log on disk now, from the start
@@ -1298,7 +1270,7 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
                 "immunity rules --over-log --json",
                 &why,
             );
-            return answer::fail("rules", form, error, 1);
+            return command_output::fail("rules", form, error, 1);
         }
         events::Replay::Read {
             tally,
@@ -1358,7 +1330,7 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
                 .collect();
         }
     }
-    answer::print("rules", form, &m, |m| {
+    command_output::print("rules", form, &m, |m| {
         lists::replay(m, &screen::Screen::of_stdout())
     })
 }
@@ -1466,12 +1438,12 @@ fn status_read_with(
 /// `immunity status`: the contract's `Status` in the form asked.
 fn status_cmd(args: &StatusArgs) -> ExitCode {
     match status_answer(&args.store, now_secs()) {
-        Ok(m) => answer::print("status", args.form, &m, |m| {
+        Ok(m) => command_output::print("status", args.form, &m, |m| {
             overview::status(m, &screen::Screen::of_stdout(), args.coverage)
         }),
         Err(o) => {
             let error = o.error("status", "immunity status --json --store <file>");
-            answer::fail("status", args.form, error, o.exit())
+            command_output::fail("status", args.form, error, o.exit())
         }
     }
 }
@@ -1486,17 +1458,17 @@ fn run_cmd(args: &Args) -> ExitCode {
     drop(running);
     match done {
         Ok(()) => match status_answer(&args.store, now_secs()) {
-            Ok(m) => answer::print("run", args.form, &m, |m| {
+            Ok(m) => command_output::print("run", args.form, &m, |m| {
                 after_run::run(m, &screen::Screen::of_stdout())
             }),
             Err(o) => {
                 let (error, exit) = unread(&o);
-                answer::fail("run", args.form, error, exit)
+                command_output::fail("run", args.form, error, exit)
             }
         },
         Err(e) => {
             let (error, exit) = not_run(&*e);
-            answer::fail("run", args.form, error, exit)
+            command_output::fail("run", args.form, error, exit)
         }
     }
 }
@@ -1553,7 +1525,7 @@ fn unread(o: &Outcome) -> (contract::v1::Error, u8) {
 /// `whole`.
 fn findings_cmd(args: &FindingsArgs) -> ExitCode {
     let next = usage::Pasted::own("immunity findings --all");
-    known::command_told(
+    command_output::command_told(
         "findings",
         &args.store,
         args.form,
@@ -1581,20 +1553,20 @@ fn vulnerabilities_cmd(args: &VulnerabilityArgs) -> ExitCode {
     };
     let failed = |o: Outcome| {
         let error = o.error(op, "immunity vulnerabilities --json");
-        answer::fail(op, args.form, error, o.exit())
+        command_output::fail(op, args.form, error, o.exit())
     };
     let now = now_secs();
     match &args.id {
         None => match read_or_none(&args.store, |c| {
             vulnerability_answer::list(c, args.all, now)
         }) {
-            Ok(m) => answer::print(op, args.form, &m, |m| {
+            Ok(m) => command_output::print(op, args.form, &m, |m| {
                 answers_text::vulnerabilities(m, args.all, &screen::Screen::of_stdout())
             }),
             Err(o) => failed(o),
         },
         Some(id) => match read_or_none(&args.store, |c| vulnerability_answer::one(c, id, now)) {
-            Ok(m) => answer::print(op, args.form, &m, |m| {
+            Ok(m) => command_output::print(op, args.form, &m, |m| {
                 answers_text::vulnerability(m, &screen::Screen::of_stdout())
             }),
             Err(o) => failed(o),
@@ -1619,7 +1591,7 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
     let not_an_id = !findings::is_finding_id(&args.id);
     let read = || {
         let next = usage::finding_next(&args.typed, usage::FindingNext::List);
-        known::command_told(
+        command_output::command_told(
             "finding",
             &args.store,
             args.form,
@@ -1633,7 +1605,7 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
     };
     let store_failed = |o: &Outcome| {
         let error = o.error("finding", "immunity finding <id> seen");
-        answer::fail("finding", args.form, error, o.exit())
+        command_output::fail("finding", args.form, error, o.exit())
     };
     // No store is told as every command of the contract tells it, with exit code 3.
     match store::exists(&args.store) {
@@ -1752,18 +1724,20 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
         };
         let error = outcome::error(code, &message, example, detail.unwrap_or_default());
         let next = usage::finding_next(&args.typed, next);
-        answer::fail_as("finding", args.form, error, EXIT_USAGE, |f| {
+        command_output::fail_as("finding", args.form, error, EXIT_USAGE, |f| {
             text::refusal(f, &next, &screen::Screen::of_stderr())
         })
     };
     match answered {
-        Ok(m) => answer::print("finding", args.form, &m, |m| {
+        Ok(m) => command_output::print("finding", args.form, &m, |m| {
             finding_text::answered(m, &screen::Screen::of_stdout())
         }),
         Err(e) => match e.downcast::<findings::RefusedError>() {
             Ok(r) => refusal(r.0),
             Err(e) => match e.downcast::<known::Refused>() {
-                Ok(refused) => answer::fail("finding", args.form, refused.error(), EXIT_USAGE),
+                Ok(refused) => {
+                    command_output::fail("finding", args.form, refused.error(), EXIT_USAGE)
+                }
                 Err(e) => store_failed(&outcome::of(&*e)),
             },
         },
@@ -1948,7 +1922,7 @@ fn write_view_with(
     let now = now_secs();
     let folder = home(store);
     clean_view_temps_in(&folder, &pid_dead);
-    clean_view_temps_in(&folder.join(view::DETAILS), &pid_dead);
+    clean_view_temps_in(&folder.join(view_paths::DETAILS), &pid_dead);
     // Where ids name paths, for `immunity machine` (`known::known_of`).
     let home_folder = user_home().unwrap_or_default();
     let (current, pages, basis, events_basis, until) = store::read(store, |tx| {
@@ -2006,7 +1980,7 @@ fn write_view_with(
                 now,
             )?,
             finding: Box::new(|id| Ok(prepared.of(tx, id)?)),
-            rules: rules_answer(level, result.store_id.clone(), true, now),
+            rules: rules_answer::rules_answer(level, result.store_id.clone(), true, now),
             statements: owner::statements_with(tx, now, Some(groups), Some(&state.standing))?,
             machine: Box::new(|id, files_anywhere| {
                 Ok(machine::answer_with_cache(
@@ -2046,7 +2020,7 @@ fn write_view_with(
             .and_then(|m| Some(m.checked_at? + status::FRESH_FOR));
         Ok((current, pages, basis, events_basis, until))
     })?;
-    std::fs::create_dir_all(folder.join(view::DETAILS))?;
+    std::fs::create_dir_all(folder.join(view_paths::DETAILS))?;
     // The script goes first: a page of this build is never left beside the script of another,
     // which would draw a watcher's file by other rules. A page of another build beside this
     // script draws nothing from the file.
@@ -2690,7 +2664,7 @@ fn owner_cmd(args: &OwnerArgs) -> ExitCode {
     let refused = outcome::error;
     let failed = |e: &(dyn Error + 'static)| {
         let o = outcome::of(e);
-        answer::fail(
+        command_output::fail(
             "owner",
             args.form,
             o.error("owner", "immunity owner --json"),
@@ -2709,7 +2683,7 @@ fn owner_cmd(args: &OwnerArgs) -> ExitCode {
                 &store_path.display().to_string(),
             );
             error.outcome = Some(Code::NoStore.literal().to_string());
-            return answer::fail("owner", args.form, error, EXIT_STORE);
+            return command_output::fail("owner", args.form, error, EXIT_STORE);
         }
         Err(o) => return failed(&o),
     }
@@ -2722,7 +2696,7 @@ fn owner_cmd(args: &OwnerArgs) -> ExitCode {
             Ok(m) => m,
             Err(e) => return failed(&e),
         };
-        return answer::print("owner", args.form, &m, |m| {
+        return command_output::print("owner", args.form, &m, |m| {
             lists::statements(m, &screen::Screen::of_stdout())
         });
     };
@@ -2805,7 +2779,7 @@ fn owner_cmd(args: &OwnerArgs) -> ExitCode {
     });
     let mut m = match made {
         Ok(Ok(m)) => m,
-        Ok(Err(error)) => return answer::fail("owner", args.form, error, EXIT_USAGE),
+        Ok(Err(error)) => return command_output::fail("owner", args.form, error, EXIT_USAGE),
         Err(e) => return failed(&*e),
     };
     m.sweep = Some(match rewrite_sweep(&args.servers) {
@@ -2822,7 +2796,7 @@ fn owner_cmd(args: &OwnerArgs) -> ExitCode {
     // The word is kept either way; a sweep script that could not be written again is a failure
     // a person is told on stderr as well, after what was done.
     let problem = m.sweep.as_ref().and_then(|s| s.problem_text.clone());
-    let exit = answer::print("owner", args.form, &m, |m| {
+    let exit = command_output::print("owner", args.form, &m, |m| {
         lists::statement_made(m, &screen::Screen::of_stdout())
     });
     if let Some(problem) = problem.filter(|_| args.form == answer::Form::Text) {
@@ -7337,7 +7311,7 @@ mod tests {
         };
         let strays = |folder: &Path| -> Vec<String> {
             let mut out = Vec::new();
-            for d in [folder.to_path_buf(), folder.join(view::DETAILS)] {
+            for d in [folder.to_path_buf(), folder.join(view_paths::DETAILS)] {
                 if let Ok(entries) = std::fs::read_dir(d) {
                     for e in entries.flatten() {
                         if let Some(name) = e.file_name().to_str()

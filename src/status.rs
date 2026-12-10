@@ -15,7 +15,7 @@ use crate::beyond::{self, ServerCounts};
 use crate::covered::Latest;
 use crate::figures;
 use crate::store;
-use crate::view;
+use crate::view_paths;
 use crate::{covered, findings, resolver, servers, threats, watched};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -1022,7 +1022,7 @@ pub fn message(
         path_text: whole(&path.display().to_string()),
         exists: state.is_some(),
         view_sections: match state {
-            Some(_) => view::section_files(path)
+            Some(_) => view_paths::section_files(path)
                 .into_iter()
                 .map(|(anchor, file)| v1::ViewSection {
                     section: anchor.to_string(),

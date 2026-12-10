@@ -98,7 +98,7 @@ const INSIDE: &str = "a single path inside a program is not judged on its own: t
 
 /// Answers `immunity program`.
 pub fn program_cmd(args: &ProgramArgs) -> ExitCode {
-    known::command(
+    crate::command_output::command(
         "program",
         &args.store,
         args.form,

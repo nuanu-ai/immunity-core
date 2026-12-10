@@ -9,7 +9,7 @@
 //! (`said`), the reasons a person or their agent gives (`findings::answer`, `owner::say`) and a
 //! verdict's reason. A value that is a key, such as a verdict's case, is refused when it holds a
 //! secret (`holds`, `verdict_command.rs`) and never rewritten. A failure cuts what it repeats where it is
-//! printed (`answer::fail`).
+//! printed (`command_output::fail`).
 //!
 //! Two things a source quotes from the core's output are exempt, read once, in `cut_with`, for
 //! every kind of text (`Piece::Quoted`): a mark of a kind the set cuts, bare or with its
