@@ -300,7 +300,7 @@ pub(crate) fn known_of_with_refs(
         asked_text: crate::secrets::said(q.asked),
         answered_at: now,
         presence: v1::Presence::Unknown as i32,
-        latest_run_at: status::latest_finished(conn)?.and_then(|r| r.finished_at),
+        latest_run_at: store::latest_finished(conn)?.and_then(|r| r.finished_at),
         store_id: Some(store::id(conn)?),
         ..Default::default()
     };

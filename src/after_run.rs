@@ -69,7 +69,7 @@ pub fn run(s: &v1::Status, screen: &Screen) -> String {
     };
     let listed_whole = look.is_some_and(|n| n.items.len() as u64 >= n.total);
     // A run that finished after the latest full check is not one: on this build, a run given a
-    // checkouts root other than the home folder (`status::FULL_CHECKS`).
+    // checkouts root other than the home folder (`store::FULL_CHECKS`).
     let full = s.this_mac.as_ref().and_then(|m| m.checked_at);
     let narrowed = check
         .and_then(|c| c.finished_at)

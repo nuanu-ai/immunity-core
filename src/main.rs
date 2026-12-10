@@ -3078,7 +3078,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
 
     // What the line counts is read back from what the run wrote, by the code `immunity status`
     // reads it with after the run.
-    let mark = status::RunMark {
+    let mark = store::RunMark {
         id: run_id.clone(),
         started_at: at,
         finished_at: None,
@@ -3146,7 +3146,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
 }
 
 /// What a run was told not to read of what a full check reads, `None` for a full check
-/// (`status::FULL_CHECKS`). A checkouts root other than the home folder, made real, leaves the
+/// (`store::FULL_CHECKS`). A checkouts root other than the home folder, made real, leaves the
 /// rest of the home folder's projects unlooked for, and what the store knew outside it is kept
 /// unread. Every other root and input stands in for a source whole, as an invented home does,
 /// and its reader reads all of it.
@@ -7049,7 +7049,7 @@ mod tests {
         // its line as it keeps it.
         let scratch = common::Scratch::new("run-line-pieces");
         let conn = store::open_or_make(&scratch.0.join("store.db")).unwrap();
-        let mark = status::RunMark {
+        let mark = store::RunMark {
             id: "1767412800-000000000".to_string(),
             started_at: 1_767_412_800,
             finished_at: None,

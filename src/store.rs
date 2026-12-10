@@ -46,9 +46,11 @@ pub fn home(store: &Path) -> PathBuf {
 mod latest;
 pub(crate) mod migrate;
 pub(crate) mod reset;
+mod runs;
 mod schema;
 pub use latest::{Latest, latest_coverage, this_machine};
 pub(crate) use latest::{WATCHED_READER, lacks_of, latest_all, latest_id_of, latest_reading_of};
+pub use runs::{FULL_CHECKS, RunMark, latest_check, latest_finished, latest_run};
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -169,7 +171,7 @@ const JOURNAL_ENTRIES: [&str; 28] = [
     "report",
     "run_finished",
     // A run told to read less than a full check reads, with what it did not read: it is not a
-    // full check (`status::FULL_CHECKS`).
+    // full check (`store::FULL_CHECKS`).
     "run_narrowed",
     "owner_said",
     "owner_withdrew",
