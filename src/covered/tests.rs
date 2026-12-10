@@ -604,7 +604,7 @@ fn a_reading_names_the_kinds_of_watched_place_it_speaks_for_and_no_other() {
     watched_as_of(&theirs, "live", watched::PROFILE);
     assert!(of(&[(watched::READER, watched::CONTENT, &theirs)]).is_empty());
     assert!(of(&[(watched::READER, watched::CONTENT, "file:machine:none")]).is_empty());
-    let (by, kind) = crate::project::FOUND_BY[0];
+    let (by, kind) = PROJECTS_FOUND_BY[0];
     let found = of(&[(by, kind, MAC), (by, kind, MAC)]);
     let kept: Vec<&str> = (watched().into_iter())
         .filter_map(|(c, ..)| match c {

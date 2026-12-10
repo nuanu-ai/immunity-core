@@ -41,14 +41,9 @@ layer commands: background evaluator machine main program project service verdic
 # The uses of a layer above that existed when the rule was made, as
 # `up <module> <uses> <places>`.
 up answer text 1
-up covered pages 1
-up covered project 2
 up events service 1
 up events status 1
 up findings covered 1
-up findings known 3
-up headline lists 3
-up headline overview 4
 up integrity events 1
 up integrity findings 2
 up integrity matches 2
@@ -56,13 +51,11 @@ up known text 1
 up matches lists 1
 up osv background 1
 up outcome answer 1
-up owner machine 2
 up plist watched 1
 up processes findings 2
 up resolver servers 2
 up screen known 2
 up sigma matches 2
-up status service 2
 up status view 1
 up store agent_folders 1
 up store autorun 1

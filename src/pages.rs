@@ -87,18 +87,6 @@ fn said(whole: &str) -> String {
     Said::of(&crate::contract::unescape(whole)).html()
 }
 
-/// Words as they begin a line: `Startup items`. A name written in lower case stays so.
-pub fn capital(s: &str) -> String {
-    if s.starts_with("npm ") {
-        return s.to_string();
-    }
-    let mut chars = s.chars();
-    chars
-        .next()
-        .map(|c| c.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
-
 /// `1,234`.
 fn grouped(n: i64) -> String {
     counted(n, "", "").trim_end().to_string()

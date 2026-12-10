@@ -420,7 +420,7 @@ pub(crate) fn draw(out: &mut String, known: &BTreeMap<&str, Known<'_>>, ctx: &Co
                 out,
                 "<li><span class=\"tq {}\" aria-hidden=\"true\"></span>{}</li>",
                 s.class(),
-                super::capital(s.word())
+                crate::figures::capital(s.word())
             )?;
         }
         out.push_str("</ul>\n<div class=\"tqm\">\n<div class=\"tqg\">\n<p class=\"tqh\">What an attacker is trying to do<span>techniques watched</span></p>\n");
@@ -556,7 +556,7 @@ fn state_box(out: &mut String, state: State, k: &Known<'_>, findings: &v1::Findi
         writeln!(
             out,
             "<p class=\"pw\">{} · {}</p>",
-            super::capital(state.word()),
+            crate::figures::capital(state.word()),
             counted(k.findings.len() as i64, "open finding", "open findings")
         )?;
         let mut open = k.findings.clone();

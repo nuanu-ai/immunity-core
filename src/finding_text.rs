@@ -17,7 +17,8 @@
 //! after the core's words or in a list it is quoted, each name by itself (`Name::quoted`).
 
 use crate::contract::v1;
-use crate::overview::{count, level, unstopped, words};
+use crate::figures::{count, unstopped};
+use crate::overview::{level, words};
 use crate::screen::{self, BOLD, CYAN, DIM, GREEN, PLAIN, RED, Screen, Style};
 use crate::secrets::{Name, Said};
 use crate::{escaped, findings, store, view};

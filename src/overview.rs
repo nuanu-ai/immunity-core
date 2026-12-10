@@ -20,6 +20,7 @@
 
 use crate::contract::v1;
 use crate::escaped;
+use crate::figures::{count, unstopped};
 use crate::findings::SHORT_MAX;
 use crate::screen::{
     self, BOLD, CYAN, Cell, Column, Cut, DIM, GREEN, PLAIN, RED, Screen, Style, YELLOW,
@@ -30,11 +31,6 @@ use crate::text::word;
 /// At most this many findings are listed in the text of `immunity findings`; the total is always
 /// given.
 const FINDINGS_SHOWN: usize = 200;
-
-/// `n one` or `n many`, with thousands grouped.
-pub(crate) fn count(n: u64, one: &str, many: &str) -> String {
-    crate::figures::counted(i64::try_from(n).unwrap_or(i64::MAX), one, many)
-}
 
 /// Readings an earlier check made that the latest finished one did not make again, as the
 /// status says them under its gaps.
@@ -48,11 +44,6 @@ pub(crate) fn not_repeated(n: u64) -> String {
 /// `n` with thousands grouped.
 pub(crate) fn grouped(n: u64) -> String {
     count(n, "", "").trim_end().to_string()
-}
-
-/// A text without the period that ends it, for a cell or a value beside a label.
-pub(crate) fn unstopped(s: &str) -> &str {
-    s.strip_suffix('.').unwrap_or(s)
 }
 
 /// An enum's value in words: the JSON's name with spaces for underscores.

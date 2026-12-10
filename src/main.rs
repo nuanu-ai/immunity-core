@@ -8407,10 +8407,10 @@ mod tests {
             tx.commit().unwrap();
             opened
         };
-        let plist = agents.join(format!("{}.plist", service::LABEL));
+        let plist = agents.join(format!("{}.plist", status::LABEL));
         let job_id = format!(
             "file:machine:mac/Library/LaunchAgents/{}.plist",
-            service::LABEL
+            status::LABEL
         );
         let sample = |program: &str| {
             format!(
@@ -8425,7 +8425,7 @@ mod tests {
 <key>ThrottleInterval</key><integer>30</integer>
 <key>AssociatedBundleIdentifiers</key><array><string>ai.nuanu.immunity.core</string></array>
 </dict></plist>"#,
-                service::LABEL
+                status::LABEL
             )
         };
 

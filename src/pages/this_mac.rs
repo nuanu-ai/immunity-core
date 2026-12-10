@@ -9,12 +9,12 @@
 //! the page (`Said::of`). Every name and reason from the Mac is printed through `secrets::Name`
 //! and `secrets::Said`.
 
-use super::{FOOT, NOT_READ, THIS_MAC_TITLE, VULNERABILITIES, anchor, capital};
+use super::{FOOT, NOT_READ, THIS_MAC_TITLE, VULNERABILITIES, anchor};
 use super::{NOT_READ_YET, coverage_of_list, grouped, installed_whole, said, top, unread};
 use crate::contract::{self, v1};
 use crate::covered::{self, Count, Latest};
 use crate::escaped::esc;
-use crate::figures::counted;
+use crate::figures::{capital, counted};
 use crate::findings::{self, This};
 use crate::secrets::{Name, Said};
 use crate::view::{self, Out, cell, when};

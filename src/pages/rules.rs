@@ -5,9 +5,10 @@
 //! those that do not (`not_watching`); a rule checked in part is never counted as watching. Every
 //! text of a rule is its own, printed through `secrets::Name` and `secrets::Said`.
 
-use super::{RULES_TITLE, capital, top};
+use super::{RULES_TITLE, top};
 use crate::contract::v1;
 use crate::escaped::esc;
+use crate::figures::capital;
 use crate::secrets::Name;
 use crate::view::{FOOT, when};
 

@@ -148,7 +148,7 @@ pub fn program_cmd(args: &ProgramArgs) -> ExitCode {
                             let p = programs.get(*i);
                             p.into_iter()
                                 .flat_map(|p| p.at.iter().chain(&p.was_at).cloned())
-                                .chain(known::place_of(i).map(|(_, rel)| rel.to_string()))
+                                .chain(crate::unit::place_of(i).map(|(_, rel)| rel.to_string()))
                         })
                         .collect::<BTreeSet<_>>()
                         .into_iter()
@@ -387,7 +387,7 @@ fn units(
     // looked for and was not there, and its application's presence says so. No folder of code
     // lies in another unit or holds one, so it is the same unit now and before.
     for folder in code_folders(conn, this)? {
-        let Some((_, path)) = known::place_of(&folder) else {
+        let Some((_, path)) = crate::unit::place_of(&folder) else {
             continue;
         };
         let mut apps: Vec<String> = programs
@@ -494,7 +494,7 @@ impl Program {
     /// Mac alone.
     fn folders<'a>(&'a self, id: &'a str) -> Vec<&'a str> {
         let mut out: Vec<&str> = self.at.iter().map(String::as_str).collect();
-        out.extend(known::place_of(id).map(|(_, rel)| rel));
+        out.extend(crate::unit::place_of(id).map(|(_, rel)| rel));
         out
     }
 }
