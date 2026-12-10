@@ -1127,7 +1127,7 @@ pub fn message(
             reason_cuts: so
                 .reason
                 .as_ref()
-                .map(crate::answer::reason_cuts)
+                .map(crate::secrets::reason_cuts)
                 .unwrap_or_default(),
         }),
     });

@@ -1581,13 +1581,15 @@ fn a_verdict_about_a_completion_is_taken_as_for_any_match_and_never_writes_into_
         "severity": "high",
         "confidence": "medium",
     });
-    let args = crate::verdict::VerdictArgs {
+    let args = crate::verdict_command::VerdictArgs {
         store: store_db.clone(),
         form: crate::answer::Form::Json,
         system_root: root.to_path_buf(),
     };
     let bytes = verdict.to_string().into_bytes();
-    let recorded = crate::verdict::taken(&args, &bytes, rules).ok().unwrap();
+    let recorded = crate::verdict_command::taken(&args, &bytes, rules)
+        .ok()
+        .unwrap();
     assert!(!recorded.already_recorded);
     assert_eq!(rows_of(&conn, "finding"), 2, "the verdict's own finding");
     let answer = ask(rules, &store_db, &root, None);

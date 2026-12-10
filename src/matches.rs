@@ -82,9 +82,9 @@ pub fn parse(
     let (mut after, mut limit, mut root, mut single) = (None, LIMIT, None, false);
     options.read(it, |arg, it| {
         match arg.as_str() {
-            "--system-root" => root = Some(crate::value(it, &arg)?.into()),
+            "--system-root" => root = Some(answer::value(it, &arg)?.into()),
             "--after" => {
-                let p = crate::value(it, &arg)?;
+                let p = answer::value(it, &arg)?;
                 let place = Place::parse(&p).ok_or(AFTER)?;
                 after = Some((p, place));
             }
@@ -92,7 +92,7 @@ pub fn parse(
                 single = true;
                 // More than the record can hold is all of it: the number is capped before any
                 // arithmetic, so it never wraps.
-                limit = crate::value(it, &arg)?
+                limit = answer::value(it, &arg)?
                     .parse::<u64>()
                     .ok()
                     .filter(|n| *n > 0)

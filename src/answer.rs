@@ -46,9 +46,7 @@ impl Options {
         let mut error = None;
         while let Some(arg) = it.next() {
             let result = match arg.as_str() {
-                "--store" => {
-                    crate::value(&mut it, &arg).map(|value| self.store = Some(value.into()))
-                }
+                "--store" => value(&mut it, &arg).map(|value| self.store = Some(value.into())),
                 "--json" => self.name(Form::Json),
                 "--proto" => self.name(Form::Proto),
                 _ => other(arg, &mut it),
@@ -178,15 +176,7 @@ pub fn fail_as(
     ExitCode::from(exit)
 }
 
-/// What was cut out of a text of one piece, a reason, as the contract lists it: `argument` 0,
-/// each piece by its kind and length, in order.
-pub fn reason_cuts(t: &crate::secrets::Text) -> Vec<crate::contract::v1::Cut> {
-    t.cuts()
-        .into_iter()
-        .map(|(kind, length)| crate::contract::v1::Cut {
-            argument: 0,
-            kind: kind.to_string(),
-            length: length as u64,
-        })
-        .collect()
+/// Takes the next argument as the value of `arg`, or fails naming the flag.
+pub fn value(it: &mut impl Iterator<Item = String>, arg: &str) -> Result<String, String> {
+    it.next().ok_or(format!("{arg} needs a value"))
 }

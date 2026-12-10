@@ -191,7 +191,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<WatchArgs, String> 
     let mut standalone = false;
     let mut background = false;
     fn seconds(it: &mut impl Iterator<Item = String>, arg: &str) -> Result<Duration, String> {
-        crate::value(it, arg)?
+        crate::answer::value(it, arg)?
             .parse::<u64>()
             .ok()
             .filter(|s| (1..=3600).contains(s))
@@ -200,9 +200,9 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<WatchArgs, String> 
     }
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--store" => store = Some(crate::value(&mut it, &arg)?.into()),
-            "--system-root" => system_root = Some(crate::value(&mut it, &arg)?.into()),
-            "--sample-input" => sample_input = Some(crate::value(&mut it, &arg)?.into()),
+            "--store" => store = Some(crate::answer::value(&mut it, &arg)?.into()),
+            "--system-root" => system_root = Some(crate::answer::value(&mut it, &arg)?.into()),
+            "--sample-input" => sample_input = Some(crate::answer::value(&mut it, &arg)?.into()),
             "--sample-every" => sample_every = seconds(&mut it, &arg)?,
             "--events-every" => events_every = seconds(&mut it, &arg)?,
             "--alive-every" => alive_every = seconds(&mut it, &arg)?,

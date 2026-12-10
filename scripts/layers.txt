@@ -36,11 +36,10 @@ layer text: after_run answers_text finding_text happens lists not_read_here over
 layer text: usage view
 
 # The commands, the watcher and the background checks: what runs the rest.
-layer commands: background evaluator machine main program project service watch
+layer commands: background evaluator machine main program project service verdict_command watch
 
 # The uses of a layer above that existed when the rule was made, as
 # `up <module> <uses> <places>`.
-up answer main 1
 up answer text 1
 up covered pages 1
 up covered project 2
@@ -55,7 +54,6 @@ up integrity findings 2
 up integrity matches 2
 up known text 1
 up matches lists 1
-up matches main 3
 up osv background 1
 up outcome answer 1
 up owner machine 2
@@ -79,8 +77,3 @@ up store verdict 1
 up store vulnerabilities 1
 up store watch 2
 up store watched 1
-up verdict answer 2
-up verdict covered 1
-up verdict known 1
-up verdict main 2
-up verdict matches 1
