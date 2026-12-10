@@ -83,6 +83,7 @@ mod traces;
 mod unchanged;
 mod usage;
 mod verdict;
+mod verdict_command;
 mod view;
 mod vulnerabilities;
 mod vulnerability_answer;
@@ -125,7 +126,7 @@ enum Cmd {
     Program(program::ProgramArgs),
     Machine(machine::MachineArgs),
     Matches(matches::MatchesArgs),
-    Verdict(verdict::VerdictArgs),
+    Verdict(verdict_command::VerdictArgs),
     Service(service::ServiceArgs),
     Reset(ResetArgs),
 }
@@ -294,20 +295,22 @@ fn parse_args(
             let (mut osv_crates_input, mut osv_npm_input, mut osv_pypi_input) = (None, None, None);
             options.read(it, |arg, it| {
                 match arg.as_str() {
-                    "--osv-crates-input" => osv_crates_input = Some(value(it, &arg)?.into()),
-                    "--osv-npm-input" => osv_npm_input = Some(value(it, &arg)?.into()),
-                    "--osv-pypi-input" => osv_pypi_input = Some(value(it, &arg)?.into()),
-                    "--tailscale" => tailscale = Some(value(it, &arg)?.into()),
-                    "--machine-name" => machine = Some(value(it, &arg)?),
-                    "--brew" => brew = Some(value(it, &arg)?.into()),
-                    "--brew-input" => brew_input = Some(value(it, &arg)?.into()),
-                    "--servers-input" => servers_input = Some(value(it, &arg)?.into()),
-                    "--checkouts-root" => checkouts_root = Some(value(it, &arg)?.into()),
-                    "--sessions-root" => sessions_root = Some(value(it, &arg)?.into()),
-                    "--threats-input" => threats_input = Some(value(it, &arg)?.into()),
-                    "--curl" => curl = Some(value(it, &arg)?.into()),
-                    "--system-root" => system_root = Some(value(it, &arg)?.into()),
-                    "--indicators" => indicators = Some(value(it, &arg)?.into()),
+                    "--osv-crates-input" => {
+                        osv_crates_input = Some(answer::value(it, &arg)?.into())
+                    }
+                    "--osv-npm-input" => osv_npm_input = Some(answer::value(it, &arg)?.into()),
+                    "--osv-pypi-input" => osv_pypi_input = Some(answer::value(it, &arg)?.into()),
+                    "--tailscale" => tailscale = Some(answer::value(it, &arg)?.into()),
+                    "--machine-name" => machine = Some(answer::value(it, &arg)?),
+                    "--brew" => brew = Some(answer::value(it, &arg)?.into()),
+                    "--brew-input" => brew_input = Some(answer::value(it, &arg)?.into()),
+                    "--servers-input" => servers_input = Some(answer::value(it, &arg)?.into()),
+                    "--checkouts-root" => checkouts_root = Some(answer::value(it, &arg)?.into()),
+                    "--sessions-root" => sessions_root = Some(answer::value(it, &arg)?.into()),
+                    "--threats-input" => threats_input = Some(answer::value(it, &arg)?.into()),
+                    "--curl" => curl = Some(answer::value(it, &arg)?.into()),
+                    "--system-root" => system_root = Some(answer::value(it, &arg)?.into()),
+                    "--indicators" => indicators = Some(answer::value(it, &arg)?.into()),
                     _ => return Err(format!("unexpected argument: {arg}")),
                 }
                 Ok(())
@@ -355,8 +358,8 @@ fn parse_args(
             let mut tailscale = None;
             while let Some(arg) = it.next() {
                 match arg.as_str() {
-                    "--store" => store = Some(value(&mut it, &arg)?.into()),
-                    "--tailscale" => tailscale = Some(value(&mut it, &arg)?.into()),
+                    "--store" => store = Some(answer::value(&mut it, &arg)?.into()),
+                    "--tailscale" => tailscale = Some(answer::value(&mut it, &arg)?.into()),
                     _ => return Err(format!("unexpected argument: {arg}")),
                 }
             }
@@ -370,7 +373,7 @@ fn parse_args(
             let (mut open, mut if_stale) = (true, false);
             while let Some(arg) = it.next() {
                 match arg.as_str() {
-                    "--store" => store = Some(value(&mut it, &arg)?.into()),
+                    "--store" => store = Some(answer::value(&mut it, &arg)?.into()),
                     "--no-open" => open = false,
                     "--if-stale" => if_stale = true,
                     _ => return Err(format!("unexpected argument: {arg}")),
@@ -387,8 +390,8 @@ fn parse_args(
             let (mut tailscale, mut reason, mut words, mut via) = (None, None, Vec::new(), None);
             options.read(it, |arg, it| {
                 match arg.as_str() {
-                    "--tailscale" => tailscale = Some(value(it, &arg)?.into()),
-                    "--reason" => reason = Some(value(it, &arg)?),
+                    "--tailscale" => tailscale = Some(answer::value(it, &arg)?.into()),
+                    "--reason" => reason = Some(answer::value(it, &arg)?),
                     "--via" => via = Some(via_once(via, it, &arg)?),
                     _ if arg.starts_with("--") => {
                         return Err(format!("unexpected argument: {arg}"));
@@ -451,7 +454,7 @@ fn parse_args(
                     Ok(())
                 }
                 "--id" => {
-                    ids.push(value(it, &arg)?);
+                    ids.push(answer::value(it, &arg)?);
                     Ok(())
                 }
                 _ => Err(format!("unexpected argument: {arg}")),
@@ -470,8 +473,8 @@ fn parse_args(
             let (mut with, mut seq) = (Vec::new(), None);
             let parsed = options.read(typed.clone().into_iter(), |arg, it| {
                 match arg.as_str() {
-                    "--reason" => reason = Some(value(it, &arg)?),
-                    "--days" => days = Some(value(it, &arg)?),
+                    "--reason" => reason = Some(answer::value(it, &arg)?),
+                    "--days" => days = Some(answer::value(it, &arg)?),
                     // Each names one thing, so a second is a misuse: the last would win, and
                     // the first named would be left as it was without a word. A second `--via`
                     // would turn an agent's answer into the app's, which needs no read.
@@ -643,7 +646,7 @@ fn parse_args(
         "program" => program::parse(it, options).map(Cmd::Program),
         "machine" => machine::parse(it, options).map(Cmd::Machine),
         "matches" => matches::parse(it, options).map(Cmd::Matches),
-        "verdict" => verdict::parse(it, options).map(Cmd::Verdict),
+        "verdict" => verdict_command::parse(it, options).map(Cmd::Verdict),
         "on" => service::parse(service::Verb::On, it, options).map(Cmd::Service),
         "off" => service::parse(service::Verb::Off, it, options).map(Cmd::Service),
         "rules" => {
@@ -652,7 +655,7 @@ fn parse_args(
                 match arg.as_str() {
                     "--over-log" => over_log = true,
                     "--all" => all = true,
-                    "--system-root" => system_root = Some(value(it, &arg)?.into()),
+                    "--system-root" => system_root = Some(answer::value(it, &arg)?.into()),
                     _ => return Err(format!("unexpected argument: {arg}")),
                 }
                 Ok(())
@@ -676,7 +679,7 @@ fn parse_args(
             let mut input = None;
             options.read(it, |arg, it| {
                 match arg.as_str() {
-                    "--sample-input" => input = Some(value(it, &arg)?.into()),
+                    "--sample-input" => input = Some(answer::value(it, &arg)?.into()),
                     _ => return Err(format!("unexpected argument: {arg}")),
                 }
                 Ok(())
@@ -693,7 +696,7 @@ fn parse_args(
                 match arg.as_str() {
                     "--refused" => once(&mut refused, it, &arg)?,
                     "--via" => via = Some(via_reset_once(via, it, &arg)?),
-                    "--reason" => reason = Some(value(it, &arg)?),
+                    "--reason" => reason = Some(answer::value(it, &arg)?),
                     _ => return Err(format!("unexpected argument: {arg}")),
                 }
                 Ok(())
@@ -757,17 +760,13 @@ fn machine_name() -> String {
     "this-mac".to_string()
 }
 
-fn value(it: &mut impl Iterator<Item = String>, arg: &str) -> Result<String, String> {
-    it.next().ok_or(format!("{arg} needs a value"))
-}
-
 /// The value of a flag that may be given once, with a value that is not empty.
 fn once(
     slot: &mut Option<String>,
     it: &mut impl Iterator<Item = String>,
     arg: &str,
 ) -> Result<(), String> {
-    let v = value(it, arg)?;
+    let v = answer::value(it, arg)?;
     if v.is_empty() {
         return Err(format!("{arg} needs a value that is not empty"));
     }
@@ -779,7 +778,7 @@ fn once(
 
 /// The value of `--via`: who gives an answer or a statement.
 fn via_value(it: &mut impl Iterator<Item = String>, arg: &str) -> Result<findings::Via, String> {
-    match value(it, arg)?.as_str() {
+    match answer::value(it, arg)?.as_str() {
         "app" => Ok(findings::Via::App),
         "agent" => Ok(findings::Via::Agent),
         _ => Err("--via takes app or agent".to_string()),
@@ -805,7 +804,7 @@ fn via_reset_once(
     it: &mut impl Iterator<Item = String>,
     arg: &str,
 ) -> Result<findings::Via, String> {
-    let via = match value(it, arg)?.as_str() {
+    let via = match answer::value(it, arg)?.as_str() {
         "app" => findings::Via::App,
         "agent" => findings::Via::Agent,
         "command" => findings::Via::Command,
@@ -960,7 +959,7 @@ fn main() -> ExitCode {
         Cmd::Program(args) => return program::program_cmd(&args),
         Cmd::Machine(args) => return machine::machine_cmd(&args),
         Cmd::Matches(args) => return matches::matches_cmd(&args),
-        Cmd::Verdict(args) => return verdict::verdict_cmd(&args),
+        Cmd::Verdict(args) => return verdict_command::verdict_cmd(&args),
         Cmd::Service(args) => return service::service_cmd(&args),
         Cmd::Reset(args) => return reset_cmd(&args),
     };
@@ -2774,7 +2773,7 @@ fn owner_cmd(args: &OwnerArgs) -> ExitCode {
                     said: said.to_string(),
                     at,
                     reason_text: reason.said(),
-                    reason_cuts: answer::reason_cuts(&reason),
+                    reason_cuts: secrets::reason_cuts(&reason),
                     replaced: replaced as u64,
                 })
             }

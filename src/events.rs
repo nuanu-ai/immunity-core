@@ -5688,7 +5688,7 @@ impl Kept {
 /// and the latest `EVIDENCE` beside it, each whole. An occurrence is told by its row of the record
 /// for a sequence, by its own row here for one event; for a rule over one event that is the rule
 /// it always had. The core's reading keeps a published rule's here, and a verdict keeps the event
-/// it is about (`verdict.rs`).
+/// it is about (`verdict_command.rs`).
 pub fn keep(
     tx: &Transaction,
     finding: &str,

@@ -548,7 +548,7 @@ fn answer(a: &findings::Answered) -> v1::Answer {
         reason_cuts: a
             .reason
             .as_ref()
-            .map(crate::answer::reason_cuts)
+            .map(crate::secrets::reason_cuts)
             .unwrap_or_default(),
         until_at: a.until,
         in_force: a.in_force,

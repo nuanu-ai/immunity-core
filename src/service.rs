@@ -149,8 +149,8 @@ pub fn parse(
     let (mut launchctl, mut home) = (None, None);
     options.read(it, |arg, it| {
         match arg.as_str() {
-            "--launchctl" => launchctl = Some(PathBuf::from(crate::value(it, &arg)?)),
-            "--home" => home = Some(PathBuf::from(crate::value(it, &arg)?)),
+            "--launchctl" => launchctl = Some(PathBuf::from(answer::value(it, &arg)?)),
+            "--home" => home = Some(PathBuf::from(answer::value(it, &arg)?)),
             _ => return Err(format!("unexpected argument: {arg}")),
         }
         Ok(())

@@ -526,7 +526,7 @@ pub fn statement(s: &Standing) -> crate::contract::v1::Statement {
         via: value_of::<v1::Via>(s.word.via.literal()),
         at: s.word.made_at,
         reason_text: s.word.reason.said(),
-        reason_cuts: crate::answer::reason_cuts(&s.word.reason),
+        reason_cuts: crate::secrets::reason_cuts(&s.word.reason),
         names_text: s.names.iter().skip(1).map(|n| whole(n)).collect(),
         seen_after: s.seen.as_ref().map(|e| v1::SeenAfter {
             at: e.at,

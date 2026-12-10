@@ -8,7 +8,7 @@
 //! applies to rows kept before it. Prose is cut and never refused: what the collector printed
 //! (`said`), the reasons a person or their agent gives (`findings::answer`, `owner::say`) and a
 //! verdict's reason. A value that is a key, such as a verdict's case, is refused when it holds a
-//! secret (`holds`, `verdict.rs`) and never rewritten. A failure cuts what it repeats where it is
+//! secret (`holds`, `verdict_command.rs`) and never rewritten. A failure cuts what it repeats where it is
 //! printed (`answer::fail`).
 //!
 //! Two things a source quotes from the core's output are exempt, read once, in `cut_with`, for
@@ -234,6 +234,19 @@ impl Text {
             })
             .collect()
     }
+}
+
+/// What was cut out of a text of one piece, a reason, as the contract lists it: `argument` 0,
+/// each piece by its kind and length, in order.
+pub fn reason_cuts(t: &Text) -> Vec<crate::contract::v1::Cut> {
+    t.cuts()
+        .into_iter()
+        .map(|(kind, length)| crate::contract::v1::Cut {
+            argument: 0,
+            kind: kind.to_string(),
+            length: length as u64,
+        })
+        .collect()
 }
 
 /// A reference that came from outside the core: a path, a package, a lockfile's key, an entity's
