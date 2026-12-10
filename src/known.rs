@@ -26,15 +26,13 @@
 //! link; and what its id names as inside it, which covers what no reading tied, such as a place
 //! on a machine that could not be read.
 
-use crate::answer::{self, Form};
+use crate::answer;
 use crate::contract::{v1, value_of};
 use crate::escaped::whole;
 use crate::{checkouts, findings, guarded, status, store};
-use prost::Message;
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 use std::path::{Component, Path, PathBuf};
-use std::process::ExitCode;
 
 /// The version of the contract this build prints.
 const FORMAT: u32 = 1;
@@ -200,43 +198,6 @@ pub fn place_spelled(asked: &str, this: Option<&str>, home: &Path) -> Option<(St
         }
     }
     Some((checkouts::rel(home, &plain), spelled))
-}
-
-/// Answers a command of the contract in the form asked (`answer::print`), with `text` the text
-/// for a person of the message; a refusal as a misuse, and a store that cannot be read, as every
-/// failure of the contract is told (`answer::fail`). `ask` turns the question into the answer, in
-/// one read transaction so that it is of one state of the store.
-pub fn command<M: Message + serde::Serialize>(
-    op: &str,
-    store: &Path,
-    form: Form,
-    ask: impl FnOnce(&Connection, i64) -> rusqlite::Result<Result<M, Refused>>,
-    text: impl FnOnce(&M) -> String,
-) -> ExitCode {
-    command_told(op, store, form, ask, text, |f| {
-        crate::text::failure(f, &crate::screen::Screen::of_stderr())
-    })
-}
-
-/// The same, with `refused` the text for a person of a refusal: for a command whose refusal
-/// gives the command to run next made from what was typed (`text::refusal`).
-pub fn command_told<M: Message + serde::Serialize>(
-    op: &str,
-    store: &Path,
-    form: Form,
-    ask: impl FnOnce(&Connection, i64) -> rusqlite::Result<Result<M, Refused>>,
-    text: impl FnOnce(&M) -> String,
-    refused: impl FnOnce(&v1::Failure) -> String,
-) -> ExitCode {
-    let read = store::read(store, |conn| Ok(ask(conn, crate::figures::now_secs())?));
-    match read {
-        Ok(Ok(m)) => answer::print(op, form, &m, text),
-        Ok(Err(r)) => answer::fail_as(op, form, r.error(), crate::outcome::EXIT_USAGE, refused),
-        Err(o) => {
-            let error = o.error(op, "immunity status --json --store <file>");
-            answer::fail(op, form, error, o.exit())
-        }
-    }
 }
 
 /// Whether the store has an entity with this id, of any type.

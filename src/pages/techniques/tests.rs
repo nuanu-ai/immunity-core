@@ -12,7 +12,7 @@ fn answers(rules: &Rules, l: Option<&Level>) -> (v1::Rules, v1::RulesNow) {
     let none = BTreeMap::new();
     let week = l.map_or(&none, |l| &l.matches_last_week);
     let mut m = rules.message(Some((&none, week)));
-    m.catalogue = Some(crate::findings::catalogue());
+    m.catalogue = Some(crate::rules_answer::catalogue());
     (m, crate::status::rules_now_of(rules, l))
 }
 
@@ -73,7 +73,7 @@ fn tagged_in_full(rules: &Rules) -> BTreeSet<String> {
 
 /// The techniques, as parents, the core's own rules name.
 fn of_core() -> BTreeSet<String> {
-    (crate::findings::catalogue().rules.iter())
+    (crate::rules_answer::catalogue().rules.iter())
         .filter_map(|c| c.technique.as_deref())
         .map(|t| parent(t).to_string())
         .collect()
@@ -1040,7 +1040,7 @@ fn a_technique_s_panel_lists_exactly_the_rules_its_counts_count_each_once_under_
 
     // Verify raising levels come from the core and match the catalogue.
     assert_eq!(raising_levels(), "high or critical");
-    let cat_levels = crate::findings::catalogue()
+    let cat_levels = crate::rules_answer::catalogue()
         .published_rules
         .unwrap()
         .raised_by_levels;
@@ -1560,7 +1560,7 @@ fn with_no_published_rule_watching_the_first_panel_and_technique_panels_count_an
     let a = with_findings(Vec::new(), BTreeMap::new(), Some(&l));
     let off = section_for(None, &a);
     let intro = intro_of(&off);
-    let core_total = crate::findings::catalogue().rules.len();
+    let core_total = crate::rules_answer::catalogue().rules.len();
     assert!(
         intro.contains(&format!(
             "<span class=\"num\">{core_total}</span><span><strong>Immunity Core&#39;s own</strong>"
@@ -1571,7 +1571,7 @@ fn with_no_published_rule_watching_the_first_panel_and_technique_panels_count_an
     assert!(!intro.contains("Elastic"), "{intro}");
 
     // T1059 has both core and published rules in shipped sets; while off, only core rules appear.
-    let core_t1059 = crate::findings::catalogue()
+    let core_t1059 = crate::rules_answer::catalogue()
         .rules
         .iter()
         .filter(|c| c.technique.as_deref().map(parent) == Some("T1059"))

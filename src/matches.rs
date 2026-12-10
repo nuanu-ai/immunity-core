@@ -25,14 +25,13 @@
 use crate::contract::{v1, value_of};
 use crate::escaped::whole;
 use crate::events::{self, Arrival, Arrivals, AtLine, Evidence, Lacked};
-use crate::outcome::{self, Outcome};
+use crate::outcome::Outcome;
 use crate::secrets::Args;
 use crate::sigma::{self, Kind, Loaded, Meta, Placement, Reason, Rules};
 use crate::{answer, codesign, findings, known, store, verdict};
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 /// The version of the contract this build prints.
 const FORMAT: u32 = 1;
@@ -54,7 +53,6 @@ const PLACE_VERSION: u64 = 6;
 const LATE: i64 = 3;
 
 const AFTER: &str = "--after takes the place an answer of immunity matches printed in continue_after, whole and as printed; for a place this version cannot read, such as one an earlier version printed, run immunity matches without --after to start from the oldest match kept";
-const OTHER_STORE: &str = "the place given with --after was printed for another store, or for this one before it was made again: run immunity matches without --after to start from the oldest match kept";
 
 /// Why rules for file events judge nothing while the collector is not installed, and before the
 /// store holds any reading of it.
@@ -200,34 +198,7 @@ pub(crate) enum Failure {
     Place,
 }
 
-/// Answers `immunity matches` in the form asked, or fails as every command of the contract does,
-/// with the exit codes the report commands use.
-pub fn matches_cmd(args: &MatchesArgs) -> ExitCode {
-    let (error, exit) = match read(args, crate::figures::now_secs()) {
-        Ok(m) => {
-            return answer::print("matches", args.form, &m, |m| {
-                crate::lists::matches(m, args.single, &crate::screen::Screen::of_stdout())
-            });
-        }
-        Err(Failure::Store(o)) => (o.error("matches", "immunity matches --json"), o.exit()),
-        Err(Failure::Log(why)) => (
-            outcome::error(
-                "log_unreadable",
-                "the event log could not be read, so the events of the matches cannot be read again",
-                "immunity matches --json",
-                &why,
-            ),
-            1,
-        ),
-        Err(Failure::Place) => (
-            outcome::error("usage", OTHER_STORE, "immunity matches --json", ""),
-            crate::outcome::EXIT_USAGE,
-        ),
-    };
-    answer::fail("matches", args.form, error, exit)
-}
-
-fn read(args: &MatchesArgs, now: i64) -> Result<v1::Matches, Failure> {
+pub(crate) fn read(args: &MatchesArgs, now: i64) -> Result<v1::Matches, Failure> {
     read_with(Rules::shipped(), args, now)
 }
 

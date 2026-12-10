@@ -33,7 +33,8 @@ use crate::covered::Latest;
 use crate::escaped::esc;
 use crate::figures::counted;
 use crate::secrets::{Name, Said};
-use crate::view::{self, DETAILS, FOOT, Out};
+use crate::view::{self, FOOT, Out};
+use crate::view_paths::DETAILS;
 // The band is read by the tests of the status's text, which say the same faults.
 #[cfg(test)]
 pub(crate) use masthead::{Band, band};
@@ -1082,7 +1083,7 @@ mod tests {
         assert!(view::head("").contains(
             ".chart:has(#range-24h:checked) .r60, .chart:has(#range-60m:checked) .r24 { display: none; }"
         ));
-        for (anchor, _) in view::SECTIONS {
+        for (anchor, _) in crate::view_paths::SECTIONS {
             assert!(page.contains(&format!("id=\"{anchor}\"")), "{anchor}");
         }
     }

@@ -12,6 +12,7 @@
 //! `esc` is for the core's own words.
 
 use crate::escaped::esc;
+use crate::view_paths;
 use std::error::Error;
 use std::fmt::Write;
 
@@ -19,9 +20,6 @@ pub type Out = Result<(), Box<dyn Error>>;
 
 /// The summary page, in the store's folder.
 pub const SUMMARY: &str = "view.html";
-
-/// The folder next to the summary page that holds the pages of details.
-pub const DETAILS: &str = "view";
 
 /// What the pages were made from and when, written after them, relative to the store's folder.
 pub const MADE: &str = "view/made.json";
@@ -96,7 +94,7 @@ pub fn pages(
         .vulnerabilities
         .as_ref()
         .unwrap_or(&empty_vulnerabilities);
-    let detail = |name: &str| format!("{DETAILS}/{name}.html");
+    let detail = |name: &str| format!("{}/{name}.html", view_paths::DETAILS);
     let mut pages = vec![
         (
             SUMMARY.to_string(),
@@ -128,8 +126,11 @@ pub fn pages(
             crate::pages::coverage::page(result, now),
         ),
     ];
-    for (anchor, title) in SECTIONS {
-        pages.push((section_file(anchor), section_page(anchor, title)));
+    for (anchor, title) in view_paths::SECTIONS {
+        pages.push((
+            view_paths::section_file(anchor),
+            section_page(anchor, title),
+        ));
     }
     Ok(pages)
 }
@@ -148,7 +149,7 @@ pub fn event_pages(
             crate::pages::summary(result, answers, now)?,
         ),
         (
-            format!("{DETAILS}/{}.html", crate::pages::RULES),
+            format!("{}/{}.html", view_paths::DETAILS, crate::pages::RULES),
             crate::pages::rules::page(&answers.rules, result, now),
         ),
     ])
@@ -177,44 +178,13 @@ pub fn remove_stale(folder: &std::path::Path, previous: &[u8], written: &[String
 }
 
 /// Whether `name` has the form the view names a page of details by, relative to the store's
-/// folder: `DETAILS`, a slash, and one plain file name ending in `.html`. Not absolute, no
-/// `..`, no folder below, never empty.
+/// folder: `view_paths::DETAILS`, a slash, and one plain file name ending in `.html`. Not
+/// absolute, no `..`, no folder below, never empty.
 fn of_a_page(name: &str) -> bool {
-    (name.strip_prefix(DETAILS).and_then(|n| n.strip_prefix('/')))
-        .is_some_and(|file| file.ends_with(".html") && !file.contains('/'))
-}
-
-/// The sections of the summary something outside the page may ask for, by anchor and
-/// title. Each has a page of its own that only sends the browser on to it, because macOS
-/// can lose the `#section` of a file URL when it hands one to the browser.
-pub const SECTIONS: [(&str, &str); 6] = [
-    ("watched-here", "What is read"),
-    (
-        "vulnerabilities",
-        "Known vulnerabilities in packages your projects use",
-    ),
-    ("not-read", "Could not be read"),
-    (
-        crate::not_read_here::ANCHOR,
-        "What this version does not read here",
-    ),
-    ("answered", "Answered"),
-    ("as-it-happens", "As it happens"),
-];
-
-/// Where a section's own page is, relative to the store's folder.
-pub fn section_file(anchor: &str) -> String {
-    format!("{DETAILS}/section-{anchor}.html")
-}
-
-/// The files of the sections for a store, as anchor and absolute path: what
-/// `immunity status --json` names so that nothing outside builds these paths.
-pub fn section_files(store: &std::path::Path) -> Vec<(&'static str, std::path::PathBuf)> {
-    let folder = store.parent().unwrap_or(std::path::Path::new("."));
-    SECTIONS
-        .iter()
-        .map(|(anchor, _)| (*anchor, folder.join(section_file(anchor))))
-        .collect()
+    (name
+        .strip_prefix(view_paths::DETAILS)
+        .and_then(|n| n.strip_prefix('/')))
+    .is_some_and(|file| file.ends_with(".html") && !file.contains('/'))
 }
 
 /// A page that only sends the browser on to the summary at one section, with a plain link
@@ -1193,14 +1163,14 @@ mod tests {
         // A reason `immunity machine` gives whole is cut on the page of this Mac.
         let this_mac = page(&format!(
             "{}/{}.html",
-            super::DETAILS,
+            crate::view_paths::DETAILS,
             crate::pages::THIS_MAC
         ));
         assert!(this_mac.contains(&mark), "{this_mac}");
         // So is a reason the coverage summary gives, on the page of what was read.
         let coverage = page(&format!(
             "{}/{}.html",
-            super::DETAILS,
+            crate::view_paths::DETAILS,
             crate::pages::COVERAGE
         ));
         assert!(coverage.contains(&mark), "{coverage}");
@@ -1219,7 +1189,7 @@ mod tests {
         let scratch = crate::common::Scratch::new("view-stale");
         let root = scratch.0.clone();
         let folder = root.join("store");
-        let details = folder.join(super::DETAILS);
+        let details = folder.join(crate::view_paths::DETAILS);
         std::fs::create_dir_all(details.join("sub")).unwrap();
         let elsewhere = [
             root.join("outside.html"),
@@ -1259,7 +1229,7 @@ mod tests {
         let (other, shared) = (root.join("other"), root.join("shared"));
         std::fs::create_dir_all(&other).unwrap();
         std::fs::create_dir_all(&shared).unwrap();
-        std::os::unix::fs::symlink(&shared, other.join(super::DETAILS)).unwrap();
+        std::os::unix::fs::symlink(&shared, other.join(crate::view_paths::DETAILS)).unwrap();
         std::fs::write(shared.join("foreign.html"), "theirs").unwrap();
         std::fs::write(shared.join("stale.html"), "ours").unwrap();
         let ours = r#"{"pages": ["view/stale.html"]}"#;
@@ -1281,7 +1251,11 @@ mod tests {
             names,
             [
                 super::SUMMARY,
-                &format!("{}/{}.html", super::DETAILS, crate::pages::RULES)
+                &format!(
+                    "{}/{}.html",
+                    crate::view_paths::DETAILS,
+                    crate::pages::RULES
+                )
             ]
         );
         assert!(pages[0].1.contains("<body class=\"summary\">"));

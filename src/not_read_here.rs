@@ -12,7 +12,7 @@ use crate::view::Out;
 use std::fmt::Write;
 
 /// The section's anchor.
-pub const ANCHOR: &str = "not-read-here";
+pub const ANCHOR: &str = crate::view_paths::NOT_READ_HERE;
 
 /// The groups the limits are told in, by the status's scope of each (`covered::SCOPES`). One of a
 /// scope not named here is told on this Mac, so none is left out.
