@@ -96,8 +96,6 @@ pub const READER: &str = "processes";
 /// The coverage kinds of a sample.
 pub const PROGRAMS_KIND: &str = "running programs of this user, sampled";
 pub const CONNECTIONS_KIND: &str = "internet connections of this user's programs, sampled";
-/// How the run id of a sample begins.
-pub const RUN_PREFIX: &str = "sample-";
 /// How long a process, or its matched connection, is kept after the last sample that saw it.
 pub const KEEP: i64 = 24 * 60 * 60;
 

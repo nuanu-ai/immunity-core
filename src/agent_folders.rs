@@ -56,10 +56,10 @@
 //! `WINDOW_BYTES` or decodes to more than `DECODED_BYTES` could not be read, and gives no
 //! folder.
 
-use crate::baseline::Unit;
 use crate::look::{Absent, Look, Said};
 use crate::sha256::Hasher;
 use crate::store::{Cause, Lack};
+use crate::unit::Unit;
 use rusqlite::{Connection, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;

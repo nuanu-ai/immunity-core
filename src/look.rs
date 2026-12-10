@@ -30,8 +30,9 @@
 //!   reading that read no unit in full is `none` (`completeness_noted`).
 
 use crate::autorun::{self, POINTS, Point};
-use crate::baseline::{self, Unit};
+use crate::baseline;
 use crate::store::{Cause, Gap, Lack, NotRead, Reading};
+use crate::unit::Unit;
 use crate::watched::{self, Entry};
 use rusqlite::{Transaction, params};
 use std::collections::BTreeSet;

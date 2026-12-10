@@ -121,7 +121,7 @@ fn a_reading_that_failed_both_for_want_of_permission_and_otherwise_is_told_twice
     // semicolon is a name, and what failed in it is told by what the system said of it.
     let (_dir, conn) = store_of("covered-twice");
     let mut look = crate::look::Look::default();
-    let unit = |p: &str| crate::baseline::Unit::whole(p);
+    let unit = |p: &str| crate::unit::Unit::whole(p);
     let denied = std::io::Error::from_raw_os_error(libc::EACCES);
     let io = std::io::Error::from_raw_os_error(libc::EIO);
     look.not_looked_at(unit(".zshrc"), denied.raw_os_error(), denied.to_string());
@@ -366,7 +366,7 @@ fn a_walk_limited_to_the_folder_given_is_told_by_its_row_and_never_by_its_reason
     let latest = || crate::covered::latest_coverage(&conn).unwrap();
     let mut look = crate::look::Look::default();
     look.present = 1;
-    look.read(crate::baseline::Unit::whole("dev"));
+    look.read(crate::unit::Unit::whole("dev"));
     let given = crate::checkouts::ONLY_GIVEN.to_string();
     look.short_as(store::Cause::NotGiven, crate::checkouts::GIVEN, given);
     let (completeness, _) = look.completeness_noted(None);
@@ -377,7 +377,7 @@ fn a_walk_limited_to_the_folder_given_is_told_by_its_row_and_never_by_its_reason
     assert_eq!(found.why.as_deref(), Some(crate::checkouts::ONLY_GIVEN));
     // Beside a folder that could not be listed, the reading is not full, whatever it says.
     look.not_looked_at(
-        crate::baseline::Unit::whole("dev/a"),
+        crate::unit::Unit::whole("dev/a"),
         Some(libc::EIO),
         "x".into(),
     );

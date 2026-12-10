@@ -7,7 +7,7 @@
 //! learned about the machine later than the statement contradicts it, and the machine is
 //! counted and shown again. Only a withdrawal or a later statement clears that.
 
-use crate::findings::Via;
+use crate::store::Via;
 use crate::{resolver, store};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -928,7 +928,7 @@ mod tests {
                 &machine,
                 said,
                 "invented",
-                crate::findings::Via::Command,
+                crate::store::Via::Command,
                 at,
                 "owner-1",
             )

@@ -142,8 +142,6 @@ const PARENT: Duration = Duration::from_secs(1);
 /// level's state, whether the collector fell silent, the coverage. What reads those, the
 /// freshness of the reading among them, goes by this period.
 pub const EVENTS_EVERY: Duration = Duration::from_secs(10);
-/// How the run id of a watcher's reading begins; it writes no `run_started` or `run_finished`.
-pub const RUN_PREFIX: &str = "watch-";
 
 /// The watcher's tables, part of the store's schema (`store::schema`).
 pub const SCHEMA: &str = "
@@ -1603,7 +1601,7 @@ fn read_held(
     parsed: &mut crate::git_hooks::Parsed,
 ) -> Result<Option<Value>, Box<dyn Error>> {
     let (machine, found) = holds(args)?;
-    let (at, run_id) = crate::covered::stamped_run(RUN_PREFIX);
+    let (at, run_id) = crate::covered::stamped_run(store::WATCH_RUN);
     let mut conn = store::open(&args.store)?;
     let tx = conn.transaction()?;
     if store::id(&tx)? != store_id {

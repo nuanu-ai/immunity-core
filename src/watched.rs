@@ -16,12 +16,12 @@
 //! block: a named pipe, a socket or a device is recorded as present with what it is.
 
 use crate::autorun::{Kind, Part, Point, Scope, places};
-use crate::baseline::Unit;
 use crate::closed::{By, Failure};
 use crate::git_hooks::{Folder, Unread};
 use crate::guarded::{self, Real};
 use crate::look::{Absent, Look};
 use crate::open::{Reach, Refused};
+use crate::unit::Unit;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 

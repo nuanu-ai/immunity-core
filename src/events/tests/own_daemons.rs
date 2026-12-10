@@ -2,8 +2,8 @@
 //! reports when one, two or all three of them are removed.
 
 use super::*;
-use crate::baseline::Unit;
 use crate::contract::v1::{CollectorState, Headline};
+use crate::unit::Unit;
 use crate::watched::{Content, Entry};
 use std::sync::Arc;
 
