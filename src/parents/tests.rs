@@ -1762,7 +1762,11 @@ fn non_front_log_changes_still_reset_the_table_and_sequences() {
         assert_eq!(table.holds(&files, k, from, None, None), None);
         let mut state = crate::sequences::State::default();
         let sample = zsh(1).line();
-        state.begin(1, 1, &crate::sequences::facts(sample.as_bytes()));
+        state.begin(
+            crate::sigma::Rules::shipped(),
+            1,
+            &crate::sequences::facts(sample.as_bytes()),
+        );
         assert!(state.clock().is_some());
         let mut walk = events::Walk::idle(&mut state);
         table.place(&files, k, from, &mut walk).unwrap();

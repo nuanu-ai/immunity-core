@@ -1386,6 +1386,10 @@ pub struct Rules {
     has_parent_args: bool,
     /// The sequence rules, by their place among `rules`.
     sequences: Vec<usize>,
+    /// The longest `maxspan` of the sequence rules plus τ, in milliseconds; `None` without one.
+    window: Option<i64>,
+    /// The shortest `maxspan` of the sequence rules plus τ, in milliseconds; `None` without one.
+    shortest_window: Option<i64>,
 }
 
 static SHIPPED_RULES: std::sync::OnceLock<Rules> = std::sync::OnceLock::new();
@@ -1624,8 +1628,13 @@ impl Rules {
     /// longest `maxspan` of the sequence rules and τ (`crate::sequences::TAU`), in milliseconds.
     /// `None` without a sequence rule: nothing of the sequences is done.
     pub fn window(&self) -> Option<i64> {
-        let longest = self.sequences().map(|(_, s)| s.maxspan).max()?;
-        Some(longest + crate::sequences::TAU)
+        self.window
+    }
+
+    /// How often pending sequences are swept: the shortest `maxspan` of the sequence rules and τ
+    /// (`crate::sequences::TAU`), in milliseconds. `None` without a sequence rule.
+    pub fn shortest_window(&self) -> Option<i64> {
+        self.shortest_window
     }
 
     /// The rules by what they answered, in the order they are shipped, and the steps.
@@ -2111,16 +2120,31 @@ impl Loading {
             .iter()
             .chain(&self.steps)
             .any(Loaded::reads_parent_args);
-        let sequences = (self.rules.iter().enumerate())
+        let sequences: Vec<usize> = (self.rules.iter().enumerate())
             .filter(|(_, l)| l.sequence.is_some())
             .map(|(i, _)| i)
             .collect();
+        let mut spans = sequences
+            .iter()
+            .filter_map(|&r| self.rules[r].sequence.as_deref().map(|s| s.maxspan));
+        let (window, shortest_window) = match spans.next() {
+            Some(first) => {
+                let (min, max) = spans.fold((first, first), |(lo, hi), s| (lo.min(s), hi.max(s)));
+                (
+                    Some(max + crate::sequences::TAU),
+                    Some(min + crate::sequences::TAU),
+                )
+            }
+            None => (None, None),
+        };
         Rules {
             rules: self.rules,
             steps: self.steps,
             layouts: self.layouts,
             has_parent_args,
             sequences,
+            window,
+            shortest_window,
         }
     }
 }

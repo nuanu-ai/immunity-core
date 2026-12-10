@@ -186,7 +186,7 @@ impl Feed {
     /// start time of the process its parent token names, as the memory of processes gives it.
     fn line(&mut self, n: u64, line: &str, named: Option<&str>) -> (Vec<Vec<u64>>, Vec<usize>) {
         self.state
-            .begin(self.window, self.run, &facts(line.as_bytes()));
+            .begin(self.rules, self.run, &facts(line.as_bytes()));
         let named = named.and_then(nanos);
         let mut place = || Place {
             file: "f".into(),
@@ -777,8 +777,7 @@ fn a_sequence_step_not_judged_for_effective_parent_opens_a_shadow_and_tells_its_
     };
     start.responsible_program =
         Some("/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal".into());
-    feed.state
-        .begin(rules.window().unwrap(), 1, &facts(a.as_bytes()));
+    feed.state.begin(rules, 1, &facts(a.as_bytes()));
     let judged = rules.judge(&*start);
     let mut place = || Place {
         file: "f".into(),
@@ -1007,4 +1006,181 @@ fn a_sequence_with_no_key_joins_every_event_of_its_steps_and_an_alias_keys_each_
     let rules = invented(&[two_parts]);
     assert_eq!(ran(rules, "/Users/example/tool"), vec![vec![0, 1]]);
     assert_eq!(ran(rules, "/Users/example/other"), Vec::<Vec<u64>>::new());
+}
+
+#[test]
+fn a_short_span_entry_is_dropped_after_its_own_span_and_tau_while_a_long_span_entry_stays() {
+    let rules = invented(&[
+        rule_file("short", &["a", "b"], &["process.working_directory"], "5s"),
+        rule_file("long", &["a", "c"], &["process.working_directory"], "60s"),
+    ]);
+    assert_eq!(rules.window(), Some(61_000));
+    assert_eq!(rules.shortest_window(), Some(6_000));
+    let mut feed = Feed::new(rules);
+    // Line 0 starts both rules at t = 1 s and sets the first sweep clock at 1 s.
+    feed.line(0, &start(1, 1_000, &["a"], "k").line(), None);
+    assert_eq!(feed.state.held().0, 2);
+    // Exactly short maxspan + TAU later: still within the sweep interval and both rules' spans.
+    feed.line(1, &start(2, 7_000, &[], "k").line(), None);
+    assert_eq!(feed.state.held().0, 2);
+    // One millisecond later: sweep runs, drops "short" (first 1_000 < 7_001 - 6_000) and keeps
+    // "long" (first 1_000 >= 7_001 - 61_000).
+    feed.line(2, &start(3, 7_001, &[], "k").line(), None);
+    assert_eq!(feed.state.held().0, 1);
+    // "long" still completes at its own maxspan (60 s after line 0).
+    let done = feed.line(3, &start(4, 61_000, &["c"], "k").line(), None).0;
+    assert_eq!(done, vec![vec![0, 3]]);
+    assert_eq!(feed.state.held().0, 0);
+    // Direct `evict` (as `parents::Table::expire` calls it) also drops by each rule's own span:
+    // sweep at 76_001 ms leaves no automatic sweep at 78_001 ms, then `evict` drops "short" alone.
+    feed.line(4, &start(5, 70_000, &[], "p").line(), None);
+    feed.line(5, &start(6, 72_000, &["a"], "p").line(), None);
+    feed.line(6, &start(7, 76_001, &[], "p").line(), None);
+    feed.line(7, &start(8, 78_001, &[], "p").line(), None);
+    assert_eq!(feed.state.held().0, 2);
+    feed.state.evict(rules);
+    assert_eq!(feed.state.held().0, 1);
+}
+
+#[test]
+fn a_short_span_sequence_beside_a_long_span_one_completes_at_exact_maxspan_after_sweeps_and_not_a_millisecond_later()
+ {
+    // A 5 s rule beside a 60 s rule, with a sweep running between step 0 and step 1.
+    let rules = invented(&[
+        rule_file("short", &["a", "b"], &["process.working_directory"], "5s"),
+        rule_file("long", &["c", "d"], &["process.working_directory"], "60s"),
+    ]);
+    let mut feed = Feed::new(rules);
+    feed.line(0, &start(1, 0, &[], "n").line(), None);
+    feed.line(1, &start(2, 4_000, &["a"], "k").line(), None);
+    feed.line(2, &start(3, 4_000, &["a"], "j").line(), None);
+    // Triggers a sweep at 6_001 ms (6_001 - 0 > 6_000); both entries at 4_000 ms must survive.
+    feed.line(3, &start(4, 6_001, &[], "n").line(), None);
+    assert_eq!(feed.state.held().0, 2);
+    // Exactly 5_000 ms after step 0: completes.
+    assert_eq!(
+        feed.line(4, &start(5, 9_000, &["b"], "k").line(), None).0,
+        vec![vec![1, 4]]
+    );
+    // One millisecond past maxspan: does not complete.
+    assert!(
+        feed.line(5, &start(6, 9_001, &["b"], "j").line(), None)
+            .0
+            .is_empty()
+    );
+
+    // A 10 s rule loaded beside a shorter 2 s rule (sweeping every 3 s) and a 60 s rule:
+    // several sweeps run between step 0 and step 1, and exact maxspan still completes.
+    let three = invented(&[
+        rule_file("tiny", &["x", "y"], &["process.working_directory"], "2s"),
+        rule_file("mid", &["a", "b"], &["process.working_directory"], "10s"),
+        rule_file("long", &["c", "d"], &["process.working_directory"], "60s"),
+    ]);
+    let mut feed = Feed::new(three);
+    feed.line(0, &start(1, 1_000, &["a"], "k").line(), None);
+    feed.line(1, &start(2, 1_000, &["a"], "j").line(), None);
+    feed.line(2, &start(3, 4_001, &[], "n").line(), None);
+    feed.line(3, &start(4, 7_002, &[], "n").line(), None);
+    feed.line(4, &start(5, 10_003, &[], "n").line(), None);
+    assert_eq!(feed.state.held().0, 2);
+    assert_eq!(
+        feed.line(5, &start(6, 11_000, &["b"], "k").line(), None).0,
+        vec![vec![0, 5]]
+    );
+    assert!(
+        feed.line(6, &start(7, 11_001, &["b"], "j").line(), None)
+            .0
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_event_tau_before_the_clock_still_completes_a_sequence_within_its_span_after_a_sweep() {
+    let rules = invented(&[
+        rule_file("short", &["a", "b"], &["process.working_directory"], "5s"),
+        rule_file("long", &["c", "d"], &["process.working_directory"], "60s"),
+    ]);
+    // Line 0 sets swept = 0; line 1 begins "short" at 1_000 ms; line 2 at 7_000 ms sweeps right
+    // at first + maxspan + TAU (7_000 - 0 > 6_000). The entry must stay because an event at
+    // clock - TAU = 6_000 ms is still within maxspan (5_000 ms) by its own time.
+    let mut feed = Feed::new(rules);
+    feed.line(0, &start(1, 0, &[], "n").line(), None);
+    feed.line(1, &start(2, 1_000, &["a"], "k").line(), None);
+    feed.line(2, &start(3, 7_000, &[], "n").line(), None);
+    assert_eq!(feed.state.held().0, 1);
+    let done = feed
+        .line(3, &start(4, 7_000 - TAU, &["b"], "k").line(), None)
+        .0;
+    assert_eq!(done, vec![vec![1, 3]]);
+
+    // One millisecond past first + maxspan + TAU, no non-setback event can be within maxspan, so
+    // the sweep drops the entry.
+    let mut feed = Feed::new(rules);
+    feed.line(0, &start(1, 0, &[], "n").line(), None);
+    feed.line(1, &start(2, 1_000, &["a"], "k").line(), None);
+    feed.line(2, &start(3, 7_001, &[], "n").line(), None);
+    assert_eq!(feed.state.held().0, 0);
+}
+
+#[test]
+fn a_stream_of_distinct_keys_never_holds_more_pending_than_the_rule_s_own_span_and_sweep_interval_allow()
+ {
+    // "short" has own window 6_000 ms (5 s + TAU) and is the shortest rule, so sweeps run once
+    // the clock advances by more than 6_000 ms; an entry lives at most 6_000 + 6_000 = 12_000 ms.
+    // At one distinct key every 250 ms over 300 s (nearly five 61 s longest windows), at most
+    // 12_000 / 250 + 1 = 49 entries can be pending at once.
+    let rules = invented(&[
+        rule_file("short", &["a", "b"], &["process.working_directory"], "5s"),
+        rule_file("long", &["c", "d"], &["process.working_directory"], "60s"),
+    ]);
+    let mut feed = Feed::new(rules);
+    let max_expected = (6_000 + 6_000) / 250 + 1;
+    assert_eq!(max_expected, 49);
+    let mut peak = 0;
+    for n in 1..=1_200u64 {
+        let ms = n as i64 * 250;
+        feed.line(n, &start(n, ms, &["a"], &format!("k{n}")).line(), None);
+        let held = feed.state.held().0;
+        assert!(
+            held <= max_expected,
+            "at n={n} ({ms} ms): held {held} exceeded {max_expected}"
+        );
+        peak = peak.max(held);
+    }
+    // Reaches the full sweep-interval bound rather than walking the map on every line.
+    assert_eq!(peak, max_expected);
+}
+
+#[test]
+fn the_pending_map_gives_its_capacity_back_after_a_peak_is_swept() {
+    let rules = invented(&[
+        rule_file("short", &["a", "b"], &["process.working_directory"], "5s"),
+        rule_file("long", &["c", "d"], &["process.working_directory"], "60s"),
+    ]);
+    let mut feed = Feed::new(rules);
+    for n in 1..=1_000u64 {
+        feed.line(
+            n,
+            &start(n, 1_000 + n as i64, &["a"], &format!("k{n}")).line(),
+            None,
+        );
+    }
+    feed.line(1_001, &start(1_001, 1_500, &["c"], "l1").line(), None);
+    feed.line(1_002, &start(1_002, 1_500, &["c"], "l2").line(), None);
+    let peak_cap = feed.state.capacity();
+    assert_eq!(feed.state.held().0, 1_002);
+    assert!(peak_cap >= 1_000);
+    // Past "short"'s span + TAU and sweep interval: 1_000 short entries drop, 2 long entries
+    // stay, and capacity shrinks well below a quarter of the peak.
+    feed.line(1_003, &start(1_003, 9_000, &[], "n").line(), None);
+    assert_eq!(feed.state.held().0, 2);
+    let after_short = feed.state.capacity();
+    assert!(
+        after_short < peak_cap / 4,
+        "capacity {after_short} should shrink below a quarter of peak {peak_cap}"
+    );
+    // Past "long"'s span + TAU: nothing remains and capacity returns to 0.
+    feed.line(1_004, &start(1_004, 70_000, &[], "n").line(), None);
+    assert_eq!(feed.state.held().0, 0);
+    assert_eq!(feed.state.capacity(), 0);
 }

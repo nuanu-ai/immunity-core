@@ -33,10 +33,14 @@
 //!   places, the core may find or miss a sequence Elasticsearch would not.
 //! - The state is a function of the log's lines and the place, as the parent of a start is
 //!   (`parents`). It lives in the reader's memory beside the memory of processes, is built again
-//!   with it, and is moved by the same lines (`events::scan`). What is pending at a time depends
-//!   only on the events of the longest `maxspan` before it, so a reader that builds it at a place
-//!   evaluates the steps over that window before the place and only reads the times and numbers
-//!   of the lines before it (`events::Walk`). No table and no file holds it.
+//!   with it, and is moved by the same lines (`events::scan`). Each pending sequence is dropped
+//!   once its first event is more than its own rule's `maxspan` and τ before the clock, swept
+//!   whenever the clock advances past the last sweep by the shortest loaded `maxspan` and τ, and
+//!   the map gives back its capacity once a sweep leaves it much emptier. What can still complete
+//!   across all rules depends only on the events of the longest `maxspan` and τ before the place,
+//!   so a reader that builds the state at a place evaluates the steps over that window before the
+//!   place and only reads the times and numbers of the lines before it (`events::Walk`). No table
+//!   and no file holds it.
 //! - The shadow. Where something was lost, the steps of a sequence may be in what was lost: after
 //!   a gap in eslogger's numbering, a filter's marker, a line that could not be read, a restart of
 //!   the collector or a boot, the clock set back, a step not judged, and the start of the log,
@@ -516,10 +520,14 @@ impl State {
     }
 
     /// Takes in what a line's head says (`facts`), the line read in a file of the filter's run
-    /// `run`, `window` the longest `maxspan` and τ: a restart of the collector or a boot, which
-    /// nothing is joined across; the clock, set back or going on; the numbering; and whether a
-    /// shadow opens. Every line read or walked past is taken in, in the order of the log.
-    pub fn begin(&mut self, window: i64, run: u64, facts: &Facts) {
+    /// `run`, under `rules`: a restart of the collector or a boot, which nothing is joined across;
+    /// the clock, set back or going on; the numbering; whether a shadow opens (for the longest
+    /// `maxspan` and τ); and whether pending sequences are swept (by each rule's own `maxspan` and
+    /// τ). Every line read or walked past is taken in, in the order of the log.
+    pub fn begin(&mut self, rules: &Rules, run: u64, facts: &Facts) {
+        let (Some(window), Some(shortest)) = (rules.window(), rules.shortest_window()) else {
+            return;
+        };
         // A new run of the filter, or a program start's number at or below the last, is a restart
         // of the collector or a boot, as the memory of processes takes it.
         let restarted =
@@ -553,7 +561,7 @@ impl State {
         if gap || facts.time.is_none() || self.shadow.is_none() {
             self.cause(window);
         }
-        self.sweep(window);
+        self.sweep(shortest, rules);
     }
 
     /// The line just taken in could not be read, or its event made out: a shadow opens, at its
@@ -578,26 +586,39 @@ impl State {
         };
     }
 
-    /// Once the clock is more than the window past the last sweep, drops every pending sequence
-    /// whose first event is more than the window before it. An event judged later is at most τ
-    /// before the clock, so a pending dropped could complete nothing. One kept past its window
-    /// changes no answer either: a step that takes it finds it past its span, completes nothing
-    /// and drops it, as a step that found nothing would; a newer one replaces it in its group. So
-    /// a pending lives at most two windows after its first event, and what is pending is bounded by
-    /// the events of the last two windows, while the map, which can hold a group for every key in
-    /// the window, is walked once a window and not on every line.
-    fn sweep(&mut self, window: i64) {
+    /// Once the clock is more than the shortest rule's window (`interval`: the shortest `maxspan`
+    /// among the loaded sequences and τ) past the last sweep, drops every pending sequence whose
+    /// first event is more than its own rule's `maxspan` and τ before the clock (`evict`). An
+    /// event judged later is at most τ before the clock, so a pending dropped could complete
+    /// nothing for its rule. One kept past its own rule's window changes no answer either: a step
+    /// that takes it finds it past its span, completes nothing and drops it, as a step that found
+    /// nothing would; a newer one replaces it in its group. So a pending lives at most its own
+    /// rule's `maxspan` + τ + the shortest rule's `maxspan` + τ after its first event (at most two
+    /// of its own windows when its rule is the shortest), while the map is walked at most once per
+    /// shortest window and not on every line.
+    fn sweep(&mut self, interval: i64, rules: &Rules) {
         let Some(c) = self.clock else { return };
-        if self.swept.is_some_and(|s| c - s <= window) {
+        if self.swept.is_some_and(|s| c - s <= interval) {
             return;
         }
-        self.evict(window);
+        self.evict(rules);
     }
 
-    /// Drops every pending sequence whose first event is more than `window` before the clock.
-    pub fn evict(&mut self, window: i64) {
+    /// Drops every pending sequence whose first event is more than its own rule's `maxspan` and τ
+    /// before the clock, and one whose rule is not a sequence of `rules`, which a reader with one
+    /// set of rules never holds. When the map's capacity is more than four times what is left, shrinks it
+    /// to twice what is left (0 when empty) so a peak does not hold its buckets until the next
+    /// reset.
+    pub fn evict(&mut self, rules: &Rules) {
         let Some(c) = self.clock else { return };
-        self.pending.retain(|_, p| p.first >= c - window);
+        self.pending.retain(|(r, _, _), p| {
+            let sequence = rules.rules.get(*r).and_then(|l| l.sequence.as_deref());
+            sequence.is_some_and(|s| p.first >= c - (s.maxspan + TAU))
+        });
+        let left = self.pending.len();
+        if self.pending.capacity() > left.saturating_mul(4) {
+            self.pending.shrink_to(left.saturating_mul(2));
+        }
         self.swept = Some(c);
     }
 
@@ -710,6 +731,12 @@ impl State {
         let places = self.pending.values().flat_map(|p| &p.places).collect();
         (self.pending.len(), places)
     }
+
+    /// The allocated capacity of the pending map, for the tests' look inside.
+    #[cfg(test)]
+    pub fn capacity(&self) -> usize {
+        self.pending.capacity()
+    }
 }
 
 #[cfg(test)]
@@ -733,9 +760,9 @@ mod step_tests {
         let window = rules.window().unwrap();
         let mut state = State::default();
         let line0 = tests::start(1, 0, &[], "k").line();
-        state.begin(window, 1, &facts(line0.as_bytes()));
+        state.begin(rules, 1, &facts(line0.as_bytes()));
         let line1 = tests::start(2, 20_000, &[], "k").line();
-        state.begin(window, 1, &facts(line1.as_bytes()));
+        state.begin(rules, 1, &facts(line1.as_bytes()));
         assert!(!state.shadowed());
         assert_eq!(state.held().0, 0);
         // Step 1 ("b") matches with a parent token that lacks its pidversion: `Keyed::NotKnown`.
@@ -743,7 +770,7 @@ mod step_tests {
             r#""parent_audit_token":{"pid":401,"pidversion":9401}"#,
             r#""parent_audit_token":{"pid":401}"#,
         );
-        state.begin(window, 1, &facts(versionless.as_bytes()));
+        state.begin(rules, 1, &facts(versionless.as_bytes()));
         let crate::events::Line::Exec { start, .. } =
             crate::events::line(versionless.as_bytes()).unwrap()
         else {

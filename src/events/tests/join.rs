@@ -1078,7 +1078,7 @@ fn a_parent_start_on_a_cut_line_is_remembered_and_its_arguments_read_back_whole(
         // s_before opened the initial shadow at 10_000 + 6_000 = 16_000; if scan had wrongly
         // called walk.lost_line() on non-over f1, shadow would be None (still shadowed at 20_000).
         seq_state.begin(
-            rules.window().unwrap(),
+            rules,
             files[2].key.run,
             &crate::sequences::facts(&s_after.as_bytes()[..s_after.len() - 1]),
         );

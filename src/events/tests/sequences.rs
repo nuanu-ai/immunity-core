@@ -139,10 +139,11 @@ impl Random {
 }
 
 /// The sequence rules of the random streams: by name, steps, whether they are keyed by the
-/// working directory (else by the one Mac), and the span in milliseconds.
+/// working directory (else by the one Mac), and the span in milliseconds. Spans range from 1 s to
+/// 12 s so short-span entries expire and are swept between pieces while long-span ones stay live.
 const STREAM_RULES: [(&str, &[&str], bool, i64); 3] = [
     ("r1", &["a", "b"], true, 2_000),
-    ("r2", &["a", "b", "c"], true, 3_000),
+    ("r2", &["a", "b", "c"], true, 12_000),
     ("r3", &["b", "b"], false, 1_000),
 ];
 
@@ -1760,7 +1761,7 @@ fn median(rules: &'static Rules, lines: &[String]) -> u128 {
         };
         let judged = rules.judge(&*start);
         if let Some(w) = window {
-            state.begin(w, 1, &crate::sequences::facts(l.as_bytes()));
+            state.begin(rules, 1, &crate::sequences::facts(l.as_bytes()));
             let mut place = || crate::sequences::Place {
                 file: "f".into(),
                 inode: 1,
@@ -1847,4 +1848,48 @@ fn a_start_s_cost_grows_by_less_than_a_third_and_the_walk_over_the_window_takes_
     // The design's threshold for the walk: an event reaches a finding in 1 to 2 s, and a reader
     // that builds the state again at its place must not take that time by itself.
     assert!(walk < std::time::Duration::from_secs(1), "{walk:?}");
+}
+
+#[test]
+fn two_rules_of_different_spans_give_the_same_rows_findings_and_shadow_when_short_entries_expire_between_pieces()
+ {
+    // A 2 s rule beside a 15 s rule: a short entry started in piece 1 expires before piece 2,
+    // while a long entry started on the same line stays pending across the piece boundary and
+    // completes in piece 2, whether read in one pass, in pieces by fresh readers, or replayed.
+    let rules = invented(&[
+        rule_file("short", &["a", "b"], &["process.working_directory"], "2s"),
+        rule_file("long", &["a", "c"], &["process.working_directory"], "15s"),
+    ]);
+    let f = file(0, 0);
+    let lines = [
+        (f.clone(), start(1, 1_000, &["a"], "k").line()),
+        (f.clone(), start(2, 5_000, &[], "k").line()),
+        (f.clone(), start(3, 10_000, &["b", "c"], "k").line()),
+        (f.clone(), start(4, 12_000, &["a"], "j").line()),
+        (f.clone(), start(5, 14_000, &["b"], "j").line()),
+    ];
+    let (_d1, root, mut one) = store("diff-span-one");
+    logged(&root, &lines);
+    whole(&mut one, &root, rules);
+    let mut expected = recorded(&one);
+    expected.sort();
+    assert_eq!(expected.len(), 2, "one long completion and one short");
+    assert_eq!(replayed(&root, rules), expected);
+
+    // Read line by line, each piece by a brand-new reader that rebuilds the state via `Walk`.
+    let (_d2, _r2, mut parts) = store("diff-span-parts");
+    for _ in 0..32 {
+        let mut r = reader(&parts, &root, rules);
+        r.relist(NOW, 1, |_, _| {});
+        let more = r.more();
+        assert!(write(&mut parts, &mut r, !more, true));
+        if !more {
+            break;
+        }
+    }
+    let mut got = recorded(&parts);
+    got.sort();
+    assert_eq!(got, expected);
+    assert_eq!(kept(&parts), kept(&one));
+    assert_eq!(shadowed(&parts), shadowed(&one));
 }

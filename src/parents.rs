@@ -234,8 +234,8 @@ impl Table {
         if d == 0 {
             return;
         }
-        if let Some(w) = walk.window {
-            walk.state.evict(w);
+        if walk.window.is_some() {
+            walk.state.evict(walk.rules);
         }
         self.files.drain(..d);
         let d = d as u32;
