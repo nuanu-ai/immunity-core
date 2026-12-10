@@ -46,14 +46,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-// The tables are defined in `store/schema.rs` (`PROCESSES`).
-
-/// The coverage kinds of a sample, vocabulary applied on every open that may write.
-pub const KINDS: &str = "
-INSERT OR IGNORE INTO coverage_kind (name) VALUES
-    ('running programs of this user, sampled'),
-    ('internet connections of this user''s programs, sampled');
-";
+// The tables are defined in `store/schema.rs` (`PROCESSES`), and the kinds are seeded from `PROCESS_KINDS`.
 
 /// The reader's name in coverage and the journal.
 pub const READER: &str = "processes";
