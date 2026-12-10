@@ -1086,11 +1086,10 @@ pub fn vulnerabilities(m: &v1::Vulnerabilities, all: bool, screen: &Screen) -> S
                 BOLD,
             ),
         }
-    // Lockfiles or data are the reason, or nothing is: where only packages cannot be told, the
-    // answers that are known stand, and the rest is said as not told.
-    } else if t.projects_compared == 0
-        && (t.projects_not_read > 0 || t.projects_without_lockfile > 0 || t.unknown_packages == 0)
-    {
+    // No project compared in full, whatever the reason: "what could be compared" would be said
+    // of nothing when the data of every package is not current. Where a project was compared,
+    // the answers that are known stand, and the rest is said as not told.
+    } else if t.projects_compared == 0 {
         (
             "No project's lockfiles were compared in full with current vulnerability data, so none is known to be affected or not".to_string(),
             YELLOW.bold(),
@@ -2770,14 +2769,14 @@ mod tests {
                 },
                 "No project's lockfiles were compared",
             ),
-            // None compared only because packages cannot be told: the lockfiles were read, so
-            // the answers that are known stand and the rest is said as not told.
+            // None compared only because packages cannot be told, as when the data of every
+            // package is not current: nothing was compared, so nothing is said of it.
             (
                 v1::VulnerabilityTotals {
                     unknown_packages: 2,
                     ..Default::default()
                 },
-                "None of the known vulnerabilities affects what could be compared",
+                "No project's lockfiles were compared",
             ),
             (
                 v1::VulnerabilityTotals {

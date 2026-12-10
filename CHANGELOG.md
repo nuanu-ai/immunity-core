@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Fixed
+
+- `immunity vulnerabilities` no longer opens with "None of the known vulnerabilities affects what could be compared" when no project was compared, as when the vulnerability data of every package is not current. It opens with "No project's lockfiles were compared in full with current vulnerability data, so none is known to be affected or not", as it already did when a lockfile was not read. The JSON, the status and the pages are unchanged.
+
 ## 0.4.6 (2026-12-10)
 
 `main` at `e2d1fc88`. Contract 1.61.0, store format 14.
