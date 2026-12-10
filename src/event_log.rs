@@ -1,0 +1,23 @@
+//! The log of the event level as a reader takes it: the collector's files, the decoder of one
+//! line, the typed events a line gives, and what is known of a program start's parent. What is
+//! evaluated on them, counted and served is `events`, a layer above.
+
+pub(crate) mod decode;
+pub(crate) mod files;
+pub(crate) mod parent;
+pub(crate) mod types;
+
+/// The file events collected, as `eslogger` names them.
+pub const FILE_KINDS: [&str; 4] = [
+    "create",
+    "rename",
+    "deleteextattr",
+    "gatekeeper_user_override",
+];
+/// A set of `KEEPS`, one bit for each in their order.
+pub type Keeps = u8;
+pub const IDENTITY: Keeps = 1;
+pub const SCRIPT: Keeps = 2;
+pub const SIGNATURE: Keeps = 4;
+/// The `schema_version`s this reader knows.
+const SCHEMA_VERSIONS: [u64; 1] = [1];

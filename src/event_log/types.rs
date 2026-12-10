@@ -46,7 +46,7 @@ pub struct ProcessStart {
     /// read (`parents`); absent for a start read back from the log, which does not keep it. The
     /// rules read its program and its arguments; absent, both are not known
     /// (`crate::sigma::unknown`).
-    pub parent_seen: Option<Box<crate::parents::Parent>>,
+    pub parent_seen: Option<Box<super::parent::Parent>>,
     /// The program of the process `who.responsible` names, as the memory of processes found it
     /// where the line was read (`parents`), used as a stand-in for Elastic's
     /// `process.Ext.effective_parent` (`crate::sigma::unknown`); absent when not found or for a
