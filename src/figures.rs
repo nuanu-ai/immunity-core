@@ -1,4 +1,4 @@
-//! Dates and counts as the core writes them, for a person and for a machine, and the time now.
+//! Dates, counts and lists as the core writes them, for a person and for a machine, and the time now.
 //! Nothing here reads the store, and of the Mac only its clock and time zone.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -25,6 +25,15 @@ pub fn counted(n: i64, one: &str, many: &str) -> String {
 
 pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     counted(i64::try_from(n).unwrap_or(i64::MAX), one, many)
+}
+
+/// `a`, `a and b`, `a, b and c`.
+pub fn listed(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// UTC seconds as `YYYY-MM-DD HH:MM UTC`.

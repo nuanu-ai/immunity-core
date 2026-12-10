@@ -379,7 +379,7 @@ fn collector_said(
                 [one] => format!("not judged running here: the line {one} says why"),
                 lines => format!(
                     "not judged running here: the lines {} say why",
-                    crate::covered::listed(lines)
+                    crate::figures::listed(lines)
                 ),
             },
             YELLOW,

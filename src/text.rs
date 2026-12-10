@@ -254,7 +254,7 @@ impl Matched {
             .collect();
         let mut said = format!(
             "matched against the {} lockfiles of {}, {} compared in full: {known} in {}",
-            crate::covered::listed(&matched),
+            crate::figures::listed(&matched),
             found.projects(),
             grouped(self.compared),
             if all {

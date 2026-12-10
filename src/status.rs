@@ -1227,7 +1227,7 @@ pub fn message(
                 matched: feeds.iter().all(|f| f.matched),
                 feeds,
             });
-            out.vulnerabilities = Some(crate::vulnerabilities::totals_of_with(
+            out.vulnerabilities = Some(crate::vulnerability_answer::totals_of_with(
                 conn,
                 now,
                 &s.vulnerabilities,
