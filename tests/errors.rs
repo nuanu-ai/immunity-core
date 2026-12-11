@@ -229,7 +229,10 @@ fn failure_in_both_forms(e: &Estate, store: &Path, args: &[&str], exit: i32) -> 
         out.stdout
     };
     let printed: Value = serde_json::from_slice(&run("--json")).unwrap();
-    let decoded = v1::Failure::decode(run("--proto").as_slice()).unwrap();
+    let wire = run("--proto");
+    let decoded = v1::Failure::decode(wire.as_slice()).unwrap();
+    // The decoder skips unknown tags, including fields from a stray answer on stdout.
+    assert_eq!(wire, decoded.encode_to_vec(), "{args:?}");
     assert_eq!(printed, serde_json::to_value(decoded).unwrap(), "{args:?}");
     assert_eq!(printed["operation"], args[0], "{printed}");
     assert_eq!(printed["ok"], false, "{printed}");
@@ -587,11 +590,16 @@ fn a_newer_store_requires_a_compatible_build_and_is_left_unchanged() {
         let out = e.on(&newer, args);
         assert_eq!(out.status.code(), Some(3), "{args:?}");
         let said = one_error(&out, &format!("{args:?}"));
-        let (reason, advice) = said.split_once('\n').unwrap();
+        let (reason, rest) = said.split_once('\n').unwrap();
+        let (advice, detail) = rest
+            .split_once("\n  Store ")
+            .expect("separate store detail");
         assert_mentions(reason, &["newer build"]);
         assert_mentions(advice, &["newer build", "--store"]);
+        assert_mentions(detail, &["newer.db", "newer format"]);
+        let recovery = rest.to_ascii_lowercase();
         assert!(
-            !advice.contains("immunity reset") && !advice.contains("aside"),
+            !recovery.contains("immunity reset") && !recovery.contains("aside"),
             "{said}"
         );
     }

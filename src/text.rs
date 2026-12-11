@@ -515,6 +515,16 @@ mod tests {
         );
         assert!(!newer.contains("immunity reset"), "{newer}");
         assert!(newer.contains("/x/store.db"), "{newer}");
+
+        let cause = "the store could not be read";
+        let unclassified = crate::outcome::error("store_unreadable", cause, "", "/x/store.db");
+        let text = error(&unclassified, &Screen::pipe());
+        assert!(text.starts_with(&format!("error: {cause}\n")), "{text}");
+        assert!(text.contains("/x/store.db"), "{text}");
+        assert!(
+            !text.contains("immunity reset") && !text.contains("--store"),
+            "{text}"
+        );
     }
 
     #[test]
