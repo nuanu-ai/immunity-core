@@ -1201,3 +1201,50 @@ fn check_note_says_the_store_is_held_only_between_taking_it_and_the_end_and_read
     drop(lock);
     assert!(!check_holds_store(&conn, &dir).unwrap());
 }
+
+#[test]
+fn a_check_whose_start_is_older_than_fresh_for_at_commit_is_not_fresh() {
+    // Freshness ages from when the latest full check started, not when it committed: a check
+    // whose gathers began more than `FRESH_FOR` before `now` is stale even if it just finished,
+    // while `checked_at` still reports when it finished and `stale_reason` says "started at".
+    let dir = crate::common::Scratch::new("status-fresh-from-start");
+    let store = dir.join("store.db");
+    let conn = store::open_or_make(&store).unwrap();
+    let now = 1_900_000_000;
+    let started = now - FRESH_FOR - 1;
+    let finished = now - 1;
+    store::journal_note(&conn, started, "run-1", "run_started", "").unwrap();
+    store::journal_note(&conn, finished, "run-1", "run_finished", "").unwrap();
+
+    let st = state(&conn, &dir, now).unwrap();
+    let msg = message(Some(&conn), Some(&st), false, &store, now).unwrap();
+    let mac = msg.this_mac.as_ref().unwrap();
+    assert_eq!(mac.checked_at, Some(finished));
+    assert!(!mac.fresh);
+    let reason = mac.stale_reason.as_deref().unwrap();
+    assert!(
+        reason.contains("started at") && reason.contains("more than 2 hours before this answer"),
+        "{reason}"
+    );
+    assert!(!reason.contains("finished at"), "{reason}");
+    assert_eq!(msg.headline, crate::contract::v1::Headline::Stale as i32);
+
+    // At the exact `FRESH_FOR` boundary from `started`, it is still fresh.
+    let at_boundary = message(Some(&conn), Some(&st), false, &store, started + FRESH_FOR).unwrap();
+    let mac_b = at_boundary.this_mac.as_ref().unwrap();
+    assert!(mac_b.fresh);
+    assert_eq!(mac_b.stale_reason, None);
+
+    // A finish timestamp ahead of the clock is also never fresh.
+    let ahead_now = finished - crate::store::AHEAD_ALLOWED - 1;
+    let ahead = message(Some(&conn), Some(&st), false, &store, ahead_now).unwrap();
+    let mac_a = ahead.this_mac.as_ref().unwrap();
+    assert!(!mac_a.fresh);
+    assert!(
+        mac_a
+            .stale_reason
+            .as_deref()
+            .unwrap()
+            .contains(crate::store::AHEAD)
+    );
+}

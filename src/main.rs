@@ -35,6 +35,7 @@ mod finding_answer;
 mod finding_text;
 mod findings;
 mod fsevents;
+mod gate;
 mod git_hooks;
 mod guarded;
 mod happens;
@@ -93,6 +94,7 @@ mod verdict;
 mod verdict_command;
 mod view;
 mod view_paths;
+mod vouch;
 mod vulnerabilities;
 mod vulnerability_answer;
 mod watch;
@@ -244,6 +246,9 @@ struct Args {
     /// The form of the status it answers with once the check finished; the report line and
     /// the table of watched places for a person.
     form: answer::Form,
+    /// Debug-only gate (`--test-gate <point>=<dir>`), absent in release builds.
+    #[cfg(debug_assertions)]
+    test_gate: Option<gate::Gate>,
 }
 
 /// `immunity status`: what the last finished run left, read without writing anything.
@@ -285,15 +290,27 @@ struct ViewArgs {
 
 fn parse_args(
     cmd: Option<&str>,
+    it: impl Iterator<Item = String>,
+    options: &mut answer::Options,
+    finding_write: &mut bool,
+) -> Result<Cmd, String> {
+    parse_args_with(cmd, it, options, finding_write, cfg!(debug_assertions))
+}
+
+fn parse_args_with(
+    cmd: Option<&str>,
     mut it: impl Iterator<Item = String>,
     options: &mut answer::Options,
     finding_write: &mut bool,
+    allow_test_gate: bool,
 ) -> Result<Cmd, String> {
     let cmd = cmd.ok_or("no command given")?;
     // The commands are those the help lists, so none can be added without its line there.
     if !usage::is_command(cmd) {
         return Err(format!("unknown command: {cmd}"));
     }
+    #[cfg(not(debug_assertions))]
+    let _ = allow_test_gate;
     let mut store = None;
     match cmd {
         "run" => {
@@ -302,6 +319,8 @@ fn parse_args(
             let (mut sessions_root, mut threats_input, mut curl) = (None, None, None);
             let (mut system_root, mut indicators) = (None, None);
             let (mut osv_crates_input, mut osv_npm_input, mut osv_pypi_input) = (None, None, None);
+            #[cfg(debug_assertions)]
+            let mut test_gate = None;
             options.read(it, |arg, it| {
                 match arg.as_str() {
                     "--osv-crates-input" => {
@@ -320,6 +339,10 @@ fn parse_args(
                     "--curl" => curl = Some(answer::value(it, &arg)?.into()),
                     "--system-root" => system_root = Some(answer::value(it, &arg)?.into()),
                     "--indicators" => indicators = Some(answer::value(it, &arg)?.into()),
+                    #[cfg(debug_assertions)]
+                    "--test-gate" if allow_test_gate => {
+                        test_gate = Some(gate::Gate::parse(&answer::value(it, &arg)?)?);
+                    }
                     _ => return Err(format!("unexpected argument: {arg}")),
                 }
                 Ok(())
@@ -346,6 +369,8 @@ fn parse_args(
                 system_root: watched::real(system_root.unwrap_or_else(|| PathBuf::from("/"))),
                 indicators,
                 form: options.form(),
+                #[cfg(debug_assertions)]
+                test_gate,
             })))
         }
         "status" => {
@@ -2021,10 +2046,10 @@ fn write_view_with(
             _ => view::pages(&result, &answers, now)?,
         };
         // The time until which the headline drawn can stand: the status is fresh until its
-        // check is older than `FRESH_FOR`. One already stale stays so.
+        // check's start is older than `FRESH_FOR`. One already stale stays so.
         let until = (result.this_mac.as_ref())
             .filter(|m| m.fresh)
-            .and_then(|m| Some(m.checked_at? + status::FRESH_FOR));
+            .and_then(|_| Some(state.this_mac.checked_started_at? + status::FRESH_FOR));
         Ok((current, pages, basis, events_basis, until))
     })?;
     std::fs::create_dir_all(folder.join(view_paths::DETAILS))?;
@@ -2978,6 +3003,10 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     drop(read_only);
     check.stage(CheckStage::Packages, now_secs());
     let gathered = gather(args);
+    #[cfg(debug_assertions)]
+    if let Some(gate) = &args.test_gate {
+        gate.wait("after-gather")?;
+    }
     // Held until the run returns. Whoever holds it now is a reading or a command, waited out.
     let _lock = take_store(&args.store, store::CHECK_WAIT)?;
     check.hold_store();
@@ -3125,6 +3154,10 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     // The readings no page or answer asks for one by one any more are folded, under the run
     // lock still held; what the run did is committed, whatever comes of that.
     store::tidy(&conn);
+    #[cfg(debug_assertions)]
+    if let Some(gate) = &args.test_gate {
+        gate.write_counts();
+    }
     Ok(())
 }
 
@@ -3369,20 +3402,43 @@ impl Run<'_> {
     }
 }
 
-/// What a full check gathered from the Mac before taking the store.
+/// What a full check gathered from the Mac before taking the store. Each field carries the time
+/// its gather began and the `stat` vouch of every path it looked at (`vouch::Taken`), so no apply
+/// can write a gathered value without checking for changes and using its own `observed_at`.
 struct Gathered {
-    brew: brew::Found,
+    brew: vouch::Taken<brew::Found>,
 }
 
 /// Reads the Mac before the run lock is taken: given `Args` alone, with no connection,
 /// transaction or `Run`, so nothing gathered here can write to the store.
 fn gather(args: &Args) -> Gathered {
-    Gathered {
-        brew: brew::read(args.brew_input.as_deref(), args.brew.as_deref(), &args.home),
-    }
+    let brew = vouch::Taken::gather(|vouch| {
+        #[cfg(debug_assertions)]
+        if let Some(gate) = &args.test_gate {
+            gate.note_gather(brew::READER);
+        }
+        brew::read_vouched(
+            args.brew_input.as_deref(),
+            args.brew.as_deref(),
+            &args.home,
+            vouch,
+        )
+    });
+    Gathered { brew }
 }
 
-fn apply_brew(run: &mut Run, args: &Args, found: brew::Found) -> Result<(), Box<dyn Error>> {
+fn apply_brew(
+    run: &mut Run,
+    args: &Args,
+    gathered: vouch::Taken<brew::Found>,
+) -> Result<(), Box<dyn Error>> {
+    let (found, observed_at) = gathered.into_applied(|| {
+        #[cfg(debug_assertions)]
+        if let Some(gate) = &args.test_gate {
+            gate.note_apply(brew::READER);
+        }
+        brew::read(args.brew_input.as_deref(), args.brew.as_deref(), &args.home)
+    });
     let (at, run_id, machine) = (run.at, run.run_id.to_string(), run.machine.to_string());
     let reading = Reading {
         reader: brew::READER,
@@ -3390,7 +3446,7 @@ fn apply_brew(run: &mut Run, args: &Args, found: brew::Found) -> Result<(), Box<
         kind: brew::KIND,
         run_id: &run_id,
         at,
-        observed_at: at,
+        observed_at,
     };
     match found {
         brew::Found::Output(raw) => {
@@ -3437,7 +3493,7 @@ fn apply_brew(run: &mut Run, args: &Args, found: brew::Found) -> Result<(), Box<
     }
     // Homebrew is looked for only at its two places, which no folder macOS asks permission
     // for holds; an earlier reading that met one is closed.
-    not_looked_into_when_met(run, brew::READER, &[], &args.home)?;
+    not_looked_into_when_met_at(run, brew::READER, &[], &args.home, observed_at)?;
     Ok(())
 }
 
@@ -4086,6 +4142,16 @@ fn not_looked_into_when_met(
     folders: &[PathBuf],
     home: &Path,
 ) -> rusqlite::Result<()> {
+    not_looked_into_when_met_at(run, reader, folders, home, run.at)
+}
+
+fn not_looked_into_when_met_at(
+    run: &mut Run,
+    reader: &'static str,
+    folders: &[PathBuf],
+    home: &Path,
+    observed_at: i64,
+) -> rusqlite::Result<()> {
     let held: bool = run.tx.query_row(
         &format!(
             "SELECT EXISTS (SELECT 1 FROM coverage WHERE id = {} AND completeness != 'full')",
@@ -4097,7 +4163,7 @@ fn not_looked_into_when_met(
     if folders.is_empty() && !held {
         return Ok(());
     }
-    not_looked_into(run, reader, folders, home)
+    not_looked_into_at(run, reader, folders, home, observed_at)
 }
 
 /// The reading of what a reader did not look into because macOS would have asked the owner's
@@ -4108,6 +4174,16 @@ fn not_looked_into(
     folders: &[PathBuf],
     home: &Path,
 ) -> rusqlite::Result<()> {
+    not_looked_into_at(run, reader, folders, home, run.at)
+}
+
+fn not_looked_into_at(
+    run: &mut Run,
+    reader: &'static str,
+    folders: &[PathBuf],
+    home: &Path,
+    observed_at: i64,
+) -> rusqlite::Result<()> {
     let (run_id, machine) = (run.run_id.to_string(), run.machine.to_string());
     let reading = Reading {
         reader,
@@ -4115,7 +4191,7 @@ fn not_looked_into(
         kind: guarded::KIND,
         run_id: &run_id,
         at: run.at,
-        observed_at: run.at,
+        observed_at,
     };
     if folders.is_empty() {
         return run.apply(&reading, "observed", "full", None, &Gap::default(), &[]);
@@ -6028,7 +6104,7 @@ fn read_feeds(run: &Run, got: Vec<osv::Got>) -> Result<(), Box<dyn Error>> {
 /// Every other match is an answer in a list and raises nothing. Returns how many findings it
 /// opened.
 fn match_dependencies(run: &Run) -> Result<usize, Box<dyn Error>> {
-    let matched = vulnerabilities::match_all(run.tx, run.run_id, run.at)?;
+    let matched = vulnerabilities::match_all_at(run.tx, run.run_id, run.at, now_secs())?;
     let linked: BTreeSet<String> = {
         let mut stmt = run
             .tx
@@ -6585,6 +6661,8 @@ mod tests {
             system_root: dir.join("no-system"),
             indicators: None,
             form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         };
         let count = |conn: &rusqlite::Connection| -> i64 {
             conn.query_row("SELECT COUNT(*) FROM session_file", [], |r| r.get(0))
@@ -6643,6 +6721,8 @@ mod tests {
             system_root: dir.join("no-system"),
             indicators: None,
             form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         };
         let mut conn = store::open_or_make(&args.store).unwrap();
         let tx = conn.transaction().unwrap();
@@ -6860,6 +6940,8 @@ mod tests {
             system_root: dir.join("no-system"),
             indicators: None,
             form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         };
         let mut conn = store::open_or_make(&args.store).unwrap();
         let tx = conn.transaction().unwrap();
@@ -7256,9 +7338,11 @@ mod tests {
         let dir = crate::common::Scratch::new("view-until");
         let path = dir.join("store.db");
         let conn = store::open_or_make(&path).unwrap();
-        // Fresh now, and stale within `view::CURRENT_FOR` of now.
-        let checked = now_secs() - status::FRESH_FOR + view::CURRENT_FOR / 2;
-        store::journal_note(&conn, checked - 60, "run-1", "run_started", "").unwrap();
+        // Fresh now, and stale within `view::CURRENT_FOR` of now: freshness ages from the check's
+        // start (`started`), never from `finished_at`.
+        let started = now_secs() - status::FRESH_FOR + view::CURRENT_FOR / 2;
+        let checked = started + 60;
+        store::journal_note(&conn, started, "run-1", "run_started", "").unwrap();
         store::journal_note(&conn, checked, "run-1", "run_finished", "").unwrap();
         drop(conn);
         write_view(&path, false).unwrap();
@@ -7266,14 +7350,15 @@ mod tests {
             let current = store::read(&path, |tx| current_view(tx, &path, at));
             matches!(current.unwrap(), Current::Yes(_))
         };
-        let until = checked + status::FRESH_FOR;
+        let until = started + status::FRESH_FOR;
         assert!(current(until));
         assert!(!current(until + 1));
-        // Pages made on a check already stale stand as before: time does not make them calmer.
+        // A check whose start is already older than `FRESH_FOR` when it finishes is not fresh
+        // at all, even though it just committed.
         let conn = store::open(&path).unwrap();
-        let stale = now_secs() - status::FRESH_FOR - 60;
-        store::journal_note(&conn, stale - 60, "run-2", "run_started", "").unwrap();
-        store::journal_note(&conn, stale, "run-2", "run_finished", "").unwrap();
+        let stale_start = now_secs() - status::FRESH_FOR - 60;
+        store::journal_note(&conn, stale_start, "run-2", "run_started", "").unwrap();
+        store::journal_note(&conn, now_secs() - 1, "run-2", "run_finished", "").unwrap();
         drop(conn);
         write_view(&path, false).unwrap();
         assert!(current(now_secs() + 60));
@@ -7626,6 +7711,8 @@ mod tests {
             system_root: sys,
             indicators: None,
             form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         };
         let kind_of = |path: &str| {
             autorun::places()
@@ -7998,6 +8085,8 @@ mod tests {
             system_root: sys.clone(),
             indicators: None,
             form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         };
         let only = BTreeSet::from([(
             "machine:mac".to_string(),
@@ -8301,6 +8390,8 @@ mod tests {
             system_root: sys,
             indicators: None,
             form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         };
         let only = BTreeSet::from([(
             "machine:mac".to_string(),
@@ -8379,6 +8470,8 @@ mod tests {
             system_root: sys,
             indicators: None,
             form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         };
         let only = BTreeSet::from([(
             "machine:mac".to_string(),
@@ -8546,5 +8639,69 @@ mod tests {
         assert_eq!(run, &sample_run);
         assert!(run.starts_with(store::SAMPLE_RUN), "{run}");
         assert_eq!(*when, after);
+    }
+
+    #[test]
+    fn the_hidden_test_gate_flag_is_accepted_only_in_debug_builds_and_absent_from_help() {
+        let dir = crate::common::Scratch::new("parse-test-gate");
+        let spec = format!("after-gather={}", dir.display());
+        let args = || {
+            [
+                "--store",
+                "/nonexistent/store.db",
+                "--machine-name",
+                "mac",
+                "--test-gate",
+                &spec,
+            ]
+            .into_iter()
+            .map(str::to_string)
+        };
+        #[cfg(debug_assertions)]
+        {
+            // In debug builds (`allow_test_gate = true`), the flag parses into `Args.test_gate`.
+            let debug = parse_args_with(
+                Some("run"),
+                args(),
+                &mut answer::Options::default(),
+                &mut false,
+                true,
+            );
+            assert!(matches!(debug, Ok(Cmd::Run(ref a)) if a.test_gate.is_some()));
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            // In release builds the match arm itself is compiled out.
+            let release_compiled_out = parse_args_with(
+                Some("run"),
+                args(),
+                &mut answer::Options::default(),
+                &mut false,
+                true,
+            );
+            assert!(
+                matches!(release_compiled_out, Err(ref e) if e == "unexpected argument: --test-gate")
+            );
+        }
+
+        // In release builds (`allow_test_gate = false`, and the match arm is compiled out),
+        // the parser refuses the flag as an unexpected argument.
+        let release = parse_args_with(
+            Some("run"),
+            args(),
+            &mut answer::Options::default(),
+            &mut false,
+            false,
+        );
+        assert!(matches!(release, Err(ref e) if e == "unexpected argument: --test-gate"));
+
+        // Hidden: neither overall help nor `run` help mentions `--test-gate`.
+        let screen = screen::Screen::pipe();
+        assert!(!usage::help(&screen).contains("--test-gate"));
+        assert!(
+            !usage::command_help("run", &screen)
+                .unwrap()
+                .contains("--test-gate")
+        );
     }
 }

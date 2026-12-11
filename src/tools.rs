@@ -101,14 +101,28 @@ pub struct Found {
 /// permission for, whatever name leads there, is not looked into: it is named in `guarded`.
 /// `homes` are the home folder's names.
 pub fn find(known: &[PathBuf], homes: &[&Path]) -> Found {
+    let mut vouch = crate::vouch::Vouch::new();
+    find_vouched(known, homes, &mut vouch)
+}
+
+/// `find`, recording each candidate path looked at in `vouch` before inspecting it: `lstat` on
+/// each candidate, and on the resolved target when `guarded::real` reaches one outside guarded
+/// folders (never following a link into a guarded folder).
+pub fn find_vouched(known: &[PathBuf], homes: &[&Path], vouch: &mut crate::vouch::Vouch) -> Found {
     let mut guarded = Vec::new();
     for candidate in known.iter().cloned() {
+        vouch.record(&candidate);
         match crate::guarded::real(&candidate, homes) {
-            crate::guarded::Real::At(real) if runnable(&real) => {
-                return Found {
-                    at: Some(candidate),
-                    guarded,
-                };
+            crate::guarded::Real::At(real) => {
+                if real != candidate {
+                    vouch.record(&real);
+                }
+                if runnable(&real) {
+                    return Found {
+                        at: Some(candidate),
+                        guarded,
+                    };
+                }
             }
             crate::guarded::Real::Guarded(g) if !guarded.contains(&g) => guarded.push(g),
             _ => {}

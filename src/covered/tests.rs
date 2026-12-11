@@ -500,6 +500,12 @@ fn a_kind_of_watched_files_is_fresh_only_when_every_reading_of_it_here_is_of_the
     assert_eq!(of(&[at(run - 1)], Some(run)), (false, Some(run - 1)));
     let ahead = now + crate::store::AHEAD_ALLOWED + 1;
     assert_eq!(of(&[at(ahead)], Some(run)), (false, Some(ahead)));
+    // Even within the latest check, an observation older than `FRESH_FOR` is not fresh.
+    let stale_run = now - crate::store::FRESH_FOR - 10;
+    assert_eq!(
+        of(&[at(stale_run + 5)], Some(stale_run)),
+        (false, Some(stale_run + 5))
+    );
     assert!(!of(&[at(run + 1)], None).0);
     assert_eq!(of(&[], Some(run)), (false, None));
     let agent = autorun::AGENT_SETTINGS.0;

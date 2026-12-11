@@ -73,7 +73,14 @@ fn gap(not_read: &[&v1::Coverage], now: i64) -> Option<String> {
                 });
             let why = match (c.observed_at, &c.reason_text) {
                 (None, _) => return format!("{} (never read)", esc(&c.kind)),
-                (Some(_), _) if full(c) => "not read at the latest check".to_string(),
+                (Some(at), _) if full(c) => match crate::store::age(at, now) {
+                    None => crate::store::AHEAD.to_string(),
+                    Some(age) if age > crate::store::FRESH_FOR => format!(
+                        "read more than {} hours ago",
+                        crate::store::FRESH_FOR / 3600
+                    ),
+                    Some(_) => "not read at the latest check".to_string(),
+                },
                 (Some(_), Some(reason)) => said(reason),
                 (Some(_), None) => "not read in full".to_string(),
             };

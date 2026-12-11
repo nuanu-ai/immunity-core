@@ -60,18 +60,34 @@ pub enum Found {
 /// `input` is a saved answer of brew to read instead of running it. `brew` is the one place
 /// to look for brew instead of the standard places. `home` is the home folder.
 pub fn read(input: Option<&Path>, brew: Option<&Path>, home: &Path) -> Found {
+    let mut vouch = crate::vouch::Vouch::new();
+    read_vouched(input, brew, home, &mut vouch)
+}
+
+/// `read`, recording in `vouch` the saved answer file (when `input` is given) or each place
+/// `brew` is looked for before inspecting it. A tool's own answer cannot be vouched for by
+/// `stat`, only whether the file given or `brew` at its places changed since.
+pub fn read_vouched(
+    input: Option<&Path>,
+    brew: Option<&Path>,
+    home: &Path,
+    vouch: &mut crate::vouch::Vouch,
+) -> Found {
     let json = match input {
-        Some(path) => match crate::open::read(path, Reach::Given, UNCAPPED)
-            .map_err(|e| (e.to_string(), e.errno()))
-            .and_then(|b| String::from_utf8(b).map_err(|e| (e.to_string(), None)))
-        {
-            Ok(text) => text,
-            Err((e, errno)) => {
-                return Found::Failed(format!("cannot read {}: {e}", path.display()), errno);
+        Some(path) => {
+            vouch.record_followed(path);
+            match crate::open::read(path, Reach::Given, UNCAPPED)
+                .map_err(|e| (e.to_string(), e.errno()))
+                .and_then(|b| String::from_utf8(b).map_err(|e| (e.to_string(), None)))
+            {
+                Ok(text) => text,
+                Err((e, errno)) => {
+                    return Found::Failed(format!("cannot read {}: {e}", path.display()), errno);
+                }
             }
-        },
+        }
         None => {
-            let Some(brew) = find(brew, home) else {
+            let Some(brew) = find(brew, home, vouch) else {
                 return Found::NotInstalled;
             };
             match run(&brew) {
@@ -126,14 +142,15 @@ fn run(brew: &Path) -> Result<String, (String, Option<i32>)> {
 /// Where brew is, if at either standard place. A `brew` anywhere else is another Homebrew, at a
 /// prefix of its own choosing, and is neither looked for nor run: what is found must not
 /// depend on the PATH of whoever started the check (`managers.rs`).
-fn find(at: Option<&Path>, home: &Path) -> Option<PathBuf> {
+fn find(at: Option<&Path>, home: &Path, vouch: &mut crate::vouch::Vouch) -> Option<PathBuf> {
     if let Some(path) = at {
+        vouch.record_followed(path);
         return path.is_file().then(|| path.to_path_buf());
     }
     let standard: Vec<PathBuf> = STANDARD.iter().map(PathBuf::from).collect();
     let homes = crate::watched::homes(home);
     let homes = [homes[0].as_path(), homes[1].as_path()];
-    crate::tools::find(&standard, &homes).at
+    crate::tools::find_vouched(&standard, &homes, vouch).at
 }
 
 /// The raw copy made from brew's answer, in its order. Anything out of the shape

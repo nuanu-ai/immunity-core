@@ -193,7 +193,16 @@ fn unread(
         .filter(|r| r.completeness != "full" || !fresh(r))
         .map(|r| {
             let why = match (r.completeness.as_str(), r.reason.as_deref()) {
-                ("full", _) => "not read at the latest check".to_string(),
+                ("full", _) if latest_run.is_none_or(|run| r.at < run) => {
+                    "not read at the latest check".to_string()
+                }
+                ("full", _) if crate::store::age(r.at, now).is_none() => {
+                    crate::store::AHEAD.to_string()
+                }
+                ("full", _) => format!(
+                    "read more than {} hours ago",
+                    crate::store::FRESH_FOR / 3600
+                ),
                 // What the reader's source said, given whole: cut where it is printed.
                 (_, Some(reason)) => Said::of(reason).html(),
                 (_, None) => "not read in full".to_string(),
@@ -938,6 +947,16 @@ mod tests {
         let old = ["the invented data (it is old)".to_string()];
         let out = said(&[&full], &old);
         assert!(!out.contains(NONE_KNOWN) && out.contains(&old[0]), "{out}");
+        // A full reading taken in the latest run whose observation is older than `FRESH_FOR` is
+        // not fresh and says its age rather than claiming it was not read at the latest check.
+        let stale_run = now - crate::store::FRESH_FOR - 10;
+        let stale_reading = reading("full", stale_run + 5);
+        let stale_out = unread(&[&stale_reading], Some(stale_run), now, &[]).unwrap();
+        assert!(
+            stale_out.contains("read more than 2 hours ago")
+                && !stale_out.contains("not read at the latest check"),
+            "{stale_out}"
+        );
         // Without any finished check, nothing is fresh.
         let mut out = String::new();
         coverage_of_list(
