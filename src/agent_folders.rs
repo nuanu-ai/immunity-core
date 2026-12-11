@@ -85,10 +85,9 @@ pub const OTHER_AGENT: &str = "sessions of a coding agent";
 /// What a reading names when the walk below the level of a source's sessions (`Source::deeper`)
 /// reached `LOOK_LIMIT`: what the folders past it hold is not known.
 pub const NOT_LOOKED: &str = "folders not looked through for agent sessions";
-/// How many folders the walk lists below the level of one source's sessions. The lockfile
-/// reader's walk stops at the same number (`lockfiles::LOOK_LIMIT`). A session with subagents
-/// takes two folders below its project's folder and a workflow of them two more, so this holds
-/// more than ten thousand sessions.
+/// How many folders the walk lists below the level of one source's sessions. A session with
+/// subagents takes two folders below its project's folder and a workflow of them two more, so
+/// this holds more than ten thousand sessions.
 pub const LOOK_LIMIT: usize = 50_000;
 
 /// One agent's session files this reader reads.
