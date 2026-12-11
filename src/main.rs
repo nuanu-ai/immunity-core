@@ -3009,11 +3009,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let catalogue = get_catalogue(read_only.as_ref(), args)?;
     drop(read_only);
     check.stage(CheckStage::Packages, now_secs());
-<<<<<<< HEAD
     let gathered = gather(args)?;
-=======
-    let gathered = gather(args);
->>>>>>> origin/main
     #[cfg(debug_assertions)]
     if let Some(gate) = &args.test_gate {
         gate.wait("after-gather")?;
@@ -3053,17 +3049,11 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let known: BTreeSet<String> = found.iter().map(|c| c.rel.clone()).collect();
     found.extend(from_agents.into_iter().filter(|c| !known.contains(&c.rel)));
     check.stage(CheckStage::Lockfiles, now_secs());
-<<<<<<< HEAD
     let used_walks = if any_checkouts {
         read_lockfiles(&mut run, args, &found, Some(gathered.lockfiles))?
     } else {
         BTreeMap::new()
     };
-=======
-    if any_checkouts {
-        read_lockfiles(&mut run, args, &found)?;
-    }
->>>>>>> origin/main
     check.stage(CheckStage::Places, now_secs());
     let parsed = &mut git_hooks::Parsed::default();
     let (mut watched, mut opened) =
@@ -3439,7 +3429,6 @@ impl<T> GatheredValue<T> {
     }
 }
 
-<<<<<<< HEAD
 /// The lockfile walks gathered before the run lock is taken, with the store id they rested on.
 struct GatheredLockfiles {
     walks: BTreeMap<String, lockfiles::Walk>,
@@ -3455,16 +3444,6 @@ struct Gathered {
 /// Reads the Mac before the run lock is taken: given `Args` alone, with no write connection,
 /// transaction or `Run`, so nothing gathered here can write to the store.
 fn gather(args: &Args) -> Result<Gathered, Box<dyn Error>> {
-=======
-/// What a full check gathered from the Mac before taking the store.
-struct Gathered {
-    brew: GatheredValue<brew::Found>,
-}
-
-/// Reads the Mac before the run lock is taken: given `Args` alone, with no connection,
-/// transaction or `Run`, so nothing gathered here can write to the store.
-fn gather(args: &Args) -> Gathered {
->>>>>>> origin/main
     let brew = GatheredValue::take(|| {
         #[cfg(debug_assertions)]
         if let Some(gate) = &args.test_gate {
@@ -3472,7 +3451,6 @@ fn gather(args: &Args) -> Gathered {
         }
         brew::read(args.brew_input.as_deref(), args.brew.as_deref(), &args.home)
     });
-<<<<<<< HEAD
     let lockfiles = gather_lockfiles(args)?;
     Ok(Gathered { brew, lockfiles })
 }
@@ -3596,9 +3574,6 @@ fn gather_lockfiles(args: &Args) -> Result<GatheredValue<GatheredLockfiles>, Box
         value: GatheredLockfiles { walks, store_id },
         observed_at,
     })
-=======
-    Gathered { brew }
->>>>>>> origin/main
 }
 
 fn apply_brew(
@@ -8945,7 +8920,6 @@ mod tests {
                 .contains("--test-gate")
         );
     }
-<<<<<<< HEAD
 
     #[test]
     fn lockfile_walk_candidates_guards_stored_checkouts_and_includes_outside_agent_checkouts() {
@@ -9093,6 +9067,4 @@ mod tests {
             .unwrap();
         assert_eq!(version, "1.3.0");
     }
-=======
->>>>>>> origin/main
 }
