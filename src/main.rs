@@ -3005,9 +3005,17 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         start_run(tx, opened_id.as_deref(), at, &run_id)
     })?;
     check.stage(CheckStage::Downloading, now_secs());
-    let feeds = get_feeds(read_only.as_ref(), args, &home, at)?;
+    let mut feeds = get_feeds(read_only.as_ref(), args, &home, at)?;
     let catalogue = get_catalogue(read_only.as_ref(), args)?;
     drop(read_only);
+    osv::prepare_all(
+        &mut feeds,
+        &args.store,
+        &home,
+        osv::PREPARE_BUDGET,
+        #[cfg(debug_assertions)]
+        args.test_gate.as_ref(),
+    )?;
     check.stage(CheckStage::Packages, now_secs());
     let gathered = gather(args)?;
     #[cfg(debug_assertions)]
@@ -3087,7 +3095,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     check.stage(CheckStage::Saving, now_secs());
     resolve(&mut run)?;
     read_threats(&run, catalogue)?;
-    read_feeds(&run, feeds)?;
+    read_feeds(&run, args, feeds)?;
     opened += match_dependencies(&run)?;
     // A mark that ended is judged after the last matcher: one on a package that left in this
     // check opens now, as a read of the finding says it is (`findings::detect`).
@@ -6295,9 +6303,20 @@ fn get_feeds(
 
 /// Brings the advisories in line with what was got for each feed. A feed that could not be
 /// read changes nothing, and the data read before stays in force.
-fn read_feeds(run: &Run, got: Vec<osv::Got>) -> Result<(), Box<dyn Error>> {
+fn read_feeds(run: &Run, args: &Args, got: Vec<osv::Got>) -> Result<(), Box<dyn Error>> {
+    #[cfg(not(debug_assertions))]
+    let _ = args;
     for (feed, got) in osv::FEEDS.iter().zip(got) {
-        osv::record(run.tx, run.run_id, run.at, run.home, feed, got)?;
+        osv::record(
+            run.tx,
+            run.run_id,
+            run.at,
+            run.home,
+            feed,
+            got,
+            #[cfg(debug_assertions)]
+            args.test_gate.as_ref(),
+        )?;
     }
     Ok(())
 }
