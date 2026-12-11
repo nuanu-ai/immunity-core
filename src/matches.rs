@@ -414,7 +414,7 @@ fn answered(
         std::array::from_fn(|_| Err(why.to_string()))
     };
     answer.unevaluated = match &level {
-        _ if matches!(source, events::Source::NotInstalled) => {
+        _ if matches!(source, events::Source::NotInstalled { .. }) => {
             unevaluated(rules, &all_err(NOT_INSTALLED), None, None)
         }
         Some(l) => {
@@ -490,7 +490,7 @@ pub(crate) fn evaluator(
             return Ok((State::Failed, Why::Unspecified, Some(why.clone())));
         }
         events::Source::Read(s) => s.waiting,
-        events::Source::NotInstalled => false,
+        events::Source::NotInstalled { waiting } => *waiting,
     };
     let behind = |why| Ok((State::Behind, why, None));
     if !lock.watcher_alive() {
@@ -772,7 +772,7 @@ fn collector(
     use v1::CollectorState as C;
     let state = match (source, e.state()) {
         (_, v1::EvaluatorState::Failed) | (events::Source::Failed(_), _) => C::Failed as i32,
-        (events::Source::NotInstalled, _) => C::NotInstalled as i32,
+        (events::Source::NotInstalled { .. }, _) => C::NotInstalled as i32,
         (events::Source::Read(s), state) if s.state == events::RUNNING => {
             match state == v1::EvaluatorState::Current && whole {
                 true => C::Running as i32,
