@@ -4534,14 +4534,21 @@ fn read_lockfiles(
             Some(walk) if !walk_misses_held_lockfile(run.tx, &id, &walk)? => Some(walk),
             _ => None,
         };
+        // A walk made under the lock is not kept past its checkout, so what a check holds of
+        // walks stays within the gather's limit; the indicators walk such a checkout again.
+        let fresh;
         let (walk, observed_at) = match gathered_walk {
-            Some(walk) => (walk, gathered_at),
+            Some(walk) => (
+                &*used_walks.entry(checkout.rel.clone()).or_insert(walk),
+                gathered_at,
+            ),
             None => {
                 #[cfg(debug_assertions)]
                 if let Some(gate) = &args.test_gate {
                     gate.note_under_lock(lockfiles::READER);
                 }
-                (lockfiles::walk(&checkout.path), run.at)
+                fresh = lockfiles::walk(&checkout.path);
+                (&fresh, run.at)
             }
         };
         let reading = Reading {
@@ -4552,7 +4559,6 @@ fn read_lockfiles(
             at: run.at,
             observed_at,
         };
-        let walk = used_walks.entry(checkout.rel.clone()).or_insert(walk);
         // A checkout opened with no lockfile in it is read in full with a note, so that it is
         // told from one never opened, and what an earlier reading found in it goes.
         let Some(found) = lockfiles::take_walk(checkout, walk) else {
@@ -9064,7 +9070,11 @@ mod tests {
                 settle: Settle::default(),
             };
             let used = read_lockfiles(&mut r, &args1, &found1, gathered).unwrap();
-            assert_eq!(used.len(), 4);
+            assert_eq!(
+                used.keys().cloned().collect::<Vec<_>>(),
+                vec!["dev/a", "dev/b", "dev/c"],
+                "a walk made under the lock is not kept"
+            );
             tx.commit().unwrap();
         }
         #[cfg(debug_assertions)]
