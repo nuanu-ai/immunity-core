@@ -548,7 +548,8 @@ fn the_queue_hands_over_a_rule_that_reads_what_its_lines_do_not_give_as_judging_
         Some(events::NOT_IN_LINES)
     );
     // With no collector the state says nothing is judged, and no rule about program
-    // starts is put down to what a collector that is not there keeps.
+    // starts is put down to what a collector that is not there keeps; earlier `not_judged`
+    // rows stay while the log folder stays (`--keep-log`) and go once the log folder is removed.
     std::fs::remove_file(&plist).unwrap();
     core();
     let answer = read_with(&rules, &args, NOW).ok().unwrap();
@@ -556,6 +557,10 @@ fn the_queue_hands_over_a_rule_that_reads_what_its_lines_do_not_give_as_judging_
         answer.collector.as_ref().unwrap().state,
         v1::CollectorState::NotInstalled as i32
     );
+    assert!(by_lines(&answer).is_empty(), "{:?}", answer.unevaluated);
+    std::fs::remove_dir_all(root.join(events::LOG)).unwrap();
+    core();
+    let answer = read_with(&rules, &args, NOW).ok().unwrap();
     assert!(answer.unevaluated.is_empty(), "{:?}", answer.unevaluated);
     let _ = std::fs::remove_dir_all(&dir);
 }

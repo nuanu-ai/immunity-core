@@ -29,7 +29,12 @@ pub(super) enum Found {
     /// No look has been made yet.
     #[default]
     NotLooked,
-    NotInstalled,
+    /// The launch daemon is absent. `keep_log` is true when the log folder is still on disk (as
+    /// after `uninstall --keep-log`), so tracked files, recorded matches and the numbering
+    /// frontier stay until the folder is removed or a new run begins.
+    NotInstalled {
+        keep_log: bool,
+    },
     /// The source is there and could not be read, with why and the system's error number when it
     /// gave one; nothing is taken as read.
     Failed(String, Option<i32>),
@@ -297,7 +302,9 @@ impl Reader {
     /// Whether what was read since the last write reaches every whole line a look listed and no
     /// reading failed, with no cut line still waiting for the next file's first newline.
     fn caught_up(&self) -> bool {
-        !self.more && !self.waiting && matches!(self.found, Found::Read | Found::NotInstalled)
+        !self.more
+            && !self.waiting
+            && matches!(self.found, Found::Read | Found::NotInstalled { .. })
     }
 
     /// Whether what was read since the last write is owed to the store, or a look failed and that
@@ -343,10 +350,23 @@ impl Reader {
         }
         let opened = match open(&self.root, Some((&mut self.left, &mut self.batch))) {
             Ok(opened) => opened,
-            // Every file held leaves with the uninstall, never charged as deleted unread.
             Err(None) => {
-                self.settle(&[], false);
-                self.found = Found::NotInstalled;
+                // When the log folder stays on disk (as after `uninstall --keep-log`), keep every
+                // file still there with its rows and frontier; when the folder is gone (as after
+                // `uninstall` without arguments), let go of every file held, never charged as
+                // deleted unread.
+                let keep_log = match list(&self.root.join(LOG)) {
+                    Ok((files, _)) => {
+                        self.settle(&files, false);
+                        true
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        self.settle(&[], false);
+                        false
+                    }
+                    Err(_) => true,
+                };
+                self.found = Found::NotInstalled { keep_log };
                 self.writing = None;
                 self.more = false;
                 self.waiting = false;
@@ -622,27 +642,60 @@ impl Reader {
         };
         match &self.found {
             Found::NotLooked => return Ok(Some(out)),
-            Found::NotInstalled => {
+            Found::NotInstalled { keep_log } => {
+                let keep_log = *keep_log;
                 out.state = NOT_INSTALLED;
                 put_awake(tx, None)?;
-                put_level(
-                    tx,
-                    now,
-                    NOT_INSTALLED,
-                    None,
-                    (None, None),
-                    (None, None, None, None),
-                )?;
-                for table in ["event_files", "event_arrival", "event_marks", "event_cap"] {
-                    tx.execute(&format!("DELETE FROM {table}"), [])?;
+                if keep_log {
+                    // The log folder stayed on disk: keep the tracked files, their rows, the last
+                    // counted deletion note and the numbering frontier so earlier matches stay
+                    // readable and a later install sees the pause as a new run of the collector.
+                    let seqs = (
+                        self.left.last_seq.map(|s| s as i64),
+                        self.left.last_run.map(|r| r as i64),
+                        self.batch.version.map(|v| v as i64),
+                        self.left.counted.as_deref(),
+                    );
+                    put_level(tx, now, NOT_INSTALLED, None, (None, None), seqs)?;
+                    tx.execute("DELETE FROM event_files", [])?;
+                    for (k, kind) in FILE_KINDS.iter().enumerate() {
+                        if let Some(seq) = self.left.file_seq[k] {
+                            tx.execute(
+                                "INSERT INTO event_files (kind, collected, why, last_seq)
+                                 VALUES (?1, 0, NULL, ?2)",
+                                params![kind, seq as i64],
+                            )?;
+                        }
+                    }
+                    for table in ["event_arrival", "event_cap"] {
+                        tx.execute(&format!("DELETE FROM {table}"), [])?;
+                    }
+                    tx.execute(
+                        "INSERT INTO event_marks (id, pending) VALUES (1, ?1)
+                         ON CONFLICT (id) DO UPDATE SET pending = excluded.pending",
+                        [self.left.pending as i64],
+                    )?;
+                    self.left.arrivals = Arrivals::default();
+                } else {
+                    put_level(
+                        tx,
+                        now,
+                        NOT_INSTALLED,
+                        None,
+                        (None, None),
+                        (None, None, None, None),
+                    )?;
+                    for table in ["event_files", "event_arrival", "event_marks", "event_cap"] {
+                        tx.execute(&format!("DELETE FROM {table}"), [])?;
+                    }
+                    // Nothing continues: an install after this starts its numbering anew. The files
+                    // held were let go by the look that found no collector (`settle`), and the
+                    // frontier is the store's as this write leaves it.
+                    self.left = Left {
+                        files: std::mem::take(&mut self.left.files),
+                        ..Left::default()
+                    };
                 }
-                // Nothing continues: an install after this starts its numbering anew. The files
-                // held were let go by the look that found no collector (`settle`), and the
-                // frontier is the store's as this write leaves it.
-                self.left = Left {
-                    files: std::mem::take(&mut self.left.files),
-                    ..Left::default()
-                };
             }
             // Nothing is taken as read; any earlier pieces of a full check stay written.
             Found::Failed(why, _) => {
@@ -732,7 +785,7 @@ impl Reader {
             root: &self.root,
         };
         // What was read, and the files let go, whether the look found the log or no collector.
-        if matches!(self.found, Found::Read | Found::NotInstalled) {
+        if matches!(self.found, Found::Read | Found::NotInstalled { .. }) {
             let (files, removed) =
                 put_files(tx, &self.base.files, &self.left.files, &self.batch.gone)?;
             match &mut mode {

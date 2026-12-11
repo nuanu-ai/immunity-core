@@ -438,7 +438,7 @@ pub(super) fn conclude_level(
     )?;
     let state = state(tx)?.unwrap_or_default();
     let (completeness, reason, cause): (&str, Option<String>, Option<Cause>) = match found {
-        Found::NotInstalled => (
+        Found::NotInstalled { .. } => (
             "none",
             Some("the event level is not installed".to_string()),
             Some(Cause::NotGiven),

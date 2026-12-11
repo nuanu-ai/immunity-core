@@ -4,9 +4,13 @@
 #   sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall"
 # or, from a checkout:
 #   sudo /bin/sh scripts/event-level/uninstall
-# It stops the three launch daemons, deletes their property lists and the event level's
-# folder, and the folder above it when nothing else is in it. Run again, it finds nothing to
-# remove and says so. It stops with a reason and a non-zero exit when a step fails.
+# With --keep-log it stops the three launch daemons and deletes their property lists, and leaves
+# the event level's folder whole, logs, notes and scripts included, so `install` can start
+# recording again over the same log:
+#   sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall" --keep-log
+# Without arguments it also deletes the event level's folder, and the folder above it when
+# nothing else is in it. Run again, it finds nothing to stop or remove and says so. It stops
+# with a reason and a non-zero exit when a step fails.
 
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
@@ -35,18 +39,54 @@ step() {
     "$@" || fail "this step failed, and the removal stopped here: $*"
 }
 
+usage() {
+    echo "usage: sudo /bin/sh $here/uninstall [--keep-log]"
+    echo "  --keep-log  stop and remove the launch daemons, keeping $LIB and its log"
+}
+
+refuse() {
+    echo "uninstall: $*" >&2
+    usage >&2
+    exit 64
+}
+
+# The arguments are refused before anything is looked at or changed.
+keep_log=0
+case $# in
+0) ;;
+1)
+    case $1 in
+    --keep-log) keep_log=1 ;;
+    *) refuse "$1 is not an argument this script takes" ;;
+    esac
+    ;;
+*)
+    refuse "unexpected arguments: $*"
+    ;;
+esac
+
 if [ "$(/usr/bin/id -u)" -ne 0 ]; then
     echo "uninstall: it must run as root. Run: sudo /bin/sh '$here/uninstall'" >&2
     exit 1
 fi
 
-cat <<EOF
+if [ "$keep_log" -eq 1 ]; then
+    cat <<EOF
+This stops the event level and keeps its log:
+  stops and removes the launch daemons ai.nuanu.immunity.core.eslogger,
+  ai.nuanu.immunity.core.event-filter and ai.nuanu.immunity.core.event-tidy, and deletes their
+  property lists in $DAEMONS
+  leaves $LIB whole, with its log, notes and scripts
+EOF
+else
+    cat <<EOF
 This removes the event level:
   the launch daemons ai.nuanu.immunity.core.eslogger, ai.nuanu.immunity.core.event-filter and
   ai.nuanu.immunity.core.event-tidy, and their property lists in $DAEMONS
   $LIB, with every log of program starts and file events in it
   $TOP, if nothing else is in it
 EOF
+fi
 
 found=0
 for l in $LABELS; do
@@ -59,6 +99,20 @@ for l in $LABELS; do
         step /bin/rm -f "$DAEMONS/$l.plist"
     fi
 done
+
+if [ "$keep_log" -eq 1 ]; then
+    if [ "$found" -eq 1 ]; then
+        echo "Stopped. $LIB and its log were kept."
+        echo "Run \`install\` to start recording again, or \`uninstall\` without arguments to remove the log too."
+        echo "\`immunity status\` says the event level is not installed after its next reading."
+    elif [ -e "$LIB" ]; then
+        echo "Nothing was installed to stop; $LIB and its log were left as they were."
+    else
+        echo "Nothing was installed to stop; nothing was changed."
+    fi
+    exit 0
+fi
+
 if [ -L "$LIB" ]; then
     fail "$LIB is a symbolic link, not the folder the install made; it is left as it is"
 fi

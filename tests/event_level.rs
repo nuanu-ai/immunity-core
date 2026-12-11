@@ -8210,3 +8210,403 @@ fn installing_or_updating_the_collector_with_install_steps_raises_no_autostart_f
         "/Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist"
     );
 }
+
+/// Every file under `dir`, sorted by relative path, with its byte length and full contents.
+fn tree_snapshot(dir: &Path) -> Vec<(String, u64, Vec<u8>)> {
+    fn walk(base: &Path, cur: &Path, out: &mut Vec<(String, u64, Vec<u8>)>) {
+        for entry in std::fs::read_dir(cur).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(base, &path, out);
+            } else {
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                let bytes = std::fs::read(&path).unwrap();
+                let len = bytes.len() as u64;
+                out.push((rel, len, bytes));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+#[test]
+fn uninstall_keep_log_stops_and_removes_the_daemons_keeps_every_file_in_the_folder_and_refuses_other_arguments()
+ {
+    // `uninstall --keep-log` unloads the three launch daemons in reverse load order and deletes
+    // their property lists while leaving every file under `event-level/` unchanged; a second run
+    // finds nothing to stop and says so; any other argument fails with usage and changes nothing;
+    // a failed step stops with the same error handling and leaves the folder intact.
+    let dir = Dir::new("uninstall-keep-log");
+    let system = dir.0.join("system");
+    let top = system.join("top");
+    let lib = top.join("event-level");
+    let daemons = system.join("daemons");
+    let state = system.join("loaded");
+    let calls = system.join("launchctl");
+    std::fs::create_dir_all(lib.join("log")).unwrap();
+    std::fs::create_dir_all(lib.join("run")).unwrap();
+    std::fs::create_dir_all(&daemons).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    for (name, _) in INSTALLED {
+        std::fs::copy(Path::new(SCRIPTS).join(name), lib.join(name)).unwrap();
+    }
+    std::fs::write(lib.join("collects"), cached_collects()).unwrap();
+    std::fs::write(
+        lib.join("log/exec-20260101T000000-20260101T000000.jsonl"),
+        "{\"schema_version\":1,\"seq_num\":1}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib.join("log/removed"),
+        "1790000000 exec-20251231T000000-20251231T000000.jsonl 42 age\n",
+    )
+    .unwrap();
+    std::fs::write(lib.join("log/eslogger.err"), "prior notice\n").unwrap();
+    std::fs::write(lib.join("log/scripts.err"), "prior script line\n").unwrap();
+    for label in LABELS {
+        std::fs::copy(
+            Path::new(SCRIPTS).join(format!("{label}.plist")),
+            daemons.join(format!("{label}.plist")),
+        )
+        .unwrap();
+        std::fs::write(state.join(label), "").unwrap();
+    }
+
+    let mut script = std::fs::read_to_string(Path::new(SCRIPTS).join("uninstall")).unwrap();
+    let stand_ins = format!(
+        "export PATH\n\
+id_() {{ echo 0; }}\n\
+launchctl_() {{\n\
+    echo \"$*\" >>'{calls}'\n\
+    case $1 in\n\
+    print) [ -e '{state}/'\"${{2#system/}}\" ] ;;\n\
+    bootout)\n\
+        if [ \"${{FAIL_BOOTOUT:-}}\" = \"${{2#system/}}\" ]; then return 1; fi\n\
+        /bin/rm -f '{state}/'\"${{2#system/}}\"\n\
+        ;;\n\
+    esac\n\
+}}\n",
+        calls = calls.display(),
+        state = state.display(),
+    );
+    for (from, to) in [
+        (format!("LIB='{LIB}'"), format!("LIB='{}'", lib.display())),
+        (
+            "TOP='/Library/Application Support/ai.nuanu.immunity.core'".to_string(),
+            format!("TOP='{}'", top.display()),
+        ),
+        (
+            "DAEMONS=/Library/LaunchDaemons".to_string(),
+            format!("DAEMONS='{}'", daemons.display()),
+        ),
+        ("/bin/launchctl".to_string(), "launchctl_".to_string()),
+        ("/usr/bin/id -u".to_string(), "id_".to_string()),
+        ("export PATH\n".to_string(), stand_ins),
+    ] {
+        assert!(script.contains(&from), "{from}");
+        script = script.replace(&from, &to);
+    }
+    let script_path = lib.join("uninstall");
+    std::fs::write(&script_path, script).unwrap();
+
+    let before_lib = tree_snapshot(&lib);
+    let before_daemons = tree_snapshot(&daemons);
+
+    let run_uninstall = |args: &[&str], env: &[(&str, &str)]| {
+        let _ = std::fs::remove_file(&calls);
+        Command::new("/bin/sh")
+            .arg(&script_path)
+            .args(args)
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .envs(env.iter().copied())
+            .current_dir(&system)
+            .output()
+            .unwrap()
+    };
+
+    // Any argument other than `--keep-log` is refused with usage and changes nothing.
+    for bad in [
+        &["--unknown"][..],
+        &["keep-log"][..],
+        &["--keep-log", "--extra"][..],
+        &["--keep-log", "--keep-log"][..],
+    ] {
+        let out = run_uninstall(bad, &[]);
+        assert_eq!(out.status.code(), Some(64), "{bad:?}");
+        assert!(out.stdout.is_empty(), "{bad:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            err.contains("uninstall:")
+                && err.contains("usage: sudo /bin/sh")
+                && err.contains("--keep-log"),
+            "{bad:?}: {err}"
+        );
+        assert!(!calls.exists(), "{bad:?}");
+        assert_eq!(tree_snapshot(&lib), before_lib, "{bad:?}");
+        assert_eq!(tree_snapshot(&daemons), before_daemons, "{bad:?}");
+    }
+
+    // A failed bootout stops with the same error handling and leaves the folder intact.
+    let failed = run_uninstall(
+        &["--keep-log"],
+        &[("FAIL_BOOTOUT", "ai.nuanu.immunity.core.event-filter")],
+    );
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(
+        String::from_utf8(failed.stderr)
+            .unwrap()
+            .contains("this step failed, and the removal stopped here:")
+    );
+    assert_eq!(tree_snapshot(&lib), before_lib);
+    // Restore the tidy daemon that ran before the injected failure so we test the clean full run.
+    std::fs::copy(
+        Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-tidy.plist"),
+        daemons.join("ai.nuanu.immunity.core.event-tidy.plist"),
+    )
+    .unwrap();
+    std::fs::write(state.join("ai.nuanu.immunity.core.event-tidy"), "").unwrap();
+
+    // Clean run of `uninstall --keep-log`: unloads all three in reverse load order, removes all
+    // three plists, and leaves every file in `event-level/` untouched.
+    let out = run_uninstall(&["--keep-log"], &[]);
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success() && out.stderr.is_empty(),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap(),
+        concat!(
+            "print system/ai.nuanu.immunity.core.event-tidy\n",
+            "bootout system/ai.nuanu.immunity.core.event-tidy\n",
+            "print system/ai.nuanu.immunity.core.event-filter\n",
+            "bootout system/ai.nuanu.immunity.core.event-filter\n",
+            "print system/ai.nuanu.immunity.core.eslogger\n",
+            "bootout system/ai.nuanu.immunity.core.eslogger\n",
+        )
+    );
+    assert_eq!(std::fs::read_dir(&daemons).unwrap().count(), 0);
+    assert_eq!(tree_snapshot(&lib), before_lib);
+    assert!(
+        said.contains("Stopped.")
+            && said.contains("were kept.")
+            && said.contains("`install`")
+            && said.contains("`uninstall` without arguments"),
+        "{said}"
+    );
+
+    // Second run of `uninstall --keep-log`: nothing to stop, says so, leaves everything as it was.
+    let again = run_uninstall(&["--keep-log"], &[]);
+    let said_again = String::from_utf8(again.stdout).unwrap();
+    assert!(
+        again.status.success() && again.stderr.is_empty(),
+        "{said_again}{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    let second_calls = std::fs::read_to_string(&calls).unwrap();
+    assert!(!second_calls.contains("bootout"), "{second_calls}");
+    assert!(
+        said_again.contains("Nothing was installed to stop"),
+        "{said_again}"
+    );
+    assert_eq!(tree_snapshot(&lib), before_lib);
+}
+
+#[test]
+fn install_over_a_folder_left_by_uninstall_keep_log_keeps_every_existing_log_file_and_records_again()
+ {
+    // Re-running `install` over the folder left by `uninstall --keep-log` (existing folders, pipe,
+    // log files and notes, no loaded daemons) skips recreating existing folders and pipe, leaves
+    // every existing log file intact, refreshes its read ACLs, installs scripts and plists, and
+    // starts recording into a new run's file beside the kept ones.
+    let dir = Dir::new("install-over-keep-log");
+    let pre_existing = format!(
+        r#"{SOMEONE}
+/bin/mkdir -p "$RUN" "$LOG"
+/usr/bin/mkfifo -m 600 "$FIFO"
+printf '{{"seq_num":1}}\n' >"$LOG/exec-20260101T000000-20260101T000000.jsonl"
+printf '1790000000 exec-20251231T000000-20251231T000000.jsonl 42 age\n' >"$LOG/removed"
+printf '["/usr/bin/eslogger","exec","create","rename"]' >"$LIB/collects"
+"#
+    );
+    let (code, err, log) = install_steps(&dir, "nothing fails", false, &pre_existing);
+    assert_eq!((code, err.as_str()), (0, ""), "{log}");
+    // Existing folders and FIFO are kept rather than recreated; nothing in the log folder is
+    // removed; existing log files receive read ACLs anew.
+    assert!(!log.contains("/bin/mkdir "), "{log}");
+    assert!(!log.contains("/usr/bin/mkfifo "), "{log}");
+    assert!(!log.contains("/bin/rm -rf"), "{log}");
+    assert!(
+        log.contains("-type f -exec /bin/chmod +a user:someone allow read,"),
+        "{log}"
+    );
+    assert!(!log.contains("launchctl_ bootout"), "{log}");
+    for label in LABELS {
+        assert!(
+            log.contains("launchctl_ bootstrap system ") && log.contains(&format!("{label}.plist")),
+            "{label}: {log}"
+        );
+    }
+
+    // Starting the filter (`collect.sh`) over a log folder that already holds a kept log file from
+    // an earlier run preserves the kept file byte for byte and writes the new run's events into a
+    // new file beside it.
+    let top = dir.0.join("collector");
+    let (lib, log_dir) = collector_at(&top, CAP);
+    let kept_name = "exec-20260101T000000-20260101T000000.jsonl";
+    let kept_body = format!("{}\n", kept_with(1, &["git", "status"], KEPT_OBJECT));
+    std::fs::write(log_dir.join(kept_name), &kept_body).unwrap();
+
+    let fifo = dir.0.join("events.fifo");
+    assert!(
+        Command::new("/usr/bin/mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let emit = dir.0.join("emit");
+    let sent = full(1, &["ls"], token(402)).to_string();
+    std::fs::write(&emit, format!("{sent}\n")).unwrap();
+    let mut command = Command::new("/bin/sh");
+    command
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .env("EMIT", &emit)
+        .arg(lib.join("collect.sh"))
+        .arg(&lib)
+        .arg(&fifo)
+        .arg(&log_dir);
+    let out = run_alone(command, None);
+    assert!(
+        out.status.success() && out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(log_dir.join(kept_name)).unwrap(),
+        kept_body
+    );
+    let names = files(&log_dir);
+    let new_files: Vec<&String> = names.iter().filter(|n| n.as_str() != kept_name).collect();
+    assert!(!new_files.is_empty(), "{names:?}");
+    let mut new_written = String::new();
+    for name in new_files {
+        new_written.push_str(&std::fs::read_to_string(log_dir.join(name)).unwrap());
+    }
+    assert_eq!(
+        new_written,
+        format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT))
+    );
+}
+
+#[test]
+fn stopping_with_keep_log_keeps_every_recorded_match_and_reinstalling_appends_new_ones() {
+    // Stopping the collector while keeping its log (`uninstall --keep-log`) leaves every earlier
+    // match in `immunity matches --json` under the same numbers with its event intact, even after
+    // full checks while stopped; reinstalling and recording new matching lines gives both earlier
+    // and new matches in order, none doubled, and counts the pause as one new run of the collector.
+    let dir = Dir::new("keep-log-matches");
+    let f0 = "exec-20261004T000013-20261004T000000.jsonl";
+    let f1 = "exec-20261004T010013-20261004T010000.jsonl";
+    let root_arg = dir.root().display().to_string();
+    let matches_json = |extra: &[&str]| {
+        let mut args = vec!["matches", "--json", "--system-root", &root_arg];
+        args.extend_from_slice(extra);
+        serde_json::from_str::<Value>(&dir.immunity(&args)).unwrap()
+    };
+
+    dir.install();
+    dir.append(
+        f0,
+        &(started(1, "/bin/sh", "/bin/dd", &DD)
+            + &started(
+                2,
+                "/bin/sh",
+                "/usr/bin/sw_vers",
+                &["sw_vers", "-productVersion"],
+            )),
+    );
+    dir.run();
+
+    let before = matches_json(&[]);
+    let before_matches = before["matches"].as_array().unwrap().clone();
+    assert!(before_matches.len() >= 2, "{before:#}");
+    assert!(
+        before_matches.iter().all(|m| !m["event"].is_null()),
+        "{before:#}"
+    );
+    let place = before["continue_after"].as_str().unwrap().to_string();
+
+    // Stop as `uninstall --keep-log` does: remove the launch daemons, leave `event-level/` whole.
+    std::fs::remove_file(dir.root().join(PLIST)).unwrap();
+    let _ = std::fs::remove_file(dir.root().join(TIDY));
+    dir.run();
+
+    let stopped_status = dir.status();
+    let l = &stopped_status["event_level"];
+    assert_eq!(l["state"], "not_installed", "{l:#}");
+    assert_eq!(
+        (
+            &l["lost"]["last_day"],
+            &l["unknown_losses"]["last_day"],
+            &l["files_removed_unread"]["last_day"],
+        ),
+        (&json!(0), &json!(0), &json!(0)),
+        "{l:#}"
+    );
+
+    let stopped = matches_json(&[]);
+    assert_eq!(stopped["collector"]["state"], "not_installed");
+    assert_eq!(stopped["evaluated"]["gone"], false);
+    assert_eq!(stopped["matches"], Value::Array(before_matches.clone()));
+    let stopped_after = matches_json(&["--after", &place]);
+    assert_eq!(stopped_after["matches"], json!([]));
+    assert_eq!(stopped_after["evaluated"]["gone"], false);
+
+    // Reinstall over the kept log and write a new matching line in a new run.
+    dir.install();
+    dir.append(f1, &started(1, "/bin/sh", "/bin/dd", &DD));
+    dir.run();
+
+    let resumed_status = dir.status();
+    let l = &resumed_status["event_level"];
+    assert_eq!(l["state"], "running", "{l:#}");
+    assert_eq!(l["unknown_losses"]["last_day"], 1, "{l:#}");
+    assert_eq!(l["files_removed_unread"]["last_day"], 0, "{l:#}");
+
+    let resumed = matches_json(&[]);
+    assert_eq!(resumed["evaluated"]["gone"], false);
+    let resumed_matches = resumed["matches"].as_array().unwrap();
+    assert!(resumed_matches.len() > before_matches.len(), "{resumed:#}");
+    assert_eq!(
+        &resumed_matches[..before_matches.len()],
+        &before_matches[..]
+    );
+    // Every new match comes from the new run's file and carries its event; none is doubled.
+    for m in &resumed_matches[before_matches.len()..] {
+        assert!(
+            m["position"]
+                .as_str()
+                .unwrap()
+                .starts_with("20261004T010013-20261004T010000-"),
+            "{m:#}"
+        );
+        assert!(!m["event"].is_null(), "{m:#}");
+    }
+    let delta = matches_json(&["--after", &place]);
+    assert_eq!(delta["evaluated"]["gone"], false);
+    assert_eq!(
+        delta["matches"].as_array().unwrap(),
+        &resumed_matches[before_matches.len()..]
+    );
+}

@@ -1330,3 +1330,138 @@ fn a_readers_match_count_excludes_rows_not_judged_tracks_dropped_files_and_reset
     assert_eq!(out.matches, 1);
     assert_eq!(r2.matched(), 0);
 }
+
+#[test]
+fn stopping_with_a_kept_log_keeps_every_match_and_frontier_across_evaluator_and_full_check_and_reinstall_continues()
+ {
+    // When the launch daemon is removed while the log folder stays (`uninstall --keep-log`), both
+    // the watcher's live evaluator and a full check report `not_installed`, remove no `event_file`
+    // or `rule_line` row, raise `removed_seq` by nothing, count zero losses, and preserve the
+    // `removed` note cursor so earlier notes are not double-counted after reinstall. Reinstalling
+    // and appending a new run's matching line appends after the earlier matches under the same
+    // numbers, with none doubled, and counts the pause as one restart.
+    use crate::evaluator::{Evaluator, Said};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let tag = "steps-keep-log-evaluator";
+    let root = installed(tag);
+    let f0 = "exec-20261004T000013-20261004T000000.jsonl";
+    let f1 = "exec-20261004T010013-20261004T010000.jsonl";
+    let now = crate::figures::now_secs();
+    write_at(&root, f0, &(plain(1) + &high(2)), now - 120);
+    // An already-counted note in `removed` that must not be counted a second time after reinstall.
+    let note = format!(
+        "{} exec-20261003T000013-20261003T000000.jsonl 12 cap\n",
+        now - 200
+    );
+    std::fs::write(root.join(LOG).join(REMOVED), &note).unwrap();
+
+    let snapshot = |conn: &Connection| -> Vec<(i64, String, i64, u64, String)> {
+        recorded_after(conn, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.seq, r.at.file, r.at.row, r.at.offset, r.rule))
+            .collect()
+    };
+
+    let (dir, mut conn) = fresh(&format!("{tag}-store"));
+    let store_path = dir.join("store.db");
+    reading(&mut conn, &root, now - 100);
+    let before_seqs = snapshot(&conn);
+    assert!(!before_seqs.is_empty());
+    let (given_before, removed_before) = marks(&conn).unwrap();
+    assert_eq!(removed_before, 0);
+    assert_eq!(
+        level(&conn, now - 100)
+            .unwrap()
+            .unwrap()
+            .last_day
+            .removed_cap,
+        1
+    );
+
+    // Pause: remove the launch daemon while keeping the log folder whole.
+    std::fs::remove_file(root.join(PLIST)).unwrap();
+
+    // Start the watcher's evaluator and wait until it concludes `not_installed`.
+    let store_id = crate::store::id(&conn).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut eval = Evaluator::start(
+        store_path.clone(),
+        store_id,
+        root.to_path_buf(),
+        Duration::from_millis(50),
+        move |said| tx.send(said).is_ok(),
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(!left.is_zero(), "evaluator did not conclude not_installed");
+        match rx.recv_timeout(left).unwrap() {
+            Said::Concluded(read)
+                if read
+                    .level
+                    .as_ref()
+                    .is_some_and(|l| l.state == NOT_INSTALLED) =>
+            {
+                break;
+            }
+            Said::Marked(Some(why)) => panic!("{why}"),
+            _ => {}
+        }
+    }
+    eval.stop();
+
+    // After the evaluator's reading: state is `not_installed`, every row and `seq` stays, zero new
+    // losses, and `removed_seq` did not move.
+    assert_eq!(level(&conn, now).unwrap().unwrap().state, NOT_INSTALLED);
+    assert_eq!(snapshot(&conn), before_seqs);
+    assert_eq!(marks(&conn).unwrap(), (given_before, 0));
+    let l = level(&conn, now).unwrap().unwrap();
+    assert_eq!(
+        (
+            l.last_day.starts,
+            l.last_day.lost,
+            l.last_day.unknown_gaps,
+            l.last_day.removed_cap,
+            l.last_day.removed_unread,
+        ),
+        (2, 0, 0, 1, 1)
+    );
+
+    // A full check while stopped leaves everything intact too.
+    let out = reading(&mut conn, &root, now - 50);
+    assert_eq!(out.state, NOT_INSTALLED);
+    assert_eq!(snapshot(&conn), before_seqs);
+    assert_eq!(marks(&conn).unwrap(), (given_before, 0));
+
+    // Reinstall and write a new matching line in a new run: earlier matches stay under the same
+    // numbers, new ones follow them, the old `removed` note is not counted again, and the pause
+    // counts as one restart.
+    std::fs::write(root.join(PLIST), "<plist/>").unwrap();
+    write_at(&root, f1, &high(1), now - 10);
+    let out = reading(&mut conn, &root, now);
+    assert_eq!(out.state, RUNNING);
+    let after_reinstall = snapshot(&conn);
+    assert_eq!(&after_reinstall[..before_seqs.len()], &before_seqs[..]);
+    assert!(after_reinstall.len() > before_seqs.len());
+    assert!(
+        after_reinstall[before_seqs.len()..]
+            .iter()
+            .all(|(seq, file, _, _, _)| *seq > given_before && file == f1)
+    );
+    assert_eq!(marks(&conn).unwrap().1, 0);
+    let l = level(&conn, now).unwrap().unwrap();
+    assert_eq!(
+        (
+            l.last_day.starts,
+            l.last_day.lost,
+            l.last_day.unknown_gaps,
+            l.last_day.removed_cap,
+            l.last_day.removed_unread,
+        ),
+        (3, 0, 1, 1, 1)
+    );
+}

@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Added
+
+- `scripts/event-level/uninstall --keep-log` stops and unloads the event level's three launch daemons and deletes their property lists while leaving `/Library/Application Support/ai.nuanu.immunity.core/event-level/` and its log intact. While stopped this way, `immunity status` reports `not_installed`, `immunity matches` keeps giving earlier matches with their events under the same numbers, no reading removes those rows or counts the stop as a loss, and the log is neither added to nor cleaned; running `install` starts recording again into the same folder and `uninstall` without arguments removes the folder and log as before.
+
 ## 0.4.6 (2026-12-10)
 
 `main` at `15f2c8bf`. Contract 1.61.0, store format 14.
