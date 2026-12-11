@@ -189,7 +189,7 @@ message Evaluated {
   // evaluated.
   uint64 unreadable_lines = 8;
   // File events the collector or the core could not make out, such as one whose path eslogger
-  // marked as cut short, or that the collector let go unread when it fell behind: not evaluated.
+  // marked as cut short, or that the collector let go when it fell behind: not evaluated.
   uint64 unreadable_file_events = 9;
   // Program starts missing from eslogger's numbering: dropped before they reached the log, or in
   // lines deleted before they were read.

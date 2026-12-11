@@ -85,9 +85,10 @@ SEGMENT_MIB=128
 # How far behind the events the log may fall, in seconds (filter.jq), while the times the filter
 # looks at are ones it can read. eslogger holds what the filter has not taken in its own memory,
 # so this bounds that too. When two looks in a row (every fiftieth line) are more than half of
-# BEHIND seconds behind the clock, jq lets create and rename lines go unread (writing each as an
-# unreadable file event with its numbers kept, while still reading program starts, deleteextattr
-# and gatekeeper_user_override whole) until a look is at or under half of BEHIND. When two looks
+# BEHIND seconds behind the clock — like the two looks in a row that end the run — jq lets
+# create and rename lines go: it reads each line and writes only its kind and numbers as an
+# unreadable file event, while still writing program starts, deleteextattr and
+# gatekeeper_user_override whole, until a look is at or under half of BEHIND. When two looks
 # in a row are more than BEHIND seconds behind the clock, jq writes the second looked-at line
 # and ends in silence, since this is no failure. The pipeline then ends as it does when jq fails,
 # so this script asks launchd to stop eslogger, what eslogger held goes with it, and launchd

@@ -1521,7 +1521,7 @@ pub struct Evaluated {
     #[prost(uint64, tag = "8")]
     pub unreadable_lines: u64,
     /// File events the collector or the core could not make out, such as one whose path eslogger
-    /// marked as cut short, or that the collector let go unread when it fell behind: not evaluated.
+    /// marked as cut short, or that the collector let go when it fell behind: not evaluated.
     #[prost(uint64, tag = "9")]
     pub unreadable_file_events: u64,
     /// Program starts missing from eslogger's numbering: dropped before they reached the log, or in

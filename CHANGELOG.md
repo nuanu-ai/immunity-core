@@ -17,7 +17,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
-- Under heavy load the event level's collector no longer restarts and loses every kind of event for about half a minute as soon as it falls behind. Once it is more than 15 seconds behind it lets file creations and renames go unread, each counted as an unreadable file event, and keeps recording program starts, extended-attribute removals and Gatekeeper overrides; it still restarts at 30 seconds behind. The event level must be installed again (`scripts/event-level/install`) to get it.
+- Under heavy load the event level's collector no longer restarts and loses every kind of event for about half a minute as soon as it falls behind. After two looks in a row more than 15 seconds behind it lets file creations and renames go (keeping only their kind and numbers, each counted as an unreadable file event) and keeps recording program starts, extended-attribute removals and Gatekeeper overrides; it still restarts at 30 seconds behind. The event level must be installed again (`scripts/event-level/install`) to get it.
 - When the event level runs with a loss since the latest full check (as after the collector starts again, is installed again in place, or resumes recording), the background watcher (`immunity watch --background`) brings its next full check forward to now, so `immunity status` returns from `watched_in_part` to watched when that check finishes, where it waited for the hourly check, up to an hour. A loss brings one check: if that check does not clear it, the hourly one follows as before, and a collector that starts again and again gets at most one such check in 15 minutes.
 
 ## 0.4.6 (2026-12-10)
