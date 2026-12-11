@@ -83,9 +83,10 @@ pub const OPEN: &str = "/usr/bin/open";
 pub const PS: &str = "/bin/ps";
 
 /// Whether `path` may be run: a regular file, after following links, with an execute bit.
-pub fn runnable(path: &Path) -> bool {
+pub fn runnable(path: &Path) -> io::Result<bool> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    let m = std::fs::metadata(path)?;
+    Ok(m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// What looking for a program found.
@@ -95,26 +96,53 @@ pub struct Found {
     pub at: Option<PathBuf>,
     /// Folders macOS asks permission for that a place to look led into, not looked into.
     pub guarded: Vec<PathBuf>,
+    /// Places that could not be looked at for a reason other than `NotFound`, with the system's
+    /// reason and error number when it gave one.
+    pub failed: Vec<(PathBuf, String, Option<i32>)>,
 }
 
 /// The first runnable program among `known`. A place that leads into a folder macOS asks
 /// permission for, whatever name leads there, is not looked into: it is named in `guarded`.
+/// A place that cannot be looked at for any reason other than `NotFound` is named in `failed`.
 /// `homes` are the home folder's names.
 pub fn find(known: &[PathBuf], homes: &[&Path]) -> Found {
+    find_with(known, homes, runnable)
+}
+
+fn find_with(
+    known: &[PathBuf],
+    homes: &[&Path],
+    check: impl Fn(&Path) -> io::Result<bool>,
+) -> Found {
     let mut guarded = Vec::new();
+    let mut failed = Vec::new();
     for candidate in known.iter().cloned() {
         match crate::guarded::real(&candidate, homes) {
-            crate::guarded::Real::At(real) if runnable(&real) => {
-                return Found {
-                    at: Some(candidate),
-                    guarded,
-                };
-            }
+            crate::guarded::Real::At(real) => match check(&real) {
+                Ok(true) => {
+                    return Found {
+                        at: Some(candidate),
+                        guarded,
+                        failed,
+                    };
+                }
+                Ok(false) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => failed.push((candidate, e.to_string(), e.raw_os_error())),
+            },
             crate::guarded::Real::Guarded(g) if !guarded.contains(&g) => guarded.push(g),
-            _ => {}
+            crate::guarded::Real::Guarded(_) => {}
+            crate::guarded::Real::Failed(e) if e.kind() == io::ErrorKind::NotFound => {}
+            crate::guarded::Real::Failed(e) => {
+                failed.push((candidate, e.to_string(), e.raw_os_error()));
+            }
         }
     }
-    Found { at: None, guarded }
+    Found {
+        at: None,
+        guarded,
+        failed,
+    }
 }
 
 /// How often the wait loop wakes to check whether a tool has exited when a child it left
@@ -1051,9 +1079,58 @@ mod tests {
             found,
             Found {
                 at: None,
-                guarded: vec![base.join("Documents")]
+                guarded: vec![base.join("Documents")],
+                failed: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn an_unsearchable_parent_is_recorded_as_failed_not_absent() {
+        let dir = crate::common::Scratch::new("tools-unsearchable");
+        let locked = dir.join("locked");
+        file(&locked.join("tool"), 0o755);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let known = [locked.join("tool"), dir.join("missing/tool")];
+        let found = find(&known, &[&dir]);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(found.at, None);
+        assert!(found.guarded.is_empty());
+        assert_eq!(found.failed.len(), 1);
+        assert_eq!(found.failed[0].0, locked.join("tool"));
+        assert_eq!(found.failed[0].2, Some(libc::EACCES));
+    }
+
+    #[test]
+    fn an_error_other_than_not_found_when_checking_a_resolved_tool_is_a_failed_lookup_never_absence()
+     {
+        // Between resolving a candidate path and checking whether it is runnable, only NotFound
+        // counts as absence; any other I/O error is recorded as failed.
+        let dir = crate::common::Scratch::new("tools-resolved-error");
+        let gone = dir.join("gone/tool");
+        let broken = dir.join("broken/tool");
+        file(&gone, 0o755);
+        file(&broken, 0o755);
+        let gone_real = std::fs::canonicalize(&gone).unwrap();
+        let broken_real = std::fs::canonicalize(&broken).unwrap();
+
+        let found = find_with(&[gone.clone(), broken.clone()], &[&dir], |real| {
+            if real == gone_real {
+                Err(io::Error::from_raw_os_error(libc::ENOENT))
+            } else if real == broken_real {
+                Err(io::Error::from_raw_os_error(libc::EIO))
+            } else {
+                Ok(false)
+            }
+        });
+
+        assert_eq!(found.at, None);
+        assert!(found.guarded.is_empty());
+        assert_eq!(found.failed.len(), 1, "{:?}", found.failed);
+        assert_eq!(found.failed[0].0, broken);
+        assert_eq!(found.failed[0].2, Some(libc::EIO));
     }
 
     #[test]
@@ -1061,7 +1138,7 @@ mod tests {
         // A system tool found through PATH could be any program named like it.
         for tool in [SCUTIL, HOSTNAME, OPEN, PS, crate::threats::CURL] {
             assert!(
-                Path::new(tool).is_absolute() && runnable(Path::new(tool)),
+                Path::new(tool).is_absolute() && runnable(Path::new(tool)).is_ok_and(|ok| ok),
                 "{tool}"
             );
         }

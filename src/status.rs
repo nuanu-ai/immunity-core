@@ -92,9 +92,10 @@ const SECTIONS: [&str; 15] = [
 ];
 
 /// Whether the latest check that started holds the store now: its own lock is held
-/// (`osv::check_in_progress`) and its noted stage is one from `packages` to `saving`, during
-/// which it holds the run lock (also while it tidies after commit, before its locks drop).
-/// During `downloading`, or with no readable stage, it does not hold the store.
+/// (`osv::check_in_progress`) and its note says it holds the store (`osv::check_holds_store`),
+/// set when the run lock is taken and gone when its lock drops (so it stays true while it tidies
+/// after commit). Before the run lock is taken, or with no readable note, it does not hold the
+/// store; a note written by an older build without that mark is read by its rule.
 pub fn check_holds_store(conn: &Connection, home: &Path) -> rusqlite::Result<bool> {
     let latest: Option<String> = conn
         .query_row(
@@ -103,11 +104,7 @@ pub fn check_holds_store(conn: &Connection, home: &Path) -> rusqlite::Result<boo
             |r| r.get(0),
         )
         .optional()?;
-    Ok(latest.is_some_and(|id| {
-        crate::osv::check_in_progress(home, &id).unwrap_or(false)
-            && crate::osv::check_stage(home, &id, false)
-                .is_some_and(|(stage, _)| stage != crate::contract::v1::CheckStage::Downloading)
-    }))
+    Ok(latest.is_some_and(|id| crate::osv::check_holds_store(home, &id)))
 }
 
 /// Things added, changed and removed by a run, each counted once however many assertions.
@@ -948,10 +945,8 @@ pub fn failure_of(operation: Option<&str>, e: &crate::contract::v1::Error) -> Va
     })
 }
 
-/// How long a status stays fresh after the latest full check finished: the service starts one every
-/// hour with a limit of 30 minutes, so an older check is one that should have been followed by
-/// another and was not.
-pub const FRESH_FOR: i64 = 2 * 60 * 60;
+/// How long a status stays fresh from when the latest full check started (`store::FRESH_FOR`).
+pub use crate::store::FRESH_FOR;
 
 /// The version of the contract this build prints.
 const CONTRACT_FORMAT: u32 = 1;
@@ -1394,25 +1389,48 @@ fn by_rule(all: &[findings::Item]) -> Vec<crate::contract::v1::RuleCount> {
         .collect()
 }
 
-/// `this_mac`, with whether what the status says is fresh: the latest full check finished
-/// within `FRESH_FOR` of `now`.
+/// `this_mac`, with whether what the status says is fresh: the latest full check has finished,
+/// the earlier of its start and its finish is within `FRESH_FOR` of `now`, and neither is dated
+/// ahead of this Mac's clock.
 fn this_mac_message(m: &crate::covered::ThisMac, now: i64) -> crate::contract::v1::ThisMac {
     use crate::contract::{v1, value_of};
     // Through `store::age`, as every judgment of freshness: a time ahead of the clock has no
-    // age and is never fresh.
-    let stale_reason = match m.checked_at.map(|at| (at, crate::store::age(at, now))) {
-        None => Some("no full check has finished on this store".to_string()),
-        Some((at, None)) => Some(format!(
-            "the latest full check is dated {}: {}",
-            figures::utc(at),
-            crate::store::AHEAD
-        )),
-        Some((at, Some(age))) if age > FRESH_FOR => Some(format!(
-            "the latest full check finished at {}, more than {} hours before this answer, and none has finished since",
-            figures::utc(at),
-            FRESH_FOR / 3600
-        )),
-        Some(_) => None,
+    // age and is never fresh. Aging from the earlier of start and finish ensures neither a
+    // check whose gathers were older than `FRESH_FOR` before commit nor a clock set back during
+    // a check is ever called fresh.
+    let stale_reason = match (m.checked_at, m.checked_started_at) {
+        (None, _) => Some("no full check has finished on this store".to_string()),
+        (Some(finished), started) => {
+            let started = started.unwrap_or(finished);
+            match (
+                crate::store::age(started, now),
+                crate::store::age(finished, now),
+            ) {
+                (None, _) => Some(format!(
+                    "the latest full check is dated {}: {}",
+                    figures::utc(started),
+                    crate::store::AHEAD
+                )),
+                (_, None) => Some(format!(
+                    "the latest full check is dated {}: {}",
+                    figures::utc(finished),
+                    crate::store::AHEAD
+                )),
+                (Some(start_age), Some(finish_age)) if start_age.max(finish_age) > FRESH_FOR => {
+                    let (verb, at) = if finish_age > start_age {
+                        ("finished", finished)
+                    } else {
+                        ("started", started)
+                    };
+                    Some(format!(
+                        "the latest full check {verb} at {}, more than {} hours before this answer",
+                        figures::utc(at),
+                        FRESH_FOR / 3600
+                    ))
+                }
+                (Some(_), Some(_)) => None,
+            }
+        }
     };
     v1::ThisMac {
         state: value_of::<v1::ThisMacState>(m.state),

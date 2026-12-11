@@ -235,39 +235,71 @@ pub fn lock_check(home: &Path, run_id: &str) -> std::io::Result<Check> {
     }
     let file = std::fs::File::create(check_lock(home, run_id))?;
     file.lock()?;
-    Ok(Check { file, noted: 0 })
+    Ok(Check {
+        file,
+        current: None,
+        holds_store: false,
+    })
 }
 
-/// A full run's lock on its file (`lock_check`), held while this lives, and the stage the run
-/// noted last in the file, which `check_stage` reads for `immunity status`. The store cannot
-/// hold the stage: the run writes it in a transaction no reader sees until the end.
+const STORE_HELD: &str = "store_held";
+const STORE_FREE: &str = "store_free";
+
+/// A full run's lock on its file (`lock_check`), held while this lives, and what the run noted
+/// last in the file: its stage, when it entered it, and whether it holds the store now.
 pub struct Check {
     file: std::fs::File,
-    noted: i32,
+    current: Option<(CheckStage, i64)>,
+    holds_store: bool,
 }
 
 impl Check {
-    /// Notes that the run entered `stage` at `at`: the stage's name as the schema spells it,
-    /// after the time on a line of its own. The file is emptied first, so a reader meanwhile, or
-    /// after a write that failed, finds no stage rather than an earlier one or a mix of two.
+    /// Notes that the run entered `stage` at `at`, keeping whether it holds the store.
     pub fn stage(&mut self, stage: CheckStage, at: i64) {
-        debug_assert_eq!(
-            stage as i32,
-            self.noted + 1,
-            "a check notes its stages in order"
-        );
-        self.noted = stage as i32;
-        let text = format!("{at}\n{}", stage.as_str_name());
+        let prev = self.current.map_or(0, |(s, _)| s as i32);
+        debug_assert_eq!(stage as i32, prev + 1, "a check notes its stages in order");
+        self.current = Some((stage, at));
+        self.write(stage, at);
+    }
+
+    /// Notes that the run now holds the run lock on the store, until this lock drops.
+    pub fn hold_store(&mut self) {
+        self.holds_store = true;
+        if let Some((stage, at)) = self.current {
+            self.write(stage, at);
+        }
+    }
+
+    /// Writes `<at>\n<stage>\nstore_held|store_free`. Empties the file first so a reader meanwhile
+    /// or after a failed write finds no note rather than an earlier one or a mix of two.
+    fn write(&self, stage: CheckStage, at: i64) {
+        let held = if self.holds_store {
+            STORE_HELD
+        } else {
+            STORE_FREE
+        };
+        let text = format!("{at}\n{}\n{held}", stage.as_str_name());
         let _ = self.file.set_len(0).and_then(|()| {
             std::os::unix::fs::FileExt::write_all_at(&self.file, text.as_bytes(), 0)
         });
     }
 }
 
-/// The stage `run_id` noted last in its file, and when it entered it, read as data: only a time
-/// and stage name as `Check::stage` writes them are taken; anything else is no stage. With
+/// The stage `run_id` noted last in its file, and when it entered it, read as data. With
 /// `unlocked`, the file is read only while no process holds its lock.
 pub fn check_stage(home: &Path, run_id: &str, unlocked: bool) -> Option<(CheckStage, i64)> {
+    read_note(home, run_id, unlocked).map(|(stage, at, _)| (stage, at))
+}
+
+/// Whether `run_id` is running and its note says it holds the store now. A note written by an
+/// older build without that mark is read by its rule (every stage after `Downloading`); a missing
+/// or unreadable note says it does not hold the store.
+pub fn check_holds_store(home: &Path, run_id: &str) -> bool {
+    check_in_progress(home, run_id).unwrap_or(false)
+        && read_note(home, run_id, false).is_some_and(|(_, _, holds)| holds)
+}
+
+fn read_note(home: &Path, run_id: &str, unlocked: bool) -> Option<(CheckStage, i64, bool)> {
     // The longest text written is under 64 bytes, so a file of megabytes is never read whole.
     let (file, _) =
         crate::open::open(&check_lock(home, run_id), crate::open::Reach::Own, 64).ok()?;
@@ -275,9 +307,18 @@ pub fn check_stage(home: &Path, run_id: &str, unlocked: bool) -> Option<(CheckSt
         return None;
     }
     let text = String::from_utf8(crate::open::bounded(file, 64).ok()?).ok()?;
-    let (at, name) = text.split_once('\n')?;
-    let stage = CheckStage::from_str_name(name).filter(|s| *s != CheckStage::Unspecified)?;
-    Some((stage, at.parse().ok()?))
+    let mut lines = text.split('\n');
+    let at: i64 = lines.next()?.parse().ok()?;
+    let stage =
+        CheckStage::from_str_name(lines.next()?).filter(|s| *s != CheckStage::Unspecified)?;
+    let holds = match (lines.next(), lines.next()) {
+        (Some(STORE_HELD), None) => true,
+        (Some(STORE_FREE), None) => false,
+        // A note written by an older build carries no third line: read by its rule.
+        (None, None) => stage != CheckStage::Downloading,
+        _ => return None,
+    };
+    Some((stage, at, holds))
 }
 
 fn check_lock(home: &Path, run_id: &str) -> PathBuf {
