@@ -695,6 +695,23 @@ mod tests {
             )),
             "{page}"
         );
+        // One read in full more than `FRESH_FOR` ago says its age rather than only that it was
+        // not read at the latest check.
+        let mut old = reading(
+            "known hosts",
+            v1::Completeness::Full,
+            Some(NOW - crate::store::FRESH_FOR - 1),
+        );
+        old.last_full_at = Some(NOW - crate::store::FRESH_FOR - 1);
+        s.machines_not_read = vec![old];
+        let page = drawn(&s, None);
+        assert!(
+            page.contains(&format!(
+                "known hosts (read more than 2 hours ago; last read in full {})",
+                when(NOW - crate::store::FRESH_FOR - 1, NOW)
+            )),
+            "{page}"
+        );
         let mut never = reading("tailnet peers", v1::Completeness::None, None);
         never.reader = tailnet::READER.to_string();
         s.machines_not_read = vec![never];

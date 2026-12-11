@@ -4137,5 +4137,33 @@ pub(crate) mod tests {
             let empty_place = places.iter().find(|p| p.0 == empty).unwrap();
             assert_eq!(empty_place.2, NOT_READ, "{tag}: {empty_place:?}");
         }
+
+        // At the exact `FRESH_FOR` boundary (`age == FRESH_FOR`), the reading is still fresh.
+        let dir = crate::common::Scratch::new("vuln-lockfile-boundary");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let at = "package-lock.json#node_modules/left-pad";
+        by_hand(
+            &tx,
+            "left-pad",
+            &[("shop", Source::Registry, &["1.3.0"], at)],
+            &[(LEFT_PAD, LEFT_PAD_RANGES)],
+        );
+        let boundary = NOW - crate::store::FRESH_FOR;
+        tx.execute(
+            "UPDATE coverage SET observed_at = ?1 WHERE reader = ?2",
+            params![boundary, crate::lockfiles::READER],
+        )
+        .unwrap();
+        let matched = match_all_at(&tx, "r1", boundary, NOW).unwrap();
+        assert!(matched.read.contains(&(checkout("shop"), "npm")));
+        let answer: String = tx
+            .query_row(
+                "SELECT answer FROM vulnerability_answer WHERE advisory = ?1",
+                [LEFT_PAD],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(answer, "not_affected");
     }
 }

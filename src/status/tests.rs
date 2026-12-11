@@ -1247,6 +1247,28 @@ fn a_check_whose_start_is_older_than_fresh_for_at_commit_is_not_fresh() {
             .unwrap()
             .contains(crate::store::AHEAD)
     );
+
+    // When a stale check started and finished in the same second, `stale_reason` still says
+    // "started at", because a check is aged from its start unless the clock was set back.
+    let same = now - FRESH_FOR - 1;
+    let same_dir = crate::common::Scratch::new("status-fresh-same-second");
+    let same_store = same_dir.join("store.db");
+    let same_conn = store::open_or_make(&same_store).unwrap();
+    store::journal_note(&same_conn, same, "run-1", "run_started", "").unwrap();
+    store::journal_note(&same_conn, same, "run-1", "run_finished", "").unwrap();
+    let same_st = state(&same_conn, &same_dir, now).unwrap();
+    let same_msg = message(Some(&same_conn), Some(&same_st), false, &same_store, now).unwrap();
+    let same_reason = same_msg
+        .this_mac
+        .as_ref()
+        .unwrap()
+        .stale_reason
+        .as_deref()
+        .unwrap();
+    assert!(
+        same_reason.contains("started at") && !same_reason.contains("finished at"),
+        "{same_reason}"
+    );
 }
 
 #[test]

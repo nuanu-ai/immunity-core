@@ -317,4 +317,10 @@ mod tests {
             Found::NotInstalled
         ));
     }
+
+    #[test]
+    fn a_folder_at_the_given_brew_path_is_not_run_as_brew() {
+        let dir = crate::common::Scratch::new("brew-folder");
+        assert!(matches!(read(None, Some(&dir), &dir), Found::NotInstalled));
+    }
 }

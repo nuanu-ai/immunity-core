@@ -106,11 +106,19 @@ pub struct Found {
 /// A place that cannot be looked at for any reason other than `NotFound` is named in `failed`.
 /// `homes` are the home folder's names.
 pub fn find(known: &[PathBuf], homes: &[&Path]) -> Found {
+    find_with(known, homes, runnable)
+}
+
+fn find_with(
+    known: &[PathBuf],
+    homes: &[&Path],
+    check: impl Fn(&Path) -> io::Result<bool>,
+) -> Found {
     let mut guarded = Vec::new();
     let mut failed = Vec::new();
     for candidate in known.iter().cloned() {
         match crate::guarded::real(&candidate, homes) {
-            crate::guarded::Real::At(real) => match runnable(&real) {
+            crate::guarded::Real::At(real) => match check(&real) {
                 Ok(true) => {
                     return Found {
                         at: Some(candidate),
@@ -1093,6 +1101,36 @@ mod tests {
         assert_eq!(found.failed.len(), 1);
         assert_eq!(found.failed[0].0, locked.join("tool"));
         assert_eq!(found.failed[0].2, Some(libc::EACCES));
+    }
+
+    #[test]
+    fn an_error_other_than_not_found_when_checking_a_resolved_tool_is_a_failed_lookup_never_absence()
+     {
+        // Between resolving a candidate path and checking whether it is runnable, only NotFound
+        // counts as absence; any other I/O error is recorded as failed.
+        let dir = crate::common::Scratch::new("tools-resolved-error");
+        let gone = dir.join("gone/tool");
+        let broken = dir.join("broken/tool");
+        file(&gone, 0o755);
+        file(&broken, 0o755);
+        let gone_real = std::fs::canonicalize(&gone).unwrap();
+        let broken_real = std::fs::canonicalize(&broken).unwrap();
+
+        let found = find_with(&[gone.clone(), broken.clone()], &[&dir], |real| {
+            if real == gone_real {
+                Err(io::Error::from_raw_os_error(libc::ENOENT))
+            } else if real == broken_real {
+                Err(io::Error::from_raw_os_error(libc::EIO))
+            } else {
+                Ok(false)
+            }
+        });
+
+        assert_eq!(found.at, None);
+        assert!(found.guarded.is_empty());
+        assert_eq!(found.failed.len(), 1, "{:?}", found.failed);
+        assert_eq!(found.failed[0].0, broken);
+        assert_eq!(found.failed[0].2, Some(libc::EIO));
     }
 
     #[test]
