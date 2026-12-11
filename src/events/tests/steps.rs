@@ -1058,10 +1058,10 @@ fn a_loss_in_a_row_of_counts_stays_in_the_last_day_until_a_day_after_it_was_read
     assert_eq!(l.last_day.lost, 2);
 }
 
-/// Takes the collector away from `root`, its launch daemon and its folder, as an uninstall does.
+/// Takes the collector away from `root`, its launch daemon and its log, as an uninstall does.
 fn uninstall(root: &Path) {
     std::fs::remove_file(root.join(PLIST)).unwrap();
-    std::fs::remove_dir_all(root.join(LOG).parent().unwrap()).unwrap();
+    std::fs::remove_dir_all(root.join(LOG)).unwrap();
 }
 
 #[test]
@@ -1348,7 +1348,7 @@ fn a_kept_log_folder_that_cannot_be_listed_fails_the_reading_and_keeps_recorded_
     let before_numbering = rows(&conn, "SELECT last_seq, last_run FROM event_level");
     assert!(!before_record.is_empty());
 
-    std::fs::remove_file(root.join(PLIST)).unwrap();
+    pause(&root);
     let log_dir = root.join(LOG);
 
     // 0o111: searchable (so `notes` gets NotFound) while `list` fails with EACCES;
@@ -1427,6 +1427,25 @@ fn a_kept_log_folder_that_cannot_be_listed_fails_the_reading_and_keeps_recorded_
     );
     assert_eq!(record(&conn), before_record);
 
+    // The same holds when the cleanup job's property list cannot be looked at (symlink loop).
+    let tidy = root.join(TIDY_PLIST);
+    let tidy_aside = tidy.with_extension("plist.aside");
+    std::fs::rename(&tidy, &tidy_aside).unwrap();
+    std::os::unix::fs::symlink(tidy.file_name().unwrap(), &tidy).unwrap();
+    let unseen_tidy = reading(&mut conn, &root, NOW + 8);
+    std::fs::remove_file(&tidy).unwrap();
+    std::fs::rename(&tidy_aside, &tidy).unwrap();
+    assert_eq!(unseen_tidy.state, FAILED);
+    assert!(
+        unseen_tidy
+            .failed
+            .as_deref()
+            .is_some_and(|w| w.contains("the tidy job's launch daemon:")),
+        "{:?}",
+        unseen_tidy.failed
+    );
+    assert_eq!(record(&conn), before_record);
+
     let recovered = reading(&mut conn, &root, NOW + 10);
     assert_eq!(recovered.state, NOT_INSTALLED);
     assert_eq!(record(&conn), before_record);
@@ -1457,7 +1476,7 @@ fn a_deletion_note_written_before_a_stop_is_counted_the_same_after_one_reading_a
         unseen
     );
     std::fs::write(root.join(LOG).join(REMOVED), notes).unwrap();
-    std::fs::remove_file(root.join(PLIST)).unwrap();
+    pause(&root);
 
     let first = reading(&mut conn, &root, NOW - 100);
     assert_eq!(first.state, NOT_INSTALLED);
@@ -1525,7 +1544,7 @@ fn a_matching_line_appended_before_stop_is_read_while_stopped_and_evaluator_is_n
 
     // Append two matching lines and stop the collector before the evaluator reads them.
     write_at(&root, &named(0), &(high(2) + &high(3)), NOW - 10);
-    std::fs::remove_file(root.join(PLIST)).unwrap();
+    pause(&root);
 
     // Before reading while stopped: not current (`NotAdvancing`), unread matches not yet recorded.
     let waiting = ask(NOW);
@@ -1574,4 +1593,192 @@ fn a_matching_line_appended_before_stop_is_read_while_stopped_and_evaluator_is_n
         )
         .unwrap();
     assert_eq!(reason, "the event level is not installed");
+}
+
+#[test]
+fn a_removal_emptying_the_log_folder_after_the_plists_go_lets_go_uncharged_at_every_step() {
+    // A paused collector's look is the ordinary reading; once the cleanup job's property list is
+    // also gone and the log folder is emptied file by file (including when `log` is gone while
+    // `event-level` still stands), a look at every step lets go uncharged and never fails.
+    let root = installed("steps-removal-window");
+    for (h, seq) in [(0, 1), (1, 2), (2, 3)] {
+        write_at(&root, &named(h), &(plain(seq) + &high(seq + 10)), NOW - 300);
+    }
+    let (_dir, mut conn) = fresh("steps-removal-window-store");
+    reading(&mut conn, &root, NOW - 200);
+
+    // Append an unread line and pause: the ordinary reading reads it and keeps every file.
+    write_at(&root, &named(2), &plain(20), NOW - 150);
+    pause(&root);
+    let paused = reading(&mut conn, &root, NOW - 100);
+    assert_eq!((paused.state, paused.failed), (NOT_INSTALLED, None));
+    assert_eq!(rows(&conn, "SELECT name FROM event_file").len(), 3);
+    assert_eq!(removed_unread(&conn, NOW - 100), 0);
+    assert!(!record(&conn).is_empty());
+
+    // Leave an unread line on disk, then remove the cleanup job's property list and empty the
+    // folder step by step, checking a fresh look from the held state at every step.
+    write_at(&root, &named(2), &high(21), NOW - 50);
+    std::fs::remove_file(root.join(TIDY_PLIST)).unwrap();
+
+    let log_dir = root.join(LOG);
+    let check_step = |conn: &mut Connection, label: &str| {
+        assert!(
+            matches!(
+                source_now(conn, &root, NOW).unwrap(),
+                Source::NotInstalled { waiting: false }
+            ),
+            "{label}: source_now"
+        );
+        let tx = conn.transaction().unwrap();
+        crate::store::put_entity(&tx, "machine:mac").unwrap();
+        let out = read(&tx, "events-1", "machine:mac", &root, NOW).unwrap();
+        assert_eq!(
+            (out.state, out.failed),
+            (NOT_INSTALLED, None),
+            "{label}: read"
+        );
+        assert_eq!(removed_unread(&tx, NOW), 0, "{label}: removed_unread");
+        assert!(
+            rows(&tx, "SELECT name FROM event_file WHERE gone = 0").is_empty(),
+            "{label}: live event_file"
+        );
+        assert!(record(&tx).is_empty(), "{label}: record");
+        // Roll back so the next step starts with all three files still held in the store.
+    };
+
+    check_step(&mut conn, "both plists gone, files intact");
+    for h in 0..3 {
+        std::fs::remove_file(log_dir.join(named(h))).unwrap();
+        check_step(&mut conn, &format!("after deleting {}", named(h)));
+    }
+    std::fs::remove_dir(&log_dir).unwrap();
+    check_step(&mut conn, "log gone, event-level still there");
+    std::fs::remove_dir(log_dir.parent().unwrap()).unwrap();
+    check_step(&mut conn, "event-level gone");
+}
+
+#[test]
+fn install_replacing_the_cleanup_plist_mid_look_does_not_drop_a_paused_log() {
+    // Interleaving 1: `install` over a paused collector writes `eslogger`'s property list first
+    // and unlinks the cleanup job's before replacing it. A look that found `eslogger`'s absent
+    // just before it was written and then the cleanup job's absent in that gap re-checks
+    // `eslogger`'s list and keeps the log instead of treating it as removed.
+    let root = installed("steps-interleaving-resume");
+    write_at(&root, &named(0), &(plain(1) + &high(2)), NOW - 200);
+    let (_dir, mut conn) = fresh("steps-interleaving-resume-store");
+    reading(&mut conn, &root, NOW - 150);
+    let before_files = rows(&conn, "SELECT name, offset FROM event_file ORDER BY name");
+    let before_record = record(&conn);
+    let before_numbering = rows(&conn, "SELECT last_seq, last_run FROM event_level");
+
+    pause(&root);
+    reading(&mut conn, &root, NOW - 100);
+    assert_eq!(record(&conn), before_record);
+
+    let root_hook = root.to_path_buf();
+    let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fired_hook = fired.clone();
+    let out = with_open_hook(
+        move |step| {
+            if step == OpenStep::AfterPlistAbsent
+                && !fired_hook.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                std::fs::write(root_hook.join(PLIST), ESLOGGER_TEMPLATE).unwrap();
+                std::fs::remove_file(root_hook.join(TIDY_PLIST)).unwrap();
+            }
+        },
+        || reading(&mut conn, &root, NOW - 50),
+    );
+    assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!((out.state, out.failed), (RUNNING, None));
+    assert_eq!(
+        rows(&conn, "SELECT name, offset FROM event_file ORDER BY name"),
+        before_files
+    );
+    assert_eq!(record(&conn), before_record);
+    assert_eq!(
+        rows(&conn, "SELECT last_seq, last_run FROM event_level"),
+        before_numbering
+    );
+    assert_eq!(removed_unread(&conn, NOW - 50), 0);
+
+    // Only a confirmed not-found on the second check of `PLIST` counts as removed: an error
+    // (symlink loop) fails the reading and keeps every recorded row.
+    pause(&root);
+    let root_hook = root.to_path_buf();
+    let failed = with_open_hook(
+        move |step| {
+            if step == OpenStep::AfterPlistAbsent {
+                let _ = std::fs::remove_file(root_hook.join(TIDY_PLIST));
+                let plist = root_hook.join(PLIST);
+                let _ = std::os::unix::fs::symlink(plist.file_name().unwrap(), &plist);
+            }
+        },
+        || reading(&mut conn, &root, NOW - 25),
+    );
+    std::fs::remove_file(root.join(PLIST)).unwrap();
+    assert_eq!(failed.state, FAILED);
+    assert_eq!(record(&conn), before_record);
+}
+
+#[test]
+fn a_removal_starting_mid_look_lets_go_uncharged_whether_listing_misses_files_or_fails() {
+    // Interleaving 2: a look already under way saw a property list present, and a full removal
+    // then deletes the property lists and empties or removes the log folder before/during listing.
+    // The second look after notes and listing sees the collector removed and lets everything go
+    // uncharged without applying notes or failing, from both installed and paused states.
+    for initially_paused in [false, true] {
+        for partial in [true, false] {
+            let tag = format!("steps-interleaving-rm-{initially_paused}-{partial}");
+            let root = installed(&tag);
+            write_at(&root, &named(0), &(plain(1) + &high(2)), NOW - 300);
+            write_at(&root, &named(1), &plain(3), NOW - 250);
+            let (_dir, mut conn) = fresh(&format!("{tag}-store"));
+            reading(&mut conn, &root, NOW - 200);
+
+            // Leave an unread line and a deletion note that must neither be charged nor applied.
+            write_at(&root, &named(1), &high(4), NOW - 150);
+            let note = format!(
+                "{} exec-20261003T230013-20261003T230000.jsonl 100 cap\n",
+                NOW - 150
+            );
+            std::fs::write(root.join(LOG).join(REMOVED), note).unwrap();
+            if initially_paused {
+                pause(&root);
+            }
+
+            let root_hook = root.to_path_buf();
+            let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let fired_hook = fired.clone();
+            let out = with_open_hook(
+                move |step| {
+                    if step == OpenStep::BeforeList {
+                        fired_hook.store(true, std::sync::atomic::Ordering::SeqCst);
+                        let _ = std::fs::remove_file(root_hook.join(TIDY_PLIST));
+                        let _ = std::fs::remove_file(root_hook.join(PLIST));
+                        if partial {
+                            std::fs::remove_file(root_hook.join(LOG).join(named(1))).unwrap();
+                        } else {
+                            std::fs::remove_dir_all(root_hook.join(LOG).parent().unwrap()).unwrap();
+                        }
+                    }
+                },
+                || reading(&mut conn, &root, NOW),
+            );
+            assert!(fired.load(std::sync::atomic::Ordering::SeqCst), "{tag}");
+            assert_eq!((out.state, out.failed), (NOT_INSTALLED, None), "{tag}");
+            let l = level(&conn, NOW).unwrap().unwrap();
+            assert_eq!(
+                (l.last_day.removed_cap, l.last_day.removed_unread),
+                (0, 0),
+                "{tag}"
+            );
+            assert!(
+                rows(&conn, "SELECT name FROM event_file WHERE gone = 0").is_empty(),
+                "{tag}"
+            );
+            assert!(record(&conn).is_empty(), "{tag}");
+        }
+    }
 }

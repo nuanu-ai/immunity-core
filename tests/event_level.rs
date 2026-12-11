@@ -109,11 +109,19 @@ impl Dir {
         .unwrap();
     }
 
-    /// Removes everything an install laid out, logs included, as the uninstall does.
+    /// Removes everything an install laid out, logs included, in the order `uninstall` deletes
+    /// them (`LABELS` in `scripts/event-level/uninstall`).
     fn uninstall(&self) {
-        std::fs::remove_file(self.root().join(PLIST)).unwrap();
         let _ = std::fs::remove_file(self.root().join(TIDY));
+        std::fs::remove_file(self.root().join(PLIST)).unwrap();
         std::fs::remove_dir_all(self.log().parent().unwrap()).unwrap();
+    }
+
+    /// Stops recording while keeping the cleanup job's property list and the folder, as
+    /// `uninstall --keep-log` leaves it.
+    fn pause(&self) {
+        assert!(self.root().join(TIDY).is_file());
+        std::fs::remove_file(self.root().join(PLIST)).unwrap();
     }
 
     /// Appends to one log file.
@@ -8590,7 +8598,7 @@ fn stopping_with_keep_log_keeps_every_recorded_match_and_reinstalling_appends_ne
         f0,
         &started(3, "/bin/sh", "/usr/bin/base64", &["base64", "-d", "in.txt"]),
     );
-    std::fs::remove_file(dir.root().join(PLIST)).unwrap();
+    dir.pause();
     dir.run();
 
     let stopped_status = dir.status();

@@ -372,14 +372,15 @@ pub(super) fn quiet_awake(
 /// The collector as its own files say at `now`, the way a reading judges it (`open`, `judge`),
 /// beside what the store says was read of the log. Nothing is evaluated and nothing is written.
 pub enum Source {
-    /// The launch daemon is absent. `waiting` is true when the log folder stayed on disk (as
-    /// after `uninstall --keep-log`) and holds a whole line past where the store says its file was
-    /// read.
+    /// `eslogger`'s launch daemon is absent. `waiting` is true when the collector is paused (the
+    /// cleanup job's property list stayed on disk, as after `uninstall --keep-log`) and the kept
+    /// log holds a whole line past where the store says its file was read.
     NotInstalled {
         waiting: bool,
     },
-    /// The log folder, or a file in it, cannot be read (or the launch daemon is there and the log
-    /// folder is not): why, in the program's words.
+    /// A property list, the log folder, or a file in it cannot be read (or `eslogger`'s or the
+    /// cleanup job's property list is there and the log folder is not): why, in the program's
+    /// words.
     Failed(String),
     Read(Box<Looked>),
 }

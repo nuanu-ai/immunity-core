@@ -14,8 +14,8 @@ use super::records::{Hits, Matched, Write, insert_order, record, record_evidence
 use super::{BATCH_BUDGET, EVIDENCE, FAILED, NOT_INSTALLED};
 use crate::event_log::FILE_KINDS;
 use crate::event_log::files::{
-    FileCollects, HEAD, Key, LOG, LogFile, Note, PLIST, REMOVED, collects, list, listed_len,
-    next_of, notes, unread, writing,
+    FileCollects, HEAD, Key, LOG, LogFile, Note, PLIST, REMOVED, TIDY_PLIST, collects, list,
+    listed_len, next_of, notes, unread, writing,
 };
 use crate::sigma::{Meta, Rules};
 use rusqlite::{Connection, Transaction, params};
@@ -29,7 +29,7 @@ pub(super) enum Found {
     /// No look has been made yet.
     #[default]
     NotLooked,
-    /// Neither the launch daemon nor the event level's folder is on disk.
+    /// Neither `eslogger`'s nor the cleanup job's property list is on disk.
     NotInstalled,
     /// The source is there and could not be read, with why and the system's error number when it
     /// gave one; nothing is taken as read.
@@ -347,7 +347,7 @@ impl Reader {
         let opened = match open(&self.root, Some((&mut self.left, &mut self.batch))) {
             Ok(opened) => opened,
             Err(None) => {
-                // Neither the launch daemon nor the event level's folder is on disk (as after
+                // Neither `eslogger`'s nor the cleanup job's property list is on disk (as after
                 // `uninstall` without arguments): let go of every file held, never charged as
                 // deleted unread.
                 self.settle(&[], false);
@@ -1154,9 +1154,90 @@ fn removed(notes: &[Note], left: &mut Left, batch: &mut Batch) {
     }
 }
 
-/// The log as a look at the source finds it: when the collector was installed (`None` when the
-/// launch daemon is absent and the log folder stayed on disk), whether it is established to record
-/// file events, the log folder and its files in the order of their hours.
+/// Whether the event-level collector is installed, paused or removed, from its launch daemons'
+/// property lists alone.
+enum Presence {
+    /// `eslogger`'s property list is on disk: the collector is installed.
+    Installed(std::fs::Metadata),
+    /// `eslogger`'s property list is absent and the cleanup job's (`TIDY_PLIST`) is on disk:
+    /// paused with `uninstall --keep-log`.
+    Paused,
+    /// Neither property list is on disk: removed or being removed.
+    Removed,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OpenStep {
+    /// Inside `presence`, after `PLIST` was not found and before `TIDY_PLIST` is looked at.
+    AfterPlistAbsent,
+    /// Inside `open`, after the first `presence` look and before notes and the log are read.
+    BeforeList,
+}
+
+#[cfg(test)]
+type OpenHook = Box<dyn FnMut(OpenStep)>;
+
+#[cfg(test)]
+std::thread_local! {
+    static OPEN_HOOK: std::cell::RefCell<Option<OpenHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn with_open_hook<T>(hook: impl FnMut(OpenStep) + 'static, f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OPEN_HOOK.with(|h| *h.borrow_mut() = None);
+        }
+    }
+    OPEN_HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    let _reset = Reset;
+    f()
+}
+
+#[cfg(test)]
+fn open_hook(step: OpenStep) {
+    OPEN_HOOK.with(|h| {
+        if let Some(f) = h.borrow_mut().as_mut() {
+            f(step);
+        }
+    });
+}
+
+/// Tells installed, paused and removed apart from the collector's property lists under `root`.
+/// `uninstall --keep-log` stops and deletes `event-filter` and `eslogger`, leaving `event-tidy`
+/// and the log folder in place; full `uninstall` deletes `event-tidy`, `event-filter` and
+/// `eslogger` in that order (`LABELS` in `scripts/event-level/uninstall`) before touching the
+/// event-level folder, so no look during a full removal sees the paused form. `install` over a
+/// paused collector writes `eslogger` first and replaces `event-tidy` last (`/usr/bin/install`
+/// unlinks before creating), so `Removed` is concluded only after a second confirmed not-found of
+/// `eslogger` following `event-tidy`'s not-found. Any error other than not-found is a failed
+/// reading, never absence.
+fn presence(root: &Path) -> Result<Presence, (String, Option<i32>)> {
+    let probe = |rel: &str, what: &str| match std::fs::metadata(root.join(rel)) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err((format!("{what}: {e}"), e.raw_os_error())),
+    };
+    if let Some(m) = probe(PLIST, "the event level's launch daemon")? {
+        return Ok(Presence::Installed(m));
+    }
+    #[cfg(test)]
+    open_hook(OpenStep::AfterPlistAbsent);
+    if probe(TIDY_PLIST, "the tidy job's launch daemon")?.is_some() {
+        return Ok(Presence::Paused);
+    }
+    match probe(PLIST, "the event level's launch daemon")? {
+        Some(m) => Ok(Presence::Installed(m)),
+        None => Ok(Presence::Removed),
+    }
+}
+
+/// The log as a look at the source finds it: when the collector was installed (`None` when paused
+/// — `eslogger`'s property list is absent and the cleanup job's is on disk), whether it is
+/// established to record file events, the log folder and its files in the order of their hours.
 pub(super) struct Opened {
     pub(super) installed_at: Option<i64>,
     pub(super) collects: FileCollects,
@@ -1167,22 +1248,22 @@ pub(super) struct Opened {
 }
 
 /// Looks at the source without reading a line, taking in the root side's notes of deletions into
-/// `taken`, a reader's frontier and batch, when given (`removed`). `Err(None)` is neither a launch
-/// daemon nor the event level's folder on disk; `Err` with a reason is a source that is there and
-/// cannot be read (including a kept `event-level` folder whose `log` folder is missing).
+/// `taken`, a reader's frontier and batch, when given (`removed`). `Err(None)` is a collector
+/// removed or being removed (neither `eslogger`'s nor the cleanup job's property list is on
+/// disk); `Err` with a reason is a source that is installed or paused and cannot be read
+/// (including a missing or unreadable `log` folder, or a property list that cannot be looked at).
 pub(super) fn open(
     root: &Path,
     taken: Option<(&mut Left, &mut Batch)>,
 ) -> Result<Opened, Option<(String, Option<i32>)>> {
-    let plist = root.join(PLIST);
-    let daemon = match std::fs::metadata(&plist) {
-        Ok(m) => Some(m),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => {
-            let why = format!("the event level's launch daemon: {e}");
-            return Err(Some((why, e.raw_os_error())));
-        }
+    let daemon = match presence(root) {
+        Ok(Presence::Installed(m)) => Some(m),
+        Ok(Presence::Paused) => None,
+        Ok(Presence::Removed) => return Err(None),
+        Err(e) => return Err(Some(e)),
     };
+    #[cfg(test)]
+    open_hook(OpenStep::BeforeList);
     let collects = match &daemon {
         Some(m) => collects(root, m),
         None => FileCollects::default(),
@@ -1191,36 +1272,29 @@ pub(super) fn open(
     // The notes are read before the folder is listed: tidy.sh unlinks a file and then appends its
     // note (`remove()`), so a note read here names a file unlinked already, which the listing
     // cannot hold. Listed first, the file would be read again from its start once its note let
-    // its place go. They are applied only once the listing succeeds, so a failed look or a gone
-    // folder leaves the caller's frontier and batch untouched.
-    let read_notes = match &taken {
-        Some(_) => Some(notes(&dir).map_err(|e| {
-            let why = format!("{REMOVED} in the event level's log: {e}");
-            Some((why, e.raw_os_error()))
-        })?),
-        None => None,
-    };
-    let (files, foreign) = match list(&dir) {
-        Ok(listed) => listed,
-        Err(e)
-            if daemon.is_none()
-                && e.kind() == std::io::ErrorKind::NotFound
-                && dir.parent().is_some_and(|p| {
-                    matches!(
-                        std::fs::symlink_metadata(p),
-                        Err(pe) if pe.kind() == std::io::ErrorKind::NotFound
-                    )
-                }) =>
-        {
-            return Err(None);
-        }
-        Err(e) => {
-            return Err(Some((
-                format!("the event level's log: {e}"),
-                e.raw_os_error(),
-            )));
-        }
-    };
+    // its place go. On success and error alike, the property lists are looked at again before any
+    // note is applied or any file is charged, so a removal that began after the first look lets
+    // everything go uncharged.
+    let read = (|| {
+        let read_notes = match &taken {
+            Some(_) => Some(notes(&dir).map_err(|e| {
+                (
+                    format!("{REMOVED} in the event level's log: {e}"),
+                    e.raw_os_error(),
+                )
+            })?),
+            None => None,
+        };
+        let (files, foreign) =
+            list(&dir).map_err(|e| (format!("the event level's log: {e}"), e.raw_os_error()))?;
+        Ok((read_notes, files, foreign))
+    })();
+    match presence(root) {
+        Ok(Presence::Removed) => return Err(None),
+        Ok(_) => {}
+        Err(e) => return Err(Some(e)),
+    }
+    let (read_notes, files, foreign) = read.map_err(Some)?;
     if let (Some((left, batch)), Some(read_notes)) = (taken, read_notes) {
         removed(&read_notes, left, batch);
     }

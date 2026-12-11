@@ -31,6 +31,10 @@ pub(crate) const NOT_A_LIST: &str =
     "what the collector records could not be read: it is not a JSON list";
 /// The launch daemon's property list, under the system root: there when the level is installed.
 pub const PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist";
+/// The cleanup job's launch daemon, under the system root. Its fourth argument is the cap of the
+/// log in bytes, which only the installer writes there; `uninstall --keep-log` leaves this
+/// property list in place when it removes `PLIST`.
+pub const TIDY_PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-tidy.plist";
 /// The log folder, under the system root.
 pub const LOG: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/log";
 /// What `eslogger` prints, and what the root side's own scripts print, in the log folder.
