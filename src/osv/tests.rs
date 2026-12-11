@@ -593,10 +593,26 @@ fn prepared_feeds_over_the_byte_bound_fall_back_and_give_the_same_result() {
     );
     let npm_v2 = npm_zip(&dir.0, "npm-v2.zip", vec![]);
 
-    let crate_added: Record =
-        parse(&serde_json::from_slice(&record("crates.io", "GHSA-j7hp-h8jx-5ppr")).unwrap())
-            .unwrap();
-    let crate_delta_bytes = super::record_bytes(&crate_added);
+    // What a delta counts: the text of each record kept and each gone id.
+    let crate_delta_bytes = record("crates.io", "GHSA-j7hp-h8jx-5ppr").len();
+    let npm_new = || NPM.iter().filter(|id| **id != "MAL-2021-1");
+    let npm_delta_bytes: usize = npm_new().map(|id| record("npm", id).len()).sum();
+    let npm_gone_bytes: usize = npm_new().map(|id| id.len()).sum();
+    let downloaded = |path: PathBuf| super::Got::Archive {
+        path,
+        etag: None,
+        downloaded: true,
+        prepared: None,
+    };
+    let is_prepared = |got: &super::Got| {
+        matches!(
+            got,
+            super::Got::Archive {
+                prepared: Some(_),
+                ..
+            }
+        )
+    };
 
     let seed = |tag: &str| -> (PathBuf, PathBuf) {
         let home = dir.0.join(tag);
@@ -785,31 +801,55 @@ fn prepared_feeds_over_the_byte_bound_fall_back_and_give_the_same_result() {
         );
     }
 
-    // Gone ids are counted against the bound too: 0 new/changed records, 1 gone id over a 1-byte
-    // budget drops preparation without touching records.txt.part.
-    let npm_only_mal = home_p.join(super::FOLDER).join("osv-npm.zip.part");
-    std::fs::copy(&npm_v1, &npm_only_mal).unwrap();
-    let mut gone_feeds = vec![
-        super::Got::NotDue,
-        super::Got::Archive {
-            path: npm_only_mal,
-            etag: Some("n3".into()),
-            downloaded: true,
-            prepared: None,
-        },
-        super::Got::NotDue,
-    ];
-    super::prepare_all(
-        &mut gone_feeds,
-        &store_p,
-        &home_p,
-        1,
-        #[cfg(debug_assertions)]
-        None,
-    )
-    .unwrap();
-    assert!(matches!(
-        gone_feeds[1],
-        super::Got::Archive { prepared: None, .. }
-    ));
+    // The bound is one for all feeds and exact: the two deltas together fit it, and one byte
+    // under leaves the second feed to today's path.
+    let both = |tag: &str, budget: usize| -> (bool, bool) {
+        let (home, store) = seed(tag);
+        let folder = home.join(super::FOLDER);
+        let (c, n) = (
+            folder.join("osv-crates.io.zip.part"),
+            folder.join("osv-npm.zip.part"),
+        );
+        std::fs::copy(&crates_v2, &c).unwrap();
+        std::fs::copy(&npm_v2, &n).unwrap();
+        let mut feeds = vec![downloaded(c), downloaded(n), super::Got::NotDue];
+        super::prepare_all(
+            &mut feeds,
+            &store,
+            &home,
+            budget,
+            #[cfg(debug_assertions)]
+            None,
+        )
+        .unwrap();
+        (is_prepared(&feeds[0]), is_prepared(&feeds[1]))
+    };
+    assert_eq!(
+        both("both", crate_delta_bytes + npm_delta_bytes),
+        (true, true)
+    );
+    assert_eq!(
+        both("both-less", crate_delta_bytes + npm_delta_bytes - 1),
+        (true, false)
+    );
+
+    // Gone ids are counted too: an archive that only lost three records is prepared within the
+    // bytes of their ids and not within one byte less.
+    let only_gone = |budget: usize| -> bool {
+        let part = home_p.join(super::FOLDER).join("osv-npm.zip.part");
+        std::fs::copy(&npm_v1, &part).unwrap();
+        let mut feeds = vec![super::Got::NotDue, downloaded(part), super::Got::NotDue];
+        super::prepare_all(
+            &mut feeds,
+            &store_p,
+            &home_p,
+            budget,
+            #[cfg(debug_assertions)]
+            None,
+        )
+        .unwrap();
+        is_prepared(&feeds[1])
+    };
+    assert!(only_gone(npm_gone_bytes));
+    assert!(!only_gone(npm_gone_bytes - 1));
 }

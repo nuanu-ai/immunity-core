@@ -144,7 +144,9 @@ fn kept_failed(feed: &Feed) -> String {
     format!("{FOLDER}/{}.failed.zip", feed.source)
 }
 
-/// Maximum bytes kept across all feeds prepared before the store is taken.
+/// The most that is kept across all feeds prepared before the store is taken, counted as the
+/// bytes of each kept record's JSON text and of each gone id. A parsed record takes more than
+/// its text by the fixed size of each of its strings and lists.
 pub const PREPARE_BUDGET: usize = 32 * 1024 * 1024;
 
 /// One feed's prepared update, carried with its `Got::Archive` and applied once under the run
@@ -157,14 +159,6 @@ pub struct Prepared {
     writes: Vec<(Record, bool)>,
     gone: Vec<String>,
     lines_part: Option<PathBuf>,
-}
-
-impl Drop for Prepared {
-    fn drop(&mut self) {
-        if let Some(part) = self.lines_part.take() {
-            let _ = std::fs::remove_file(part);
-        }
-    }
 }
 
 /// What asking for a feed brought.
@@ -603,8 +597,7 @@ fn prepare_one(
         STREAM_CAP,
         RECORD_CAP,
         &mut held,
-        |record, was_held| {
-            let add = record_bytes(&record);
+        |record, was_held, add| {
             if kept_bytes.saturating_add(add) > limit {
                 return Err(Stop::Feed(String::new()));
             }
@@ -615,7 +608,7 @@ fn prepare_one(
     )
     .ok()?;
     for (id, _) in held.iter().filter(|(_, h)| !h.gone && !h.seen) {
-        let add = size_of::<String>() + id.len();
+        let add = id.len();
         if kept_bytes.saturating_add(add) > limit {
             return None;
         }
@@ -634,39 +627,6 @@ fn prepare_one(
         gone,
         lines_part: Some(part),
     })
-}
-
-fn record_bytes(r: &Record) -> usize {
-    let opt = |s: &Option<String>| s.as_ref().map_or(0, String::len);
-    let strs = |v: &[String]| size_of_val(v) + v.iter().map(String::len).sum::<usize>();
-    let mut n = size_of::<(Record, bool)>()
-        + r.id.len()
-        + r.modified.len()
-        + opt(&r.withdrawn)
-        + opt(&r.summary)
-        + opt(&r.label)
-        + strs(&r.aliases)
-        + strs(&r.cwe_ids)
-        + size_of_val(r.severity.as_slice())
-        + r.severity
-            .iter()
-            .map(|(a, b)| a.len() + b.len())
-            .sum::<usize>()
-        + size_of_val(r.affected.as_slice());
-    for a in &r.affected {
-        n += a.ecosystem.len()
-            + a.name.len()
-            + opt(&a.informational)
-            + strs(&a.versions)
-            + size_of_val(a.ranges.as_slice());
-        for g in &a.ranges {
-            n += g.kind.len()
-                + opt(&g.repo)
-                + size_of_val(g.events.as_slice())
-                + g.events.iter().map(|(_, v)| v.len()).sum::<usize>();
-        }
-    }
-    n
 }
 
 fn write_lines_part(
@@ -803,7 +763,6 @@ pub fn record(
             let _ = std::fs::remove_file(&failed_path);
             if let Some(part) = prepared.lines_part.as_deref() {
                 std::fs::rename(part, home.join(kept_lines(feed)))?;
-                prepared.lines_part = None;
             }
             finish_read(tx, run_id, at, feed, etag, prepared.sha256.clone(), &counts)?;
             return Ok(());
@@ -995,7 +954,7 @@ fn scan_archive(
     stream_cap: u64,
     record_cap: usize,
     held: &mut HashMap<String, Held>,
-    mut on_write: impl FnMut(Record, bool) -> Result<(), Stop>,
+    mut on_write: impl FnMut(Record, bool, usize) -> Result<(), Stop>,
 ) -> Result<Ingested, Stop> {
     let mut counts = Counts {
         first: held.is_empty(),
@@ -1036,7 +995,7 @@ fn scan_archive(
             Some(_) => false,
         };
         if write {
-            on_write(record, before.is_some())?;
+            on_write(record, before.is_some(), text.len())?;
         }
         Ok(())
     })?;
@@ -1064,7 +1023,7 @@ fn write_all(
         stream_cap,
         record_cap,
         &mut held,
-        |record, was_held| {
+        |record, was_held, _| {
             Ok(put_advisory(
                 &mut writer,
                 run_id,
