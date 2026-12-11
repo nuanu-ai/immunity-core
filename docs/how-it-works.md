@@ -33,7 +33,7 @@ flowchart TD
 
 ## When things run
 
-`immunity run` runs every reader once and evaluates every rule. A full check downloads public feeds and reads Homebrew's packages before taking the run lock and opening its write transaction, then holds the store for the remaining readers, rule evaluation, commit and housekeeping; the other readers move before the lock in turn so that the check holds the store only to write what it gathered. Each gathered fact carries the time its source was observed, and any file or tool path that changed since it was read is read again under the lock before the result is written. Passing `--checkouts-root` outside the home folder narrows the checkout walk and does not count as a full check: freshness stays tied to the latest full check and event losses remain counted.
+`immunity run` runs every reader once and evaluates every rule. A full check downloads public feeds and reads Homebrew's packages before taking the run lock and opening its write transaction, then holds the store for the remaining readers, rule evaluation, commit and housekeeping; the other readers move before the lock in turn so that the check holds the store only to write what it gathered. Each gathered reading is applied as it was observed, with the time its gather began. Passing `--checkouts-root` outside the home folder narrows the checkout walk and does not count as a full check: freshness stays tied to the latest full check and event losses remain counted.
 
 The [background service](core-service.md) runs `immunity watch --background`, scheduling full checks at startup and hourly beside three faster loops:
 

@@ -15398,8 +15398,21 @@ fn a_gathered_homebrew_observation_keeps_its_gather_time_not_start_or_commit() {
         std::thread::sleep(std::time::Duration::from_millis(20));
         waited += 1;
     }
-    // Move the clock into a later second before opening the gate so `T_commit > T_gather`.
+    // Change Homebrew's input after the gather and move into a later second before opening the
+    // gate: the apply writes what was gathered, with the gather's observation time, without
+    // reading the changed input again.
     common::next_second();
+    std::fs::write(
+        &sample_brew,
+        with_package(
+            SAMPLE,
+            "formula",
+            "ripgrep",
+            Some("homebrew/core"),
+            &["14.1.0"],
+        ),
+    )
+    .unwrap();
     std::fs::write(gate.join("go"), "").unwrap();
 
     let out = child.wait_with_output().unwrap();
@@ -15440,385 +15453,32 @@ fn a_gathered_homebrew_observation_keeps_its_gather_time_not_start_or_commit() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
+    let has_pkg = |pkg: &str| -> bool {
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM assertion
+                            WHERE layer = 'live' AND reader = 'brew' AND subject LIKE ?1)",
+            [format!("%/brew/{pkg}")],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
 
     assert!(
         started < cov_obs && cov_obs < finished,
         "expected started ({started}) < brew observed_at ({cov_obs}) < finished ({finished})"
     );
     assert_eq!(assert_obs, vec![cov_obs]);
+    assert!(has_pkg("git"), "store must hold the gathered package");
+    assert!(
+        !has_pkg("ripgrep"),
+        "store must not reflect an edit made after the gather"
+    );
     let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
-    assert_eq!(counts, "brew gather=1 apply=0\n");
+    assert_eq!(counts, "brew gather=1\n");
 }
 
 #[test]
-fn a_changed_brew_input_is_reread_under_the_lock_and_an_unchanged_one_is_not() {
-    let w = Watch::new("brew-vouch-file");
-    let quick = script(&w.home().join("quick-curl"), "exit 6");
-    let absent = w.home().join("absent");
-    let sample_brew = put(w.home(), "sample-brew.json", SAMPLE);
-
-    // Seed the store so this Mac is known to `immunity owner`.
-    ok(immunity_run_curl(w.home(), &w.store(), &quick)
-        .arg("--brew-input")
-        .arg(&sample_brew)
-        .arg("--servers-input")
-        .arg(&absent)
-        .arg("--tailscale")
-        .arg(&absent)
-        .arg("--system-root")
-        .arg(&w.sys));
-    let mac_id = status_json(&w.store())["this_mac"]["id_text"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    let owner_cmd = |words: &[&str]| -> serde_json::Value {
-        let out = immunity_cmd(w.home())
-            .arg("owner")
-            .args(words)
-            .arg("--store")
-            .arg(w.store())
-            .arg("--tailscale")
-            .arg(&absent)
-            .arg("--json")
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice(&out.stdout).unwrap()
-    };
-
-    let wait_ready = |gate: &Path| {
-        let mut waited = 0;
-        while !gate.join("ready").exists() {
-            assert!(waited < 1500, "the check never reached after-gather");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            waited += 1;
-        }
-    };
-
-    // Fast path: `--brew-input` is unchanged between gather and apply.
-    // A statement made in between is later than the gather's observation, so it is NOT seen after.
-    let g1 = w.home().join("gate-unchanged");
-    std::fs::create_dir_all(&g1).unwrap();
-    let _open1 = OpenOnDrop(g1.clone());
-    let child1 = immunity_run_curl(w.home(), &w.store(), &quick)
-        .arg("--brew-input")
-        .arg(&sample_brew)
-        .arg("--servers-input")
-        .arg(&absent)
-        .arg("--tailscale")
-        .arg(&absent)
-        .arg("--system-root")
-        .arg(&w.sys)
-        .arg("--test-gate")
-        .arg(format!("after-gather={}", g1.display()))
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    wait_ready(&g1);
-    common::next_second();
-    let said1 = owner_cmd(&[&mac_id, "retired", "--reason", "set aside after gather"]);
-    let made1 = said1["said"]["at"].as_i64().unwrap();
-    std::fs::write(g1.join("go"), "").unwrap();
-    let out1 = child1.wait_with_output().unwrap();
-    assert!(
-        out1.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out1.stderr)
-    );
-
-    assert_eq!(
-        std::fs::read_to_string(g1.join("counts")).unwrap(),
-        "brew gather=1 apply=0\n"
-    );
-    let obs1: i64 = common::open_store(&w.store())
-        .query_row(
-            "SELECT observed_at FROM coverage WHERE reader = 'brew' ORDER BY id DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(
-        obs1 < made1,
-        "unchanged brew gather ({obs1}) must stay earlier than the later statement ({made1})"
-    );
-    let stmts1 = owner_cmd(&[]);
-    let entry1 = stmts1["statements"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["entity_text"] == mac_id)
-        .unwrap();
-    assert!(
-        entry1["seen_after"].is_null(),
-        "a gather taken before the statement must not trigger seen_after: {entry1}"
-    );
-
-    // Changed path: `--brew-input` is edited after a statement made while gated.
-    // The apply re-reads under the lock with a newer observation time, writes the new package,
-    // and the statement made before the edit is contradicted (`seen_after` names `brew`).
-    let g2 = w.home().join("gate-changed");
-    std::fs::create_dir_all(&g2).unwrap();
-    let _open2 = OpenOnDrop(g2.clone());
-    let child2 = immunity_run_curl(w.home(), &w.store(), &quick)
-        .arg("--brew-input")
-        .arg(&sample_brew)
-        .arg("--servers-input")
-        .arg(&absent)
-        .arg("--tailscale")
-        .arg(&absent)
-        .arg("--system-root")
-        .arg(&w.sys)
-        .arg("--test-gate")
-        .arg(format!("after-gather={}", g2.display()))
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    wait_ready(&g2);
-    common::next_second();
-    let said2 = owner_cmd(&[&mac_id, "retired", "--reason", "set aside before edit"]);
-    let made2 = said2["said"]["at"].as_i64().unwrap();
-    common::next_second();
-    let updated = with_package(
-        SAMPLE,
-        "formula",
-        "ripgrep",
-        Some("homebrew/core"),
-        &["14.1.0"],
-    );
-    std::fs::write(&sample_brew, updated).unwrap();
-    std::fs::write(g2.join("go"), "").unwrap();
-    let out2 = child2.wait_with_output().unwrap();
-    assert!(
-        out2.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out2.stderr)
-    );
-
-    assert_eq!(
-        std::fs::read_to_string(g2.join("counts")).unwrap(),
-        "brew gather=1 apply=1\n"
-    );
-    let conn = common::open_store(&w.store());
-    let has_rg: bool = conn
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM assertion
-                            WHERE layer = 'live' AND reader = 'brew'
-                              AND subject LIKE '%/brew/ripgrep')",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(has_rg, "re-read under the lock must write the new package");
-    let obs2: i64 = conn
-        .query_row(
-            "SELECT observed_at FROM coverage WHERE reader = 'brew' ORDER BY id DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(
-        obs2 > made2,
-        "re-read observation ({obs2}) must be later than the statement made before the edit ({made2})"
-    );
-    let stmts2 = owner_cmd(&[]);
-    let entry2 = stmts2["statements"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["entity_text"] == mac_id)
-        .unwrap();
-    assert_eq!(entry2["seen_after"]["at"], obs2, "{entry2}");
-    assert!(
-        entry2["seen_after"]["what_text"]
-            .as_str()
-            .unwrap()
-            .contains("brew"),
-        "{entry2}"
-    );
-}
-
-#[test]
-fn a_brew_tool_appearing_disappearing_or_staying_put_between_gather_and_apply() {
-    let w = Watch::new("brew-vouch-tool");
-    let quick = script(&w.home().join("quick-curl"), "exit 6");
-    let absent = w.home().join("absent");
-    let brew_path = w.home().join("fake-brew");
-
-    let wait_ready = |gate: &Path| {
-        let mut waited = 0;
-        while !gate.join("ready").exists() {
-            assert!(waited < 1500, "the check never reached after-gather");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            waited += 1;
-        }
-    };
-
-    let one_pkg = |name: &str, ver: &str| {
-        format!(
-            r#"{{"formulae":[{{"name":"{name}","full_name":"{name}","tap":"homebrew/core","versions":{{"stable":"{ver}"}},"installed":[{{"version":"{ver}","installed_on_request":true}}]}}],"casks":[]}}"#
-        )
-    };
-
-    // 1. `brew` absent during gather, appears before apply -> re-read under the lock.
-    let g1 = w.home().join("gate-appear");
-    std::fs::create_dir_all(&g1).unwrap();
-    let _open1 = OpenOnDrop(g1.clone());
-    let child1 = immunity_run_curl(w.home(), &w.store(), &quick)
-        .arg("--brew")
-        .arg(&brew_path)
-        .arg("--servers-input")
-        .arg(&absent)
-        .arg("--tailscale")
-        .arg(&absent)
-        .arg("--system-root")
-        .arg(&w.sys)
-        .arg("--test-gate")
-        .arg(format!("after-gather={}", g1.display()))
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    wait_ready(&g1);
-    script(
-        &brew_path,
-        &format!("printf '%s' '{}'", one_pkg("ripgrep", "14.1.0")),
-    );
-    std::fs::write(g1.join("go"), "").unwrap();
-    let out1 = child1.wait_with_output().unwrap();
-    assert!(
-        out1.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out1.stderr)
-    );
-    assert_eq!(
-        std::fs::read_to_string(g1.join("counts")).unwrap(),
-        "brew gather=1 apply=1\n"
-    );
-    let has_pkg = |pkg: &str| -> bool {
-        common::open_store(&w.store())
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM assertion
-                                WHERE layer = 'live' AND reader = 'brew' AND subject LIKE ?1)",
-                [format!("%/brew/{pkg}")],
-                |r| r.get(0),
-            )
-            .unwrap()
-    };
-    assert!(
-        has_pkg("ripgrep"),
-        "tool that appeared while gated must be read"
-    );
-
-    // 2. `brew` present and unchanged -> tool is NOT re-run; gathered output stands as observed.
-    let calls = w.home().join("brew-calls");
-    script(
-        &brew_path,
-        &format!(
-            "echo x >> '{calls}'\n\
-             if [ \"$(wc -l < '{calls}')\" -eq 1 ]; then printf '%s' '{first}'; else printf '%s' '{second}'; fi",
-            calls = calls.display(),
-            first = one_pkg("git", "2.47.0"),
-            second = one_pkg("jq", "1.7.1"),
-        ),
-    );
-    let g2 = w.home().join("gate-same");
-    std::fs::create_dir_all(&g2).unwrap();
-    let _open2 = OpenOnDrop(g2.clone());
-    let child2 = immunity_run_curl(w.home(), &w.store(), &quick)
-        .arg("--brew")
-        .arg(&brew_path)
-        .arg("--servers-input")
-        .arg(&absent)
-        .arg("--tailscale")
-        .arg(&absent)
-        .arg("--system-root")
-        .arg(&w.sys)
-        .arg("--test-gate")
-        .arg(format!("after-gather={}", g2.display()))
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    wait_ready(&g2);
-    std::fs::write(g2.join("go"), "").unwrap();
-    let out2 = child2.wait_with_output().unwrap();
-    assert!(
-        out2.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out2.stderr)
-    );
-    assert_eq!(
-        std::fs::read_to_string(g2.join("counts")).unwrap(),
-        "brew gather=1 apply=0\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&calls).unwrap().lines().count(),
-        1,
-        "unchanged tool path must not re-run brew"
-    );
-    assert!(has_pkg("git"));
-    assert!(!has_pkg("jq"));
-
-    // 3. `brew` present during gather, disappears before apply -> re-checked under the lock.
-    let g3 = w.home().join("gate-gone");
-    std::fs::create_dir_all(&g3).unwrap();
-    let _open3 = OpenOnDrop(g3.clone());
-    let child3 = immunity_run_curl(w.home(), &w.store(), &quick)
-        .arg("--brew")
-        .arg(&brew_path)
-        .arg("--servers-input")
-        .arg(&absent)
-        .arg("--tailscale")
-        .arg(&absent)
-        .arg("--system-root")
-        .arg(&w.sys)
-        .arg("--test-gate")
-        .arg(format!("after-gather={}", g3.display()))
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    wait_ready(&g3);
-    std::fs::remove_file(&brew_path).unwrap();
-    std::fs::write(g3.join("go"), "").unwrap();
-    let out3 = child3.wait_with_output().unwrap();
-    assert!(
-        out3.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out3.stderr)
-    );
-    assert_eq!(
-        std::fs::read_to_string(g3.join("counts")).unwrap(),
-        "brew gather=1 apply=1\n"
-    );
-    let (completeness, reason): (String, String) = common::open_store(&w.store())
-        .query_row(
-            "SELECT completeness, COALESCE(reason, '') FROM coverage
-             WHERE reader = 'brew' ORDER BY id DESC LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(
-        completeness, "none",
-        "disappeared brew must record lost sight"
-    );
-    assert!(
-        reason.contains("not found"),
-        "expected not-found reason, got: {reason}"
-    );
-}
-
-#[test]
-fn a_check_whose_gather_is_older_than_fresh_for_at_commit_is_not_fresh() {
+fn a_check_whose_start_is_older_than_fresh_for_at_commit_is_not_fresh() {
     let w = Watch::new("stale-gather-commit");
     let quick = script(&w.home().join("quick-curl"), "exit 6");
     let absent = w.home().join("absent");

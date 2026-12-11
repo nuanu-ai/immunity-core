@@ -1248,3 +1248,41 @@ fn a_check_whose_start_is_older_than_fresh_for_at_commit_is_not_fresh() {
             .contains(crate::store::AHEAD)
     );
 }
+
+#[test]
+fn a_clock_set_back_during_a_check_does_not_make_it_look_fresh() {
+    // Start 12:00, clock set back, finish 11:31, asked at 13:45: 1h45m after start, but 2h14m
+    // after finish, so the earlier of the two is older than `FRESH_FOR` and the answer is stale.
+    let dir = crate::common::Scratch::new("status-clock-back");
+    let store = dir.join("store.db");
+    let conn = store::open_or_make(&store).unwrap();
+    let started = 1_900_008_000; // 12:00 reference
+    let finished = started - 29 * 60; // 11:31
+    let asked = started + 105 * 60; // 13:45
+    store::journal_note(&conn, started, "run-1", "run_started", "").unwrap();
+    store::journal_note(&conn, finished, "run-1", "run_finished", "").unwrap();
+
+    let st = state(&conn, &dir, asked).unwrap();
+    let msg = message(Some(&conn), Some(&st), false, &store, asked).unwrap();
+    let mac = msg.this_mac.as_ref().unwrap();
+    assert!(!mac.fresh);
+    let reason = mac.stale_reason.as_deref().unwrap();
+    assert!(
+        reason.contains("finished at") && reason.contains("more than 2 hours before this answer"),
+        "{reason}"
+    );
+    assert_eq!(msg.headline, crate::contract::v1::Headline::Stale as i32);
+
+    // Still fresh at the exact `FRESH_FOR` boundary from `finished` (13:31), stale one second later.
+    let boundary = message(Some(&conn), Some(&st), false, &store, finished + FRESH_FOR).unwrap();
+    assert!(boundary.this_mac.as_ref().unwrap().fresh);
+    let past = message(
+        Some(&conn),
+        Some(&st),
+        false,
+        &store,
+        finished + FRESH_FOR + 1,
+    )
+    .unwrap();
+    assert!(!past.this_mac.as_ref().unwrap().fresh);
+}

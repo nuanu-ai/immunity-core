@@ -52,7 +52,7 @@ pub enum Found {
     Output(String),
     /// No `brew` here: nothing to read, which is not a failure.
     NotInstalled,
-    /// `brew` is here and could not be read, with the reason and the system's error number when
+    /// `brew` could not be looked up or read, with the reason and the system's error number when
     /// it gave one.
     Failed(String, Option<i32>),
 }
@@ -60,41 +60,24 @@ pub enum Found {
 /// `input` is a saved answer of brew to read instead of running it. `brew` is the one place
 /// to look for brew instead of the standard places. `home` is the home folder.
 pub fn read(input: Option<&Path>, brew: Option<&Path>, home: &Path) -> Found {
-    let mut vouch = crate::vouch::Vouch::new();
-    read_vouched(input, brew, home, &mut vouch)
-}
-
-/// `read`, recording in `vouch` the saved answer file (when `input` is given) or each place
-/// `brew` is looked for before inspecting it. A tool's own answer cannot be vouched for by
-/// `stat`, only whether the file given or `brew` at its places changed since.
-pub fn read_vouched(
-    input: Option<&Path>,
-    brew: Option<&Path>,
-    home: &Path,
-    vouch: &mut crate::vouch::Vouch,
-) -> Found {
     let json = match input {
-        Some(path) => {
-            vouch.record_followed(path);
-            match crate::open::read(path, Reach::Given, UNCAPPED)
-                .map_err(|e| (e.to_string(), e.errno()))
-                .and_then(|b| String::from_utf8(b).map_err(|e| (e.to_string(), None)))
-            {
-                Ok(text) => text,
-                Err((e, errno)) => {
-                    return Found::Failed(format!("cannot read {}: {e}", path.display()), errno);
-                }
+        Some(path) => match crate::open::read(path, Reach::Given, UNCAPPED)
+            .map_err(|e| (e.to_string(), e.errno()))
+            .and_then(|b| String::from_utf8(b).map_err(|e| (e.to_string(), None)))
+        {
+            Ok(text) => text,
+            Err((e, errno)) => {
+                return Found::Failed(format!("cannot read {}: {e}", path.display()), errno);
             }
-        }
-        None => {
-            let Some(brew) = find(brew, home, vouch) else {
-                return Found::NotInstalled;
-            };
-            match run(&brew) {
+        },
+        None => match find(brew, home) {
+            Ok(Some(brew)) => match run(&brew) {
                 Ok(text) => text,
                 Err((e, errno)) => return Found::Failed(e, errno),
-            }
-        }
+            },
+            Ok(None) => return Found::NotInstalled,
+            Err((e, errno)) => return Found::Failed(e, errno),
+        },
     };
     match extract(&json) {
         Ok(raw) => Found::Output(raw),
@@ -141,16 +124,31 @@ fn run(brew: &Path) -> Result<String, (String, Option<i32>)> {
 
 /// Where brew is, if at either standard place. A `brew` anywhere else is another Homebrew, at a
 /// prefix of its own choosing, and is neither looked for nor run: what is found must not
-/// depend on the PATH of whoever started the check (`managers.rs`).
-fn find(at: Option<&Path>, home: &Path, vouch: &mut crate::vouch::Vouch) -> Option<PathBuf> {
+/// depend on the PATH of whoever started the check (`managers.rs`). Only `NotFound` is absence;
+/// a lookup error such as an unsearchable parent fails the reading.
+fn find(at: Option<&Path>, home: &Path) -> Result<Option<PathBuf>, (String, Option<i32>)> {
     if let Some(path) = at {
-        vouch.record_followed(path);
-        return path.is_file().then(|| path.to_path_buf());
+        return match std::fs::metadata(path) {
+            Ok(m) if m.is_file() => Ok(Some(path.to_path_buf())),
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err((
+                format!("cannot look at {}: {e}", path.display()),
+                e.raw_os_error(),
+            )),
+        };
     }
     let standard: Vec<PathBuf> = STANDARD.iter().map(PathBuf::from).collect();
     let homes = crate::watched::homes(home);
     let homes = [homes[0].as_path(), homes[1].as_path()];
-    crate::tools::find_vouched(&standard, &homes, vouch).at
+    let found = crate::tools::find(&standard, &homes);
+    if let Some(at) = found.at {
+        return Ok(Some(at));
+    }
+    if let Some((path, why, errno)) = found.failed.into_iter().next() {
+        return Err((format!("cannot look at {}: {why}", path.display()), errno));
+    }
+    Ok(None)
 }
 
 /// The raw copy made from brew's answer, in its order. Anything out of the shape
@@ -293,5 +291,30 @@ mod tests {
         let (why, errno) = run(&dir.join("missing")).unwrap_err();
         assert!(why.starts_with("cannot run "), "{why}");
         assert_eq!(errno, Some(libc::ENOENT));
+    }
+
+    #[test]
+    fn an_unsearchable_parent_is_a_failed_reading_not_not_installed() {
+        let dir = crate::common::Scratch::new("brew-unsearchable");
+        let locked = dir.join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        let tool = script(&locked, "brew", r#"printf '{"formulae":[],"casks":[]}'"#);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let found = read(None, Some(&tool), &dir);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        match found {
+            Found::Failed(why, errno) => {
+                assert!(why.starts_with("cannot look at "), "{why}");
+                assert_eq!(errno, Some(libc::EACCES));
+            }
+            Found::NotInstalled => panic!("unsearchable parent must fail, not report NotInstalled"),
+            Found::Output(_) => panic!("unsearchable parent must fail"),
+        }
+        assert!(matches!(
+            read(None, Some(&dir.join("missing")), &dir),
+            Found::NotInstalled
+        ));
     }
 }

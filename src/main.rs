@@ -94,7 +94,6 @@ mod verdict;
 mod verdict_command;
 mod view;
 mod view_paths;
-mod vouch;
 mod vulnerabilities;
 mod vulnerability_answer;
 mod watch;
@@ -2045,11 +2044,19 @@ fn write_view_with(
             Current::Events(_) => view::event_pages(&result, &answers, now)?,
             _ => view::pages(&result, &answers, now)?,
         };
-        // The time until which the headline drawn can stand: the status is fresh until its
-        // check's start is older than `FRESH_FOR`. One already stale stays so.
+        // The time until which the headline drawn can stand: the status is fresh until the
+        // earlier of its check's start and finish is older than `FRESH_FOR`. One already stale
+        // stays so.
         let until = (result.this_mac.as_ref())
             .filter(|m| m.fresh)
-            .and_then(|_| Some(state.this_mac.checked_started_at? + status::FRESH_FOR));
+            .and_then(|_| {
+                let finished = state.this_mac.checked_at?;
+                let earlier = state
+                    .this_mac
+                    .checked_started_at
+                    .map_or(finished, |s| s.min(finished));
+                Some(earlier + status::FRESH_FOR)
+            });
         Ok((current, pages, basis, events_basis, until))
     })?;
     std::fs::create_dir_all(folder.join(view_paths::DETAILS))?;
@@ -3402,27 +3409,37 @@ impl Run<'_> {
     }
 }
 
-/// What a full check gathered from the Mac before taking the store. Each field carries the time
-/// its gather began and the `stat` vouch of every path it looked at (`vouch::Taken`), so no apply
-/// can write a gathered value without checking for changes and using its own `observed_at`.
+/// One source's gathered value with the time its gather began (`observed_at`), so every apply
+/// writes the observation time of the gather rather than the run's start or commit time.
+struct GatheredValue<T> {
+    value: T,
+    observed_at: i64,
+}
+
+impl<T> GatheredValue<T> {
+    fn take(read: impl FnOnce() -> T) -> Self {
+        let observed_at = now_secs();
+        Self {
+            value: read(),
+            observed_at,
+        }
+    }
+}
+
+/// What a full check gathered from the Mac before taking the store.
 struct Gathered {
-    brew: vouch::Taken<brew::Found>,
+    brew: GatheredValue<brew::Found>,
 }
 
 /// Reads the Mac before the run lock is taken: given `Args` alone, with no connection,
 /// transaction or `Run`, so nothing gathered here can write to the store.
 fn gather(args: &Args) -> Gathered {
-    let brew = vouch::Taken::gather(|vouch| {
+    let brew = GatheredValue::take(|| {
         #[cfg(debug_assertions)]
         if let Some(gate) = &args.test_gate {
             gate.note_gather(brew::READER);
         }
-        brew::read_vouched(
-            args.brew_input.as_deref(),
-            args.brew.as_deref(),
-            &args.home,
-            vouch,
-        )
+        brew::read(args.brew_input.as_deref(), args.brew.as_deref(), &args.home)
     });
     Gathered { brew }
 }
@@ -3430,15 +3447,9 @@ fn gather(args: &Args) -> Gathered {
 fn apply_brew(
     run: &mut Run,
     args: &Args,
-    gathered: vouch::Taken<brew::Found>,
+    gathered: GatheredValue<brew::Found>,
 ) -> Result<(), Box<dyn Error>> {
-    let (found, observed_at) = gathered.into_applied(|| {
-        #[cfg(debug_assertions)]
-        if let Some(gate) = &args.test_gate {
-            gate.note_apply(brew::READER);
-        }
-        brew::read(args.brew_input.as_deref(), args.brew.as_deref(), &args.home)
-    });
+    let (found, observed_at) = (gathered.value, gathered.observed_at);
     let (at, run_id, machine) = (run.at, run.run_id.to_string(), run.machine.to_string());
     let reading = Reading {
         reader: brew::READER,

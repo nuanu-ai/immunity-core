@@ -1389,14 +1389,15 @@ fn by_rule(all: &[findings::Item]) -> Vec<crate::contract::v1::RuleCount> {
         .collect()
 }
 
-/// `this_mac`, with whether what the status says is fresh: the latest full check started within
-/// `FRESH_FOR` of `now` (no observation of the check precedes its start) and neither its start
-/// nor its finish is dated ahead of this Mac's clock.
+/// `this_mac`, with whether what the status says is fresh: the latest full check has finished,
+/// the earlier of its start and its finish is within `FRESH_FOR` of `now`, and neither is dated
+/// ahead of this Mac's clock.
 fn this_mac_message(m: &crate::covered::ThisMac, now: i64) -> crate::contract::v1::ThisMac {
     use crate::contract::{v1, value_of};
     // Through `store::age`, as every judgment of freshness: a time ahead of the clock has no
-    // age and is never fresh. Aging from the check's start ensures a check whose gathers were
-    // older than `FRESH_FOR` before commit is never called fresh.
+    // age and is never fresh. Aging from the earlier of start and finish ensures neither a
+    // check whose gathers were older than `FRESH_FOR` before commit nor a clock set back during
+    // a check is ever called fresh.
     let stale_reason = match (m.checked_at, m.checked_started_at) {
         (None, _) => Some("no full check has finished on this store".to_string()),
         (Some(finished), started) => {
@@ -1415,11 +1416,18 @@ fn this_mac_message(m: &crate::covered::ThisMac, now: i64) -> crate::contract::v
                     figures::utc(finished),
                     crate::store::AHEAD
                 )),
-                (Some(age), Some(_)) if age > FRESH_FOR => Some(format!(
-                    "the latest full check started at {}, more than {} hours before this answer",
-                    figures::utc(started),
-                    FRESH_FOR / 3600
-                )),
+                (Some(start_age), Some(finish_age)) if start_age.max(finish_age) > FRESH_FOR => {
+                    let (verb, at) = if finish_age > start_age {
+                        ("finished", finished)
+                    } else {
+                        ("started", started)
+                    };
+                    Some(format!(
+                        "the latest full check {verb} at {}, more than {} hours before this answer",
+                        figures::utc(at),
+                        FRESH_FOR / 3600
+                    ))
+                }
                 (Some(_), Some(_)) => None,
             }
         }

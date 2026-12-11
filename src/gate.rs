@@ -2,20 +2,21 @@
 //! variable. Compiled only into debug builds; release builds refuse the hidden flag and include
 //! none of this code.
 //!
-//! A test passes `--test-gate <point>=<dir>` to `immunity run`. When the check reaches `<point>`,
-//! `Gate::wait` creates `<dir>/ready` atomically without following links and without truncating
-//! any file already there (`O_CREAT | O_EXCL | O_NOFOLLOW`), then waits up to a bounded limit
-//! for `<dir>/go` to appear. The same seam records how many times each gathered source was read
-//! before the lock and re-read under the lock, written once to `<dir>/counts` with the same
-//! atomic creation flags.
+//! A test passes `--test-gate <point>=<dir>` to `immunity run`. The gate opens `<dir>` once with
+//! `O_NOFOLLOW_ANY` (refusing a folder that is a link or reached through one), and creates and
+//! polls every file through that descriptor. When the check reaches `<point>`, `Gate::wait`
+//! creates `ready` atomically without following links and without truncating any file already
+//! there (`O_CREAT | O_EXCL | O_NOFOLLOW`), then waits up to a bounded limit for `go` to appear.
+//! The same seam records how many times each gathered source was read before the lock, written
+//! once to `counts` with the same atomic creation flags.
 
 #[cfg(debug_assertions)]
 mod inner {
     use std::collections::BTreeMap;
-    use std::fs::OpenOptions;
+    use std::ffi::{CStr, CString};
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::path::{Path, PathBuf};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::path::Path;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -26,13 +27,14 @@ mod inner {
     /// A debug-only gate passed via `--test-gate <point>=<dir>`.
     pub struct Gate {
         point: String,
-        dir: PathBuf,
-        counts: Mutex<BTreeMap<&'static str, (usize, usize)>>,
+        dir: OwnedFd,
+        counts: Mutex<BTreeMap<&'static str, usize>>,
     }
 
     impl Gate {
-        /// Parses `<point>=<dir>`. `<point>` must be a non-empty ASCII identifier (`a-z`, `0-9`,
-        /// `-`, `_`) and `<dir>` non-empty.
+        /// Parses `<point>=<dir>` and opens `<dir>` with `O_NOFOLLOW_ANY`. `<point>` must be a
+        /// non-empty ASCII identifier (`a-z`, `0-9`, `-`, `_`) and `<dir>` an existing real
+        /// folder not reached through any symbolic link.
         pub fn parse(spec: &str) -> Result<Self, String> {
             let Some((point, dir)) = spec.split_once('=') else {
                 return Err("--test-gate takes <point>=<dir>".to_string());
@@ -47,15 +49,16 @@ mod inner {
             if dir.is_empty() {
                 return Err("--test-gate needs a folder after '='".to_string());
             }
+            let dir = open_dir(Path::new(dir))?;
             Ok(Self {
                 point: point.to_string(),
-                dir: PathBuf::from(dir),
+                dir,
                 counts: Mutex::new(BTreeMap::new()),
             })
         }
 
         /// Holds the check if `point` matches this gate's point, waiting up to `MAX_WAIT` for
-        /// `<dir>/go`.
+        /// `go` in the gate folder.
         pub fn wait(&self, point: &str) -> Result<(), String> {
             self.wait_for(point, MAX_WAIT)
         }
@@ -65,11 +68,9 @@ mod inner {
             if self.point != point {
                 return Ok(());
             }
-            let marker = self.dir.join("ready");
-            create_exclusive(&marker)?;
-            let go = self.dir.join("go");
+            let _ready = create_exclusive_at(self.dir.as_raw_fd(), c"ready")?;
             let deadline = Instant::now() + limit;
-            while std::fs::symlink_metadata(&go).is_err() {
+            while !exists_at(self.dir.as_raw_fd(), c"go") {
                 let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                     break;
                 };
@@ -84,19 +85,12 @@ mod inner {
         /// Records one read of `source` during `gather` (before the run lock is taken).
         pub fn note_gather(&self, source: &'static str) {
             if let Ok(mut counts) = self.counts.lock() {
-                counts.entry(source).or_default().0 += 1;
+                *counts.entry(source).or_default() += 1;
             }
         }
 
-        /// Records one re-read of `source` during `apply` (under the run lock).
-        pub fn note_apply(&self, source: &'static str) {
-            if let Ok(mut counts) = self.counts.lock() {
-                counts.entry(source).or_default().1 += 1;
-            }
-        }
-
-        /// Writes the recorded read counts to `<dir>/counts` without following links or
-        /// truncating an existing file.
+        /// Writes the recorded read counts to `counts` in the gate folder without following links
+        /// or truncating an existing file.
         pub fn write_counts(&self) {
             let Ok(counts) = self.counts.lock() else {
                 return;
@@ -105,25 +99,66 @@ mod inner {
                 return;
             }
             let mut body = String::new();
-            for (source, (g, a)) in counts.iter() {
+            for (source, n) in counts.iter() {
                 use std::fmt::Write as _;
-                let _ = writeln!(body, "{source} gather={g} apply={a}");
+                let _ = writeln!(body, "{source} gather={n}");
             }
-            if let Ok(mut file) = create_exclusive(&self.dir.join("counts")) {
+            if let Ok(mut file) = create_exclusive_at(self.dir.as_raw_fd(), c"counts") {
                 let _ = file.write_all(body.as_bytes());
             }
         }
     }
 
-    /// Creates a brand-new regular file at `path` without following a symbolic link and without
-    /// truncating anything already there.
-    fn create_exclusive(path: &Path) -> Result<std::fs::File, String> {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-            .map_err(|e| format!("cannot create gate marker {}: {e}", path.display()))
+    /// Opens `dir` as a directory descriptor without traversing any symbolic link along the path.
+    fn open_dir(dir: &Path) -> Result<OwnedFd, String> {
+        let cpath = CString::new(dir.as_os_str().as_encoded_bytes())
+            .map_err(|_| format!("gate folder holds a NUL byte: {}", dir.display()))?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY | libc::O_CLOEXEC;
+        // SAFETY: `cpath` is NUL-terminated and `open` takes no mode without `O_CREAT`.
+        let fd = unsafe { libc::open(cpath.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(format!(
+                "cannot open gate folder {}: {}",
+                dir.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: `fd` was just returned by `open` and is owned exclusively here.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    /// Creates a brand-new regular file `name` inside `dir_fd` without following a symbolic link
+    /// and without truncating anything already there.
+    fn create_exclusive_at(dir_fd: RawFd, name: &CStr) -> Result<std::fs::File, String> {
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `dir_fd` is a valid open directory descriptor, `name` is NUL-terminated, and
+        // the variadic mode argument is promoted to `c_uint` as C requires.
+        let fd = unsafe { libc::openat(dir_fd, name.as_ptr(), flags, 0o600 as libc::c_uint) };
+        if fd < 0 {
+            return Err(format!(
+                "cannot create gate file {}: {}",
+                name.to_string_lossy(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: `fd` was just returned by `openat` and is owned exclusively here.
+        Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+    }
+
+    /// Whether an entry `name` exists inside `dir_fd`, without following a symbolic link.
+    fn exists_at(dir_fd: RawFd, name: &CStr) -> bool {
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `dir_fd` is a valid open directory descriptor, `name` is NUL-terminated, and
+        // `st` points to writable `stat` storage.
+        unsafe {
+            libc::fstatat(
+                dir_fd,
+                name.as_ptr(),
+                st.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            ) == 0
+        }
     }
 }
 
@@ -212,6 +247,18 @@ mod tests {
                     .is_err()
             );
             assert!(!missing.exists());
+
+            // A gate folder that is a symlink, or reached through one, is refused.
+            let dir4 = crate::common::Scratch::new("gate-link-dir");
+            let real = dir4.join("real");
+            let sub = real.join("sub");
+            std::fs::create_dir_all(&sub).unwrap();
+            let link = dir4.join("link");
+            symlink(&real, &link).unwrap();
+            assert!(Gate::parse(&format!("after-gather={}", link.display())).is_err());
+            assert!(Gate::parse(&format!("after-gather={}", link.join("sub").display())).is_err());
+            assert!(!real.join("ready").exists());
+            assert!(!sub.join("ready").exists());
         }
 
         #[test]
@@ -219,12 +266,18 @@ mod tests {
             let dir = crate::common::Scratch::new("gate-counts");
             let gate = Gate::parse(&format!("after-gather={}", dir.display())).unwrap();
             gate.note_gather("brew");
-            gate.note_apply("brew");
             gate.note_gather("other");
             gate.write_counts();
             assert_eq!(
                 std::fs::read_to_string(dir.join("counts")).unwrap(),
-                "brew gather=1 apply=1\nother gather=1 apply=0\n"
+                "brew gather=1\nother gather=1\n"
+            );
+            // A second write must not truncate or overwrite the existing counts file.
+            gate.note_gather("brew");
+            gate.write_counts();
+            assert_eq!(
+                std::fs::read_to_string(dir.join("counts")).unwrap(),
+                "brew gather=1\nother gather=1\n"
             );
         }
 
