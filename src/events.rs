@@ -121,7 +121,7 @@ pub(crate) use crate::event_log::files::list;
 pub use crate::event_log::files::{
     COLLECTS, ESLOGGER_SAID, KIND_NOT_COLLECTED, LOG, PLIST, REPLACED, STARTS_ONLY,
 };
-pub use crate::event_log::files::{Held, line_at};
+pub use crate::event_log::files::{Held, TIDY_PLIST, line_at};
 pub(crate) use crate::event_log::files::{Key, LogFile};
 #[cfg(test)]
 pub use crate::event_log::types::Who;
@@ -160,9 +160,6 @@ pub const READER: &str = "events";
 pub const KIND: &str = "program starts on this Mac, from Apple's eslogger";
 /// The coverage kind of a reading's file events, written while the level runs.
 pub const KIND_FILES: &str = "file events on this Mac, from Apple's eslogger";
-/// The tidy job's launch daemon. Its fourth argument is the cap of the log in bytes, which only
-/// the installer writes there.
-pub const TIDY_PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-tidy.plist";
 /// The filter's launch daemon, under the system root.
 pub const FILTER_PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-filter.plist";
 /// Journal note for a change to one of the collector's own launch daemons that leaves it equal to
@@ -501,6 +498,15 @@ mod tests {
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::write(&plist, "<plist/>").unwrap();
         dir
+    }
+
+    /// Pauses an installed collector under `root` as `uninstall --keep-log` leaves it: the cleanup
+    /// job's property list in place and `eslogger`'s removed.
+    fn pause(root: &Path) {
+        let tidy = root.join(TIDY_PLIST);
+        std::fs::create_dir_all(tidy.parent().unwrap()).unwrap();
+        std::fs::write(&tidy, TIDY_TEMPLATE).unwrap();
+        std::fs::remove_file(root.join(PLIST)).unwrap();
     }
 
     /// One reading of every whole line of the log under `root` at `now`, committed, as a full

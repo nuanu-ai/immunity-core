@@ -14,13 +14,20 @@ sudo /bin/sh scripts/event-level/install      # optional: --log-gib <n>
 
 A package installer running as root can pass `--reader <uid>` (`500` to `2147483647`) to pick the reading account; otherwise `install` uses the account that ran `sudo`. Re-running `install` updates the collector while keeping logs and any installed cap (unless `--log-gib` is given). For transitions from older builds or packages, see [updating and removing](reference.md#updating-and-removing).
 
-Removal needs no checkout because `install` copies the removal script into the installed folder:
+Removal without arguments needs no checkout because `install` copies the removal script into the installed folder:
 
 ```sh
 sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall"
 ```
 
-`scripts/event-level/uninstall` does the same and deletes all collector files and logs.
+To stop the collector from recording while keeping its log, run `scripts/event-level/uninstall --keep-log` of this version. A copy installed or shipped before this version ignores `--keep-log` and removes the log.
+
+```sh
+sudo /bin/sh scripts/event-level/uninstall --keep-log
+```
+
+- With `--keep-log`: stops and unloads `ai.nuanu.immunity.core.event-filter` and `ai.nuanu.immunity.core.eslogger` and deletes their property lists, leaving `ai.nuanu.immunity.core.event-tidy` loaded with its property list and cap and leaving `/Library/Application Support/ai.nuanu.immunity.core/event-level/` whole (the log, notes and scripts). Immunity Core tells a paused collector from a removed one by the cleanup job's property list (`/Library/LaunchDaemons/ai.nuanu.immunity.core.event-tidy.plist`): while `ai.nuanu.immunity.core.eslogger.plist` is absent and `ai.nuanu.immunity.core.event-tidy.plist` is present, `immunity status` reports `not_installed`, any whole lines still unread in the kept log are read to the end, `immunity matches` keeps returning matches with their events under the same numbers without counting the stop as a loss, and `ai.nuanu.immunity.core.event-tidy` keeps enforcing retention by age and cap (deleting files untouched for 24 hours with their matches, as while running). Re-running `install` without `--log-gib` keeps the cap from the tidy job's property list and records again into the same log folder; retention by age and cap applies as always.
+- Without arguments: stops and unloads the three launch daemons, deletes their property lists, and deletes `/Library/Application Support/ai.nuanu.immunity.core/event-level/` (including all scripts, notes and logs) and its parent folder if empty. Once both `ai.nuanu.immunity.core.eslogger.plist` and `ai.nuanu.immunity.core.event-tidy.plist` are gone, the next reading lets the held log and its recorded matches go uncharged.
 
 Grant Full Disk Access to `/usr/bin/eslogger` in System Settings, Privacy & Security, Full Disk Access; without it, `eslogger` exits at once and records nothing. If `eslogger` is not listed there after refusal, click `+`, press Cmd-Shift-G, and enter `/usr/bin/eslogger`.
 
@@ -48,7 +55,7 @@ Three launch daemons run as root under `/Library/LaunchDaemons`, invoking only m
 Scripts under `scripts/event-level/` are their own description:
 
 - `install`: checks root-only ownership on `/`, `/Library`, `/Library/Application Support`, `/Library/LaunchDaemons`, and its parent folder; installs scripts and plists; sets ACLs; asks Time Machine to exclude the log folder; writes `collects`; loads daemons.
-- `uninstall`: unloads the three daemons and deletes their plists and `event-level/`.
+- `uninstall`: unloads the three daemons and deletes their plists and `event-level/` (or with `--keep-log`, unloads `event-filter` and `eslogger`, deletes their two plists, and leaves `event-tidy` and `event-level/` in place).
 - `collect.sh`: makes the FIFO if absent, kickstarts `eslogger`, pipes `jq` into `rotatelogs`, and asks `launchd` to stop `eslogger` and waits for the pipeline to drain whenever the filter ends.
 - `filter.jq`: allowlist filter keeping only fields Immunity Core reads, which ends its run when two looks in a row are more than 30 seconds behind ([When the filter falls behind](#when-the-filter-falls-behind)).
 - `rotated.sh`: rotation hook reading the cap from the tidy plist and calling `tidy.sh`.
@@ -103,7 +110,7 @@ The log holds full command-line arguments of every program started on the Mac, b
 ## The log's life and size
 
 - Rotation (`scripts/event-level/collect.sh`): `rotatelogs` starts a new file hourly and at 128 MiB (`SEGMENT_MIB`), naming files `exec-<run>-<start>.jsonl` in UTC without closing the FIFO, keeping `eslogger`'s sequence numbering continuous. Because `<run>` comes first, a restarted filter never reopens an older run's file. Legacy `exec-YYYYMMDDTHH.jsonl` files are read first and cleaned up the same way.
-- Retention (`scripts/event-level/tidy.sh`): `rotated.sh` runs `tidy.sh` on each rotation and `ai.nuanu.immunity.core.event-tidy` runs it every 10 minutes under `tidy.lock` (stale after 10 minutes). `tidy.sh` deletes files untouched for 24 hours, then the oldest files until total size is under the cap, never deleting the most recently written file.
+- Retention (`scripts/event-level/tidy.sh`): `rotated.sh` runs `tidy.sh` on each rotation and `ai.nuanu.immunity.core.event-tidy` runs it every 10 minutes under `tidy.lock` (stale after 10 minutes). `tidy.sh` deletes files untouched for 24 hours, then the oldest files until total size is under the cap, never deleting the most recently written file. While stopped with `uninstall --keep-log`, `ai.nuanu.immunity.core.event-tidy` stays loaded, so retention continues as always until `uninstall` without arguments removes it.
 - Cap: defaults to 2 GiB (`2,147,483,648` bytes), configurable via `--log-gib <n>` (`1` to `1,048,576`). Reinstalling without `--log-gib` keeps an existing valid cap (`>= 1 GiB`). The cap lives only in root-owned `ai.nuanu.immunity.core.event-tidy.plist` so unprivileged processes cannot shrink it. `immunity status --json` reports `event_level.log_cap_bytes` (or `event_level.log_cap_reason_text` on error).
 - Disk bound and logs: total log size is at most the cap, plus the active file (128 MiB unless more arrives in one second), plus writes during a `tidy.sh` pass. Deletions append `timestamp`, name, size, and `age` or `cap` to `removed`. `eslogger.err`, `scripts.err`, and `removed` are trimmed to their last 16 KiB above 64 KiB.
 
