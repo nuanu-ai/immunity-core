@@ -15508,3 +15508,926 @@ fn a_check_whose_start_is_older_than_fresh_for_at_commit_is_not_fresh() {
     );
     assert_eq!(status["headline"], "stale", "{status}");
 }
+
+#[cfg(debug_assertions)]
+fn wait_for_gate(gate: &Path, label: &str) {
+    let mut waited = 0;
+    while !gate.join("ready").exists() {
+        assert!(waited < 1500, "the check never reached {label}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        waited += 1;
+    }
+}
+
+#[cfg(debug_assertions)]
+fn lock_json(deps: &[(&str, &str)]) -> String {
+    let entries: Vec<String> = deps
+        .iter()
+        .map(|(name, version)| {
+            let resolved = format!("https://registry.npmjs.org/{name}/-/{name}-{version}.tgz");
+            format!(
+                "\"node_modules/{name}\": {{\"version\": \"{version}\", \"resolved\": \"{resolved}\"}}"
+            )
+        })
+        .collect();
+    format!(
+        "{{\"lockfileVersion\": 3, \"packages\": {{\"\": {{\"name\": \"proj\"}}, {}}}}}\n",
+        entries.join(", ")
+    )
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_full_check_does_not_hold_the_store_while_walking_for_lockfiles_and_writes_the_same_as_an_ungated_check()
+ {
+    let setup = |tag: &str| {
+        let w = Watch::new(tag);
+        checkout(w.home(), "dev/shop");
+        lock_deps(&w, &[("left-pad", "1.3.0")]);
+        let brew = put(w.home(), "empty-brew.json", r#"{"formulae":[],"casks":[]}"#);
+        let curl = script(&w.home().join("quick-curl"), "exit 6");
+        (w, brew, curl)
+    };
+    let (w, brew, curl) = setup("gather-lockfiles-gated");
+    let absent = w.home().join("absent");
+    let gate = w.home().join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let _open = OpenOnDrop(gate.clone());
+
+    let child = immunity_run_curl(w.home(), &w.store(), &curl)
+        .arg("--brew-input")
+        .arg(&brew)
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--tailscale")
+        .arg(&absent)
+        .arg("--system-root")
+        .arg(&w.sys)
+        .arg("--test-gate")
+        .arg(format!("before-lockfiles-walk={}", gate.display()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    wait_for_gate(&gate, "before-lockfiles-walk");
+
+    // While paused before the lockfile walks, a writer (`immunity sample`) succeeds at once.
+    let sample_input = put(
+        w.home(),
+        "sample.json",
+        r#"{"at": 1800000123, "processes": []}"#,
+    );
+    let sample_out = immunity_cmd(w.home())
+        .args(["sample", "--json", "--store"])
+        .arg(w.store())
+        .arg("--sample-input")
+        .arg(&sample_input)
+        .output()
+        .unwrap();
+    assert!(
+        sample_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sample_out.stderr)
+    );
+    std::fs::write(gate.join("go"), "").unwrap();
+
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        rows(&w.store(), "SELECT at FROM last_sample"),
+        ["1800000123"]
+    );
+    let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
+    // Gathered once, with no walk under the lock.
+    assert_eq!(counts, "brew gather=1\nlockfiles gather=1\n");
+
+    // Compare against an ungated check on the same project.
+    let (u, u_brew, u_curl) = setup("gather-lockfiles-ungated");
+    let u_absent = u.home().join("absent");
+    ok(immunity_run_curl(u.home(), &u.store(), &u_curl)
+        .arg("--brew-input")
+        .arg(&u_brew)
+        .arg("--servers-input")
+        .arg(&u_absent)
+        .arg("--tailscale")
+        .arg(&u_absent)
+        .arg("--system-root")
+        .arg(&u.sys));
+
+    let facts = |store: &Path| {
+        rows(
+            store,
+            "SELECT layer, subject, predicate, object, reader, scope, kind, basis
+             FROM assertion WHERE reader IN ('checkouts', 'lockfiles')
+             ORDER BY reader, scope, subject, predicate, object",
+        )
+    };
+    let cov = |store: &Path| {
+        rows(
+            store,
+            "SELECT reader, scope, kind, completeness, COALESCE(reason, '')
+             FROM coverage WHERE reader IN ('checkouts', 'lockfiles')
+             ORDER BY reader, scope, kind",
+        )
+    };
+    assert_eq!(facts(&w.store()), facts(&u.store()));
+    assert_eq!(cov(&w.store()), cov(&u.store()));
+    let unchanged = |store: &Path| {
+        rows(
+            store,
+            "SELECT path, sha256 FROM coverage_file ORDER BY path",
+        )
+    };
+    assert_eq!(unchanged(&w.store()), unchanged(&u.store()));
+    let manifest = |home: &Path, store: &Path| {
+        let run_id = &rows(
+            store,
+            "SELECT run_id FROM journal WHERE entry = 'run_finished' ORDER BY seq DESC LIMIT 1",
+        )[0];
+        std::fs::read_to_string(home.join("raw").join(run_id).join("lockfiles.txt")).unwrap()
+    };
+    assert_eq!(
+        manifest(w.home(), &w.store()),
+        manifest(u.home(), &u.store())
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_checkout_that_appears_after_the_gather_is_read_in_the_same_check() {
+    let w = Watch::new("lockfiles-new-after-gather");
+    checkout(w.home(), "dev/first");
+    put(
+        w.home(),
+        "dev/first/package-lock.json",
+        &lock_json(&[("left-pad", "1.3.0")]),
+    );
+    let brew = put(w.home(), "empty-brew.json", r#"{"formulae":[],"casks":[]}"#);
+    let curl = script(&w.home().join("quick-curl"), "exit 6");
+    let absent = w.home().join("absent");
+    let gate = w.home().join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let _open = OpenOnDrop(gate.clone());
+
+    let child = immunity_run_curl(w.home(), &w.store(), &curl)
+        .arg("--brew-input")
+        .arg(&brew)
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--tailscale")
+        .arg(&absent)
+        .arg("--system-root")
+        .arg(&w.sys)
+        .arg("--test-gate")
+        .arg(format!("after-gather={}", gate.display()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    wait_for_gate(&gate, "after-gather");
+    // A brand-new checkout appears after the gather, before the lock is taken.
+    checkout(w.home(), "dev/second");
+    put(
+        w.home(),
+        "dev/second/package-lock.json",
+        &lock_json(&[("is-odd", "3.0.1")]),
+    );
+    std::fs::write(gate.join("go"), "").unwrap();
+
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
+    // `dev/first` was gathered; `dev/second` appeared after the gather and walked once under lock.
+    assert_eq!(
+        counts,
+        "brew gather=1\nlockfiles gather=1\nlockfiles under_lock=1\n"
+    );
+
+    let deps = rows(
+        &w.store(),
+        "SELECT subject, object FROM assertion
+         WHERE layer = 'live' AND reader = 'lockfiles' AND predicate = 'has_version'
+         ORDER BY subject",
+    );
+    assert_eq!(
+        deps,
+        [
+            "component:checkout:machine:mac/dev/first/npm/left-pad|1.3.0",
+            "component:checkout:machine:mac/dev/second/npm/is-odd|3.0.1",
+        ]
+    );
+    let cov = rows(
+        &w.store(),
+        "SELECT scope, completeness FROM coverage
+         WHERE reader = 'lockfiles' AND kind = 'lockfile dependencies'
+         ORDER BY scope",
+    );
+    assert_eq!(
+        cov,
+        [
+            "checkout:machine:mac/dev/first|full",
+            "checkout:machine:mac/dev/second|full",
+        ]
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_gathered_walk_for_a_checkout_removed_before_the_apply_writes_nothing_for_it() {
+    let w = Watch::new("lockfiles-removed-after-gather");
+    let vanishing = checkout(w.home(), "dev/vanishing");
+    put(
+        w.home(),
+        "dev/vanishing/package-lock.json",
+        &lock_json(&[("left-pad", "1.3.0")]),
+    );
+    checkout(w.home(), "dev/kept");
+    put(
+        w.home(),
+        "dev/kept/package-lock.json",
+        &lock_json(&[("is-odd", "3.0.1")]),
+    );
+    let brew = put(w.home(), "empty-brew.json", r#"{"formulae":[],"casks":[]}"#);
+    let curl = script(&w.home().join("quick-curl"), "exit 6");
+    let absent = w.home().join("absent");
+    let gate = w.home().join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let _open = OpenOnDrop(gate.clone());
+
+    let child = immunity_run_curl(w.home(), &w.store(), &curl)
+        .arg("--brew-input")
+        .arg(&brew)
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--tailscale")
+        .arg(&absent)
+        .arg("--system-root")
+        .arg(&w.sys)
+        .arg("--test-gate")
+        .arg(format!("after-gather={}", gate.display()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    wait_for_gate(&gate, "after-gather");
+    std::fs::remove_dir_all(&vanishing).unwrap();
+    std::fs::write(gate.join("go"), "").unwrap();
+
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
+    assert_eq!(counts, "brew gather=1\nlockfiles gather=2\n");
+
+    assert!(
+        rows(
+            &w.store(),
+            "SELECT subject FROM assertion WHERE scope LIKE '%vanishing%' OR subject LIKE '%vanishing%'"
+        )
+        .is_empty(),
+        "no assertion may be written for a checkout removed before the apply"
+    );
+    assert!(
+        rows(
+            &w.store(),
+            "SELECT scope FROM coverage WHERE scope LIKE '%vanishing%'"
+        )
+        .is_empty(),
+        "no coverage may be written for a checkout removed before the apply"
+    );
+    assert_eq!(
+        rows(
+            &w.store(),
+            "SELECT subject, object FROM assertion
+             WHERE layer = 'live' AND reader = 'lockfiles' AND predicate = 'has_version'"
+        ),
+        ["component:checkout:machine:mac/dev/kept/npm/is-odd|3.0.1"]
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_held_lockfile_absent_at_the_gather_and_back_before_the_apply_is_read_in_full_under_the_lock() {
+    let setup = |tag: &str| {
+        let w = Watch::new(tag);
+        checkout(w.home(), "dev/shop");
+        osv_npm(w.home(), &["GHSA-fv66-9v8q-g76r"]);
+        std::fs::write(
+            w.home().join("no-catalogue"),
+            kev(&[kev_entry(
+                "CVE-2025-55182",
+                "Meta",
+                "React Server Components",
+                "2025-12-05",
+            )]),
+        )
+        .unwrap();
+        lock_deps(&w, &[("react-server-dom-webpack", "19.0.0")]);
+        w.run();
+        w
+    };
+    let w = setup("lockfiles-absent-then-back");
+    let finding_before = rows(
+        &w.store(),
+        "SELECT rule, state FROM finding WHERE rule = 'lockfiles.exploited-vulnerability'",
+    );
+    assert_eq!(finding_before, ["lockfiles.exploited-vulnerability|open"]);
+
+    let lockfile = w.home().join("dev/shop/package-lock.json");
+    let saved = w.home().join("saved-package-lock.json");
+    std::fs::rename(&lockfile, &saved).unwrap();
+
+    let brew = put(w.home(), "empty-brew.json", r#"{"formulae":[],"casks":[]}"#);
+    let absent = w.home().join("absent");
+    let gate = w.home().join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let _open = OpenOnDrop(gate.clone());
+
+    let child = immunity_run(w.home(), &w.store())
+        .arg("--brew-input")
+        .arg(&brew)
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--system-root")
+        .arg(&w.sys)
+        .arg("--test-gate")
+        .arg(format!("after-gather={}", gate.display()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    wait_for_gate(&gate, "after-gather");
+    // Put the lockfile back before the lock is taken.
+    std::fs::rename(&saved, &lockfile).unwrap();
+    std::fs::write(gate.join("go"), "").unwrap();
+
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
+    // Gathered walk missed the held lockfile, so `read_lockfiles` walked it once under the lock.
+    assert_eq!(
+        counts,
+        "brew gather=1\nlockfiles gather=1\nlockfiles under_lock=1\n"
+    );
+
+    // Compare against an ungated check on the same project (where the lockfile stayed in place).
+    let u = setup("lockfiles-absent-then-back-ungated");
+    let u_brew = put(u.home(), "empty-brew.json", r#"{"formulae":[],"casks":[]}"#);
+    let u_absent = u.home().join("absent");
+    ok(immunity_run(u.home(), &u.store())
+        .arg("--brew-input")
+        .arg(&u_brew)
+        .arg("--servers-input")
+        .arg(&u_absent)
+        .arg("--system-root")
+        .arg(&u.sys));
+
+    let facts = |store: &Path| {
+        rows(
+            store,
+            "SELECT layer, subject, predicate, object, reader, scope, kind, basis
+             FROM assertion WHERE reader IN ('checkouts', 'lockfiles')
+             ORDER BY reader, scope, subject, predicate, object",
+        )
+    };
+    let cov = |store: &Path| {
+        rows(
+            store,
+            "SELECT completeness, COALESCE(cause, ''), COALESCE(reason, '') FROM coverage
+             WHERE reader = 'lockfiles' AND scope = 'checkout:machine:mac/dev/shop'
+             ORDER BY id DESC LIMIT 1",
+        )
+    };
+    let unchanged = |store: &Path| {
+        rows(
+            store,
+            "SELECT path, sha256 FROM coverage_file ORDER BY path",
+        )
+    };
+    let findings = |store: &Path| {
+        rows(
+            store,
+            "SELECT rule, state FROM finding WHERE rule = 'lockfiles.exploited-vulnerability'",
+        )
+    };
+    assert_eq!(cov(&w.store()), ["full||"]);
+    assert_eq!(cov(&w.store()), cov(&u.store()));
+    assert_eq!(facts(&w.store()), facts(&u.store()));
+    assert_eq!(unchanged(&w.store()), unchanged(&u.store()));
+    assert_eq!(
+        findings(&w.store()),
+        ["lockfiles.exploited-vulnerability|open"]
+    );
+    assert_eq!(findings(&w.store()), findings(&u.store()));
+    let deps = rows(
+        &w.store(),
+        "SELECT subject, predicate, object FROM assertion
+         WHERE layer = 'live' AND reader = 'lockfiles' AND scope = 'checkout:machine:mac/dev/shop'
+         ORDER BY subject, predicate, object",
+    );
+    assert!(
+        deps.iter()
+            .any(|r| r == "checkout:machine:mac/dev/shop|has_lockfile|package-lock.json"),
+        "held has_lockfile must stay live: {deps:?}"
+    );
+    assert!(
+        deps.iter()
+            .any(|r| r.contains("react-server-dom-webpack|has_version|19.0.0")),
+        "held dependencies must stay live: {deps:?}"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_held_lockfile_absent_at_the_gather_and_still_absent_is_retracted() {
+    let w = Watch::new("lockfiles-absent-stays-absent");
+    checkout(w.home(), "dev/shop");
+    osv_npm(w.home(), &["GHSA-fv66-9v8q-g76r"]);
+    std::fs::write(
+        w.home().join("no-catalogue"),
+        kev(&[kev_entry(
+            "CVE-2025-55182",
+            "Meta",
+            "React Server Components",
+            "2025-12-05",
+        )]),
+    )
+    .unwrap();
+    lock_deps(&w, &[("react-server-dom-webpack", "19.0.0")]);
+    w.run();
+
+    assert_eq!(
+        rows(
+            &w.store(),
+            "SELECT rule, state FROM finding WHERE rule = 'lockfiles.exploited-vulnerability'",
+        ),
+        ["lockfiles.exploited-vulnerability|open"]
+    );
+
+    std::fs::remove_file(w.home().join("dev/shop/package-lock.json")).unwrap();
+    let brew = put(w.home(), "empty-brew.json", r#"{"formulae":[],"casks":[]}"#);
+    let absent = w.home().join("absent");
+    let gate = w.home().join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let _open = OpenOnDrop(gate.clone());
+
+    let child = immunity_run(w.home(), &w.store())
+        .arg("--brew-input")
+        .arg(&brew)
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--system-root")
+        .arg(&w.sys)
+        .arg("--test-gate")
+        .arg(format!("after-gather={}", gate.display()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    wait_for_gate(&gate, "after-gather");
+    std::fs::write(gate.join("go"), "").unwrap();
+
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
+    // One walk under the lock is expected here too: the store holds a live `has_lockfile` that
+    // the gathered walk did not list, so the reader drops the gathered walk and walks under lock.
+    assert_eq!(
+        counts,
+        "brew gather=1\nlockfiles gather=1\nlockfiles under_lock=1\n"
+    );
+
+    let latest_cov = rows(
+        &w.store(),
+        "SELECT completeness, COALESCE(reason, '') FROM coverage
+         WHERE reader = 'lockfiles' AND scope = 'checkout:machine:mac/dev/shop'
+         ORDER BY id DESC LIMIT 1",
+    );
+    assert_eq!(
+        latest_cov,
+        ["full|no lockfile this version knows of was found in it"]
+    );
+    assert!(
+        rows(
+            &w.store(),
+            "SELECT subject FROM assertion
+             WHERE layer = 'live' AND reader = 'lockfiles' AND scope = 'checkout:machine:mac/dev/shop'"
+        )
+        .is_empty(),
+        "absent lockfile and its dependencies must be retracted"
+    );
+    assert_eq!(
+        rows(
+            &w.store(),
+            "SELECT rule, state FROM finding WHERE rule = 'lockfiles.exploited-vulnerability'",
+        ),
+        ["lockfiles.exploited-vulnerability|cleared"]
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn indicators_reuses_the_lockfile_walk_and_matches_an_ungated_run() {
+    let indicators = r#"[{"kind": "domain-name:value", "value": "evil.example"}]"#;
+    let setup = |tag: &str, url: &str| {
+        let w = Watch::new(tag);
+        checkout(w.home(), "dev/shop");
+        lock_from(&w, url);
+        // A deeper lockfile exercises the `not_opened` branch of `texts_from_walk`.
+        put(
+            w.home(),
+            "dev/shop/a/b/c/d/e/package-lock.json",
+            r#"{"lockfileVersion": 3, "packages": {}}"#,
+        );
+        std::fs::write(w.store().with_file_name("indicators.json"), indicators).unwrap();
+        let brew = put(w.home(), "empty-brew.json", r#"{"formulae":[],"casks":[]}"#);
+        let curl = script(&w.home().join("quick-curl"), "exit 6");
+        (w, brew, curl)
+    };
+
+    // Part 1: identical indicator assertions, coverage and findings to an ungated run.
+    let (w, brew, curl) = setup(
+        "indicators-reuse-gated",
+        "https://evil.example/left-pad-1.3.0.tgz",
+    );
+    let absent = w.home().join("absent");
+    let gate = w.home().join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let _open = OpenOnDrop(gate.clone());
+    let child = immunity_run_curl(w.home(), &w.store(), &curl)
+        .arg("--brew-input")
+        .arg(&brew)
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--tailscale")
+        .arg(&absent)
+        .arg("--system-root")
+        .arg(&w.sys)
+        .arg("--test-gate")
+        .arg(format!("before-lockfiles-walk={}", gate.display()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_gate(&gate, "before-lockfiles-walk");
+    std::fs::write(gate.join("go"), "").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // With an indicators list present, no walk is made under the lock.
+    let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
+    assert_eq!(counts, "brew gather=1\nlockfiles gather=1\n");
+
+    let (u, u_brew, u_curl) = setup(
+        "indicators-reuse-ungated",
+        "https://evil.example/left-pad-1.3.0.tgz",
+    );
+    let u_absent = u.home().join("absent");
+    ok(immunity_run_curl(u.home(), &u.store(), &u_curl)
+        .arg("--brew-input")
+        .arg(&u_brew)
+        .arg("--servers-input")
+        .arg(&u_absent)
+        .arg("--tailscale")
+        .arg(&u_absent)
+        .arg("--system-root")
+        .arg(&u.sys));
+
+    let ind_facts = |store: &Path| {
+        rows(
+            store,
+            "SELECT layer, subject, predicate, object, scope, kind
+             FROM assertion WHERE reader = 'indicators'
+             ORDER BY subject, predicate, object",
+        )
+    };
+    let ind_cov = |store: &Path| {
+        rows(
+            store,
+            "SELECT scope, kind, completeness, COALESCE(reason, '')
+             FROM coverage WHERE reader = 'indicators'
+             ORDER BY scope, kind",
+        )
+    };
+    let ind_findings = |store: &Path| {
+        rows(
+            store,
+            "SELECT rule, state, about FROM finding WHERE rule LIKE 'indicators.%'
+             ORDER BY rule, about",
+        )
+    };
+    assert_eq!(ind_facts(&w.store()), ind_facts(&u.store()));
+    assert_eq!(ind_cov(&w.store()), ind_cov(&u.store()));
+    assert_eq!(ind_findings(&w.store()), ind_findings(&u.store()));
+    assert!(
+        !ind_facts(&w.store()).is_empty(),
+        "expected an indicator match on package-lock.json"
+    );
+
+    // Part 2: a lockfile added after the gather is not discovered by a second walk in indicators.
+    let (w2, brew2, curl2) = setup(
+        "indicators-no-second-walk",
+        "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz",
+    );
+    let absent2 = w2.home().join("absent");
+    let gate2 = w2.home().join("gate");
+    std::fs::create_dir_all(&gate2).unwrap();
+    let _open2 = OpenOnDrop(gate2.clone());
+    let child2 = immunity_run_curl(w2.home(), &w2.store(), &curl2)
+        .arg("--brew-input")
+        .arg(&brew2)
+        .arg("--servers-input")
+        .arg(&absent2)
+        .arg("--tailscale")
+        .arg(&absent2)
+        .arg("--system-root")
+        .arg(&w2.sys)
+        .arg("--test-gate")
+        .arg(format!("after-gather={}", gate2.display()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_gate(&gate2, "after-gather");
+    // Drop a brand-new lockfile carrying the indicator after the gather walk finished.
+    put(
+        w2.home(),
+        "dev/shop/Cargo.lock",
+        "version = 3\n[[package]]\nname = \"probe\"\nsource = \"https://evil.example/crate\"\n",
+    );
+    std::fs::write(gate2.join("go"), "").unwrap();
+    let out2 = child2.wait_with_output().unwrap();
+    assert!(
+        out2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let counts2 = std::fs::read_to_string(gate2.join("counts")).unwrap();
+    assert_eq!(counts2, "brew gather=1\nlockfiles gather=1\n");
+    assert!(
+        ind_facts(&w2.store()).is_empty(),
+        "indicators must reuse the gathered walk and not walk again to find Cargo.lock"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_gathered_lockfiles_reading_keeps_its_gather_time_not_start_or_commit() {
+    let w = Watch::new("lockfiles-gather-time");
+    checkout(w.home(), "dev/shop");
+    lock_deps(&w, &[("left-pad", "1.3.0")]);
+    // Sleep across a second boundary during download so `T_gather > T_start`.
+    let slow_curl = script(&w.home().join("slow-curl"), "sleep 1.2\nexit 6");
+    let brew = put(w.home(), "empty-brew.json", r#"{"formulae":[],"casks":[]}"#);
+    let absent = w.home().join("absent");
+    let gate = w.home().join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let _open = OpenOnDrop(gate.clone());
+
+    let child = immunity_run_curl(w.home(), &w.store(), &slow_curl)
+        .arg("--brew-input")
+        .arg(&brew)
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--tailscale")
+        .arg(&absent)
+        .arg("--system-root")
+        .arg(&w.sys)
+        .arg("--test-gate")
+        .arg(format!("after-gather={}", gate.display()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    wait_for_gate(&gate, "after-gather");
+    common::next_second();
+    std::fs::write(gate.join("go"), "").unwrap();
+
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let conn = common::open_store(&w.store());
+    let started: i64 = conn
+        .query_row(
+            "SELECT at FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let finished: i64 = conn
+        .query_row(
+            "SELECT at FROM journal WHERE entry = 'run_finished' ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let cov_obs: i64 = conn
+        .query_row(
+            "SELECT observed_at FROM coverage
+             WHERE reader = 'lockfiles' AND scope = 'checkout:machine:mac/dev/shop'
+             ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let assert_obs: Vec<i64> = conn
+        .prepare(
+            "SELECT DISTINCT observed_at FROM assertion
+             WHERE layer = 'live' AND reader = 'lockfiles' AND scope = 'checkout:machine:mac/dev/shop'",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+
+    assert!(
+        started < cov_obs && cov_obs < finished,
+        "expected started ({started}) < lockfiles observed_at ({cov_obs}) < finished ({finished})"
+    );
+    assert_eq!(assert_obs, vec![cov_obs]);
+    let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
+    // Gathered once, with no walk under the lock.
+    assert_eq!(counts, "brew gather=1\nlockfiles gather=1\n");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_held_agent_checkout_below_a_hidden_folder_is_walked_by_the_gather_and_not_under_the_lock() {
+    let a = Agents::new("agent-hidden-gather");
+    let tree = checkout(&a.home, ".hidden-worktrees/proj");
+    put(
+        &tree,
+        "package-lock.json",
+        &lock_json(&[("left-pad", "1.3.0")]),
+    );
+    session(&a.sessions, "s1", &[&tree]);
+    // First run learns `.hidden-worktrees/proj` from the session and holds it in `agent-folders`.
+    a.run();
+    // Remove the session so subsequent checks rely solely on the held `agent-folders` checkout.
+    std::fs::remove_dir_all(&a.sessions).unwrap();
+    std::fs::create_dir_all(&a.sessions).unwrap();
+
+    // Run 2 (absolute HOME): the gather walks the held hidden checkout; no walk under the lock.
+    let gate = a.dir.0.join("gate-abs");
+    std::fs::create_dir_all(&gate).unwrap();
+    ok(a.cmd()
+        .arg("--test-gate")
+        .arg(format!("never={}", gate.display())));
+    assert_eq!(
+        std::fs::read_to_string(gate.join("counts")).unwrap(),
+        "brew gather=1\nlockfiles gather=1\n"
+    );
+    assert_eq!(
+        rows(
+            &a.store(),
+            "SELECT subject, object FROM assertion
+             WHERE layer = 'live' AND reader = 'lockfiles' AND predicate = 'has_version'"
+        ),
+        ["component:checkout:machine:mac/.hidden-worktrees/proj/npm/left-pad|1.3.0"]
+    );
+
+    // Run 3 (relative HOME): exercises `guarded::Real::Failed` fallback identically to
+    // `read_agent_folders`, so the gather still walks it and nothing walks under the lock.
+    let gate_rel = a.dir.0.join("gate-rel");
+    std::fs::create_dir_all(&gate_rel).unwrap();
+    ok(a.cmd()
+        .current_dir(a.home.parent().unwrap())
+        .env("HOME", a.home.file_name().unwrap())
+        .arg("--test-gate")
+        .arg(format!("never={}", gate_rel.display())));
+    assert_eq!(
+        std::fs::read_to_string(gate_rel.join("counts")).unwrap(),
+        "brew gather=1\nlockfiles gather=1\n"
+    );
+    assert_eq!(
+        rows(
+            &a.store(),
+            "SELECT subject, object FROM assertion
+             WHERE layer = 'live' AND reader = 'lockfiles' AND predicate = 'has_version'"
+        ),
+        ["component:checkout:machine:mac/.hidden-worktrees/proj/npm/left-pad|1.3.0"]
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_first_check_walks_an_agent_checkout_below_a_hidden_folder_in_the_gather_and_writes_the_same_as_an_ungated_check()
+ {
+    let a = Agents::new("agent-hidden-first-gather");
+    let tree = checkout(&a.home, ".hidden-worktrees/proj");
+    put(
+        &tree,
+        "package-lock.json",
+        &lock_json(&[("left-pad", "1.3.0")]),
+    );
+    session(&a.sessions, "s1", &[&tree]);
+
+    let gated_store = a.dir.0.join("gated/store.db");
+    let ungated_store = a.dir.0.join("ungated/store.db");
+    assert!(!gated_store.exists());
+    assert!(!ungated_store.exists());
+
+    let gate = a.dir.0.join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    ok(a.cmd_for(&gated_store)
+        .arg("--test-gate")
+        .arg(format!("never={}", gate.display())));
+    assert_eq!(
+        std::fs::read_to_string(gate.join("counts")).unwrap(),
+        "brew gather=1\nlockfiles gather=1\n"
+    );
+
+    ok(&mut a.cmd_for(&ungated_store));
+
+    let facts = |store: &Path| {
+        rows(
+            store,
+            "SELECT layer, subject, predicate, object, reader, scope, kind, basis
+             FROM assertion WHERE reader IN ('checkouts', 'agent-folders', 'lockfiles')
+             ORDER BY reader, scope, subject, predicate, object",
+        )
+    };
+    let cov = |store: &Path| {
+        rows(
+            store,
+            "SELECT reader, scope, kind, completeness, COALESCE(reason, '')
+             FROM coverage WHERE reader IN ('checkouts', 'agent-folders', 'lockfiles')
+             ORDER BY reader, scope, kind",
+        )
+    };
+    let unchanged = |store: &Path| {
+        rows(
+            store,
+            "SELECT path, sha256 FROM coverage_file ORDER BY path",
+        )
+    };
+    let sessions = |store: &Path| {
+        rows(
+            store,
+            "SELECT path, position, digest, folders, unparsed
+             FROM session_file ORDER BY path",
+        )
+    };
+    let manifest = |store: &Path| {
+        let run_id = &rows(
+            store,
+            "SELECT run_id FROM journal WHERE entry = 'run_finished' ORDER BY seq DESC LIMIT 1",
+        )[0];
+        std::fs::read_to_string(
+            store
+                .parent()
+                .unwrap()
+                .join("raw")
+                .join(run_id)
+                .join("lockfiles.txt"),
+        )
+        .unwrap()
+    };
+
+    assert_eq!(
+        rows(
+            &gated_store,
+            "SELECT subject, object FROM assertion
+             WHERE layer = 'live' AND reader = 'lockfiles' AND predicate = 'has_version'"
+        ),
+        ["component:checkout:machine:mac/.hidden-worktrees/proj/npm/left-pad|1.3.0"]
+    );
+    assert_eq!(facts(&gated_store), facts(&ungated_store));
+    assert_eq!(cov(&gated_store), cov(&ungated_store));
+    assert_eq!(unchanged(&gated_store), unchanged(&ungated_store));
+    assert_eq!(sessions(&gated_store), sessions(&ungated_store));
+    assert_eq!(manifest(&gated_store), manifest(&ungated_store));
+}

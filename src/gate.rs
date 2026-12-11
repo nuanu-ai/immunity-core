@@ -7,8 +7,8 @@
 //! polls every file through that descriptor. When the check reaches `<point>`, `Gate::wait`
 //! creates `ready` atomically without following links and without truncating any file already
 //! there (`O_CREAT | O_EXCL | O_NOFOLLOW`), then waits up to a bounded limit for `go` to appear.
-//! The same seam records how many times each gathered source was read before the lock, written
-//! once to `counts` with the same atomic creation flags.
+//! The same seam records how many times each source was read during `gather` or under the lock,
+//! written once to `counts` with the same atomic creation flags.
 
 #[cfg(debug_assertions)]
 mod inner {
@@ -28,7 +28,7 @@ mod inner {
     pub struct Gate {
         point: String,
         dir: OwnedFd,
-        counts: Mutex<BTreeMap<&'static str, usize>>,
+        counts: Mutex<BTreeMap<(&'static str, &'static str), usize>>,
     }
 
     impl Gate {
@@ -84,8 +84,17 @@ mod inner {
 
         /// Records one read of `source` during `gather` (before the run lock is taken).
         pub fn note_gather(&self, source: &'static str) {
+            self.note(source, "gather");
+        }
+
+        /// Records one read of `source` while the run lock is held.
+        pub fn note_under_lock(&self, source: &'static str) {
+            self.note(source, "under_lock");
+        }
+
+        fn note(&self, source: &'static str, when: &'static str) {
             if let Ok(mut counts) = self.counts.lock() {
-                *counts.entry(source).or_default() += 1;
+                *counts.entry((source, when)).or_default() += 1;
             }
         }
 
@@ -99,9 +108,9 @@ mod inner {
                 return;
             }
             let mut body = String::new();
-            for (source, n) in counts.iter() {
+            for ((source, when), n) in counts.iter() {
                 use std::fmt::Write as _;
-                let _ = writeln!(body, "{source} gather={n}");
+                let _ = writeln!(body, "{source} {when}={n}");
             }
             if let Ok(mut file) = create_exclusive_at(self.dir.as_raw_fd(), c"counts") {
                 let _ = file.write_all(body.as_bytes());
@@ -267,17 +276,18 @@ mod tests {
             let gate = Gate::parse(&format!("after-gather={}", dir.display())).unwrap();
             gate.note_gather("brew");
             gate.note_gather("other");
+            gate.note_under_lock("lockfiles");
             gate.write_counts();
             assert_eq!(
                 std::fs::read_to_string(dir.join("counts")).unwrap(),
-                "brew gather=1\nother gather=1\n"
+                "brew gather=1\nlockfiles under_lock=1\nother gather=1\n"
             );
             // A second write must not truncate or overwrite the existing counts file.
             gate.note_gather("brew");
             gate.write_counts();
             assert_eq!(
                 std::fs::read_to_string(dir.join("counts")).unwrap(),
-                "brew gather=1\nother gather=1\n"
+                "brew gather=1\nlockfiles under_lock=1\nother gather=1\n"
             );
         }
 
