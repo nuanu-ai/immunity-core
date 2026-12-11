@@ -135,12 +135,13 @@ def kept:
 # One line of eslogger, read: what is written for it.
 def one: try (fromjson | kept) catch marker;
 # One line of eslogger, read while letting create and rename go: when the event's kind is create
-# or rename, only its kind and top-level numbers (through `whole`) are written; any other kind
-# goes through `kept`, and a line that cannot be read becomes the marker.
+# or rename, it is written as `kept` writes a file event it cannot shape: its kind with nothing
+# in it, the top-level numbers (through `whole`) and the time; any other kind goes through
+# `kept`, and a line that cannot be read becomes the marker.
 def short: try (fromjson | (.event | keys_unsorted[0]) as $kind
   | if $kind == "create" or $kind == "rename" then
       {schema_version: (.schema_version | whole), seq_num: (.seq_num | whole),
-        event: {($kind): {}}}
+        time: (.time | text), event: {($kind): {}}}
     else kept end) catch marker;
 # One line of eslogger, read with its `time` as eslogger gave it, null when the line is the
 # marker.

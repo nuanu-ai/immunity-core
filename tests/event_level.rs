@@ -2708,6 +2708,19 @@ fn short_file(schema: u64, seq: u64, kind: &str) -> String {
     format!(r#"{{"schema_version":{schema},"seq_num":{seq},"event":{{"{kind}":{{}}}}}}"#)
 }
 
+/// A line the filter wrote, without its `time`, to compare with `short_file`.
+fn untimed(line: &str) -> String {
+    let key = r#","time":""#;
+    match line.find(key) {
+        Some(i) => {
+            let rest = &line[i + key.len()..];
+            let end = rest.find('"').expect("a time that ends");
+            format!("{}{}", &line[..i], &rest[end + 1..])
+        }
+        None => line.to_string(),
+    }
+}
+
 #[test]
 fn two_looks_over_half_the_bound_let_create_and_rename_go_as_short_lines_while_keeping_other_kinds_whole()
  {
@@ -2784,13 +2797,21 @@ fn two_looks_over_half_the_bound_let_create_and_rename_go_as_short_lines_while_k
     assert_eq!(got[49], filtered_at(&sent, &[49])[0]);
     assert_eq!(got[50], filtered_at(&sent, &[50])[0]);
     // Indices 51..58: create 52, create 53, create 70, create(sv=2) 71, rename 1, rename 2, rename 0.
-    assert_eq!(got[51], short_file(1, 52, "create"));
-    assert_eq!(got[52], short_file(1, 53, "create"));
-    assert_eq!(got[53], short_file(1, 70, "create"));
-    assert_eq!(got[54], short_file(2, 71, "create"));
-    assert_eq!(got[55], short_file(1, 1, "rename"));
-    assert_eq!(got[56], short_file(1, 2, "rename"));
-    assert_eq!(got[57], short_file(1, 0, "rename"));
+    assert_eq!(untimed(&got[51]), short_file(1, 52, "create"));
+    // The short line carries the line's own time, as the whole line does: the reader dates the
+    // rules' uncertainty by it.
+    let (short, whole): (Value, Value) = (
+        serde_json::from_str(&got[51]).unwrap(),
+        serde_json::from_str(&filtered_at(&sent, &[51])[0]).unwrap(),
+    );
+    assert!(short["time"].is_string(), "{short}");
+    assert_eq!(short["time"], whole["time"]);
+    assert_eq!(untimed(&got[52]), short_file(1, 53, "create"));
+    assert_eq!(untimed(&got[53]), short_file(1, 70, "create"));
+    assert_eq!(untimed(&got[54]), short_file(2, 71, "create"));
+    assert_eq!(untimed(&got[55]), short_file(1, 1, "rename"));
+    assert_eq!(untimed(&got[56]), short_file(1, 2, "rename"));
+    assert_eq!(untimed(&got[57]), short_file(1, 0, "rename"));
     // Indices 58..62: exec, deleteextattr, two gatekeeper_user_override -> all whole.
     for (offset, line) in got[58..62].iter().enumerate() {
         assert_eq!(line, &filtered_at(&sent, &[58 + offset])[0]);
@@ -2802,7 +2823,7 @@ fn two_looks_over_half_the_bound_let_create_and_rename_go_as_short_lines_while_k
     // Index 100 (line 101, fiftieth look): whole. Index 101 (line 102): short.
     assert_eq!(got[100], filtered_at(&sent, &[100])[0]);
     assert!(got[100].contains(r#""destination":"/Users/example/a""#));
-    assert_eq!(got[101], short_file(1, 201, "create"));
+    assert_eq!(untimed(&got[101]), short_file(1, 201, "create"));
 }
 
 #[test]
@@ -2892,7 +2913,7 @@ fn a_look_at_or_under_half_the_bound_turns_letting_go_off() {
     assert_eq!((code, err.as_str()), (Some(0), ""));
     assert_eq!(got.len(), sent.len());
     // After lines 1 and 51 (both over half): line 52 (index 51) is short.
-    assert_eq!(got[51], short_file(1, 52, "create"));
+    assert_eq!(untimed(&got[51]), short_file(1, 52, "create"));
     // Line 101 (index 100) is under half -> turns letting go off; lines 102 and 103 come out whole.
     assert_eq!(got[101], filtered_at(&sent, &[101])[0]);
     assert!(got[101].contains(r#""destination":"/Users/example/a""#));
@@ -2902,7 +2923,7 @@ fn a_look_at_or_under_half_the_bound_turns_letting_go_off() {
     assert_eq!(got[151], filtered_at(&sent, &[151])[0]);
     assert!(got[151].contains(r#""destination":"/Users/example/a""#));
     // Line 201 (index 200) is the second look over half in a row -> line 202 is short again.
-    assert_eq!(got[201], short_file(1, 202, "create"));
+    assert_eq!(untimed(&got[201]), short_file(1, 202, "create"));
 
     // Exact boundary: freeze jq's `now` at 2026-10-04T00:00:30Z (1791072030) with bound = 30
     // (half = 15 exactly). A look at 2026-10-04T00:00:15Z (behind == 15 == half) turns letting go
@@ -2964,14 +2985,14 @@ fn a_look_at_or_under_half_the_bound_turns_letting_go_off() {
         .collect();
     let exact_got = run_frozen("exact-off", &exact_sent);
     assert_eq!(exact_got.len(), exact_sent.len());
-    assert_eq!(exact_got[51], short_file(1, 52, "create"));
+    assert_eq!(untimed(&exact_got[51]), short_file(1, 52, "create"));
     assert_eq!(exact_got[101], filtered_at(&exact_sent, &[101])[0]);
     assert!(exact_got[101].contains(r#""destination":"/Users/example/a""#));
     assert_eq!(exact_got[102], filtered_at(&exact_sent, &[102])[0]);
     assert!(exact_got[102].contains(r#""destination":"/Users/example/b""#));
     assert_eq!(exact_got[151], filtered_at(&exact_sent, &[151])[0]);
     assert!(exact_got[151].contains(r#""destination":"/Users/example/a""#));
-    assert_eq!(exact_got[201], short_file(1, 202, "create"));
+    assert_eq!(untimed(&exact_got[201]), short_file(1, 202, "create"));
 
     let two_at_half: Vec<String> = (1..=60u64).map(|n| create_at(n, &exact_15)).collect();
     let two_got = run_frozen("two-exact-half", &two_at_half);
@@ -3013,9 +3034,9 @@ fn a_null_delay_keeps_the_letting_go_state_it_found() {
     // Line 152 (after 1st over_half + null): still whole.
     assert_eq!(got[151], filtered_at(&sent, &[151])[0]);
     // Line 202 (after 1st over_half + null + 2nd over_half): short!
-    assert_eq!(got[201], short_file(1, 202, "create"));
+    assert_eq!(untimed(&got[201]), short_file(1, 202, "create"));
     // Line 252 (after letting on + null): still short!
-    assert_eq!(got[251], short_file(1, 252, "create"));
+    assert_eq!(untimed(&got[251]), short_file(1, 252, "create"));
     // Line 302 (after fresh): back to whole!
     assert_eq!(got[301], filtered_at(&sent, &[301])[0]);
 }
@@ -3052,9 +3073,9 @@ fn two_looks_over_the_whole_bound_still_write_the_looked_at_line_and_end_in_sile
     assert_eq!(got[1], filtered_at(&sent, &[1])[0]);
     assert!(got[1].contains(r#""destination":"/Users/example/a""#));
     assert_eq!(got[50], filtered_at(&sent, &[50])[0]);
-    assert_eq!(got[51], short_file(1, 52, "create"));
+    assert_eq!(untimed(&got[51]), short_file(1, 52, "create"));
     assert_eq!(got[100], filtered_at(&sent, &[100])[0]);
-    assert_eq!(got[101], short_file(1, 102, "create"));
+    assert_eq!(untimed(&got[101]), short_file(1, 102, "create"));
     assert_eq!(got[150], filtered_at(&sent, &[150])[0]);
 }
 
@@ -3189,16 +3210,19 @@ fn letting_go_follows_the_parsed_kind_and_top_level_numbers_and_marks_cut_short_
     assert!(!got[51].contains("DECOY_CREATE"), "{}", got[51]);
     assert!(!got[51].contains("INVENTED_SECRET"), "{}", got[51]);
     // Create and rename with exec marker in paths came out short with their real numbers.
-    assert_eq!(got[52], short_file(1, 60, "create"));
-    assert_eq!(got[53], short_file(1, 61, "rename"));
+    assert_eq!(untimed(&got[52]), short_file(1, 60, "create"));
+    assert_eq!(untimed(&got[53]), short_file(1, 61, "rename"));
     // Nested seq_num / schema_version inside event.create ignored in favour of top-level numbers.
-    assert_eq!(got[54], short_file(1, 62, "create"));
+    assert_eq!(untimed(&got[54]), short_file(1, 62, "create"));
     // 2^53 - 1 kept intact.
-    assert_eq!(got[55], short_file(1, 9_007_199_254_740_991, "create"));
+    assert_eq!(
+        untimed(&got[55]),
+        short_file(1, 9_007_199_254_740_991, "create")
+    );
     // Bad top-level seq_num -> short line with seq_num null, matching the normal path.
     for (offset, line) in got[bad_seq_start..bad_seq_end].iter().enumerate() {
         assert_eq!(
-            line,
+            untimed(line),
             r#"{"schema_version":1,"seq_num":null,"event":{"create":{}}}"#
         );
         let normal: Value =
@@ -3209,8 +3233,8 @@ fn letting_go_follows_the_parsed_kind_and_top_level_numbers_and_marks_cut_short_
     for (offset, line) in got[bad_sv_start..bad_sv_end].iter().enumerate() {
         let seq = if offset == 0 { 73 } else { 74 };
         assert_eq!(
-            line,
-            &format!(r#"{{"schema_version":null,"seq_num":{seq},"event":{{"create":{{}}}}}}"#)
+            untimed(line),
+            format!(r#"{{"schema_version":null,"seq_num":{seq},"event":{{"create":{{}}}}}}"#)
         );
         let normal: Value =
             serde_json::from_str(&filtered_at(&sent, &[bad_sv_start + offset])[0]).unwrap();
@@ -3239,9 +3263,9 @@ fn short_lines_from_letting_go_count_as_unreadable_file_events_with_gaps_and_ope
     let (code, err, filter_out) = filter_lines_status(&dir, "gen", &filter_in);
     assert_eq!((code, err.as_str()), (Some(0), ""));
     let short_creates = &filter_out[51..54];
-    assert_eq!(short_creates[0], short_file(1, 5, "create"));
-    assert_eq!(short_creates[1], short_file(1, 6, "create"));
-    assert_eq!(short_creates[2], short_file(1, 7, "create"));
+    assert_eq!(untimed(&short_creates[0]), short_file(1, 5, "create"));
+    assert_eq!(untimed(&short_creates[1]), short_file(1, 6, "create"));
+    assert_eq!(untimed(&short_creates[2]), short_file(1, 7, "create"));
 
     let file = "exec-20261004T000013-20261004T000000.jsonl";
     let rules_note = "Over the last day some file events were lost, could not be read or were deleted before they were read, so the rules judged only those that were read.";
