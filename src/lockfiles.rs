@@ -50,9 +50,6 @@ pub const BASIS: &str = "declared";
 /// The note of a full reading of a checkout in which no lockfile this version knows was found:
 /// it was opened, and there was nothing to read. A checkout with no reading was never opened.
 pub const NONE_FOUND_NOTE: &str = "no lockfile this version knows of was found in it";
-/// The reason of a `none` reading when a lockfile the store holds was absent at the gather and
-/// is present again, or could not be looked at, under the lock.
-pub const CHANGED_DURING_CHECK: &str = "the lockfiles changed while the check ran";
 /// What this build has no reader for among lockfiles, in its own words: a kind, by name.
 pub const LOCKFILE_KIND: &str = "lockfile kind";
 
@@ -310,6 +307,11 @@ impl Walk {
     /// Whether the walk found a lockfile at `rel` (relative to the checkout).
     pub fn has_lockfile(&self, rel: &str) -> bool {
         self.lockfiles.iter().any(|(p, ..)| p == rel)
+    }
+
+    /// Number of entries this walk holds in memory (lockfiles, listed, aside and unread).
+    pub fn entries(&self) -> usize {
+        self.lockfiles.len() + self.listed.len() + self.aside.len() + self.unread.len()
     }
 
     fn look(&self, prefix: &str, say: Say) -> Look {
