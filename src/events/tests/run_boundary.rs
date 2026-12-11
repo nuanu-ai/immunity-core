@@ -934,7 +934,7 @@ fn a_dropped_batch_leaves_the_held_run_where_the_store_has_it() {
         assert_eq!(stored_run(&conn), Some(run0));
 
         std::fs::remove_file(root.join(PLIST)).unwrap();
-        std::fs::remove_dir_all(root.join(LOG)).unwrap();
+        std::fs::remove_dir_all(root.join(LOG).parent().unwrap()).unwrap();
         reading(&mut conn, &root, NOW - 200);
         assert_eq!(stored_run(&conn), None);
 

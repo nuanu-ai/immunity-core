@@ -1058,10 +1058,10 @@ fn a_loss_in_a_row_of_counts_stays_in_the_last_day_until_a_day_after_it_was_read
     assert_eq!(l.last_day.lost, 2);
 }
 
-/// Takes the collector away from `root`, its launch daemon and its log, as an uninstall does.
+/// Takes the collector away from `root`, its launch daemon and its folder, as an uninstall does.
 fn uninstall(root: &Path) {
     std::fs::remove_file(root.join(PLIST)).unwrap();
-    std::fs::remove_dir_all(root.join(LOG)).unwrap();
+    std::fs::remove_dir_all(root.join(LOG).parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -1333,9 +1333,10 @@ fn a_readers_match_count_excludes_rows_not_judged_tracks_dropped_files_and_reset
 
 #[test]
 fn a_kept_log_folder_that_cannot_be_listed_fails_the_reading_and_keeps_recorded_rows() {
-    // When the collector is stopped with its log folder kept and that folder cannot be listed (or
-    // opened), the reading fails with its reason and leaves every recorded file and match row
-    // intact; restoring permissions recovers to `not_installed` with those rows still there.
+    // When the collector is stopped with its folder kept and `log` cannot be listed (or opened, or
+    // is missing inside the kept `event-level` folder), the reading fails with its reason and
+    // leaves every recorded file, match row and sequence number intact; restoring recovers to
+    // `not_installed` with those rows still there.
     use std::os::unix::fs::PermissionsExt;
 
     let root = installed("steps-keep-log-unlistable");
@@ -1344,6 +1345,7 @@ fn a_kept_log_folder_that_cannot_be_listed_fails_the_reading_and_keeps_recorded_
     reading(&mut conn, &root, NOW - 100);
     let before_files = rows(&conn, "SELECT name, offset FROM event_file ORDER BY name");
     let before_record = record(&conn);
+    let before_numbering = rows(&conn, "SELECT last_seq, last_run FROM event_level");
     assert!(!before_record.is_empty());
 
     std::fs::remove_file(root.join(PLIST)).unwrap();
@@ -1384,6 +1386,30 @@ fn a_kept_log_folder_that_cannot_be_listed_fails_the_reading_and_keeps_recorded_
         );
         assert_eq!(record(&conn), before_record, "mode {mode:o}");
     }
+
+    // A kept `event-level` folder whose `log` folder is missing is a failed reading too.
+    let aside = log_dir.with_file_name("log.aside");
+    std::fs::rename(&log_dir, &aside).unwrap();
+    let missing = reading(&mut conn, &root, NOW + 5);
+    let missing_source = source_now(&conn, &root, NOW + 5).unwrap();
+    std::fs::rename(&aside, &log_dir).unwrap();
+    assert_eq!(missing.state, FAILED);
+    assert!(
+        missing
+            .failed
+            .as_deref()
+            .is_some_and(|w| w.contains("the event level's log:"))
+    );
+    assert!(matches!(missing_source, Source::Failed(_)));
+    assert_eq!(
+        rows(&conn, "SELECT name, offset FROM event_file ORDER BY name"),
+        before_files
+    );
+    assert_eq!(record(&conn), before_record);
+    assert_eq!(
+        rows(&conn, "SELECT last_seq, last_run FROM event_level"),
+        before_numbering
+    );
 
     let recovered = reading(&mut conn, &root, NOW + 10);
     assert_eq!(recovered.state, NOT_INSTALLED);
@@ -1523,4 +1549,13 @@ fn a_matching_line_appended_before_stop_is_read_while_stopped_and_evaluator_is_n
     assert!(!done.evaluated.as_ref().unwrap().gone);
     assert!(done.matches.len() > mid.matches.len());
     assert!(done.matches.iter().all(|m| m.event.is_some()));
+    // The level's reading names the cause as it is, not installed, and never a silent collector.
+    let reason: String = conn
+        .query_row(
+            "SELECT reason FROM coverage WHERE reader = 'events' AND kind = 'program starts on this Mac, from Apple''s eslogger'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(reason, "the event level is not installed");
 }

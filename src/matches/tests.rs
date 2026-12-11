@@ -563,7 +563,7 @@ fn the_queue_hands_over_a_rule_that_reads_what_its_lines_do_not_give_as_judging_
         "{:?}",
         answer.unevaluated
     );
-    std::fs::remove_dir_all(root.join(events::LOG)).unwrap();
+    std::fs::remove_dir_all(root.join(events::LOG).parent().unwrap()).unwrap();
     core();
     let answer = read_with(&rules, &args, NOW).ok().unwrap();
     assert!(answer.not_judged.is_empty(), "{:?}", answer.not_judged);

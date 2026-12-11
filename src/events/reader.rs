@@ -29,7 +29,7 @@ pub(super) enum Found {
     /// No look has been made yet.
     #[default]
     NotLooked,
-    /// Neither the launch daemon nor the log folder is on disk.
+    /// Neither the launch daemon nor the event level's folder is on disk.
     NotInstalled,
     /// The source is there and could not be read, with why and the system's error number when it
     /// gave one; nothing is taken as read.
@@ -347,8 +347,9 @@ impl Reader {
         let opened = match open(&self.root, Some((&mut self.left, &mut self.batch))) {
             Ok(opened) => opened,
             Err(None) => {
-                // Neither the launch daemon nor the log folder is on disk (as after `uninstall`
-                // without arguments): let go of every file held, never charged as deleted unread.
+                // Neither the launch daemon nor the event level's folder is on disk (as after
+                // `uninstall` without arguments): let go of every file held, never charged as
+                // deleted unread.
                 self.settle(&[], false);
                 self.found = Found::NotInstalled;
                 self.installed_at = None;
@@ -1167,8 +1168,8 @@ pub(super) struct Opened {
 
 /// Looks at the source without reading a line, taking in the root side's notes of deletions into
 /// `taken`, a reader's frontier and batch, when given (`removed`). `Err(None)` is neither a launch
-/// daemon nor a log folder on disk; `Err` with a reason is a source that is there and cannot be
-/// read.
+/// daemon nor the event level's folder on disk; `Err` with a reason is a source that is there and
+/// cannot be read (including a kept `event-level` folder whose `log` folder is missing).
 pub(super) fn open(
     root: &Path,
     taken: Option<(&mut Left, &mut Batch)>,
@@ -1201,7 +1202,16 @@ pub(super) fn open(
     };
     let (files, foreign) = match list(&dir) {
         Ok(listed) => listed,
-        Err(e) if daemon.is_none() && e.kind() == std::io::ErrorKind::NotFound => {
+        Err(e)
+            if daemon.is_none()
+                && e.kind() == std::io::ErrorKind::NotFound
+                && dir.parent().is_some_and(|p| {
+                    matches!(
+                        std::fs::symlink_metadata(p),
+                        Err(pe) if pe.kind() == std::io::ErrorKind::NotFound
+                    )
+                }) =>
+        {
             return Err(None);
         }
         Err(e) => {

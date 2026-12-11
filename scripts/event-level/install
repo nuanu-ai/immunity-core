@@ -85,8 +85,7 @@ fail() {
 
 # BEGIN the arguments
 # The cap of the log is set here and nowhere else: written in bytes into the tidy job's launch
-# daemon, which belongs to root, and read back from there (or from root-owned $LIB/cap while the
-# collector is stopped with `uninstall --keep-log`). No file or setting a program
+# daemon, which belongs to root, and read back from there. No file or setting a program
 # running as the user can change sets it: a cap such a program could shrink would let it empty
 # the log, and that is quieting. It is given as a whole number of GiB, at least 1. The ceiling
 # is for the shell's arithmetic, which is 64 bits wide: above 8589934591 GiB the bytes would
@@ -97,7 +96,7 @@ CEILING_GIB=1048576
 usage() {
     echo "usage: sudo /bin/sh $here/install [--log-gib <n>] [--reader <uid>]"
     echo "  --log-gib <n>  the most the log holds, in whole GiB from 1 to $CEILING_GIB;"
-    echo "                 without it, the cap of the collector installed or stopped here, or 2 GiB"
+    echo "                 without it, the cap of the collector installed here, or 2 GiB"
     echo "  --reader <uid> the account that may read the log, by its uid, from $FIRST_UID to"
     echo "                 $LAST_UID; without it, the account that ran sudo"
 }
@@ -116,9 +115,9 @@ bytes_ok() {
     esac
     [ "${#1}" -le 16 ] && [ "$1" -ge "$GIB" ] && [ "$1" -le $((CEILING_GIB * GIB)) ]
 }
-# The cap to install and where it came from, "<bytes> <given|kept|saved|default>", from the GiB
-# given (or nothing), the tidy job's launch daemon installed now, the one to install whose cap is
-# the default, and optionally the cap note written by `uninstall --keep-log`.
+# The cap to install and where it came from, "<bytes> <given|kept|default>", from the GiB
+# given (or nothing), the tidy job's launch daemon installed now, and the one to install,
+# whose cap is the default.
 cap_of() {
     if [ -n "$1" ]; then
         echo "$(($1 * GIB)) given"
@@ -128,16 +127,6 @@ cap_of() {
     if bytes_ok "$kept"; then
         echo "$kept kept"
         return
-    fi
-    if [ -n "${4:-}" ] && [ -f "$4" ] && [ ! -L "$4" ]; then
-        saved=
-        extra=
-        if { IFS= read -r saved || [ -n "$saved" ]; } && ! { IFS= read -r extra || [ -n "$extra" ]; }; then
-            if bytes_ok "$saved"; then
-                echo "$saved saved"
-                return
-            fi
-        fi <"$4" 2>/dev/null
     fi
     default=$(/usr/bin/plutil -extract ProgramArguments.3 raw -o - "$3") && bytes_ok "$default" ||
         return 1
@@ -390,21 +379,17 @@ done
 if [ -e "$TOP" ] || [ -L "$TOP" ]; then
     root_only "$TOP" || fail "$TOP exists and can be changed by an account other than root"
 fi
-if [ -e "$LIB" ] || [ -L "$LIB" ]; then
-    root_only "$LIB" || fail "$LIB exists and can be changed by an account other than root"
-fi
 
-# The cap: given, or the one the collector installed here holds, or the note left by
-# `uninstall --keep-log`, or the default; installing again never shrinks the log by itself.
+# The cap: given, or the one the collector installed here holds, or the default; installing
+# again never shrinks the log by itself.
 ESLOGGER="$DAEMONS/ai.nuanu.immunity.core.eslogger.plist"
 TIDY="$DAEMONS/ai.nuanu.immunity.core.event-tidy.plist"
-capped=$(cap_of "$given" "$TIDY" "$here/ai.nuanu.immunity.core.event-tidy.plist" "$LIB/cap") ||
+capped=$(cap_of "$given" "$TIDY" "$here/ai.nuanu.immunity.core.event-tidy.plist") ||
     fail "$here/ai.nuanu.immunity.core.event-tidy.plist does not give the log a cap"
 cap=${capped% *}
 case ${capped#* } in
 given) from="given with --log-gib" ;;
 kept) from="kept from the collector installed here" ;;
-saved) from="kept from the stopped collector" ;;
 *) from="the default" ;;
 esac
 capw=$(cap_words "$cap")
@@ -556,8 +541,6 @@ step /usr/sbin/chown root:wheel "$LIB/collects"
 step /bin/chmod 644 "$LIB/collects"
 # A record an earlier install wrote of what its filter kept: lines say it now.
 step /bin/rm -f "$LIB/keeps"
-# A cap note `uninstall --keep-log` left: the tidy job's launch daemon holds the cap now.
-step /bin/rm -f "$LIB/cap"
 # How much eslogger had said before this install starts it: only what it says after counts.
 errsize=$(/usr/bin/stat -f %z "$LOG/eslogger.err" 2>/dev/null) || errsize=0
 for l in $LABELS; do
