@@ -103,7 +103,7 @@ In text mode, errors print to standard error with nothing on standard output: `e
 
 ## The contract
 
-Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.61.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
+Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.61.1`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
 
 Every contract command answers with one message in one of three forms: binary protobuf (`--proto`), one line of Immunity Core's serde JSON (`--json`), or human text rendered from that message alone (neither flag). Programs should always pass `--proto` or `--json`; passing both fails with JSON `Failure`, and `immunity verdict` refuses calls without either.
 
@@ -128,7 +128,7 @@ Check the exit code before decoding. On failure, commands print `Failure` (`comm
 Every field of `Status`, `Headline`, and `Condition` is documented in `contract/immunity/v1/status.proto`. Cross-field rules for callers:
 
 - Derive overall state from `headline` and `conditions`, showing calm only for `calm`, and prompt the user only for open findings or standing `conditions` that carry a `recovery` word (`check_now`, `turn_on`, `grant_access`, `turn_on_events`, `follow_advice`).
-- Age any cached `Status` locally once `fresh_for_seconds` (7200) have elapsed since `this_mac.checked_at`.
+- Take freshness from `this_mac.fresh` of a `Status` asked now. A cached `Status` is never calm once `fresh_for_seconds` (7200) have elapsed since `this_mac.checked_at`, and it can stop being fresh earlier by the length of its check, because a check is aged from its start: ask again before showing calm from a cached answer.
 - `check_stage` and `last_run.stopped_in` read `feeds/check-<run id>.lock`; `stopped_in` is checked only after seeing that lock free and re-reading the store, and reflects the last noted stage (a check waiting for the store after downloads still shows `downloading`).
 - `watched.kinds[].fresh` includes runs narrowed with `--checkouts-root`; treat a kind as empty only when `coverage` is `full` and `fresh` is true.
 - A failed download of CISA KEV or OSV data raises no `not_covered` cause while prior data stays current (2 hours for crates.io and CISA KEV, 26 hours for npm and PyPI); `threats` and `vulnerability_data` still report the failure.

@@ -1671,6 +1671,8 @@ fn reader_args(args: &WatchArgs) -> crate::Args {
         system_root: args.system_root.clone(),
         indicators: None,
         form: crate::answer::Form::Text,
+        #[cfg(debug_assertions)]
+        test_gate: None,
     }
 }
 
@@ -2834,6 +2836,8 @@ mod tests {
             system_root: sys.clone(),
             indicators: None,
             form: crate::answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         })
         .unwrap();
         let w = WatchArgs {
@@ -3090,6 +3094,8 @@ mod tests {
             system_root: w.system_root.clone(),
             indicators: None,
             form: crate::answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         })
         .unwrap();
         let snapshot = || -> Vec<(String, String, String, String, Option<i32>)> {

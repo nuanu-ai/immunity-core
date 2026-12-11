@@ -1069,3 +1069,242 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
     let text_full = crate::lists::rules(&full_msg, false, &crate::screen::Screen::pipe());
     assert!(!text_full.contains("not recorded here"), "{text_full}");
 }
+
+#[test]
+fn check_note_says_the_store_is_held_only_between_taking_it_and_the_end_and_reads_old_notes_by_the_old_rule()
+ {
+    use crate::contract::v1::CheckStage as S;
+    let dir = crate::common::Scratch::new("status-check-note");
+    let store = dir.join("store.db");
+    let conn = store::open_or_make(&store).unwrap();
+    let feeds = dir.join(crate::osv::FOLDER);
+    std::fs::create_dir_all(&feeds).unwrap();
+
+    // No check started yet: store is not held.
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+
+    // New check: store is not held before any stage, during downloading, or while packages gathers.
+    store::journal_note(&conn, 1_800_000_000, "run-1", "run_started", "").unwrap();
+    let mut check = crate::osv::lock_check(&dir, "run-1").unwrap();
+    assert!(!crate::osv::check_holds_store(&dir, "run-1"));
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+
+    check.stage(S::Downloading, 1_800_000_001);
+    assert_eq!(
+        crate::osv::check_stage(&dir, "run-1", false),
+        Some((S::Downloading, 1_800_000_001))
+    );
+    assert!(!crate::osv::check_holds_store(&dir, "run-1"));
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+
+    check.stage(S::Packages, 1_800_000_002);
+    assert_eq!(
+        crate::osv::check_stage(&dir, "run-1", false),
+        Some((S::Packages, 1_800_000_002))
+    );
+    assert!(!crate::osv::check_holds_store(&dir, "run-1"));
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+
+    // Once the store is taken, held is true at Packages and stays true across every later stage.
+    check.hold_store();
+    assert_eq!(
+        crate::osv::check_stage(&dir, "run-1", false),
+        Some((S::Packages, 1_800_000_002))
+    );
+    assert!(crate::osv::check_holds_store(&dir, "run-1"));
+    assert!(check_holds_store(&conn, &dir).unwrap());
+
+    for (i, stage) in [
+        S::Projects,
+        S::Lockfiles,
+        S::Places,
+        S::Software,
+        S::Events,
+        S::Saving,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = 1_800_000_003 + i as i64;
+        check.stage(stage, at);
+        assert_eq!(
+            crate::osv::check_stage(&dir, "run-1", false),
+            Some((stage, at))
+        );
+        assert!(crate::osv::check_holds_store(&dir, "run-1"));
+        assert!(check_holds_store(&conn, &dir).unwrap());
+    }
+
+    // At the end, the lock drops while the note stays on disk: held is false again.
+    drop(check);
+    assert_eq!(
+        crate::osv::check_stage(&dir, "run-1", true),
+        Some((S::Saving, 1_800_000_008))
+    );
+    assert!(!crate::osv::check_holds_store(&dir, "run-1"));
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+
+    // A note written by an older build (two lines, no third-line mark) is read by the old rule:
+    // not held during downloading, held at every stage after it, and only while locked.
+    store::journal_note(&conn, 1_800_000_100, "run-2", "run_started", "").unwrap();
+    let file = feeds.join("check-run-2.lock");
+    let lock = std::fs::File::create(&file).unwrap();
+    lock.lock().unwrap();
+    let write = |text: &str| {
+        lock.set_len(0).unwrap();
+        std::os::unix::fs::FileExt::write_all_at(&lock, text.as_bytes(), 0).unwrap();
+    };
+
+    write("1800000100\nCHECK_STAGE_DOWNLOADING");
+    assert_eq!(
+        crate::osv::check_stage(&dir, "run-2", false),
+        Some((S::Downloading, 1_800_000_100))
+    );
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+
+    for (line, expected) in [
+        ("1800000100\nCHECK_STAGE_PACKAGES", S::Packages),
+        ("1800000100\nCHECK_STAGE_PROJECTS", S::Projects),
+    ] {
+        write(line);
+        assert_eq!(
+            crate::osv::check_stage(&dir, "run-2", false),
+            Some((expected, 1_800_000_100))
+        );
+        assert!(check_holds_store(&conn, &dir).unwrap());
+    }
+
+    // With an explicit mark, nothing is inferred from the stage.
+    write("1800000100\nCHECK_STAGE_DOWNLOADING\nstore_held");
+    assert!(check_holds_store(&conn, &dir).unwrap());
+    write("1800000100\nCHECK_STAGE_PROJECTS\nstore_free");
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+
+    // Malformed third lines or unreadable notes are refused and read as not holding the store.
+    for bad in [
+        "1800000100\nCHECK_STAGE_PACKAGES\n",
+        "1800000100\nCHECK_STAGE_PACKAGES\nbogus",
+        "1800000100\nCHECK_STAGE_PACKAGES\nstore_held\nextra",
+    ] {
+        write(bad);
+        assert_eq!(
+            crate::osv::check_stage(&dir, "run-2", false),
+            None,
+            "{bad:?}"
+        );
+        assert!(!check_holds_store(&conn, &dir).unwrap(), "{bad:?}");
+    }
+
+    // Even with a valid old note, once its lock drops it no longer holds the store.
+    write("1800000100\nCHECK_STAGE_PACKAGES");
+    assert!(check_holds_store(&conn, &dir).unwrap());
+    drop(lock);
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+}
+
+#[test]
+fn a_check_whose_start_is_older_than_fresh_for_at_commit_is_not_fresh() {
+    // Freshness ages from when the latest full check started, not when it committed: a check
+    // whose gathers began more than `FRESH_FOR` before `now` is stale even if it just finished,
+    // while `checked_at` still reports when it finished and `stale_reason` says "started at".
+    let dir = crate::common::Scratch::new("status-fresh-from-start");
+    let store = dir.join("store.db");
+    let conn = store::open_or_make(&store).unwrap();
+    let now = 1_900_000_000;
+    let started = now - FRESH_FOR - 1;
+    let finished = now - 1;
+    store::journal_note(&conn, started, "run-1", "run_started", "").unwrap();
+    store::journal_note(&conn, finished, "run-1", "run_finished", "").unwrap();
+
+    let st = state(&conn, &dir, now).unwrap();
+    let msg = message(Some(&conn), Some(&st), false, &store, now).unwrap();
+    let mac = msg.this_mac.as_ref().unwrap();
+    assert_eq!(mac.checked_at, Some(finished));
+    assert!(!mac.fresh);
+    let reason = mac.stale_reason.as_deref().unwrap();
+    assert!(
+        reason.contains("started at") && reason.contains("more than 2 hours before this answer"),
+        "{reason}"
+    );
+    assert!(!reason.contains("finished at"), "{reason}");
+    assert_eq!(msg.headline, crate::contract::v1::Headline::Stale as i32);
+
+    // At the exact `FRESH_FOR` boundary from `started`, it is still fresh.
+    let at_boundary = message(Some(&conn), Some(&st), false, &store, started + FRESH_FOR).unwrap();
+    let mac_b = at_boundary.this_mac.as_ref().unwrap();
+    assert!(mac_b.fresh);
+    assert_eq!(mac_b.stale_reason, None);
+
+    // A finish timestamp ahead of the clock is also never fresh.
+    let ahead_now = finished - crate::store::AHEAD_ALLOWED - 1;
+    let ahead = message(Some(&conn), Some(&st), false, &store, ahead_now).unwrap();
+    let mac_a = ahead.this_mac.as_ref().unwrap();
+    assert!(!mac_a.fresh);
+    assert!(
+        mac_a
+            .stale_reason
+            .as_deref()
+            .unwrap()
+            .contains(crate::store::AHEAD)
+    );
+
+    // When a stale check started and finished in the same second, `stale_reason` still says
+    // "started at", because a check is aged from its start unless the clock was set back.
+    let same = now - FRESH_FOR - 1;
+    let same_dir = crate::common::Scratch::new("status-fresh-same-second");
+    let same_store = same_dir.join("store.db");
+    let same_conn = store::open_or_make(&same_store).unwrap();
+    store::journal_note(&same_conn, same, "run-1", "run_started", "").unwrap();
+    store::journal_note(&same_conn, same, "run-1", "run_finished", "").unwrap();
+    let same_st = state(&same_conn, &same_dir, now).unwrap();
+    let same_msg = message(Some(&same_conn), Some(&same_st), false, &same_store, now).unwrap();
+    let same_reason = same_msg
+        .this_mac
+        .as_ref()
+        .unwrap()
+        .stale_reason
+        .as_deref()
+        .unwrap();
+    assert!(
+        same_reason.contains("started at") && !same_reason.contains("finished at"),
+        "{same_reason}"
+    );
+}
+
+#[test]
+fn a_clock_set_back_during_a_check_does_not_make_it_look_fresh() {
+    // Start 12:00, clock set back, finish 11:31, asked at 13:45: 1h45m after start, but 2h14m
+    // after finish, so the earlier of the two is older than `FRESH_FOR` and the answer is stale.
+    let dir = crate::common::Scratch::new("status-clock-back");
+    let store = dir.join("store.db");
+    let conn = store::open_or_make(&store).unwrap();
+    let started = 1_900_008_000; // 12:00 reference
+    let finished = started - 29 * 60; // 11:31
+    let asked = started + 105 * 60; // 13:45
+    store::journal_note(&conn, started, "run-1", "run_started", "").unwrap();
+    store::journal_note(&conn, finished, "run-1", "run_finished", "").unwrap();
+
+    let st = state(&conn, &dir, asked).unwrap();
+    let msg = message(Some(&conn), Some(&st), false, &store, asked).unwrap();
+    let mac = msg.this_mac.as_ref().unwrap();
+    assert!(!mac.fresh);
+    let reason = mac.stale_reason.as_deref().unwrap();
+    assert!(
+        reason.contains("finished at") && reason.contains("more than 2 hours before this answer"),
+        "{reason}"
+    );
+    assert_eq!(msg.headline, crate::contract::v1::Headline::Stale as i32);
+
+    // Still fresh at the exact `FRESH_FOR` boundary from `finished` (13:31), stale one second later.
+    let boundary = message(Some(&conn), Some(&st), false, &store, finished + FRESH_FOR).unwrap();
+    assert!(boundary.this_mac.as_ref().unwrap().fresh);
+    let past = message(
+        Some(&conn),
+        Some(&st),
+        false,
+        &store,
+        finished + FRESH_FOR + 1,
+    )
+    .unwrap();
+    assert!(!past.this_mac.as_ref().unwrap().fresh);
+}
