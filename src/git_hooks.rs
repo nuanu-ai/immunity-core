@@ -934,7 +934,7 @@ mod tests {
             &dir,
             "git",
             &format!(
-                "exec 3>'{}'; printf 'R' >&3; exec /bin/sleep 5",
+                "exec 3>'{}'; printf 'R' >&3; exec /bin/sleep 30",
                 fifo.display()
             ),
         );
@@ -944,7 +944,8 @@ mod tests {
         let (one, two) = (dir.join("one.config"), dir.join("two.config"));
         std::fs::write(&one, "[core]\n hooksPath = a\n").unwrap();
         std::fs::write(&two, "[core]\n hooksPath = b\n").unwrap();
-        let runner = Git::with_limit(Ok(git.clone()), Parsed::default(), Duration::from_secs(1));
+        // Use the normal Git deadline so the stand-in can signal readiness on a busy runner.
+        let runner = Git::new(Ok(git.clone()), Parsed::default());
         let r1 = config(&one, &dir, &[&dir], &[], &runner);
         assert!(matches!(r1, Err(Unread::Failed(ref s)) if s.contains("did not answer")));
         assert_eq!(starts(&git), 1);

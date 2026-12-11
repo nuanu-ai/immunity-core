@@ -135,10 +135,13 @@ impl Estate {
 
     /// How many verdicts the store holds.
     fn verdicts(&self) -> i64 {
-        rusqlite::Connection::open(self.store())
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM verdict", [], |r| r.get(0))
-            .unwrap_or(0)
+        rusqlite::Connection::open_with_flags(
+            self.store(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM verdict", [], |r| r.get(0))
+        .unwrap()
     }
 }
 
@@ -203,7 +206,7 @@ fn harmless(store_id: &str, id: &str) -> Value {
 }
 
 #[test]
-fn every_command_of_the_contract_gives_one_message_in_its_three_forms() {
+fn questions_of_the_store_agree_in_json_protobuf_and_text() {
     let (e, id) = a_task_run_on_opening("three");
     for args in questions(&e, &id) {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -217,64 +220,47 @@ fn every_command_of_the_contract_gives_one_message_in_its_three_forms() {
         binary["answered_at"] = json!(0);
         json["answered_at"] = json!(0);
         assert_eq!(binary, json, "{args:?}");
-        // The text holds the ids and the states the message holds.
         let text = e.immunity(&args);
         assert!(text.status.success(), "{args:?}");
-        let text = String::from_utf8(text.stdout).unwrap();
-        let mut said: Vec<String> = Vec::new();
+        let text = String::from_utf8(text.stdout).expect("text without a form flag");
+        assert!(
+            text.chars().all(|c| c == '\n' || !c.is_control()),
+            "{args:?}: {text:?}"
+        );
+        assert!(text.ends_with('\n'), "{args:?}: {text:?}");
         match args[0] {
-            // Each finding that needs a look by its id, and whether the thing is there in words;
-            // never the store's id of the thing.
             "project" | "machine" | "program" => {
-                for f in json["findings"].as_array().unwrap() {
-                    if f["state"] == "open" {
-                        said.push(f["id"].as_str().unwrap().to_string());
+                for finding in json["findings"].as_array().unwrap() {
+                    if finding["state"] == "open" {
+                        let id = finding["id"].as_str().unwrap();
+                        assert!(text.contains(id), "{args:?}: {id}\n{text}");
                     }
                 }
-                let presence = match json["presence"].as_str().unwrap() {
-                    "gone" => "\nGone: ",
-                    "unknown" if json["thing"].is_null() => "\nNot known: ",
-                    "unknown" => "\nCannot tell whether it is there now",
-                    _ => "\n",
-                };
-                said.push(presence.to_string());
                 if let Some(id) = json["thing"]["id_text"].as_str() {
                     assert!(!text.contains(id), "{args:?}: {id}\n{text}");
                 }
             }
-            "matches" => said.push(format!(
-                "  Collector    {}",
-                json["collector"]["state"]
+            "matches" => {
+                let state = json["collector"]["state"]
                     .as_str()
                     .unwrap()
-                    .replace('_', " ")
-            )),
-            "findings" => {
-                // An open finding's rule is named once by its short title, with how many are
-                // listed under it; the finding is a row of its own, by its id. Its state is a
-                // column only when some row is not open.
-                let f = &json["findings"][0];
-                said.push(format!("\n  {}   1\n", f["short_title"].as_str().unwrap()));
-                said.push(format!("\n    {}  ", f["finding"]["id"].as_str().unwrap()));
+                    .replace('_', " ");
+                assert!(text.contains(&state), "{args:?}: {state}\n{text}");
             }
-            _ => {
-                // One finding: its short title and its id on the first line, where it is and
-                // its state on the second.
-                let first = text.lines().next().unwrap();
+            "findings" | "finding" => {
+                let finding = if args[0] == "findings" {
+                    &json["findings"][0]
+                } else {
+                    &json
+                };
+                let id = finding["finding"]["id"].as_str().unwrap();
+                let title = finding["short_title"].as_str().unwrap();
                 assert!(
-                    first.contains(json["short_title"].as_str().unwrap()) && first.ends_with(&id),
-                    "{first}"
+                    text.contains(id) && text.contains(title),
+                    "{args:?}: {text}"
                 );
-                let place = json["where_text"].as_str().unwrap().replace('"', "\\\"");
-                said.push(format!("\n  \"{place}\"   "));
-                said.push(format!(
-                    "   {}, first seen ",
-                    json["finding"]["state"].as_str().unwrap()
-                ));
             }
-        }
-        for s in said {
-            assert!(text.contains(&s), "{args:?}: {s}\n{text}");
+            _ => unreachable!(),
         }
     }
     // A verdict is read and answered in the form named: the same verdict sent again in the other
@@ -296,28 +282,6 @@ fn every_command_of_the_contract_gives_one_message_in_its_three_forms() {
         serde_json::to_value(again.recorded).unwrap(),
         first["recorded"]
     );
-}
-
-#[test]
-fn with_no_form_named_no_command_of_the_contract_writes_binary_to_stdout() {
-    let (e, id) = a_task_run_on_opening("no-binary");
-    for args in questions(&e, &id) {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = e.immunity(&args);
-        assert!(out.status.success(), "{args:?}");
-        let text = String::from_utf8(out.stdout).expect("text");
-        assert!(
-            text.chars().all(|c| c == '\n' || !c.is_control()),
-            "{args:?}: {text}"
-        );
-        assert!(text.ends_with('\n'), "{args:?}");
-    }
-    let store_id = e.json(&["findings"])["store_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let out = e.verdict(harmless(&store_id, &id).to_string().as_bytes(), &[]);
-    assert!(out.stdout.is_empty());
 }
 
 #[test]

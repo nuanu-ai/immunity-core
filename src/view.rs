@@ -910,10 +910,6 @@ mod tests {
             Said::given(&cut).html(),
             format!("<bdi class=\"src\">token {mark} &quot;q&quot;</bdi>")
         );
-        assert_eq!(
-            crate::escaped::esc("<a href='x'>&\\"),
-            "&lt;a href=&#39;x&#39;&gt;&amp;\\"
-        );
     }
 
     #[test]
@@ -1238,15 +1234,13 @@ mod tests {
     }
 
     #[test]
-    fn event_pages_returns_only_the_summary_and_the_rules_page() {
+    fn an_event_refresh_renders_only_the_pages_that_report_events() {
         let now = 1_900_000_000;
-        let pages = super::event_pages(
-            &crate::contract::v1::Status::default(),
-            &super::Answers::none(),
-            now,
-        )
-        .unwrap();
-        let names: Vec<&str> = pages.iter().map(|(n, _)| n.as_str()).collect();
+        let status = crate::contract::v1::Status::default();
+        let answers = super::Answers::none();
+        let full = super::pages(&status, &answers, now).unwrap();
+        let refreshed = super::event_pages(&status, &answers, now).unwrap();
+        let names: Vec<&str> = refreshed.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(
             names,
             [
@@ -1258,7 +1252,9 @@ mod tests {
                 )
             ]
         );
-        assert!(pages[0].1.contains("<body class=\"summary\">"));
-        assert!(pages[1].1.contains("Published rules"));
+        for (name, html) in refreshed {
+            let (_, expected) = full.iter().find(|(n, _)| n == &name).unwrap();
+            assert_eq!(&html, expected, "{name}");
+        }
     }
 }

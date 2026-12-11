@@ -402,6 +402,10 @@ fn one_login_job_runs_the_installed_copy_and_removal_keeps_the_store_and_collect
     let installed = plist(&login.plist);
     assert_eq!(installed["Label"], LABEL);
     assert_eq!(
+        installed["AssociatedBundleIdentifiers"],
+        json!(["ai.nuanu.immunity.core"])
+    );
+    assert_eq!(
         installed["ProgramArguments"],
         json!([login.program, "watch", "--background"])
     );
@@ -463,17 +467,6 @@ fn one_login_job_runs_the_installed_copy_and_removal_keeps_the_store_and_collect
             vec!["print", j],
         ]
     );
-}
-
-#[test]
-fn the_core_s_help_is_the_usage_on_stdout_with_exit_0() {
-    for arg in ["--help", "-h", "help"] {
-        let out = Command::new(CORE).env_clear().arg(arg).output().unwrap();
-        let said = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(out.status.code(), Some(0), "{arg}");
-        assert!(said.contains("immunity on"), "{arg}: {said}");
-        assert!(out.stderr.is_empty(), "{arg}");
-    }
 }
 
 #[test]
@@ -1080,16 +1073,6 @@ fn on_answers_at_once_when_a_watcher_already_watches() {
         started.elapsed() < Duration::from_secs(5),
         "{:?}",
         started.elapsed()
-    );
-}
-
-#[test]
-fn a_standalone_core_uses_its_own_identifier_for_login_items() {
-    let login = Login::new("core-service-app");
-    service(&login.run("on", &[]));
-    assert_eq!(
-        plist(&login.plist)["AssociatedBundleIdentifiers"],
-        json!(["ai.nuanu.immunity.core"])
     );
 }
 

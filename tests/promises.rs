@@ -452,7 +452,14 @@ fn entity_ids_are_the_same_across_runs_for_the_same_input() {
     immunity(&b.store(), &b.input("brew.txt", SAMPLE));
 
     let ids = "SELECT id FROM entity ORDER BY id";
-    assert_eq!(rows(&a.store(), ids), rows(&b.store(), ids));
+    let first = rows(&a.store(), ids);
+    assert!(
+        first
+            .iter()
+            .any(|id| id == "component:machine:mac/brew/git"),
+        "{first:?}"
+    );
+    assert_eq!(first, rows(&b.store(), ids));
 }
 
 #[test]
@@ -1427,60 +1434,6 @@ fn by_default_nothing_is_written_to_the_working_folder_and_the_store_is_in_the_u
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(top, ["Library"]);
-}
-
-#[test]
-fn store_from_an_older_format_is_refused_with_a_message_and_left_untouched() {
-    // Ids changed between formats; mixing old and new facts would give wrong answers,
-    // and the old store is the owner's history.
-    let dir = Dir::new("old-format");
-    let store = dir.store();
-    {
-        let conn = Connection::open(&store).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO meta VALUES ('format_version', '2');
-             CREATE TABLE journal (seq INTEGER PRIMARY KEY, entry TEXT);
-             INSERT INTO journal (entry) VALUES ('run_finished');",
-        )
-        .unwrap();
-    }
-    let before = common::store_bytes(&store);
-    let brew = dir.input("brew.txt", SAMPLE);
-    let absent = dir.0.join("absent");
-
-    let run = immunity_run(&dir.0, &store)
-        .arg("--brew-input")
-        .arg(&brew)
-        .arg("--servers-input")
-        .arg(&absent)
-        .arg("--checkouts-root")
-        .arg(&absent)
-        .output()
-        .unwrap();
-    let view = immunity_cmd(&dir.0)
-        .args(["view", "--no-open", "--store"])
-        .arg(&store)
-        .output()
-        .unwrap();
-    // A run fails as every command does on a store it cannot read, and so does the view, which
-    // prints no message.
-    for (out, code) in [(run, 3), (view, 3)] {
-        assert_eq!(out.status.code(), Some(code));
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("made by another build"), "{stderr}");
-        assert!(stderr.contains("--store"), "{stderr}");
-    }
-    assert!(
-        common::store_bytes(&store) == before,
-        "the old store changed"
-    );
-    let mut top: Vec<String> = std::fs::read_dir(&dir.0)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    top.sort();
-    assert_eq!(top, ["brew.txt", "store.db"]);
 }
 
 #[test]

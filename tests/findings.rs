@@ -11,6 +11,8 @@
 
 mod common;
 
+use common::looks;
+
 use immunity_contract::v1;
 use prost::Message;
 use serde_json::{Value, json};
@@ -1400,29 +1402,6 @@ fn every_command_of_the_contract_answers_in_binary_with_proto_and_refuses_two_fo
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert!(v.get("format").is_none(), "{v}");
     }
-}
-
-/// What `needs_a_look` lists, each `LookFinding` read as one object: the finding's reference,
-/// the finding as listed and its words side by side, so a test names a field once.
-fn looks(status: &serde_json::Value) -> serde_json::Value {
-    let items = status["needs_a_look"]["items"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    items
-        .iter()
-        .map(|look| {
-            let mut flat = serde_json::Map::new();
-            for part in [&look["finding"]["finding"], &look["finding"], look] {
-                for (k, v) in part.as_object().into_iter().flatten() {
-                    if k != "finding" {
-                        flat.entry(k.clone()).or_insert_with(|| v.clone());
-                    }
-                }
-            }
-            serde_json::Value::Object(flat)
-        })
-        .collect()
 }
 
 // ---- Startup items and the programs they run. ----

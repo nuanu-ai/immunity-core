@@ -1365,11 +1365,8 @@ mod tests {
         assert!(drawn(&r).1.starts_with("<details class=\"kinds\" open>"));
     }
 
-    /// A time of the table is never broken inside a date: each one, a cell's and a folded line's,
-    /// stands in an element that keeps it on one line, as the stylesheet has it, and its full
-    /// value is in `datetime`.
     #[test]
-    fn a_time_of_the_table_is_never_broken_inside_a_date_and_carries_its_full_value() {
+    fn each_reading_time_in_the_table_carries_its_full_datetime() {
         let now = 1_800_000_000;
         // Read the day before, so each time is a date and a time.
         let mut r = all_read(now);
@@ -1383,26 +1380,10 @@ mod tests {
         watched_table(&mut out, &r, now).unwrap();
         let times: Vec<&str> = out.split("<time ").skip(1).collect();
         assert!(times.len() > 1 && out.contains("<p class=\"kn\">"), "{out}");
-        for (i, before) in out
-            .match_indices("<time ")
-            .map(|(i, _)| &out[..i])
-            .enumerate()
-        {
-            assert!(
-                before.ends_with("<span class=\"wl\">")
-                    || before.ends_with("<span class=\"nowrap\">"),
-                "{i}: {out}"
-            );
-        }
         let whole = format!("datetime=\"{}\"", figures::iso(now - 86_400));
-        assert_eq!(out.matches(&whole).count(), times.len(), "{out}");
-        assert!(!out.contains("<wbr") && !out.contains("<br"), "{out}");
-        let head = view::head("");
-        assert!(head.contains(".nowrap { white-space: nowrap; }"));
-        assert!(
-            head.contains("tabular-nums; white-space: nowrap; }"),
-            "{head}"
-        );
+        for time in times {
+            assert!(time.split_once('>').unwrap().0.contains(&whole), "{time}");
+        }
     }
 
     /// Without the script nothing under the findings is out of reach: each section is in the

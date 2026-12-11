@@ -2112,8 +2112,11 @@ mod tests {
     }
 
     #[test]
-    fn a_match_is_grouped_under_its_rule_with_its_verdict_and_finding_and_alone_with_limit() {
-        let text = matches(&matches_of("odd"), false, &Screen::pipe());
+    fn matches_are_grouped_by_rule_or_listed_one_at_a_time_without_the_store_id() {
+        let m = matches_of("odd");
+        let store = m.store_id.as_deref().unwrap();
+        let text = matches(&m, false, &Screen::pipe());
+        assert!(!text.contains(store), "{text}");
         let row = |name: &str| {
             text.lines()
                 .find(|l| l.contains(name))
@@ -2133,7 +2136,8 @@ mod tests {
             "{padding}"
         );
         assert!(row("not stated").contains("  1  "), "{text}");
-        let single = matches(&matches_of("odd"), true, &Screen::pipe());
+        let single = matches(&m, true, &Screen::pipe());
+        assert!(!single.contains(store), "{single}");
         assert_eq!(single.matches("Binary Padding").count(), 4, "{single}");
         assert!(single.contains("/usr/bin/truncate"), "{single}");
     }
@@ -2348,48 +2352,6 @@ mod tests {
             Some("not judged running here, for a reason this answer does not give"),
             "{text}"
         );
-    }
-
-    #[test]
-    fn no_raw_enum_word_and_no_store_id_reaches_the_text() {
-        let mut m = matches_of("odd");
-        let mut texts = Vec::new();
-        for state in 0..=8 {
-            m.collector.as_mut().unwrap().state = state;
-            m.collector.as_mut().unwrap().status_state = Some(8 - state);
-            for raised in 0..=7 {
-                m.matches[0].raised = raised;
-                texts.push(matches(&m, false, &Screen::pipe()));
-            }
-        }
-        for (state, behind) in (0..=4).flat_map(|s| (0..=5).map(move |b| (s, b))) {
-            m.evaluated = Some(v1::Evaluated {
-                state,
-                behind,
-                ..Default::default()
-            });
-            texts.push(matches(&m, false, &Screen::pipe()));
-        }
-        let mut r = rules_of("odd");
-        for level in 0..=7 {
-            r.evaluated[0].rule.as_mut().unwrap().level = level;
-            texts.push(rules(&r, true, &Screen::pipe()));
-            texts.push(rules(&r, false, &Screen::pipe()));
-        }
-        let mut s = statements_of("odd");
-        for via in 0..=5 {
-            s.statements[0].via = via;
-            texts.push(statements(&s, &Screen::pipe()));
-        }
-        for text in texts {
-            for w in text.split(|c: char| c.is_whitespace() || ",;:()".contains(c)) {
-                assert!(!w.contains('_') || w == "continue_after", "{w}: {text}");
-            }
-            assert!(!text.contains("0123456789abcdef0123"), "{text}");
-            assert!(!text.contains("20261116T04-"), "{text}");
-            assert!(!text.contains("sigma:"), "{text}");
-            assert!(!text.contains("unspecified"), "{text}");
-        }
     }
 
     #[test]

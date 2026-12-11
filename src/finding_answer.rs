@@ -1459,31 +1459,6 @@ mod tests {
     }
 
     #[test]
-    fn whole_matches_the_listed_findings_in_order_and_is_empty_without_asking() {
-        use prost::Message;
-        let (_scratch, conn, now) = sample_store_with_kinds("whole-order");
-        let with = super::list_with(&conn, &[], true, now).unwrap().unwrap();
-        let without = super::list_with(&conn, &[], false, now).unwrap().unwrap();
-        let listed_ids: Vec<&str> = with
-            .findings
-            .iter()
-            .map(|f| f.finding.as_ref().unwrap().id.as_str())
-            .collect();
-        let whole_ids: Vec<&str> = with
-            .whole
-            .iter()
-            .map(|f| f.finding.as_ref().unwrap().id.as_str())
-            .collect();
-        assert_eq!(whole_ids, listed_ids);
-        assert!(without.whole.is_empty());
-        assert_eq!(without.findings, with.findings);
-        assert_eq!(
-            without.encode_to_vec(),
-            super::list(&conn, now).unwrap().encode_to_vec()
-        );
-    }
-
-    #[test]
     fn naming_ids_never_changes_findings_and_fills_whole_in_list_order_with_references_intact() {
         let (_scratch, conn, now) = sample_store_with_kinds("whole-ids");
         let full = super::list_with(&conn, &[], false, now).unwrap().unwrap();

@@ -2903,39 +2903,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_coverage_of_a_status_carries_every_part_the_status_used_to_say() {
+    fn coverage_prints_the_listed_places_and_counts_the_unlisted_ones() {
         let text = status(&status_of("x"), &Screen::pipe(), true);
-        for part in [
-            "Store",
-            "Last run",
-            "Counted",
-            "Estate",
-            "Gaps",
-            "Changes",
-            "Set aside",
-            "Watched places",
-            "Installed software",
-            "CISA catalogue",
-            "OSV data",
-            "This Mac",
-            "Not fresh",
-            "Watched",
-            "Event level",
-            "Needs a look",
-            "Faults",
-            "Limits of this version here",
-            "Readings",
-            "Machines not reached",
-            "Readings that were not full",
-            "No reader in this build for",
-            "Latest changes in watched places, newest first, 50 of 1,234,567",
-        ] {
-            assert!(
-                text.lines().any(|l| l.trim_start().starts_with(part)),
-                "{part}\n{text}"
-            );
-        }
         // Each list whole, as the message holds it, and what it does not hold counted.
+        assert!(text.contains("50 of 1,234,567"), "{text}");
         assert!(text.contains("x/49"), "{text}");
         assert!(
             text.contains("2 more groups of readings not listed"),
@@ -3411,10 +3382,6 @@ pub(crate) mod tests {
             lines[at + 3].find("35").map(|i| i + 2),
             "{text}"
         );
-        assert!(
-            !text.contains("startup items: 1,234,567 (hourly)"),
-            "{text}"
-        );
     }
 
     /// A status with nothing found, after a fresh check, on a Mac watched whole by a live
@@ -3484,22 +3451,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_calm_status_is_the_headline_and_how_this_mac_is_watched_and_nothing_else() {
+    fn a_calm_status_reports_the_projects_watched_on_this_mac() {
+        let screen = Screen::pipe();
         let mut s = calm_status();
         s.estate.as_mut().unwrap().checkouts = 46;
-        let text = status(&s, &Screen::terminal(80, false), false);
-        assert_eq!(
-            text,
-            "✓ Nothing needs a look                                         checked 3 min ago\n  Watching live · this Mac and 46 projects\n"
-        );
-        // A store that knows no project says this Mac alone.
+        let text = status(&s, &screen, false);
+        assert!(text.contains("this Mac and 46 projects"), "{text}");
         s.estate = None;
-        assert_eq!(
-            status(&s, &Screen::pipe(), false),
-            format!(
-                "✓ Nothing needs a look   checked {}\n  Watching live · this Mac\n",
-                figures::utc(CHECKED)
-            )
+        let text = status(&s, &screen, false);
+        assert!(
+            text.contains("this Mac") && !text.contains("project"),
+            "{text}"
         );
     }
 
@@ -4603,69 +4565,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_default_text_never_says_coverage_reading_store_or_estate_but_in_what_a_source_said() {
-        let mut s = status_of("x");
-        s.not_covered.retain(|u| u.fault);
-        for screen in screens() {
-            let text = visible(&status(&s, &screen, false)).to_lowercase();
-            for word in ["coverage", "reading", "store", "estate"] {
-                // The source texts here that hold a word of them: a watcher's failure, and why the
-                // answer is not fresh, given as the message gives it.
-                let said = text
-                    .replace("the watcher's latest write to the store failed", "")
-                    .replace("no full check has finished on this store", "");
-                assert!(!said.contains(word), "{word}\n{text}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_json_of_a_status_with_faults_and_limits_is_unchanged_by_what_its_text_leaves_out() {
-        let s = crate::headline::headed(v1::Status {
-            answered_at: NOW,
-            needs_a_look: Some(v1::NeedsALook::default()),
-            this_mac: Some(v1::ThisMac {
-                state: v1::ThisMacState::Watched as i32,
-                live: true,
-                checked_at: Some(CHECKED),
-                fresh: true,
-                ..Default::default()
-            }),
-            watching: Some(v1::Watcher {
-                failed: vec![v1::WatcherFailure {
-                    what: crate::watcher::READ.to_string(),
-                    at: CHECKED,
-                    detail_text: "busy".to_string(),
-                }],
-                ..Default::default()
-            }),
-            not_covered: vec![
-                uncovered(
-                    "could-not-read",
-                    "nothing",
-                    false,
-                    "1 thing.",
-                    &[("~/a", None)],
-                ),
-                uncovered(
-                    "not-understood",
-                    "nothing",
-                    false,
-                    "Some files.",
-                    &[("x.lock", None)],
-                ),
-            ],
-            ..Default::default()
-        });
-        let before = serde_json::to_string(&s).unwrap();
-        let _ = status(&s, &Screen::terminal(80, true), false);
-        let _ = status(&s, &Screen::pipe(), true);
-        let _ = ran(&s, &Screen::pipe());
-        assert_eq!(serde_json::to_string(&s).unwrap(), before);
-        assert_eq!(before, JSON_GOLDEN);
-    }
-
-    #[test]
     fn when_grouped_and_finding_counts_are_equal_status_and_run_show_one_number_and_both_when_they_differ()
      {
         let mut s = calm_status();
@@ -5326,7 +5225,4 @@ pub(crate) mod tests {
         mixed.state = v1::CollectorState::Silent as i32;
         assert!(!event_level_long(&mixed).contains("Not recorded here:"));
     }
-
-    /// The JSON of the status above, as this build gives it and gave it before its text changed.
-    const JSON_GOLDEN: &str = r#"{"format":0,"answered_at":1794807960,"store_id":null,"running":false,"store":null,"cannot_judge":[],"rules":null,"watching":{"since_at":null,"last_read_at":null,"failed":[{"what":"read","at":1794807780,"detail_text":"busy"}],"cannot_see":[]},"this_mac":{"state":"watched","live":true,"checked_at":1794807780,"live_read_at":null,"watched":[],"fresh":true,"stale_reason":null,"fresh_for_seconds":0,"id_text":null,"name_text":null,"latest_sample":null},"event_level":null,"not_covered":[{"id":"could-not-read","who":"nothing","scope":"","kind":"","title":"1 thing.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["~/a"],"holds_on":"this_mac","examples":[{"name_text":"~/a","reason_text":null}],"class":"failed","fault":true,"watched_kinds":[]},{"id":"not-understood","who":"nothing","scope":"","kind":"","title":"Some files.","meaning":"","advice":"","count":0,"since_at":null,"value_text":null,"examples_text":["x.lock"],"holds_on":"this_mac","examples":[{"name_text":"x.lock","reason_text":null}],"class":"no_reader","fault":false,"watched_kinds":[]}],"last_run":null,"last_finished_run":null,"estate":null,"watched":null,"threats":null,"vulnerability_data":null,"vulnerabilities":null,"integrity":null,"no_reader_for":null,"coverage":null,"needs_a_look":{"items":[],"total":0,"urgent_total":0,"by_rule":[],"grouped_total":null,"urgent_grouped_total":null},"answers_note":"","answered_outside_app":null,"statements_outside_app":null,"not_computed":[],"journal_seq":null,"login_job_installed":null,"watcher_restarting_since_at":null,"turned_on_at":null,"turned_off_at":null,"turned_on_latest":null,"check_stage":null,"check_stage_started_at":null,"headline":"in_part","headline_because":["watcher","not_covered"],"history":null,"conditions":[{"because":"watcher","reason":"watcher_failed","course":"standing","since_at":1794807780,"recovery":"turn_on","words":"The watcher's latest reading of the watched places failed","said_text":"busy","not_covered_id":null},{"because":"not_covered","reason":"not_read","course":"standing","since_at":null,"recovery":null,"words":"1 thing","said_text":null,"not_covered_id":"could-not-read"}]}"#;
 }

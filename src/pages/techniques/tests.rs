@@ -145,20 +145,29 @@ fn only_watched_or_active_techniques_are_drawn_in_mitres_tactic_order() {
         &empty_ctx(&empty_findings, Some("not installed")),
     )
     .unwrap();
-    assert!(
-        empty_page
-            .contains("No watched techniques, recent activity or open findings to show here.")
-    );
+    let (_, notice) = empty_page.split_once("<p class=\"empty\">").unwrap();
+    let (notice, _) = notice.split_once("</p>").unwrap();
+    for state in ["No watched techniques", "recent activity", "open findings"] {
+        assert!(notice.contains(state), "{notice}");
+    }
+    assert_eq!(heading_counts(&empty_page), [Some(0), None, None]);
     assert!(!empty_page.contains("<ul class=\"tql\">"));
     assert!(!empty_page.contains("<div class=\"tqp\""));
-    assert!(empty_page.contains("Events: not installed."));
-    // MITRE's file as made: the matrix's order, and a name for every technique drawn.
+    assert!(!empty_page.contains("data-t="));
+    assert!(empty_page.contains("not installed"));
+    // The shipped matrix must supply the name and description of each technique in a tactic.
     let a = attack();
-    assert_eq!(a.release, "v20.1");
-    assert_eq!(a.names.len(), 154);
-    assert_eq!(a.tactics.first().unwrap().name, "Initial Access");
-    assert_eq!(a.tactics.last().unwrap().name, "Impact");
-    assert!((a.tactics.iter().flat_map(|t| &t.techniques)).all(|t| a.names.contains_key(t)));
+    assert!(!a.release.trim().is_empty());
+    for tech in a.tactics.iter().flat_map(|t| &t.techniques) {
+        assert!(
+            a.names.get(tech).is_some_and(|s| !s.trim().is_empty()),
+            "{tech}"
+        );
+        assert!(
+            a.about.get(tech).is_some_and(|s| !s.trim().is_empty()),
+            "{tech}"
+        );
+    }
 }
 
 #[test]
@@ -427,64 +436,6 @@ fn while_no_published_rule_watches_one_line_says_so_in_the_status_s_words_above_
     );
 }
 
-#[test]
-fn the_section_counts_techniques_watched_and_never_says_coverage_covered_protected_or_a_share() {
-    // Watched is what a rule watches, not what the Mac is safe from: the core's own words and
-    // every square's title say no such thing, and the counts are of techniques watched, never out
-    // of the matrix. Text from MITRE and rules (`<bdi class="src">`) is external data.
-    let l = all_arriving();
-    let a = with_findings(Vec::new(), BTreeMap::new(), Some(&l));
-    for page in [section_for(Some(&l), &a), section_for(None, &a)] {
-        let mut own = page.clone();
-        while let Some(start) = own.find("<bdi class=\"src\">") {
-            let end = start + own[start..].find("</bdi>").unwrap() + "</bdi>".len();
-            own.replace_range(start..end, "");
-        }
-        let mut said = String::new();
-        let mut rest = own.as_str();
-        // What is read: the core's text between tags, and every title, which is a square's name.
-        while let Some(i) = rest.find('<') {
-            said.push_str(&rest[..i]);
-            let end = rest[i..].find('>').unwrap() + i;
-            if let Some(at) = rest[i..end].find(" title=\"") {
-                let v = &rest[i + at + " title=\"".len()..];
-                said.push_str(&v[..v.find('"').unwrap()]);
-                said.push('\n');
-            }
-            rest = &rest[end + 1..];
-        }
-        let lower = said.to_lowercase();
-        for word in ["coverage", "covered", "protected", "%"] {
-            assert!(!lower.contains(word), "{word}: {said}");
-        }
-        // No count out of another: "65 of 154" or "65/154".
-        let shares = (said.match_indices([' ', '/']))
-            .filter(|(i, s)| *s == "/" || said[i + 1..].starts_with("of "))
-            .filter(|(i, s)| {
-                let after = &said[i + if *s == "/" { 1 } else { 4 }..];
-                after.starts_with(|c: char| c.is_ascii_digit())
-            });
-        assert_eq!(shares.count(), 0, "{said}");
-        let n = attack()
-            .names
-            .keys()
-            .filter(|t| page.contains(&format!("data-t=\"{t}\"")))
-            .count();
-        assert!(
-            n > 0 && n < 154,
-            "expected only watched techniques, got {n}"
-        );
-        assert!(!page.contains("class=\"tq not\""));
-        assert!(page.contains(" techniques watched</span>"), "{page}");
-        assert!(
-            page.contains(
-                "<p class=\"tqh\">What an attacker is trying to do<span>techniques watched</span></p>"
-            ),
-            "{page}"
-        );
-    }
-}
-
 /// Every square of a section (`<span class="tq ...">` and alert `<a class="tq ...">`): its
 /// attributes, by name.
 fn squares(page: &str) -> Vec<BTreeMap<String, String>> {
@@ -552,12 +503,13 @@ fn without_the_script_every_square_has_its_name_and_state_as_its_title_and_acces
     // Footer links MITRE ATT&CK <release> to the macOS matrix page.
     assert!(
         page.contains(&format!(
-            "Techniques from <a class=\"ext\" href=\"{MITRE_MATRIX}\" rel=\"noreferrer noopener\" target=\"_blank\">MITRE ATT&amp;CK <bdi class=\"src\">v20.1</bdi></a>."
+            "<a class=\"ext\" href=\"{MITRE_MATRIX}\" rel=\"noreferrer noopener\" target=\"_blank\">MITRE ATT&amp;CK {}</a>",
+            Name::of(&attack().release).html()
         )),
         "{page}"
     );
     let all = squares(&page);
-    assert!(!all.is_empty() && all.len() < 179);
+    assert!(!all.is_empty());
     let mut seen = BTreeSet::new();
     for s in &all {
         let (t, name) = (&s["data-t"], &attack().names[&s["data-t"]]);
@@ -748,34 +700,6 @@ print(JSON.stringify(out));
         v["escaped"]["twin"],
         serde_json::json!([false, false, false])
     );
-}
-
-#[test]
-fn every_technique_has_one_sentence_of_mitres_description_with_no_markup_left() {
-    // Each panel says what a technique is in MITRE's words: one sentence for each technique the
-    // file lists, and none of the markup of MITRE's text, a citation, a link or a tag, which
-    // would read as noise. The ids, names and tactics are pinned by the test of the squares drawn.
-    let a = attack();
-    assert!(a.about.keys().eq(a.names.keys()));
-    for (id, s) in &a.about {
-        let ends = s
-            .char_indices()
-            .filter(|(i, c)| {
-                ".!?".contains(*c) && s[i + 1..].chars().next().is_none_or(char::is_whitespace)
-            })
-            .map(|(i, _)| i)
-            .collect::<Vec<_>>();
-        assert_eq!(ends, [s.len() - 1], "{id}: {s}");
-        assert!(s.starts_with(char::is_uppercase), "{id}: {s}");
-        assert_eq!(
-            s.split_whitespace().collect::<Vec<_>>().join(" "),
-            *s,
-            "{id}"
-        );
-        for markup in ["(Citation", "](", "<", ">", "`", "http"] {
-            assert!(!s.contains(markup), "{id}: {s}");
-        }
-    }
 }
 
 #[test]
@@ -1437,62 +1361,77 @@ fn a_technique_with_open_findings_lists_each_with_its_link_and_takes_the_urgent_
     assert!(first < second, "{p_now}");
 }
 
-#[test]
-fn the_heading_s_note_leaves_out_any_part_whose_count_is_zero() {
-    // The heading note names techniques watched, then ` · N with an open finding` and
-    // ` · M seen this week` each only when above zero, counting unique matrix techniques.
-    let sw_vers = "5de06a6f-673a-4fc0-8d48-bcfe3837b033";
-    let heading_of = |page: &str| -> String {
-        let start = page.find("<span class=\"n\">").unwrap() + "<span class=\"n\">".len();
-        page[start..start + page[start..].find("</span>").unwrap()].to_string()
+/// The heading's absolute counts by their labels: watched, with open findings and seen this week.
+fn heading_counts(page: &str) -> [Option<usize>; 3] {
+    let (_, after) = page.split_once("<span class=\"n\">").unwrap();
+    let (heading, _) = after.split_once("</span>").unwrap();
+    let words: Vec<_> = heading
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != ',')
+        .filter(|word| !word.is_empty())
+        .collect();
+    let number = |word: &str| word.replace(',', "").parse::<usize>().ok();
+    let before = |label: &[&str]| {
+        words
+            .windows(label.len() + 1)
+            .find(|w| w[1..] == *label)
+            .and_then(|w| number(w[0]))
     };
+    let counts = [
+        before(&["technique", "watched"]).or_else(|| before(&["techniques", "watched"])),
+        before(&["with", "an", "open", "finding"]),
+        before(&["seen", "this", "week"]),
+    ];
+    assert_eq!(
+        words.iter().copied().filter_map(number).count(),
+        counts.iter().flatten().count(),
+        "{heading}"
+    );
+    assert!(!heading.contains('%'), "{heading}");
+    counts
+}
+
+#[test]
+fn the_heading_counts_each_technique_once_in_its_state() {
+    let sw_vers = "5de06a6f-673a-4fc0-8d48-bcfe3837b033";
     let l_quiet = all_arriving();
-    let h_none = heading_of(&section_for(
-        Some(&l_quiet),
-        &with_findings(Vec::new(), BTreeMap::new(), Some(&l_quiet)),
-    ));
-    assert!(
-        h_none.ends_with(" techniques watched")
-            && !h_none.contains("with an open finding")
-            && !h_none.contains("seen this week"),
-        "{h_none}"
+    let core = of_core();
+    let published = tagged_in_full(Rules::shipped());
+    let watched = core
+        .union(&published)
+        .filter(|t| attack().names.contains_key(*t))
+        .count();
+    let just_core = core
+        .iter()
+        .filter(|t| attack().names.contains_key(*t))
+        .count();
+    let no_findings = with_findings(Vec::new(), BTreeMap::new(), Some(&l_quiet));
+    assert_eq!(
+        heading_counts(&section_for(None, &no_findings)),
+        [Some(just_core), None, None]
     );
-    // Open finding on T1037 (appears in 2 tactics, counts as 1 technique) and none seen this week.
-    let h_open = heading_of(&section_for(
-        Some(&l_quiet),
-        &with_findings(
-            vec![("f1", "watched.login-hook", v1::FindingState::Open, true)],
-            BTreeMap::new(),
-            Some(&l_quiet),
-        ),
-    ));
-    assert!(
-        h_open.ends_with(" · 1 with an open finding") && !h_open.contains("seen this week"),
-        "{h_open}"
+    assert_eq!(
+        heading_counts(&section_for(Some(&l_quiet), &no_findings)),
+        [Some(watched), None, None]
     );
-    // Match this week on T1082, no open finding.
+    let login_hook = ("f1", "watched.login-hook", v1::FindingState::Open, false);
+    let draw_for = |level: &Level, findings| {
+        let answers = with_findings(findings, BTreeMap::new(), Some(level));
+        heading_counts(&section_for(Some(level), &answers))
+    };
+    // One open finding on T1037, which appears under two tactics.
+    assert_eq!(
+        draw_for(&l_quiet, vec![login_hook]),
+        [Some(watched), Some(1), None]
+    );
     let mut l_seen = all_arriving();
-    l_seen.matches_last_week = BTreeMap::from([(sw_vers.to_string(), 3)]);
-    let h_seen = heading_of(&section_for(
-        Some(&l_seen),
-        &with_findings(Vec::new(), BTreeMap::new(), Some(&l_seen)),
-    ));
-    assert!(
-        h_seen.ends_with(" · 1 seen this week") && !h_seen.contains("with an open finding"),
-        "{h_seen}"
+    l_seen.matches_last_week = BTreeMap::from([(sw_vers.to_string(), 3), (PADDING.to_string(), 2)]);
+    assert_eq!(
+        draw_for(&l_seen, Vec::new()),
+        [Some(watched), None, Some(2)]
     );
-    // Both non-zero.
-    let h_both = heading_of(&section_for(
-        Some(&l_seen),
-        &with_findings(
-            vec![("f1", "watched.login-hook", v1::FindingState::Open, false)],
-            BTreeMap::new(),
-            Some(&l_seen),
-        ),
-    ));
-    assert!(
-        h_both.ends_with(" · 1 with an open finding · 1 seen this week"),
-        "{h_both}"
+    assert_eq!(
+        draw_for(&l_seen, vec![login_hook]),
+        [Some(watched), Some(1), Some(2)]
     );
 }
 

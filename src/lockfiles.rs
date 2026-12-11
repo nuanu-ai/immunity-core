@@ -82,7 +82,11 @@ const MAX_DEPTH: usize = 4;
 /// one call to the system, about 0.1 s for 9,000 folders on a debug build, and ordinary build
 /// trees (`android/app/build/intermediates`, a large Java package tree) hold several thousand.
 /// Past this the reading is partial for every ecosystem, since what lies there is not known.
-const LOOK_LIMIT: usize = 50_000;
+/// The time of a check's walk is this number times the number of projects, whatever their built
+/// trees hold: 200 projects with 12,000 such folders each took 160 s at a limit of 50,000 and
+/// 39 s at this one on a release build. A project with more such folders than this is rare, and
+/// what its opened lockfiles say affects it is still said.
+const LOOK_LIMIT: usize = 5_000;
 /// A lockfile, or git's `packed-refs`, larger than this is not read: the cap this build has
 /// for a file read whole. A real one is far under it.
 const CAP: u64 = crate::targets::CAP;

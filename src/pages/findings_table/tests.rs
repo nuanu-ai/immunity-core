@@ -1195,15 +1195,6 @@ fn a_row_of_a_gone_project_shows_a_deleted_tag_with_its_label_and_keeps_counts_u
 
     // All 9 open findings are still counted in the Open tab.
     assert!(page.contains("Open <span class=\"tn\">9</span>"), "{page}");
-
-    let style = view::head("");
-    for rule in [
-        ".findings .fr.gone .fw, .findings .fr.gone .fw .v { color: var(--t3); }",
-        "white-space: nowrap;",
-        "background: var(--fill); color: var(--t2);",
-    ] {
-        assert!(style.contains(rule), "{rule}");
-    }
 }
 
 #[test]

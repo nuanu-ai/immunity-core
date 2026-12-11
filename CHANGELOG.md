@@ -6,6 +6,8 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+- A full check looks through at most 5,000 folders of one project for lockfiles it does not open (deeper than 4 folders, in `vendor` and in hidden folders), where it looked through 50,000. On a Mac with many projects that hold large built trees the check's `lockfiles` stage took tens of minutes and the check was stopped at its limit; now its time is bounded by the number of projects. A project with more such folders than that is read in part, as one past 50,000 was: `affected` is still answered from the lockfiles it opens, and `not_affected` for it is `unknown` with `place_not_read`.
+
 ## 0.4.6 (2026-12-10)
 
 `main` at `15f2c8bf`. Contract 1.61.0, store format 14.

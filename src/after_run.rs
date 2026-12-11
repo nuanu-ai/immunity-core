@@ -747,24 +747,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_run_says_the_status_with_how_long_it_took_and_how_many_findings_it_first_saw() {
-        let text = run(&status(), &Screen::pipe());
-        assert_eq!(
-            visible_lines(&text),
-            [
-                "● 4 things need a look · 1 urgent · 3 new in this check   took 12 s",
-                "  critical  Malicious package in a project",
-                "            urgent   immunity finding f1",
-                "  high      Program files changed in place",
-                "            2 findings   immunity findings",
-                "  medium    Shell startup file changed",
-                "            immunity finding f4",
-                "  ! No watcher runs: changes are seen only at a check you run   immunity on",
-            ]
-        );
-    }
-
     /// The text of a run and of the status of the same store, each without its headline lines
     /// (including a right-edge time wrapped onto a second line on a narrow screen).
     fn after_headline(s: &v1::Status, screen: &Screen) -> (String, String) {
@@ -832,6 +814,10 @@ mod tests {
     #[test]
     fn a_run_counts_as_new_only_what_this_check_first_saw_and_no_number_it_cannot_know() {
         let mut s = status();
+        let text = run(&s, &Screen::pipe());
+        let headline = text.lines().next().unwrap();
+        assert!(headline.contains("3 new in this check"), "{text}");
+        assert!(headline.contains("12 s"), "{text}");
         for i in &mut s.needs_a_look.as_mut().unwrap().items {
             i.finding.as_mut().unwrap().first_seen_at = STARTED - 1;
         }

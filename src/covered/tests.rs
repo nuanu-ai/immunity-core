@@ -317,7 +317,10 @@ fn every_place_a_tool_read_before_was_looked_for_is_told_whole_whatever_its_name
     let places = [
         "/Users/example/Tools, /brew".to_string(),
         "/opt/homebrew/bin/brew".to_string(),
+        "/opt/example/tools/bin/brew".to_string(),
+        "/usr/local/bin/brew".to_string(),
     ];
+    assert!(places.len() > EXAMPLES);
     let reason = format!(
         "{}{}{}",
         crate::brew::NAME,
@@ -330,7 +333,7 @@ fn every_place_a_tool_read_before_was_looked_for_is_told_whole_whatever_its_name
     let p = status::problems(&conn, std::slice::from_ref(&r)).unwrap();
     let items = not_covered(&conn, &[r], &p, None, None).unwrap();
     let lost = items.iter().find(|u| u.cause.id == TOOL_LOST.id).unwrap();
-    let named: Vec<&str> = lost.examples.iter().map(|e| e.name.as_str()).collect();
+    let named: Vec<&str> = lost.examples().iter().map(|e| e.name.as_str()).collect();
     assert_eq!(named, places);
 }
 

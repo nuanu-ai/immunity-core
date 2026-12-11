@@ -640,50 +640,41 @@ fn the_chart_and_live_file_count_program_starts_plus_file_events_and_agree() {
 }
 
 #[test]
-fn as_it_happens_says_every_event_in_its_subtitle_and_under_rules_watching_now() {
-    // Rules check both program starts and file events, so "As it happens" says "every event";
-    // where the collector records program starts only, that note stays exact.
-    let status_with = |file_events_collected: bool| v1::Status {
-        event_level: Some(crate::events::message(&all_arriving())),
-        rules: Some(v1::RulesNow {
-            watching: Some(true),
-            watching_rules: Some(42),
-            file_rules: 15,
-            file_events_collected: Some(file_events_collected),
+fn a_collector_recording_only_program_starts_shows_how_many_file_rules_do_not_watch() {
+    let draw_watching = |file_events_collected| {
+        let status = v1::Status {
+            event_level: Some(crate::events::message(&all_arriving())),
+            rules: Some(v1::RulesNow {
+                watching: Some(true),
+                watching_rules: Some(42),
+                file_rules: 15,
+                file_events_collected: Some(file_events_collected),
+                ..Default::default()
+            }),
             ..Default::default()
-        }),
-        ..Default::default()
+        };
+        let mut out = String::new();
+        draw(
+            &mut out,
+            &status,
+            &v1::Rules::default(),
+            &v1::Findings::default(),
+            0,
+        )
+        .unwrap();
+        out
     };
-    let mut both = String::new();
-    draw(
-        &mut both,
-        &status_with(true),
-        &v1::Rules::default(),
-        &v1::Findings::default(),
-        0,
-    )
-    .unwrap();
+    let tally = "data-live=\"files\"";
+    let both = draw_watching(true);
     assert!(
-        both.contains("<span class=\"n\">every event, checked against published rules</span>")
-            && both.contains(
-                "<span class=\"ss\" data-live=\"watching-note\">published rules, each checking every event</span>"
-            )
-            && !both.contains("program start"),
+        both.contains(tally) && !both.contains("15 for file events"),
         "{both}"
     );
-    let mut starts_only = String::new();
-    draw(
-        &mut starts_only,
-        &status_with(false),
-        &v1::Rules::default(),
-        &v1::Findings::default(),
-        0,
-    )
-    .unwrap();
+    let starts_only = draw_watching(false);
     assert!(
-        starts_only.contains(
-            "15 for file events do not watch: the collector here records program starts only"
-        ),
+        starts_only.contains("15 for file events do not watch")
+            && starts_only.contains("program starts only")
+            && !starts_only.contains(tally),
         "{starts_only}"
     );
 }
