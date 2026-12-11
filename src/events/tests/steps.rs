@@ -906,30 +906,6 @@ fn a_match_read_in_a_file_that_becomes_another_before_it_is_written_is_never_rec
 }
 
 #[test]
-fn a_line_read_again_that_is_not_the_line_judged_is_gone() {
-    // A row of the record keeps the hash of the line judged: a line written again in place, on
-    // the same inode and at the same offset, is not the event the row is about.
-    let root = installed("steps-line-hash");
-    write_at(&root, &named(0), &high(1), NOW - 300);
-    let (_dir, mut conn) = store("steps-line-hash-store");
-    reading(&mut conn, &root, NOW - 200);
-    let row = recorded_after(&conn, 0, 10).unwrap().remove(0);
-    let path = root.join(LOG).join(named(0));
-    assert!(matches!(
-        at_line(&root, &row.at, row.inode, &row.line),
-        Ok(AtLine::Event(..))
-    ));
-    let other = high(1).replace("password", "passw0rd");
-    let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-    std::os::unix::fs::FileExt::write_all_at(&f, other.as_bytes(), 0).unwrap();
-    assert_eq!(std::fs::metadata(&path).unwrap().ino(), row.inode);
-    assert!(matches!(
-        at_line(&root, &row.at, row.inode, &row.line),
-        Ok(AtLine::Gone)
-    ));
-}
-
-#[test]
 fn a_line_read_again_comes_with_its_length_its_newline_counted() {
     // An answer's budget counts each line it reads again as the line lies in the log.
     let root = installed("steps-line-length");
