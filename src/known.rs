@@ -1116,7 +1116,7 @@ mod tests {
     }
 
     #[test]
-    fn known_of_with_refs_matches_known_of_and_filters_to_the_asked_machine() {
+    fn machine_answers_filter_the_same_preloaded_findings_for_each_machine() {
         let dir = crate::common::Scratch::new("known-with-refs");
         let mut conn = store::open_or_make(&dir.join("store.db")).unwrap();
         let now = 1_900_000_000;
@@ -1125,7 +1125,7 @@ mod tests {
             "machine:mac",
             "machine:other",
             "file:machine:mac/.zshrc",
-            "file:machine:mac/.ssh/config",
+            "file:machine:mac/.ssh/authorized_keys",
             "file:machine:other/.zshrc",
         ] {
             store::put_entity(&tx, id).unwrap();
@@ -1134,7 +1134,7 @@ mod tests {
             "INSERT INTO finding (id, rule, about, occurrence, state, change, first_seen_at,
                  first_seen_run, last_seen_at, last_seen_run)
              VALUES ('f-low', 'watched.shell-profile', 'file:machine:mac/.zshrc', 1, 'open', 'changed', ?1, 'run-1', ?1, 'run-1'),
-                    ('f-high', 'watched.ssh-config', 'file:machine:mac/.ssh/config', 1, 'open', 'changed', ?1, 'run-1', ?1, 'run-1'),
+                    ('f-high', 'watched.ssh-access', 'file:machine:mac/.ssh/authorized_keys', 1, 'open', 'changed', ?1, 'run-1', ?1, 'run-1'),
                     ('f-other', 'watched.shell-profile', 'file:machine:other/.zshrc', 1, 'open', 'changed', ?1, 'run-1', ?1, 'run-1')",
             [now],
         )
@@ -1143,10 +1143,10 @@ mod tests {
         tx.commit().unwrap();
 
         let home = Path::new("/Users/example");
-        let q = Question {
+        let question = |id| Question {
             question: v1::Question::Machine,
-            asked: "machine:mac",
-            id: Some("machine:mac"),
+            asked: id,
+            id: Some(id),
             also: &[],
             folder: None,
             place: None,
@@ -1157,16 +1157,19 @@ mod tests {
             places: &[],
             files_anywhere: false,
         };
-        let baseline = known_of(&conn, &q, home, now).unwrap();
-        assert_eq!(baseline.findings.len(), 2);
-        assert!(baseline.latest_run_at.is_some());
-        assert!(baseline.store_id.is_some());
-
         let found = findings::all(&conn, now).unwrap();
         let refs = all_finding_refs(&found);
         assert_eq!(refs.len(), 3);
-        let preloaded = known_of_with_refs(&conn, &q, home, Some(&refs), now).unwrap();
-        assert_eq!(preloaded.findings, baseline.findings);
-        assert!(preloaded.findings.iter().all(|f| f.id != "f-other"));
+        for (machine, expected) in [
+            ("machine:mac", &["f-high", "f-low"][..]),
+            ("machine:other", &["f-other"][..]),
+        ] {
+            let q = question(machine);
+            let baseline = known_of(&conn, &q, home, now).unwrap();
+            let preloaded = known_of_with_refs(&conn, &q, home, Some(&refs), now).unwrap();
+            assert_eq!(preloaded, baseline, "{machine}");
+            let ids: Vec<&str> = preloaded.findings.iter().map(|f| f.id.as_str()).collect();
+            assert_eq!(ids, expected, "{machine}");
+        }
     }
 }

@@ -635,9 +635,11 @@ mod tests {
         let earlier = page(vec![
             reading("system packages", C::Partial, Some(NOW - 86_400)),
             reading("system release", C::None, Some(NOW)),
+            reading(servers::VISIT, C::None, Some(NOW)),
         ]);
         assert!(
-            earlier.contains(&format!("read {}", when(NOW - 86_400, NOW))),
+            earlier.contains(&format!("visited {}", when(NOW, NOW)))
+                && earlier.contains(&format!("read {}", when(NOW - 86_400, NOW))),
             "{earlier}"
         );
         // A full visit whose readings of substance read nothing read nothing of the server.
@@ -648,6 +650,14 @@ mod tests {
         assert!(
             empty.contains(&format!("visited {} · nothing read", when(NOW, NOW))),
             "{empty}"
+        );
+        let full = page(vec![
+            reading("system packages", C::Full, Some(NOW)),
+            reading(servers::VISIT, C::Full, Some(NOW)),
+        ]);
+        assert!(
+            full.contains(&format!("· read {}", when(NOW, NOW))) && !full.contains("visited"),
+            "{full}"
         );
     }
 
@@ -785,34 +795,6 @@ mod tests {
             page.contains("<p class=\"alert\">You said <bdi class=\"src\">old-box</bdi> is not mine on ")
                 && page.contains("<bdi class=\"src\">servers read containers on old-box</bdi>. It is counted as a server again"),
             "{page}"
-        );
-    }
-
-    #[test]
-    fn a_time_is_said_once_on_the_line_of_a_machine() {
-        // A full visit is the latest reading: "visited" beside "read" would say one time twice.
-        use v1::Completeness as C;
-        let s = with_servers(&["web-1"]);
-        let line = |readings| summary(&drawn(&s, Some(known(readings)))).to_string();
-        let full = line(vec![
-            reading("system packages", C::Full, Some(NOW)),
-            reading(servers::VISIT, C::Full, Some(NOW)),
-        ]);
-        assert!(
-            !full.contains("visited") && full.contains(&format!("· read {}", when(NOW, NOW))),
-            "{full}"
-        );
-        let failed = line(vec![
-            reading("system packages", C::Full, Some(NOW - 86_400)),
-            reading(servers::VISIT, C::None, Some(NOW)),
-        ]);
-        assert!(
-            failed.contains(&format!(
-                "· visited {} · read {}",
-                when(NOW, NOW),
-                when(NOW - 86_400, NOW)
-            )),
-            "{failed}"
         );
     }
 
