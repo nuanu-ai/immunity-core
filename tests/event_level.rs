@@ -1506,9 +1506,10 @@ fn when_the_pipeline_ends_by_itself_the_filter_stops_eslogger_and_keeps_its_exit
         )
         .spawn()
         .unwrap();
-        let sensor_pid = read_sensor_pid(&lib.join("running"));
         let out = ended(child);
-        wait_gone(sensor_pid);
+        // The collector can stop the sensor and clear its live PID before the test runs again.
+        let started = std::fs::read_to_string(lib.join(SENSORS_STARTED)).unwrap();
+        wait_gone(started.trim_end().parse().unwrap());
         assert_eq!(out.status.code(), Some(0));
         assert!(
             String::from_utf8_lossy(&out.stderr).contains("jq:"),
