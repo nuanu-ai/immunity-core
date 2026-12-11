@@ -15318,6 +15318,8 @@ impl Drop for OpenOnDrop {
     }
 }
 
+// The test gate is an argument of debug builds only.
+#[cfg(debug_assertions)]
 #[test]
 fn a_gathered_homebrew_observation_keeps_its_gather_time_not_start_or_commit() {
     let w = Watch::new("gather-time");
@@ -15430,6 +15432,8 @@ fn a_gathered_homebrew_observation_keeps_its_gather_time_not_start_or_commit() {
     assert_eq!(counts, "brew gather=1\n");
 }
 
+// The test gate is an argument of debug builds only.
+#[cfg(debug_assertions)]
 #[test]
 fn a_check_whose_start_is_older_than_fresh_for_at_commit_is_not_fresh() {
     let w = Watch::new("stale-gather-commit");

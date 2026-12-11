@@ -128,7 +128,7 @@ Check the exit code before decoding. On failure, commands print `Failure` (`comm
 Every field of `Status`, `Headline`, and `Condition` is documented in `contract/immunity/v1/status.proto`. Cross-field rules for callers:
 
 - Derive overall state from `headline` and `conditions`, showing calm only for `calm`, and prompt the user only for open findings or standing `conditions` that carry a `recovery` word (`check_now`, `turn_on`, `grant_access`, `turn_on_events`, `follow_advice`).
-- Age any cached `Status` locally once `fresh_for_seconds` (7200) have elapsed since `this_mac.checked_at`.
+- Take freshness from `this_mac.fresh` of a `Status` asked now. A cached `Status` is never calm once `fresh_for_seconds` (7200) have elapsed since `this_mac.checked_at`, and it can stop being fresh earlier by the length of its check, because a check is aged from its start: ask again before showing calm from a cached answer.
 - `check_stage` and `last_run.stopped_in` read `feeds/check-<run id>.lock`; `stopped_in` is checked only after seeing that lock free and re-reading the store, and reflects the last noted stage (a check waiting for the store after downloads still shows `downloading`).
 - `watched.kinds[].fresh` includes runs narrowed with `--checkouts-root`; treat a kind as empty only when `coverage` is `full` and `fresh` is true.
 - A failed download of CISA KEV or OSV data raises no `not_covered` cause while prior data stays current (2 hours for crates.io and CISA KEV, 26 hours for npm and PyPI); `threats` and `vulnerability_data` still report the failure.
