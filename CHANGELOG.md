@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Fixed
+
+- When the event level runs with a loss since the latest full check (as after the collector starts again, is installed again in place, or resumes recording), the background watcher (`immunity watch --background`) brings the next full check forward, starting it within about a minute and at most once in 15 minutes, so `immunity status` returns from `watched_in_part` (`catching_up`) to watched once that check finishes instead of waiting up to an hour.
+
 ## 0.4.6 (2026-12-10)
 
 `main` at `15f2c8bf`. Contract 1.61.0, store format 14.

@@ -10,6 +10,10 @@ use std::time::Instant;
 /// How soon a full check that could not get the store, another run or process holding it, is
 /// tried again: within minutes, not at the next hour.
 const RETRY: i64 = 5 * 60;
+/// How long after a loss of events brought a check forward the next loss may bring another: a
+/// collector that starts again and again gets one such check in 15 minutes, never one after
+/// another.
+const SOON: i64 = 15 * 60;
 pub const CHECK_ARG: &str = "--background-check";
 /// The most of a check's output the watcher keeps, to read the `Failure` it prints: the longest
 /// text the cut of secrets reads (`secrets::LINE_CAP`), as a detail longer is withheld whole.
@@ -88,6 +92,8 @@ pub struct Checks {
     running: Option<Running>,
     next: i64,
     last: i64,
+    /// When a loss of events last brought a check forward, on the wall clock (`soon`).
+    asked: i64,
     /// What the latest check printed, up to `SAID_CAP`, sent once its output closes (`kept`).
     said: Option<Receiver<Vec<u8>>>,
     /// How the latest check failed and when it started, while its reason may still come: a
@@ -112,6 +118,7 @@ impl Checks {
             running: None,
             next: 0,
             last: 0,
+            asked: 0,
             said: None,
             late: None,
         }
@@ -177,6 +184,19 @@ impl Checks {
             }
         }
         None
+    }
+
+    /// Brings the next full check forward to now after a loss of events, whenever the latest
+    /// check ran: the status says the Mac is watched in part until a check that began after the
+    /// loss finishes. Asked at every conclusion while the loss stands, it does nothing while a
+    /// check runs, which may be the one that clears it, and nothing within `SOON` of the last time
+    /// it brought one. A clock set back leaves that time ahead of now, which is not "lately".
+    pub fn soon(&mut self, now: i64) {
+        if self.running.is_some() || (self.asked..self.asked.saturating_add(SOON)).contains(&now) {
+            return;
+        }
+        self.asked = now;
+        self.next = self.next.min(now);
     }
 
     /// The failure the latest check's tick said, in the check's own words once what it printed
@@ -633,5 +653,99 @@ mod tests {
         finished(&mut checks, 10).unwrap();
         assert!(checks.tick(11, Instant::now()).is_none());
         assert!(checks.running.is_none());
+    }
+
+    #[test]
+    fn a_loss_brings_a_check_at_the_next_tick_however_lately_one_ran_and_the_hour_runs_from_it() {
+        let mut checks = Checks::new(command("exit 0"));
+        finished(&mut checks, 10_000).unwrap();
+        // Two minutes after the check at the start, as when recording is paused and resumed.
+        checks.soon(10_120);
+        assert!(checks.tick(10_120, Instant::now()).is_none());
+        assert!(checks.running.is_some());
+        finished(&mut checks, 10_120).unwrap();
+        // The hourly rhythm continues from the check the loss brought.
+        assert!(checks.tick(13_719, Instant::now()).is_none());
+        assert!(checks.running.is_none());
+        assert!(checks.tick(13_720, Instant::now()).is_none());
+        assert!(checks.running.is_some());
+        finished(&mut checks, 13_720).unwrap();
+    }
+
+    #[test]
+    fn a_loss_that_still_stands_brings_one_check_in_fifteen_minutes_however_often_it_is_asked() {
+        let mut checks = Checks::new(command("exit 0"));
+        finished(&mut checks, 10_000).unwrap();
+        checks.soon(10_120);
+        finished(&mut checks, 10_120).unwrap();
+        for at in [10_130, 10_500, 11_019] {
+            checks.soon(at);
+            assert!(checks.tick(at, Instant::now()).is_none());
+            assert!(checks.running.is_none(), "a second check at {at}");
+        }
+        checks.soon(11_020);
+        assert!(checks.tick(11_020, Instant::now()).is_none());
+        assert!(checks.running.is_some());
+        finished(&mut checks, 11_020).unwrap();
+    }
+
+    #[test]
+    fn asking_for_a_check_while_one_runs_starts_no_second_check_and_moves_nothing() {
+        let dir = crate::common::Scratch::new("check-soon-running");
+        let gate = dir.join("gate");
+        let mut cmd = command("while [ ! -f \"$1\" ]; do /bin/sleep 0.01; done; exit 0");
+        cmd.arg("check").arg(&gate);
+        let mut checks = Checks::new(cmd);
+        assert!(checks.tick(10_000, Instant::now()).is_none());
+        assert!(checks.running.is_some());
+        checks.soon(10_100);
+        checks.soon(11_000);
+        assert_eq!(checks.next, 13_600);
+        std::fs::write(&gate, "").unwrap();
+        finished(&mut checks, 11_000).unwrap();
+        assert!(checks.tick(11_000, Instant::now()).is_none());
+        assert!(checks.running.is_none());
+        // The loss still stands once that check ended: asked again, it brings the next one.
+        checks.soon(11_010);
+        assert!(checks.tick(11_010, Instant::now()).is_none());
+        assert!(checks.running.is_some());
+        finished(&mut checks, 11_010).unwrap();
+    }
+
+    #[test]
+    fn a_check_a_loss_brought_that_could_not_get_the_store_is_tried_again_within_minutes() {
+        let reaped = |checks: &mut Checks, now: i64| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while checks.running.is_some() {
+                assert!(checks.tick(now, Instant::now()).is_none());
+                assert!(Instant::now() < end, "the skipped check was not reaped");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let mut checks = Checks::new(command("exit 4"));
+        checks.tick(10_000, Instant::now());
+        reaped(&mut checks, 10_000);
+        checks.soon(20_000);
+        assert!(checks.tick(20_000, Instant::now()).is_none());
+        reaped(&mut checks, 20_010);
+        checks.soon(20_020);
+        assert!(checks.tick(20_309, Instant::now()).is_none());
+        assert!(checks.running.is_none());
+        assert!(checks.tick(20_310, Instant::now()).is_none());
+        assert!(checks.running.is_some());
+        reaped(&mut checks, 20_310);
+    }
+
+    #[test]
+    fn a_clock_set_back_after_a_loss_brought_a_check_does_not_keep_the_next_loss_waiting() {
+        let mut checks = Checks::new(command("exit 0"));
+        finished(&mut checks, 10_000).unwrap();
+        checks.soon(10_120);
+        finished(&mut checks, 10_120).unwrap();
+        // The clock goes back an hour: the check asked for at 10,120 is no longer "lately".
+        checks.soon(6_500);
+        assert!(checks.tick(6_500, Instant::now()).is_none());
+        assert!(checks.running.is_some());
+        finished(&mut checks, 6_500).unwrap();
     }
 }

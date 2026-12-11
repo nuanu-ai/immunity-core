@@ -52,7 +52,7 @@ After loading the job, `immunity on` waits up to 5 seconds and reports one of fo
 
 While running, the login job:
 
-- Starts watching at login and schedules a full check at startup, every hour, and once for an overdue check after sleep.
+- Starts watching at login and schedules a full check at startup, every hour, once for an overdue check after sleep, and brought forward after a loss of events while the collector runs (at most once in 15 minutes).
 - Runs at most one full check per store at a time. A check blocked by another full check, or by a reading or command holding the store past a 1-minute wait, retries within 5 minutes.
 - Caps each background full check at 30 minutes of awake time, so sleep does not interrupt it.
 - Reports a failed full check as `full_check` in `watching.failed` of `immunity status`, with how it ended and any `Failure`'s `code` and `detail_text`. A check that committed but could not read its answer back (`answer_unreadable`) finished and is not a failure.

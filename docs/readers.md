@@ -6,7 +6,7 @@ What Immunity Core reads on this Mac and from server sweeps, when each reader ru
 
 | Trigger | When it runs |
 |---|---|
-| Full check | `immunity run` on request; `immunity watch --background` at startup, hourly, and once after sleep for an overdue check, 30-minute awake cap ([core-service.md](core-service.md)) |
+| Full check | `immunity run` on request; `immunity watch --background` at startup, hourly, once after sleep for an overdue check, and brought forward after a loss of events while the collector runs (at most once in 15 minutes), 30-minute awake cap ([core-service.md](core-service.md)) |
 | Live | `immunity watch`, about 1 second after FSEvents reports a change in subscribed places (see [Watched places](#watched-places)) |
 | Sample | `immunity watch` every 30 seconds (`--sample-every`), or `immunity sample` |
 | Events | `immunity watch` on its evaluator thread (`src/evaluator.rs`), woken by `kqueue` (`EVFILT_VNODE`) on the log folder and active log file with a 1-second recovery tick, concluding every 10 seconds (`--events-every`); also at every full check |
