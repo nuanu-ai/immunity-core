@@ -690,8 +690,14 @@ fn a_project_whose_lockfiles_are_unchanged_is_not_read_again_and_is_said_read_by
         .unwrap();
     let at: i64 = second.split('-').next().unwrap().parse().unwrap();
     assert_eq!(reading["completeness"], "full");
-    assert_eq!(reading["observed_at"], at);
-    assert_eq!(reading["last_full_at"], at);
+    // The walk the reading rests on is made before the store is taken, and the reading carries
+    // the time that walk began: at or after the check's start, never before it.
+    let observed = reading["observed_at"].as_i64().unwrap();
+    assert!(
+        (at..=at + 60).contains(&observed),
+        "{observed} against {at}"
+    );
+    assert_eq!(reading["last_full_at"], observed);
     assert_eq!(reading["run_id"], second.as_str());
     // A check after a skip skips too, and the store keeps the files of each project's latest
     // reading only, so the record does not grow with the checks.
