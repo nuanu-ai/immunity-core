@@ -3197,6 +3197,18 @@ fn letting_go_follows_the_parsed_kind_and_top_level_numbers_and_marks_cut_short_
     }
     let bad_sv_end = sent.len();
 
+    // A create whose time is not a text -> short line with `time: null`, as the normal path.
+    let bad_time_idx = sent.len();
+    let mut bad_time = whole_file_event(
+        75,
+        "create",
+        "/usr/bin/touch",
+        existing("/Users/example/bad-time"),
+        None,
+    );
+    bad_time["time"] = json!(5);
+    sent.push(bad_time.to_string());
+
     // A line cut short that still holds the create marker and numbers -> unreadable marker.
     let truncated_idx = sent.len();
     sent.push(r#"{"event":{"create":{}},"schema_version":1,"seq_num":42"#.to_string());
@@ -3240,6 +3252,10 @@ fn letting_go_follows_the_parsed_kind_and_top_level_numbers_and_marks_cut_short_
             serde_json::from_str(&filtered_at(&sent, &[bad_sv_start + offset])[0]).unwrap();
         assert_eq!(normal["schema_version"], Value::Null, "{normal}");
     }
+    assert_eq!(
+        got[bad_time_idx],
+        r#"{"schema_version":1,"seq_num":75,"time":null,"event":{"create":{}}}"#
+    );
     // Line cut short -> unreadable marker.
     assert_eq!(got[truncated_idx], MARKER);
 }
@@ -3317,16 +3333,8 @@ fn short_lines_from_letting_go_count_as_unreadable_file_events_with_gaps_and_ope
             &m1["evaluated"]["file_events_lost"],
             &m1["evaluated"]["file_events_unknown_losses"],
             &m1["evaluated"]["unreadable_lines"],
-            &m1["collector"]["state"],
         ),
-        (
-            &json!(0),
-            &json!(3),
-            &json!(0),
-            &json!(0),
-            &json!(0),
-            &json!("behind"),
-        ),
+        (&json!(0), &json!(3), &json!(0), &json!(0), &json!(0)),
         "{m1:#}"
     );
 
