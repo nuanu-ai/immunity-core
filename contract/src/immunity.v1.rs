@@ -4424,9 +4424,13 @@ pub struct ThisMac {
     /// with nothing to watch here is left out.
     #[prost(message, repeated, tag = "5")]
     pub watched: ::prost::alloc::vec::Vec<WatchedThing>,
-    /// Whether what the status says is fresh: the latest full check finished within the last
-    /// `fresh_for_seconds`. False when it is older, when no check has finished, and in a status a
-    /// core that does not say it printed: a reader never takes a status that is not fresh for calm,
+    /// Whether what the status says is fresh: the latest full check has finished, the earlier of its
+    /// start and its finish is within the last `fresh_for_seconds`, and neither is dated more than
+    /// five minutes ahead of this Mac's clock. False when it is older or further ahead, when no check
+    /// has finished, and in a status a core that does not say it printed. The start is not in this
+    /// message, so a status kept by a reader can stop being fresh earlier than `checked_at` plus
+    /// `fresh_for_seconds`, by the length of its check: freshness is taken from a status asked now.
+    /// A reader never takes a status that is not fresh for calm,
     /// whatever `state` says. `stale_reason` says why, in the core's words.
     #[prost(bool, tag = "6")]
     pub fresh: bool,

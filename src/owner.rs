@@ -1043,4 +1043,38 @@ mod tests {
         assert_eq!(gw.entity, "machine:gone-host");
         assert_eq!(gw.said, super::RETIRED);
     }
+
+    #[test]
+    fn a_full_machine_reading_from_the_latest_run_older_than_fresh_for_is_listed_as_not_read() {
+        // Even if every machine-finding reading ran in the latest finished check, one whose
+        // observation is older than `FRESH_FOR` does not speak for now.
+        let scratch = crate::common::Scratch::new("owner-stale-latest");
+        let mut conn = crate::store::open_or_make(&scratch.0.join("store.db")).unwrap();
+        let now = 1_900_000_000;
+        let stale = now - crate::store::FRESH_FOR - 10;
+        let run_id = "stale-run";
+        let tx = conn.transaction().unwrap();
+        tx.execute_batch(
+            "INSERT INTO meta (key, value) VALUES ('machine', 'machine:mac'), ('machine_name', 'mac')",
+        )
+        .unwrap();
+        crate::store::put_entity(&tx, "machine:mac").unwrap();
+        journal_note(&tx, stale, run_id, "run_started", "").unwrap();
+        for (reader, kind) in super::MACHINES_FOUND_BY {
+            let r = Reading {
+                reader,
+                scope: "machine:mac",
+                kind,
+                run_id,
+                at: stale,
+                observed_at: stale,
+            };
+            put_coverage(&tx, &r, "full", None, &Gap::default()).unwrap();
+        }
+        journal_note(&tx, now - 1, run_id, "run_finished", "").unwrap();
+        tx.commit().unwrap();
+
+        let m = super::statements(&conn, now).unwrap();
+        assert_eq!(m.machines_not_read.len(), super::MACHINES_FOUND_BY.len());
+    }
 }

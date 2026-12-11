@@ -4,9 +4,18 @@
 #   sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall"
 # or, from a checkout:
 #   sudo /bin/sh scripts/event-level/uninstall
-# It stops the three launch daemons, deletes their property lists and the event level's
-# folder, and the folder above it when nothing else is in it. Run again, it finds nothing to
-# remove and says so. It stops with a reason and a non-zero exit when a step fails.
+# With --keep-log it stops and unloads the two recording launch daemons
+# (ai.nuanu.immunity.core.event-filter and ai.nuanu.immunity.core.eslogger) and deletes their
+# property lists, leaving ai.nuanu.immunity.core.event-tidy loaded with its property list and
+# cap and leaving the event level's folder whole, logs, notes and scripts included, so retention
+# continues and `install` can start recording again over the same log with the same cap. Run
+# `scripts/event-level/uninstall` of this version (a copy installed or shipped before this
+# version ignores --keep-log and removes the log):
+#   sudo /bin/sh scripts/event-level/uninstall --keep-log
+# Without arguments it stops and unloads all three launch daemons, deletes their property lists
+# and the event level's folder, and the folder above it when nothing else is in it. Run again,
+# it finds nothing to stop or remove and says so. It stops with a reason and a non-zero exit
+# when a step fails.
 
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
@@ -19,6 +28,7 @@ DAEMONS=/Library/LaunchDaemons
 # eslogger while leaving its job loaded; launchctl print shows a job that is loaded and not
 # running, so eslogger's job is still found and unloaded.
 LABELS='ai.nuanu.immunity.core.event-tidy ai.nuanu.immunity.core.event-filter ai.nuanu.immunity.core.eslogger'
+RECORDING_LABELS='ai.nuanu.immunity.core.event-filter ai.nuanu.immunity.core.eslogger'
 
 here=$(
     # CDPATH would turn a relative folder of this script into another one.
@@ -35,21 +45,59 @@ step() {
     "$@" || fail "this step failed, and the removal stopped here: $*"
 }
 
+usage() {
+    echo "usage: sudo /bin/sh $here/uninstall [--keep-log]"
+    echo "  --keep-log  stop recording (event-filter and eslogger), keeping the cleanup job, $LIB and its log"
+}
+
+refuse() {
+    echo "uninstall: $*" >&2
+    usage >&2
+    exit 64
+}
+
+# The arguments are refused before anything is looked at or changed.
+keep_log=0
+case $# in
+0) ;;
+1)
+    case $1 in
+    --keep-log) keep_log=1 ;;
+    *) refuse "$1 is not an argument this script takes" ;;
+    esac
+    ;;
+*)
+    refuse "unexpected arguments: $*"
+    ;;
+esac
+
 if [ "$(/usr/bin/id -u)" -ne 0 ]; then
     echo "uninstall: it must run as root. Run: sudo /bin/sh '$here/uninstall'" >&2
     exit 1
 fi
 
-cat <<EOF
+if [ "$keep_log" -eq 1 ]; then
+    cat <<EOF
+This stops the event level from recording and keeps its log:
+  stops and removes the launch daemons ai.nuanu.immunity.core.event-filter and
+  ai.nuanu.immunity.core.eslogger, and deletes their property lists in $DAEMONS
+  leaves ai.nuanu.immunity.core.event-tidy loaded with its property list and cap in $DAEMONS
+  leaves $LIB whole, with its log, notes and scripts
+EOF
+    stop_labels=$RECORDING_LABELS
+else
+    cat <<EOF
 This removes the event level:
   the launch daemons ai.nuanu.immunity.core.eslogger, ai.nuanu.immunity.core.event-filter and
   ai.nuanu.immunity.core.event-tidy, and their property lists in $DAEMONS
   $LIB, with every log of program starts and file events in it
   $TOP, if nothing else is in it
 EOF
+    stop_labels=$LABELS
+fi
 
 found=0
-for l in $LABELS; do
+for l in $stop_labels; do
     if /bin/launchctl print "system/$l" >/dev/null 2>&1; then
         found=1
         step /bin/launchctl bootout "system/$l"
@@ -59,6 +107,20 @@ for l in $LABELS; do
         step /bin/rm -f "$DAEMONS/$l.plist"
     fi
 done
+
+if [ "$keep_log" -eq 1 ]; then
+    if [ "$found" -eq 1 ]; then
+        echo "Stopped recording. The cleanup job, $LIB and its log were kept."
+        echo "Run \`install\` to start recording again, or \`sudo /bin/sh \"$LIB/uninstall\"\` to remove the cleanup job and the log too."
+        echo "\`immunity status\` says the event level is not installed after its next reading."
+    elif [ -e "$LIB" ]; then
+        echo "Nothing was recording to stop; $LIB and its log were left as they were."
+    else
+        echo "Nothing was recording to stop; nothing was changed."
+    fi
+    exit 0
+fi
+
 if [ -L "$LIB" ]; then
     fail "$LIB is a symbolic link, not the folder the install made; it is left as it is"
 fi

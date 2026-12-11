@@ -944,6 +944,42 @@ fn a_dropped_batch_leaves_the_held_run_where_the_store_has_it() {
         assert_eq!((t.starts, t.lost, t.unknown_gaps), (2, 0, 0));
         assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 0));
     }
+
+    // 7. Pausing with --keep-log (leaving `TIDY_PLIST` and removing `PLIST`) preserves `last_run`,
+    // counts no loss while paused, and counts the new run after reinstall as a restart (one
+    // unknown gap for program starts and one for file events).
+    {
+        let root = installed("run-gap-keep-log");
+        write_at(&root, &f0, &(plain(5) + &rename_line(1)), NOW - 300);
+        let (_dir, _, mut conn) = fresh("run-gap-keep-log-store");
+        reading(&mut conn, &root, NOW - 250);
+        assert_eq!(stored_run(&conn), Some(run0));
+
+        pause(&root);
+        reading(&mut conn, &root, NOW - 200);
+        assert_eq!(
+            level(&conn, NOW - 200).unwrap().unwrap().state,
+            NOT_INSTALLED
+        );
+        assert_eq!(stored_run(&conn), Some(run0));
+        let (t, f) = tallies(&conn, NOW - 200);
+        assert_eq!(
+            (t.starts, t.lost, t.unknown_gaps, t.removed_unread),
+            (1, 0, 0, 0)
+        );
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (1, 0, 0));
+
+        std::fs::write(root.join(PLIST), "<plist/>").unwrap();
+        write_at(&root, &f1, &(plain(6) + &rename_line(2)), NOW - 100);
+        reading(&mut conn, &root, NOW);
+        assert_eq!(stored_run(&conn), Some(run1));
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!(
+            (t.starts, t.lost, t.unknown_gaps, t.removed_unread),
+            (2, 0, 1, 0)
+        );
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 1));
+    }
 }
 
 #[test]

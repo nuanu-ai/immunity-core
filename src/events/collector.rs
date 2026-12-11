@@ -372,9 +372,15 @@ pub(super) fn quiet_awake(
 /// The collector as its own files say at `now`, the way a reading judges it (`open`, `judge`),
 /// beside what the store says was read of the log. Nothing is evaluated and nothing is written.
 pub enum Source {
-    NotInstalled,
-    /// The launch daemon is there and the log folder, or a file in it, cannot be read: why, in the
-    /// program's words. A folder that is not there is one of these.
+    /// `eslogger`'s launch daemon is absent. `waiting` is true when the collector is paused (the
+    /// cleanup job's property list stayed on disk, as after `uninstall --keep-log`) and the kept
+    /// log holds a whole line past where the store says its file was read.
+    NotInstalled {
+        waiting: bool,
+    },
+    /// A property list, the log folder, or a file in it cannot be read (or `eslogger`'s or the
+    /// cleanup job's property list is there and the log folder is not): why, in the program's
+    /// words.
     Failed(String),
     Read(Box<Looked>),
 }
@@ -402,7 +408,7 @@ pub struct Looked {
 pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<Source> {
     let opened = match open(root, None) {
         Ok(opened) => opened,
-        Err(None) => return Ok(Source::NotInstalled),
+        Err(None) => return Ok(Source::NotInstalled { waiting: false }),
         Err(Some((why, _))) => return Ok(Source::Failed(why)),
     };
     let left = left(conn)?;
@@ -429,14 +435,11 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
             }
         }
     }
+    let Some(installed_at) = opened.installed_at else {
+        return Ok(Source::NotInstalled { waiting });
+    };
     let times: Vec<i64> = opened.files.iter().map(|f| f.mtime.0).collect();
-    let (state, said, _) = judge(
-        &opened.dir,
-        opened.installed_at,
-        &times,
-        now,
-        &Awake::read(conn)?,
-    );
+    let (state, said, _) = judge(&opened.dir, installed_at, &times, now, &Awake::read(conn)?);
     let collects = opened.collects.create_rename().is_ok();
     let kinds = opened.collects.0.map(|r| r.map_err(|n| n.reason()));
     Ok(Source::Read(Box::new(Looked {

@@ -601,15 +601,16 @@ fn record_time(t: &str) -> Option<i64> {
     (crate::figures::utc(secs).get(..16)? == t.get(..16)?.replace('T', " ")).then_some(secs)
 }
 
-/// A checkout's lockfiles reading: its scope, completeness, reason, run, the names of what it
-/// says it did not read (`coverage_lack`), `None` for one without a name, the ecosystems of the
-/// lockfiles found in it, read or not (`lockfiles::HAS_LOCKFILE`), and the rows of what it did not
-/// read (`store::unread_of`).
+/// A checkout's lockfiles reading: its scope, completeness, reason, run, observation time, the
+/// names of what it says it did not read (`coverage_lack`), `None` for one without a name, the
+/// ecosystems of the lockfiles found in it, read or not (`lockfiles::HAS_LOCKFILE`), and the rows
+/// of what it did not read (`store::unread_of`).
 type LockfileReading = (
     String,
     String,
     Option<String>,
     String,
+    i64,
     Vec<Option<String>>,
     HashSet<&'static str>,
     Vec<crate::store::Unread>,
@@ -617,9 +618,10 @@ type LockfileReading = (
 
 /// The lockfiles reader's latest reading of the lockfiles of each checkout that is still there.
 fn lockfile_readings(conn: &Connection) -> rusqlite::Result<Vec<LockfileReading>> {
-    let readings: Vec<(i64, String, String, Option<String>, String)> = conn
+    let readings: Vec<(i64, String, String, Option<String>, String, i64)> = conn
         .prepare(&format!(
-            "SELECT c.id, c.scope, c.completeness, c.reason, c.run_id FROM coverage c
+            "SELECT c.id, c.scope, c.completeness, c.reason, c.run_id, c.observed_at
+             FROM coverage c
              WHERE {}
                AND NOT {}
              ORDER BY c.scope",
@@ -627,7 +629,14 @@ fn lockfile_readings(conn: &Connection) -> rusqlite::Result<Vec<LockfileReading>
             crate::store::gone_entity("c.scope")
         ))?
         .query_map([crate::lockfiles::READER, crate::lockfiles::KIND], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut lacks = conn.prepare("SELECT name FROM coverage_lack WHERE coverage = ?1")?;
@@ -637,7 +646,7 @@ fn lockfile_readings(conn: &Connection) -> rusqlite::Result<Vec<LockfileReading>
     )?;
     readings
         .into_iter()
-        .map(|(id, scope, completeness, reason, run)| {
+        .map(|(id, scope, completeness, reason, run, observed_at)| {
             let names = lacks
                 .query_map([id], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
@@ -655,20 +664,33 @@ fn lockfile_readings(conn: &Connection) -> rusqlite::Result<Vec<LockfileReading>
                 .filter_map(|p| crate::lockfiles::ecosystem_of_file(p))
                 .collect();
             let rows = crate::store::unread_of(conn, &[id])?.concat();
-            Ok((scope, completeness, reason, run, names, of, rows))
+            Ok((
+                scope,
+                completeness,
+                reason,
+                run,
+                observed_at,
+                names,
+                of,
+                rows,
+            ))
         })
         .collect()
 }
 
 /// How the lockfiles of a checkout were read for one ecosystem: `full`, `partial` or
-/// `not_read`, and why, from what the reading did not read (`lockfiles::partial_for`).
+/// `not_read`, and why, from what the reading did not read (`lockfiles::partial_for`) and whether
+/// its observation time is still fresh at `now` (`store::age` within `store::FRESH_FOR`).
+#[allow(clippy::too_many_arguments)]
 fn lockfiles_for(
     completeness: &str,
     reason: Option<&str>,
     rows: &[crate::store::Unread],
     lacks: &[Option<String>],
     reading_run: &str,
+    observed_at: i64,
     run_id: &str,
+    now: i64,
     ecosystem: &str,
 ) -> (&'static str, Option<String>) {
     if reading_run != run_id {
@@ -676,6 +698,29 @@ fn lockfiles_for(
             "not_read",
             Some("its lockfiles were not read in the latest check".to_string()),
         );
+    }
+    match crate::store::age(observed_at, now) {
+        None => {
+            return (
+                "not_read",
+                Some(format!(
+                    "its lockfiles reading is dated {}: {}",
+                    crate::figures::utc(observed_at),
+                    crate::store::AHEAD
+                )),
+            );
+        }
+        Some(age) if age > crate::store::FRESH_FOR => {
+            return (
+                "not_read",
+                Some(format!(
+                    "its lockfiles were read at {}, more than {} hours before this check",
+                    crate::figures::utc(observed_at),
+                    crate::store::FRESH_FOR / 3600
+                )),
+            );
+        }
+        Some(_) => {}
     }
     match completeness {
         "full" => ("full", None),
@@ -829,10 +874,23 @@ impl Matched {
 
 /// Matches every package the checkouts' lockfiles hold against the data, writes the answers
 /// and the conditions of each place, and links records to the catalogue. Run in the run's
-/// transaction after the feeds are read.
+/// transaction after the feeds are read. Freshness of feeds and lockfile readings is judged at
+/// `at` (for a check whose gathers may precede commit, use `match_all_at` with `now`).
+#[cfg(test)]
 pub fn match_all(tx: &Transaction, run_id: &str, at: i64) -> rusqlite::Result<Matched> {
+    match_all_at(tx, run_id, at, at)
+}
+
+/// `match_all`, recording `at` as the run's timestamp while judging feed and lockfile freshness
+/// against `now`.
+pub fn match_all_at(
+    tx: &Transaction,
+    run_id: &str,
+    at: i64,
+    now: i64,
+) -> rusqlite::Result<Matched> {
     // A place for each checkout and each matched ecosystem alone (`matched_feeds`).
-    let fresh = matched_freshness(tx, at)?;
+    let fresh = matched_freshness(tx, now)?;
     let fresh_of = |eco: &str| fresh.iter().find(|f| f.feed.ecosystem == eco);
     // The conditions of each place.
     let readings = lockfile_readings(tx)?;
@@ -840,7 +898,7 @@ pub fn match_all(tx: &Transaction, run_id: &str, at: i64) -> rusqlite::Result<Ma
     let mut places: HashMap<(String, &'static str), (&'static str, Option<String>)> =
         HashMap::new();
     let mut read = HashSet::new();
-    for (scope, completeness, reason, reading_run, lacks, found, rows) in &readings {
+    for (scope, completeness, reason, reading_run, observed_at, lacks, found, rows) in &readings {
         for f in &fresh {
             let eco = f.feed.ecosystem;
             let (lockfiles, why) = lockfiles_for(
@@ -849,7 +907,9 @@ pub fn match_all(tx: &Transaction, run_id: &str, at: i64) -> rusqlite::Result<Ma
                 rows,
                 lacks,
                 reading_run,
+                *observed_at,
                 run_id,
+                now,
                 eco,
             );
             // Read in full with no lockfile of the ecosystem left, the checkout holds none of its
@@ -1823,7 +1883,7 @@ pub(crate) fn totals_with(
         .map(|f| f.ecosystem)
         .collect();
     // What cannot be told of each project, as every answer gives it.
-    let unread = unread_places(conn)?;
+    let unread = unread_places(conn, now)?;
     let untold: HashSet<String> = (unread.iter())
         .filter(|p| p.1 != NO_ECOSYSTEM)
         .map(|p| p.0.clone())
@@ -2103,7 +2163,7 @@ pub const NOT_READ: &str = "not_read";
 /// the reading of lockfiles did not open in the latest check, which no other table holds. The
 /// last two stand for every ecosystem, `any`. What they declare is not known, so none is ever
 /// "not affected".
-pub fn unread_places(conn: &Connection) -> rusqlite::Result<Vec<UnreadPlace>> {
+pub fn unread_places(conn: &Connection, now: i64) -> rusqlite::Result<Vec<UnreadPlace>> {
     let rows: Vec<UnreadPlace> = conn
         .prepare(
             "SELECT checkout, ecosystem, lockfiles, lockfiles_why FROM vulnerability_place
@@ -2153,9 +2213,15 @@ pub fn unread_places(conn: &Connection) -> rusqlite::Result<Vec<UnreadPlace>> {
             |r| r.get(0),
         )
         .optional()?;
-    let projects: Vec<(String, Option<String>, Option<String>)> = conn
+    struct ProjectRow {
+        checkout: String,
+        reason: Option<String>,
+        run: Option<String>,
+        observed_at: Option<i64>,
+    }
+    let projects: Vec<ProjectRow> = conn
         .prepare(&format!(
-            "SELECT e.id, c.reason, c.run_id FROM entity e
+            "SELECT e.id, c.reason, c.run_id, c.observed_at FROM entity e
              LEFT JOIN coverage c ON c.id = {}
              WHERE e.type = ?1 AND NOT {}
                AND EXISTS (SELECT 1 FROM assertion a WHERE a.layer = 'live' AND a.subject = e.id)
@@ -2169,14 +2235,33 @@ pub fn unread_places(conn: &Connection) -> rusqlite::Result<Vec<UnreadPlace>> {
                 crate::lockfiles::READER,
                 crate::lockfiles::KIND,
             ],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| {
+                Ok(ProjectRow {
+                    checkout: r.get(0)?,
+                    reason: r.get(1)?,
+                    run: r.get(2)?,
+                    observed_at: r.get(3)?,
+                })
+            },
         )?
         .collect::<rusqlite::Result<_>>()?;
-    for (checkout, reason, run) in projects {
+    for ProjectRow {
+        checkout,
+        reason,
+        run,
+        observed_at,
+    } in projects
+    {
         let none = reason.as_deref() == Some(crate::lockfiles::NONE_FOUND_NOTE);
         let (lockfiles, why) = match run {
             None => (NOT_READ, NEVER_OPENED),
-            Some(run) if none && Some(&run) == latest_run.as_ref() => (NONE_FOUND, NONE_FOUND_SAID),
+            Some(run) if none && Some(&run) == latest_run.as_ref() => {
+                match observed_at.and_then(|at| crate::store::age(at, now)) {
+                    Some(age) if age <= crate::store::FRESH_FOR => (NONE_FOUND, NONE_FOUND_SAID),
+                    Some(_) => (NOT_READ, NOT_FRESH_LOCKFILES),
+                    None => (NOT_READ, crate::store::AHEAD),
+                }
+            }
             Some(_) if none => (NOT_READ, NOT_OPENED_LATEST),
             // A reading that found lockfiles has its places in `vulnerability_place`.
             Some(_) => continue,
@@ -2196,6 +2281,8 @@ pub fn unread_places(conn: &Connection) -> rusqlite::Result<Vec<UnreadPlace>> {
 const NEVER_OPENED: &str = "the reading of lockfiles never opened it";
 /// Why a project it did not open in the latest check is not compared.
 const NOT_OPENED_LATEST: &str = "its lockfiles were not read in the latest check";
+/// Why a project whose lockfile reading is older than `store::FRESH_FOR` is not compared.
+const NOT_FRESH_LOCKFILES: &str = "its lockfiles were read more than 2 hours ago";
 
 /// How many projects in `places` have no lockfile this version reads (`none_found`), and how
 /// many others were not wholly read: the first are one counted item, never a row per record.
@@ -2404,7 +2491,9 @@ pub(crate) mod tests {
                 &rows,
                 &lacks,
                 "r",
+                NOW,
                 "r",
+                NOW,
                 eco,
             )
             .0
@@ -3968,5 +4057,113 @@ pub(crate) mod tests {
         assert_eq!(msg.affected_records, 2);
         assert_eq!(msg.affected_exploited, 1);
         assert_eq!(msg.unknown_packages, 2);
+    }
+
+    #[test]
+    fn a_lockfile_reading_from_the_latest_run_older_than_fresh_for_or_ahead_is_never_not_affected()
+    {
+        // Rule 3: matching does not trust a lockfile reading solely because its `run_id` equals
+        // the running check's. An observation older than `FRESH_FOR` at `now` or dated ahead of
+        // `now` marks the place `not_read` and turns `not_affected` into `unknown` (`place_not_read`),
+        // and an empty project's `NONE_FOUND_NOTE` reading becomes `not_read` rather than `none_found`.
+        for (tag, obs_shift) in [
+            ("stale", -(crate::store::FRESH_FOR + 10)),
+            ("ahead", crate::store::AHEAD_ALLOWED + 10),
+        ] {
+            let dir = crate::common::Scratch::new(&format!("vuln-lockfile-{tag}"));
+            let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+            let tx = conn.transaction().unwrap();
+            let at = "package-lock.json#node_modules/left-pad";
+            by_hand(
+                &tx,
+                "left-pad",
+                &[("shop", Source::Registry, &["1.3.0"], at)],
+                &[(LEFT_PAD, LEFT_PAD_RANGES)],
+            );
+            // Shift the lockfile reading's `observed_at` while keeping its `run_id = 'r1'`.
+            let obs = NOW + obs_shift;
+            tx.execute(
+                "UPDATE coverage SET observed_at = ?1 WHERE reader = ?2",
+                params![obs, crate::lockfiles::READER],
+            )
+            .unwrap();
+            // Also add an empty project read with `NONE_FOUND_NOTE` in `r1` at `obs`.
+            let empty = checkout("empty");
+            crate::store::put_entity(&tx, "machine:mac").unwrap();
+            crate::store::put_entity(&tx, &empty).unwrap();
+            tx.execute(
+                "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                        source_ref, basis, observed_at, run_id)
+                 VALUES ('live', ?1, 'located_on', 'machine:mac', ?2, 'machine:mac', ?3, 's',
+                         ?4, ?5, 'r1')",
+                params![
+                    empty,
+                    crate::checkouts::READER,
+                    crate::checkouts::KIND,
+                    crate::checkouts::BASIS,
+                    obs
+                ],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO coverage (reader, run_id, observed_at, scope, kind, completeness, reason)
+                 VALUES (?1, 'r1', ?2, ?3, ?4, 'full', ?5)",
+                params![
+                    crate::lockfiles::READER,
+                    obs,
+                    empty,
+                    crate::lockfiles::KIND,
+                    crate::lockfiles::NONE_FOUND_NOTE
+                ],
+            )
+            .unwrap();
+
+            let matched = match_all_at(&tx, "r1", obs, NOW).unwrap();
+            assert!(!matched.read.contains(&(checkout("shop"), "npm")), "{tag}");
+            let (answer, reason): (String, String) = tx
+                .query_row(
+                    "SELECT answer, reason FROM vulnerability_answer WHERE advisory = ?1",
+                    [LEFT_PAD],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                (answer.as_str(), reason.as_str()),
+                ("unknown", PLACE_NOT_READ),
+                "{tag}"
+            );
+
+            let places = unread_places(&tx, NOW).unwrap();
+            let empty_place = places.iter().find(|p| p.0 == empty).unwrap();
+            assert_eq!(empty_place.2, NOT_READ, "{tag}: {empty_place:?}");
+        }
+
+        // At the exact `FRESH_FOR` boundary (`age == FRESH_FOR`), the reading is still fresh.
+        let dir = crate::common::Scratch::new("vuln-lockfile-boundary");
+        let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let at = "package-lock.json#node_modules/left-pad";
+        by_hand(
+            &tx,
+            "left-pad",
+            &[("shop", Source::Registry, &["1.3.0"], at)],
+            &[(LEFT_PAD, LEFT_PAD_RANGES)],
+        );
+        let boundary = NOW - crate::store::FRESH_FOR;
+        tx.execute(
+            "UPDATE coverage SET observed_at = ?1 WHERE reader = ?2",
+            params![boundary, crate::lockfiles::READER],
+        )
+        .unwrap();
+        let matched = match_all_at(&tx, "r1", boundary, NOW).unwrap();
+        assert!(matched.read.contains(&(checkout("shop"), "npm")));
+        let answer: String = tx
+            .query_row(
+                "SELECT answer FROM vulnerability_answer WHERE advisory = ?1",
+                [LEFT_PAD],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(answer, "not_affected");
     }
 }

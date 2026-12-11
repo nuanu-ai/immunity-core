@@ -160,6 +160,9 @@ pub struct ThisMac {
     pub live: bool,
     /// When the latest full run finished.
     pub checked_at: Option<i64>,
+    /// When the latest full run started: what freshness ages from, since no observation of the
+    /// run precedes its start.
+    pub checked_started_at: Option<i64>,
     /// When a watcher last read every watched place: a reading of the places one change touched does not move it.
     pub live_read_at: Option<i64>,
     /// What is watched, its count, and `live`, `hourly` or `sampled`.
@@ -191,6 +194,7 @@ impl ThisMac {
             state: "not_checked",
             live,
             checked_at: None,
+            checked_started_at: None,
             live_read_at: None,
             watched: Vec::new(),
             failed: Vec::new(),
@@ -248,12 +252,15 @@ pub(crate) fn this_mac_with(
     live: bool,
 ) -> rusqlite::Result<ThisMac> {
     let this = this_machine(conn)?;
-    let checked_at = store::latest_check(conn)?.and_then(|r| r.finished_at);
+    let latest_check = store::latest_check(conn)?;
+    let checked_at = latest_check.as_ref().and_then(|r| r.finished_at);
+    let checked_started_at = latest_check.map(|r| r.started_at);
     let live_read_at = crate::watcher::last_read(conn)?;
     let sample = crate::processes::last_sample(conn)?;
     let Some(this) = this else {
         return Ok(ThisMac {
             checked_at,
+            checked_started_at,
             live_read_at,
             sample,
             ..ThisMac::unchecked(live)
@@ -330,6 +337,7 @@ pub(crate) fn this_mac_with(
         state,
         live,
         checked_at,
+        checked_started_at,
         live_read_at,
         watched,
         failed: Vec::new(),

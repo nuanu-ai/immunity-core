@@ -73,7 +73,14 @@ fn gap(not_read: &[&v1::Coverage], now: i64) -> Option<String> {
                 });
             let why = match (c.observed_at, &c.reason_text) {
                 (None, _) => return format!("{} (never read)", esc(&c.kind)),
-                (Some(_), _) if full(c) => "not read at the latest check".to_string(),
+                (Some(at), _) if full(c) => match crate::store::age(at, now) {
+                    None => crate::store::AHEAD.to_string(),
+                    Some(age) if age > crate::store::FRESH_FOR => format!(
+                        "read more than {} hours ago",
+                        crate::store::FRESH_FOR / 3600
+                    ),
+                    Some(_) => "not read at the latest check".to_string(),
+                },
                 (Some(_), Some(reason)) => said(reason),
                 (Some(_), None) => "not read in full".to_string(),
             };
@@ -685,6 +692,23 @@ mod tests {
             page.contains(&format!(
                 "known hosts (not read at the latest check; last read in full {})",
                 when(NOW - 7200, NOW)
+            )),
+            "{page}"
+        );
+        // One read in full more than `FRESH_FOR` ago says its age rather than only that it was
+        // not read at the latest check.
+        let mut old = reading(
+            "known hosts",
+            v1::Completeness::Full,
+            Some(NOW - crate::store::FRESH_FOR - 1),
+        );
+        old.last_full_at = Some(NOW - crate::store::FRESH_FOR - 1);
+        s.machines_not_read = vec![old];
+        let page = drawn(&s, None);
+        assert!(
+            page.contains(&format!(
+                "known hosts (read more than 2 hours ago; last read in full {})",
+                when(NOW - crate::store::FRESH_FOR - 1, NOW)
             )),
             "{page}"
         );

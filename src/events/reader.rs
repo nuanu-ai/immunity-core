@@ -14,8 +14,8 @@ use super::records::{Hits, Matched, Write, insert_order, record, record_evidence
 use super::{BATCH_BUDGET, EVIDENCE, FAILED, NOT_INSTALLED};
 use crate::event_log::FILE_KINDS;
 use crate::event_log::files::{
-    FileCollects, HEAD, Key, LOG, LogFile, PLIST, REMOVED, collects, list, listed_len, next_of,
-    notes, unread, writing,
+    FileCollects, HEAD, Key, LOG, LogFile, Note, PLIST, REMOVED, TIDY_PLIST, collects, list,
+    listed_len, next_of, notes, unread, writing,
 };
 use crate::sigma::{Meta, Rules};
 use rusqlite::{Connection, Transaction, params};
@@ -29,10 +29,13 @@ pub(super) enum Found {
     /// No look has been made yet.
     #[default]
     NotLooked,
+    /// Neither `eslogger`'s nor the cleanup job's property list is on disk.
     NotInstalled,
     /// The source is there and could not be read, with why and the system's error number when it
     /// gave one; nothing is taken as read.
     Failed(String, Option<i32>),
+    /// The log folder was opened and listed; `Reader::installed_at` tells whether the launch
+    /// daemon is present too.
     Read,
 }
 
@@ -175,9 +178,9 @@ pub struct Reader {
     pub(super) left: Left,
     pub(super) batch: Batch,
     pub(super) found: Found,
-    /// When the collector was installed, whether it records file events, and when each log file
-    /// was last written to, as the latest look found them.
-    installed_at: i64,
+    /// When the collector was installed (`None` when stopped with a kept log), whether it records
+    /// file events, and when each log file was last written to, as the latest look found them.
+    installed_at: Option<i64>,
     collects: FileCollects,
     times: BTreeMap<String, i64>,
     /// The file the collector writes now, as the latest look told it (`writing`).
@@ -238,7 +241,7 @@ impl Reader {
             left,
             batch: Batch::default(),
             found: Found::NotLooked,
-            installed_at: 0,
+            installed_at: None,
             collects: FileCollects::default(),
             times: BTreeMap::new(),
             writing: None,
@@ -343,11 +346,16 @@ impl Reader {
         }
         let opened = match open(&self.root, Some((&mut self.left, &mut self.batch))) {
             Ok(opened) => opened,
-            // Every file held leaves with the uninstall, never charged as deleted unread.
             Err(None) => {
+                // Neither `eslogger`'s nor the cleanup job's property list is on disk (as after
+                // `uninstall` without arguments): let go of every file held, never charged as
+                // deleted unread.
                 self.settle(&[], false);
                 self.found = Found::NotInstalled;
+                self.installed_at = None;
                 self.writing = None;
+                self.listed.clear();
+                self.next_file = 0;
                 self.more = false;
                 self.waiting = false;
                 return;
@@ -368,7 +376,7 @@ impl Reader {
         let left = &self.left;
         let place = |f: &LogFile| left.files.get(&f.name).map(|p| (p.inode, p.offset));
         let told = self.writing.as_ref().map(|(k, _)| *k);
-        let now_written = writing(&files, place, told);
+        let now_written = installed_at.and_then(|_| writing(&files, place, told));
         self.writing = now_written.map(|i| (files[i].key, files[i].name.clone()));
         // Before the collector's file holds a line, the file written last is the one to wake on.
         let newest = (files.iter().enumerate()).max_by_key(|(i, f)| (f.mtime, *i));
@@ -670,7 +678,13 @@ impl Reader {
                     WriteMode::Finish(d) => b.version.or(d.version),
                     _ => b.version,
                 };
-                let (state, said, kept) = judge(&dir, self.installed_at, &times, now, &awake);
+                let (state, written, said, kept) = match self.installed_at {
+                    Some(installed_at) => {
+                        let (state, said, kept) = judge(&dir, installed_at, &times, now, &awake);
+                        (state, times.iter().copied().max(), said, kept)
+                    }
+                    None => (NOT_INSTALLED, None, None, None),
+                };
                 out.state = state;
                 let seqs = (
                     l.last_seq.map(|s| s as i64),
@@ -683,7 +697,6 @@ impl Reader {
                 if conclude {
                     put_awake(tx, kept.as_ref())?;
                     let said = said.as_ref().map(|(by, s)| (*by, s.as_str()));
-                    let written = times.iter().copied().max();
                     put_level(tx, now, state, written, said.unzip(), seqs)?;
                 } else {
                     tx.execute(
@@ -695,7 +708,13 @@ impl Reader {
                 // Whether each kind of file event is collected is part of the conclusion: a write
                 // that concludes nothing leaves it as the last conclusion did.
                 for (k, kind) in FILE_KINDS.iter().enumerate() {
-                    let c = &self.collects.0[k];
+                    let (collected, why) = match self.installed_at {
+                        Some(_) => {
+                            let c = &self.collects.0[k];
+                            (c.is_ok(), c.as_ref().err().map(|e| e.why))
+                        }
+                        None => (false, None),
+                    };
                     tx.execute(
                         "INSERT INTO event_files (kind, collected, why, last_seq)
                          VALUES (?1, ?2, ?3, ?4)
@@ -705,24 +724,30 @@ impl Reader {
                              last_seq = excluded.last_seq",
                         params![
                             kind,
-                            c.is_ok(),
-                            c.as_ref().err().map(|e| e.why),
+                            collected,
+                            why,
                             l.file_seq[k].map(|s| s as i64),
                             conclude,
                         ],
                     )?;
                 }
-                if conclude || l.arrivals != self.base.arrivals {
-                    put_arrivals(tx, &l.arrivals)?;
+                if self.installed_at.is_some() {
+                    if conclude || l.arrivals != self.base.arrivals {
+                        put_arrivals(tx, &l.arrivals)?;
+                    }
+                    if conclude {
+                        put_cap(tx, &log_cap(&self.root))?;
+                    }
+                } else if conclude {
+                    tx.execute("DELETE FROM event_arrival", [])?;
+                    tx.execute("DELETE FROM event_cap", [])?;
+                    self.left.arrivals = Arrivals::default();
                 }
                 tx.execute(
                     "INSERT INTO event_marks (id, pending) VALUES (1, ?1)
                      ON CONFLICT (id) DO UPDATE SET pending = excluded.pending",
-                    [l.pending as i64],
+                    [self.left.pending as i64],
                 )?;
-                if conclude {
-                    put_cap(tx, &log_cap(&self.root))?;
-                }
             }
         }
         let at = Write {
@@ -1107,8 +1132,7 @@ pub(super) fn read_with_budget(
 /// to its end when the place this reader keeps for its name is the size the note gives; a name with
 /// no place kept was never read, and counts unread if it held a byte. A file a note names leaves
 /// with its rows; one marked gone was counted when it was seen to go (`settle`).
-fn removed(dir: &Path, left: &mut Left, batch: &mut Batch) -> std::io::Result<()> {
-    let notes = notes(dir)?;
+fn removed(notes: &[Note], left: &mut Left, batch: &mut Batch) {
     let counted = left.counted.as_deref();
     let new = counted.and_then(|c| notes.iter().rposition(|(hash, _)| hash == c));
     for (_, note) in &notes[new.map_or(0, |i| i + 1)..] {
@@ -1128,14 +1152,94 @@ fn removed(dir: &Path, left: &mut Left, batch: &mut Batch) -> std::io::Result<()
     if let Some((hash, _)) = notes.last() {
         left.counted = Some(hash.clone());
     }
-    Ok(())
 }
 
-/// The log as a look at the source finds it: when the collector was installed, whether it is
-/// established to record file events, the log folder and its files in the order of their
-/// hours.
+/// Whether the event-level collector is installed, paused or removed, from its launch daemons'
+/// property lists alone.
+enum Presence {
+    /// `eslogger`'s property list is on disk: the collector is installed.
+    Installed(std::fs::Metadata),
+    /// `eslogger`'s property list is absent and the cleanup job's (`TIDY_PLIST`) is on disk:
+    /// paused with `uninstall --keep-log`.
+    Paused,
+    /// Neither property list is on disk: removed or being removed.
+    Removed,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OpenStep {
+    /// Inside `presence`, after `PLIST` was not found and before `TIDY_PLIST` is looked at.
+    AfterPlistAbsent,
+    /// Inside `open`, after the first `presence` look and before notes and the log are read.
+    BeforeList,
+}
+
+#[cfg(test)]
+type OpenHook = Box<dyn FnMut(OpenStep)>;
+
+#[cfg(test)]
+std::thread_local! {
+    static OPEN_HOOK: std::cell::RefCell<Option<OpenHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn with_open_hook<T>(hook: impl FnMut(OpenStep) + 'static, f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OPEN_HOOK.with(|h| *h.borrow_mut() = None);
+        }
+    }
+    OPEN_HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    let _reset = Reset;
+    f()
+}
+
+#[cfg(test)]
+fn open_hook(step: OpenStep) {
+    OPEN_HOOK.with(|h| {
+        if let Some(f) = h.borrow_mut().as_mut() {
+            f(step);
+        }
+    });
+}
+
+/// Tells installed, paused and removed apart from the collector's property lists under `root`.
+/// `uninstall --keep-log` stops and deletes `event-filter` and `eslogger`, leaving `event-tidy`
+/// and the log folder in place; full `uninstall` deletes `event-tidy`, `event-filter` and
+/// `eslogger` in that order (`LABELS` in `scripts/event-level/uninstall`) before touching the
+/// event-level folder, so no look during a full removal sees the paused form. `install` over a
+/// paused collector writes `eslogger` first and replaces `event-tidy` last (`/usr/bin/install`
+/// unlinks before creating), so `Removed` is concluded only after a second confirmed not-found of
+/// `eslogger` following `event-tidy`'s not-found. Any error other than not-found is a failed
+/// reading, never absence.
+fn presence(root: &Path) -> Result<Presence, (String, Option<i32>)> {
+    let probe = |rel: &str, what: &str| match std::fs::metadata(root.join(rel)) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err((format!("{what}: {e}"), e.raw_os_error())),
+    };
+    if let Some(m) = probe(PLIST, "the event level's launch daemon")? {
+        return Ok(Presence::Installed(m));
+    }
+    #[cfg(test)]
+    open_hook(OpenStep::AfterPlistAbsent);
+    if probe(TIDY_PLIST, "the tidy job's launch daemon")?.is_some() {
+        return Ok(Presence::Paused);
+    }
+    match probe(PLIST, "the event level's launch daemon")? {
+        Some(m) => Ok(Presence::Installed(m)),
+        None => Ok(Presence::Removed),
+    }
+}
+
+/// The log as a look at the source finds it: when the collector was installed (`None` when paused
+/// — `eslogger`'s property list is absent and the cleanup job's is on disk), whether it is
+/// established to record file events, the log folder and its files in the order of their hours.
 pub(super) struct Opened {
-    pub(super) installed_at: i64,
+    pub(super) installed_at: Option<i64>,
     pub(super) collects: FileCollects,
     pub(super) dir: std::path::PathBuf,
     pub(super) files: Vec<LogFile>,
@@ -1144,37 +1248,58 @@ pub(super) struct Opened {
 }
 
 /// Looks at the source without reading a line, taking in the root side's notes of deletions into
-/// `notes`, a reader's frontier and batch, when given (`removed`). `Err(None)` is a level not
-/// installed, `Err` with a reason one that is there and cannot be read.
+/// `taken`, a reader's frontier and batch, when given (`removed`). `Err(None)` is a collector
+/// removed or being removed (neither `eslogger`'s nor the cleanup job's property list is on
+/// disk); `Err` with a reason is a source that is installed or paused and cannot be read
+/// (including a missing or unreadable `log` folder, or a property list that cannot be looked at).
 pub(super) fn open(
     root: &Path,
-    notes: Option<(&mut Left, &mut Batch)>,
+    taken: Option<(&mut Left, &mut Batch)>,
 ) -> Result<Opened, Option<(String, Option<i32>)>> {
-    let plist = root.join(PLIST);
-    let daemon = match std::fs::metadata(&plist) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(None),
-        Err(e) => {
-            let why = format!("the event level's launch daemon: {e}");
-            return Err(Some((why, e.raw_os_error())));
-        }
+    let daemon = match presence(root) {
+        Ok(Presence::Installed(m)) => Some(m),
+        Ok(Presence::Paused) => None,
+        Ok(Presence::Removed) => return Err(None),
+        Err(e) => return Err(Some(e)),
     };
-    let collects = collects(root, &daemon);
+    #[cfg(test)]
+    open_hook(OpenStep::BeforeList);
+    let collects = match &daemon {
+        Some(m) => collects(root, m),
+        None => FileCollects::default(),
+    };
     let dir = root.join(LOG);
     // The notes are read before the folder is listed: tidy.sh unlinks a file and then appends its
     // note (`remove()`), so a note read here names a file unlinked already, which the listing
     // cannot hold. Listed first, the file would be read again from its start once its note let
-    // its place go.
-    if let Some((left, batch)) = notes {
-        removed(&dir, left, batch).map_err(|e| {
-            let why = format!("{REMOVED} in the event level's log: {e}");
-            Some((why, e.raw_os_error()))
-        })?;
+    // its place go. On success and error alike, the property lists are looked at again before any
+    // note is applied or any file is charged, so a removal that began after the first look lets
+    // everything go uncharged.
+    let read = (|| {
+        let read_notes = match &taken {
+            Some(_) => Some(notes(&dir).map_err(|e| {
+                (
+                    format!("{REMOVED} in the event level's log: {e}"),
+                    e.raw_os_error(),
+                )
+            })?),
+            None => None,
+        };
+        let (files, foreign) =
+            list(&dir).map_err(|e| (format!("the event level's log: {e}"), e.raw_os_error()))?;
+        Ok((read_notes, files, foreign))
+    })();
+    match presence(root) {
+        Ok(Presence::Removed) => return Err(None),
+        Ok(_) => {}
+        Err(e) => return Err(Some(e)),
     }
-    let (files, foreign) =
-        list(&dir).map_err(|e| Some((format!("the event level's log: {e}"), e.raw_os_error())))?;
+    let (read_notes, files, foreign) = read.map_err(Some)?;
+    if let (Some((left, batch)), Some(read_notes)) = (taken, read_notes) {
+        removed(&read_notes, left, batch);
+    }
     Ok(Opened {
-        installed_at: daemon.mtime(),
+        installed_at: daemon.map(|m| m.mtime()),
         collects,
         dir,
         files,
