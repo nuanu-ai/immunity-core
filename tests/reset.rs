@@ -294,6 +294,37 @@ fn mismatched_refused_and_non_replaceable_outcomes_change_nothing() {
 }
 
 #[test]
+fn a_store_snapshot_refuses_a_wal_commit_held_back_by_a_reader() {
+    let scratch = common::Scratch::new("snapshot-wal-busy");
+    let store = scratch.join("store.db");
+    let writer = Connection::open(&store).unwrap();
+    writer
+        .execute_batch("CREATE TABLE example (value TEXT); PRAGMA journal_mode = WAL;")
+        .unwrap();
+
+    let reader = Connection::open(&store).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let before: i64 = reader
+        .query_row("SELECT COUNT(*) FROM example", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(before, 0);
+    writer
+        .execute("INSERT INTO example VALUES ('invented marker in WAL')", [])
+        .unwrap();
+    let marker = b"invented marker in WAL";
+    assert!(
+        !std::fs::read(&store)
+            .unwrap()
+            .windows(marker.len())
+            .any(|w| w == marker)
+    );
+    assert!(std::panic::catch_unwind(|| common::store_bytes(&store)).is_err());
+    drop(reader);
+    let snapshot = common::store_bytes(&store);
+    assert!(snapshot.windows(marker.len()).any(|w| w == marker));
+}
+
+#[test]
 fn set_aside_files_are_byte_for_byte_equal_and_wal_only_data_remains_readable() {
     let s = Scene::new("reset-wal-bytes");
     s.make_store();

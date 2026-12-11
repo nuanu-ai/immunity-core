@@ -133,16 +133,32 @@ pub fn open_store(store: &Path) -> rusqlite::Connection {
     conn
 }
 
-/// The bytes of the store with everything committed in its file. A store in write-ahead mode
-/// keeps commits in its `-wal` until a checkpoint copies them into the file, so the file alone
-/// says neither that nothing was written nor that a text is not kept: the log is copied in
-/// first, and its `-wal` and `-shm` go as this connection closes. A file that is not a store is
-/// read as it is.
+/// The bytes of a store once its writer has finished, including commits still in its `-wal`.
+/// Refuse a snapshot if the log cannot be checkpointed. Closing the checkpoint connection
+/// lets SQLite remove the sidecars when no other connection holds them. With no WAL file,
+/// read the file as it is, including files that SQLite cannot open.
 pub fn store_bytes(store: &Path) -> Vec<u8> {
-    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE;
-    let conn = rusqlite::Connection::open_with_flags(store, flags).unwrap();
-    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-    drop(conn);
+    let mut wal = store.as_os_str().to_os_string();
+    wal.push("-wal");
+    if Path::new(&wal)
+        .try_exists()
+        .unwrap_or_else(|e| panic!("could not inspect {wal:?}: {e}"))
+    {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE;
+        let conn = rusqlite::Connection::open_with_flags(store, flags).unwrap();
+        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let checkpoint: (i64, i64, i64) = conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap_or_else(|e| panic!("WAL checkpoint failed for {}: {e}", store.display()));
+        assert_eq!(
+            checkpoint,
+            (0, 0, 0),
+            "WAL checkpoint did not complete for {}",
+            store.display()
+        );
+    }
     std::fs::read(store).unwrap()
 }
 
@@ -193,14 +209,13 @@ pub fn step_back(store: &Path, secs: i64) {
 pub fn looks(status: &serde_json::Value) -> serde_json::Value {
     let items = status["needs_a_look"]["items"]
         .as_array()
-        .cloned()
-        .unwrap_or_default();
+        .expect("expected a status from a store checked for findings");
     items
         .iter()
         .map(|look| {
             let mut flat = serde_json::Map::new();
             for part in [&look["finding"]["finding"], &look["finding"], look] {
-                for (k, v) in part.as_object().into_iter().flatten() {
+                for (k, v) in part.as_object().expect("expected a listed finding") {
                     if k != "finding" {
                         flat.entry(k.clone()).or_insert_with(|| v.clone());
                     }

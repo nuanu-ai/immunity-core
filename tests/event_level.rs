@@ -11,6 +11,8 @@
 mod collector;
 mod common;
 
+use common::looks;
+
 use collector::{
     CAP, CWD, INSTALLED, LIB, SCRIPTS, SENSORS_STARTED, TIDY, collector_at, ended, full, process,
     stat, tidy_args, token, with_args, with_cap,
@@ -7440,29 +7442,6 @@ fn the_status_gives_the_cap_the_tidy_job_was_installed_with_and_never_a_guess() 
         l["log_cap_bytes"].is_null() && l["log_cap_reason_text"].is_null(),
         "{l:#}"
     );
-}
-
-/// What `needs_a_look` lists, each `LookFinding` read as one object: the finding's reference,
-/// the finding as listed and its words side by side, so a test names a field once.
-fn looks(status: &serde_json::Value) -> serde_json::Value {
-    let items = status["needs_a_look"]["items"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    items
-        .iter()
-        .map(|look| {
-            let mut flat = serde_json::Map::new();
-            for part in [&look["finding"]["finding"], &look["finding"], look] {
-                for (k, v) in part.as_object().into_iter().flatten() {
-                    if k != "finding" {
-                        flat.entry(k.clone()).or_insert_with(|| v.clone());
-                    }
-                }
-            }
-            serde_json::Value::Object(flat)
-        })
-        .collect()
 }
 
 /// A listed rule with the fields of its `rule` beside its own, as one object.

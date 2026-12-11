@@ -22,6 +22,15 @@ A part can be run by name: `./check lint`, `./check tests`, or one half of the t
 
 To try a debug build of the program on its own, run `cargo build` and call `./target/debug/immunity` with `--store <path>`, so that it does not touch the installed core's store. Tests run the real binary over a temporary home folder and a temporary system root (`--system-root`), so nothing real is read; `tests/event_level.rs` is a good example to start from.
 
+## Reviewing tests
+
+Use `cargo test -- --list` for the inventory. The test of the CI shares compares their contents with Cargo's own target list. Review one behaviour at a time across unit and command tests. Run a case with `cargo test --bin immunity <name>` or `cargo test --test <target> <name>` and check how many tests matched. A command test can catch a wiring error even when a unit test covers the same rule.
+
+- For human-readable output, check the decision the reader can make. A refusal of a newer store must offer a safe next step. Fixed spelling matters for command names, machine-readable fields and values, and text that must be escaped.
+- Drop assertions about a retired name or a particular CSS declaration when they have no current contract. Keep negative cases for writes after refusal, secrets in output and findings on a quiet baseline.
+- Make a negative result observable. An empty list after a successful reading and a missing reading are different outcomes. Let errors in the fixture or its queries fail the test.
+- Before combining cases, check their starting states, entry points and assertions. Try a targeted mutation against the retained test and confirm that it fails for the intended reason. Count removed scenarios separately from repeated setup or assertions.
+
 ## Hard-conditions stand
 
 `tests/hard.rs` measures the release binary from outside (`proc_pid_rusage` on the process and its descendants) under heavy invented workloads: killed mid-check (`SIGKILL`), high-rate event streams, unread log backlogs, and a repeat check against an aged store under utility QoS and busy cores. Its tests are `#[ignore]`, so `./check` compiles them without running them.
