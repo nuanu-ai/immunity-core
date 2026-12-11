@@ -92,9 +92,10 @@ const SECTIONS: [&str; 15] = [
 ];
 
 /// Whether the latest check that started holds the store now: its own lock is held
-/// (`osv::check_in_progress`) and its noted stage is one from `packages` to `saving`, during
-/// which it holds the run lock (also while it tidies after commit, before its locks drop).
-/// During `downloading`, or with no readable stage, it does not hold the store.
+/// (`osv::check_in_progress`) and its note says it holds the store (`osv::check_holds_store`),
+/// set when the run lock is taken and gone when its lock drops (so it stays true while it tidies
+/// after commit). Before the run lock is taken, or with no readable note, it does not hold the
+/// store; a note written by an older build without that mark is read by its rule.
 pub fn check_holds_store(conn: &Connection, home: &Path) -> rusqlite::Result<bool> {
     let latest: Option<String> = conn
         .query_row(
@@ -103,11 +104,7 @@ pub fn check_holds_store(conn: &Connection, home: &Path) -> rusqlite::Result<boo
             |r| r.get(0),
         )
         .optional()?;
-    Ok(latest.is_some_and(|id| {
-        crate::osv::check_in_progress(home, &id).unwrap_or(false)
-            && crate::osv::check_stage(home, &id, false)
-                .is_some_and(|(stage, _)| stage != crate::contract::v1::CheckStage::Downloading)
-    }))
+    Ok(latest.is_some_and(|id| crate::osv::check_holds_store(home, &id)))
 }
 
 /// Things added, changed and removed by a run, each counted once however many assertions.

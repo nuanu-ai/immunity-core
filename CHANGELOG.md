@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Changed
+
+- While a full check reads Homebrew's packages, it does not hold the store, so commands that write to the store are not kept waiting.
+
 ## 0.4.6 (2026-12-10)
 
 `main` at `15f2c8bf`. Contract 1.61.0, store format 14.

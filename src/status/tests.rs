@@ -1069,3 +1069,135 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
     let text_full = crate::lists::rules(&full_msg, false, &crate::screen::Screen::pipe());
     assert!(!text_full.contains("not recorded here"), "{text_full}");
 }
+
+#[test]
+fn check_note_says_the_store_is_held_only_between_taking_it_and_the_end_and_reads_old_notes_by_the_old_rule()
+ {
+    use crate::contract::v1::CheckStage as S;
+    let dir = crate::common::Scratch::new("status-check-note");
+    let store = dir.join("store.db");
+    let conn = store::open_or_make(&store).unwrap();
+    let feeds = dir.join(crate::osv::FOLDER);
+    std::fs::create_dir_all(&feeds).unwrap();
+
+    // No check started yet: store is not held.
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+
+    // New check: store is not held before any stage, during downloading, or while packages gathers.
+    store::journal_note(&conn, 1_800_000_000, "run-1", "run_started", "").unwrap();
+    let mut check = crate::osv::lock_check(&dir, "run-1").unwrap();
+    assert!(!crate::osv::check_holds_store(&dir, "run-1"));
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+
+    check.stage(S::Downloading, 1_800_000_001);
+    assert_eq!(
+        crate::osv::check_stage(&dir, "run-1", false),
+        Some((S::Downloading, 1_800_000_001))
+    );
+    assert!(!crate::osv::check_holds_store(&dir, "run-1"));
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+
+    check.stage(S::Packages, 1_800_000_002);
+    assert_eq!(
+        crate::osv::check_stage(&dir, "run-1", false),
+        Some((S::Packages, 1_800_000_002))
+    );
+    assert!(!crate::osv::check_holds_store(&dir, "run-1"));
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+
+    // Once the store is taken, held is true at Packages and stays true across every later stage.
+    check.hold_store();
+    assert_eq!(
+        crate::osv::check_stage(&dir, "run-1", false),
+        Some((S::Packages, 1_800_000_002))
+    );
+    assert!(crate::osv::check_holds_store(&dir, "run-1"));
+    assert!(check_holds_store(&conn, &dir).unwrap());
+
+    for (i, stage) in [
+        S::Projects,
+        S::Lockfiles,
+        S::Places,
+        S::Software,
+        S::Events,
+        S::Saving,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = 1_800_000_003 + i as i64;
+        check.stage(stage, at);
+        assert_eq!(
+            crate::osv::check_stage(&dir, "run-1", false),
+            Some((stage, at))
+        );
+        assert!(crate::osv::check_holds_store(&dir, "run-1"));
+        assert!(check_holds_store(&conn, &dir).unwrap());
+    }
+
+    // At the end, the lock drops while the note stays on disk: held is false again.
+    drop(check);
+    assert_eq!(
+        crate::osv::check_stage(&dir, "run-1", true),
+        Some((S::Saving, 1_800_000_008))
+    );
+    assert!(!crate::osv::check_holds_store(&dir, "run-1"));
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+
+    // A note written by an older build (two lines, no third-line mark) is read by the old rule:
+    // not held during downloading, held at every stage after it, and only while locked.
+    store::journal_note(&conn, 1_800_000_100, "run-2", "run_started", "").unwrap();
+    let file = feeds.join("check-run-2.lock");
+    let lock = std::fs::File::create(&file).unwrap();
+    lock.lock().unwrap();
+    let write = |text: &str| {
+        lock.set_len(0).unwrap();
+        std::os::unix::fs::FileExt::write_all_at(&lock, text.as_bytes(), 0).unwrap();
+    };
+
+    write("1800000100\nCHECK_STAGE_DOWNLOADING");
+    assert_eq!(
+        crate::osv::check_stage(&dir, "run-2", false),
+        Some((S::Downloading, 1_800_000_100))
+    );
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+
+    for (line, expected) in [
+        ("1800000100\nCHECK_STAGE_PACKAGES", S::Packages),
+        ("1800000100\nCHECK_STAGE_PROJECTS", S::Projects),
+    ] {
+        write(line);
+        assert_eq!(
+            crate::osv::check_stage(&dir, "run-2", false),
+            Some((expected, 1_800_000_100))
+        );
+        assert!(check_holds_store(&conn, &dir).unwrap());
+    }
+
+    // With an explicit mark, nothing is inferred from the stage.
+    write("1800000100\nCHECK_STAGE_DOWNLOADING\nstore_held");
+    assert!(check_holds_store(&conn, &dir).unwrap());
+    write("1800000100\nCHECK_STAGE_PROJECTS\nstore_free");
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+
+    // Malformed third lines or unreadable notes are refused and read as not holding the store.
+    for bad in [
+        "1800000100\nCHECK_STAGE_PACKAGES\n",
+        "1800000100\nCHECK_STAGE_PACKAGES\nbogus",
+        "1800000100\nCHECK_STAGE_PACKAGES\nstore_held\nextra",
+    ] {
+        write(bad);
+        assert_eq!(
+            crate::osv::check_stage(&dir, "run-2", false),
+            None,
+            "{bad:?}"
+        );
+        assert!(!check_holds_store(&conn, &dir).unwrap(), "{bad:?}");
+    }
+
+    // Even with a valid old note, once its lock drops it no longer holds the store.
+    write("1800000100\nCHECK_STAGE_PACKAGES");
+    assert!(check_holds_store(&conn, &dir).unwrap());
+    drop(lock);
+    assert!(!check_holds_store(&conn, &dir).unwrap());
+}

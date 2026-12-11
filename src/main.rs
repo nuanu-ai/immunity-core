@@ -2967,18 +2967,20 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         .map_err(|e| format!("cannot write in the store's folder {}: {e}", home.display()))?
         .ok_or(Outcome::new(Code::CheckRunning, ""))?;
     let mut check = osv::lock_check(&home, &run_id)?;
-    let mut stage = |s| check.stage(s, now_secs());
     // The check has started, downloads and all: its start is written now, under the run lock
     // for that write alone, so that a status says from the first minute when it started.
     let started_id = store::write(&args.store, store::CHECK_WAIT, store::open_or_make, |tx| {
         start_run(tx, opened_id.as_deref(), at, &run_id)
     })?;
-    stage(CheckStage::Downloading);
+    check.stage(CheckStage::Downloading, now_secs());
     let feeds = get_feeds(read_only.as_ref(), args, &home, at)?;
     let catalogue = get_catalogue(read_only.as_ref(), args)?;
     drop(read_only);
+    check.stage(CheckStage::Packages, now_secs());
+    let gathered = gather(args);
     // Held until the run returns. Whoever holds it now is a reading or a command, waited out.
     let _lock = take_store(&args.store, store::CHECK_WAIT)?;
+    check.hold_store();
     let mut conn = store::open(&args.store)?;
 
     let tx = conn.transaction()?;
@@ -2996,11 +2998,10 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         readers: 0,
         settle: Settle::default(),
     };
-    stage(CheckStage::Packages);
-    read_brew(&mut run, args)?;
+    apply_brew(&mut run, args, gathered.brew)?;
     let servers = args.servers_input.clone();
     read_servers(&mut run, servers.as_deref())?;
-    stage(CheckStage::Projects);
+    check.stage(CheckStage::Projects, now_secs());
     // Where the walk starts, made real once: the walk and whether the run is a full check
     // (`narrowed`) both rest on it.
     let start = checkouts::start(args.checkouts_root.as_deref(), &args.home);
@@ -3011,11 +3012,11 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let mut found = walked.unwrap_or_default();
     let known: BTreeSet<String> = found.iter().map(|c| c.rel.clone()).collect();
     found.extend(from_agents.into_iter().filter(|c| !known.contains(&c.rel)));
-    stage(CheckStage::Lockfiles);
+    check.stage(CheckStage::Lockfiles, now_secs());
     if any_checkouts {
         read_lockfiles(&mut run, args, &found)?;
     }
-    stage(CheckStage::Places);
+    check.stage(CheckStage::Places, now_secs());
     let parsed = &mut git_hooks::Parsed::default();
     let (mut watched, mut opened) =
         watch_places(&mut run, args, &found, None, walk_failure, parsed)?;
@@ -3030,7 +3031,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         ));
     }
     read_other_autoruns(&mut run, &args.home, &found, walk_failure)?;
-    stage(CheckStage::Software);
+    check.stage(CheckStage::Software, now_secs());
     let mut changed = read_integrity(&mut run, args)?;
     changed.extend(read_indicators(
         &mut run,
@@ -3040,11 +3041,11 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         &not_told,
     )?);
     opened += findings::detect(run.tx, run.run_id, run.at, &changed)?;
-    stage(CheckStage::Events);
+    check.stage(CheckStage::Events, now_secs());
     opened += read_events(&mut run, args)?;
     read_traces(&mut run, args)?;
     opened += settled(&mut run, &mut watched)?;
-    stage(CheckStage::Saving);
+    check.stage(CheckStage::Saving, now_secs());
     resolve(&mut run)?;
     read_threats(&run, catalogue)?;
     read_feeds(&run, feeds)?;
@@ -3368,7 +3369,20 @@ impl Run<'_> {
     }
 }
 
-fn read_brew(run: &mut Run, args: &Args) -> Result<(), Box<dyn Error>> {
+/// What a full check gathered from the Mac before taking the store.
+struct Gathered {
+    brew: brew::Found,
+}
+
+/// Reads the Mac before the run lock is taken: given `Args` alone, with no connection,
+/// transaction or `Run`, so nothing gathered here can write to the store.
+fn gather(args: &Args) -> Gathered {
+    Gathered {
+        brew: brew::read(args.brew_input.as_deref(), args.brew.as_deref(), &args.home),
+    }
+}
+
+fn apply_brew(run: &mut Run, args: &Args, found: brew::Found) -> Result<(), Box<dyn Error>> {
     let (at, run_id, machine) = (run.at, run.run_id.to_string(), run.machine.to_string());
     let reading = Reading {
         reader: brew::READER,
@@ -3378,7 +3392,7 @@ fn read_brew(run: &mut Run, args: &Args) -> Result<(), Box<dyn Error>> {
         at,
         observed_at: at,
     };
-    match brew::read(args.brew_input.as_deref(), args.brew.as_deref(), &args.home) {
+    match found {
         brew::Found::Output(raw) => {
             run.readers += 1;
             let raw_file = run.keep_raw(brew::READER, brew::RAW, raw.as_bytes())?;

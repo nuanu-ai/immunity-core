@@ -89,6 +89,7 @@ fn a_status_is_not_calm_while_lines_of_the_event_log_wait_unread() {
     }
     let _run_lock = store::lock_run(&store).unwrap().unwrap();
     check.stage(v1::CheckStage::Packages, NOW);
+    check.hold_store();
     let mut writer = store::open(&store).unwrap();
     let _tx = writer.transaction().unwrap();
 
@@ -134,6 +135,7 @@ fn a_running_check_with_no_waiting_line_stays_calm() {
     }
     let _run_lock = store::lock_run(&store).unwrap().unwrap();
     check.stage(v1::CheckStage::Packages, NOW);
+    check.hold_store();
     let mut writer = store::open(&store).unwrap();
     let _tx = writer.transaction().unwrap();
     // An incomplete line without a newline is not a whole line waiting.
@@ -198,7 +200,8 @@ fn status_and_matches_agree_on_every_evaluator_state_and_reason() {
             None
         )
     );
-    // not_advancing, then store_held once a check holds the store at a stage past downloading
+    // not_advancing, including while `packages` gathers before taking the store, then store_held
+    // once the check takes the store.
     let (dir, root, store, _w, _) = calm_scene("agree-waiting");
     log_file(&root, NAME, &(quiet_log.clone() + &dd(2, "kept")), 0);
     assert_eq!(
@@ -217,6 +220,15 @@ fn status_and_matches_agree_on_every_evaluator_state_and_reason() {
     }
     check.stage(v1::CheckStage::Downloading, NOW);
     check.stage(v1::CheckStage::Packages, NOW);
+    assert_eq!(
+        same(&dir, &root, late),
+        (
+            Some(v1::EvaluatorState::Behind as i32),
+            Some(v1::BehindReason::NotAdvancing as i32),
+            None
+        )
+    );
+    check.hold_store();
     assert_eq!(
         same(&dir, &root, late),
         (
@@ -303,6 +315,9 @@ fn between_a_checks_commit_and_the_end_of_tidying_a_waiting_line_keeps_status_ou
         v1::CheckStage::Saving,
     ] {
         check.stage(stage, NOW);
+        if stage == v1::CheckStage::Packages {
+            check.hold_store();
+        }
     }
     {
         let conn = store::open(&store).unwrap();
