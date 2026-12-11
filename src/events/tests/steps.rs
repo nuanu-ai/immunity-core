@@ -1332,136 +1332,195 @@ fn a_readers_match_count_excludes_rows_not_judged_tracks_dropped_files_and_reset
 }
 
 #[test]
-fn stopping_with_a_kept_log_keeps_every_match_and_frontier_across_evaluator_and_full_check_and_reinstall_continues()
- {
-    // When the launch daemon is removed while the log folder stays (`uninstall --keep-log`), both
-    // the watcher's live evaluator and a full check report `not_installed`, remove no `event_file`
-    // or `rule_line` row, raise `removed_seq` by nothing, count zero losses, and preserve the
-    // `removed` note cursor so earlier notes are not double-counted after reinstall. Reinstalling
-    // and appending a new run's matching line appends after the earlier matches under the same
-    // numbers, with none doubled, and counts the pause as one restart.
-    use crate::evaluator::{Evaluator, Said};
-    use std::sync::mpsc;
-    use std::time::Duration;
+fn a_kept_log_folder_that_cannot_be_listed_fails_the_reading_and_keeps_recorded_rows() {
+    // When the collector is stopped with its log folder kept and that folder cannot be listed (or
+    // opened), the reading fails with its reason and leaves every recorded file and match row
+    // intact; restoring permissions recovers to `not_installed` with those rows still there.
+    use std::os::unix::fs::PermissionsExt;
 
-    let tag = "steps-keep-log-evaluator";
-    let root = installed(tag);
-    let f0 = "exec-20261004T000013-20261004T000000.jsonl";
-    let f1 = "exec-20261004T010013-20261004T010000.jsonl";
-    let now = crate::figures::now_secs();
-    write_at(&root, f0, &(plain(1) + &high(2)), now - 120);
-    // An already-counted note in `removed` that must not be counted a second time after reinstall.
-    let note = format!(
-        "{} exec-20261003T000013-20261003T000000.jsonl 12 cap\n",
-        now - 200
+    let root = installed("steps-keep-log-unlistable");
+    write_at(&root, &named(0), &(plain(1) + &high(2)), NOW - 200);
+    let (_dir, mut conn) = fresh("steps-keep-log-unlistable-store");
+    reading(&mut conn, &root, NOW - 100);
+    let before_files = rows(&conn, "SELECT name, offset FROM event_file ORDER BY name");
+    let before_record = record(&conn);
+    assert!(!before_record.is_empty());
+
+    std::fs::remove_file(root.join(PLIST)).unwrap();
+    let log_dir = root.join(LOG);
+
+    // 0o111: searchable (so `notes` gets NotFound) while `list` fails with EACCES;
+    // 0o000: neither searchable nor listable (`notes` fails with EACCES).
+    for mode in [0o111, 0o000] {
+        std::fs::set_permissions(&log_dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let out = reading(&mut conn, &root, NOW);
+        let source = source_now(&conn, &root, NOW).unwrap();
+        std::fs::set_permissions(&log_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(out.state, FAILED, "mode {mode:o}");
+        assert!(
+            out.failed
+                .as_deref()
+                .is_some_and(|w| w.contains("Permission denied")),
+            "mode {mode:o}: {:?}",
+            out.failed
+        );
+        let l = level(&conn, NOW).unwrap().unwrap();
+        assert_eq!(l.state, FAILED, "mode {mode:o}");
+        assert!(l.reason.is_some(), "mode {mode:o}");
+        assert!(matches!(source, Source::Failed(_)), "mode {mode:o}");
+        let cause: String = conn
+            .query_row(
+                "SELECT cause FROM coverage WHERE reader = 'events' AND kind = ?1",
+                [KIND],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cause, "failed", "mode {mode:o}");
+        assert_eq!(
+            rows(&conn, "SELECT name, offset FROM event_file ORDER BY name"),
+            before_files,
+            "mode {mode:o}"
+        );
+        assert_eq!(record(&conn), before_record, "mode {mode:o}");
+    }
+
+    let recovered = reading(&mut conn, &root, NOW + 10);
+    assert_eq!(recovered.state, NOT_INSTALLED);
+    assert_eq!(record(&conn), before_record);
+}
+
+#[test]
+fn a_deletion_note_written_before_a_stop_is_counted_the_same_after_one_reading_and_after_two() {
+    // A file `tidy.sh` deleted and noted in `removed` just before the stop is reconciled from the
+    // note before the listing is settled: a fully-read file (even when not marked `ended`) is not
+    // charged as unread, an unread file is charged once, and a second reading while stopped gives
+    // the exact same counts.
+    let root = installed("steps-keep-log-removed");
+    let body = plain(1);
+    write_at(&root, &named(0), &body, NOW - 300);
+    let (_dir, mut conn) = fresh("steps-keep-log-removed-store");
+    reading(&mut conn, &root, NOW - 200);
+
+    // `tidy.sh` deletes the read file and an unseen file and records both in `removed`, then the
+    // collector stops with `--keep-log`.
+    std::fs::remove_file(root.join(LOG).join(named(0))).unwrap();
+    let unseen = "exec-20261003T230013-20261003T230000.jsonl";
+    let notes = format!(
+        "{} {} {} cap\n{} {} 100 cap\n",
+        NOW - 150,
+        named(0),
+        body.len(),
+        NOW - 150,
+        unseen
     );
-    std::fs::write(root.join(LOG).join(REMOVED), &note).unwrap();
-
-    let snapshot = |conn: &Connection| -> Vec<(i64, String, i64, u64, String)> {
-        recorded_after(conn, 0, 1000)
-            .unwrap()
-            .into_iter()
-            .map(|r| (r.seq, r.at.file, r.at.row, r.at.offset, r.rule))
-            .collect()
-    };
-
-    let (dir, mut conn) = fresh(&format!("{tag}-store"));
-    let store_path = dir.join("store.db");
-    reading(&mut conn, &root, now - 100);
-    let before_seqs = snapshot(&conn);
-    assert!(!before_seqs.is_empty());
-    let (given_before, removed_before) = marks(&conn).unwrap();
-    assert_eq!(removed_before, 0);
-    assert_eq!(
-        level(&conn, now - 100)
-            .unwrap()
-            .unwrap()
-            .last_day
-            .removed_cap,
-        1
-    );
-
-    // Pause: remove the launch daemon while keeping the log folder whole.
+    std::fs::write(root.join(LOG).join(REMOVED), notes).unwrap();
     std::fs::remove_file(root.join(PLIST)).unwrap();
 
-    // Start the watcher's evaluator and wait until it concludes `not_installed`.
-    let store_id = crate::store::id(&conn).unwrap();
-    let (tx, rx) = mpsc::channel();
-    let mut eval = Evaluator::start(
-        store_path.clone(),
-        store_id,
-        root.to_path_buf(),
-        Duration::from_millis(50),
-        move |said| tx.send(said).is_ok(),
+    let first = reading(&mut conn, &root, NOW - 100);
+    assert_eq!(first.state, NOT_INSTALLED);
+    let t1 = level(&conn, NOW - 100).unwrap().unwrap().last_day;
+    assert_eq!((t1.removed_cap, t1.removed_unread), (2, 1));
+
+    let second = reading(&mut conn, &root, NOW);
+    assert_eq!(second.state, NOT_INSTALLED);
+    let t2 = level(&conn, NOW).unwrap().unwrap().last_day;
+    assert_eq!((t2.removed_cap, t2.removed_unread), (2, 1));
+}
+
+#[test]
+fn a_matching_line_appended_before_stop_is_read_while_stopped_and_evaluator_is_not_current_before_that()
+ {
+    // When the collector is stopped with its log kept, whole lines already in the log and not yet
+    // read are read while stopped, their matches appear in `immunity matches` with their events,
+    // and the evaluator is reported behind (never `current`) until every whole line is read.
+    use crate::contract::v1;
+    let root = installed("steps-keep-log-unread");
+    let (dir, mut conn) = fresh("steps-keep-log-unread-store");
+    let store_path = dir.join("store.db");
+    let evaluator_id: i64 = 7;
+    let _lock = crate::store::lock_watch(&dir).unwrap().unwrap();
+    std::fs::write(
+        dir.join(crate::store::WATCH_LOCK),
+        format!(
+            "1791000000\nheartbeat {evaluator_id} {}\nready",
+            root.display()
+        ),
     )
     .unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        assert!(!left.is_zero(), "evaluator did not conclude not_installed");
-        match rx.recv_timeout(left).unwrap() {
-            Said::Concluded(read)
-                if read
-                    .level
-                    .as_ref()
-                    .is_some_and(|l| l.state == NOT_INSTALLED) =>
-            {
-                break;
-            }
-            Said::Marked(Some(why)) => panic!("{why}"),
-            _ => {}
-        }
-    }
-    eval.stop();
+    let ask = |at: i64| {
+        crate::matches::read(
+            &crate::matches::MatchesArgs {
+                store: store_path.clone(),
+                form: crate::answer::Form::Json,
+                after: None,
+                limit: crate::matches::LIMIT,
+                single: false,
+                system_root: root.to_path_buf(),
+            },
+            at,
+        )
+        .ok()
+        .unwrap()
+    };
+    let eval_state = |m: &v1::Matches| {
+        let e = m.evaluated.as_ref().unwrap();
+        (e.state(), e.behind())
+    };
 
-    // After the evaluator's reading: state is `not_installed`, every row and `seq` stays, zero new
-    // losses, and `removed_seq` did not move.
-    assert_eq!(level(&conn, now).unwrap().unwrap().state, NOT_INSTALLED);
-    assert_eq!(snapshot(&conn), before_seqs);
-    assert_eq!(marks(&conn).unwrap(), (given_before, 0));
-    let l = level(&conn, now).unwrap().unwrap();
+    write_at(&root, &named(0), &high(1), NOW - 300);
+    let mut reader = Reader::load(&conn, &root).unwrap();
+    reader.by_evaluator(evaluator_id);
+    step(&mut conn, &mut reader, NOW - 20, u64::MAX);
+
+    let before = ask(NOW - 20);
     assert_eq!(
-        (
-            l.last_day.starts,
-            l.last_day.lost,
-            l.last_day.unknown_gaps,
-            l.last_day.removed_cap,
-            l.last_day.removed_unread,
-        ),
-        (2, 0, 0, 1, 1)
+        eval_state(&before),
+        (v1::EvaluatorState::Current, v1::BehindReason::Unspecified)
     );
+    let before_len = before.matches.len();
+    assert!(before_len >= 1);
 
-    // A full check while stopped leaves everything intact too.
-    let out = reading(&mut conn, &root, now - 50);
+    // Append two matching lines and stop the collector before the evaluator reads them.
+    write_at(&root, &named(0), &(high(2) + &high(3)), NOW - 10);
+    std::fs::remove_file(root.join(PLIST)).unwrap();
+
+    // Before reading while stopped: not current (`NotAdvancing`), unread matches not yet recorded.
+    let waiting = ask(NOW);
+    assert_eq!(
+        waiting.collector.as_ref().unwrap().state,
+        v1::CollectorState::NotInstalled as i32
+    );
+    assert_eq!(
+        eval_state(&waiting),
+        (v1::EvaluatorState::Behind, v1::BehindReason::NotAdvancing)
+    );
+    assert_eq!(waiting.matches.len(), before_len);
+
+    // Reading only part of the kept log (one line at a time): still behind (`CatchingUp`).
+    let out = step(&mut conn, &mut reader, NOW, LINE);
+    assert!(!out.caught_up);
+    let mid = ask(NOW);
+    assert_eq!(
+        eval_state(&mid),
+        (v1::EvaluatorState::Behind, v1::BehindReason::CatchingUp)
+    );
+    assert!(mid.matches.len() > before_len);
+
+    // Reading the rest to the end: now caught up (`Current`) and every match is present.
+    let out = step(&mut conn, &mut reader, NOW, u64::MAX);
     assert_eq!(out.state, NOT_INSTALLED);
-    assert_eq!(snapshot(&conn), before_seqs);
-    assert_eq!(marks(&conn).unwrap(), (given_before, 0));
-
-    // Reinstall and write a new matching line in a new run: earlier matches stay under the same
-    // numbers, new ones follow them, the old `removed` note is not counted again, and the pause
-    // counts as one restart.
-    std::fs::write(root.join(PLIST), "<plist/>").unwrap();
-    write_at(&root, f1, &high(1), now - 10);
-    let out = reading(&mut conn, &root, now);
-    assert_eq!(out.state, RUNNING);
-    let after_reinstall = snapshot(&conn);
-    assert_eq!(&after_reinstall[..before_seqs.len()], &before_seqs[..]);
-    assert!(after_reinstall.len() > before_seqs.len());
-    assert!(
-        after_reinstall[before_seqs.len()..]
-            .iter()
-            .all(|(seq, file, _, _, _)| *seq > given_before && file == f1)
-    );
-    assert_eq!(marks(&conn).unwrap().1, 0);
-    let l = level(&conn, now).unwrap().unwrap();
+    assert!(out.caught_up);
+    let done = ask(NOW);
     assert_eq!(
-        (
-            l.last_day.starts,
-            l.last_day.lost,
-            l.last_day.unknown_gaps,
-            l.last_day.removed_cap,
-            l.last_day.removed_unread,
-        ),
-        (3, 0, 1, 1, 1)
+        done.collector.as_ref().unwrap().state,
+        v1::CollectorState::NotInstalled as i32
     );
+    assert_eq!(
+        eval_state(&done),
+        (v1::EvaluatorState::Current, v1::BehindReason::Unspecified)
+    );
+    assert!(!done.evaluated.as_ref().unwrap().gone);
+    assert!(done.matches.len() > mid.matches.len());
+    assert!(done.matches.iter().all(|m| m.event.is_some()));
 }

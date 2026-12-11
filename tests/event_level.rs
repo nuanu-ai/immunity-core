@@ -8239,10 +8239,16 @@ fn tree_snapshot(dir: &Path) -> Vec<(String, u64, Vec<u8>)> {
 #[test]
 fn uninstall_keep_log_stops_and_removes_the_daemons_keeps_every_file_in_the_folder_and_refuses_other_arguments()
  {
-    // `uninstall --keep-log` unloads the three launch daemons in reverse load order and deletes
-    // their property lists while leaving every file under `event-level/` unchanged; a second run
-    // finds nothing to stop and says so; any other argument fails with usage and changes nothing;
-    // a failed step stops with the same error handling and leaves the folder intact.
+    // `uninstall --keep-log` saves the tidy job's non-default cap into root-owned `event-level/cap`
+    // before deleting its property list, unloads the three launch daemons in reverse load order and
+    // deletes their property lists while leaving every other file under `event-level/` unchanged;
+    // a second run finds nothing to stop and leaves the saved cap and folder intact; `install`
+    // without `--log-gib` recovers the saved cap (with tidy plist > cap note > default, ignoring
+    // absent or invalid notes); any other argument fails with usage and changes nothing; a failed
+    // step stops with the same error handling and leaves the folder intact; and `uninstall`
+    // without arguments removes the note with the folder.
+    use std::os::unix::fs::PermissionsExt;
+
     let dir = Dir::new("uninstall-keep-log");
     let system = dir.0.join("system");
     let top = system.join("top");
@@ -8250,6 +8256,7 @@ fn uninstall_keep_log_stops_and_removes_the_daemons_keeps_every_file_in_the_fold
     let daemons = system.join("daemons");
     let state = system.join("loaded");
     let calls = system.join("launchctl");
+    let chowns = system.join("chown");
     std::fs::create_dir_all(lib.join("log")).unwrap();
     std::fs::create_dir_all(lib.join("run")).unwrap();
     std::fs::create_dir_all(&daemons).unwrap();
@@ -8270,6 +8277,7 @@ fn uninstall_keep_log_stops_and_removes_the_daemons_keeps_every_file_in_the_fold
     .unwrap();
     std::fs::write(lib.join("log/eslogger.err"), "prior notice\n").unwrap();
     std::fs::write(lib.join("log/scripts.err"), "prior script line\n").unwrap();
+    let custom_cap = "5368709120";
     for label in LABELS {
         std::fs::copy(
             Path::new(SCRIPTS).join(format!("{label}.plist")),
@@ -8278,11 +8286,16 @@ fn uninstall_keep_log_stops_and_removes_the_daemons_keeps_every_file_in_the_fold
         .unwrap();
         std::fs::write(state.join(label), "").unwrap();
     }
+    with_cap(
+        &daemons.join("ai.nuanu.immunity.core.event-tidy.plist"),
+        custom_cap,
+    );
 
     let mut script = std::fs::read_to_string(Path::new(SCRIPTS).join("uninstall")).unwrap();
     let stand_ins = format!(
         "export PATH\n\
 id_() {{ echo 0; }}\n\
+chown_() {{ echo \"$*\" >>'{chowns}'; }}\n\
 launchctl_() {{\n\
     echo \"$*\" >>'{calls}'\n\
     case $1 in\n\
@@ -8294,6 +8307,7 @@ launchctl_() {{\n\
     esac\n\
 }}\n",
         calls = calls.display(),
+        chowns = chowns.display(),
         state = state.display(),
     );
     for (from, to) in [
@@ -8307,6 +8321,7 @@ launchctl_() {{\n\
             format!("DAEMONS='{}'", daemons.display()),
         ),
         ("/bin/launchctl".to_string(), "launchctl_".to_string()),
+        ("/usr/sbin/chown".to_string(), "chown_".to_string()),
         ("/usr/bin/id -u".to_string(), "id_".to_string()),
         ("export PATH\n".to_string(), stand_ins),
     ] {
@@ -8321,6 +8336,7 @@ launchctl_() {{\n\
 
     let run_uninstall = |args: &[&str], env: &[(&str, &str)]| {
         let _ = std::fs::remove_file(&calls);
+        let _ = std::fs::remove_file(&chowns);
         Command::new("/bin/sh")
             .arg(&script_path)
             .args(args)
@@ -8354,7 +8370,8 @@ launchctl_() {{\n\
         assert_eq!(tree_snapshot(&daemons), before_daemons, "{bad:?}");
     }
 
-    // A failed bootout stops with the same error handling and leaves the folder intact.
+    // A failed bootout stops with the same error handling, saves the cap first, and leaves the
+    // folder intact.
     let failed = run_uninstall(
         &["--keep-log"],
         &[("FAIL_BOOTOUT", "ai.nuanu.immunity.core.event-filter")],
@@ -8365,6 +8382,11 @@ launchctl_() {{\n\
             .unwrap()
             .contains("this step failed, and the removal stopped here:")
     );
+    assert_eq!(
+        std::fs::read_to_string(lib.join("cap")).unwrap(),
+        format!("{custom_cap}\n")
+    );
+    std::fs::remove_file(lib.join("cap")).unwrap();
     assert_eq!(tree_snapshot(&lib), before_lib);
     // Restore the tidy daemon that ran before the injected failure so we test the clean full run.
     std::fs::copy(
@@ -8372,10 +8394,15 @@ launchctl_() {{\n\
         daemons.join("ai.nuanu.immunity.core.event-tidy.plist"),
     )
     .unwrap();
+    with_cap(
+        &daemons.join("ai.nuanu.immunity.core.event-tidy.plist"),
+        custom_cap,
+    );
     std::fs::write(state.join("ai.nuanu.immunity.core.event-tidy"), "").unwrap();
 
-    // Clean run of `uninstall --keep-log`: unloads all three in reverse load order, removes all
-    // three plists, and leaves every file in `event-level/` untouched.
+    // Clean run of `uninstall --keep-log`: saves the 5 GiB cap into root-owned mode-644 `cap`,
+    // unloads all three in reverse load order, removes all three plists, and leaves every other
+    // file in `event-level/` untouched.
     let out = run_uninstall(&["--keep-log"], &[]);
     let said = String::from_utf8(out.stdout).unwrap();
     assert!(
@@ -8395,16 +8422,34 @@ launchctl_() {{\n\
         )
     );
     assert_eq!(std::fs::read_dir(&daemons).unwrap().count(), 0);
-    assert_eq!(tree_snapshot(&lib), before_lib);
+    let cap_note = lib.join("cap");
+    assert_eq!(
+        std::fs::read_to_string(&cap_note).unwrap(),
+        format!("{custom_cap}\n")
+    );
+    assert_eq!(
+        std::fs::metadata(&cap_note).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    assert_eq!(
+        std::fs::read_to_string(&chowns).unwrap(),
+        format!("root:wheel {}\n", cap_note.display())
+    );
+    let without_cap: Vec<_> = tree_snapshot(&lib)
+        .into_iter()
+        .filter(|(rel, _, _)| rel != "cap")
+        .collect();
+    assert_eq!(without_cap, before_lib);
     assert!(
         said.contains("Stopped.")
             && said.contains("were kept.")
             && said.contains("`install`")
-            && said.contains("`uninstall` without arguments"),
+            && said.contains(&format!("sudo /bin/sh \"{}/uninstall\"", lib.display())),
         "{said}"
     );
 
-    // Second run of `uninstall --keep-log`: nothing to stop, says so, leaves everything as it was.
+    // Second run of `uninstall --keep-log`: nothing to stop, leaves the saved cap and folder whole.
+    let kept_snapshot = tree_snapshot(&lib);
     let again = run_uninstall(&["--keep-log"], &[]);
     let said_again = String::from_utf8(again.stdout).unwrap();
     assert!(
@@ -8418,7 +8463,68 @@ launchctl_() {{\n\
         said_again.contains("Nothing was installed to stop"),
         "{said_again}"
     );
-    assert_eq!(tree_snapshot(&lib), before_lib);
+    assert_eq!(tree_snapshot(&lib), kept_snapshot);
+
+    // `install` without `--log-gib` takes the cap from the saved note, with precedence
+    // given > installed tidy plist > saved note > default, and ignores invalid notes.
+    let template = Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-tidy.plist");
+    let (code, out, err) = cap_code(&format!(
+        "cap_of '' /nonexistent '{}' '{}'",
+        template.display(),
+        cap_note.display()
+    ));
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (0, "5368709120 saved\n", "")
+    );
+    let installed_other = tidy_plist(&dir, "installed-other.plist", "3221225472");
+    let (code, out, _) = cap_code(&format!(
+        "cap_of '' '{}' '{}' '{}'",
+        installed_other.display(),
+        template.display(),
+        cap_note.display()
+    ));
+    assert_eq!((code, out.as_str()), (0, "3221225472 kept\n"));
+    let (code, out, _) = cap_code(&format!(
+        "cap_of 4 '{}' '{}' '{}'",
+        installed_other.display(),
+        template.display(),
+        cap_note.display()
+    ));
+    assert_eq!((code, out.as_str()), (0, "4294967296 given\n"));
+    let bad_note = dir.0.join("bad-cap");
+    for bad in [
+        "",
+        "524288000\n",
+        "01073741824\n",
+        "5368709120 \n",
+        "5368709120\nextra\n",
+        "5368709120\nextra",
+        "abc\n",
+    ] {
+        std::fs::write(&bad_note, bad).unwrap();
+        let (code, out, _) = cap_code(&format!(
+            "cap_of '' /nonexistent '{}' '{}'",
+            template.display(),
+            bad_note.display()
+        ));
+        assert_eq!(
+            (code, out.as_str()),
+            (0, format!("{CAP} default\n").as_str()),
+            "{bad:?}"
+        );
+    }
+    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
+    assert!(install.contains("kept from the stopped collector"));
+
+    // `uninstall` without arguments removes the saved cap note with the folder.
+    let removed = run_uninstall(&[], &[]);
+    assert!(
+        removed.status.success() && removed.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(!lib.exists() && !cap_note.exists());
 }
 
 #[test]
@@ -8436,15 +8542,23 @@ fn install_over_a_folder_left_by_uninstall_keep_log_keeps_every_existing_log_fil
 printf '{{"seq_num":1}}\n' >"$LOG/exec-20260101T000000-20260101T000000.jsonl"
 printf '1790000000 exec-20251231T000000-20251231T000000.jsonl 42 age\n' >"$LOG/removed"
 printf '["/usr/bin/eslogger","exec","create","rename"]' >"$LIB/collects"
+printf '5368709120\n' >"$LIB/cap"
 "#
     );
     let (code, err, log) = install_steps(&dir, "nothing fails", false, &pre_existing);
     assert_eq!((code, err.as_str()), (0, ""), "{log}");
     // Existing folders and FIFO are kept rather than recreated; nothing in the log folder is
-    // removed; existing log files receive read ACLs anew.
+    // removed; existing log files receive read ACLs anew; the saved cap note is removed after the
+    // tidy plist is written.
     assert!(!log.contains("/bin/mkdir "), "{log}");
     assert!(!log.contains("/usr/bin/mkfifo "), "{log}");
     assert!(!log.contains("/bin/rm -rf"), "{log}");
+    let write_cap_at = log.find("write_cap ").unwrap();
+    assert!(
+        log.find("/event-level/cap\n")
+            .is_some_and(|at| at > write_cap_at),
+        "{log}"
+    );
     assert!(
         log.contains("-type f -exec /bin/chmod +a user:someone allow read,"),
         "{log}"
@@ -8547,7 +8661,12 @@ fn stopping_with_keep_log_keeps_every_recorded_match_and_reinstalling_appends_ne
     );
     let place = before["continue_after"].as_str().unwrap().to_string();
 
-    // Stop as `uninstall --keep-log` does: remove the launch daemons, leave `event-level/` whole.
+    // Append a matching line just before the stop without reading it yet, then stop as
+    // `uninstall --keep-log` does: remove the launch daemons, leave `event-level/` whole.
+    dir.append(
+        f0,
+        &started(3, "/bin/sh", "/usr/bin/base64", &["base64", "-d", "in.txt"]),
+    );
     std::fs::remove_file(dir.root().join(PLIST)).unwrap();
     let _ = std::fs::remove_file(dir.root().join(TIDY));
     dir.run();
@@ -8568,10 +8687,25 @@ fn stopping_with_keep_log_keeps_every_recorded_match_and_reinstalling_appends_ne
     let stopped = matches_json(&[]);
     assert_eq!(stopped["collector"]["state"], "not_installed");
     assert_eq!(stopped["evaluated"]["gone"], false);
-    assert_eq!(stopped["matches"], Value::Array(before_matches.clone()));
+    let stopped_matches = stopped["matches"].as_array().unwrap().clone();
+    assert!(stopped_matches.len() > before_matches.len(), "{stopped:#}");
+    assert_eq!(
+        &stopped_matches[..before_matches.len()],
+        &before_matches[..]
+    );
+    assert!(
+        stopped_matches[before_matches.len()..]
+            .iter()
+            .all(|m| !m["event"].is_null()),
+        "{stopped:#}"
+    );
     let stopped_after = matches_json(&["--after", &place]);
-    assert_eq!(stopped_after["matches"], json!([]));
+    assert_eq!(
+        stopped_after["matches"].as_array().unwrap(),
+        &stopped_matches[before_matches.len()..]
+    );
     assert_eq!(stopped_after["evaluated"]["gone"], false);
+    let stopped_place = stopped["continue_after"].as_str().unwrap().to_string();
 
     // Reinstall over the kept log and write a new matching line in a new run.
     dir.install();
@@ -8587,13 +8721,13 @@ fn stopping_with_keep_log_keeps_every_recorded_match_and_reinstalling_appends_ne
     let resumed = matches_json(&[]);
     assert_eq!(resumed["evaluated"]["gone"], false);
     let resumed_matches = resumed["matches"].as_array().unwrap();
-    assert!(resumed_matches.len() > before_matches.len(), "{resumed:#}");
+    assert!(resumed_matches.len() > stopped_matches.len(), "{resumed:#}");
     assert_eq!(
-        &resumed_matches[..before_matches.len()],
-        &before_matches[..]
+        &resumed_matches[..stopped_matches.len()],
+        &stopped_matches[..]
     );
     // Every new match comes from the new run's file and carries its event; none is doubled.
-    for m in &resumed_matches[before_matches.len()..] {
+    for m in &resumed_matches[stopped_matches.len()..] {
         assert!(
             m["position"]
                 .as_str()
@@ -8603,10 +8737,10 @@ fn stopping_with_keep_log_keeps_every_recorded_match_and_reinstalling_appends_ne
         );
         assert!(!m["event"].is_null(), "{m:#}");
     }
-    let delta = matches_json(&["--after", &place]);
+    let delta = matches_json(&["--after", &stopped_place]);
     assert_eq!(delta["evaluated"]["gone"], false);
     assert_eq!(
         delta["matches"].as_array().unwrap(),
-        &resumed_matches[before_matches.len()..]
+        &resumed_matches[stopped_matches.len()..]
     );
 }

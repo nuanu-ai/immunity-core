@@ -558,9 +558,15 @@ fn the_queue_hands_over_a_rule_that_reads_what_its_lines_do_not_give_as_judging_
         v1::CollectorState::NotInstalled as i32
     );
     assert!(by_lines(&answer).is_empty(), "{:?}", answer.unevaluated);
+    assert!(
+        !answer.not_judged.is_empty() && !answer.unevaluated.is_empty(),
+        "{:?}",
+        answer.unevaluated
+    );
     std::fs::remove_dir_all(root.join(events::LOG)).unwrap();
     core();
     let answer = read_with(&rules, &args, NOW).ok().unwrap();
+    assert!(answer.not_judged.is_empty(), "{:?}", answer.not_judged);
     assert!(answer.unevaluated.is_empty(), "{:?}", answer.unevaluated);
     let _ = std::fs::remove_dir_all(&dir);
 }

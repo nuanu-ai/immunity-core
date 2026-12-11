@@ -148,7 +148,7 @@ impl NotCollected {
 
 /// A note of the root side's: its whole line's SHA-256, and the file, its size and why when the
 /// note is in its form.
-type Note = (String, Option<(String, u64, String)>);
+pub(crate) type Note = (String, Option<(String, u64, String)>);
 
 /// The root side's notes of what it deleted, `<when> <file> <bytes> age|cap` a line. A line still
 /// being written is not taken. Empty when it has deleted nothing.

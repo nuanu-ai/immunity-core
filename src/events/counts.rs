@@ -6,8 +6,8 @@ use super::fields::MARKS;
 use super::level::{KindCollected, Since, spared_from, tally_since};
 use super::reader::{FileAt, Found, Left};
 use super::{
-    DAY, FAILED, FAILING, FileKinds, HOUR, KEEP, KEEP_MATCHES, KIND, KIND_FILES, READER, REFUSED,
-    RUNNING, SILENT_AFTER,
+    DAY, FAILED, FAILING, FileKinds, HOUR, KEEP, KEEP_MATCHES, KIND, KIND_FILES, NOT_INSTALLED,
+    READER, REFUSED, RUNNING, SILENT_AFTER,
 };
 use crate::event_log::FILE_KINDS;
 use crate::event_log::files::NotCollected;
@@ -438,12 +438,17 @@ pub(super) fn conclude_level(
     )?;
     let state = state(tx)?.unwrap_or_default();
     let (completeness, reason, cause): (&str, Option<String>, Option<Cause>) = match found {
-        Found::NotInstalled { .. } => (
+        Found::NotInstalled => (
             "none",
             Some("the event level is not installed".to_string()),
             Some(Cause::NotGiven),
         ),
         Found::Failed(why, _) => ("none", Some(why.clone()), Some(Cause::Failed)),
+        _ if state == NOT_INSTALLED => (
+            "none",
+            Some("the event level is not installed".to_string()),
+            Some(Cause::NotGiven),
+        ),
         _ => covered(&state, &tally_since(tx, Since::At(now - DAY))?.0),
     };
     let gap = match found {

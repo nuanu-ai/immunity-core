@@ -761,7 +761,7 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
         None => None,
         Some(l) => match watcher.system_root() {
             Some(root) => match crate::events::source_now(conn, root, now)? {
-                crate::events::Source::NotInstalled => None,
+                crate::events::Source::NotInstalled { .. } => None,
                 source => Some(crate::matches::evaluator(
                     conn,
                     home,
@@ -776,7 +776,7 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
                 home,
                 &watcher,
                 Some(l),
-                &crate::events::Source::NotInstalled,
+                &crate::events::Source::NotInstalled { waiting: false },
                 now,
             )?),
         },

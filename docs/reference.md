@@ -269,7 +269,7 @@ To remove Immunity Core:
 
 1. Run `immunity off` to stop and remove the login job ([core-service.md](core-service.md#turn-off)).
 2. Delete the checkout and, to remove recorded data, `~/Library/Application Support/ai.nuanu.immunity.core`.
-3. If the collector is installed, run `sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall"` to remove it and its log, or pass `--keep-log` to stop the collector while keeping its folder, log and earlier matches ([event-level.md](event-level.md#install-and-remove)).
+3. If the collector is installed, run `sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall"` to remove it and its log. To stop the collector while keeping its folder, log and earlier matches, run `sudo /bin/sh scripts/event-level/uninstall --keep-log` from the build in use (or the copy that ships with whatever installed the collector) — not the installed copy, because an installed copy from before this version ignores the argument and removes the log ([event-level.md](event-level.md#install-and-remove)).
 
 ## What this version does not see
 

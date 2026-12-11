@@ -4,16 +4,19 @@
 #   sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall"
 # or, from a checkout:
 #   sudo /bin/sh scripts/event-level/uninstall
-# With --keep-log it stops the three launch daemons and deletes their property lists, and leaves
-# the event level's folder whole, logs, notes and scripts included, so `install` can start
-# recording again over the same log:
-#   sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall" --keep-log
+# With --keep-log it saves the tidy job's log cap in the event level's folder, stops the three
+# launch daemons and deletes their property lists, and leaves the event level's folder whole,
+# logs, notes and scripts included, so `install` can start recording again over the same log with
+# the same cap. Run the script of the build in use (not the installed copy, since an installed
+# copy from before this version ignores the argument and removes the log):
+#   sudo /bin/sh scripts/event-level/uninstall --keep-log
 # Without arguments it also deletes the event level's folder, and the folder above it when
 # nothing else is in it. Run again, it finds nothing to stop or remove and says so. It stops
 # with a reason and a non-zero exit when a step fails.
 
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
+umask 022
 
 LIB='/Library/Application Support/ai.nuanu.immunity.core/event-level'
 TOP='/Library/Application Support/ai.nuanu.immunity.core'
@@ -70,14 +73,42 @@ if [ "$(/usr/bin/id -u)" -ne 0 ]; then
     exit 1
 fi
 
+# A cap in bytes as `install` (`bytes_ok`) takes one: digits only, no leading zero, at least
+# 1 GiB and at most 1,048,576 GiB (1 PiB).
+GIB=1073741824
+CEILING_GIB=1048576
+bytes_ok() {
+    case $1 in
+    '' | *[!0-9]* | 0*) return 1 ;;
+    esac
+    [ "${#1}" -le 16 ] && [ "$1" -ge "$GIB" ] && [ "$1" -le $((CEILING_GIB * GIB)) ]
+}
+
 if [ "$keep_log" -eq 1 ]; then
     cat <<EOF
 This stops the event level and keeps its log:
+  saves the tidy job's log cap in $LIB/cap
   stops and removes the launch daemons ai.nuanu.immunity.core.eslogger,
   ai.nuanu.immunity.core.event-filter and ai.nuanu.immunity.core.event-tidy, and deletes their
   property lists in $DAEMONS
   leaves $LIB whole, with its log, notes and scripts
 EOF
+    if [ -L "$LIB" ]; then
+        fail "$LIB is a symbolic link, not the folder the install made; nothing was stopped or changed"
+    fi
+    TIDY="$DAEMONS/ai.nuanu.immunity.core.event-tidy.plist"
+    if [ -d "$LIB" ] && [ -f "$TIDY" ]; then
+        kept=$(/usr/bin/plutil -extract ProgramArguments.3 raw -o - "$TIDY" 2>/dev/null) || kept=
+        if bytes_ok "$kept"; then
+            step /bin/rm -f "$LIB/cap"
+            save_cap() {
+                printf '%s\n' "$kept" >"$LIB/cap"
+            }
+            step save_cap
+            step /usr/sbin/chown root:wheel "$LIB/cap"
+            step /bin/chmod 644 "$LIB/cap"
+        fi
+    fi
 else
     cat <<EOF
 This removes the event level:
@@ -103,7 +134,7 @@ done
 if [ "$keep_log" -eq 1 ]; then
     if [ "$found" -eq 1 ]; then
         echo "Stopped. $LIB and its log were kept."
-        echo "Run \`install\` to start recording again, or \`uninstall\` without arguments to remove the log too."
+        echo "Run \`install\` to start recording again, or \`sudo /bin/sh \"$LIB/uninstall\"\` to remove the log too."
         echo "\`immunity status\` says the event level is not installed after its next reading."
     elif [ -e "$LIB" ]; then
         echo "Nothing was installed to stop; $LIB and its log were left as they were."

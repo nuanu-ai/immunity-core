@@ -14,8 +14,8 @@ use super::records::{Hits, Matched, Write, insert_order, record, record_evidence
 use super::{BATCH_BUDGET, EVIDENCE, FAILED, NOT_INSTALLED};
 use crate::event_log::FILE_KINDS;
 use crate::event_log::files::{
-    FileCollects, HEAD, Key, LOG, LogFile, PLIST, REMOVED, collects, list, listed_len, next_of,
-    notes, unread, writing,
+    FileCollects, HEAD, Key, LOG, LogFile, Note, PLIST, REMOVED, collects, list, listed_len,
+    next_of, notes, unread, writing,
 };
 use crate::sigma::{Meta, Rules};
 use rusqlite::{Connection, Transaction, params};
@@ -29,15 +29,13 @@ pub(super) enum Found {
     /// No look has been made yet.
     #[default]
     NotLooked,
-    /// The launch daemon is absent. `keep_log` is true when the log folder is still on disk (as
-    /// after `uninstall --keep-log`), so tracked files, recorded matches and the numbering
-    /// frontier stay until the folder is removed or a new run begins.
-    NotInstalled {
-        keep_log: bool,
-    },
+    /// Neither the launch daemon nor the log folder is on disk.
+    NotInstalled,
     /// The source is there and could not be read, with why and the system's error number when it
     /// gave one; nothing is taken as read.
     Failed(String, Option<i32>),
+    /// The log folder was opened and listed; `Reader::installed_at` tells whether the launch
+    /// daemon is present too.
     Read,
 }
 
@@ -180,9 +178,9 @@ pub struct Reader {
     pub(super) left: Left,
     pub(super) batch: Batch,
     pub(super) found: Found,
-    /// When the collector was installed, whether it records file events, and when each log file
-    /// was last written to, as the latest look found them.
-    installed_at: i64,
+    /// When the collector was installed (`None` when stopped with a kept log), whether it records
+    /// file events, and when each log file was last written to, as the latest look found them.
+    installed_at: Option<i64>,
     collects: FileCollects,
     times: BTreeMap<String, i64>,
     /// The file the collector writes now, as the latest look told it (`writing`).
@@ -243,7 +241,7 @@ impl Reader {
             left,
             batch: Batch::default(),
             found: Found::NotLooked,
-            installed_at: 0,
+            installed_at: None,
             collects: FileCollects::default(),
             times: BTreeMap::new(),
             writing: None,
@@ -302,9 +300,7 @@ impl Reader {
     /// Whether what was read since the last write reaches every whole line a look listed and no
     /// reading failed, with no cut line still waiting for the next file's first newline.
     fn caught_up(&self) -> bool {
-        !self.more
-            && !self.waiting
-            && matches!(self.found, Found::Read | Found::NotInstalled { .. })
+        !self.more && !self.waiting && matches!(self.found, Found::Read | Found::NotInstalled)
     }
 
     /// Whether what was read since the last write is owed to the store, or a look failed and that
@@ -351,23 +347,14 @@ impl Reader {
         let opened = match open(&self.root, Some((&mut self.left, &mut self.batch))) {
             Ok(opened) => opened,
             Err(None) => {
-                // When the log folder stays on disk (as after `uninstall --keep-log`), keep every
-                // file still there with its rows and frontier; when the folder is gone (as after
-                // `uninstall` without arguments), let go of every file held, never charged as
-                // deleted unread.
-                let keep_log = match list(&self.root.join(LOG)) {
-                    Ok((files, _)) => {
-                        self.settle(&files, false);
-                        true
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        self.settle(&[], false);
-                        false
-                    }
-                    Err(_) => true,
-                };
-                self.found = Found::NotInstalled { keep_log };
+                // Neither the launch daemon nor the log folder is on disk (as after `uninstall`
+                // without arguments): let go of every file held, never charged as deleted unread.
+                self.settle(&[], false);
+                self.found = Found::NotInstalled;
+                self.installed_at = None;
                 self.writing = None;
+                self.listed.clear();
+                self.next_file = 0;
                 self.more = false;
                 self.waiting = false;
                 return;
@@ -388,7 +375,7 @@ impl Reader {
         let left = &self.left;
         let place = |f: &LogFile| left.files.get(&f.name).map(|p| (p.inode, p.offset));
         let told = self.writing.as_ref().map(|(k, _)| *k);
-        let now_written = writing(&files, place, told);
+        let now_written = installed_at.and_then(|_| writing(&files, place, told));
         self.writing = now_written.map(|i| (files[i].key, files[i].name.clone()));
         // Before the collector's file holds a line, the file written last is the one to wake on.
         let newest = (files.iter().enumerate()).max_by_key(|(i, f)| (f.mtime, *i));
@@ -642,60 +629,27 @@ impl Reader {
         };
         match &self.found {
             Found::NotLooked => return Ok(Some(out)),
-            Found::NotInstalled { keep_log } => {
-                let keep_log = *keep_log;
+            Found::NotInstalled => {
                 out.state = NOT_INSTALLED;
                 put_awake(tx, None)?;
-                if keep_log {
-                    // The log folder stayed on disk: keep the tracked files, their rows, the last
-                    // counted deletion note and the numbering frontier so earlier matches stay
-                    // readable and a later install sees the pause as a new run of the collector.
-                    let seqs = (
-                        self.left.last_seq.map(|s| s as i64),
-                        self.left.last_run.map(|r| r as i64),
-                        self.batch.version.map(|v| v as i64),
-                        self.left.counted.as_deref(),
-                    );
-                    put_level(tx, now, NOT_INSTALLED, None, (None, None), seqs)?;
-                    tx.execute("DELETE FROM event_files", [])?;
-                    for (k, kind) in FILE_KINDS.iter().enumerate() {
-                        if let Some(seq) = self.left.file_seq[k] {
-                            tx.execute(
-                                "INSERT INTO event_files (kind, collected, why, last_seq)
-                                 VALUES (?1, 0, NULL, ?2)",
-                                params![kind, seq as i64],
-                            )?;
-                        }
-                    }
-                    for table in ["event_arrival", "event_cap"] {
-                        tx.execute(&format!("DELETE FROM {table}"), [])?;
-                    }
-                    tx.execute(
-                        "INSERT INTO event_marks (id, pending) VALUES (1, ?1)
-                         ON CONFLICT (id) DO UPDATE SET pending = excluded.pending",
-                        [self.left.pending as i64],
-                    )?;
-                    self.left.arrivals = Arrivals::default();
-                } else {
-                    put_level(
-                        tx,
-                        now,
-                        NOT_INSTALLED,
-                        None,
-                        (None, None),
-                        (None, None, None, None),
-                    )?;
-                    for table in ["event_files", "event_arrival", "event_marks", "event_cap"] {
-                        tx.execute(&format!("DELETE FROM {table}"), [])?;
-                    }
-                    // Nothing continues: an install after this starts its numbering anew. The files
-                    // held were let go by the look that found no collector (`settle`), and the
-                    // frontier is the store's as this write leaves it.
-                    self.left = Left {
-                        files: std::mem::take(&mut self.left.files),
-                        ..Left::default()
-                    };
+                put_level(
+                    tx,
+                    now,
+                    NOT_INSTALLED,
+                    None,
+                    (None, None),
+                    (None, None, None, None),
+                )?;
+                for table in ["event_files", "event_arrival", "event_marks", "event_cap"] {
+                    tx.execute(&format!("DELETE FROM {table}"), [])?;
                 }
+                // Nothing continues: an install after this starts its numbering anew. The files
+                // held were let go by the look that found no collector (`settle`), and the
+                // frontier is the store's as this write leaves it.
+                self.left = Left {
+                    files: std::mem::take(&mut self.left.files),
+                    ..Left::default()
+                };
             }
             // Nothing is taken as read; any earlier pieces of a full check stay written.
             Found::Failed(why, _) => {
@@ -723,7 +677,13 @@ impl Reader {
                     WriteMode::Finish(d) => b.version.or(d.version),
                     _ => b.version,
                 };
-                let (state, said, kept) = judge(&dir, self.installed_at, &times, now, &awake);
+                let (state, written, said, kept) = match self.installed_at {
+                    Some(installed_at) => {
+                        let (state, said, kept) = judge(&dir, installed_at, &times, now, &awake);
+                        (state, times.iter().copied().max(), said, kept)
+                    }
+                    None => (NOT_INSTALLED, None, None, None),
+                };
                 out.state = state;
                 let seqs = (
                     l.last_seq.map(|s| s as i64),
@@ -736,7 +696,6 @@ impl Reader {
                 if conclude {
                     put_awake(tx, kept.as_ref())?;
                     let said = said.as_ref().map(|(by, s)| (*by, s.as_str()));
-                    let written = times.iter().copied().max();
                     put_level(tx, now, state, written, said.unzip(), seqs)?;
                 } else {
                     tx.execute(
@@ -748,7 +707,13 @@ impl Reader {
                 // Whether each kind of file event is collected is part of the conclusion: a write
                 // that concludes nothing leaves it as the last conclusion did.
                 for (k, kind) in FILE_KINDS.iter().enumerate() {
-                    let c = &self.collects.0[k];
+                    let (collected, why) = match self.installed_at {
+                        Some(_) => {
+                            let c = &self.collects.0[k];
+                            (c.is_ok(), c.as_ref().err().map(|e| e.why))
+                        }
+                        None => (false, None),
+                    };
                     tx.execute(
                         "INSERT INTO event_files (kind, collected, why, last_seq)
                          VALUES (?1, ?2, ?3, ?4)
@@ -758,24 +723,30 @@ impl Reader {
                              last_seq = excluded.last_seq",
                         params![
                             kind,
-                            c.is_ok(),
-                            c.as_ref().err().map(|e| e.why),
+                            collected,
+                            why,
                             l.file_seq[k].map(|s| s as i64),
                             conclude,
                         ],
                     )?;
                 }
-                if conclude || l.arrivals != self.base.arrivals {
-                    put_arrivals(tx, &l.arrivals)?;
+                if self.installed_at.is_some() {
+                    if conclude || l.arrivals != self.base.arrivals {
+                        put_arrivals(tx, &l.arrivals)?;
+                    }
+                    if conclude {
+                        put_cap(tx, &log_cap(&self.root))?;
+                    }
+                } else if conclude {
+                    tx.execute("DELETE FROM event_arrival", [])?;
+                    tx.execute("DELETE FROM event_cap", [])?;
+                    self.left.arrivals = Arrivals::default();
                 }
                 tx.execute(
                     "INSERT INTO event_marks (id, pending) VALUES (1, ?1)
                      ON CONFLICT (id) DO UPDATE SET pending = excluded.pending",
-                    [l.pending as i64],
+                    [self.left.pending as i64],
                 )?;
-                if conclude {
-                    put_cap(tx, &log_cap(&self.root))?;
-                }
             }
         }
         let at = Write {
@@ -785,7 +756,7 @@ impl Reader {
             root: &self.root,
         };
         // What was read, and the files let go, whether the look found the log or no collector.
-        if matches!(self.found, Found::Read | Found::NotInstalled { .. }) {
+        if matches!(self.found, Found::Read | Found::NotInstalled) {
             let (files, removed) =
                 put_files(tx, &self.base.files, &self.left.files, &self.batch.gone)?;
             match &mut mode {
@@ -1160,8 +1131,7 @@ pub(super) fn read_with_budget(
 /// to its end when the place this reader keeps for its name is the size the note gives; a name with
 /// no place kept was never read, and counts unread if it held a byte. A file a note names leaves
 /// with its rows; one marked gone was counted when it was seen to go (`settle`).
-fn removed(dir: &Path, left: &mut Left, batch: &mut Batch) -> std::io::Result<()> {
-    let notes = notes(dir)?;
+fn removed(notes: &[Note], left: &mut Left, batch: &mut Batch) {
     let counted = left.counted.as_deref();
     let new = counted.and_then(|c| notes.iter().rposition(|(hash, _)| hash == c));
     for (_, note) in &notes[new.map_or(0, |i| i + 1)..] {
@@ -1181,14 +1151,13 @@ fn removed(dir: &Path, left: &mut Left, batch: &mut Batch) -> std::io::Result<()
     if let Some((hash, _)) = notes.last() {
         left.counted = Some(hash.clone());
     }
-    Ok(())
 }
 
-/// The log as a look at the source finds it: when the collector was installed, whether it is
-/// established to record file events, the log folder and its files in the order of their
-/// hours.
+/// The log as a look at the source finds it: when the collector was installed (`None` when the
+/// launch daemon is absent and the log folder stayed on disk), whether it is established to record
+/// file events, the log folder and its files in the order of their hours.
 pub(super) struct Opened {
-    pub(super) installed_at: i64,
+    pub(super) installed_at: Option<i64>,
     pub(super) collects: FileCollects,
     pub(super) dir: std::path::PathBuf,
     pub(super) files: Vec<LogFile>,
@@ -1197,37 +1166,56 @@ pub(super) struct Opened {
 }
 
 /// Looks at the source without reading a line, taking in the root side's notes of deletions into
-/// `notes`, a reader's frontier and batch, when given (`removed`). `Err(None)` is a level not
-/// installed, `Err` with a reason one that is there and cannot be read.
+/// `taken`, a reader's frontier and batch, when given (`removed`). `Err(None)` is neither a launch
+/// daemon nor a log folder on disk; `Err` with a reason is a source that is there and cannot be
+/// read.
 pub(super) fn open(
     root: &Path,
-    notes: Option<(&mut Left, &mut Batch)>,
+    taken: Option<(&mut Left, &mut Batch)>,
 ) -> Result<Opened, Option<(String, Option<i32>)>> {
     let plist = root.join(PLIST);
     let daemon = match std::fs::metadata(&plist) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(None),
+        Ok(m) => Some(m),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
             let why = format!("the event level's launch daemon: {e}");
             return Err(Some((why, e.raw_os_error())));
         }
     };
-    let collects = collects(root, &daemon);
+    let collects = match &daemon {
+        Some(m) => collects(root, m),
+        None => FileCollects::default(),
+    };
     let dir = root.join(LOG);
     // The notes are read before the folder is listed: tidy.sh unlinks a file and then appends its
     // note (`remove()`), so a note read here names a file unlinked already, which the listing
     // cannot hold. Listed first, the file would be read again from its start once its note let
-    // its place go.
-    if let Some((left, batch)) = notes {
-        removed(&dir, left, batch).map_err(|e| {
+    // its place go. They are applied only once the listing succeeds, so a failed look or a gone
+    // folder leaves the caller's frontier and batch untouched.
+    let read_notes = match &taken {
+        Some(_) => Some(notes(&dir).map_err(|e| {
             let why = format!("{REMOVED} in the event level's log: {e}");
             Some((why, e.raw_os_error()))
-        })?;
+        })?),
+        None => None,
+    };
+    let (files, foreign) = match list(&dir) {
+        Ok(listed) => listed,
+        Err(e) if daemon.is_none() && e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(None);
+        }
+        Err(e) => {
+            return Err(Some((
+                format!("the event level's log: {e}"),
+                e.raw_os_error(),
+            )));
+        }
+    };
+    if let (Some((left, batch)), Some(read_notes)) = (taken, read_notes) {
+        removed(&read_notes, left, batch);
     }
-    let (files, foreign) =
-        list(&dir).map_err(|e| Some((format!("the event level's log: {e}"), e.raw_os_error())))?;
     Ok(Opened {
-        installed_at: daemon.mtime(),
+        installed_at: daemon.map(|m| m.mtime()),
         collects,
         dir,
         files,
