@@ -16,7 +16,7 @@ rust_prerequisites
 stand_dir="${CARGO_TARGET_DIR:-target}/stand"
 mkdir -p "$stand_dir"
 if [ $# -eq 0 ]; then
-  for f in killed_at_any_moment event_storm log_left_unread lock_under_check sensor_under_load; do
+  for f in killed_at_any_moment event_storm log_left_unread lock_under_check sensor_under_load large_mac evaluator_under_check; do
     rm -f "$stand_dir/$f.jsonl"
   done
 fi
@@ -33,7 +33,7 @@ status=0
 
 # Print all present JSONL files in fixed case order as one aligned table.
 files=
-for f in killed_at_any_moment event_storm log_left_unread lock_under_check sensor_under_load; do
+for f in killed_at_any_moment event_storm log_left_unread lock_under_check sensor_under_load large_mac evaluator_under_check; do
   if [ -f "$stand_dir/$f.jsonl" ]; then
     files="$files $stand_dir/$f.jsonl"
   fi
