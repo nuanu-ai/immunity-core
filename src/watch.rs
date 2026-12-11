@@ -1414,13 +1414,10 @@ impl Watcher<'_> {
                 if self.unwatched.is_some() || self.check_result.is_some() {
                     let _ = self.lock();
                 }
-                if let Some(checks) = &mut self.checks
-                    && read
-                        .level
-                        .as_ref()
-                        .is_some_and(|l| l.state == crate::events::RUNNING && l.lost_since_check())
-                {
-                    checks.soon(crate::figures::now_secs());
+                if let Some(checks) = &mut self.checks {
+                    let lost = (read.level.as_ref())
+                        .is_some_and(|l| l.state == crate::events::RUNNING && l.lost_since_check());
+                    checks.soon(lost, crate::figures::now_secs(), Instant::now());
                 }
                 // A page that is open shows these numbers; one that could not be written is a
                 // page that says it is not updating, not a failed reading.
