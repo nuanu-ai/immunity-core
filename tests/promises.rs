@@ -16341,3 +16341,93 @@ fn a_held_agent_checkout_below_a_hidden_folder_is_walked_by_the_gather_and_not_u
         ["component:checkout:machine:mac/.hidden-worktrees/proj/npm/left-pad|1.3.0"]
     );
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_first_check_walks_an_agent_checkout_below_a_hidden_folder_in_the_gather_and_writes_the_same_as_an_ungated_check()
+ {
+    let a = Agents::new("agent-hidden-first-gather");
+    let tree = checkout(&a.home, ".hidden-worktrees/proj");
+    put(
+        &tree,
+        "package-lock.json",
+        &lock_json(&[("left-pad", "1.3.0")]),
+    );
+    session(&a.sessions, "s1", &[&tree]);
+
+    let gated_store = a.dir.0.join("gated/store.db");
+    let ungated_store = a.dir.0.join("ungated/store.db");
+    assert!(!gated_store.exists());
+    assert!(!ungated_store.exists());
+
+    let gate = a.dir.0.join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    ok(a.cmd_for(&gated_store)
+        .arg("--test-gate")
+        .arg(format!("never={}", gate.display())));
+    assert_eq!(
+        std::fs::read_to_string(gate.join("counts")).unwrap(),
+        "brew gather=1\nlockfiles gather=1\n"
+    );
+
+    ok(&mut a.cmd_for(&ungated_store));
+
+    let facts = |store: &Path| {
+        rows(
+            store,
+            "SELECT layer, subject, predicate, object, reader, scope, kind, basis
+             FROM assertion WHERE reader IN ('checkouts', 'agent-folders', 'lockfiles')
+             ORDER BY reader, scope, subject, predicate, object",
+        )
+    };
+    let cov = |store: &Path| {
+        rows(
+            store,
+            "SELECT reader, scope, kind, completeness, COALESCE(reason, '')
+             FROM coverage WHERE reader IN ('checkouts', 'agent-folders', 'lockfiles')
+             ORDER BY reader, scope, kind",
+        )
+    };
+    let unchanged = |store: &Path| {
+        rows(
+            store,
+            "SELECT path, sha256 FROM coverage_file ORDER BY path",
+        )
+    };
+    let sessions = |store: &Path| {
+        rows(
+            store,
+            "SELECT path, position, digest, folders, unparsed
+             FROM session_file ORDER BY path",
+        )
+    };
+    let manifest = |store: &Path| {
+        let run_id = &rows(
+            store,
+            "SELECT run_id FROM journal WHERE entry = 'run_finished' ORDER BY seq DESC LIMIT 1",
+        )[0];
+        std::fs::read_to_string(
+            store
+                .parent()
+                .unwrap()
+                .join("raw")
+                .join(run_id)
+                .join("lockfiles.txt"),
+        )
+        .unwrap()
+    };
+
+    assert_eq!(
+        rows(
+            &gated_store,
+            "SELECT subject, object FROM assertion
+             WHERE layer = 'live' AND reader = 'lockfiles' AND predicate = 'has_version'"
+        ),
+        ["component:checkout:machine:mac/.hidden-worktrees/proj/npm/left-pad|1.3.0"]
+    );
+    assert_eq!(facts(&gated_store), facts(&ungated_store));
+    assert_eq!(cov(&gated_store), cov(&ungated_store));
+    assert_eq!(unchanged(&gated_store), unchanged(&ungated_store));
+    assert_eq!(sessions(&gated_store), sessions(&ungated_store));
+    assert_eq!(manifest(&gated_store), manifest(&ungated_store));
+}
