@@ -1416,7 +1416,8 @@ impl Watcher<'_> {
                 }
                 if let Some(checks) = &mut self.checks {
                     let lost = (read.level.as_ref())
-                        .is_some_and(|l| l.state == crate::events::RUNNING && l.lost_since_check());
+                        .filter(|l| l.state == crate::events::RUNNING)
+                        .map(|l| l.lost_since_check());
                     checks.soon(lost, crate::figures::now_secs(), Instant::now());
                 }
                 // A page that is open shows these numbers; one that could not be written is a
