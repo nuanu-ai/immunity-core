@@ -642,16 +642,54 @@ fn shares(of: usize) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Every test binary of the real tree, as the arguments that run it.
+/// Cargo's test targets for the default workspace members, as the arguments that run them.
 fn every_test_binary() -> Vec<String> {
-    let mut all: Vec<String> = std::fs::read_dir(Path::new(ROOT).join("tests"))
+    let out = Command::new(env!("CARGO"))
+        .current_dir(ROOT)
+        .args([
+            "metadata",
+            "--no-deps",
+            "--offline",
+            "--format-version",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "cargo metadata failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let metadata: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let default_members = metadata["workspace_default_members"].as_array().unwrap();
+    let targets = metadata["packages"]
+        .as_array()
         .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
-        .map(|path| format!("--test {}", path.file_stem().unwrap().to_str().unwrap()))
-        .chain(["--bins".to_string()])
-        .collect();
+        .iter()
+        .filter(|package| default_members.contains(&package["id"]))
+        .flat_map(|package| package["targets"].as_array().unwrap());
+
+    let mut all = Vec::new();
+    for target in targets {
+        let name = target["name"].as_str().unwrap();
+        let kinds = &target["kind"];
+        let kind = match kinds.as_array().unwrap().as_slice() {
+            [kind] => kind.as_str().unwrap(),
+            _ => "",
+        };
+        let tested = target["test"].as_bool().unwrap();
+        match kind {
+            "custom-build" => (),
+            "bin" if tested => all.push("--bins".to_string()),
+            "test" if tested => all.push(format!("--test {name}")),
+            _ if tested || target["doctest"].as_bool().unwrap() => {
+                panic!("the test shares cannot run Cargo target {name} of kind {kinds}");
+            }
+            _ => (),
+        }
+    }
     all.sort();
+    all.dedup();
     all
 }
 
@@ -659,12 +697,12 @@ fn every_test_binary() -> Vec<String> {
 fn the_halves_and_the_thirds_of_the_tests_each_hold_every_test_binary_exactly_once() {
     // The check on GitHub runs `./check tests 1/2` and `./check tests 2/2` side by side in
     // place of `cargo test`: a binary in no share would never run there.
+    let expected = every_test_binary();
     for of in [2, 3] {
         let mut seen: Vec<String> = shares(of).concat();
         seen.sort();
-        assert_eq!(seen, every_test_binary(), "{of} shares");
+        assert_eq!(seen, expected, "{of} shares");
     }
-    // A library target's tests are in no share: scripts/lint.sh refuses one.
 }
 
 #[test]

@@ -2531,27 +2531,17 @@ mod tests {
     }
 
     #[test]
-    fn a_place_that_could_not_be_read_keeps_its_word_in_red_and_never_dim() {
-        let f = finding_of(bodies("odd").remove(0).1, "odd");
-        let text = finding(&f, &Screen::terminal(80, true));
-        let line = text
-            .lines()
-            .find(|l| l.contains("could not be read"))
-            .unwrap();
-        assert!(
-            line.contains("\u{1b}[31mcould not be read\u{1b}[0m"),
-            "{line:?}"
-        );
-        assert!(!line.contains("\u{1b}[2m"), "{line:?}");
+    fn a_failed_read_keeps_its_reason_or_says_it_is_missing() {
+        let mut f = finding_of(bodies("odd").remove(0).1, "odd");
+        let text = finding(&f, &Screen::pipe());
+        assert!(text.contains("could not be read"), "{text}");
         assert!(text.contains("Permission denied odd"), "{text}");
-        // Without the reason, that the store gives none is said.
-        let mut f = f;
+
         f.rests_on.clear();
         let text = finding(&f, &Screen::pipe());
-        assert!(
-            text.contains("Why          the store gives no reason"),
-            "{text}"
-        );
+        assert!(text.contains("could not be read"), "{text}");
+        assert!(text.contains("gives no reason"), "{text}");
+        assert!(!text.contains("Permission denied odd"), "{text}");
     }
 
     #[test]

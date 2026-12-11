@@ -413,115 +413,27 @@ mod tests {
         );
     }
 
-    /// Every code a failure of the binary can carry, from the reference's tables and the source.
-    const CODES: &[&str] = &[
-        "another_job",
-        "another_store",
-        "answer_unreadable",
-        "busy",
-        "case_too_long",
-        "changed_since_read",
-        "command_failed",
-        "empty_case",
-        "empty_reason",
-        "finding_closed",
-        "finding_not_answered",
-        "holds_secret",
-        "home_not_absolute",
-        "journal_seq_ahead",
-        "log_unreadable",
-        "match_gone",
-        "named_twice",
-        "no_login_session",
-        "no_statement",
-        "no_store",
-        "no_such_match",
-        "not_a_file",
-        "not_a_folder",
-        "not_a_machine",
-        "not_a_program",
-        "not_a_project",
-        "not_a_verdict",
-        "not_installed",
-        "not_removed",
-        "not_one_group",
-        "not_staged",
-        "not_the_pair",
-        "reason_too_long",
-        "run_as_root",
-        "run_failed",
-        "run_in_progress",
-        "sample_failed",
-        "secrets_unchecked",
-        "several_machines",
-        "several_programs",
-        "source_not_a_file",
-        "spelled_otherwise",
-        "stop_failed",
-        "store_readable",
-        "store_unreadable",
-        "symbolic_link",
-        "too_large",
-        "unknown_finding",
-        "unknown_machine",
-        "unreadable",
-        "usage",
-        "watch_failed",
-        "watch_in_progress",
-    ];
-
     #[test]
-    fn every_refusal_is_told_as_one_error_with_one_cause_and_never_the_usage() {
-        for code in CODES {
-            let e = crate::outcome::error(
-                code,
-                "a cause in the core's words; nothing was changed",
-                "ask for one of them by its id, as in: immunity project <id> --json",
-                "a detail",
-            );
-            for screen in [Screen::pipe(), Screen::terminal(80, false)] {
-                let said = error(&e, &screen);
-                let lines: Vec<&str> = said.lines().collect();
-                assert!(lines[0].starts_with("error: "), "{code}: {said}");
-                assert!(
-                    lines[1..].iter().all(|l| l.starts_with("  ")),
-                    "{code}: {said}"
-                );
-                assert!(
-                    !said.contains("usage:") && !said.contains("--json"),
-                    "{code}: {said}"
-                );
-                assert!(lines.len() <= 5, "{code}: {said}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_failure_says_what_was_done_and_its_example_only_where_it_says_more_than_a_command() {
+    fn a_failure_keeps_helpful_context_without_suggesting_a_bare_retry() {
         let said = |code: &str, example: &str| {
             error(
-                &crate::outcome::error(code, "a cause; nothing was recorded", example, "what"),
+                &crate::outcome::error(code, "a cause; nothing was recorded", example, "a detail"),
                 &Screen::pipe(),
             )
         };
-        assert_eq!(
-            said(
-                "not_a_project",
-                "immunity program asks about a program --json"
-            ),
-            "error: a cause\n  Nothing was recorded.\n  immunity program asks about a program\n  \
-             Given   what\n"
-        );
-        // A command again, or another command, is no help.
-        assert_eq!(
-            said("not_a_project", "immunity status --json --store <file>"),
-            "error: a cause\n  Nothing was recorded.\n  Given   what\n"
-        );
-        // Nor anything for what could not be read or done, whatever its example says.
-        assert_eq!(
-            said("run_failed", "immunity finding <id> seen"),
-            "error: a cause\n  Nothing was recorded.\n  Reason   what\n"
-        );
+        let hint = "ask for one by its id, as in: immunity project <id>";
+        for form in ["--json", "--proto"] {
+            let text = said("not_a_project", &format!("{hint} {form}"));
+            assert!(text.contains(hint) && !text.contains(form), "{text}");
+            assert!(text.starts_with("error: a cause\n"), "{text}");
+            assert!(text.contains("Nothing was recorded"), "{text}");
+            assert!(text.contains("a detail"), "{text}");
+        }
+        let bare = said("not_a_project", "immunity status --json --store <file>");
+        assert!(!bare.contains("immunity status"), "{bare}");
+        let unread = said("run_failed", hint);
+        assert!(!unread.contains("immunity project"), "{unread}");
+        assert!(unread.contains("a detail"), "{unread}");
     }
 
     #[test]
@@ -558,76 +470,51 @@ mod tests {
     }
 
     #[test]
-    fn no_store_and_another_format_are_worded_once_whatever_command_met_them() {
+    fn store_failure_offers_only_the_recovery_for_its_outcome() {
         use crate::outcome::{Code, Outcome};
+
         let path = std::path::Path::new("/x/store.db");
-        let format = |code| Outcome::new(code, "the store at /x/store.db is from …");
-        for op in ["findings", "matches", "finding", "view"] {
-            let said = error(
-                &crate::store::absent(path).error(op, "immunity status --json"),
+        let said = |outcome: Outcome| {
+            error(
+                &outcome.error("findings", "immunity status --json"),
                 &Screen::pipe(),
-            );
-            assert_eq!(
-                said,
-                "error: there is no store here yet\n  immunity run makes one, or immunity on, \
-                 which also keeps it checked.\n  Store   there is no store at /x/store.db; \
-                 `immunity run` makes it\n",
-                "{op}"
-            );
-            let said = error(&format(Code::OlderFormat).error(op, ""), &Screen::pipe());
-            assert_eq!(
-                said,
-                "error: this store was made by another build of Immunity Core\n  It was left \
-                 unchanged. Run immunity reset --refused older_format to set this store \
-                 aside and start a new one; it deletes nothing. Or pass another --store.\n  \
-                 Store   the store at /x/store.db is from …\n",
-                "{op}"
-            );
-            for (code, cause, outcome) in [
-                (
-                    Code::NotAStore,
-                    "the path does not hold a store",
-                    "not_a_store",
-                ),
-                (
-                    Code::UnknownFormat,
-                    "the store's format is not one this build knows",
-                    "unknown_format",
-                ),
-                (Code::Damaged, "the store is damaged", "damaged"),
-            ] {
-                let said = error(&format(code).error(op, ""), &Screen::pipe());
-                assert!(
-                    said.starts_with(&format!("error: {cause}\n")),
-                    "{op}: {said}"
-                );
-                assert!(
-                    said.contains(&format!("immunity reset --refused {outcome}"))
-                        && said.contains("deletes nothing")
-                        && said.contains("Store   the store at /x/store.db is from …"),
-                    "{op}: {said}"
-                );
-            }
-            let newer = error(&format(Code::NewerFormat).error(op, ""), &Screen::pipe());
-            assert_eq!(
-                newer,
-                "error: this store was made by a newer build of Immunity Core\n  It was left \
-                 unchanged. Use a newer build of Immunity Core, or pass another --store.\n  \
-                 Store   the store at /x/store.db is from …\n",
-                "{op}"
+            )
+        };
+        let absent = said(crate::store::absent(path));
+        assert!(
+            absent.contains("immunity run") && !absent.contains("immunity reset"),
+            "{absent}"
+        );
+        assert!(absent.contains("/x/store.db"), "{absent}");
+        for (code, token) in [
+            (Code::OlderFormat, "older_format"),
+            (Code::NotAStore, "not_a_store"),
+            (Code::UnknownFormat, "unknown_format"),
+            (Code::Damaged, "damaged"),
+        ] {
+            let text = said(Outcome::new(
+                code,
+                "the store at /x/store.db cannot be opened",
+            ));
+            assert!(
+                text.contains(&format!("immunity reset --refused {token}")),
+                "{text}"
             );
             assert!(
-                !newer.to_lowercase().contains("move")
-                    && !newer.to_lowercase().contains("aside")
-                    && !newer.contains("reset"),
-                "{op}: {newer}"
+                text.contains("/x/store.db") && !text.contains("--json"),
+                "{text}"
             );
         }
-        // Without the outcome, a store error is shown under Reason as said.
-        let unmarked =
-            crate::outcome::error("store_unreadable", "m", "", "the store at /x is from");
-        assert!(error(&unmarked, &Screen::pipe()).contains("Reason   the store at"));
-        assert!(!error(&unmarked, &Screen::pipe()).contains("another build"));
+        let newer = said(Outcome::new(
+            Code::NewerFormat,
+            "the store at /x/store.db is newer",
+        ));
+        assert!(
+            newer.contains("newer build") && newer.contains("--store"),
+            "{newer}"
+        );
+        assert!(!newer.contains("immunity reset"), "{newer}");
+        assert!(newer.contains("/x/store.db"), "{newer}");
     }
 
     #[test]

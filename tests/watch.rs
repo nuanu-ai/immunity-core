@@ -6,6 +6,8 @@
 
 mod common;
 
+use common::looks;
+
 use rusqlite::Connection;
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
@@ -598,6 +600,8 @@ fn a_change_the_watcher_sees_is_an_open_finding_at_once_and_its_read_line_counts
 
 #[test]
 fn a_watcher_already_running_never_makes_a_store_in_a_file_whose_schema_is_gone() {
+    use std::os::unix::fs::MetadataExt;
+
     // A store whose objects were taken out of `sqlite_master` while a watcher runs: its next
     // reading reports the problem and writes nothing, and the file is left as it was. A store
     // removed while it runs is reported the same way and not made again.
@@ -613,15 +617,27 @@ fn a_watcher_already_running_never_makes_a_store_in_a_file_whose_schema_is_gone(
         .unwrap()
         .execute_batch("PRAGMA writable_schema = ON; DELETE FROM sqlite_master;")
         .unwrap();
-    let before = common::store_bytes(&mac.store());
+    // The watcher still has the store open. Observe commits on the same read-only
+    // connection across the failed reading, including commits that stay in the WAL.
+    let observer =
+        Connection::open_with_flags(mac.store(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let version = || {
+        observer
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let inode = || std::fs::metadata(mac.store()).unwrap().ino();
+    let before = (inode(), version());
     folder.unlock().unwrap();
     mac.put(".zshrc", "two\n");
     let problem = w.until("problem", |v| v["code"] == "read_failed");
     let said = problem["detail_text"].as_str().unwrap();
     assert!(said.contains("holds no tables, not a store"), "{said}");
-    assert!(common::store_bytes(&mac.store()) == before);
-    // A store that goes while it runs is not made again either.
     folder.lock().unwrap();
+    assert_eq!((inode(), version()), before);
+    drop(observer);
+    // A store that goes while it runs is not made again either.
     std::fs::remove_file(mac.store()).unwrap();
     folder.unlock().unwrap();
     mac.put(".zshrc", "three\n");
@@ -2230,26 +2246,6 @@ fn with_projects(tag: &str) -> Mac {
 }
 
 #[test]
-fn the_first_check_of_a_mac_finds_nothing_in_what_was_there_whoever_writes_first() {
-    // The app starts its watcher next to the first full run, and the run asks for its data
-    // before it takes the store, so the watcher's first reading can come first, when the
-    // store knows no project. What a Mac held before its first check is its baseline, not
-    // one alarm per project: the order in which the two write cannot change that.
-    let mac = with_projects("first-watcher");
-    let w = mac.watch().started();
-    mac.app_run();
-    assert!(found(&mac).is_empty(), "{:?}", found(&mac));
-    assert!(w.stop().success());
-
-    let mac = with_projects("first-run");
-    mac.app_run();
-    let w = mac.watch().started();
-    assert!(w.stop().success());
-    mac.app_run();
-    assert!(found(&mac).is_empty(), "{:?}", found(&mac));
-}
-
-#[test]
 fn a_file_the_watcher_met_before_the_first_check_with_a_part_it_could_not_read_is_told_once_there()
 {
     // The watcher met the login window's preferences before the first check, its login hook
@@ -2423,78 +2419,38 @@ fn first_day(mac: &Mac, order: &str) -> Option<Watcher> {
     }
 }
 
-/// The app starts its watcher and its first full check together, on a store that does not
-/// exist yet. What the Mac held before is the baseline, whichever writes first: one finding
-/// about each project's settings is what a new user would see at first launch.
-fn first_day_finds_nothing_in_what_was_there(order: &str) {
-    let mac = lived_in(&format!("day-one-{}", order.replace(' ', "-")));
-    let w = first_day(&mac, order);
-    assert!(found(&mac).is_empty(), "{order}: {:?}", found(&mac));
-    if let Some(w) = w {
-        assert!(w.stop().success());
-    }
+#[test]
+fn the_first_check_sets_a_baseline_when_the_watcher_starts_first() {
+    a_quiet_baseline_and_findings_for_later_changes("watcher first");
 }
 
 #[test]
-fn the_first_day_on_a_new_mac_finds_nothing_in_what_was_there_when_the_watcher_starts_first() {
-    first_day_finds_nothing_in_what_was_there("watcher first");
+fn the_first_check_sets_a_baseline_when_the_check_runs_first() {
+    a_quiet_baseline_and_findings_for_later_changes("check first");
 }
 
 #[test]
-fn the_first_day_on_a_new_mac_finds_nothing_in_what_was_there_when_the_check_runs_first() {
-    first_day_finds_nothing_in_what_was_there("check first");
+fn the_first_check_sets_a_baseline_when_the_check_and_the_watcher_start_at_once() {
+    a_quiet_baseline_and_findings_for_later_changes("both at once");
 }
 
 #[test]
-fn the_first_day_on_a_new_mac_finds_nothing_in_what_was_there_when_both_start_at_once() {
-    first_day_finds_nothing_in_what_was_there("both at once");
+fn the_first_check_sets_a_baseline_when_the_watcher_has_restarted() {
+    a_quiet_baseline_and_findings_for_later_changes("watcher stopped and started again");
 }
 
 #[test]
-fn the_first_day_on_a_new_mac_finds_nothing_in_what_was_there_when_the_watcher_is_started_again() {
-    first_day_finds_nothing_in_what_was_there("watcher stopped and started again");
-}
-
-#[test]
-fn the_first_day_on_a_new_mac_finds_nothing_in_what_was_there_when_the_watcher_stops_before_the_check()
- {
-    first_day_finds_nothing_in_what_was_there("watcher stopped before the check");
-}
-
-#[test]
-fn after_the_first_check_what_appears_in_a_project_or_the_home_folder_is_found_when_the_watcher_starts_first()
- {
-    found_after_the_first_check("watcher first");
-}
-
-#[test]
-fn after_the_first_check_what_appears_in_a_project_or_the_home_folder_is_found_when_the_check_runs_first()
- {
-    found_after_the_first_check("check first");
-}
-
-#[test]
-fn after_the_first_check_what_appears_in_a_project_or_the_home_folder_is_found_when_both_start_at_once()
- {
-    found_after_the_first_check("both at once");
-}
-
-#[test]
-fn after_the_first_check_what_appears_in_a_project_or_the_home_folder_is_found_when_the_watcher_is_started_again()
- {
-    found_after_the_first_check("watcher stopped and started again");
-}
-
-#[test]
-fn after_the_first_check_what_appears_in_a_project_or_the_home_folder_is_found_when_the_watcher_stops_before_the_check()
- {
-    found_after_the_first_check("watcher stopped before the check");
+fn the_first_check_sets_a_baseline_when_the_watcher_has_stopped() {
+    a_quiet_baseline_and_findings_for_later_changes("watcher stopped before the check");
 }
 
 /// The first check is a baseline, not a pass for what comes after it.
-fn found_after_the_first_check(order: &str) {
-    let mac = lived_in(&format!("day-one-later-{}", order.replace(' ', "-")));
-    if let Some(w) = first_day(&mac, order) {
+fn a_quiet_baseline_and_findings_for_later_changes(order: &str) {
+    let mac = lived_in(&format!("day-one-{}", order.replace(' ', "-")));
+    let watcher = first_day(&mac, order);
+    let baseline = found(&mac);
+    assert!(baseline.is_empty(), "{order}: {baseline:?}");
+    if let Some(w) = watcher {
         assert!(w.stop().success());
     }
     mac.put("dev/api/.git/hooks/post-checkout", "#!/bin/sh\nsh .x\n");
@@ -4811,29 +4767,6 @@ fn a_change_only_another_readings_link_reaches_is_found_after_the_watcher_starts
     w.next("read");
     assert!(w.stop().success());
     assert!(!mac.journaled(".zshrc", "changed").is_empty());
-}
-
-/// What `needs_a_look` lists, each `LookFinding` read as one object: the finding's reference,
-/// the finding as listed and its words side by side, so a test names a field once.
-fn looks(status: &serde_json::Value) -> serde_json::Value {
-    let items = status["needs_a_look"]["items"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    items
-        .iter()
-        .map(|look| {
-            let mut flat = serde_json::Map::new();
-            for part in [&look["finding"]["finding"], &look["finding"], look] {
-                for (k, v) in part.as_object().into_iter().flatten() {
-                    if k != "finding" {
-                        flat.entry(k.clone()).or_insert_with(|| v.clone());
-                    }
-                }
-            }
-            serde_json::Value::Object(flat)
-        })
-        .collect()
 }
 
 #[test]

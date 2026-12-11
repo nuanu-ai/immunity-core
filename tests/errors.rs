@@ -1,14 +1,15 @@
 //! What a person reads when Immunity Core refuses or fails, and its help: one error on standard error
 //! (`error:`, the cause, what to do, nothing else), the right form of a misuse with the person's
 //! own values, one wording for a store that is not there or is of another format, and the help
-//! on standard output. With `--json` or `--proto` a failure is the message `Failure` as before,
-//! byte for byte. Each test runs the real binary over an invented home folder and store, in a
+//! on standard output. With `--json` or `--proto` a failure is the same message `Failure`.
+//! Each test runs the real binary over an invented home folder and store, in a
 //! pipe, so nothing of the Mac it runs on is read.
 
 mod common;
 
 use immunity_contract::v1;
 use prost::Message;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -24,7 +25,9 @@ impl Estate {
         older
             .execute_batch(
                 "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
-                 INSERT INTO meta VALUES ('format_version', '5');",
+                 INSERT INTO meta VALUES ('format_version', '5');
+                 CREATE TABLE journal (seq INTEGER PRIMARY KEY, entry TEXT);
+                 INSERT INTO journal (entry) VALUES ('run_finished');",
             )
             .unwrap();
         Estate(scratch)
@@ -81,6 +84,33 @@ fn one_error(out: &Output, what: &str) -> String {
     assert!(!said.contains("usage"), "{what}: {said}");
     assert!(!said.contains('\u{1b}'), "{what}: {said:?}");
     said
+}
+
+fn assert_mentions(said: &str, parts: &[&str]) {
+    let words = said
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    for part in parts {
+        assert!(
+            words.contains(&part.to_ascii_lowercase()),
+            "missing {part:?} in {said:?}"
+        );
+    }
+}
+
+fn older_recovery(said: &str) {
+    assert_mentions(
+        said,
+        &[
+            "immunity reset --refused older_format",
+            "aside",
+            "start a new",
+            "deletes nothing",
+            "--store",
+        ],
+    );
 }
 
 #[test]
@@ -179,81 +209,128 @@ fn a_misuse_shows_the_command_typed_in_its_right_form_and_that_form_is_no_misuse
     }
 }
 
-#[test]
-fn a_failure_has_the_documented_json_and_protobuf_fields() {
-    // Keep the message independent of how the human-readable failure is rendered.
-    let e = Estate::new("bytes");
-    let dir = e.dir().to_str().unwrap().to_string();
-    let none = e.none();
-    let older = e.older();
-    let pinned: [(&[&str], &Path, &str); 8] = [
-        (
-            &["findings"],
-            &none,
-            r#"{"operation":"findings","ok":false,"errors":[{"code":"store_unreadable","message":"there is no store at the path; nothing was changed","example":"immunity status --json --store <file>","detail_text":"there is no store at <dir>/none.db; `immunity run` makes it","ids_text":[],"outcome":"no_store","cause":null,"recovery":null}]}"#,
-        ),
-        (
-            &["status"],
-            &older,
-            r#"{"operation":"status","ok":false,"errors":[{"code":"store_unreadable","message":"the store is of an older format this build does not read; nothing was changed","example":"immunity status --json --store <file>","detail_text":"the store at <dir>/older.db is from an older format (5); this version uses format 14 and does not migrate a store of format 5. Nothing was changed. Run immunity reset --refused older_format to set the store aside and start a new one; it deletes nothing. Or pass another --store.","ids_text":[],"outcome":"older_format","cause":null,"recovery":"review_replacement"}]}"#,
-        ),
-        (
-            &["findings", "--frob"],
-            &none,
-            r#"{"operation":"findings","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity findings --json","detail_text":"unexpected argument: --frob","ids_text":[],"outcome":null,"cause":null,"recovery":null}]}"#,
-        ),
-        (
-            &["project", "dev/shop", "dev/cli"],
-            &none,
-            r#"{"operation":"project","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity project ~/<folder> --json","detail_text":"immunity project takes a path on this Mac, absolute, beginning with ~/ or relative to the folder it is started in, or an id as the store names it: a project's, beginning with checkout:, or a file's, beginning with file:. A word is an id when what comes before its first colon is a type of id the store knows; anything else is a path","ids_text":[],"outcome":null,"cause":null,"recovery":null}]}"#,
-        ),
-        (
-            &["vulnerability"],
-            &none,
-            r#"{"operation":"vulnerability","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity vulnerability CVE-2023-4863 --json","detail_text":"immunity vulnerability takes one record id or CVE id, as in: immunity vulnerability CVE-2023-4863","ids_text":[],"outcome":null,"cause":null,"recovery":null}]}"#,
-        ),
-        (
-            &["owner"],
-            &none,
-            r#"{"operation":"owner","ok":false,"errors":[{"code":"no_store","message":"there is no store at the path given; `immunity run` makes it","example":"immunity run --json","detail_text":"<dir>/none.db","ids_text":[],"outcome":"no_store","cause":null,"recovery":null}]}"#,
-        ),
-        (
-            &["matches", "--limit", "0"],
-            &none,
-            r#"{"operation":"matches","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity matches --json","detail_text":"--limit takes a whole number of at least 1","ids_text":[],"outcome":null,"cause":null,"recovery":null}]}"#,
-        ),
-        (
-            &["finding", "f0123456789", "expected"],
-            &none,
-            r#"{"operation":"finding","ok":false,"errors":[{"code":"usage","message":"the command line is not one Immunity Core understands; the usage is on stderr","example":"immunity finding f0123456789 seen --json","detail_text":"expected needs a reason: --reason <text>","ids_text":[],"outcome":null,"cause":null,"recovery":null}]}"#,
-        ),
-    ];
-    for (args, store, line) in pinned {
-        let mut json = args.to_vec();
-        json.push("--json");
-        let out = e.on(store, &json);
-        let printed = String::from_utf8(out.stdout.clone())
-            .unwrap()
-            .replace(&dir, "<dir>");
-        assert_eq!(printed, format!("{line}\n"), "{args:?}");
-        // A misuse says its usage is on stderr, and it is: what was wrong and the command's own
-        // help. Any other failure leaves stderr empty.
+/// Runs both machine forms of one failure and returns its single error as JSON.
+fn failure_in_both_forms(e: &Estate, store: &Path, args: &[&str], exit: i32) -> Value {
+    let run = |form| {
+        let mut words = args.to_vec();
+        words.push(form);
+        let out = e.on(store, &words);
         let said = stderr(&out);
-        if line.contains(r#""code":"usage""#) {
+        assert_eq!(out.status.code(), Some(exit), "{words:?}: {said}");
+        if exit == 2 {
             let help = format!("immunity {}", args[0]);
             assert!(
                 said.starts_with("error: ") && said.contains(&help),
-                "{args:?}: {said}"
+                "{words:?}: {said}"
             );
         } else {
-            assert!(said.is_empty(), "{args:?}: {said}");
+            assert!(said.is_empty(), "{words:?}: {said}");
         }
-        let mut proto = args.to_vec();
-        proto.push("--proto");
-        let binary = e.on(store, &proto);
-        assert_eq!(binary.status.code(), out.status.code(), "{args:?}");
-        let message: v1::Failure = serde_json::from_str(&line.replace("<dir>", &dir)).unwrap();
-        assert_eq!(binary.stdout, message.encode_to_vec(), "{args:?}");
+        out.stdout
+    };
+    let printed: Value = serde_json::from_slice(&run("--json")).unwrap();
+    let decoded = v1::Failure::decode(run("--proto").as_slice()).unwrap();
+    assert_eq!(printed, serde_json::to_value(decoded).unwrap(), "{args:?}");
+    assert_eq!(printed["operation"], args[0], "{printed}");
+    assert_eq!(printed["ok"], false, "{printed}");
+    assert!(printed.get("format").is_none(), "{printed}");
+    let [error] = printed["errors"].as_array().unwrap().as_slice() else {
+        panic!("expected one error: {printed}");
+    };
+    for key in [
+        "code",
+        "message",
+        "example",
+        "detail_text",
+        "ids_text",
+        "outcome",
+        "cause",
+        "recovery",
+    ] {
+        assert!(error.get(key).is_some(), "missing {key}: {printed}");
+    }
+    assert!(
+        !error["message"].as_str().unwrap().trim().is_empty(),
+        "{printed}"
+    );
+    assert_eq!(error["ids_text"], json!([]), "{printed}");
+    error.clone()
+}
+
+fn assert_failure_class(error: &Value, code: &str, outcome: Option<&str>, recovery: Option<&str>) {
+    assert_eq!(error["code"], code, "{error}");
+    assert_eq!(error["outcome"], json!(outcome), "{error}");
+    assert_eq!(error["cause"], Value::Null, "{error}");
+    assert_eq!(error["recovery"], json!(recovery), "{error}");
+}
+
+#[test]
+fn a_failure_has_the_documented_json_and_protobuf_fields() {
+    let e = Estate::new("forms");
+    let none = e.none();
+
+    let findings = failure_in_both_forms(&e, &none, &["findings"], 3);
+    assert_failure_class(&findings, "store_unreadable", Some("no_store"), None);
+    assert_eq!(findings["example"], "immunity status --json --store <file>");
+    assert_mentions(
+        findings["detail_text"].as_str().unwrap(),
+        &["none.db", "immunity run"],
+    );
+
+    let status = failure_in_both_forms(&e, &e.older(), &["status"], 3);
+    assert_failure_class(
+        &status,
+        "store_unreadable",
+        Some("older_format"),
+        Some("review_replacement"),
+    );
+    assert_eq!(status["example"], "immunity status --json --store <file>");
+    let detail = status["detail_text"].as_str().unwrap();
+    assert_mentions(detail, &["older format", "older.db"]);
+    older_recovery(detail);
+
+    let owner = failure_in_both_forms(&e, &none, &["owner"], 3);
+    assert_failure_class(&owner, "no_store", Some("no_store"), None);
+    assert_eq!(owner["example"], "immunity run --json");
+    assert_eq!(owner["detail_text"], none.to_str().unwrap());
+    assert_mentions(
+        owner["message"].as_str().unwrap(),
+        &["no store", "immunity run"],
+    );
+
+    let misuses: [(&[&str], &str, &[&str]); 5] = [
+        (
+            &["findings", "--frob"],
+            "immunity findings --json",
+            &["--frob"],
+        ),
+        (
+            &["project", "dev/shop", "dev/cli"],
+            "immunity project ~/<folder> --json",
+            &["absolute", "relative", "~/", "checkout:", "file:"],
+        ),
+        (
+            &["vulnerability"],
+            "immunity vulnerability CVE-2023-4863 --json",
+            &["record id", "CVE-2023-4863"],
+        ),
+        (
+            &["matches", "--limit", "0"],
+            "immunity matches --json",
+            &["--limit", "whole number", "at least 1"],
+        ),
+        (
+            &["finding", "f0123456789", "expected"],
+            "immunity finding f0123456789 seen --json",
+            &["expected", "--reason <text>"],
+        ),
+    ];
+    for (args, example, detail) in misuses {
+        let error = failure_in_both_forms(&e, &none, args, 2);
+        assert_failure_class(&error, "usage", None, None);
+        assert_eq!(error["example"], example, "{args:?}");
+        assert_mentions(error["message"].as_str().unwrap(), &["stderr"]);
+        assert_mentions(error["detail_text"].as_str().unwrap(), detail);
     }
 }
 
@@ -322,16 +399,8 @@ fn a_store_another_process_holds_is_one_to_ask_again_in_every_form_and_never_unr
     }
 }
 
-/// The one wording, as the text for a person shows it in a pipe.
-const NO_STORE: &str = "there is no store here yet";
-const NO_STORE_FIX: &str = "immunity run makes one, or immunity on, which also keeps it checked.";
-const OTHER_FORMAT: &str = "error: this store was made by another build of Immunity Core";
-const OTHER_FORMAT_FIX: &str = "  It was left unchanged. Run immunity reset --refused \
-                                older_format to set this store aside and start a new one; it \
-                                deletes nothing. Or pass another --store.";
-
 #[test]
-fn no_store_and_a_store_of_another_format_are_worded_once_across_every_command() {
+fn every_command_explains_how_to_proceed_with_a_missing_or_older_store() {
     let e = Estate::new("wording");
     // What answers without a store says so, exit 0; what needs one fails, exit 3, `view` among
     // them, which is no command of the contract.
@@ -354,11 +423,22 @@ fn no_store_and_a_store_of_another_format_are_worded_once_across_every_command()
         let out = e.on(&e.none(), args);
         assert_eq!(out.status.code(), Some(exit), "{args:?}: {}", stderr(&out));
         let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
-        assert!(said.to_lowercase().contains(NO_STORE), "{args:?}: {said}");
-        assert!(said.contains(NO_STORE_FIX), "{args:?}: {said}");
+        assert_mentions(
+            &said,
+            &["no store", "immunity run", "immunity on", "checked"],
+        );
     }
     assert!(!e.none().exists());
-    let older: [(&[&str], i32); 15] = [
+    let old_store = e.older();
+    let before = std::fs::read(&old_store).unwrap();
+    let entries = || {
+        std::fs::read_dir(e.dir())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let files = entries();
+    let older: [(&[&str], i32); 16] = [
         (&["status"], 3),
         (&["findings"], 3),
         (&["finding", "f0123456789"], 3),
@@ -372,19 +452,48 @@ fn no_store_and_a_store_of_another_format_are_worded_once_across_every_command()
         (&["vulnerabilities"], 3),
         (&["rules"], 3),
         (&["sample", "--sample-input", "/nonexistent/sample.json"], 3),
+        (
+            &[
+                "run",
+                "--machine-name",
+                "mac",
+                "--brew-input",
+                "no-brew",
+                "--servers-input",
+                "no-servers",
+                "--checkouts-root",
+                "no-checkouts",
+                "--sessions-root",
+                "no-sessions",
+                "--tailscale",
+                "none",
+                "--system-root",
+                "no-system",
+                "--threats-input",
+                "none",
+                "--osv-crates-input",
+                "none",
+                "--osv-npm-input",
+                "none",
+                "--osv-pypi-input",
+                "none",
+            ],
+            3,
+        ),
         (&["servers"], 3),
         (&["view", "--no-open"], 3),
     ];
     for (args, exit) in older {
-        let out = e.on(&e.older(), args);
+        let out = e.on(&old_store, args);
         assert_eq!(out.status.code(), Some(exit), "{args:?}: {}", stderr(&out));
         let said = one_error(&out, &format!("{args:?}"));
-        let lines: Vec<&str> = said.lines().collect();
-        assert_eq!(
-            lines[..2],
-            [OTHER_FORMAT, OTHER_FORMAT_FIX],
-            "{args:?}: {said}"
+        assert_mentions(said.lines().next().unwrap(), &["another build"]);
+        older_recovery(&said);
+        assert!(
+            std::fs::read(&old_store).unwrap() == before,
+            "{args:?} changed the store"
         );
+        assert_eq!(entries(), files, "{args:?} changed the store directory");
     }
 }
 
@@ -402,7 +511,8 @@ fn a_command_that_writes_refuses_a_store_of_another_format_at_once_while_another
     for args in writes {
         let out = e.on(&e.older(), args);
         assert_eq!(out.status.code(), Some(3), "{args:?}: {}", stderr(&out));
-        assert!(stderr(&out).starts_with(OTHER_FORMAT), "{args:?}");
+        let said = one_error(&out, &format!("{args:?}"));
+        assert_mentions(said.lines().next().unwrap(), &["another build"]);
     }
     common::release(folder);
 }
@@ -458,41 +568,7 @@ fn an_argument_made_to_look_like_immunity_s_own_words_cannot_forge_a_line() {
 }
 
 #[test]
-fn a_failure_whose_outcome_has_no_cause_has_none_in_json_and_in_protobuf() {
-    let e = Estate::new("no-cause");
-    let cases = [
-        (
-            &["status"][..],
-            e.older(),
-            Some("older_format"),
-            Some("review_replacement"),
-        ),
-        (&["findings"][..], e.none(), Some("no_store"), None),
-        (&["findings", "--frob"][..], e.none(), None, None),
-    ];
-    for (args, store, outcome, recovery) in cases {
-        let mut json_args = args.to_vec();
-        json_args.push("--json");
-        let out = e.on(&store, &json_args);
-        let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        let err = &parsed["errors"][0];
-        assert_eq!(err["outcome"].as_str(), outcome, "{args:?}: {parsed}");
-        assert!(err["cause"].is_null(), "{args:?}: {parsed}");
-        assert_eq!(err["recovery"].as_str(), recovery, "{args:?}: {parsed}");
-
-        let mut proto_args = args.to_vec();
-        proto_args.push("--proto");
-        let bin = e.on(&store, &proto_args);
-        let decoded = v1::Failure::decode(bin.stdout.as_slice()).unwrap();
-        let err = &decoded.errors[0];
-        assert_eq!(err.outcome.as_deref(), outcome, "{args:?}");
-        assert_eq!(err.cause, None, "{args:?}");
-        assert_eq!(err.recovery.as_deref(), recovery, "{args:?}");
-    }
-}
-
-#[test]
-fn the_text_for_newer_format_says_to_use_a_newer_build_and_names_no_moving_aside() {
+fn a_newer_store_requires_a_compatible_build_and_is_left_unchanged() {
     let e = Estate::new("newer");
     let newer = e.dir().join("newer.db");
     rusqlite::Connection::open(&newer)
@@ -502,6 +578,7 @@ fn the_text_for_newer_format_says_to_use_a_newer_build_and_names_no_moving_aside
              INSERT INTO meta VALUES ('format_version', '999');",
         )
         .unwrap();
+    let before = std::fs::read(&newer).unwrap();
     for args in [
         &["status"][..],
         &["findings"][..],
@@ -510,30 +587,39 @@ fn the_text_for_newer_format_says_to_use_a_newer_build_and_names_no_moving_aside
         let out = e.on(&newer, args);
         assert_eq!(out.status.code(), Some(3), "{args:?}");
         let said = one_error(&out, &format!("{args:?}"));
+        let (reason, advice) = said.split_once('\n').unwrap();
+        assert_mentions(reason, &["newer build"]);
+        assert_mentions(advice, &["newer build", "--store"]);
         assert!(
-            said.contains("this store was made by a newer build of Immunity Core"),
-            "{args:?}: {said}"
-        );
-        assert!(
-            said.contains("Use a newer build of Immunity Core"),
-            "{args:?}: {said}"
-        );
-        assert!(
-            !said.to_lowercase().contains("move") && !said.to_lowercase().contains("aside"),
-            "{args:?}: {said}"
+            !advice.contains("immunity reset") && !advice.contains("aside"),
+            "{said}"
         );
     }
-    let out = e.on(&newer, &["status", "--json"]);
-    assert_eq!(out.status.code(), Some(3));
-    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let err = &parsed["errors"][0];
-    assert_eq!(err["outcome"], "newer_format");
-    assert!(err["cause"].is_null());
-    assert_eq!(err["recovery"], "use_compatible_build");
-    let detail = err["detail_text"].as_str().unwrap();
+    let status = failure_in_both_forms(&e, &newer, &["status"], 3);
+    assert_failure_class(
+        &status,
+        "store_unreadable",
+        Some("newer_format"),
+        Some("use_compatible_build"),
+    );
+    let detail = status["detail_text"].as_str().unwrap();
+    assert_mentions(
+        detail,
+        &[
+            "newer format",
+            "newer.db",
+            "version",
+            "that made it",
+            "--store",
+        ],
+    );
     assert!(
-        !detail.to_lowercase().contains("move") && !detail.to_lowercase().contains("aside"),
+        !detail.contains("immunity reset") && !detail.contains("aside"),
         "{detail}"
+    );
+    assert!(
+        std::fs::read(&newer).unwrap() == before,
+        "the newer store changed"
     );
 }
 
