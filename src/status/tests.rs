@@ -468,7 +468,7 @@ fn an_unfinished_check_takes_stopped_in_only_from_its_own_unlocked_and_readable_
     assert_eq!((locked.stopped_in, locked.stopped_in_since), (None, None));
 
     // Once unlocked, `stopped_in` and `stopped_in_since` are taken from `run-2`'s file.
-    drop(held);
+    held.release_for_test();
     let unlocked = status_last();
     assert_eq!(unlocked.stopped_in, Some(S::Packages as i32));
     assert_eq!(unlocked.stopped_in_since, Some(now - 80));
@@ -600,7 +600,7 @@ fn a_check_that_committed_its_end_between_the_store_read_and_the_lock_look_is_an
         calls += 1;
         if calls == 1 {
             store::journal_note(&conn, now - 1, "run-1", "run_finished", "").unwrap();
-            held.take();
+            held.take().unwrap().release_for_test();
         }
         crate::osv::check_in_progress(&dir, id)
     })
@@ -651,7 +651,7 @@ fn a_check_that_committed_its_end_between_the_store_read_and_the_lock_look_is_an
     );
 
     // Once its lock is gone without a finish, `status_answer` sees it unfinished with `stopped_in`.
-    drop(held2);
+    held2.release_for_test();
     let stopped = crate::status_answer(&store, now).unwrap();
     assert!(!stopped.running);
     let last = stopped.last_run.as_ref().unwrap();
@@ -674,7 +674,7 @@ fn a_check_that_started_and_finished_while_a_dead_one_was_looked_at_is_answered_
     for stage in [S::Downloading, S::Packages, S::Projects, S::Lockfiles] {
         died.stage(stage, now - 50);
     }
-    drop(died);
+    died.release_for_test();
 
     // After the first look `run-2` starts, and it commits its end and frees its lock between the
     // second read of the store and the look at its lock. Only a read begun after that look may
@@ -692,7 +692,7 @@ fn a_check_that_started_and_finished_while_a_dead_one_was_looked_at_is_answered_
             }
             2 => {
                 store::journal_note(&conn, now - 1, "run-2", "run_finished", "").unwrap();
-                held.take();
+                held.take().unwrap().release_for_test();
             }
             _ => {}
         }
@@ -722,7 +722,7 @@ fn a_further_look_that_fails_leaves_the_answer_of_the_read_before_it() {
     for stage in [S::Downloading, S::Packages, S::Projects, S::Lockfiles] {
         died.stage(stage, now - 50);
     }
-    drop(died);
+    died.release_for_test();
 
     let mut calls = 0;
     let answer = crate::status_answer_with(&store, now, |id| {

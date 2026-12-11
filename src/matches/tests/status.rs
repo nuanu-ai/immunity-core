@@ -309,7 +309,7 @@ fn between_a_checks_commit_and_the_end_of_tidying_a_waiting_line_keeps_status_ou
         store::journal_note(&conn, NOW, "run-2", "run_started", "").unwrap();
         store::journal_note(&conn, NOW, "run-2", "run_finished", "").unwrap();
     }
-    let _run_lock = store::lock_run(&store).unwrap().unwrap();
+    let run_lock = store::lock_run(&store).unwrap().unwrap();
     log_file(&root, NAME, &(quiet_log + &dd(2, "kept")), 0);
     let status = crate::status_answer(&store, NOW + LATE + 1).unwrap();
     assert!(!status.running);
@@ -330,8 +330,8 @@ fn between_a_checks_commit_and_the_end_of_tidying_a_waiting_line_keeps_status_ou
     );
     // Once tidying ends and the locks drop, the stage file remains on disk, and a silent
     // evaluator is no longer `store_held`: it is `not_advancing`.
-    drop(_run_lock);
-    drop(check);
+    run_lock.unlock().unwrap();
+    check.release_for_test();
     let after = crate::status_answer(&store, NOW + LATE + 1).unwrap();
     assert_eq!(
         status_evaluator(&after),

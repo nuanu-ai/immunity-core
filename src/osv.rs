@@ -247,6 +247,12 @@ pub struct Check {
 }
 
 impl Check {
+    /// Releases a fixture's lock immediately, even when a child inherits its file descriptor.
+    #[cfg(test)]
+    pub(crate) fn release_for_test(self) {
+        self.file.unlock().unwrap();
+    }
+
     /// Notes that the run entered `stage` at `at`: the stage's name as the schema spells it,
     /// after the time on a line of its own. The file is emptied first, so a reader meanwhile, or
     /// after a write that failed, finds no stage rather than an earlier one or a mix of two.
@@ -1464,7 +1470,7 @@ mod tests {
             check.stage(s, at);
             assert_eq!((read(false), read(true)), (Some((s, at)), None));
         }
-        drop(check);
+        check.release_for_test();
         assert_eq!(read(true), Some((C::Places, 1_800_000_004)));
         let file = dir.0.join(super::FOLDER).join("check-7.lock");
         for text in [
