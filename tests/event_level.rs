@@ -8471,6 +8471,28 @@ printf '["/usr/bin/eslogger","exec","create","rename"]' >"$LIB/collects"
         );
     }
 
+    // After `uninstall --keep-log` the cleanup job is still loaded: the install stops that one
+    // job, asks nothing of the two that are not loaded, and starts all three.
+    let paused = format!(
+        r#"{SOMEONE}
+: >"$T/out-ai.nuanu.immunity.core.event-filter"
+: >"$T/out-ai.nuanu.immunity.core.eslogger"
+"#
+    );
+    let (code, err, log) = install_steps(&dir, "nothing fails", true, &paused);
+    assert_eq!((code, err.as_str()), (0, ""), "{log}");
+    assert_eq!(log.matches("launchctl_ bootout").count(), 1, "{log}");
+    assert!(
+        log.contains("launchctl_ bootout system/ai.nuanu.immunity.core.event-tidy"),
+        "{log}"
+    );
+    assert_eq!(
+        log.matches("launchctl_ bootstrap system ").count(),
+        3,
+        "{log}"
+    );
+    assert!(log.ends_with("left=[]\n"), "{log}");
+
     // Starting the filter (`collect.sh`) over a log folder that already holds a kept log file from
     // an earlier run preserves the kept file byte for byte and writes the new run's events into a
     // new file beside it.

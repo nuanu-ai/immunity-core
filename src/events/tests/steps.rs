@@ -1411,6 +1411,22 @@ fn a_kept_log_folder_that_cannot_be_listed_fails_the_reading_and_keeps_recorded_
         before_numbering
     );
 
+    // A launch daemon that cannot be looked at is a failed reading too, never "not installed".
+    let daemons = root.join(PLIST).parent().unwrap().to_path_buf();
+    std::fs::set_permissions(&daemons, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unseen = reading(&mut conn, &root, NOW + 7);
+    std::fs::set_permissions(&daemons, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(unseen.state, FAILED);
+    assert!(
+        unseen
+            .failed
+            .as_deref()
+            .is_some_and(|w| w.contains("the event level's launch daemon:")),
+        "{:?}",
+        unseen.failed
+    );
+    assert_eq!(record(&conn), before_record);
+
     let recovered = reading(&mut conn, &root, NOW + 10);
     assert_eq!(recovered.state, NOT_INSTALLED);
     assert_eq!(record(&conn), before_record);
