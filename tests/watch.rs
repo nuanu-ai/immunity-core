@@ -531,8 +531,10 @@ fn count(v: &Value, change: &str) -> u64 {
 }
 
 #[test]
-fn a_file_changed_in_a_watched_place_is_a_changed_event_within_seconds_and_the_read_line_says_so() {
-    let mac = Mac::new("changed");
+fn a_change_opens_a_finding_within_seconds_and_stays_in_status_after_a_full_run() {
+    // The app learns of a change from the `read` line and then shows `immunity status --json`:
+    // with no full run in between, the finding is there and both give the same number.
+    let mac = Mac::new("finding");
     mac.put(".zshrc", "export A=1\n");
     let mut w = mac.watch().started();
     let written = Instant::now();
@@ -541,25 +543,12 @@ fn a_file_changed_in_a_watched_place_is_a_changed_event_within_seconds_and_the_r
     assert!(written.elapsed() < Duration::from_secs(10), "read too late");
     assert_eq!((count(&read, "new"), count(&read, "gone")), (0, 0));
     assert_eq!(mac.journaled(".zshrc", "changed"), vec!["has_content"]);
-    // The change is the store's: `immunity status` lists it after a full run, under the
-    // watcher's reading.
-    drop(w);
-    mac.run();
-    let changes = &mac.status()["watched"]["changes"];
-    assert_eq!(changes[0]["path_text"], ".zshrc");
-    assert_eq!(changes[0]["change"], "changed");
-    assert!(changes[0]["run_id"].as_str().unwrap().starts_with("watch-"));
-}
-
-#[test]
-fn a_change_the_watcher_sees_is_an_open_finding_at_once_and_its_read_line_counts_as_status_does() {
-    // The app learns of a change from the `read` line and then shows `immunity status --json`:
-    // with no full run in between, the finding is there and both give the same number.
-    let mac = Mac::new("finding");
-    mac.put(".zshrc", "export A=1\n");
-    let mut w = mac.watch().started();
-    mac.put(".zshrc", "export A=2\n");
-    let read = w.until("read", |v| count(v, "changed") == 1);
+    let first_change = &mac.rows(
+        "SELECT run_id FROM journal
+         WHERE entry = 'changed' AND predicate = 'has_content'
+           AND subject LIKE 'file:machine:%/.zshrc'",
+    )[0];
+    assert!(first_change.starts_with("watch-"));
     assert_eq!(count(&read, "opened"), 1);
     assert!(
         mac.rows("SELECT run_id FROM journal WHERE entry = 'run_started'")
@@ -596,6 +585,20 @@ fn a_change_the_watcher_sees_is_an_open_finding_at_once_and_its_read_line_counts
     let again = w.until("read", |v| count(v, "changed") == 1);
     assert_eq!(count(&again, "opened"), 0);
     assert_eq!(again["needs_a_look_total"], read["needs_a_look_total"]);
+
+    // A full run still lists the first change under the watcher's reading that found it.
+    drop(w);
+    mac.run();
+    let status = mac.status();
+    let changes = &status["watched"]["changes"];
+    let change = changes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|change| change["run_id"] == first_change.as_str())
+        .unwrap_or_else(|| panic!("the first change is missing: {changes}"));
+    assert_eq!(change["path_text"], ".zshrc");
+    assert_eq!(change["change"], "changed");
 }
 
 #[test]
@@ -814,6 +817,10 @@ fn every_start_reads_every_place_a_change_made_while_stopped_is_found_and_none_i
     // Nothing changed while it was stopped: the start still reads every place, records no
     // change, opens nothing, and the number that needs a look stays as it was.
     let before = latest_watched(&mac);
+    let last_read = "SELECT CAST(last_read AS TEXT) FROM watcher";
+    let read_every_place = mac.rows(last_read);
+    // The store keeps whole seconds, so the next reading cannot have the same time.
+    common::next_second();
     let mut w = mac.watch();
     w.next("watching");
     let first = w.next("read");
@@ -832,6 +839,11 @@ fn every_start_reads_every_place_a_change_made_while_stopped_is_found_and_none_i
             now.1, now.0
         );
     }
+    assert_ne!(mac.rows(last_read), read_every_place);
+
+    // The restarted watcher also sees a live change after its first reading.
+    mac.put(".zshrc", "three\n");
+    w.until("read", |v| count(v, "changed") == 1);
     assert!(w.lines("problem").is_empty(), "{:?}", w.seen);
     assert!(w.stop().success());
 }
@@ -1377,39 +1389,13 @@ fn a_second_watcher_on_one_store_refuses_to_start_and_the_first_keeps_watching()
     let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(answer["ok"], false);
     assert_eq!(answer["operation"], "watch");
-    assert_eq!(answer["errors"][0]["code"], "watch_in_progress");
+    let error = &answer["errors"][0];
+    assert_eq!(error["code"], "watch_in_progress");
+    assert_eq!(error["outcome"], "watch_running");
+    assert!(error["cause"].is_null());
+    assert!(error["recovery"].is_null());
     mac.put(".zshrc", "after\n");
     first.until("read", |v| count(v, "new") == 1);
-}
-
-#[test]
-fn a_place_that_cannot_be_subscribed_to_is_a_problem_line_and_the_rest_is_still_watched() {
-    use std::os::unix::fs::PermissionsExt;
-    let mac = Mac::new("closed");
-    let etc = mac.sys().join("etc");
-    std::fs::create_dir_all(etc.join("ssh")).unwrap();
-    std::fs::set_permissions(&etc, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let _open = Mode(etc, 0o755);
-
-    let mut w = mac.watch();
-    let watching = w.next("watching");
-    w.next("read");
-    let problems: Vec<&Value> = w.lines("problem");
-    assert!(!problems.is_empty());
-    for p in &problems {
-        assert_eq!(p["code"], "place_not_watched");
-        assert!(p["detail_text"].as_str().unwrap().contains("etc/ssh"));
-    }
-    assert_eq!(
-        watching["places"].as_u64().unwrap() + problems.len() as u64,
-        TABLE_PLACES + HOME_PLACES
-    );
-    // An autostart item: its kind of place reads in full here, so it has a baseline.
-    mac.put(
-        "Library/LaunchAgents/seen.plist",
-        "<plist><dict/></plist>\n",
-    );
-    w.until("read", |v| count(v, "new") == 1);
 }
 
 /// What the status says of the watcher's failures: whether this Mac is watched live, and the kind
@@ -1471,9 +1457,19 @@ fn a_place_left_unsubscribed_is_not_watched_live_until_a_later_subscription_take
     std::fs::create_dir_all(etc.join("ssh")).unwrap();
     std::fs::set_permissions(&etc, std::fs::Permissions::from_mode(0o000)).unwrap();
     let closed = Mode(etc, 0o755);
-    let mut w = mac.watch_with(&["--alive-every", "1"]).started();
-    let problems = w.lines("problem");
-    assert!(!problems.is_empty() && problems.iter().all(|p| p["code"] == "place_not_watched"));
+    let mut w = mac.watch_with(&["--alive-every", "1"]);
+    let watching = w.next("watching");
+    w.next("read");
+    let problems: Vec<_> = w.seen.iter().filter(|v| v["event"] == "problem").collect();
+    assert!(!problems.is_empty());
+    for p in &problems {
+        assert_eq!(p["code"], "place_not_watched");
+        assert!(p["detail_text"].as_str().unwrap().contains("etc/ssh"));
+    }
+    assert_eq!(
+        watching["places"].as_u64().unwrap() + problems.len() as u64,
+        TABLE_PLACES + HOME_PLACES
+    );
     let status = mac.status();
     assert_eq!(status["this_mac"]["live"], false, "{status}");
     let failed = &status["watching"]["failed"];
@@ -2314,26 +2310,6 @@ fn after_a_first_check_the_watcher_read_first_what_arrives_later_is_still_found(
     );
 }
 
-#[test]
-fn a_watcher_that_reads_before_any_project_was_looked_for_claims_no_reading_of_the_projects() {
-    // Before the first full check no project is known: a reading over them would look into
-    // none and record that it read each one in full.
-    let mac = lived_in("before-any-check");
-    assert!(mac.watch().started().stop().success());
-    let claimed: Vec<String> = Connection::open(mac.store())
-        .unwrap()
-        .prepare(
-            "SELECT kind FROM coverage WHERE reader = 'watched-places'
-               AND kind LIKE '% of each checkout, %'",
-        )
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert!(claimed.is_empty(), "{claimed:?}");
-}
-
 /// A home folder as a developer's is before the program first runs: projects with git hooks,
 /// agents' settings, install scripts and an editor task, an autostart item, a shell profile,
 /// and agents' own settings in the home folder.
@@ -2566,13 +2542,18 @@ fn a_watchers_reading_of_hooks_git_told_keeps_the_marks_of_a_checkout_inside() {
 }
 
 #[test]
-fn what_changes_between_the_watchers_first_reading_and_the_first_check_where_the_watcher_read_is_found()
- {
+fn a_watcher_before_the_first_check_claims_no_projects_and_later_home_changes_are_found() {
     // The watcher's first reading of the home folder is that folder's baseline, though no
     // full check has run: what is added or changed there before the first check is found by
     // it, and not taken for part of the baseline.
     let mac = lived_in("between");
     assert!(mac.watch().started().stop().success());
+    // The watcher has no known checkouts before the first full check.
+    let claimed = mac.rows(
+        "SELECT kind FROM coverage WHERE reader = 'watched-places'
+           AND kind LIKE '% of each checkout, %'",
+    );
+    assert!(claimed.is_empty(), "{claimed:?}");
     mac.put(
         "Library/LaunchAgents/com.invented.other.plist",
         "<plist><dict/></plist>\n",
@@ -2750,28 +2731,6 @@ fn a_link_in_a_watched_place_is_followed_and_a_change_at_its_target_is_seen() {
 }
 
 #[test]
-fn a_reading_that_failed_is_a_problem_line_and_the_watcher_reads_again_later() {
-    use std::os::unix::fs::PermissionsExt;
-    let mac = Mac::new("failed");
-    let mut w = mac.watch().started();
-    let last_read = "SELECT CAST(last_read AS TEXT) FROM watcher";
-    let read_every_place = mac.rows(last_read);
-    // So that a reading after it cannot have the same time to the second.
-    common::next_second();
-    let mode = |m| std::fs::set_permissions(mac.store(), std::fs::Permissions::from_mode(m));
-    mode(0o444).unwrap();
-    mac.put(".zshrc", "one\n");
-    // A sample taken meanwhile fails too, with its own line.
-    w.until("problem", |v| v["code"] == "read_failed");
-    mode(0o644).unwrap();
-    mac.put(".zprofile", "two\n");
-    w.until("read", |v| count(v, "new") == 2);
-    // What a failed reading would have read is not all that may have changed since: it is
-    // tried again as a reading of every place.
-    assert_ne!(mac.rows(last_read), read_every_place);
-}
-
-#[test]
 fn a_watcher_waiting_for_a_long_full_run_keeps_saying_it_is_alive_and_reads_once_it_ends() {
     // The app takes a watcher that says nothing for three minutes for dead and kills it; a
     // full run can hold the store for minutes. While it waits for the run lock, the watcher
@@ -2927,34 +2886,13 @@ fn a_watcher_whose_reader_is_gone_stops_at_its_next_line() {
 }
 
 #[test]
-fn when_it_cannot_watch_at_all_it_prints_the_error_envelope_and_exits_non_zero() {
-    let mac = Mac::new("cannot");
-    let answer = |cmd: &mut Command| {
-        let out = cmd.output().unwrap();
-        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(
-            (v["ok"].clone(), v["operation"].clone()),
-            (false.into(), "watch".into())
-        );
-        (out.status.code(), v["errors"][0]["code"].clone())
-    };
-    assert_eq!(
-        answer(mac.watch_cmd().arg("--every")),
-        (Some(2), "usage".into())
-    );
-    std::fs::write(mac.store(), "not a store").unwrap();
-    assert_eq!(
-        answer(&mut mac.watch_cmd()),
-        (Some(3), "store_unreadable".into())
-    );
-}
-
-#[test]
-fn the_watcher_s_refusal_at_start_carries_outcome_cause_and_recovery() {
+fn a_watch_start_refusal_has_an_error_envelope_and_explains_store_failures() {
     use std::os::unix::fs::PermissionsExt;
     let refusal = |cmd: &mut Command| {
         let out = cmd.output().unwrap();
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["operation"], "watch");
         let e = &v["errors"][0];
         (
             out.status.code(),
@@ -2980,8 +2918,11 @@ fn the_watcher_s_refusal_at_start_carries_outcome_cause_and_recovery() {
         )
     );
 
-    // Non-store file: outcome and recovery without a cause.
     let mac = Mac::new("refusal-not-a-store");
+    let (status, code, ..) = refusal(mac.watch_cmd().arg("--every"));
+    assert_eq!((status, code.as_deref()), (Some(2), Some("usage")));
+
+    // Non-store file: outcome and recovery without a cause.
     std::fs::write(mac.store(), "not a store").unwrap();
     assert_eq!(
         refusal(&mut mac.watch_cmd()),
@@ -2991,20 +2932,6 @@ fn the_watcher_s_refusal_at_start_carries_outcome_cause_and_recovery() {
             Some("not_a_store".into()),
             None,
             Some("review_replacement".into()),
-        )
-    );
-
-    // Second watcher already running.
-    let mac = Mac::new("refusal-running");
-    let _first = mac.watch().started();
-    assert_eq!(
-        refusal(&mut mac.watch_cmd()),
-        (
-            Some(5),
-            Some("watch_in_progress".into()),
-            Some("watch_running".into()),
-            None,
-            None,
         )
     );
 
@@ -3358,8 +3285,8 @@ fn a_watcher_started_without_background_writes_the_heartbeat_so_a_stalled_one_is
 fn a_failure_the_store_did_not_take_is_not_calm_and_live_comes_back_when_the_reading_succeeds() {
     let mac = Mac::new("unrecorded");
     mac.run();
-    // Samples and readings of program starts only at start, so that the store refuses only
-    // the readings this test asks for.
+    // Run the other readers and the look that can trigger a full read only at startup,
+    // so that only the retry can make the next full read.
     let mut w = mac
         .watch_with(&[
             "--sample-every",
@@ -3367,18 +3294,24 @@ fn a_failure_the_store_did_not_take_is_not_calm_and_live_comes_back_when_the_rea
             "--events-every",
             "3600",
             "--alive-every",
-            "1",
+            "3600",
         ])
         .settled(&mac);
-    assert_eq!(mac.status()["this_mac"]["live"], true);
+    let status = mac.status();
+    assert_eq!(status["this_mac"]["live"], true);
+    let read_every_place = status["watching"]["last_read_at"].as_i64().unwrap();
+    // The store keeps whole seconds. A full read from now on must advance its time.
+    common::next_second();
     let store = mac.store();
     let mode = std::fs::metadata(&store).unwrap().permissions().mode();
     let restore = Mode(store.clone(), mode);
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o444)).unwrap();
     mac.put(".zshrc", "one\n");
     w.until("problem", |v| v["code"] == "read_failed");
+    assert_eq!(w.lines("read").len(), 1);
 
     let status = mac.status();
+    assert_eq!(status["watching"]["last_read_at"], read_every_place);
     assert_eq!(status["this_mac"]["live"], false, "{status}");
     let failed = status["watching"]["failed"].as_array().unwrap();
     assert!(
@@ -3405,10 +3338,19 @@ fn a_failure_the_store_did_not_take_is_not_calm_and_live_comes_back_when_the_rea
         "the page says calm"
     );
 
+    // The retry can run on its timer or on the next file event. Both paths must be on
+    // disk before it can commit, whichever wakes it first.
+    let run_lock = std::fs::File::open(store.parent().unwrap()).unwrap();
+    run_lock.lock().unwrap();
     drop(restore);
-    mac.put(".zshrc", "two\n");
-    w.next("read");
+    mac.put(".zprofile", "two\n");
+    common::release(run_lock);
+    w.until("read", |v| count(v, "new") == 2);
     let status = mac.status();
+    assert!(
+        status["watching"]["last_read_at"].as_i64().unwrap() > read_every_place,
+        "{status}"
+    );
     assert_eq!(status["this_mac"]["live"], true, "{status}");
     assert!(
         status["watching"]["failed"]
@@ -4468,37 +4410,6 @@ fn the_first_check_of_a_store_kept_whole_before_folds_its_readings_and_gives_the
 }
 
 #[test]
-fn a_watcher_started_again_reads_every_place_at_its_first_reading_however_small_the_change() {
-    // What a watcher reads by the paths of a change is what changed since it read every place;
-    // one started again, which goes on from the history FSEvents kept, has not read them yet.
-    let mac = Mac::new("again-all");
-    mac.put(".zshrc", "one\n");
-    mac.put(
-        "Library/LaunchAgents/org.example.sync.plist",
-        "<plist><dict/></plist>\n",
-    );
-    assert!(mac.watch().started().stop().success());
-    let before = latest_watched(&mac);
-    let last_read = "SELECT CAST(last_read AS TEXT) FROM watcher";
-    let read_every_place = mac.rows(last_read);
-    // So that a reading after it cannot have the same time to the second.
-    common::next_second();
-    let mut w = mac.watch();
-    w.next("watching");
-    w.next("read");
-    mac.put(".zshrc", "two\n");
-    w.until("read", |v| count(v, "changed") == 1);
-    assert_ne!(mac.rows(last_read), read_every_place);
-    let after = latest_watched(&mac);
-    assert_eq!(after.len(), before.len());
-    assert!(
-        before.iter().zip(&after).all(|(was, now)| was.2 != now.2),
-        "{after:?}"
-    );
-    assert!(w.stop().success());
-}
-
-#[test]
 fn changes_in_two_places_that_come_before_the_reading_is_due_are_both_read() {
     // A reading waits for a quiet second after a change; a second change meanwhile adds its
     // places to those of the first, and never takes their place.
@@ -4641,62 +4552,52 @@ fn what_a_new_link_to_a_watched_path_leads_to_is_read_again_by_the_next_look() {
 }
 
 #[test]
-fn what_a_launch_agent_leads_to_through_a_link_outside_every_watched_place_is_read_again_by_the_next_look()
- {
-    // A launch agent that is a link to a link outside every watched place, which leads to one
-    // shell profile and is turned to another: both are watched already, so no path changes,
-    // and nothing watched is written. What the launch agent leads to has changed.
+fn a_launch_agent_whose_external_link_changes_is_read_at_restart_and_at_the_next_look() {
+    // The only change is a link outside every watched place. Its two targets are already
+    // watched shell profiles, so switching between them changes neither the watched paths
+    // nor the contents of the profiles.
     use std::os::unix::fs::symlink;
-    let mac = Mac::new("hop");
+    let mac = Mac::new("external-hop");
     let bashrc = mac.put(".bashrc", "echo one\n");
     let zprofile = mac.put(".zprofile", "echo two\n");
     let elsewhere = mac.root.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     let hop = elsewhere.join("agent");
-    symlink(&bashrc, &hop).unwrap();
+    let retarget = |target: &Path| {
+        let next = elsewhere.join("next");
+        symlink(target, &next).unwrap();
+        std::fs::rename(next, &hop).unwrap();
+    };
+    retarget(&bashrc);
     std::fs::create_dir_all(mac.home().join("Library/LaunchAgents")).unwrap();
-    let agent = mac
-        .home()
-        .join("Library/LaunchAgents/org.example.helper.plist");
-    symlink(&hop, agent).unwrap();
-    let mut w = looking(&mac);
-    let agents = read_by(&mac, AGENTS);
-    std::fs::remove_file(&hop).unwrap();
-    symlink(&zprofile, &hop).unwrap();
-    w.next("read");
-    assert_ne!(read_by(&mac, AGENTS), agents);
-    assert!(w.stop().success());
-}
+    let agent = "Library/LaunchAgents/org.example.helper.plist";
+    symlink(&hop, mac.home().join(agent)).unwrap();
 
-#[test]
-fn a_link_outside_every_watched_place_turned_while_the_watcher_was_stopping_is_read_at_its_start() {
-    // The launch agent leads through a link outside every watched place, which is turned to
-    // another shell profile; the watcher stops before its next look, so no look saw the map
-    // change. No full run follows and nothing watched is written: the start alone reads it.
-    use std::os::unix::fs::symlink;
-    let mac = Mac::new("hop-restart");
-    let bashrc = mac.put(".bashrc", "echo one\n");
-    let zprofile = mac.put(".zprofile", "echo two\n");
-    let elsewhere = mac.root.join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    let hop = elsewhere.join("agent");
-    symlink(&bashrc, &hop).unwrap();
-    std::fs::create_dir_all(mac.home().join("Library/LaunchAgents")).unwrap();
-    let agent = mac
-        .home()
-        .join("Library/LaunchAgents/org.example.helper.plist");
-    symlink(&hop, agent).unwrap();
+    // Stop after the change and before the next look. Only startup can read the change.
     let w = not_looking(&mac);
-    let agents = read_by(&mac, AGENTS);
-    std::fs::remove_file(&hop).unwrap();
-    symlink(&zprofile, &hop).unwrap();
+    let before_stop = read_by(&mac, AGENTS);
+    retarget(&zprofile);
     assert!(w.stop().success());
-    assert_eq!(read_by(&mac, AGENTS), agents, "read before the start");
-    let mut w = mac.watch();
+    assert_eq!(read_by(&mac, AGENTS), before_stop, "read before restart");
+    assert!(mac.journaled(agent, "changed").is_empty());
+
+    let mut w = mac.watch_with(&["--alive-every", "1"]);
     w.next("watching");
     let first = w.next("read");
-    assert_ne!(read_by(&mac, AGENTS), agents);
     assert_eq!(count(&first, "changed"), 1, "{first}");
+    let after_restart = read_by(&mac, AGENTS);
+    assert_ne!(after_restart, before_stop);
+    assert_eq!(mac.journaled(agent, "changed"), ["has_content"]);
+
+    // Change the link back with this watcher still running. A new read of the agent must
+    // record a second change, separately from the change startup already found.
+    retarget(&bashrc);
+    w.until("read", |v| count(v, "changed") == 1);
+    assert_ne!(read_by(&mac, AGENTS), after_restart);
+    assert_eq!(
+        mac.journaled(agent, "changed"),
+        ["has_content", "has_content"]
+    );
     assert!(w.stop().success());
 }
 
