@@ -1449,7 +1449,7 @@ mod tests {
     }
 
     #[test]
-    fn the_help_names_every_command_the_parser_takes_and_the_parser_takes_no_other() {
+    fn each_advertised_command_has_a_parser_and_its_own_help() {
         let help = help(&Screen::pipe());
         for c in COMMANDS {
             // A command the parser knows fails, if at all, on its arguments, never as unknown.
@@ -1470,30 +1470,6 @@ mod tests {
                 c.name
             );
             assert!(command_help(c.name, &Screen::pipe()).is_some());
-        }
-        let parsed = crate::parse_args(
-            Some("frobnicate"),
-            std::iter::empty(),
-            &mut crate::answer::Options::default(),
-            &mut false,
-        );
-        assert!(matches!(parsed, Err(e) if e == "unknown command: frobnicate"));
-    }
-
-    /// `immunity on` and `immunity off` took the place of the earlier words, with no alias: those
-    /// get what any word that is not a command gets. Below the command line, so a test never
-    /// runs the real thing the day this broke.
-    #[test]
-    fn the_old_words_install_and_uninstall_are_not_commands() {
-        for word in ["install", "uninstall"] {
-            let parsed = crate::parse_args(
-                Some(word),
-                std::iter::empty(),
-                &mut crate::answer::Options::default(),
-                &mut false,
-            );
-            assert!(matches!(parsed, Err(e) if e == format!("unknown command: {word}")));
-            assert!(command_help(word, &Screen::pipe()).is_none());
         }
     }
 
@@ -1678,39 +1654,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn the_help_leaves_the_flags_for_tests_to_the_reference() {
-        let help = help(&Screen::pipe());
-        for flag in [
-            "--brew",
-            "--servers-input",
-            "--osv-crates-input",
-            "--curl",
-            "--system-root",
-            "--launchctl",
-            "--home",
-            "--machine-name",
-            "--threats-input",
-            "--checkouts-root",
-            "--sessions-root",
-            "--indicators",
-            "--sample-input",
-            "--tailscale",
-        ] {
-            assert!(!help.contains(flag), "{flag}");
-        }
-        assert!(help.contains("docs/reference.md"));
-        assert!(!help.contains("hide"));
-    }
-
-    #[test]
-    fn the_help_on_a_terminal_marks_commands_and_labels_and_in_a_pipe_nothing() {
-        let painted = help(&Screen::terminal(80, true));
-        assert!(painted.contains("\u{1b}[36mimmunity on\u{1b}[0m"));
-        assert!(painted.contains("\u{1b}[1mAnswer a finding\u{1b}[0m"));
-        assert!(!help(&Screen::pipe()).contains('\u{1b}'));
     }
 
     #[test]

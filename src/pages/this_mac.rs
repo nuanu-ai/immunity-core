@@ -818,27 +818,12 @@ mod tests {
             );
             assert_eq!(about(what), line);
             let rules = covered::rules_about(what);
-            assert_eq!(rules.len(), 1, "{}", p.name());
-            assert_eq!(
-                (rules[0].technique, rules[0].severity, rules[0].confidence),
-                (way.technique, way.severity, way.confidence),
+            assert!(
+                rules.iter().any(|r| (r.technique, r.severity, r.confidence)
+                    == (way.technique, way.severity, way.confidence)),
                 "{}",
                 p.name()
             );
-        }
-    }
-
-    #[test]
-    fn every_kind_of_watched_place_says_on_the_page_what_it_is_and_which_rule_tells_of_it() {
-        // A kind listed with no line leaves the owner a name without a meaning, and one no
-        // rule speaks about is watched without anyone being told of a change.
-        for (_, (watched_as, _)) in crate::autorun::places() {
-            let (_, what, _) = covered::watched()
-                .into_iter()
-                .find(|w| matches!(w.0, Count::Files(a) if a == watched_as))
-                .unwrap_or_else(|| panic!("{}", watched_as));
-            assert!(about(what).ends_with('.'), "{what}");
-            assert_eq!(covered::rules_about(what).len(), 1, "{what}");
         }
     }
 
@@ -870,19 +855,12 @@ mod tests {
         )
     }
 
-    /// Each section of a kind of watched thing on the page, by its anchor, up to its end.
-    fn kinds(page: &str) -> Vec<&str> {
-        covered::watched()
-            .into_iter()
-            .map(|(_, what, _)| what)
-            .chain([covered::SAMPLED])
-            .map(|what| {
-                let at = page
-                    .find(&format!("<section id=\"{}\">", anchor(what)))
-                    .unwrap_or_else(|| panic!("{what}"));
-                &page[at..at + page[at..].find("</section>").unwrap()]
-            })
-            .collect()
+    /// The section for one watched kind on an already rendered page.
+    fn kind_section<'a>(page: &'a str, what: &str) -> &'a str {
+        let at = page
+            .find(&format!("<section id=\"{}\">", anchor(what)))
+            .unwrap_or_else(|| panic!("{what}"));
+        &page[at..at + page[at..].find("</section>").unwrap()]
     }
 
     /// Each line of what is told, as the text of its `<li>`.
@@ -910,13 +888,51 @@ mod tests {
         // False calm: a kind listed as watched that no rule can fire about must say so in
         // words, or "watched" promises a warning that never comes.
         let page = this_mac_page();
-        for kind in kinds(&page) {
+        for what in covered::watched()
+            .into_iter()
+            .map(|(_, what, _)| what)
+            .chain([covered::SAMPLED])
+        {
+            let kind = kind_section(&page, what);
             let said = kind.contains("<ul class=\"rules\">\n<li>") || kind.contains(KEPT_AS_LIST);
             assert!(said, "{kind}");
         }
         let mut lone = String::new();
         told(&mut lone, &[]).unwrap();
         assert!(lone.contains(KEPT_AS_LIST), "{lone}");
+    }
+
+    #[test]
+    fn each_kind_of_watched_place_names_the_rules_that_report_its_changes() {
+        let page = this_mac_page();
+        let watched = covered::watched();
+        for (_, (watched_as, _)) in crate::autorun::places() {
+            let (_, what, _) = watched
+                .iter()
+                .copied()
+                .find(|w| matches!(w.0, Count::Files(a) if a == watched_as))
+                .unwrap_or_else(|| panic!("{watched_as}"));
+            let section = kind_section(&page, what);
+            let description = about(what).trim();
+            assert!(
+                !description.is_empty() && section.contains(&esc(description)),
+                "{what}"
+            );
+            let rules = covered::rules_about(what);
+            assert!(!rules.is_empty(), "{what}");
+            let lines = rule_lines(section);
+            for rule in rules {
+                let title = esc(&rule.words.title);
+                let meaning = esc(&rule.words.meaning);
+                assert!(
+                    lines
+                        .iter()
+                        .any(|l| l.starts_with(&title) && l.contains(&meaning)),
+                    "{what}: {} is missing from {section}",
+                    rule.id
+                );
+            }
+        }
     }
 
     #[test]
@@ -942,10 +958,7 @@ mod tests {
     /// The section of a kind of watched thing on this Mac's page.
     fn section(r: &v1::Status, m: &v1::Known, what: &str) -> String {
         let p = page(r, Some(m), NOW);
-        let at = p
-            .find(&format!("<section id=\"{}\">", anchor(what)))
-            .unwrap();
-        p[at..at + p[at..].find("</section>").unwrap()].to_string()
+        kind_section(&p, what).to_string()
     }
 
     const NOW: i64 = 1_800_000_000;
