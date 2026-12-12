@@ -1098,8 +1098,21 @@ mod tests {
         // Ten columns would end inside `\u{1b}`: the whole escape goes instead.
         assert_eq!(cut_end(s, 5), "ab…");
         assert_eq!(cut_end(s, 9), r"ab\u{1b}…");
-        let t = cut_middle(r"\u{202e}abcdefghij\u{202e}", 12);
-        assert!(!t.contains(r"\u{20") || t.contains(r"\u{202e}"), "{t}");
+        // Distinct escapes at the two ends. A whole escape on one side must
+        // not hide a partial escape on the other.
+        let first = r"\u{202e}";
+        let last = r"\u{1b}";
+        let path = format!("{first}abcdefghijklmnop{last}");
+        for width in 3..columns(&path) {
+            let cut = cut_middle(&path, width);
+            let (left, right) = cut.split_once('…').unwrap();
+            assert!(left.is_empty() || left.starts_with(first), "{width}: {cut}");
+            assert!(right.is_empty() || right.ends_with(last), "{width}: {cut}");
+            assert!(columns(&cut) <= width, "{width}: {cut}");
+            if width >= columns(first) + 3 {
+                assert!(left.starts_with(first), "{width}: {cut}");
+            }
+        }
     }
 
     #[test]

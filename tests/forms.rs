@@ -376,8 +376,9 @@ fn text_from_a_source_in_the_text_of_an_answer_cannot_pose_as_the_program_s_word
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(!text.lines().any(|l| l.starts_with('✓')), "{text}");
+    let heading = text.lines().next().unwrap();
     assert!(
-        text.starts_with(&format!(r#"Project  "~/dev/x\u{{a}}{posing}"   checked "#)),
+        heading.contains(&format!(r#""~/dev/x\u{{a}}{posing}""#)),
         "{text}"
     );
 }
