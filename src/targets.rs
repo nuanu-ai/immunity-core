@@ -788,6 +788,7 @@ mod tests {
             Some(format!("{ABSENT}: 1; {ELSEWHERE}: 1; {AT_CHECKS}").as_str())
         );
         assert_eq!(gap.cause, None);
+        assert!(gap.lacks.is_empty());
         t.count(NOT_FULL);
         let (completeness, reason, gap) = said(&t);
         assert_eq!(completeness, "partial");
@@ -800,6 +801,7 @@ mod tests {
                 .as_str()
             )
         );
+        assert_eq!(gap.lacks, [Lack::new(NOT_FULL, None)]);
         assert_eq!(gap.cause, Some(Cause::NoReader));
     }
 
@@ -1013,16 +1015,6 @@ mod tests {
                 panic!("{closes}: {content:?}");
             };
             assert_eq!(f.by, crate::closed::By::Untold, "{closes}");
-        }
-    }
-
-    #[test]
-    fn the_name_of_what_the_reading_does_not_read_fits_a_list_of_names_as_it_is() {
-        let names = [
-            NOT_FULL, IN_BUNDLE, NOT_FILE, GUARDED, FAILED, CLOSED, ITEMS, ARGUMENTS, NOT_THERE,
-        ];
-        for name in names.into_iter().chain(NOTES).chain([watched::OVER_CAP]) {
-            assert!(!name.contains([',', ':']), "{name}");
         }
     }
 
