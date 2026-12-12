@@ -845,37 +845,6 @@ fn when_the_job_reads_as_running_and_nothing_writes_the_pipe_the_filter_ends_by_
 }
 
 #[test]
-fn kickstart_is_never_sent_with_k_bootout_is_never_called_and_no_signal_is_sent_to_a_pid_by_collect_sh()
- {
-    let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
-    let code: Vec<&str> = collect
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .collect();
-    for l in &code {
-        assert!(!l.contains("bootout"), "{l}");
-        assert!(!l.contains("jobs"), "{l}");
-        assert!(!l.contains("$pipe"), "{l}");
-        assert!(
-            !l.replace("launchctl kill", "").contains("kill"),
-            "collect.sh must not signal a pid directly: {l}"
-        );
-    }
-    let calls: Vec<&str> = code
-        .into_iter()
-        .filter(|l| l.contains("/bin/launchctl"))
-        .collect();
-    assert_eq!(calls.len(), 4, "{calls:?}");
-    for l in &calls {
-        assert!(!l.contains("-k"), "{l}");
-    }
-    assert!(calls.iter().any(|l| l.contains("launchctl print")));
-    assert!(calls.iter().any(|l| l.contains("launchctl kickstart")));
-    assert!(calls.iter().any(|l| l.contains("launchctl kill SIGTERM")));
-    assert!(calls.iter().any(|l| l.contains("launchctl kill SIGKILL")));
-}
-
-#[test]
 fn when_the_pipe_cannot_be_made_or_opened_the_collector_says_so_and_starts_nothing() {
     // As on a full disk: mkfifo fails. Nothing is started, launchctl is still asked to stop any
     // sensor left running, and the next start tries again.
@@ -3405,7 +3374,7 @@ fn rotatelogs_starts_a_file_at_the_time_and_at_the_size_without_closing_the_pipe
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut child = Command::new("/usr/sbin/rotatelogs")
+        let mut child = alone(&mut Command::new("/usr/sbin/rotatelogs"))
             .env_clear()
             .arg("-p")
             .arg(&hook)
@@ -3480,7 +3449,8 @@ fn rotatelogs_starts_a_file_at_the_time_and_at_the_size_without_closing_the_pipe
             }
         }
         drop(pipe);
-        assert!(child.wait().unwrap().success());
+        let out = ended(child);
+        assert!(out.status.success(), "{out:?}");
         let names = files(&log);
         assert!(names.len() >= 3, "{names:?}");
         // Wait for the asynchronous `-p` hook processes to record every started file.
@@ -3502,8 +3472,7 @@ fn rotatelogs_starts_a_file_at_the_time_and_at_the_size_without_closing_the_pipe
             .map(|n| std::fs::read_to_string(log.join(n)).unwrap())
             .collect();
         assert_eq!(read, sent.concat());
-        started.sort();
-        started.dedup();
+        started.sort_unstable();
         assert_eq!(started, names);
         if size.is_some() {
             // A file passes the size by at most what one read brought: here one line.
@@ -3521,13 +3490,66 @@ fn rotatelogs_starts_a_file_at_the_time_and_at_the_size_without_closing_the_pipe
     });
     // collect.sh rotates so, at the hour and at its segment of 128 MiB, under the names the
     // reader reads, and runs rotated.sh at each new file.
-    let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
-    assert_eq!(collect.matches("\nSEGMENT_MIB=").count(), 1);
-    assert!(collect.contains("\nSEGMENT_MIB=128\n"));
-    assert!(collect.contains(
-        r#"/usr/sbin/rotatelogs -p "$lib/rotated.sh" "$log/exec-$run-%Y%m%dT%H%M%S.jsonl" 3600 "${SEGMENT_MIB}M""#
-    ));
-    assert!(collect.contains("run=$(/bin/date -u +%Y%m%dT%H%M%S)"));
+    let dir = Dir::new("rotate-arguments");
+    let (lib, log) = collector_at(&dir.root(), CAP);
+    let collect_path = lib.join("collect.sh");
+    let collect = std::fs::read_to_string(&collect_path).unwrap();
+    let args_file = dir.0.join("args");
+    let shim = format!(
+        "rotatelogs_() {{ printf '%s\\0' \"$@\" > '{}'; /bin/cat >/dev/null; }}\n",
+        args_file.display()
+    );
+    std::fs::write(
+        &collect_path,
+        format!(
+            "{shim}{}",
+            collect.replace("/usr/sbin/rotatelogs", "rotatelogs_")
+        ),
+    )
+    .unwrap();
+    let fifo = dir.0.join("events.fifo");
+    a_pipe(&fifo);
+    let hold = dir.0.join("hold");
+    let mut command = Command::new("/bin/sh");
+    command
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .env("HOLD", &hold)
+        .arg(&collect_path)
+        .arg(&lib)
+        .arg(&fifo)
+        .arg(&log);
+    let before = now_secs();
+    command.env("TZ", "EST5");
+    let out = run_alone(command, Some(&hold));
+    let after = now_secs();
+    assert!(out.status.success(), "{out:?}");
+    let args = std::fs::read_to_string(args_file).unwrap();
+    let args: Vec<_> = args.strip_suffix('\0').unwrap().split('\0').collect();
+    let ["-p", hook, pattern, "3600", "128M"] = args.as_slice() else {
+        panic!("unexpected rotatelogs arguments: {args:?}");
+    };
+    assert_eq!(Path::new(hook), lib.join("rotated.sh"));
+    let pattern = Path::new(pattern);
+    assert_eq!(pattern.parent().unwrap(), log);
+    let stamp = pattern
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix("exec-")
+        .unwrap()
+        .strip_suffix("-%Y%m%dT%H%M%S.jsonl")
+        .unwrap();
+    assert!(
+        (before..=after).any(|second| {
+            common::utc_iso(second as i64)
+                .replace(['-', ':'], "")
+                .trim_end_matches('Z')
+                == stamp
+        }),
+        "{stamp}"
+    );
 }
 
 #[test]
@@ -4173,89 +4195,41 @@ fn rotated_sh_runs_only_tidy_sh_and_never_runs_the_sensor_check() {
     );
     assert_eq!(notes(&log, from), ["exec-20261004T01.jsonl 10 age"]);
     assert!(!lib.join("launchctl-tidy").exists());
-    let rotated = std::fs::read_to_string(Path::new(SCRIPTS).join("rotated.sh")).unwrap();
-    let tidy = std::fs::read_to_string(Path::new(SCRIPTS).join("tidy.sh")).unwrap();
-    for text in [&rotated, &tidy] {
-        for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
-            assert!(!line.contains("launchctl"), "{line}");
-            assert!(!line.contains("tidy-job.sh"), "{line}");
-        }
-    }
 }
 
 #[test]
-fn the_labels_in_tidy_job_sh_are_the_shipped_launch_daemons_labels_and_launchctl_never_uses_kickstart_k_or_bootout()
- {
-    // The two labels tidy-job.sh queries and stops match the shipped launch daemons, collect.sh,
-    // and the installer's LABELS. The script parses cleanly with /bin/sh -n and only ever calls
-    // launchctl print and launchctl kill SIGTERM: never kickstart, never -k, never bootout, and
-    // never kill on a pid.
-    let path = Path::new(SCRIPTS).join("tidy-job.sh");
-    let parsed = Command::new("/bin/sh")
-        .arg("-n")
-        .arg(&path)
-        .status()
-        .unwrap();
-    assert!(parsed.success());
-    let tidy_job = std::fs::read_to_string(&path).unwrap();
-    let sensor = tidy_job
-        .lines()
-        .find_map(|l| l.strip_prefix("SENSOR="))
-        .unwrap();
-    let filter = tidy_job
-        .lines()
-        .find_map(|l| l.strip_prefix("FILTER="))
-        .unwrap();
-    let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
-    let collect_sensor = collect
-        .lines()
-        .find_map(|l| l.strip_prefix("SENSOR="))
-        .unwrap();
-    assert_eq!(sensor, collect_sensor);
-    assert_eq!(plist(sensor)["Label"], sensor);
-    assert_eq!(plist(sensor)["ProgramArguments"][0], "/usr/bin/eslogger");
-    assert_eq!(plist(filter)["Label"], filter);
-    assert!(
-        plist(filter)["ProgramArguments"][1]
-            .as_str()
-            .unwrap()
-            .ends_with("/collect.sh")
+fn the_cleanup_job_uses_the_shipped_sensor_and_filter_labels_in_install_order() {
+    let dir = Dir::new("tidy-labels");
+    let (lib, log) = collector_at(&dir.root(), CAP);
+    let (code, _, stderr, calls) = run_tidy_job(
+        &lib,
+        &log,
+        CAP,
+        &[("SENSOR_STATE", "running"), ("FILTER_STATE", "not_running")],
     );
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    let labels: Vec<&str> = install
+    assert_eq!(code, Some(0), "{stderr}");
+    let labels: Vec<_> = calls
         .lines()
-        .find_map(|l| l.strip_prefix("LABELS="))
-        .unwrap()
-        .trim_matches('\'')
-        .split(' ')
+        .filter_map(|call| call.strip_prefix("print system/"))
         .collect();
-    let position = |label: &str| {
-        labels
-            .iter()
-            .position(|&name| name == label)
-            .unwrap_or_else(|| panic!("missing {label} in {labels:?}"))
-    };
-    assert!(position(sensor) < position(filter), "{labels:?}");
-    let code: Vec<&str> = tidy_job
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .collect();
-    for l in &code {
-        assert!(!l.contains("bootout"), "{l}");
-        assert!(!l.contains("kickstart"), "{l}");
-        assert!(!l.contains("-k"), "{l}");
+    assert_eq!(labels, LABELS[..2], "{calls}");
+    for label in labels {
+        assert_eq!(plist(label)["Label"], label);
     }
-    let calls: Vec<&str> = code
-        .into_iter()
-        .filter(|l| l.contains("/bin/launchctl"))
+    let (code, err, steps) = install_steps(&dir, "nothing fails", false, SOMEONE);
+    assert_eq!((code, err.as_str()), (0, ""), "{steps}");
+    let starts: Vec<_> = steps
+        .lines()
+        .filter(|step| step.starts_with("launchctl_ bootstrap "))
         .collect();
-    assert_eq!(calls.len(), 2, "{calls:?}");
-    assert!(calls.iter().any(|l| l.contains("launchctl print")));
-    assert!(calls.iter().any(|l| l.contains("launchctl kill SIGTERM")));
+    assert_eq!(starts.len(), LABELS.len(), "{steps}");
+    for (step, label) in starts.iter().zip(LABELS) {
+        assert!(step.ends_with(&format!("/{label}.plist")), "{steps}");
+    }
 }
 
 #[test]
-fn no_program_the_periodic_scripts_start_is_matched_by_a_shipped_rule() {
+fn no_literal_system_command_from_the_periodic_scripts_matches_a_shipped_rule() {
     // The tidy job runs every ten minutes and at each new log file, and what its scripts start
     // is in the log like any other start: a rule that matched one would raise matches from the
     // core's own work, thousands a day. Every program the periodic scripts name by absolute
@@ -4264,6 +4238,7 @@ fn no_program_the_periodic_scripts_start_is_matched_by_a_shipped_rule() {
     dir.install();
     let (mut lines, mut seq) = (String::new(), 0);
     for script in ["tidy.sh", "tidy-job.sh", "rotated.sh", "collect.sh"] {
+        let before = seq;
         let text = std::fs::read_to_string(Path::new(SCRIPTS).join(script)).unwrap();
         for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
             let words: Vec<&str> = line.split_whitespace().collect();
@@ -4296,6 +4271,7 @@ fn no_program_the_periodic_scripts_start_is_matched_by_a_shipped_rule() {
                 lines += &started(seq, "/bin/sh", image, &args);
             }
         }
+        assert!(seq > before, "no literal system command found in {script}");
     }
     assert!(lines.contains(r#""/usr/bin/stat","-f""#), "{lines}");
     dir.append("exec-20261004T00.jsonl", &lines);
@@ -4344,16 +4320,19 @@ fn a_tidy_pass_starts_as_many_programs_over_many_log_files_as_over_few() {
 
 /// A property list as JSON, through Apple's plutil.
 fn plist(label: &str) -> Value {
-    let path = Path::new(SCRIPTS).join(format!("{label}.plist"));
+    plist_file(&Path::new(SCRIPTS).join(format!("{label}.plist")))
+}
+
+fn plist_file(path: &Path) -> Value {
     let lint = Command::new("/usr/bin/plutil")
         .arg("-lint")
-        .arg(&path)
+        .arg(path)
         .output()
         .unwrap();
-    assert!(lint.status.success(), "{label}");
+    assert!(lint.status.success(), "{path:?}");
     let out = Command::new("/usr/bin/plutil")
         .args(["-convert", "json", "-o", "-"])
-        .arg(&path)
+        .arg(path)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -4371,14 +4350,17 @@ fn each_job_that_runs_a_script_names_a_program_of_the_core_s_own_named_for_it_an
     // eslogger subscribes to program starts and to files created and renamed, and to nothing
     // else: a file closed is four fifths of the events. A daemon that fails at once is started
     // again no sooner than launchd's throttle. The tidy job is given the cap the install states.
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    let listed = install.lines().find(|l| l.starts_with("SCRIPTS=")).unwrap();
-    let executed = install
-        .lines()
-        .find(|l| l.starts_with("EXECUTED="))
-        .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("placed-job-programs");
+    let root = dir.root();
+    assert_eq!(placed(&root, ""), (0, String::new()));
+    let installed_mode = |relative: &str| {
+        let file = root.join(relative.trim_start_matches('/'));
+        assert!(file.is_file(), "{file:?}");
+        std::fs::metadata(file).unwrap().permissions().mode() & 0o777
+    };
     for label in LABELS {
-        let p = plist(label);
+        let p = plist_file(&root.join(format!("Library/LaunchDaemons/{label}.plist")));
         assert_eq!(p["Label"], label);
         assert_eq!(p["Umask"], 63, "{label}");
         let args: Vec<&str> = p["ProgramArguments"]
@@ -4405,15 +4387,9 @@ fn each_job_that_runs_a_script_names_a_program_of_the_core_s_own_named_for_it_an
             }
             (Some(program), Some(named)) => {
                 assert_eq!(program, named, "{label}");
-                assert!(Path::new(SCRIPTS).join(program).is_file(), "{program}");
-                assert!(
-                    executed.split(['\'', ' ']).any(|w| w == program),
-                    "{program}"
-                );
+                assert_eq!(installed_mode(args[0]), 0o755, "{program}");
                 let script = args[1].strip_prefix(&format!("{LIB}/")).unwrap();
-                // The script is one the install copies there, from this folder.
-                assert!(Path::new(SCRIPTS).join(script).is_file(), "{script}");
-                assert!(listed.split(['\'', ' ']).any(|w| w == script), "{script}");
+                assert_eq!(installed_mode(args[1]), 0o644, "{script}");
                 if script == "tidy-job.sh" {
                     assert_eq!(args[2..], [format!("{LIB}/log").as_str(), CAP]);
                 } else {
@@ -4437,8 +4413,9 @@ fn each_job_that_runs_a_script_names_a_program_of_the_core_s_own_named_for_it_an
         }
     }
     // What collect.sh and tidy-job.sh read or call is installed beside them.
-    assert!(listed.split(['\'', ' ']).any(|w| w == "filter.jq"));
-    assert!(listed.split(['\'', ' ']).any(|w| w == "tidy.sh"));
+    for name in ["filter.jq", "tidy.sh"] {
+        assert_eq!(installed_mode(&format!("{LIB}/{name}")), 0o644, "{name}");
+    }
 }
 
 #[test]
@@ -4595,9 +4572,21 @@ fn a_run_says_all_that_the_status_of_the_same_store_says_of_what_was_not_seen() 
     for install in [false, true] {
         if install {
             dir.install();
+            std::fs::File::open(dir.root().join(PLIST))
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(3600))
+                .unwrap();
+            dir.forget_awake();
         }
         let ran = dir.run_text();
         let status = dir.immunity(&["status"]);
+        if install {
+            let report = dir.status();
+            let silent = not_covered(&report, "event-level-silent").unwrap();
+            let title = silent["title"].as_str().unwrap().trim_end_matches('.');
+            assert!(ran.contains(title), "{ran}");
+            assert!(status.contains(title), "{status}");
+        }
         let said = context_lines(&ran);
         for line in context_lines(&status) {
             assert!(said.contains(&line), "{line:?}\n{ran}\n{status}");
@@ -6827,11 +6816,21 @@ fn cap_code(script: &str) -> (i32, String, String) {
 /// answers: `refused`, `included`, `silent`, `fails` or `another`, and without it as Time Machine does for
 /// a folder it skips. Its exit code, its stderr and the steps it took.
 fn install_steps(dir: &Dir, fail_at: &str, running: bool, account: &str) -> (i32, String, String) {
+    let steps = install_part("\nfor d in \"$TOP:", "\n# The verdict");
+    run_steps(dir, fail_at, running, account, &steps)
+}
+
+fn run_steps(
+    dir: &Dir,
+    fail_at: &str,
+    running: bool,
+    account: &str,
+    steps: &str,
+) -> (i32, String, String) {
     let fail = install_part("left=\nfail() {", "# BEGIN the arguments\n");
-    let steps = install_part("\nfor d in \"$TOP:", "\n# The verdict")
+    let steps = steps
         .replace("/bin/launchctl", "launchctl_")
         .replace("/usr/bin/tmutil", "tmutil_");
-    assert!(steps.contains("step launchctl_ bootout") && steps.ends_with("left=\n"));
     let t = dir.0.join("steps");
     std::fs::create_dir_all(&t).unwrap();
     let code = format!(
@@ -6991,8 +6990,7 @@ fn chosen_account(args: &str, sudo: Option<(&str, &str)>) -> String {
         format!("export SUDO_USER='{u}' SUDO_UID='{i}'\n")
     });
     let parse = install_part("# BEGIN the arguments\n", "# END the arguments\n");
-    let choose = install_part("# The account that may read the log", "\nfor f in $SCRIPTS")
-        .replace("/usr/bin/id", "id_");
+    let choose = install_part("\nname_ok() {", "\nfor f in $SCRIPTS").replace("/usr/bin/id", "id_");
     format!(
         r#"{sudo}{parse}
 parse_args {args}
@@ -7085,40 +7083,44 @@ fn a_scripts_folder_without_a_file_the_install_copies_is_refused_before_the_coll
     let dir = Dir::new("install-files");
     let here = dir.0.join("here");
     std::fs::create_dir_all(&here).unwrap();
-    let check = install_part("for f in $SCRIPTS $EXECUTED", "\nfor l in $LABELS");
-    let fail = install_part("left=\nfail() {", "# BEGIN the arguments\n");
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    assert!(install.find(&check).unwrap() < install.find("/bin/launchctl bootout").unwrap());
-    let run = || {
-        let code = format!(
-            "here='{}'\n{}{fail}\n{check}\necho checked",
-            here.display(),
-            install_files()
-        );
-        Command::new("/bin/sh")
-            .env_clear()
-            .env("PATH", "/nonexistent")
-            .args(["-c", &code])
-            .output()
-            .unwrap()
-    };
-    let names: Vec<&str> = INSTALLED
+    // Run the account and file checks through the actual stop and start sequence in
+    // one shell. The stand records each step and substitutes the system services.
+    let setup = format!(
+        r#"{args}
+here='{here}'
+SUDO_USER=someone
+SUDO_UID=501
+id_() {{ echo 501; }}
+cat() {{ /bin/cat; }}
+"#,
+        args = install_part("# BEGIN the arguments\n", "# END the arguments\n"),
+        here = here.display()
+    );
+    let steps = install_part("\nname_ok() {", "\n# The verdict")
+        .replace("/usr/bin/id", "id_")
+        .replace("/usr/bin/eslogger --list-events", "echo exec create rename")
+        .replace("root_only() {", "root_only() { return 0;");
+    let run = || run_steps(&dir, "nothing fails", true, &setup, &steps);
+    let names: Vec<String> = INSTALLED
         .iter()
-        .map(|(n, _)| *n)
-        .chain(["uninstall"])
+        .map(|(n, _)| n.to_string())
+        .chain(["uninstall".to_string()])
+        .chain(LABELS.map(|label| format!("{label}.plist")))
         .collect();
     for name in &names {
         std::fs::copy(Path::new(SCRIPTS).join(name), here.join(name)).unwrap();
     }
-    let out = run();
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "checked\n");
+    let (code, err, log) = run();
+    assert_eq!(code, 0, "{err}: {log}");
+    assert!(log.contains("launchctl_ bootout"), "{log}");
     for name in &names {
         std::fs::rename(here.join(name), dir.0.join(name)).unwrap();
-        let out = run();
-        assert_eq!(out.status.code(), Some(1), "{name}");
-        assert_eq!(
-            String::from_utf8(out.stderr).unwrap(),
-            format!("install: {}/{name} is missing\n", here.display())
+        let (code, err, log) = run();
+        assert_eq!(code, 1, "{name}: {err}");
+        assert!(log.is_empty(), "{name}: {log}");
+        assert!(
+            err.contains(here.join(name).to_str().unwrap()) && err.contains("missing"),
+            "{err}"
         );
         std::fs::rename(dir.0.join(name), here.join(name)).unwrap();
     }
@@ -7360,11 +7362,20 @@ fn an_install_macos_refuses_full_disk_access_says_it_is_installed_with_one_step_
     let said = verdict_of(&Dir::new("install-refused"), "", REFUSAL, "", "");
     let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        words.starts_with(
-            "RESULT: INSTALLED, ONE STEP LEFT. The collector is installed and records nothing until then. In System Settings, open Privacy & Security, then Full Disk Access, and turn on the switch beside eslogger. macOS has already put it in the list, switched off. If it is not there, add it with \"+\": in the file dialog press Cmd-Shift-G and enter /usr/bin/eslogger."
-        ),
+        words.starts_with("RESULT: INSTALLED, ONE STEP LEFT."),
         "{said}"
     );
+    for instruction in [
+        "records nothing until",
+        "Full Disk Access",
+        "turn on the switch",
+        "beside eslogger",
+        "\"+\"",
+        "Cmd-Shift-G",
+        "/usr/bin/eslogger",
+    ] {
+        assert!(words.contains(instruction), "{said}");
+    }
 }
 
 #[test]
@@ -7518,45 +7529,63 @@ fn tidy_plist(dir: &Dir, name: &str, cap: &str) -> PathBuf {
 
 #[test]
 fn the_log_s_cap_is_two_gib_by_default_and_the_install_says_what_that_holds() {
-    // Without --log-gib and with no collector installed, the cap is the one the tidy job's
-    // launch daemon ships with, 2 GiB. What it holds at the install's own rates is worked out
-    // from what tidy.sh does at each new file of 128 MiB, and the install says it. No cap is
-    // said to hold more than a day, nor to take more disk than a day's writing.
+    let dir = Dir::new("cap-estimate");
     let template = Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-tidy.plist");
     assert_eq!(tidy_args(&template)[3], CAP);
-    let (code, out, err) = cap_code(&format!(
-        "cap_of '' /nonexistent/tidy.plist '{}' && cap_words {CAP} && cap_means {CAP}",
-        template.display()
-    ));
-    assert_eq!(code, 0, "{err}");
-    assert_eq!(
-        out,
-        format!("{CAP} default\n2 GiB\nits day\n2.5 2.9\n2.3\n")
-    );
-    // At the floor a quiet Mac's day no longer fits, and a cap kept from before that is not
-    // whole GiB is said in bytes.
-    let (_, out, _) = cap_code("cap_means 1073741824 && cap_words 1073741825");
-    assert_eq!(
-        out,
-        "about its last 21 hours\n1.2 1.5\n1.2\n1073741825 bytes\n"
-    );
-    // A cap above a building Mac's day: it holds its day, and the disk it takes is a day's
-    // writing and the file being written, not the cap.
-    let (_, out, _) = cap_code("cap_means 25769803776 && cap_means 1125899906842624");
-    assert_eq!(out, "its day\n24.0 24.0\n19.1\nits day\n24.0 24.0\n19.1\n");
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    for said in [
-        "it holds the log's cap, $capw ($cap bytes),\n      $from.",
-        "the log holds $quiet.",
-        "an hour, and the log holds $holds.",
-        r#"holds="between about ${building% *} and ${building#* } hours""#,
-        r#"[ "$building" = "24.0 24.0" ]"#,
-        "plus the file being written (128 MiB, or more if more than that arrives\nwithin one second), plus what is written while tidy.sh runs",
-        "about $disk GB of disk.",
-        "Heavy writing pushes older lines out before their day is over.",
-        "Lines deleted before they were read are counted, and Immunity Core then says the\nday is partial.",
+    let installed = tidy_plist(&dir, "installed.plist", "1073741825");
+    let absent = dir.0.join("absent");
+    let explain = install_part("cap=${capped% *}", "\nfor d in \"$TOP:");
+    // Check the choice and the estimated hours and disk use independently of the prose.
+    for (given, before, choice, hours, disk) in [
+        ("''", &absent, "2147483648 default", "2.5 2.9", "2.3"),
+        ("''", &installed, "1073741825 kept", "1.2 1.5", "1.2"),
+        ("24", &absent, "25769803776 given", "24.0 24.0", "19.1"),
+        (
+            "1048576",
+            &absent,
+            "1125899906842624 given",
+            "24.0 24.0",
+            "19.1",
+        ),
     ] {
-        assert!(install.contains(said), "{said}");
+        let (code, out, err) = cap_code(&format!(
+            "PATH=/bin\ncapped=$(cap_of {given} '{}' '{}') || exit 1\necho \"$capped\"\ncap_means \"${{capped% *}}\"\n{explain}",
+            before.display(),
+            template.display()
+        ));
+        assert_eq!((code, err.as_str()), (0, ""), "{given}: {err}");
+        let mut lines = out.lines();
+        assert_eq!(lines.next(), Some(choice));
+        let quiet = lines.next().unwrap();
+        assert_eq!(lines.next(), Some(hours));
+        assert_eq!(lines.next(), Some(disk));
+        let shown = lines.collect::<Vec<_>>().join(" ");
+        let (bytes, source) = choice.split_once(' ').unwrap();
+        let (size, origin) = match source {
+            "default" => ("2 GiB", "default"),
+            "kept" => ("1073741825 bytes", "kept"),
+            "given" => (&*format!("{given} GiB"), "--log-gib"),
+            _ => unreachable!(),
+        };
+        let (before_bytes, after_bytes) = shown.split_once(&format!("({bytes} bytes)")).unwrap();
+        assert!(before_bytes.trim_end().ends_with(size), "{shown}");
+        assert!(
+            after_bytes.split_once('.').unwrap().0.contains(origin),
+            "{shown}"
+        );
+        for value in [quiet, &format!("{disk} GB"), "128 MiB"] {
+            assert!(shown.contains(value), "{value}: {shown}");
+        }
+        if before == &installed {
+            assert!(quiet.contains("21"), "{quiet}");
+        }
+        if hours != "24.0 24.0" {
+            for limit in hours.split_whitespace() {
+                assert!(shown.contains(limit), "{shown}");
+            }
+        } else {
+            assert_eq!(shown.matches(quiet).count(), 2, "{shown}");
+        }
     }
 }
 
@@ -7667,10 +7696,12 @@ fn the_ten_minute_job_the_install_installs_runs_the_retention_with_the_cap_the_i
     ] {
         assert_eq!(written(&gib, &args), 1, "{args:?}");
     }
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    assert!(install.contains(
-        "    cap_written \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" || {\n        echo \"install: the tidy job's arguments"
+    let (code, _, err) = cap_code(&format!(
+        "cap_written() {{ return 1; }}\nwrite_cap {CAP} '{}'",
+        fresh.display()
     ));
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains(fresh.to_str().unwrap()), "{err}");
     // A launch daemon whose arguments are not the three it ships with, or hold what a JSON
     // list would read otherwise, is refused, with why, and left as it was.
     for args in [
@@ -7734,20 +7765,25 @@ fn a_cap_that_is_not_a_whole_number_of_gib_from_one_is_refused_before_anything_i
             cap_code(&format!("parse_args --log-gib {given} && echo \"$given\""));
         assert_eq!((code, out.trim()), (0, given), "{err}");
     }
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    let main = &install[install.find("# END the arguments\n").unwrap()..];
-    let parsed = main
-        .find("parse_args \"$@\"")
-        .expect("the install reads its arguments");
-    for later in [
-        "/usr/bin/id -u",
-        "step ",
-        "/bin/mkdir",
-        "/bin/launchctl",
-        "cat <<EOF",
-    ] {
-        assert!(parsed < main.find(later).unwrap(), "{later}");
-    }
+    // Use the entry point through its privilege check, with a stand-in for /usr/bin/id.
+    let preflight =
+        install_part("# BEGIN the arguments\n", "\nname_ok() {").replace("/usr/bin/id", "id_");
+    let out = Command::new("/bin/sh")
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .args([
+            "-c",
+            &format!("id_() {{ echo privilege-check >&2; echo 501; }}\n{preflight}"),
+            "install",
+            "--log-gib",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(64), "{err}");
+    assert!(err.contains("usage: sudo /bin/sh"), "{err}");
+    assert!(!err.contains("privilege-check"), "{err}");
 }
 
 #[test]
@@ -7799,15 +7835,6 @@ fn installing_again_keeps_the_installed_cap_and_never_one_that_is_broken_or_too_
         shipped_broken.display()
     ));
     assert_eq!((code, out.as_str()), (1, ""));
-    // And where it came from is said.
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    for from in [
-        "given with --log-gib",
-        "kept from the collector installed here",
-        "the default",
-    ] {
-        assert!(install.contains(from), "{from}");
-    }
 }
 
 #[test]

@@ -116,9 +116,43 @@ pub fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
     )
     .unwrap();
     with_cap(&tidy, cap);
+    // These scripts run as part of the stand without a launchctl stand-in of their own.
+    for name in ["rotated.sh", "tidy.sh"] {
+        let script = std::fs::read_to_string(lib.join(name)).unwrap();
+        assert!(
+            !script
+                .lines()
+                .any(|line| !line.trim_start().starts_with('#')
+                    && (line.contains("launchctl") || line.contains("tidy-job.sh"))),
+            "{name} must not invoke launchctl or the sensor check"
+        );
+    }
     stand_in(&lib);
     stand_in_tidy(&lib);
     (lib, log)
+}
+
+/// Intercept launchctl before any script runs. A direct signal would bypass the
+/// stand and could reach a real process, so refuse to run such a fixture.
+fn intercepted(path: &Path) -> String {
+    let script = std::fs::read_to_string(path).unwrap();
+    for line in script
+        .lines()
+        .map(str::trim_start)
+        .filter(|l| !l.starts_with('#'))
+    {
+        assert!(
+            !line.replace("launchctl kill", "").contains("kill"),
+            "{path:?}: {line}"
+        );
+        if !line.starts_with("echo ") {
+            assert!(
+                !line.replace("/bin/launchctl", "").contains("launchctl"),
+                "{path:?}: {line}"
+            );
+        }
+    }
+    script.replace("/bin/launchctl", "launchctl_")
 }
 
 /// Makes collect.sh in `lib` call stand-ins in place of /bin/launchctl, /usr/bin/mkfifo and
@@ -163,18 +197,12 @@ pub fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
 /// it stays the shipped one.
 pub fn stand_in(lib: &Path) {
     let path = lib.join("collect.sh");
-    let mut script = std::fs::read_to_string(&path).unwrap();
-    for (call, by, times) in [
-        ("/bin/launchctl ", "launchctl_ ", 4),
-        ("/usr/bin/mkfifo ", "mkfifo_ ", 1),
-        ("/bin/sleep ", "sleep_ ", 2),
-    ] {
-        assert_eq!(script.matches(call).count(), times, "{script}");
-        script = script.replace(call, by);
-        // A call the stand-in did not take would run the program itself.
-        assert!(!script.contains(call.trim_end()), "{script}");
+    let mut script = intercepted(&path)
+        .replace("/usr/bin/mkfifo ", "mkfifo_ ")
+        .replace("/bin/sleep ", "sleep_ ");
+    for real in ["/usr/bin/mkfifo", "/bin/sleep"] {
+        assert!(!script.contains(real), "{real} was not intercepted");
     }
-    assert_eq!(script.matches("\nBEHIND=").count(), 1, "{script}");
     let set = script.find("\nBEHIND=").unwrap() + 1;
     let after = set + script[set..].find('\n').unwrap() + 1;
     script.insert_str(
@@ -239,6 +267,10 @@ launchctl_() {{
         fi
         /bin/rm -f '{state}'
         kill -"${{2#SIG}}" "$pid" 2>/dev/null || true
+        ;;
+    *)
+        echo "$*" >>'{calls}'
+        return 99
         ;;
     esac
 }}
@@ -323,10 +355,7 @@ mkfifo_() {{
 /// launchctl and each test controls what `launchctl print` and `launchctl kill` answer.
 pub fn stand_in_tidy(lib: &Path) {
     let path = lib.join("tidy-job.sh");
-    let mut script = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(script.matches("/bin/launchctl ").count(), 2, "{script}");
-    script = script.replace("/bin/launchctl ", "launchctl_ ");
-    assert!(!script.contains("/bin/launchctl"), "{script}");
+    let script = intercepted(&path);
     let stand_ins = format!(
         r#"umask 077
 launchctl_() {{

@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -199,8 +199,13 @@ fn killed_at_any_moment() {
                 st
             }
         };
-        if !status.success() {
+        if status.signal() == Some(libc::SIGKILL) {
             kills_in_flight += 1;
+        } else {
+            assert!(
+                status.success(),
+                "iteration {iter}: run ended with {status}"
+            );
         }
         total_usage.accumulate(sampler.finish());
 
@@ -257,7 +262,7 @@ fn killed_at_any_moment() {
     let answers_matched =
         !v_open.is_empty() && v_open == c_open && !v_vulns.is_empty() && v_vulns == c_vulns;
 
-    let passed = findings_matched && answers_matched;
+    let passed = kills_in_flight > 0 && findings_matched && answers_matched;
     let (store_bytes, wal_bytes) = store_sizes(&victim.store());
     total_usage.wall_ms = case_t0.elapsed().as_millis() as u64;
 
@@ -291,6 +296,7 @@ fn killed_at_any_moment() {
         ),
     }));
 
+    assert!(kills_in_flight > 0, "no run was interrupted by SIGKILL");
     assert!(
         !v_findings.is_empty() && findings_matched,
         "findings differ or empty after kills:\nvictim:  {v_findings:?}\ncontrol: {c_findings:?}"
@@ -1320,8 +1326,6 @@ fn lock_under_check() {
         // Non-blocking run-lock probe every 5 ms on `store_dir` (`flock` in `src/store.rs`).
         let probe_stop = Arc::new(AtomicBool::new(false));
         let probe_stop_bg = Arc::clone(&probe_stop);
-        let lock_held_contiguous = Arc::new(AtomicBool::new(false));
-        let lock_held_contig_bg = Arc::clone(&lock_held_contiguous);
         let probe_dir = mac.store_dir();
         let probe_handle = std::thread::spawn(move || {
             let f = File::open(&probe_dir).unwrap();
@@ -1329,21 +1333,15 @@ fn lock_under_check() {
             let mut max_span = Duration::ZERO;
             let mut span_start: Option<Instant> = None;
             let mut last_tick = Instant::now();
-            let mut consec_held: u32 = 0;
             while !probe_stop_bg.load(Ordering::Relaxed) {
                 let now = Instant::now();
                 let dt = now.saturating_duration_since(last_tick);
                 last_tick = now;
                 if run_lock_held(&f) {
                     total_held += dt;
-                    consec_held += 1;
-                    if consec_held >= 2 {
-                        lock_held_contig_bg.store(true, Ordering::Release);
-                    }
                     let start = *span_start.get_or_insert(now);
                     max_span = max_span.max(now.saturating_duration_since(start));
                 } else {
-                    consec_held = 0;
                     span_start = None;
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -1390,13 +1388,6 @@ fn lock_under_check() {
         let mut run_child = cmd.spawn().expect("failed to spawn measured immunity run");
         let run_sampler = Sampler::start(run_child.id());
 
-        // Wait briefly for the check to acquire its main run lock (bounded at 200 ms) so the
-        // matching line arrives at the start of the check rather than before process startup.
-        let wait_lock_end = Instant::now() + Duration::from_millis(200);
-        while !lock_held_contiguous.load(Ordering::Acquire) && Instant::now() < wait_lock_end {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-
         // Append one matching event line and measure when its match reaches `rule_line`.
         seq += 1;
         let match_offset = log_offset;
@@ -1407,15 +1398,40 @@ fn lock_under_check() {
             1,
             1,
         );
-        {
-            let mut f = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path)
-                .unwrap();
-            f.write_all(match_line.as_bytes()).unwrap();
-            f.flush().unwrap();
-        }
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .unwrap();
+        // The watcher uses the same directory lock. Only the measured run also holds
+        // a check file, marked store_held after it takes the directory lock.
+        let checks = mac.store_dir().join("feeds");
+        let wait_lock_end = Instant::now() + check_timeout;
+        let check = loop {
+            if run_child.try_wait().unwrap().is_some() || Instant::now() >= wait_lock_end {
+                break None;
+            }
+            let active = fs::read_dir(&checks).unwrap().find_map(|entry| {
+                let entry = entry.unwrap();
+                if !entry.file_name().to_string_lossy().starts_with("check-") {
+                    return None;
+                }
+                let note = fs::read_to_string(entry.path()).ok()?;
+                if !note.ends_with("\nstore_held") {
+                    return None;
+                }
+                let file = File::open(entry.path()).ok()?;
+                run_lock_held(&file).then_some(file)
+            });
+            if active.is_some() && run_lock_held(&dir_probe) {
+                break active;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        f.write_all(match_line.as_bytes()).unwrap();
+        f.flush().unwrap();
+        let lock_held_at_append =
+            check.as_ref().is_some_and(run_lock_held) && run_lock_held(&dir_probe);
         log_offset += match_line.len() as u64;
         let append_at = Instant::now();
 
@@ -1473,6 +1489,10 @@ fn lock_under_check() {
             "measured check ({label}) failed with {status:?}"
         );
         assert!(
+            lock_held_at_append,
+            "run lock did not surround the matching event write ({label})"
+        );
+        assert!(
             match_seen,
             "matching line never appeared in store ({label})"
         );
@@ -1499,6 +1519,7 @@ fn lock_under_check() {
             "wall_ms": check_wall_ms,
             "check_wall_ms": check_wall_ms,
             "lock_held_ms": lock_held_ms,
+            "lock_held_at_append": lock_held_at_append,
             "lock_max_span_ms": lock_max_span_ms,
             "match_lateness_ms": match_lateness_ms,
             "match_seen": match_seen,
