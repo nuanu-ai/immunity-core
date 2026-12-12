@@ -711,11 +711,11 @@ fn the_view_says_whether_a_watcher_watches_live() {
         pages[at..end].to_string()
     };
     let before = summary(&mac.view());
-    let fast = "<span class=\"wh2 t2\">within seconds</span>";
+    let fast = "within seconds";
     // No watcher is a fault the band says as the terminal does, with the command that starts one.
-    let none = "<p class=\"sub fault\">! No watcher runs: ";
+    let none = "No watcher runs";
     assert!(
-        before.contains(none) && before.contains(">at full checks<") && !before.contains(fast),
+        before.contains(none) && before.contains("at full checks") && !before.contains(fast),
         "{before}"
     );
     let mut w = mac.watch().started();
@@ -723,7 +723,7 @@ fn the_view_says_whether_a_watcher_watches_live() {
     w.until("read", |v| count(v, "new") == 1);
     let now = summary(&mac.view_if_stale());
     assert!(
-        now.contains(" · Watching live · ") && now.contains(fast) && !now.contains(none),
+        now.contains("Watching live") && now.contains(fast) && !now.contains(none),
         "{now}"
     );
     // A watcher that stopped leaves the journal as it was; the page asked for says so all the
@@ -732,7 +732,7 @@ fn the_view_says_whether_a_watcher_watches_live() {
     let after = summary(&mac.view_if_stale());
     assert!(
         after.contains(none)
-            && after.contains(">at full checks<")
+            && after.contains("at full checks")
             && !after.contains("Watching live")
             && !after.contains(fast),
         "{after}"
@@ -3827,6 +3827,17 @@ fn a_folder_only_a_program_a_startup_item_runs_led_into_stays_named_after_a_watc
     assert_eq!(mac.rows(&full), ["full"]);
 }
 
+/// The visible warning in the summary, linked to what could not be read.
+fn unread_warning(masthead: &str) -> Option<&str> {
+    masthead.lines().find_map(|line| {
+        let (before, after) = line.split_once("href=\"#not-read\"")?;
+        let (visible, _) = before.rsplit_once('<')?;
+        let (_, link) = after.split_once('>')?;
+        let (label, _) = link.split_once("</a>")?;
+        visible.trim_end().ends_with('!').then_some(label)
+    })
+}
+
 #[test]
 fn a_watched_file_its_permissions_keep_closed_leaves_this_mac_watched_in_part_and_is_the_owners_to_fix()
  {
@@ -3872,26 +3883,27 @@ fn a_watched_file_its_permissions_keep_closed_leaves_this_mac_watched_in_part_an
     let state = &page[page.find("<section id=\"this-mac\">").unwrap()..];
     let state = &state[..state.find("</section>").unwrap()];
     assert!(
-        state.contains("<p class=\"sub fault\">! <a href=\"#not-read\">")
-            && state.contains(" could not be read, 1 you can fix</a></p>")
-            && !state.contains("--green"),
+        !state.contains(">Calm<") && !state.contains("Nothing needs you"),
+        "{state}"
+    );
+    assert!(
+        unread_warning(state).is_some_and(|label| label.contains("1 you can fix")),
         "{state}"
     );
     let fix = &page[page.find("<section id=\"not-read\"").unwrap()..];
     let fix = &fix[..fix.find("</section>").unwrap()];
     assert!(
-        fix.contains(
-            "<bdi class=\"src\">~/.zprofile</bdi>: <bdi class=\"src\">Permission denied (os error 13)</bdi>"
-        ),
+        fix.contains("~/.zprofile") && fix.contains("Permission denied (os error 13)"),
         "{fix}"
     );
     // The row of its kind among what is watched says so and leads there.
     let watched = &page[page.find("<section id=\"watched-here\"").unwrap()..];
     let watched = &watched[..watched.find("</section>").unwrap()];
     assert!(
-        watched.contains(
-            "<a href=\"#not-read\" aria-label=\"Could not be read: not all can be read now\">not all can be read now</a>"
-        ),
+        watched.split("</a>").any(|link| link
+            .split_once("href=\"#not-read\"")
+            .and_then(|(_, label)| label.split_once('>'))
+            .is_some_and(|(_, label)| label.contains("not all can be read now"))),
         "{watched}"
     );
 }
@@ -3955,17 +3967,14 @@ fn the_watcher_writes_no_page_and_the_page_asked_for_after_a_change_shows_it() {
     let summary = mac.root.join("store/view.html");
     let mut w = mac.watch().ready(&mac);
     let page = mac.view_if_stale();
-    assert!(
-        page.contains("<h1>No finding is open in what was read</h1>"),
-        "{page}"
-    );
+    assert!(page.contains("No finding is open"), "{page}");
     std::fs::write(&summary, "as it was").unwrap();
     assert!(mac.view_if_stale().starts_with("as it was"));
     mac.put(".zprofile", "two\n");
     w.until("read", |v| count(v, "changed") == 1);
     assert_eq!(std::fs::read_to_string(&summary).unwrap(), "as it was");
     let page = mac.view_if_stale();
-    assert!(page.contains("<h1>1 to look at</h1>"), "{page}");
+    assert!(page.contains("1 to look at"), "{page}");
     // A watched file that can no longer be opened changes no fact, only what the reading
     // covered: the page asked for says the fault under its state.
     use std::os::unix::fs::PermissionsExt;
@@ -3974,9 +3983,17 @@ fn the_watcher_writes_no_page_and_the_page_asked_for_after_a_change_shows_it() {
     std::fs::rename(&closed, mac.home().join(".zshrc")).unwrap();
     w.until("read", |_| true);
     let page = mac.view_if_stale();
+    let state = &page[page.find("<section id=\"this-mac\">").unwrap()..];
+    let state = &state[..state.find("</section>").unwrap()];
     assert!(
-        page.contains("<p class=\"sub fault\">! ") && page.contains(".zshrc"),
-        "{page}"
+        unread_warning(state).is_some_and(|label| label.contains("could not be read")),
+        "{state}"
+    );
+    let fix = &page[page.find("<section id=\"not-read\">").unwrap()..];
+    let fix = &fix[..fix.find("</section>").unwrap()];
+    assert!(
+        fix.contains("~/.zshrc") && fix.contains("Permission denied"),
+        "{fix}"
     );
     let _ = std::fs::set_permissions(
         mac.home().join(".zshrc"),

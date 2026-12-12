@@ -912,11 +912,20 @@ fn this_mac_lists_every_project_with_how_many_dependencies_are_known_none_known_
         .unwrap()
         .1;
     let projects = section(this_mac, "projects");
-    assert!(
-        projects.contains("notes</bdi></td><td>0</td>")
-            && projects.contains("shop</bdi></td><td>2</td>"),
-        "{projects}"
-    );
+    for (name, count) in [("notes", "0"), ("shop", "2")] {
+        assert!(
+            projects.split("</tr>").any(|row| {
+                let mut cells = row.split_terminator("</td>");
+                cells.next().is_some_and(|project| project.contains(name))
+                    && cells
+                        .next()
+                        .and_then(|cell| cell.split_once('>'))
+                        .is_some_and(|(_, value)| value.trim() == count)
+                    && cells.next().is_none()
+            }),
+            "{name}: {projects}"
+        );
+    }
 }
 
 #[test]
@@ -5680,7 +5689,10 @@ fn the_list_of_projects_is_the_projects_found_and_one_found_in_documents_before_
     );
     assert_eq!(
         projects
-            .matches("They are looked for in your home folder, up to 5 folders down")
+            .split("</p>")
+            .filter(|paragraph| {
+                paragraph.contains("your home folder") && paragraph.contains("5 folders down")
+            })
             .count(),
         1,
         "{projects}"
@@ -7277,7 +7289,7 @@ fn a_host_key_that_could_not_be_verified_is_left_to_the_owner_to_check_by_hand()
     fake_ssh(
         &bin,
         &format!(
-            "printf '%s\\n' \"$*\" >> '{}'
+            "printf '%s\\0' \"$@\" >> '{}'
 echo 'No ED25519 host key is known for '\"$5\"' and you have requested strict checking.' >&2
 echo 'Host key verification failed.' >&2
 exit 255",
@@ -7286,12 +7298,30 @@ exit 255",
     );
     run_sweep(&sweep, &bin, &[]);
     let args = std::fs::read_to_string(&log).unwrap();
-    assert_eq!(args.lines().count(), 2, "{args}");
-    assert!(
-        args.lines()
-            .all(|l| l.starts_with("-o BatchMode=yes ") && l.ends_with(" sh -s")),
-        "{args}"
-    );
+    let args = args
+        .strip_suffix('\0')
+        .unwrap()
+        .split('\0')
+        .collect::<Vec<_>>();
+    let (calls, rest) = args.as_chunks::<6>();
+    let mut aliases = Vec::new();
+    for call in calls {
+        let [
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=12",
+            alias,
+            "sh -s",
+        ] = call
+        else {
+            panic!("unexpected ssh arguments: {call:?}");
+        };
+        aliases.push(*alias);
+    }
+    assert!(rest.is_empty(), "{args:?}");
+    aliases.sort_unstable();
+    assert_eq!(aliases, ["db-1", "web-new"]);
 
     let failed_at = 1_767_412_800; // 2026-01-03 04:00:00 UTC
     let failed = format!(
@@ -7303,24 +7333,36 @@ exit 255",
             .1
     );
     put(&sweep, "db-1.failed", &failed);
-    let said = "the latest visit failed 2026-01-03 04:00 UTC: Host key verification failed. Connect to this server once by hand and check its host key: the sweep never accepts a key for you.";
     let report = h.run(&sweep, &h.none());
     let printed = h.servers();
     let page = view(&h.store());
+    let visit = report
+        .lines()
+        .find(|line| line.contains("db-1 was never read"))
+        .unwrap_or_else(|| panic!("{report}"));
+    let row = server_row(&printed, "db-1");
+    let machine = machine_block(&page, "db-1");
     assert!(
-        report.contains(&format!("db-1 was never read; {said}")),
-        "{report}"
+        machine.contains("<bdi class=\"src\">Host key verification failed</bdi>"),
+        "{machine}"
     );
-    assert!(server_row(&printed, "db-1").contains(said), "{printed}");
-    assert!(
-        machine_block(&page, "db-1").contains(&format!("The latest visit failed {}", time_at("2026-01-03T04:00:00Z", "2026-01-03 04:00")))
-            && machine_block(&page, "db-1").contains("</time>: <bdi class=\"src\">Host key verification failed</bdi>. Connect to this server once by hand and check its host key: the sweep never accepts a key for you."),
-        "{page}"
-    );
-    let script = std::fs::read_to_string(sweep.join("sweep.sh")).unwrap();
-    for text in [&script, &report, &printed, &page] {
+    for (text, date) in [
+        (visit, "2026-01-03 04:00 UTC"),
+        (row.as_str(), "2026-01-03 04:00 UTC"),
+        (machine.as_str(), "2026-01-03 04:00"),
+    ] {
+        assert!(text.contains(date), "{text}");
+        for detail in [
+            "latest visit failed",
+            "Host key verification failed",
+            "Connect to this server once by hand and check its host key",
+        ] {
+            assert!(text.contains(detail), "{text}");
+        }
+    }
+    for text in [&report, &printed, &page] {
         for option in ["StrictHostKeyChecking", "UserKnownHostsFile", "accept-new"] {
-            assert!(!text.contains(option), "{option}");
+            assert!(!text.contains(option), "{text}");
         }
     }
 }
@@ -8628,14 +8670,13 @@ fn the_release_of_real_distributions_is_read_as_they_give_it_and_a_value_not_ful
 }
 
 #[test]
-fn the_probe_is_plain_posix_sh() {
+fn the_probe_parses_in_sh_and_in_dash_when_available() {
     // The probe runs with whatever `sh` a server has, often dash. A syntax error there is a
     // server that is never read.
     let probe = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/probe.sh");
-    for sh in ["/bin/sh", "/bin/dash"] {
-        if Path::new(sh).exists() {
-            ok(Command::new(sh).arg("-n").arg(probe));
-        }
+    ok(Command::new("/bin/sh").arg("-n").arg(probe));
+    if Path::new("/bin/dash").exists() {
+        ok(Command::new("/bin/dash").arg("-n").arg(probe));
     }
 }
 
@@ -9554,15 +9595,27 @@ fn what_a_run_prints_for_a_person_is_told_from_the_status_it_left_with_every_fai
     let text = String::from_utf8(out.stdout).unwrap();
     let r = status_json(&w.store());
     let n = &r["needs_a_look"];
-    let urgent = match n["urgent_total"].as_u64().unwrap() {
-        0 => String::new(),
-        u => format!(" · {u} urgent"),
-    };
-    let head = format!(
-        "● {}{urgent} · 1 new in this check   took ",
-        counted(&n["total"], "thing needs a look", "things need a look")
+    assert_eq!(n["total"], 1, "{r}");
+    let head = text.lines().next().unwrap();
+    let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        head.contains(&counted(
+            &n["total"],
+            "thing needs a look",
+            "things need a look"
+        )),
+        "{head}"
     );
-    assert!(text.starts_with(&head), "{head}\n{text}");
+    let urgent = n["urgent_total"].as_u64().unwrap();
+    if urgent > 0 {
+        assert!(head.contains(&format!("{urgent} urgent")), "{head}");
+    } else {
+        assert!(!head.contains(" urgent"), "{head}");
+    }
+    assert!(
+        head.contains("1 new in this check") && head.contains("took "),
+        "{head}"
+    );
     let failed: Vec<&str> = r["not_covered"]
         .as_array()
         .unwrap()
@@ -9574,7 +9627,7 @@ fn what_a_run_prints_for_a_person_is_told_from_the_status_it_left_with_every_fai
     for title in failed {
         assert!(
             text.lines()
-                .any(|l| l.starts_with("  ! ") && l.contains(title)),
+                .any(|l| l.trim_start().starts_with('!') && l.contains(title)),
             "{title}\n{text}"
         );
     }

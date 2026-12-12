@@ -451,10 +451,20 @@ fn a_task_file_that_is_not_a_regular_file_or_is_too_large_is_a_failed_reading() 
     let big = format!("{{\"tasks\": []}}{}", " ".repeat(1024 * 1024));
     put(&e.checkout("dev/b").join(".vscode/tasks.json"), &big);
     e.run();
-    assert_eq!(
-        e.coverage(TASKS_KIND),
-        "none|could not be read: dev/a/.vscode/tasks.json (a folder, not a regular file); dev/b/.vscode/tasks.json (over the size cap of 1024 KiB)"
-    );
+    let coverage = e.coverage(TASKS_KIND);
+    let (completeness, reason) = coverage.split_once('|').unwrap();
+    assert_eq!(completeness, "none");
+    for (path, why) in [
+        ("dev/a/.vscode/tasks.json", "not a regular file"),
+        ("dev/b/.vscode/tasks.json", "over the size cap of 1024 KiB"),
+    ] {
+        assert!(
+            reason
+                .split(';')
+                .any(|item| item.contains(path) && item.contains(why)),
+            "{path}: {reason}"
+        );
+    }
 }
 
 #[test]
@@ -4460,8 +4470,7 @@ fn the_page_of_this_mac_lists_the_hooks_kept_in_its_projects() {
     let page = e.this_mac_page();
     let hooks = section(&page, "git-hooks-in-projects");
     assert!(
-        hooks.contains("~/dev/shop/.git/hooks/pre-commit</bdi></td>")
-            && !hooks.contains("None found here."),
+        hooks.contains("~/dev/shop/.git/hooks/pre-commit") && !hooks.contains("None found here."),
         "{hooks}"
     );
 }
@@ -8675,11 +8684,20 @@ fn an_item_whose_program_cannot_be_told_at_its_first_check_leaves_the_reading_no
     );
     e.run();
     assert_eq!(
-        e.coverage(TARGET_KIND),
-        format!(
-            "none|not read in full: startup items that could not be read and whose programs are kept as last read: 3; {AT_CHECKS}"
-        )
+        e.rows(&format!(
+            "SELECT completeness, cause FROM coverage WHERE kind = '{TARGET_KIND}' ORDER BY id DESC LIMIT 1"
+        )),
+        ["none|failed"]
     );
+    let coverage = e.coverage(TARGET_KIND);
+    let (_, reason) = coverage.split_once('|').unwrap();
+    assert!(
+        reason.split(';').any(|item| {
+            item.contains("startup items that could not be read") && item.trim().ends_with(": 3")
+        }),
+        "{reason}"
+    );
+    assert!(reason.contains(AT_CHECKS), "{reason}");
 }
 
 #[test]

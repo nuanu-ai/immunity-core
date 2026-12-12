@@ -116,6 +116,17 @@ pub fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
     )
     .unwrap();
     with_cap(&tidy, cap);
+    // These scripts run as part of the stand without a launchctl stand-in of their own.
+    for name in ["rotated.sh", "tidy.sh"] {
+        let script = std::fs::read_to_string(lib.join(name)).unwrap();
+        assert!(
+            !script
+                .lines()
+                .any(|line| !line.trim_start().starts_with('#')
+                    && (line.contains("launchctl") || line.contains("tidy-job.sh"))),
+            "{name} must not invoke launchctl or the sensor check"
+        );
+    }
     stand_in(&lib);
     stand_in_tidy(&lib);
     (lib, log)
@@ -164,8 +175,8 @@ pub fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
 pub fn stand_in(lib: &Path) {
     let path = lib.join("collect.sh");
     let mut script = std::fs::read_to_string(&path).unwrap();
+    script = script.replace("/bin/launchctl", "launchctl_");
     for (call, by, times) in [
-        ("/bin/launchctl ", "launchctl_ ", 4),
         ("/usr/bin/mkfifo ", "mkfifo_ ", 1),
         ("/bin/sleep ", "sleep_ ", 2),
     ] {
@@ -239,6 +250,10 @@ launchctl_() {{
         fi
         /bin/rm -f '{state}'
         kill -"${{2#SIG}}" "$pid" 2>/dev/null || true
+        ;;
+    *)
+        echo "$*" >>'{calls}'
+        return 99
         ;;
     esac
 }}

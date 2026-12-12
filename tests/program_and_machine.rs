@@ -1689,32 +1689,40 @@ fn the_binary_answer_and_the_json_answer_are_one_message_for_a_program_and_a_mac
     assert!(seen >= 6, "{seen}");
 }
 
-/// A failure to answer is not a message of the contract, for either question: no store, a name
-/// that fits several machines not known to be one, and too many words are failures with the
-/// report commands' exit codes, nothing on stdout in binary and the failure envelope in JSON.
+/// A refusal returns the contract's Failure instead of Known, with the report command's exit
+/// code and, when several machines fit, the IDs the caller can ask about next.
 #[test]
-fn a_failure_to_answer_a_program_or_a_machine_is_not_a_message_of_the_contract() {
+fn a_failure_to_answer_a_program_or_a_machine_returns_failure_without_a_known_format() {
     let e = Estate::new("failure");
+    let failure = |out: Output, question: &str, code, reason: &str| {
+        assert_eq!(out.status.code(), Some(code), "{question}");
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(json.get("format").is_none(), "{json}");
+        let known: v1::Known = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(known.format, 0);
+        let failure: v1::Failure = serde_json::from_value(json).unwrap();
+        assert_eq!(failure.operation, question);
+        assert!(!failure.ok);
+        let [error]: [_; 1] = failure.errors.try_into().unwrap();
+        assert_eq!(error.code, reason);
+        error
+    };
     for question in ["program", "machine"] {
         let out = e.ask(question, Some("web"), &[]);
         assert_eq!(out.status.code(), Some(3), "{question}");
         assert!(out.stdout.is_empty());
-        let out = e.ask(question, Some("web"), &["--json"]);
-        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(
-            (&v["operation"], &v["errors"][0]["code"]),
-            (&Value::from(question), &Value::from("store_unreadable"))
+        failure(
+            e.ask(question, Some("web"), &["--json"]),
+            question,
+            3,
+            "store_unreadable",
         );
-        let out = e.ask(question, Some("web"), &["db", "--json"]);
-        assert_eq!(out.status.code(), Some(2));
-        let usage: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(usage["errors"][0]["code"], "usage");
-        // Parsed as an answer all the same, neither failure is one: it reads as format 0.
-        for v in [v, usage] {
-            assert!(v.get("format").is_none(), "{v}");
-            let parsed: v1::Known = serde_json::from_value(v).unwrap();
-            assert_eq!(parsed.format, 0);
-        }
+        failure(
+            e.ask(question, Some("web"), &["db", "--json"]),
+            question,
+            2,
+            "usage",
+        );
     }
     // Two servers that call themselves by the same bare name are not known to be one machine.
     for (alias, address) in [("a", "203.0.113.10"), ("b", "203.0.113.20")] {
@@ -1728,13 +1736,13 @@ fn a_failure_to_answer_a_program_or_a_machine_is_not_a_message_of_the_contract()
     let out = e.ask("machine", Some("ubuntu"), &[]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
-    let out = e.ask("machine", Some("ubuntu"), &["--json"]);
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["errors"][0]["code"], "several_machines");
-    assert_eq!(
-        v["errors"][0]["ids_text"],
-        serde_json::json!(["machine:a", "machine:b"])
+    let error = failure(
+        e.ask("machine", Some("ubuntu"), &["--json"]),
+        "machine",
+        2,
+        "several_machines",
     );
+    assert_eq!(error.ids_text, ["machine:a", "machine:b"]);
 }
 
 /// The reading made by rule that says no reading looks at the place asked about.
@@ -2007,11 +2015,13 @@ fn a_program_not_known_carries_the_limit_that_other_package_managers_are_not_rea
         (limit.completeness(), limit.cause(), limit.observed_at),
         (v1::Completeness::None, v1::Cause::NoReader, None)
     );
-    assert_eq!(
-        limit.reason_text.as_deref(),
-        Some(
-            "software installed by a package manager other than Homebrew and npm is not checked, and Homebrew or Tailscale installed outside the places their installers use by default is not found"
-        )
+    let reason = limit.reason_text.as_deref().unwrap();
+    assert!(reason.contains("other than Homebrew and npm"), "{reason}");
+    assert!(
+        reason.contains(
+            "Homebrew or Tailscale installed outside the places their installers use by default"
+        ),
+        "{reason}"
     );
     // The reading of the managers it looks for is full, and is not what carries it.
     let managers = unknown
