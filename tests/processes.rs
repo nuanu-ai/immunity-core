@@ -224,10 +224,11 @@ fn an_interpreter_inside_a_folder_macos_asks_permission_for_is_not_looked_at_and
     std::fs::create_dir_all(&*dir.0).unwrap();
     let inside = dir.0.join("Documents/bin/zsh");
     let outside = dir.0.join("tools/zsh");
-    for exe in [&inside, &outside] {
-        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        std::fs::copy("/bin/zsh", exe).unwrap();
-    }
+    std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
+    std::fs::copy("/bin/zsh", &inside).unwrap();
+    // Use the installed signature for the control, still under the same HOME.
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/bin/zsh", &outside).unwrap();
     let code = format!("print {MARKER}");
     let table = [
         process(
@@ -261,35 +262,35 @@ fn an_interpreter_inside_a_folder_macos_asks_permission_for_is_not_looked_at_and
     ));
     sample(&dir, T, &table);
     let signed = |exe: &PathBuf| {
-        rows(
-            &dir,
-            &format!(
-                "SELECT ifnull(code_signature, 'not checked') FROM tracked_process
-                 WHERE executable = '{}'",
-                exe.display()
-            ),
-        )
+        rusqlite::Connection::open(dir.store())
+            .unwrap()
+            .query_one(
+                "SELECT code_signature FROM tracked_process WHERE executable = ?1",
+                [exe.to_str().unwrap()],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .unwrap()
     };
-    assert_eq!(signed(&inside), ["not checked"]);
-    assert_eq!(signed(&real), ["not checked"]);
-    assert_ne!(signed(&outside), ["not checked"]);
+    assert_eq!(signed(&inside), None);
+    assert_eq!(signed(&real), None);
+    let signer = signed(&outside).expect("the interpreter outside Documents must be checked");
+    assert!(signer.starts_with("apple"), "{signer}");
     let guarded = "SELECT completeness || '|' || reason FROM coverage
                    WHERE reader = 'processes' AND kind = 'folders macOS asks permission for'";
     assert_eq!(rows(&dir, guarded), ["none|not looked into: ~/Documents"]);
-    // The words say it is programs that were not looked at.
+    // The skipped programs share one coverage gap for their folder.
     let out = immunity(&dir, &["status", "--json"]);
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let titles: Vec<&str> = v["not_covered"]
+    let mut gaps = v["not_covered"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|u| u["id"] == "protected-folders")
-        .map(|u| u["title"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        titles,
-        ["Programs inside a folder macOS protects are not checked."]
-    );
+        .filter(|u| u["id"] == "protected-folders");
+    let gap = gaps.next().unwrap();
+    assert!(gaps.next().is_none());
+    assert_eq!(gap["scope"], "this_mac");
+    assert_eq!(gap["examples_text"], serde_json::json!(["Documents"]));
+    assert_eq!(gap["count"], 1);
 
     // Said while it runs, and no longer once it is gone.
     sample(&dir, T + 30, &table);
