@@ -2492,8 +2492,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"another command's store");
         let beside: Vec<_> = std::fs::read_dir(&*dir)
             .unwrap()
-            .flatten()
-            .map(|e| e.file_name())
+            .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(beside, [std::ffi::OsString::from("store.db")]);
     }
@@ -2528,14 +2527,19 @@ pub(crate) mod tests {
 
     /// The names in the folder of `path`, and the bytes of the store's file and of its `-wal`.
     fn as_left(path: &Path) -> (BTreeSet<std::ffi::OsString>, [Option<Vec<u8>>; 2]) {
-        let names = std::fs::read_dir(path.parent().unwrap())
+        let names: BTreeSet<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
         let [wal, _] = beside(path);
         let bytes = [path, &wal].map(|f| match std::fs::read(f) {
             Ok(bytes) => Some(bytes),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::NotFound
+                    && !names.contains(f.file_name().unwrap()) =>
+            {
+                None
+            }
             Err(err) => panic!("{}: {err}", f.display()),
         });
         (names, bytes)
@@ -2571,6 +2575,7 @@ pub(crate) mod tests {
     /// `refused`, by a build of `plan`.
     fn refused_by(path: &Path, plan: &migrate::Plan, code: Code, said: &[&str]) -> String {
         let before = as_left(path);
+        assert!(before.1[0].is_some(), "missing store at {}", path.display());
         let words: Vec<String> = WAYS
             .iter()
             .map(|(way, opened)| {

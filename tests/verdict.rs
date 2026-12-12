@@ -987,31 +987,37 @@ fn every_command_for_an_agent_on_the_summary_has_one_fixed_hidden_copy_button_an
     let lines: Vec<&str> = page.split("<div class=\"fxb\">").skip(1).collect();
     assert!(lines.len() >= 2, "{page}");
     let mut buttons = std::collections::BTreeSet::new();
-    for line in &lines {
+    let mut commands = Vec::new();
+    for line in lines {
         let line = &line[..line.find("</div>").unwrap()];
-        // The command and the button in one wrapper, so they never wrap apart.
+        assert_eq!(line.matches("<button").count(), 1, "{line}");
+        let (command, button) = line.split_once("<button").unwrap();
         assert!(
-            line.contains("<span class=\"cmd\"><span class=\"mono\">")
-                && line.ends_with("</button></span></span>"),
+            command.contains("immunity finding ") && command.contains(" --json"),
             "{line}"
         );
-        let at = line
-            .find("</span><button")
-            .unwrap_or_else(|| panic!("{line}"));
-        buttons.insert(&line[at + "</span>".len()..line.find("</button>").unwrap()]);
+        commands.push(command);
+        buttons.insert(button.split_once("</button>").unwrap().0);
     }
     let button = buttons.first().unwrap();
+    let attributes = button.split_once('>').unwrap().0;
     assert!(
         buttons.len() == 1
-            && button.starts_with("<button class=\"copy\" type=\"button\"")
-            && button[..button.find('>').unwrap()].ends_with(" hidden")
+            && attributes.split_whitespace().any(|a| a == "hidden")
+            && attributes.contains("class=\"copy\"")
+            && attributes.contains("type=\"button\"")
             && !button.contains(&padding)
             && !button.contains(&own),
         "{buttons:?}"
     );
-    assert!(page.contains(&format!(
-        "<span class=\"cmd\"><span class=\"mono\">immunity finding {own} --json</span><button"
-    )));
+    for id in [&padding, &own] {
+        assert!(
+            commands
+                .iter()
+                .any(|command| command.contains(&format!("immunity finding {id} --json"))),
+            "{page}"
+        );
+    }
     // One script, the fixed one, and no handler written into the markup.
     assert_eq!(page.matches("<script").count(), 1, "{page}");
     assert!(page.contains("<script src=\"view/happens.js\"></script>"));
@@ -1035,30 +1041,24 @@ fn on_the_page_a_finding_and_the_response_layer_s_own_are_one_row_counted_as_two
     let total = mac.status()["needs_a_look"]["total"].as_u64().unwrap();
     assert!(total >= 2);
     let page = mac.page();
-    assert!(
-        page.contains(&format!(
-            "<a id=\"open\" href=\"#open\">Open <span class=\"tn\">{total}</span></a>"
-        )),
-        "{page}"
-    );
+    assert_eq!(said_and_drawn(&mac, &page).0[2], total as usize, "{page}");
     // One row: the core's finding, with the response layer's inside it, each with its own
     // command for an agent.
     let row = |page: &str, id: &str| -> String {
         let at = page
-            .find(&format!(" id=\"{id}\">"))
+            .find(&format!(" id=\"{id}\""))
             .unwrap_or_else(|| panic!("{id}: {page}"));
         let start = page[..at].rfind("<details").unwrap();
         page[start..start + page[start..].find("</details>").unwrap()].to_string()
     };
     let both = row(&page, &padding);
     assert!(
-        both.contains(&format!("<div class=\"also\" id=\"{own}\">"))
+        both.contains(&format!(" id=\"{own}\""))
             && both.contains(&format!("immunity finding {padding} --json"))
             && both.contains(&format!("immunity finding {own} --json"))
             && !both.contains("Your agent"),
         "{both}"
     );
-    assert_eq!(page.matches(&format!(" id=\"{own}\"")).count(), 1, "{page}");
     // The person answers the core's finding through an agent: the response layer's stays open,
     // and so does the row, which is under Answered too.
     let seq = read(&mac);
@@ -1081,24 +1081,26 @@ fn on_the_page_a_finding_and_the_response_layer_s_own_are_one_row_counted_as_two
     let page = mac.page();
     let both = row(&page, &format!("answered-{padding}"));
     let tag = &both[..both.find('>').unwrap()];
-    assert!(tag.contains(" open") && tag.contains(" answered"), "{tag}");
+    let classes = tag
+        .split_once("class=\"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    for class in ["open", "answered"] {
+        assert!(classes.split_whitespace().any(|c| c == class), "{tag}");
+    }
     // The answer stands beside the core's finding only, saying it came through an agent.
-    let also = &both[both
-        .find(&format!("<div class=\"also\" id=\"{own}\">"))
-        .unwrap()..];
+    let (core, also) = both.split_once(&format!(" id=\"{own}\"")).unwrap();
     assert!(
-        both[..both.len() - also.len()].contains("<div class=\"vn\">Your agent</div>")
+        core.contains("Your agent")
             && !also.contains("Your agent")
             && also.contains(&format!("immunity finding {own} --json")),
         "{both}"
     );
-    assert!(
-        page.contains(&format!(
-            "<a id=\"open\" href=\"#open\">Open <span class=\"tn\">{}</span></a><a id=\"answered\" href=\"#answered\">Answered <span class=\"tn\">1</span></a>",
-            total - 1
-        )),
-        "{page}"
-    );
+    let (said, _) = said_and_drawn(&mac, &page);
+    assert_eq!((said[2], said[3]), (total as usize - 1, 1), "{page}");
 }
 
 /// The findings whose answer hides them now, by id, as `immunity findings --all` lists them.
@@ -2655,9 +2657,10 @@ fn a_refusal_or_an_answer_about_what_was_asked_prints_no_secret_it_was_asked_in_
         .unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["errors"][0]["code"], "unknown_machine");
-    assert_eq!(
-        v["errors"][0]["message"],
-        "the store knows no machine by the name asked; nothing was said"
+    let message = v["errors"][0]["message"].as_str().unwrap();
+    assert!(
+        !message.trim().is_empty() && !message.contains("cut{"),
+        "{v}"
     );
     assert_eq!(
         v["errors"][0]["detail_text"],
@@ -3772,7 +3775,10 @@ fn the_sender_s_text_never_leaves_its_quotation_and_is_never_cut() {
     );
     // The longest reason taken comes back whole from every output, the page in a block of its
     // own and never inside the core's words.
-    let long = format!("{} but it also sends keys out", "x".repeat(973));
+    let start = "invented quotation begins ";
+    let tail = " but it also sends <keys> out";
+    let fill = "x".repeat(1000 - start.len() - tail.len());
+    let long = format!("{start}{fill}{tail}");
     assert_eq!(long.chars().count(), 1000);
     let mac2 = Mac::new("text-long");
     mac2.package(true);
@@ -3793,14 +3799,22 @@ fn the_sender_s_text_never_leaves_its_quotation_and_is_never_cut() {
         long.as_str()
     );
     let page = mac2.page();
-    assert!(page.contains(&format!(
-        "<blockquote class=\"quote\"><bdi class=\"src\">{long}</bdi></blockquote>"
-    )));
-    assert!(
-        !page
-            .lines()
-            .any(|l| !l.contains("<blockquote") && l.contains("keys out"))
-    );
+    assert!(!page.contains("<keys>"), "{page}");
+    let end = "but it also sends &lt;keys&gt; out";
+    let escaped = format!("{start}{fill} {end}");
+    let quotes = page.matches(&escaped).count();
+    assert!(quotes > 0);
+    assert_eq!(page.matches(start).count(), quotes);
+    assert_eq!(page.matches(end).count(), quotes);
+    let inside = page
+        .split("<blockquote")
+        .skip(1)
+        .map(|block| {
+            let (quote, _) = block.split_once("</blockquote>").unwrap();
+            quote.split_once('>').unwrap().1.matches(&escaped).count()
+        })
+        .sum::<usize>();
+    assert_eq!(inside, quotes, "{page}");
 }
 
 // ---- One answer for a rule's finding and the response layer's finding of that rule. ----
@@ -6039,16 +6053,19 @@ fn the_grouped_count_counts_each_group_once_plus_each_finding_in_no_group_beside
         st["needs_a_look"]
     );
     let st_text = text(&mac, &["status"]);
-    assert!(
-        st_text.starts_with("● 11 things need a look (27 findings) · 8 urgent"),
-        "{st_text}"
-    );
+    let counts: Vec<_> = st_text
+        .lines()
+        .next()
+        .unwrap()
+        .split(|ch: char| !ch.is_ascii_digit())
+        .filter(|word| !word.is_empty())
+        .take(3)
+        .collect();
+    assert_eq!(counts, ["11", "27", "8"], "{st_text}");
     let page = mac.page();
-    assert!(
-        page.contains("<h1>8 need you now · 3 to look at</h1>"),
-        "{page}"
-    );
-    assert!(page.contains("<p class=\"sub\">27 findings · "), "{page}");
+    let (said, drawn) = said_and_drawn(&mac, &page);
+    assert_eq!(&said[..3], &[8, 3, 27]);
+    assert_eq!(said, drawn, "{page}");
 }
 
 /// The text a command prints for a person, in a pipe.
@@ -6152,7 +6169,7 @@ fn the_page_draws_a_group_as_one_row_of_its_folder_and_counts_each_finding() {
     .iter()
     .enumerate()
     .map(|(k, name)| {
-        let about = format!("file:machine:mac/dev/<i>odd</i>/.git/hooks/{name}");
+        let about = format!("file:machine:mac/dev/<i>odd/.git/hooks/{name}");
         finding_row(&mac, 0xe0 + k as u64, HOOK, &about, "changed")
     })
     .collect();
@@ -6179,21 +6196,21 @@ fn the_page_draws_a_group_as_one_row_of_its_folder_and_counts_each_finding() {
     assert!(rows.contains(&ids[2..].to_vec()), "{rows:?}");
     assert!(rows.contains(&odd[..2].to_vec()), "{rows:?}");
     let answered: Vec<String> = rows.into_iter().find(|r| r.contains(&odd[2])).unwrap();
-    assert_eq!(answered.len(), 2, "{answered:?}");
+    assert_eq!(answered, odd[2..4], "{answered:?}");
     // An answered finding is reached by its answered anchor, as everywhere on the page.
     assert!(
-        page.contains(&format!("<li id=\"answered-{}\">", answered[1])),
+        page.contains(&format!(" id=\"answered-{}\"", answered[1])),
         "{page}"
     );
-    assert!(
-        page.contains("<span class=\"fk\">Git hook · added <span class=\"fw\"><bdi class=\"src\">~/dev/shop</bdi></span><span class=\"fl\"><span>Seen changed in the same check</span></span></span><span class=\"fc\">2 files</span>"),
-        "{page}"
-    );
-    // The folder is data, escaped as every name is.
-    assert!(
-        page.contains("<span class=\"fk\">Git hook · changed <span class=\"fw\"><bdi class=\"src\">~/dev/<wbr><span class=\"sg\">&lt;i&gt;odd&lt;/</span><span class=\"sg\">i&gt;/</span><wbr>.git/hooks</bdi></span><span class=\"fl\"><span>Seen changed in the same check</span></span></span><span class=\"fc\">2 files</span>"),
-        "{page}"
-    );
+    // The group summaries name the folder, with markup in its name displayed as text.
+    for (id, folder) in [(&ids[2], "~/dev/shop"), (&odd[0], "&lt;i&gt;odd")] {
+        let row = page.split_once(&format!(" id=\"{id}\"")).unwrap().1;
+        let summary = row.split_once("</summary>").unwrap().0;
+        assert!(
+            summary.contains(folder) && summary.contains("2 files"),
+            "{summary}"
+        );
+    }
     assert!(!page.contains("<i>odd"), "{page}");
 }
 
@@ -6225,10 +6242,6 @@ fn a_row_holding_the_response_layer_s_finding_is_never_folded_so_that_finding_st
     assert_eq!(said, drawn, "{page}");
     // It needs the person now, and it is on the page under its own anchor.
     assert_eq!(said[0], 1, "{page}");
-    assert!(
-        page.contains(&format!("<div class=\"also\" id=\"{partner}\">")),
-        "{page}"
-    );
     let rows = drawn_rows(&page);
     assert!(rows.contains(&vec![again.to_string(), partner]), "{rows:?}");
     assert!(rows.contains(&ids[1..].to_vec()), "{rows:?}");

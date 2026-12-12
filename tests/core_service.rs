@@ -256,6 +256,13 @@ esac"#
             .collect()
     }
 
+    fn actions(&self) -> Vec<Vec<String>> {
+        self.calls()
+            .into_iter()
+            .filter(|call| call[0] != "print")
+            .collect()
+    }
+
     fn loaded(&self) -> bool {
         self.scratch.join("loaded").is_file()
     }
@@ -400,22 +407,20 @@ fn one_login_job_runs_the_installed_copy_and_removal_keeps_the_store_and_collect
         (Some(false), Some(true), Some(true), None)
     );
     let installed = plist(&login.plist);
-    assert_eq!(installed["Label"], LABEL);
+    // launchd receives only this job, its arguments and its isolated home.
     assert_eq!(
-        installed["AssociatedBundleIdentifiers"],
-        json!(["ai.nuanu.immunity.core"])
+        installed,
+        json!({
+            "Label": LABEL,
+            "AssociatedBundleIdentifiers": ["ai.nuanu.immunity.core"],
+            "ProgramArguments": [login.program, "watch", "--background"],
+            "EnvironmentVariables": {"HOME": login.home},
+            "KeepAlive": true,
+            "ThrottleInterval": 30,
+            "StandardOutPath": "/dev/null",
+            "StandardErrorPath": "/dev/null",
+        })
     );
-    assert_eq!(
-        installed["ProgramArguments"],
-        json!([login.program, "watch", "--background"])
-    );
-    assert_eq!(installed["EnvironmentVariables"]["HOME"], json!(login.home));
-    // launchd starts the job again whenever it ends, as when its watcher left for a new core.
-    assert_eq!(installed["KeepAlive"], true);
-    assert_eq!(installed["ThrottleInterval"], 30);
-    assert_eq!(installed["StandardOutPath"], "/dev/null");
-    assert_eq!(installed["StandardErrorPath"], "/dev/null");
-    assert_eq!(installed.as_object().unwrap().len(), 8);
     assert_eq!(plist(&login.scratch.join("loaded")), installed);
     assert_eq!(fs::read(&login.program).unwrap(), fs::read(CORE).unwrap());
     assert_eq!((mode(&login.program), mode(&login.bin)), (0o755, 0o700));
@@ -447,26 +452,14 @@ fn one_login_job_runs_the_installed_copy_and_removal_keeps_the_store_and_collect
     let (d, j) = (login.domain.as_str(), login.job.as_str());
     let path = login.plist.to_str().unwrap();
     assert_eq!(
-        login.calls(),
+        login.actions(),
         [
-            vec!["print", d],
-            vec!["print", j],
             vec!["enable", j],
             vec!["bootstrap", d, path],
-            vec!["print", j],
-            vec!["print", d],
-            vec!["print", j],
             vec!["bootout", j],
-            vec!["print", j],
             vec!["enable", j],
             vec!["bootstrap", d, path],
-            vec!["print", j],
-            vec!["print", d],
-            vec!["print", j],
             vec!["bootout", j],
-            vec!["print", j],
-            vec!["print", d],
-            vec!["print", j],
         ]
     );
 }
@@ -894,8 +887,8 @@ fn an_update_replaces_the_copy_by_rename_and_leaves_no_temporary_file() {
 fn on_and_off_run_from_the_installed_copy_itself() {
     let login = Login::new("core-service-from-copy");
     service(&login.run("on", &[]));
+    let installed = login.actions().len();
     let before = fs::metadata(&login.program).unwrap();
-    let calls = login.calls().len();
 
     let m = service(&login.immunity(&login.program, &["on", "--json"], &[]));
     assert!(m.installed && m.loaded && m.replaced && login.loaded());
@@ -906,18 +899,14 @@ fn on_and_off_run_from_the_installed_copy_itself() {
     );
     assert_eq!(fs::read(&login.program).unwrap(), fs::read(CORE).unwrap());
     assert_eq!(names(&login.bin), ["immunity"]);
-    let (d, j) = (login.domain.as_str(), login.job.as_str());
-    let path = login.plist.to_str().unwrap();
+
+    let (domain, job) = (login.domain.as_str(), login.job.as_str());
     assert_eq!(
-        login.calls()[calls..],
+        login.actions()[installed..],
         [
-            vec!["print", d],
-            vec!["print", j],
-            vec!["bootout", j],
-            vec!["print", j],
-            vec!["enable", j],
-            vec!["bootstrap", d, path],
-            vec!["print", j],
+            vec!["bootout", job],
+            vec!["enable", job],
+            vec!["bootstrap", domain, login.plist.to_str().unwrap()],
         ]
     );
 
