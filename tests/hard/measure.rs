@@ -416,7 +416,9 @@ pub fn store_sizes(store: &Path) -> (u64, u64) {
 
 /// Folder where the stand writes JSONL figures (`target/stand/`).
 pub fn stand_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("CARGO_TARGET_DIR") {
+    if let Some(dir) = std::env::var_os("IMMUNITY_STAND_OUTPUT") {
+        PathBuf::from(dir)
+    } else if let Ok(dir) = std::env::var("CARGO_TARGET_DIR") {
         PathBuf::from(dir).join("stand")
     } else {
         Path::new(env!("CARGO_MANIFEST_DIR"))

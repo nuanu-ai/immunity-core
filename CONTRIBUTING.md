@@ -45,7 +45,7 @@ IMMUNITY_STAND=small scripts/stand.sh   # small sizes, finishes in seconds
 scripts/stand.sh                        # full sizes, one case at a time
 ```
 
-Each case writes JSON lines under `target/stand/` and `scripts/stand.sh` prints them as one table, leaving out the per-second lines of `sensor_under_load`. When a case fails, the table is still printed, the failed cases are named after it, and the script exits with the test binary's status. Pass a test name to run one case alone, such as `scripts/stand.sh event_storm`.
+Each case writes JSON lines under `target/stand/` and `scripts/stand.sh` prints them as one table, leaving out the per-second lines of `sensor_under_load`. When a case fails, the table is still printed, the failed cases are named after it, and the script exits with the test binary's status. Pass a test name to run one case alone, such as `scripts/stand.sh event_storm`. The table uses only figures from this run. A filter that matches no case exits with an error.
 
 ## Rules and data
 
