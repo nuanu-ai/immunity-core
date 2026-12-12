@@ -594,7 +594,7 @@ fn a_deleted_file_moves_the_clean_mark() {
 /// The table holds no command line: an entry is a few numbers and where its line is, and a list
 /// of arguments would not fit in it.
 #[test]
-fn the_table_holds_no_command_line() {
+fn a_process_table_entry_uses_no_more_than_64_bytes() {
     assert!(std::mem::size_of::<Entry>() <= 64);
 }
 

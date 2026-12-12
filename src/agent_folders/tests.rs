@@ -458,9 +458,7 @@ fn on_a_volume_whose_change_time_a_program_can_set_a_rewrite_with_its_times_put_
 }
 
 #[test]
-fn a_kept_row_that_does_not_read_back_is_dropped_and_its_file_read_from_the_first_byte() {
-    // A row written by hand or by another build must not stop every reading: it is left
-    // out, and the file it was about has no position.
+fn an_unreadable_session_row_does_not_hide_good_session_rows() {
     let t = Trial::new("bad-row");
     let mut store = crate::store::open_or_make(&t.root.join("store.db")).unwrap();
     let tx = store.transaction().unwrap();

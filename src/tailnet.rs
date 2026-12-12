@@ -589,6 +589,8 @@ exit 1";
             Found::Failed(said, _) => said,
             _ => panic!("{state}: not told as a reading that failed"),
         };
+        // An earlier check stores the reason verbatim. The coverage report still has to
+        // recognise those values after an update.
         assert_eq!(off("Stopped"), "Tailscale is switched off on this Mac");
         for (state, words) in [
             (
@@ -608,9 +610,13 @@ exit 1";
             assert!(told(words).is_some_and(|t| t.yours && !t.retry), "{state}");
         }
         assert!(told(&off("Stopped")).is_some_and(|t| !t.yours && !t.retry));
-        for state in ["Starting", "NoState"] {
+        for (state, reason) in [("Starting", "was starting"), ("NoState", "had not started")] {
             let said = failed(state);
-            assert!(said.ends_with("the next check reads it again"), "{said}");
+            assert!(
+                said.contains(reason) && said.contains("next check"),
+                "{state}: {said}"
+            );
+            assert!(told(&said).is_some_and(|t| !t.yours && t.retry));
         }
         // Spelled otherwise, or free text, is a state this version does not know.
         for state in ["running", "Stopped. Nothing else to check"] {

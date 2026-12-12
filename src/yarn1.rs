@@ -371,7 +371,6 @@ mod tests {
             ("line 22", "foo:\n  bar\n", Err("a key with no value")),
             ("line 24", "foo \"bar\"", Ok(json!({"foo": "bar"}))),
             ("line 25", "\"foo\" \"bar\"", Ok(json!({"foo": "bar"}))),
-            ("line 26", "foo \"bar\"", Ok(json!({"foo": "bar"}))),
             (
                 "line 28",
                 "foo:\n  bar \"bar\"",

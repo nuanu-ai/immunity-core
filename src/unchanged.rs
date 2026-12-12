@@ -153,7 +153,7 @@ pub fn build() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_build_is_the_hash_of_this_program_s_own_code_and_never_of_nothing() {
+    fn the_build_id_is_stable_hex_of_sha256_length_and_never_the_digest_of_empty_input() {
         // A record names the build that read; a build that could not be told, or the hash of
         // no bytes, would let one build's record stand for another's.
         let build = super::build().unwrap();

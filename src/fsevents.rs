@@ -574,12 +574,8 @@ mod tests {
         let folder = dir.join("Library/LaunchAgents");
         let (stream, refused, rx) = start(&[&folder]);
         assert!(refused.is_empty());
-        let b = event_after(&rx, || {
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("item.plist"), "x").unwrap();
-        });
         assert!(
-            b.is_some(),
+            seen_under(&rx, &folder),
             "an event for a path created after the stream started"
         );
         drop(stream);
@@ -617,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn when_a_stream_cannot_start_none_runs_and_the_reason_is_told() {
+    fn an_oversized_stream_piece_is_refused_with_the_reason() {
         // A watcher that watched a part of its places would read as watching them all. One
         // stream does not take this many paths, so the whole start fails with its reason.
         let dir = temp("refused");

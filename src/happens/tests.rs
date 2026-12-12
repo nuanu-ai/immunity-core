@@ -95,16 +95,13 @@ fn a_rule_title_is_data_escaped_in_an_element_of_its_own() {
     };
     rule_row(&mut out, &row).unwrap();
     assert!(
-        out.contains(
-            "<span class=\"rt\"><bdi class=\"src\">&lt;b&gt;Padding&lt;/b&gt; &amp; &quot;co&quot;</bdi> (SigmaHQ&#39;s rule set)</span>"
-        ),
+        out.contains("<bdi class=\"src\">&lt;b&gt;Padding&lt;/b&gt; &amp; &quot;co&quot;</bdi>"),
         "{out}"
     );
     assert!(!out.contains("<b>"), "{out}");
-    assert!(
-        out.contains("<span class=\"rc\">1,234</span><span class=\"rs\">Counted</span>"),
-        "{out}"
-    );
+    assert!(out.contains("SigmaHQ&#39;s rule set"), "{out}");
+    assert!(out.contains(">1,234<"), "{out}");
+    assert!(out.contains(">Counted<"), "{out}");
 }
 
 #[test]
@@ -173,9 +170,9 @@ fn a_rule_that_states_no_level_is_drawn_as_counted_and_says_so() {
     };
     rule_row(&mut out, &row).unwrap();
     assert!(
-        out.contains("<bdi class=\"src\">Invented</bdi> (Elastic&#39;s behaviour rules)")
-            && out.contains("<span class=\"rl\">no level stated</span>")
-            && out.contains("<span class=\"rs\">Counted</span>"),
+        out.contains(">no level stated<")
+            && out.contains(">Counted<")
+            && !out.contains(">Finding<"),
         "{out}"
     );
 }

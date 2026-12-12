@@ -955,13 +955,15 @@ packages:
             )
         );
         // The ones after the first three, each left out by its own rule.
-        let only = |from: &str, to: &str| {
-            let text = PNPM_9.replace(from, to);
-            let dir = Dir::new("pnpm-unknown-one", &[("pnpm-lock.yaml", &text)]);
-            dir.read().0.reason.unwrap_or_default()
-        };
-        let one = |key: &str| {
-            format!("the package of 1 entry cannot be told: dev/shop/pnpm-lock.yaml#{key}")
+        let unread = |text: &str, key: &str| {
+            let dir = Dir::new("pnpm-unknown-one", &[("pnpm-lock.yaml", text)]);
+            let (o, _) = dir.read();
+            assert_eq!(o.completeness, "partial", "{key}");
+            assert_eq!(o.gap.cause, Some(Cause::NotGiven), "{key}");
+            assert_eq!(o.gap.not_read.len(), 1, "{key}");
+            let unit = o.gap.not_read[0].unit.as_ref().unwrap();
+            assert_eq!(unit.path, "dev/shop/pnpm-lock.yaml");
+            assert_eq!(unit.part, key);
         };
         for (from, to, key) in [
             (
@@ -1012,15 +1014,11 @@ packages:
                 "importers/packages/web/dependencies/bad name".to_string(),
             ),
         ] {
-            assert_eq!(only(&from, &to), one(&key), "{to}");
+            unread(&PNPM_9.replace(&from, &to), &key);
         }
         // A name that is not a package's, where only the entry's field gives one.
         let text = PNPM_5.replace("    name: left-pad\n", "    name: left pad\n");
-        let dir = Dir::new("pnpm-unknown-name", &[("pnpm-lock.yaml", &text)]);
-        assert_eq!(
-            dir.read().0.reason.unwrap_or_default(),
-            one(&format!("github.com/example/left-pad/{SHA}"))
-        );
+        unread(&text, &format!("github.com/example/left-pad/{SHA}"));
     }
 
     #[test]
