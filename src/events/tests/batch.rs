@@ -1516,7 +1516,8 @@ fn a_late_deletion_note_after_a_file_is_unlinked_between_pieces_never_miscounts_
     std::fs::remove_file(root_b.join(LOG).join(&fa)).unwrap();
     write_at(&root_b, &fb, &sb, NOW - 300);
     write_at(&root_b, &fc, &sc, NOW - 200);
-    write_at(&root_b, &fd, &sd, NOW - 100);
+    // Both stores have a previous reading. A last write at NOW fixes the quiet count at zero.
+    write_at(&root_b, &fd, &sd, NOW);
     {
         let tx = b_one.transaction().unwrap();
         read_with_budget(
