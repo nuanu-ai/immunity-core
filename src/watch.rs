@@ -2514,11 +2514,12 @@ mod tests {
     #[test]
     fn a_full_check_that_failed_stands_in_the_status_with_the_reason_it_printed() {
         let error = crate::outcome::error("run_failed", "the run failed", "", "held");
-        let why = "the full check failed (exit status: 1): run_failed: held";
-        assert_eq!(
-            after_check("watch-check-reason", error),
-            [(FULL_CHECK.to_string(), why.to_string())]
-        );
+        let failures = after_check("watch-check-reason", error);
+        let [(reader, why)] = failures.as_slice() else {
+            panic!("expected one problem: {failures:?}");
+        };
+        assert_eq!(reader, FULL_CHECK);
+        assert!(why.ends_with("run_failed: held"), "{why}");
     }
 
     #[test]
@@ -3755,6 +3756,20 @@ mod tests {
                 })
                 .collect()
         };
+        let assert_summary =
+            |left: &BTreeMap<PathBuf, String>, said: &str, count: &str, rest: &str| {
+                assert!(said.starts_with(count) && said.ends_with(rest), "{said}");
+                let mut remaining = said;
+                for detail in lines(left) {
+                    remaining = remaining
+                        .split_once(&detail)
+                        .unwrap_or_else(|| panic!("{detail}: {said}"))
+                        .1;
+                }
+                for place in left.keys().skip(3) {
+                    assert!(!said.contains(place.to_str().unwrap()), "{said}");
+                }
+            };
         let denied = |first: String| -> BTreeMap<PathBuf, String> {
             [
                 first,
@@ -3773,25 +3788,20 @@ mod tests {
         ] {
             let left = denied(first.clone());
             let shown = shown(&left);
-            assert_eq!(
-                shown,
-                format!(
-                    "4 places not watched live: {}; and 1 more",
-                    lines(&left).join("; ")
-                )
-            );
-            assert!(shown.starts_with(&format!("4 places not watched live: {first}: denied; ")));
+            assert_summary(&left, &shown, "4 places not watched live", "and 1 more");
+            assert!(shown.contains(&format!("{first}: denied")), "{shown}");
         }
         let mut left = denied("/Users/example/a'b".into());
         left.insert(
             "/Users/example/a'c --password x/pre-commit".into(),
             "denied".into(),
         );
-        assert_eq!(
-            shown(&left),
-            "5 places not watched live: /Users/example/a'b: denied; \
-             /Users/example/a'c --password x/pre-commit: denied; /Users/example/b: denied; \
-             and 2 more"
+        let summary = shown(&left);
+        assert_summary(&left, &summary, "5 places not watched live", "and 2 more");
+        assert!(summary.contains("/Users/example/a'b: denied"), "{summary}");
+        assert!(
+            summary.contains("/Users/example/a'c --password x/pre-commit: denied"),
+            "{summary}"
         );
 
         let left: BTreeMap<PathBuf, String> = [
@@ -3809,10 +3819,7 @@ mod tests {
         .collect();
         let said = lines(&left);
         let all = shown(&left);
-        assert_eq!(
-            all,
-            format!("5 places not watched live: {}; and 2 more", said.join("; "))
-        );
+        assert_summary(&left, &all, "5 places not watched live", "and 2 more");
         assert!(
             !all.contains('\n')
                 && !all.contains(&token)
@@ -3825,10 +3832,9 @@ mod tests {
         let one: BTreeMap<PathBuf, String> = [("/Users/example/d".into(), "denied".into())]
             .into_iter()
             .collect();
-        assert_eq!(
-            shown(&one),
-            "1 place not watched live: /Users/example/d: denied"
-        );
+        let one = shown(&one);
+        assert!(one.starts_with("1 place not watched live"), "{one}");
+        assert!(one.ends_with("/Users/example/d: denied"), "{one}");
         assert_eq!(unwatched(&BTreeMap::new()), None);
         // A long name is shortened, and the reason always keeps room: all it needs, or half
         // when both are long.

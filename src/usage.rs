@@ -1405,21 +1405,53 @@ mod tests {
     #[test]
     fn each_advertised_command_has_a_parser_and_its_own_help() {
         let help = help(&Screen::pipe());
+        use crate::Cmd;
         for c in COMMANDS {
-            // A command the parser knows fails, if at all, on its arguments, never as unknown.
+            let args: &[&str] = match c.name {
+                "finding" => &["f0123456789"],
+                "project" => &["/invented/project"],
+                "program" => &["example"],
+                "vulnerability" => &["CVE-2026-12345"],
+                "verdict" => &["--json"],
+                "run" => &["--machine-name", "example"],
+                "reset" => &["--refused", "newer_format"],
+                _ => &[],
+            };
             let parsed = crate::parse_args(
                 Some(c.name),
-                ["--machine-name", "m", "--store", "/nonexistent/store.db"]
-                    .iter()
-                    .map(|s| s.to_string()),
+                words(args).into_iter(),
                 &mut crate::answer::Options::default(),
                 &mut false,
-            );
-            if let Err(e) = parsed {
-                assert!(!e.starts_with("unknown command"), "{}: {e}", c.name);
-            }
+            )
+            .unwrap_or_else(|e| panic!("immunity {} {args:?}: {e}", c.name));
+            let name = match parsed {
+                Cmd::Run(_) => "run",
+                Cmd::Status(_) => "status",
+                Cmd::Servers(_) => "servers",
+                Cmd::View(_) => "view",
+                Cmd::Owner(_) => "owner",
+                Cmd::Findings(_) => "findings",
+                Cmd::Finding(_) => "finding",
+                Cmd::Watch(_) => "watch",
+                Cmd::Sample(_) => "sample",
+                Cmd::Vulnerabilities(args) if args.id.is_some() => "vulnerability",
+                Cmd::Vulnerabilities(_) => "vulnerabilities",
+                Cmd::Rules(_) => "rules",
+                Cmd::Project(_) => "project",
+                Cmd::Program(_) => "program",
+                Cmd::Machine(_) => "machine",
+                Cmd::Matches(_) => "matches",
+                Cmd::Verdict(_) => "verdict",
+                Cmd::Service(args) if args.verb == crate::service::Verb::On => "on",
+                Cmd::Service(_) => "off",
+                Cmd::Reset(_) => "reset",
+            };
+            assert_eq!(name, c.name);
             assert!(
-                help.contains(&format!("  immunity {}", c.name)),
+                help.lines().any(|line| {
+                    let mut words = line.split_whitespace();
+                    words.next() == Some("immunity") && words.next() == Some(c.name)
+                }),
                 "{} is not in the help",
                 c.name
             );
@@ -1580,31 +1612,70 @@ mod tests {
 
     #[test]
     fn every_flag_a_command_s_help_lists_is_one_the_parser_takes_for_that_command() {
+        let cursor = format!("06{}", "00".repeat(17 + crate::events::TOTALS));
         for c in COMMANDS {
-            let flags: Vec<&str> = c
+            let flags: std::collections::BTreeSet<_> = c
                 .forms
                 .iter()
-                .flat_map(|f| f.iter())
+                .flat_map(|form| form.iter())
                 .flat_map(|w| w.split(|ch: char| ch.is_whitespace() || "[]|()".contains(ch)))
                 .filter(|w| w.starts_with("--"))
                 .collect();
             for flag in flags {
-                let mut args = vec![flag.to_string()];
-                if placeholder(flag).is_some() {
-                    args.push("1".to_string());
+                // Exercise one flag at a time with only its required companions.
+                let mut args = match (c.name, flag) {
+                    ("run", f) if f != "--machine-name" => vec!["--machine-name", "example"],
+                    ("finding", "--reason") => vec!["f0123456789", "seen"],
+                    ("finding", "--days") => {
+                        vec!["f0123456789", "expected", "--reason", "example"]
+                    }
+                    ("finding", "--via" | "--with" | "--journal-seq") => {
+                        vec!["f0123456789", "reopen"]
+                    }
+                    ("finding", _) => vec!["f0123456789"],
+                    ("project", _) => vec!["/invented/project"],
+                    ("program", _) => vec!["example"],
+                    ("vulnerability", _) => vec!["CVE-2026-12345"],
+                    ("owner", "--reason") => vec!["example", "retired"],
+                    ("owner", "--via") => vec!["example", "withdraw"],
+                    ("rules", "--system-root") => vec!["--over-log"],
+                    ("verdict", f) if !matches!(f, "--json" | "--proto") => vec!["--json"],
+                    ("on" | "off", "--home") => vec!["--launchctl", "/invented/launchctl"],
+                    ("on" | "off", "--launchctl") => vec!["--home", "/invented/home"],
+                    ("reset", f) if f != "--refused" => vec!["--refused", "newer_format"],
+                    _ => Vec::new(),
+                };
+                args.push(flag);
+                if let Some(kind) = placeholder(flag) {
+                    args.push(match kind {
+                        "<place>" => &cursor,
+                        "<n>" | "<seconds>" => "17",
+                        "<id>" => "f1123456789",
+                        "<name>" | "<text>" => "example",
+                        "<outcome>" => "newer_format",
+                        "<path>" | "<dir>" | "<file>" => "/invented/argument",
+                        _ if flag == "--via" => "app",
+                        _ => panic!("no example value for {flag} ({kind})"),
+                    });
                 }
                 let parsed = crate::parse_args(
                     Some(c.name),
-                    args.into_iter(),
+                    words(&args).into_iter(),
                     &mut crate::answer::Options::default(),
                     &mut false,
-                );
-                if let Err(e) = parsed {
-                    assert!(
-                        e != format!("unexpected argument: {flag}"),
-                        "immunity {} {flag}: {e}",
-                        c.name
-                    );
+                )
+                .unwrap_or_else(|e| panic!("immunity {} {args:?}: {e}", c.name));
+                match (flag, parsed) {
+                    ("--after", crate::Cmd::Matches(a)) => {
+                        assert_eq!(a.after.as_ref().map(|(s, _)| s), Some(&cursor));
+                    }
+                    ("--limit", crate::Cmd::Matches(a)) => assert_eq!(a.limit, 17),
+                    ("--id", crate::Cmd::Findings(a)) => assert_eq!(a.ids, ["f1123456789"]),
+                    ("--journal-seq", crate::Cmd::Finding(a)) => {
+                        assert_eq!(a.journal_seq, Some(17))
+                    }
+                    ("--over-log", crate::Cmd::Rules(a)) => assert!(a.over_log.is_some()),
+                    _ => {}
                 }
             }
         }

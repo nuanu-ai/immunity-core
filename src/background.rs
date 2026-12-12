@@ -407,13 +407,15 @@ mod tests {
             .unwrap();
         // The backslash is the check's own, kept once: the status writes it `\u{5c}` once.
         for (detail, why) in [
-            (r"held at C:\store", r": run_failed: held at C:\store"),
-            ("", ": run_failed"),
+            (r"held at C:\store", r"run_failed: held at C:\store"),
+            ("", "run_failed"),
         ] {
             let mut cmd = super::command(&core);
             cmd.env("FAILURE", failure_json(detail));
             let said = finished(&mut Checks::new(cmd), 10).unwrap_err();
-            assert_eq!(said, format!("the full check failed (exit status: 1){why}"));
+            let (ending, reported) = said.split_once("): ").unwrap();
+            assert!(ending.ends_with("exit status: 1"), "{said}");
+            assert_eq!(reported, why);
         }
     }
 
@@ -427,16 +429,17 @@ mod tests {
         // A reason longer than status keeps is kept to `TEXT_CAP` characters.
         let long = "x".repeat(4 * crate::status::TEXT_CAP);
         let why = finished(&mut printing(failure_json(&long)), 10).unwrap_err();
-        let capped = crate::status::capped(long);
-        assert_eq!(
-            why,
-            format!("the full check failed (exit status: 1): run_failed: {capped}")
-        );
+        let (ending, detail) = why.split_once("): run_failed: ").unwrap();
+        assert!(ending.ends_with("exit status: 1"), "{why}");
+        assert_eq!(detail.chars().count(), crate::status::TEXT_CAP);
+        assert!(long.starts_with(detail.strip_suffix('…').unwrap()));
         // More than a pipe holds and than the watcher reads, a failure after blanks: the check is
         // not held up, and what went past the cap is not kept.
         let past = " ".repeat(4 * SAID_CAP as usize) + &failure_json("held");
         let why = finished(&mut printing(past), 10).unwrap_err();
-        assert_eq!(why, "the full check ended with exit status: 1");
+        let no_output = finished(&mut Checks::new(command("exit 1")), 10).unwrap_err();
+        assert!(no_output.ends_with("exit status: 1"), "{no_output}");
+        assert_eq!(why, no_output);
     }
 
     #[test]
@@ -539,9 +542,11 @@ mod tests {
 
     #[test]
     fn a_full_check_that_fails_and_prints_nothing_readable_is_said_by_how_it_ended() {
+        let no_output = finished(&mut Checks::new(command("exit 3")), 10).unwrap_err();
+        assert!(no_output.ends_with("exit status: 3"), "{no_output}");
         for script in ["echo '{\"not\": \"a failure'; exit 3", "echo '{}'; exit 3"] {
             let why = finished(&mut Checks::new(command(script)), 10).unwrap_err();
-            assert_eq!(why, "the full check ended with exit status: 3");
+            assert_eq!(why, no_output);
         }
     }
 

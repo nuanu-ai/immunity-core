@@ -2822,8 +2822,8 @@ fn a_failed_reading_or_sample_is_not_watched_live_with_its_reason_until_the_next
     mac.run();
     let mut cmd = mac.watch_cmd();
     cmd.args(["--sample-every", "1"]);
-    let mut w = Watcher::start(cmd);
-    w.next("watching");
+    // A read alone does not mean the evaluator has caught up with the log.
+    let mut w = Watcher::start(cmd).ready(&mac);
     mac.put(".zprofile", "first\n");
     w.until("read", |v| count(v, "new") == 1);
     mac.view_if_stale();

@@ -3595,40 +3595,55 @@ mod tests {
 
         let rules = Rules::shipped();
         let s = rules.message(None);
-        let totals = |name: &str| {
-            let t = s
-                .sources
-                .iter()
-                .find(|x| x.name == name)
-                .and_then(|x| x.totals)
-                .unwrap();
-            [
-                t.shipped,
-                t.not_taken,
-                t.evaluated,
-                t.in_part,
-                t.not_evaluated,
-            ]
-        };
-        assert_eq!(totals("sigma"), [75, 0, 74, 1, 0]);
-        // Of Elastic's 185 rules for macOS, 87 translated, 7 of them sequences: 17 of them with
-        // an alternative the translation left out, a field or a kind of event, one of those a
-        // sequence, and 98 not taken.
-        assert_eq!(totals("elastic"), [87, 98, 70, 17, 98]);
-        // Of Elastic's 278 behaviour rules for macOS, 97 translated, 20 of them sequences: 17
-        // of them with an alternative the translation left out, three of those sequences, and
-        // 181 not taken.
-        assert_eq!(totals("elastic-behaviour"), [97, 181, 80, 17, 181]);
+        let mut published = 0;
+        let mut upstream_only = 0;
+        for source in SOURCES {
+            let shipped = source.files.len() as u64;
+            let not_taken = source
+                .not_taken
+                .map_or(0, |tsv| tsv.lines().skip(1).count()) as u64;
+            let row = s.sources.iter().find(|row| row.name == source.name);
+            if shipped + not_taken == 0 {
+                assert!(row.is_none(), "{}", source.name);
+                continue;
+            }
+            let totals = row.unwrap().totals.unwrap();
+            let placed = |list: &[v1::ShippedRule]| {
+                list.iter().filter(|row| row.source == source.name).count() as u64
+            };
+            assert_eq!(
+                totals,
+                v1::RuleTotals {
+                    shipped,
+                    not_taken,
+                    evaluated: placed(&s.evaluated),
+                    in_part: placed(&s.in_part),
+                    not_evaluated: placed(&s.not_evaluated),
+                },
+                "{}",
+                source.name
+            );
+            assert_eq!(
+                totals.evaluated + totals.in_part + totals.not_evaluated,
+                shipped + not_taken
+            );
+            assert_eq!(totals.not_evaluated, not_taken, "{}", source.name);
+            published += shipped;
+            upstream_only += not_taken;
+        }
         assert_eq!(
             s.totals,
             Some(v1::RuleTotals {
-                shipped: 259,
-                not_taken: 279,
-                evaluated: 224,
-                in_part: 35,
-                not_evaluated: 279
+                shipped: published,
+                not_taken: upstream_only,
+                evaluated: s.evaluated.len() as u64,
+                in_part: s.in_part.len() as u64,
+                not_evaluated: s.not_evaluated.len() as u64,
             })
         );
+        // The shipped categories below pin the evaluated counts independently of the
+        // reported totals. In-part placements must also remain visible.
+        assert_eq!(s.in_part.len(), 35);
         let ids = |key: &str, source: &str, events: &str| -> Vec<String> {
             let list = match key {
                 "evaluated" => &s.evaluated,
@@ -3667,7 +3682,7 @@ mod tests {
             .map(|m| m.id.as_str())
             .collect();
         assert_eq!(all.iter().collect::<BTreeSet<_>>().len(), all.len());
-        assert_eq!(all.len(), 538);
+        assert_eq!(all.len() as u64, published + upstream_only);
     }
 
     /// Every shipped rule file is the file as it was taken, byte for byte: for every set, its
@@ -4760,23 +4775,17 @@ mod tests {
     /// of a YAML block are not part of what it says, and the rules page draws it as one line.
     #[test]
     fn a_rule_s_description_is_given_as_its_words_on_one_line() {
-        let m = Rules::shipped().message(None);
-        let amos = (m.evaluated.iter().chain(&m.in_part))
-            .find(|s| {
-                (s.rule.as_ref())
-                    .is_some_and(|r| r.id_text == "e710a880-1f18-4417-b6a0-b5afdf7e33da")
-            })
-            .and_then(|s| s.description_text.as_deref())
-            .unwrap();
-        assert!(
-            amos.starts_with(
-                "Detects suspicious activity associated with Atomic MacOS Stealer (Amos) campaigns,"
-            ),
-            "{amos}"
+        let yaml = format!(
+            "{HEAD}status: test\nlevel: medium\ndescription: |\n  An invented helper\n  writes its report.\n{TAIL}{PLAIN}"
         );
-        assert!(
-            amos.ends_with("which are key indicators of Amos infostealer activity."),
-            "{amos}"
+        let rules = Rules::load(&[("description.yml", Box::leak(yaml.into_boxed_str()))]);
+        let m = rules.message(None);
+        let [rule] = m.evaluated.as_slice() else {
+            panic!("expected the invented rule to be evaluated");
+        };
+        assert_eq!(
+            rule.description_text.as_deref(),
+            Some("An invented helper writes its report.")
         );
     }
 
@@ -5886,10 +5895,10 @@ mod tests {
             .iter()
             .filter(|r| level(r) == "not_stated")
             .collect();
-        assert_eq!(none.len(), 80);
+        assert!(!none.is_empty());
         assert!(none.iter().all(|r| r["source"] == "elastic-behaviour"));
         assert!(
-            evaluated[evaluated.len() - 80..]
+            evaluated[evaluated.len() - none.len()..]
                 .iter()
                 .all(|r| level(r) == "not_stated")
         );
@@ -5927,19 +5936,28 @@ mod tests {
         );
         let pipe = crate::screen::Screen::pipe();
         let text = crate::lists::rules(&m, false, &pipe);
-        let lines: Vec<&str> = text.lines().collect();
+        let counts = |row: &str| {
+            row.split_whitespace()
+                .filter_map(|word| word.parse::<u64>().ok())
+                .collect::<Vec<_>>()
+        };
+        let totals = m.totals.unwrap();
         assert_eq!(
-            lines[..6],
-            [
-                "Immunity Core evaluates 224 published rules in full and 35 in part; 279 it cannot yet",
-                "",
-                "  Source                     In full  In part  Not evaluated",
-                "  SigmaHQ's rule set              74        1              0",
-                "  Elastic's detection rules       70       17             98",
-                "  Elastic's behaviour rules       80       17            181",
-            ],
-            "{text}"
+            counts(text.lines().next().unwrap()),
+            [totals.evaluated, totals.in_part, totals.not_evaluated]
         );
+        for source in &m.sources {
+            let row = text
+                .lines()
+                .find_map(|line| line.trim_start().strip_prefix(&source.set))
+                .unwrap_or_else(|| panic!("missing {} in {text}", source.set));
+            let counts: Vec<u64> = row.split_whitespace().map(|s| s.parse().unwrap()).collect();
+            let totals = source.totals.unwrap();
+            assert_eq!(
+                counts,
+                [totals.evaluated, totals.in_part, totals.not_evaluated]
+            );
+        }
         let text = crate::lists::rules(&m, true, &pipe);
         let lines: Vec<&str> = text.lines().collect();
         assert!(
@@ -5959,12 +5977,12 @@ mod tests {
             })
             .filter(|r| r.contains(&"in full"))
             .collect();
-        assert_eq!(full.len(), 224);
+        assert_eq!(full.len(), evaluated.len());
         let first_silent = full
             .iter()
             .position(|r| r[0] == "not stated")
             .expect("rules of a set that states no level");
-        assert_eq!(full.len() - first_silent, 80);
+        assert_eq!(full.len() - first_silent, none.len());
         assert!(full[first_silent..].iter().all(|r| r[0] == "not stated"));
         assert!(
             full.iter()

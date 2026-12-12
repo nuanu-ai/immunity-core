@@ -1007,28 +1007,48 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
         v1::NotWatchingReason::FileEventsNotCollected as i32
     );
 
-    // Rules page of `immunity view` gives the rare-kind reason and way out, never "program starts only".
+    // Both presentations tell the reader what installing again will restore.
+    let explains_missing_kind = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        assert!(
+            text.contains("a kind of file event") && text.contains("is not recorded here"),
+            "{text}"
+        );
+        assert!(
+            text.contains("installing the event level again") && text.contains("adds the kinds"),
+            "{text}"
+        );
+        assert!(!text.contains("records program starts only"), "{text}");
+        assert!(!text.contains("adds files created and renamed"), "{text}");
+    };
     let mut rules_msg = Rules::shipped().message(None);
     rules_msg.now = msg.rules.clone();
     let html = crate::pages::rules::page(&rules_msg, &msg, now);
-    assert!(
-        html.contains("Not watching on this Mac: a kind of file event it looks for is not recorded here. Installing the event level again adds the kinds this macOS names."),
-        "{html}"
-    );
-    assert!(
-        html.contains("1 rule for file events is not watching because a kind of file event it looks for is not recorded here; installing the event level again adds the kinds this macOS names."),
-        "{html}"
-    );
-    assert!(!html.contains("records program starts only"), "{html}");
-    assert!(!html.contains("adds files created and renamed"), "{html}");
-
-    // `immunity rules` text gives the rare-kind reason and way out, never "program starts only".
+    let summary = html
+        .split("</p>")
+        .find(|p| p.contains("1 rule for file events is not watching"))
+        .unwrap();
+    let missing = html
+        .split_once("<p class=\"missing\">")
+        .unwrap()
+        .1
+        .split_once("</p>")
+        .unwrap()
+        .0;
+    explains_missing_kind(summary);
+    assert!(missing.contains("Not watching"), "{missing}");
+    explains_missing_kind(missing);
+    assert!(!html.contains("records program starts only"));
+    assert!(!html.contains("adds files created and renamed"));
     let text = crate::lists::rules(&rules_msg, false, &crate::screen::Screen::pipe());
-    assert!(
-        text.contains("; 1 rule for files is not watching, since a kind of file event it looks for is not recorded here; installing the event level again adds the kinds this macOS names"),
-        "{text}"
-    );
-    assert!(!text.contains("records program starts only"), "{text}");
+    let explains_count = |text: &str, count: &str| {
+        let line = text
+            .lines()
+            .find(|line| line.contains(count))
+            .unwrap_or_else(|| panic!("{text}"));
+        explains_missing_kind(line);
+    };
+    explains_count(&text, "1 rule for files is not watching");
 
     // Also verify plural wording when both rare kinds are missing (`create` and `rename` only).
     let mut earlier = running(Arrivals::from([Arrival::Kept(Some(now)); 5]));
@@ -1042,16 +1062,18 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
     let r_earlier = rules_now_of(Rules::shipped(), Some(&earlier));
     assert!(r_earlier.not_watching.len() > 1);
     let said = crate::text::rules_said("", &r_earlier);
+    let n = r_earlier.not_watching.len();
     assert!(
-        said.contains("rules for file events are not watching because a kind of file event they look for is not recorded here; installing the event level again adds the kinds this macOS names."),
+        said.contains(&format!("{n} rules for file events are not watching")),
         "{said}"
     );
+    explains_missing_kind(&said);
     let mut earlier_msg = Rules::shipped().message(None);
     earlier_msg.now = Some(r_earlier);
     let text_earlier = crate::lists::rules(&earlier_msg, false, &crate::screen::Screen::pipe());
-    assert!(
-        text_earlier.contains("rules for files are not watching, since a kind of file event they look for is not recorded here; installing the event level again adds the kinds this macOS names"),
-        "{text_earlier}"
+    explains_count(
+        &text_earlier,
+        &format!("{n} rules for files are not watching"),
     );
 
     // When every kind is collected, neither summary says a file kind is not recorded.

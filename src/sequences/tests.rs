@@ -420,6 +420,7 @@ fn a_pid_reused_with_another_start_time_is_another_process() {
 fn the_two_sides_of_a_segment_cut_never_join() {
     let rules = invented(&[rule_file("cut", &["a", "b"], &["host.id"], "9s")]);
     let (a, b) = (start(5, 1_000, &["a"], "k"), start(6, 2_000, &["b"], "k"));
+    assert_eq!(Feed::new(rules).all(&[a.line(), b.line()]), [vec![0, 1]]);
     let mut feed = Feed::new(rules);
     feed.line(0, &a.line(), None);
     feed.run = 2;
@@ -712,16 +713,26 @@ fn a_gap_in_the_numbering_of_file_events_opens_a_shadow_and_the_next_number_does
 }
 
 #[test]
-fn a_pending_sequence_holds_places_hashes_and_times_and_never_an_argument() {
+fn a_pending_sequence_keeps_its_first_time_and_places_and_does_not_print_arguments() {
     let rules = invented(&[rule_file("held", &["a", "b", "c"], &["host.id"], "9s")]);
     let mut feed = Feed::new(rules);
     let mut a = start(1, 1_000, &["a"], "k");
     a.args.push("--token=invented-secret".into());
     let mut b = start(2, 2_000, &["b"], "k");
     b.args.push("--token=invented-secret".into());
-    feed.all(&[a.line(), b.line()]);
-    let (pending, places) = feed.state.held();
-    assert_eq!((pending, places.len()), (1, 2));
+    assert!(feed.all(&[a.line(), b.line()]).is_empty());
+    assert_eq!(feed.state.pending.len(), 1);
+    let Pending { first, places } = feed.state.pending.values().next().unwrap();
+    assert_eq!(*first, nanos(&at(a.ms)).unwrap() / 1_000_000);
+    assert_eq!(
+        places.as_slice(),
+        [0, 1].map(|offset| Place {
+            file: "f".into(),
+            inode: 1,
+            offset,
+            line: "h".into(),
+        })
+    );
     assert!(!format!("{:?}", feed.state).contains("invented-secret"));
 }
 

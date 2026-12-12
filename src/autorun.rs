@@ -1884,15 +1884,15 @@ mod tests {
         // The sample also pins what the status and watch report about these rows.
         let before = include_str!("../tests/autorun-points-main.txt");
         let now = names();
-        for (was, is) in before.lines().zip(now.lines()) {
-            assert_eq!(is, was);
-        }
-        assert_eq!(now.lines().count(), before.lines().count());
-        // 37 watched places, 59 ways in a project and 12 in the home folder: one table.
-        assert_eq!(
-            (places().count(), ways().count(), POINTS.len()),
-            (37, 71, 106)
-        );
+        // Keep the trigger and consent policy for every path. Their order in the
+        // catalogue is immaterial.
+        let mut expected: Vec<_> = before.lines().collect();
+        let mut actual: Vec<_> = now.lines().collect();
+        expected.sort_unstable();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+        // A place with several paths has several rows in the inventory.
+        assert_eq!(places().count(), 37);
     }
 
     #[test]

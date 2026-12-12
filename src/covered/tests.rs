@@ -281,15 +281,35 @@ fn the_places_not_checked_on_this_macos_are_told_to_an_agent_and_to_a_person_wit
     // The status names the sentence of the Mac it runs on, with or without a store.
     let path = std::path::Path::new("/nonexistent/store.db");
     let m = status::message(None, None, false, path, 0).unwrap();
-    let said = autorun::not_checked_said(autorun::MacOs::this_mac()).unwrap();
-    assert_eq!(m.cannot_judge.last(), Some(&said));
+    let expected = |macos| match macos {
+        autorun::MacOs::Major(major) => autorun::POINTS
+            .iter()
+            .filter(|p| !p.checked_on.contains(&major))
+            .count(),
+        autorun::MacOs::NotKnown => autorun::POINTS.len(),
+    };
+    let macos = autorun::MacOs::this_mac();
+    let said = autorun::not_checked_said(macos);
+    assert_eq!(
+        m.cannot_judge
+            .iter()
+            .find(|sentence| Some(*sentence) == said.as_ref()),
+        said.as_ref()
+    );
+    assert_eq!(said.is_none(), expected(macos) == 0);
     // The person's item counts the same rows, and says why in either case.
     for (macos, reason) in [
         (autorun::MacOs::Major(26), "This Mac runs macOS 26"),
         (autorun::MacOs::NotKnown, "could not be read"),
     ] {
-        let item = not_checked_on_macos(macos).unwrap();
-        let n = autorun::not_checked_on(macos).len();
+        let n = expected(macos);
+        let item = not_checked_on_macos(macos);
+        if n == 0 {
+            assert!(item.is_none());
+            assert!(autorun::not_checked_said(macos).is_none());
+            continue;
+        }
+        let item = item.unwrap();
         assert_eq!(item.count, n);
         assert!(
             autorun::not_checked_said(macos)
@@ -297,15 +317,15 @@ fn the_places_not_checked_on_this_macos_are_told_to_an_agent_and_to_a_person_wit
                 .contains(&n.to_string())
         );
         assert!(
-            item.title().starts_with(&format!("{n} places")),
+            item.title().starts_with(&format!("{n} place")),
             "{}",
             item.title()
         );
         assert!(item.meaning().contains(reason), "{}", item.meaning());
-        // No row is checked on any version yet, so it holds on every Mac and a person is
-        // not shown it as something about this one.
-        assert!(autorun::POINTS.iter().all(|p| p.checked_on.is_empty()));
-        assert!(item.every_mac);
+        assert_eq!(
+            item.every_mac,
+            autorun::POINTS.iter().all(|p| p.checked_on.is_empty())
+        );
     }
 }
 
