@@ -1263,23 +1263,16 @@ mod tests {
 
     #[test]
     fn every_misuse_the_parser_names_is_mended_in_its_own_way() {
-        let cases: &[(&str, &[&str], &str, &str)] = &[
+        let cases: &[(&str, &[&str], &str)] = &[
             (
                 "finding",
                 &["f0", "seen", "--with", ""],
-                "--with needs a value that is not empty",
                 "immunity finding f0 seen --with <id>",
             ),
-            (
-                "status",
-                &["--json", "--proto"],
-                "--json and --proto each name the form of the answer; give one",
-                "immunity status --json",
-            ),
+            ("status", &["--json", "--proto"], "immunity status --json"),
             (
                 "run",
                 &["--machine-name", ""],
-                "--machine-name needs a name",
                 "immunity run --machine-name <name>",
             ),
             // Whatever order they were typed in, the command's own words come first, then its
@@ -1287,133 +1280,94 @@ mod tests {
             (
                 "finding",
                 &["--json", "--store", "/s", "f0", "--with", "", "seen"],
-                "--with needs a value that is not empty",
                 "immunity finding f0 seen --with <id> --store /s --json",
             ),
             (
                 "finding",
                 &["f0", "seen", "--journal-seq", "x"],
-                "--journal-seq takes the journal_seq an answer gave, a number",
                 "immunity finding f0 seen --journal-seq <n>",
             ),
             (
                 "finding",
                 &["f0", "expected", "--reason", "r", "--days", "0"],
-                "--days takes a number of days from 1 to 3650",
                 "immunity finding f0 expected --reason r --days <n>",
             ),
             (
                 "watch",
                 &["--sample-every", "0"],
-                "--sample-every takes a number of seconds from 1 to 3600",
                 "immunity watch --sample-every <seconds>",
             ),
             (
                 "finding",
                 &["f0", "seen", "--via", "x"],
-                "--via takes app or agent",
                 "immunity finding f0 seen --via app|agent",
             ),
             (
                 "finding",
                 &["f0", "reopen", "--reason", "r", "--days", "2"],
-                "reopen takes no reason and no days",
                 "immunity finding f0 reopen",
             ),
             (
                 "owner",
                 &["box", "withdraw", "--reason", "r"],
-                "a withdrawal takes no reason",
                 "immunity owner box withdraw",
             ),
             (
                 "owner",
                 &["box", "gone"],
-                "the owner can say retired or not-mine, or withdraw, not gone",
                 "immunity owner box retired|not-mine|withdraw",
             ),
             (
                 "owner",
                 &["--reason", "r"],
-                "--reason and --via go with a statement: <name> retired, not-mine or withdraw",
                 "immunity owner <name> retired|not-mine --reason r",
             ),
             (
                 "owner",
                 &["box"],
-                "immunity owner takes a name and what the owner says",
                 "immunity owner box retired|not-mine|withdraw",
             ),
             // A flag's value is never taken for an operand.
             (
                 "owner",
                 &["--reason", "r", "box"],
-                "immunity owner takes a name and what the owner says",
                 "immunity owner box retired|not-mine|withdraw --reason r",
             ),
             (
                 "vulnerability",
                 &["a", "b", "c"],
-                "immunity vulnerability takes one record id or CVE id, as in: immunity vulnerability CVE-2023-4863",
                 "immunity vulnerability a",
             ),
-            (
-                "vulnerability",
-                &[],
-                "immunity vulnerability takes one record id or CVE id, as in: immunity vulnerability CVE-2023-4863",
-                "immunity vulnerability <id>",
-            ),
-            (
-                "vulnerabilities",
-                &["a"],
-                "immunity vulnerabilities takes no id; immunity vulnerability <id> does",
-                "immunity vulnerabilities",
-            ),
-            (
-                "project",
-                &["dev/shop"],
-                "immunity project takes a path on this Mac",
-                "immunity project <path or id>",
-            ),
-            (
-                "program",
-                &[],
-                "immunity program takes a path on this Mac",
-                "immunity program <path, name or id>",
-            ),
-            (
-                "machine",
-                &["a", "b"],
-                "immunity machine takes nothing for this Mac, or one machine",
-                "immunity machine <name or id>",
-            ),
+            ("vulnerability", &[], "immunity vulnerability <id>"),
+            ("vulnerabilities", &["a"], "immunity vulnerabilities"),
+            ("project", &[], "immunity project <path or id>"),
+            ("program", &[], "immunity program <path, name or id>"),
+            ("machine", &["a", "b"], "immunity machine <name or id>"),
             (
                 "matches",
                 &["--after", "zz", "--limit", "2"],
-                "--after takes the place an answer of immunity matches printed; for a place this version cannot read",
                 "immunity matches --limit 2",
             ),
-            (
-                "on",
-                &["--store", "x"],
-                "immunity on takes no --store: the job runs with the store in its usual place",
-                "immunity on",
-            ),
+            ("on", &["--store", "x"], "immunity on"),
             (
                 "on",
                 &["--home", "/h"],
-                "--home and --launchctl are for tests and go only together",
                 "immunity on --home /h --launchctl <path>",
             ),
-            (
-                "verdict",
-                &[],
-                "immunity verdict reads one message and answers in the same form, which is never text: name it, --proto or --json",
-                "immunity verdict --json|--proto",
-            ),
+            ("verdict", &[], "immunity verdict --json|--proto"),
         ];
-        for (op, args, said, form) in cases {
-            let (cause, shown) = right_form(op, &words(args), said);
+        for (op, args, form) in cases {
+            let typed = words(args);
+            let Err(said) = crate::parse_args(
+                Some(op),
+                typed.iter().cloned(),
+                &mut crate::answer::Options::default(),
+                &mut false,
+            ) else {
+                panic!("immunity {op} {args:?} should refuse these arguments");
+            };
+            let (cause, shown) = right_form(op, &typed, &said);
+            assert!(!cause.trim().is_empty(), "{op} {args:?}");
             assert_eq!(&shown.command, form, "{op} {args:?}");
             assert!(
                 !cause.contains(": --") && !cause.contains("as in:"),

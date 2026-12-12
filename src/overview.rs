@@ -4471,14 +4471,21 @@ pub(crate) mod tests {
             lines[2],
             "            urgent   immunity finding f0000000007"
         );
-        assert_eq!(lines[3], "  medium    Short title of rule.0");
-        assert_eq!(lines[4], "            2 findings   immunity findings");
-        assert_eq!(
-            lines[6],
-            "            3 findings, 1 urgent   immunity findings"
-        );
-        assert_eq!(lines[19], "  medium    Short title of rule.8");
-        assert_eq!(lines[20], "            10 findings   immunity findings");
+        for (i, [title, detail]) in lines[3..21].as_chunks::<2>().0.iter().enumerate() {
+            assert!(title.trim_start().starts_with("medium"), "{text}");
+            assert!(
+                title.ends_with(&format!("Short title of rule.{i}")),
+                "{text}"
+            );
+            assert!(
+                detail
+                    .trim_start()
+                    .starts_with(&format!("{} findings", 2 + i)),
+                "{text}"
+            );
+            assert_eq!(detail.contains("1 urgent"), i % 2 == 1, "{text}");
+            assert!(detail.ends_with("immunity findings"), "{text}");
+        }
         assert_eq!(
             lines[21],
             "  Watching live · this Mac and 1,234,567 projects"

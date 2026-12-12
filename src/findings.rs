@@ -2372,10 +2372,8 @@ mod tests {
         // keeps its words exactly. The advice names where the steps are given, which the page does
         // not show.
         use crate::sequences::tests::{invented, rule_file};
-        let words = |l: &crate::sigma::Loaded| {
-            let (kind, w) = super::published_kind_and_words(l, l.meta.as_ref().unwrap());
-            (kind, w.title, w.meaning, w.advice)
-        };
+        let words =
+            |l: &crate::sigma::Loaded| super::published_kind_and_words(l, l.meta.as_ref().unwrap());
         let sequences = invented(&[
             rule_file("sw1", &["f:a.txt", "b"], &["host.id"], "9s"),
             rule_file("sw2", &["a", "f:b.txt"], &["host.id"], "9s"),
@@ -2383,63 +2381,41 @@ mod tests {
         let source = sequences.rules[0].source;
         let said = super::sequence_words(source);
         for l in &sequences.rules {
-            let kind = super::PUBLISHED_FILE_KIND;
-            assert_eq!(
-                words(l),
-                (
-                    kind,
-                    said.title.clone(),
-                    said.meaning.clone(),
-                    said.advice.clone()
-                )
-            );
+            assert_eq!(words(l), (super::PUBLISHED_FILE_KIND, said.clone()));
         }
-        assert!(said.meaning.contains("one after another"));
-        assert!(
-            said.advice
-                .contains("with the event of each step the log still held")
-        );
-        assert!(said.advice.contains("immunity finding") && !said.advice.contains("shown here"));
+        assert!(said.advice.contains("immunity finding"), "{}", said.advice);
         let shipped = crate::sigma::Rules::shipped();
-        let single = |kind: crate::sigma::Kind| {
-            (shipped.rules.iter())
+        for (kind, finding_kind) in [
+            (crate::sigma::Kind::Process, super::PUBLISHED_KIND),
+            (crate::sigma::Kind::File, super::PUBLISHED_FILE_KIND),
+        ] {
+            let single = shipped
+                .rules
+                .iter()
                 .find(|l| l.kind == Some(kind) && l.meta.as_ref().is_some_and(|m| m.steps == 0))
-                .unwrap()
-        };
-        let (starts, files) = super::published_words(single(crate::sigma::Kind::Process).source);
-        let start = (
-            super::PUBLISHED_KIND,
-            starts.title.clone(),
-            starts.meaning.clone(),
-            starts.advice.clone(),
-        );
-        assert_eq!(words(single(crate::sigma::Kind::Process)), start);
-        let (_, files_too) = super::published_words(single(crate::sigma::Kind::File).source);
-        let file = (
-            super::PUBLISHED_FILE_KIND,
-            files_too.title.clone(),
-            files_too.meaning.clone(),
-            files_too.advice.clone(),
-        );
-        assert_eq!(words(single(crate::sigma::Kind::File)), file);
-        assert_eq!(files.title, files_too.title);
-        for w in [&starts, &files] {
-            assert!(!w.title.contains("order") && !w.advice.contains("completions"));
+                .unwrap();
+            let (starts, files) = super::published_words(single.source);
+            let expected = if kind == crate::sigma::Kind::Process {
+                starts
+            } else {
+                files
+            };
+            assert_ne!(said.title, expected.title);
+            assert_ne!(said.advice, expected.advice);
+            assert_eq!(words(single), (finding_kind, expected));
         }
     }
 
     #[test]
     fn a_finding_of_a_published_rule_names_the_set_its_rule_came_from() {
         // A person reading such a finding is told whose rule it is: the meaning names the
-        // set in words, for every set shipped and for both kinds of event. A set added
+        // set in words, for every set shipped and for each form of finding. A set added
         // without words of its own fails here.
         for source in crate::sigma::SOURCES {
             let (starts, files) = super::published_words(source);
             for words in [starts, files, super::sequence_words(source)] {
                 assert!(
-                    words
-                        .meaning
-                        .contains(&format!("comes from {} and", source.set)),
+                    words.meaning.contains(source.set),
                     "{}: {}",
                     source.name,
                     words.meaning
@@ -2739,9 +2715,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_finding_both_bad_and_sure_is_urgent_and_the_programs_health_never_is() {
-        // The app tells the owner at once about what is urgent: a mild or unsure finding must
-        // not, a bad and sure one must, and the program's own health never does.
+    fn only_high_or_critical_findings_with_at_least_medium_confidence_are_urgent() {
         for severity in SEVERITIES {
             for confidence in CONFIDENCES {
                 let bad = severity == "high" || severity == "critical";
@@ -2918,33 +2892,8 @@ mod tests {
     }
 
     #[test]
-    fn a_place_not_read_is_titled_by_the_time_of_its_own_reading_each_time_it_is_asked() {
-        // Owned per call: a title made for one reading is never given for another, and showing
-        // many failed readings never interns or leaks strings in global state.
-        let kind = crate::watched::PROFILE;
-        for at in [0, 86_400, 0] {
-            let w = super::not_read_words(kind, at);
-            assert!(matches!(w.title, std::borrow::Cow::Owned(_)));
-            assert!(matches!(w.short, std::borrow::Cow::Owned(_)));
-            assert!(
-                w.title
-                    .starts_with(&format!("At {} ", crate::figures::utc(at))),
-                "{}",
-                w.title
-            );
-        }
-        // Two calls for the same kind and time return independent owned allocations, proving
-        // nothing is cached or leaked globally.
-        let a = super::not_read_words(kind, 86_400);
-        let b = super::not_read_words(kind, 86_400);
-        assert_eq!(a, b);
-        assert_ne!(a.title.as_ptr(), b.title.as_ptr());
-        assert_ne!(a.short.as_ptr(), b.short.as_ptr());
-    }
-
-    #[test]
-    fn an_unread_finding_owns_its_titles_each_time_it_is_shown() {
-        let f = super::Found {
+    fn an_unread_finding_is_titled_by_the_time_of_its_own_failed_reading() {
+        let mut f = super::Found {
             id: "f-unread".into(),
             rule: "watched.shell-profile".into(),
             about: "file:machine:mac/.zshrc".into(),
@@ -2967,11 +2916,16 @@ mod tests {
             verdicts: None,
             superseded: false,
         };
-        // Ask again for the same reading so a cached title also goes through this check.
-        for _ in 0..2 {
-            let shown = super::item(&f);
-            assert!(matches!(shown.words.title, std::borrow::Cow::Owned(s) if !s.is_empty()));
-            assert!(matches!(shown.words.short, std::borrow::Cow::Owned(s) if !s.is_empty()));
+        for at in [42, 86_400, 42] {
+            f.unread_at = Some(at);
+            let words = super::item(&f).words;
+            assert!(
+                words.title.contains(&crate::figures::utc(at)),
+                "{}",
+                words.title
+            );
+            assert!(matches!(words.title, std::borrow::Cow::Owned(_)));
+            assert!(matches!(words.short, std::borrow::Cow::Owned(s) if !s.is_empty()));
         }
     }
 

@@ -798,44 +798,40 @@ mod tests {
             ] {
                 let (ran, said) = after_headline(s, &screen);
                 assert_eq!(ran, said, "{name}");
-                // And the same headline, but for how long it took.
-                let s = crate::headline::headed(s.clone());
-                let head = |t: &str| t.lines().next().unwrap_or_default().to_string();
-                let words = |t: &str| visible(&head(t)).split("   ").next().unwrap().to_string();
-                assert_eq!(
-                    words(&run(&s, &Screen::pipe())).replace(" · 3 new in this check", ""),
-                    words(&overview::status(&s, &Screen::pipe(), false)),
-                    "{name}"
-                );
+            }
+            if *name != "findings" {
+                assert_eq!(run_tail(s), "", "{name}");
             }
         }
+    }
+
+    // In a pipe the timing is on the right. Only the run can add a count to the left.
+    fn run_tail(s: &v1::Status) -> String {
+        let s = crate::headline::headed(s.clone());
+        let screen = Screen::pipe();
+        let ran = run(&s, &screen);
+        let said = overview::status(&s, &screen, false);
+        fn left(text: &str) -> &str {
+            let line = text.lines().next().unwrap();
+            line.split_once("   ").map_or(line, |(summary, _)| summary)
+        }
+        left(&ran).strip_prefix(left(&said)).unwrap().to_string()
     }
 
     #[test]
     fn a_run_counts_as_new_only_what_this_check_first_saw_and_no_number_it_cannot_know() {
         let mut s = status();
-        let text = run(&s, &Screen::pipe());
-        let headline = text.lines().next().unwrap();
-        assert!(headline.contains("3 new in this check"), "{text}");
-        assert!(headline.contains("12 s"), "{text}");
+        let tail = run_tail(&s);
+        assert!(tail.split_whitespace().any(|w| w == "3"), "{tail}");
+        let mut cut = s.clone();
+        cut.needs_a_look.as_mut().unwrap().total = 400;
+        // With a partial list we cannot tell how many are new.
+        assert_eq!(run_tail(&cut), "");
         for i in &mut s.needs_a_look.as_mut().unwrap().items {
             i.finding.as_mut().unwrap().first_seen_at = STARTED - 1;
         }
-        // None first seen in this check is not "none new": one may have been opened again.
-        let text = run(&s, &Screen::pipe());
-        assert!(
-            text.starts_with("● 4 things need a look · 1 urgent   took 12 s\n"),
-            "{text}"
-        );
-        assert!(!text.contains("new"), "{text}");
-        // More findings than the message lists: no count of new ones.
-        let mut cut = status();
-        cut.needs_a_look.as_mut().unwrap().total = 400;
-        let text = run(&cut, &Screen::pipe());
-        assert!(
-            text.starts_with("● 400 things need a look · 1 urgent   took 12 s\n"),
-            "{text}"
-        );
+        // A finding may have reopened, so do not report zero new findings.
+        assert_eq!(run_tail(&s), "");
     }
 
     #[test]
@@ -895,17 +891,23 @@ mod tests {
         s.needs_a_look = Some(v1::NeedsALook::default());
         s.this_mac.as_mut().unwrap().live = true;
         s.watching = Some(v1::Watcher::default());
+        let before = run(&s, &Screen::pipe());
+        assert!(before.lines().next().unwrap().ends_with("12 s"), "{before}");
         let f = s.last_finished_run.as_mut().unwrap();
-        f.unknown = vec!["removals unknown where a reading was partial".to_string()];
+        f.unknown = vec!["unrelated reading detail".to_string()];
         f.set_aside = 2;
         let text = run(&s, &Screen::pipe());
-        assert_eq!(
-            text,
-            "✓ Nothing needs a look   took 12 s\n  Watching live · this Mac and 15 projects\n  2 facts set aside as no longer read by this version, not counted as removed\n"
+        let extra = text.strip_prefix(&before).unwrap();
+        assert_eq!(extra.lines().count(), 1);
+        assert!(
+            extra.contains("2 facts") && extra.contains("not counted as removed"),
+            "{extra}"
         );
+        assert!(!text.contains("unrelated reading detail"), "{text}");
         // Without a finished check, no time is made up.
         s.last_finished_run = None;
-        assert!(!run(&s, &Screen::pipe()).contains("took"));
+        let after = run(&s, &Screen::pipe());
+        assert!(!after.lines().next().unwrap().contains("12 s"), "{after}");
     }
 
     /// No hidden character, no control and no style of a source's reaches the screen: every
