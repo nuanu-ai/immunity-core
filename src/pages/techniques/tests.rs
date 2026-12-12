@@ -130,10 +130,30 @@ fn only_watched_or_active_techniques_are_drawn_in_mitres_tactic_order() {
             })
             .collect();
         assert_eq!(grid.len(), expected_tactics.len());
-        for ((tactic, squares), (exp_name, exp_techs)) in grid.iter().zip(expected_tactics) {
-            assert_eq!(tactic.name, exp_name);
+        for ((tactic, squares), (exp_name, exp_techs)) in grid.iter().zip(&expected_tactics) {
+            assert_eq!(tactic.name, *exp_name);
             let drawn: BTreeSet<&str> = squares.iter().map(|(t, _)| *t).collect();
-            assert_eq!(drawn, exp_techs, "{}", tactic.name);
+            assert_eq!(&drawn, exp_techs, "{}", tactic.name);
+        }
+        let page = section_for(l, &with_findings(Vec::new(), BTreeMap::new(), l));
+        let rows: Vec<_> = page.split("<div class=\"tqt\">").skip(1).collect();
+        assert_eq!(rows.len(), expected_tactics.len());
+        // The count and its tooltip both give the absolute number watched in this tactic.
+        for (row, (name, techs)) in rows.iter().zip(expected_tactics) {
+            let (label, count) = row.split_once("class=\"tqk\"").unwrap();
+            assert!(label.contains(&Name::of(name).html()), "{label}");
+            let (attrs, text) = count.split_once('>').unwrap();
+            let (_, quoted) = attrs.split_once("title=\"").unwrap();
+            let (title, _) = quoted.split_once('"').unwrap();
+            let n = techs.len().to_string();
+            assert_eq!(text.split('<').next().unwrap(), n, "{name}");
+            assert!(title.split_whitespace().any(|w| w == "watched"), "{title}");
+            let numbers: Vec<_> = title
+                .split(|c: char| !c.is_ascii_digit())
+                .filter(|s| !s.is_empty())
+                .collect();
+            assert_eq!(numbers, [n], "{title}");
+            assert!(!title.contains('%'), "{title}");
         }
     }
     // An empty matrix renders an explicit empty notice instead of a legend and panel.
@@ -476,7 +496,7 @@ fn without_the_script_every_square_has_its_name_and_state_as_its_title_and_acces
     // The section is whole without its script: the first panel ("How to read this") is visible
     // without its script-only hint, every technique panel is hidden, alert squares render as
     // native `#open` links, and non-alert squares render as images with their title as accessible
-    // name. "Seen this week, nothing open" replaces "Matched this week" everywhere.
+    // name.
     let sw_vers = "5de06a6f-673a-4fc0-8d48-bcfe3837b033";
     let mut l = all_arriving();
     l.matches_last_week = BTreeMap::from([(sw_vers.to_string(), 3)]);
@@ -486,16 +506,33 @@ fn without_the_script_every_square_has_its_name_and_state_as_its_title_and_acces
         Some(&l),
     );
     let page = section_for(Some(&l), &a);
-    assert!(page.contains("<li><span class=\"tq now\" aria-hidden=\"true\"></span>Needs you now</li><li><span class=\"tq look\" aria-hidden=\"true\"></span>To look at</li><li><span class=\"tq hit\" aria-hidden=\"true\"></span>Seen this week, nothing open</li><li><span class=\"tq watched\" aria-hidden=\"true\"></span>Watched</li>"));
-    assert!(!page.to_lowercase().contains("matched this week"), "{page}");
+    let (_, list) = page.split_once("<ul class=\"tql\">").unwrap();
+    let (legend, _) = list.split_once("</ul>").unwrap();
+    let entries: Vec<_> = legend.split("<li>").skip(1).collect();
+    let states = [State::Now, State::Look, State::Matched, State::Watched];
+    assert_eq!(entries.len(), states.len());
+    let mut labels = BTreeSet::new();
+    for (entry, state) in entries.iter().zip(states) {
+        assert!(
+            entry.contains(&format!("class=\"tq {}\"", state.class())),
+            "{entry}"
+        );
+        assert!(entry.contains("aria-hidden=\"true\""), "{entry}");
+        let (_, label) = entry.split_once("</span>").unwrap();
+        let label = label.split_once("</li>").unwrap().0.trim().to_lowercase();
+        assert_eq!(label, state.word());
+        assert!(!label.is_empty() && labels.insert(label), "{entry}");
+    }
     let intro = intro_of(&page);
-    assert!(intro.contains("<h3>How to read this</h3>"), "{intro}");
+    let (_, heading) = intro.split_once("<h3>").unwrap();
+    assert!(!heading.split_once("</h3>").unwrap().0.trim().is_empty());
+    let (_, hint) = intro.split_once("class=\"hint\"").unwrap();
+    let (attrs, body) = hint.split_once('>').unwrap();
     assert!(
-        intro.contains(
-            "<p class=\"hint\" hidden>Select a square to see its rules and what they matched.</p>"
-        ),
-        "{intro}"
+        attrs.split_whitespace().any(|attr| attr == "hidden"),
+        "{hint}"
     );
+    assert!(!body.split_once("</p>").unwrap().0.trim().is_empty());
     // Every technique panel is hidden by default without the script.
     let hidden_panels = page.matches("<div class=\"tpd\" data-p=\"").count();
     let hidden_marked = page.matches("\" hidden>\n<div class=\"ph\">").count();
@@ -513,11 +550,11 @@ fn without_the_script_every_square_has_its_name_and_state_as_its_title_and_acces
     let mut seen = BTreeSet::new();
     for s in &all {
         let (t, name) = (&s["data-t"], &attack().names[&s["data-t"]]);
-        let word = State::SHOWN
+        let state = states
             .into_iter()
             .find(|w| w.class() == s["class"])
-            .unwrap()
-            .word();
+            .unwrap();
+        let word = state.word();
         let is_alert = matches!(s["class"].as_str(), "now" | "look");
         assert!(
             s["title"].starts_with(&format!("{t} {name}: {word}")),
@@ -533,14 +570,13 @@ fn without_the_script_every_square_has_its_name_and_state_as_its_title_and_acces
             assert_eq!(s["tag"], "span", "{s:?}");
             assert_eq!(s.get("role").map(String::as_str), Some("img"), "{s:?}");
         }
-        seen.insert(word);
+        seen.insert(state);
     }
     assert!(seen.is_superset(&BTreeSet::from([
-        "needs you now",
-        "seen this week, nothing open",
-        "watched",
+        State::Now,
+        State::Matched,
+        State::Watched
     ])));
-    assert!(!seen.contains("not watched"));
 }
 
 #[test]

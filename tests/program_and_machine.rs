@@ -226,7 +226,7 @@ fn server(managers: &str, dpkg: &str) -> String {
     format!(
         "##os\nInvented Linux\n##os_release\nID\tubuntu\nVERSION_ID\t24.04\nVERSION_CODENAME\tnoble\n\
          ##kernel\n6.8.0-45-generic\n##kernel_package\nlinux-image-6.8.0-45-generic\n\
-         ##package_managers\n{managers}##reboot_required\nno\n##pve\n##dpkg_with_source\n{dpkg}\
+         ##package_managers\n{managers}##reboot_required\nno\n##dpkg_with_source\n{dpkg}\
          ##snap\n##docker_access\ndocker not installed\n##end\n"
     )
 }

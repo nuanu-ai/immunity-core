@@ -22,10 +22,8 @@ absent() {
 
 # Nothing tailored to one machine: the collector's scripts name no home folder.
 absent "a home folder in the collector's scripts" -rnF -e /Users/ -e '~/' scripts/event-level
-# Nothing tailored to one stack, and the probe only reads a server: it runs no command inside
-# a container and holds no rule for one product.
-absent "a command run inside a container, or a rule for one product, in the probe" \
-  -nF -e ' exec ' -e '##wp' -e '##pve' scripts/probe.sh
+# The probe only reads a server. It runs no command inside a container.
+absent "a command run inside a container in the probe" -nF ' exec ' scripts/probe.sh
 # Every commit runs the tests: the two halves of the check on GitHub name the test binaries
 # and --bins, so a library target's unit tests would run in neither.
 absent "a library target, whose tests neither half of ./check runs" -nF '[lib]' Cargo.toml

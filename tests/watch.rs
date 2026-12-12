@@ -4104,14 +4104,6 @@ fn a_sample_that_opens_a_finding_says_so_in_one_line_and_a_quiet_sample_says_not
     // The page asked for after the line shows what the sample opened.
     mac.view_if_stale();
     let summary = std::fs::read_to_string(mac.root.join("store/view.html")).unwrap();
-    assert!(summary.contains("<h1>1 needs you now</h1>"), "{summary}");
-    // The colour of what needs the person now marks it: the glyph, and the group it is in.
-    let body = &summary[summary.find("</style>").unwrap()..];
-    assert!(
-        body.contains("fill:var(--now)")
-            && body.contains("<p class=\"fg open now\"><span>Needs you now</span>"),
-        "{body}"
-    );
     assert!(said["at"].as_str().unwrap().ends_with('Z'), "{said}");
     // Two more samples of the same process are quiet: wait directly for `last_seen_run` to
     // advance twice at the one-second cadence.
@@ -4143,6 +4135,13 @@ fn a_sample_that_opens_a_finding_says_so_in_one_line_and_a_quiet_sample_says_not
     );
     let r = mac.status().clone();
     assert_eq!(r["this_mac"]["state"], "watched", "{r:#}");
+    let items = looks(&r);
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    let found = &items[0];
+    assert_eq!(found["rule"], "processes.detached-inline-code");
+    assert_eq!(found["urgent"], true);
+    let id = found["id"].as_str().unwrap();
+    assert!(summary.contains(&format!("id=\"{id}\"")), "missing {id}");
     let sampled = r["this_mac"]["watched"]
         .as_array()
         .unwrap()

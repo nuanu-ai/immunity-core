@@ -823,7 +823,6 @@ VERSION_CODENAME\tnoble
 dpkg
 ##reboot_required
 no
-##pve
 ##dpkg_with_source
 ii \tbash\t5.2.21-2ubuntu4\tbash\t5.2.21-2ubuntu4
 ii \topenssl\t3.0.13-0ubuntu3.4\topenssl\t3.0.13-0ubuntu3.4
@@ -840,8 +839,6 @@ wordpress:6.6-php8.2-apache
 ##container_versions
 /shop\tNGINX_VERSION=1.27.1
 /blog\tPHP_VERSION=8.2.24
-##wp
-blog\twp_version=6.6.2
 ##end
 ";
 
@@ -8076,7 +8073,7 @@ fn server(os_release: &str, kernel_package: &str, managers: &str, dpkg: &str) ->
     format!(
         "##taken_at\n1767323045\n##os\nInvented Linux\n##os_release\n{os_release}##kernel\n\
          6.8.0-45-generic\n##kernel_package\n{kernel_package}##package_managers\n{managers}\
-         ##reboot_required\nno\n##pve\n##dpkg_with_source\n{dpkg}##snap\n\
+         ##reboot_required\nno\n##dpkg_with_source\n{dpkg}##snap\n\
          ##docker_access\ndocker not installed\n##end\n"
     )
 }
@@ -8189,14 +8186,21 @@ ii \tlibexpat1\t2.5.0-1+b1\texpat\t2.5.0-1
 ii \tbash\t5.2.21-2ubuntu4\tbash\t5.2.21-2ubuntu4
 ";
     let without = format!("{dpkg}ii \tmawk\t1.3.4.20240123-1build1\t\t\n");
+    let file = server(UBUNTU, "", "dpkg\n", dpkg);
     run_servers(
         &dir,
-        &[
-            ("a", &server(UBUNTU, "", "dpkg\n", dpkg)),
-            ("b", &server(UBUNTU, "", "dpkg\n", &without)),
-        ],
+        &[("a", &file), ("b", &server(UBUNTU, "", "dpkg\n", &without))],
     );
 
+    // Each source reference must point back to that package's row in the probe output.
+    let expected = |package: &str, source: &str| {
+        let line = file
+            .lines()
+            .position(|row| row.split('\t').nth(1) == Some(package))
+            .unwrap()
+            + 1;
+        format!("component:machine:a/deb/{package}|{source}|servers/a.txt:{line}")
+    };
     assert_eq!(
         rows(
             &store,
@@ -8205,9 +8209,9 @@ ii \tbash\t5.2.21-2ubuntu4\tbash\t5.2.21-2ubuntu4
              AND subject LIKE '%machine:a/%' ORDER BY subject"
         ),
         [
-            "component:machine:a/deb/bash|bash 5.2.21-2ubuntu4|servers/a.txt:20",
-            "component:machine:a/deb/libexpat1|expat 2.5.0-1|servers/a.txt:19",
-            "component:machine:a/deb/libssl3t64|openssl 3.0.13-0ubuntu3.4|servers/a.txt:18",
+            expected("bash", "bash 5.2.21-2ubuntu4"),
+            expected("libexpat1", "expat 2.5.0-1"),
+            expected("libssl3t64", "openssl 3.0.13-0ubuntu3.4"),
         ]
     );
     assert_eq!(reading_of(&store, "a", "system package sources"), "full|");
@@ -11364,7 +11368,6 @@ VERSION_CODENAME\tnoble
 dpkg
 ##reboot_required
 no
-##pve
 ##dpkg_with_source
 ii \tbash\t5.2.21-2ubuntu4\t\t
 ii \topenssl\t3.0.13-0ubuntu3.4\t\t
