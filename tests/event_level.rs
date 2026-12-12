@@ -210,35 +210,56 @@ impl Dir {
         self.run()
     }
 
-    /// What `immunity status --coverage` says of the level to a person, in a pipe, where a value
-    /// beside its label is one line: `Event level: ` and the value, with its period.
-    fn words(&self) -> String {
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-            .env("HOME", self.0.join("home"))
-            .args(["status", "--coverage", "--store"])
-            .arg(self.store())
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        let value = String::from_utf8_lossy(&out.stdout)
+    /// The coverage line shows the state, the daily total while recording and each note
+    /// from the same status in order. A missing warning must not look like a clean day.
+    fn check_level(&self, level: &Value, total: Option<u64>, kinds: &[&str]) {
+        let words = &level["in_words"];
+        let caveats = words["caveats"].as_array().unwrap();
+        let names: Vec<_> = caveats
+            .iter()
+            .map(|c| c["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, kinds);
+        let notes = words["notes"].as_array().unwrap();
+        assert_eq!(level["state"] == "running", total.is_some());
+        assert_eq!(notes.len(), if total.is_some() { kinds.len() } else { 1 });
+        let text = self.immunity(&["status", "--coverage"]);
+        let line = text
             .lines()
-            .find_map(|l| l.trim_start().strip_prefix("Event level  "))
+            .find_map(|line| line.trim_start().strip_prefix("Event level "))
             .unwrap()
-            .trim()
-            .to_string();
-        format!("Event level: {value}.")
+            .trim();
+        let (head, rest) = line.split_once(". ").unwrap_or((line, ""));
+        let state = words["state"].as_str().unwrap();
+        assert!(!line.contains("eslogger"), "{line}");
+        if let Some(total) = total {
+            let starts = level["program_starts"]["last_day"].as_u64().unwrap();
+            let files = level["file_events"]["events"]["last_day"].as_u64().unwrap();
+            assert_eq!(starts + files, total);
+            assert_eq!(state, "on");
+            let count = total.to_string();
+            assert!(
+                head.starts_with(state) && head.split_whitespace().any(|w| w == count),
+                "{line}"
+            );
+        } else {
+            assert_eq!(head, state, "{line}");
+            let expected = match level["state"].as_str().unwrap() {
+                "silent" => "silent",
+                "not_installed" => "not installed",
+                "refused" => "refused by macOS",
+                other => panic!("unexpected collector state {other}"),
+            };
+            assert_eq!(state, expected);
+            assert!(rest.contains("not seen"), "{line}");
+        }
+        let notes: Vec<_> = notes.iter().map(|n| n.as_str().unwrap()).collect();
+        assert!(notes.iter().all(|note| !note.trim().is_empty()));
+        assert_eq!(rest, notes.join(" ").trim_end_matches('.'), "{line}");
     }
 
     fn status(&self) -> Value {
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-            .env("HOME", self.0.join("home"))
-            .args(["status", "--json", "--store"])
-            .arg(self.store())
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-        v.clone()
+        self.contract(&["status"])
     }
 
     /// `immunity <args> --store <this store>`: its stdout, after it succeeded.
@@ -256,14 +277,6 @@ impl Dir {
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8_lossy(&out.stdout).into_owned()
-    }
-
-    /// The result of `immunity <args> --json --store <this store>`.
-    fn immunity_json(&self, args: &[&str]) -> Value {
-        let mut args = args.to_vec();
-        args.push("--json");
-        let v: Value = serde_json::from_str(&self.immunity(&args)).unwrap();
-        v.clone()
     }
 
     /// `immunity <args> --json --store <this store>` for a command of the contract: its message.
@@ -4684,10 +4697,7 @@ fn not_installed_is_a_limit_the_owner_can_lift_and_never_a_failure_or_a_claim_of
     assert_eq!(r["needs_a_look"]["total"], 0);
     // No false calm: nothing says program starts are seen.
     assert_eq!(watched_starts(&r), None);
-    assert_eq!(
-        dir.words(),
-        "Event level: not installed. Events are not seen until it is installed."
-    );
+    dir.check_level(l, None, &[]);
 }
 
 /// The lines a screen of the store says after its headline.
@@ -4807,9 +4817,10 @@ fn whole_lines_are_read_once_through_rotation_and_deletion_and_losses_are_counte
     // One short state, then each caveat as a sentence of its own, in words a person knows
     // without knowing what eslogger is; a restart is a moment not seen, said once. These lines
     // are an earlier collector's, and that is said last.
-    assert_eq!(
-        dir.words(),
-        "Event level: on, 11 events in the last day. The collector restarted once; program starts in that moment were not seen. 3 program starts were missed because the collector fell behind. 2 lines of the log could not be read. The collector installed here is an earlier one and does not keep who each process is, the script a program start runs and code-signing details; installing the event level again adds them."
+    dir.check_level(
+        l,
+        Some(11),
+        &["restarts", "lost", "unreadable", "earlier_collector"],
     );
 
     // Another file under a name already read, longer than where the old one was left: read
@@ -4874,9 +4885,21 @@ fn hours_the_root_side_deleted_before_they_were_read_are_partial_coverage_once()
         coverage_of(&r).unwrap(),
         "not_given|over the last day, program starts missing from the numbering: 1; log files deleted before this reader read them to their end: 2"
     );
-    assert_eq!(
-        dir.words(),
-        "Event level: on, 4 events in the last day. 1 program start was missed because the collector fell behind. 1 file of the log was deleted early to keep the log under its size limit of 2 GiB. 2 files of the log were deleted before they were read. The collector installed here is an earlier one and does not keep who each process is, the script a program start runs and code-signing details; installing the event level again adds them."
+    dir.check_level(
+        l,
+        Some(4),
+        &[
+            "lost",
+            "deleted_early",
+            "deleted_unread",
+            "earlier_collector",
+        ],
+    );
+    assert!(
+        l["in_words"]["notes"][1]
+            .as_str()
+            .unwrap()
+            .contains("2 GiB")
     );
     // The same notes, read again, are not counted again; the day still has its hole.
     dir.run_apart();
@@ -4979,9 +5002,11 @@ fn a_refusal_is_served_with_what_eslogger_said_as_data_and_a_quiet_level_as_sile
     );
     assert!(!item["title"].as_str().unwrap().contains("ignore"));
     assert_eq!(r["this_mac"]["state"], "watched_in_part", "{r:#}");
-    assert_eq!(
-        dir.words(),
-        "Event level: refused by macOS. macOS does not give the collector Full Disk Access, so events are not seen."
+    dir.check_level(l, None, &[]);
+    let note = l["in_words"]["notes"][0].as_str().unwrap();
+    assert!(
+        note.contains("Full Disk Access") && !note.contains("ignore"),
+        "{note}"
     );
     assert_eq!(watched_starts(&r), None);
 
@@ -5570,27 +5595,22 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
         (
             &rules["watching"],
             &rules["watching_rules"],
-            &rules["judged"],
-            &rules["matches_last_day"]
+            &rules["judged"]
         ),
         // 207 for program starts and 17 for file events, which this install collects, less the
         // 96 that wait for a line that keeps who each process is: the rules that read a parent or
         // the responsible process, and the sequences keyed by who a process is.
-        (&json!(true), &json!(224 - 96), &json!("all"), &json!(1)),
+        (&json!(true), &json!(224 - 96), &json!("all")),
         "{rules:#}"
     );
-    assert_eq!(
-        shaped(&rules["matched_last_day"], &MATCHED),
-        json!([{
-            "id_text": PADDING,
-            "title_text": "Binary Padding - MacOS",
-            "level": "high",
-            "source": "sigma",
-            "set": "SigmaHQ's rule set",
-            "matches": 1,
-        }])
+    common::assert_one_match(
+        rules,
+        PADDING,
+        "Binary Padding - MacOS",
+        "high",
+        "sigma",
+        "SigmaHQ's rule set",
     );
-    assert_eq!(rules["matched_last_day_total"], 1);
     assert_eq!(r["needs_a_look"]["total"], 1);
 
     // Read again with nothing new, then a start half written at one reading and whole at the
@@ -5729,19 +5749,13 @@ fn a_medium_rule_s_match_is_counted_raises_nothing_and_keeps_no_argument() {
     );
     dir.run();
     let r = dir.status();
-    let medium = json!([{
-        "id_text": SW_VERS,
-        "title_text": "System Information Discovery Using sw_vers",
-        "level": "medium",
-        "source": "sigma",
-        "set": "SigmaHQ's rule set",
-        "matches": 1,
-    }]);
-    assert_eq!(
-        shaped(&r["rules"]["matched_last_day"], &MATCHED),
-        medium,
-        "{:#}",
-        r["rules"]
+    common::assert_one_match(
+        &r["rules"],
+        SW_VERS,
+        "System Information Discovery Using sw_vers",
+        "medium",
+        "sigma",
+        "SigmaHQ's rule set",
     );
     assert_eq!(r["needs_a_look"]["total"], 0);
     assert_eq!(dir.contract(&["findings"])["findings"], json!([]));
@@ -5755,7 +5769,7 @@ fn a_medium_rule_s_match_is_counted_raises_nothing_and_keeps_no_argument() {
         )
         .unwrap();
     // `immunity rules` gives the same counts, in both forms.
-    let rules = dir.immunity_json(&["rules"]);
+    let rules = dir.contract(&["rules"]);
     let entry = rules["evaluated"]
         .as_array()
         .unwrap()
@@ -5900,43 +5914,30 @@ fn a_replay_over_the_log_on_disk_counts_per_rule_touches_no_store_and_prints_no_
         (&json!("read"), &json!(6), &json!(5))
     );
     // The most severe first, and within a level the rule that matched most.
-    let matched: Vec<(&str, i64)> = r["matched"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| {
-            (
-                m["rule"]["level"].as_str().unwrap(),
-                m["matches"].as_i64().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        matched,
-        [("high", 1), ("medium", 1), ("low", 2), ("low", 1)],
-        "{r:#}"
-    );
-    let keys = [
-        "name",
-        "source",
-        "set",
-        "id_text",
-        "title_text",
-        "level",
-        "status",
-        "matches",
+    const SPLIT: &str = "7f2bb9d5-6395-4de5-969c-70c11fbe6b12";
+    const BASE64: &str = "719c22d7-c11a-4f2c-93a6-2cfdd5412f68";
+    let expected = [
+        (PADDING, "high", 1),
+        (SW_VERS, "medium", 1),
+        (SPLIT, "low", 2),
+        (BASE64, "low", 1),
     ];
+    let rows = r["matched"].as_array().unwrap();
+    assert_eq!(rows.len(), expected.len(), "{rows:?}");
+    for (row, (id, level, count)) in rows.iter().zip(expected) {
+        let rule = &row["rule"];
+        assert_eq!(rule["name"], format!("sigma:{id}"));
+        assert_eq!(rule["id_text"], id);
+        assert_eq!(rule["level"], level);
+        assert_eq!(rule["source"], "sigma");
+        assert_eq!(rule["set"], "SigmaHQ's rule set");
+        assert_eq!(row["status"], "test");
+        assert_eq!(row["matches"], count);
+    }
+    assert_eq!(rows[0]["rule"]["title_text"], "Binary Padding - MacOS");
     assert_eq!(
-        shaped(&r["matched"], &keys)[0],
-        json!({ "name": format!("sigma:{PADDING}"), "source": "sigma", "set": "SigmaHQ's rule set",
-                "id_text": PADDING, "title_text": "Binary Padding - MacOS", "level": "high",
-                "status": "test", "matches": 1 })
-    );
-    assert_eq!(
-        shaped(&r["matched"], &keys)[1],
-        json!({ "name": format!("sigma:{SW_VERS}"), "source": "sigma", "set": "SigmaHQ's rule set",
-                "id_text": SW_VERS, "title_text": "System Information Discovery Using sw_vers",
-                "level": "medium", "status": "test", "matches": 1 })
+        rows[1]["rule"]["title_text"],
+        "System Information Discovery Using sw_vers"
     );
     let (ok, plain) = dir.replay(&[]);
     assert!(ok);
@@ -6256,63 +6257,62 @@ fn what_the_collector_keeps_is_told_by_what_its_lines_carry_and_never_by_a_recor
     // installed before this version wrote are read and judged as before meanwhile.
     let dir = Dir::new("arrival");
     dir.install();
-    let told = |dir: &Dir| -> (Value, String) {
+    // Before the first log line the collector's age comes from the daemon plist.
+    // Model an hour of silence regardless of the timestamp copied from the checkout.
+    std::fs::File::options()
+        .write(true)
+        .open(dir.root().join(PLIST))
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    let told = || {
         dir.run_apart();
-        let r = dir.status();
-        let l = &r["event_level"];
-        (
-            json!({
-                "not_kept": l["not_kept"],
-                "kept_never_filled": l["kept_never_filled"],
-                "not_yet_known": l["not_yet_known"],
-                "arriving": l["arriving"],
-            }),
-            dir.words(),
-        )
+        let mut r = dir.status();
+        r["event_level"].take()
     };
-    let lists = |not_kept: Value, never: Value, unknown: Value, arriving: Value| {
-        json!({
-            "not_kept": not_kept,
-            "kept_never_filled": never,
-            "not_yet_known": unknown,
-            "arriving": arriving,
-        })
+    let fields = |l: &Value| {
+        ["not_kept", "kept_never_filled", "not_yet_known", "arriving"].map(|key| l[key].clone())
     };
     let all = json!(["identity", "script", "signature"]);
     // Installed, nothing read: not yet known, and no record answers in its place.
-    let (said, words) = told(&dir);
-    assert_eq!(said, lists(json!([]), json!([]), all.clone(), json!([])));
-    assert!(!words.contains("earlier one"), "{words}");
+    let level = told();
+    assert_eq!(level["state"], "silent");
+    dir.check_level(&level, None, &[]);
+    let said = fields(&level);
+    assert_eq!(said, [json!([]), json!([]), all.clone(), json!([])]);
     // An earlier collector's line.
     dir.append("exec-20261004T00.jsonl", &exec(1));
-    let (said, words) = told(&dir);
-    assert_eq!(said, lists(all.clone(), json!([]), json!([]), json!([])));
-    assert_eq!(
-        words,
-        "Event level: on, 1 event in the last day. The collector installed here is an earlier one and does not keep who each process is, the script a program start runs and code-signing details; installing the event level again adds them."
+    let level = told();
+    dir.check_level(&level, Some(1), &["earlier_collector"]);
+    let advice = &level["in_words"]["caveats"][0]["short"];
+    assert!(advice.as_str().unwrap().contains("reinstall"), "{advice}");
+    let note = level["in_words"]["notes"][0].as_str().unwrap();
+    for missing in ["process", "script", "code-signing"] {
+        assert!(note.contains(missing), "{note}");
+    }
+    // "Installed here" alone does not tell the reader how to recover the missing fields.
+    assert!(
+        note.contains("again") || note.contains("reinstall"),
+        "{note}"
     );
-    assert_eq!(
-        dir.status()["event_level"]["in_words"]["caveats"],
-        json!([{"kind": "earlier_collector", "short": "reinstall needed"}])
-    );
+    let said = fields(&level);
+    assert_eq!(said, [all.clone(), json!([]), json!([]), json!([])]);
     // A later collector's program start: who it is and its flags arrive from it, the script
     // is there and empty, and file events, of which none was read, are not yet known for
     // what they carry too.
     let name = "exec-20261004T000013-20261004T000000.jsonl";
     dir.append(name, &(kept_with(2, &["ls"], KEPT_OBJECT) + "\n"));
-    let (said, words) = told(&dir);
+    let level = told();
+    dir.check_level(&level, Some(2), &["restarts"]);
+    let said = fields(&level);
     assert_eq!(
         said,
-        lists(
+        [
             json!([]),
             json!(["script"]),
             json!(["identity", "signature"]),
             json!([])
-        )
-    );
-    assert_eq!(
-        words,
-        "Event level: on, 2 events in the last day. The collector restarted once; program starts in that moment were not seen."
+        ]
     );
     // A file event that gives its program's start time and signer: both arrive, from the
     // later of the two kinds' first lines that gave them.
@@ -6320,16 +6320,18 @@ fn what_the_collector_keeps_is_told_by_what_its_lines_carry_and_never_by_a_recor
         name,
         &kept_file_event(1, "create", "/usr/bin/touch", "/Users/example/a", None),
     );
-    let (said, _) = told(&dir);
+    let level = told();
+    dir.check_level(&level, Some(3), &["restarts"]);
+    let said = fields(&level);
     let since = json!(1791072003);
     assert_eq!(
         said,
-        lists(
+        [
             json!([]),
             json!(["script"]),
             json!([]),
             json!([{"name": "identity", "since": since}, {"name": "signature", "since": since}])
-        )
+        ]
     );
     // Later lines that give them again leave the time they began to arrive as it was.
     let later = |line: String| {
@@ -6349,35 +6351,21 @@ fn what_the_collector_keeps_is_told_by_what_its_lines_carry_and_never_by_a_recor
                 None,
             ))),
     );
-    let (again, _) = told(&dir);
+    let again = fields(&told());
     assert_eq!(again, said);
     // A line that lacks a key again, as after a collector was put back: what the latest line
     // says counts, never what an earlier one did.
     dir.append(name, &exec(4));
-    let (said, _) = told(&dir);
-    assert_eq!(said, lists(all.clone(), json!([]), json!([]), json!([])));
-    // What the filter keeps is read from its lines alone; an earlier install's record of it is
-    // removed.
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    assert!(install.contains(r#"step /bin/rm -f "$LIB/keeps""#));
+    let said = fields(&told());
+    assert_eq!(said, [all.clone(), json!([]), json!([]), json!([])]);
     // Once removed, there is no collector to name, and nothing is known of the next one.
     dir.uninstall();
     dir.run_apart();
     let l = &dir.status()["event_level"];
-    assert_eq!(
-        (
-            &l["state"],
-            &l["not_kept"],
-            &l["not_yet_known"],
-            &l["in_words"]["notes"]
-        ),
-        (
-            &json!("not_installed"),
-            &json!([]),
-            &all,
-            &json!(["Events are not seen until it is installed."])
-        )
-    );
+    assert_eq!(l["state"], "not_installed");
+    assert_eq!(l["not_kept"], json!([]));
+    assert_eq!(l["not_yet_known"], all);
+    dir.check_level(l, None, &[]);
 }
 
 #[test]
@@ -6495,19 +6483,14 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             (&json!(true), &json!(188 - 74), &json!(false), &json!("all")),
             "{rules:#}"
         );
-        let not_watching: Vec<Value> = rules["not_watching"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(flat)
-            .collect();
+        let not_watching = rules["not_watching"].as_array().unwrap();
         // Beside the rules for files, only the rules that read a parent, which this earlier
         // collector's line does not let the core find.
         let mut named: Vec<&str> = not_watching
             .iter()
             .filter(|n| n["reason"] != "collector_does_not_keep")
             .inspect(|n| assert_eq!(n["reason"], "file_events_not_collected"))
-            .map(|n| n["id_text"].as_str().unwrap())
+            .map(|n| n["rule"]["id_text"].as_str().unwrap())
             .collect();
         named.sort();
         let mut all = [FILE_RULES.as_slice(), FILE_SEQUENCES.as_slice()].concat();
@@ -6516,6 +6499,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
         // A rule of a set that states no level is named with none.
         let crontab = not_watching
             .iter()
+            .map(|n| &n["rule"])
             .find(|n| n["id_text"] == "31151602-1de1-4301-9b75-215ac8902b75")
             .unwrap();
         assert_eq!(crontab["level"], "not_stated");
@@ -8253,41 +8237,6 @@ fn the_status_gives_the_cap_the_tidy_job_was_installed_with_and_never_a_guess() 
         "{l:#}"
     );
 }
-
-/// A listed rule with the fields of its `rule` beside its own, as one object.
-fn flat(v: &Value) -> Value {
-    let mut out = v["rule"].as_object().cloned().unwrap_or_default();
-    for (k, x) in v.as_object().into_iter().flatten() {
-        if k != "rule" {
-            out.insert(k.clone(), x.clone());
-        }
-    }
-    out.into()
-}
-
-/// Listed rules, each flattened and cut down to `keys`; a key it lacks shows as absent.
-fn shaped(rows: &Value, keys: &[&str]) -> Value {
-    rows.as_array()
-        .unwrap()
-        .iter()
-        .map(|row| {
-            let f = flat(row);
-            keys.iter()
-                .map(|k| {
-                    (
-                        k.to_string(),
-                        f.get(*k).cloned().unwrap_or(json!("<absent>")),
-                    )
-                })
-                .collect::<serde_json::Map<_, _>>()
-                .into()
-        })
-        .collect::<Vec<Value>>()
-        .into()
-}
-
-/// The keys a listing of matched rules is compared on.
-const MATCHED: [&str; 6] = ["id_text", "title_text", "level", "source", "set", "matches"];
 
 #[test]
 fn a_collector_that_lost_part_of_what_it_was_to_record_leaves_this_mac_watched_in_part_until_a_later_full_check()

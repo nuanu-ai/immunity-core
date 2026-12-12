@@ -1359,9 +1359,9 @@ mod tests {
             ),
             (
                 "vulnerability",
-                &["a", "b"],
+                &[],
                 "immunity vulnerability takes one record id or CVE id, as in: immunity vulnerability CVE-2023-4863",
-                "immunity vulnerability a",
+                "immunity vulnerability <id>",
             ),
             (
                 "vulnerabilities",

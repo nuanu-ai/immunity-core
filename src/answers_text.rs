@@ -2085,6 +2085,18 @@ mod tests {
 
     #[test]
     fn what_the_store_holds_is_said_in_a_person_s_words() {
+        fn field<'a>(text: &'a str, label: &str) -> Option<&'a str> {
+            let mut values = text.lines().filter_map(|line| {
+                line.trim_start()
+                    .strip_prefix(label)
+                    .filter(|value| value.starts_with(char::is_whitespace))
+                    .map(str::trim)
+            });
+            let value = values.next();
+            assert!(values.next().is_none(), "{text}");
+            value
+        }
+
         let mut k = project("~/dev/shop/web", v1::Presence::Held, true);
         let part = "component:checkout:machine:example-host/dev/shop/npm/@scope/left-pad";
         let file = "file:machine:example-host/dev/shop/.vscode/tasks.json";
@@ -2098,29 +2110,26 @@ mod tests {
             )
         };
         let shop = "checkout:machine:example-host/dev/shop";
+        let task = "task run when the project folder is opened";
         k.facts = vec![
             df(part, "has_version", "1.3.0"),
             df(part, "part_of", shop),
-            df(
-                file,
-                "watched_as",
-                "task run when the project folder is opened",
-            ),
-            df(shop, "located_on", "machine:example-host"),
-            df(shop, "part_of", "machine:example-host"),
-            df(shop, "holds_autorun_point", ".vscode/tasks.json"),
-            df(shop, "has_digest", "sha256:0"),
+            df(file, "watched_as", task),
+            fact(shop, "located_on", "machine:example-host"),
+            fact(shop, "part_of", "machine:example-host"),
+            fact(shop, "holds_autorun_point", ".vscode/tasks.json"),
+            declared_fact(shop, "has_digest", "sha256:0", "dev/shop/README.md"),
         ];
         let text = known(&k, &Screen::pipe());
-        for said in [
-            "Where          ~/dev/shop\n",
-            "On             example-host\n",
-            "Can run code   .vscode/tasks.json\n",
-            "Packages       1: \"@scope/left-pad\" \"1.3.0\"\n",
-            "Files          1: \".vscode/tasks.json\" (task run when the project folder is opened)\n",
-            "Declared in    package-lock.json\n",
+        for (label, value) in [
+            ("Where", "~/dev/shop"),
+            ("On", "example-host"),
+            ("Can run code", ".vscode/tasks.json"),
+            ("Packages", r#"1: "@scope/left-pad" "1.3.0""#),
+            ("Files", &format!(r#"1: ".vscode/tasks.json" ({task})"#)),
+            ("Declared in", "package-lock.json"),
         ] {
-            assert!(text.contains(said), "{said}{text}");
+            assert_eq!(field(&text, label), Some(value), "{text}");
         }
         assert!(!text.contains("sha256"), "{text}");
         // Past the first few, a kind is counted.
@@ -2128,8 +2137,13 @@ mod tests {
             .map(|i| entity(format!("component:{shop}/npm/p{i}"), "component"))
             .collect();
         let text = known(&k, &Screen::pipe());
+        let packages = field(&text, "Packages").unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(packages.split_whitespace().next(), Some("8:"), "{text}");
+        for i in 0..8 {
+            assert_eq!(packages.contains(&format!("\"p{i}\"")), i < 6, "{text}");
+        }
         assert!(
-            text.contains(r#"8: "p0", "p1", "p2", "p3", "p4", "p5" +2"#),
+            packages.split_whitespace().any(|word| word == "+2"),
             "{text}"
         );
         // This Mac, asked with no name, is named by the store's name for it, and a program
@@ -2139,22 +2153,30 @@ mod tests {
         mac.thing = Some(entity("machine:example-host", "machine"));
         mac.same_as = vec![entity("machine:web-1", "machine")];
         let text = known(&mac, &Screen::pipe());
+        let heading = text.lines().next().unwrap_or_default();
         assert!(
-            text.starts_with("This Mac  \"example-host\"   checked "),
+            heading
+                .split_whitespace()
+                .take(4)
+                .eq(["This", "Mac", "\"example-host\"", "checked"]),
             "{text}"
         );
-        assert!(text.contains("Also known as   web-1\n"), "{text}");
-        assert!(!text.contains("Name "), "{text}");
-        let mut app = project(
-            "component:machine:example-host/macos-app/org.example.editor",
-            v1::Presence::Held,
-            true,
-        );
+        assert_eq!(field(&text, "Also known as"), Some("web-1"), "{text}");
+        assert_eq!(field(&text, "Name"), None, "{text}");
+        let program = "component:machine:example-host/macos-app/org.example.editor";
+        let mut app = project(program, v1::Presence::Held, true);
         app.question = v1::Question::Program as i32;
-        app.thing = Some(entity(app.asked_text.clone(), "component"));
+        app.thing = Some(entity(program, "component"));
         let text = known(&app, &Screen::pipe());
-        assert!(text.starts_with("Program  \"component:"), "{text}");
-        assert!(text.contains("Name       org.example.editor\n"), "{text}");
+        let heading = text.lines().next().unwrap_or_default();
+        assert!(
+            heading
+                .split_whitespace()
+                .take(2)
+                .eq(["Program", &format!("\"{program}\"")]),
+            "{text}"
+        );
+        assert_eq!(field(&text, "Name"), Some("org.example.editor"), "{text}");
     }
 
     #[test]
@@ -2642,7 +2664,7 @@ mod tests {
         );
         assert!(text.contains("~/dev/what  npm  cannot be told"), "{text}");
         assert!(
-            text.find("Cannot be told") < text.find("Not affected"),
+            text.find("Cannot be told").unwrap() < text.find("Not affected").unwrap(),
             "{text}"
         );
         // Its style follows the worst answer: yellow while one cannot be told, plain when
@@ -3185,21 +3207,37 @@ mod tests {
 
     #[test]
     fn a_failure_is_red_a_limit_yellow_and_a_level_coloured_as_the_status_colours_it() {
+        const RED: &str = "\u{1b}[31m";
+        const YELLOW: &str = "\u{1b}[33m";
+        const RESET: &str = "\u{1b}[0m";
+
         let screen = Screen::terminal(200, true);
         let mut k = project("~/dev/shop", v1::Presence::Held, true);
-        let mut failed = reading("failed reading", v1::Completeness::Partial, Some("x"));
-        failed.cause = Some(v1::Cause::Failed as i32);
-        let limit = reading("limited reading", v1::Completeness::Partial, Some("y"));
-        k.coverage = vec![failed, limit];
+        let readings = [
+            ("lockfiles", "permission denied", v1::Cause::Failed, RED),
+            (
+                "task files",
+                "unsupported format",
+                v1::Cause::NoReader,
+                YELLOW,
+            ),
+        ];
+        k.coverage = readings
+            .map(|(kind, reason, cause, _)| v1::Coverage {
+                cause: Some(cause as i32),
+                ..reading(kind, v1::Completeness::Partial, Some(reason))
+            })
+            .to_vec();
         let text = known(&k, &screen);
-        assert!(
-            text.contains("\u{1b}[31mfailed reading: in part, \"x\""),
-            "{text}"
-        );
-        assert!(
-            text.contains("\u{1b}[33mlimited reading: in part, \"y\""),
-            "{text}"
-        );
+        for (kind, reason, _, colour) in readings {
+            assert!(
+                text.lines()
+                    .filter_map(|line| line.split_once(colour))
+                    .filter_map(|(_, rest)| rest.split_once(RESET))
+                    .any(|(span, _)| span.starts_with(kind) && span.contains(reason)),
+                "{text:?}"
+            );
+        }
         let item = |label: &str| {
             affected_pkg(
                 "~/dev/shop",
@@ -3209,6 +3247,12 @@ mod tests {
                 pkg_record(format!("ID-{label}"), label, "", None, &[]),
             )
         };
+        let levels = [
+            ("malicious", RED),
+            ("critical", RED),
+            ("high", YELLOW),
+            ("moderate", ""),
+        ];
         let m = v1::Vulnerabilities {
             totals: Some(v1::VulnerabilityTotals {
                 affected_records: 4,
@@ -3216,24 +3260,37 @@ mod tests {
                 ..Default::default()
             }),
             affected: Some(v1::AffectedPackages {
-                items: ["malicious", "critical", "high", "moderate"]
-                    .map(item)
-                    .to_vec(),
+                items: levels.map(|(label, _)| item(label)).to_vec(),
                 total: 4,
             }),
             ..Default::default()
         };
         let text = vulnerabilities(&m, false, &screen);
-        assert!(text.contains("\u{1b}[31mmalicious\u{1b}[0m"), "{text}");
-        assert!(text.contains("\u{1b}[31mcritical\u{1b}[0m"), "{text}");
-        assert!(text.contains("\u{1b}[33mhigh\u{1b}[0m"), "{text}");
-        assert!(text.contains("    moderate "), "{text}");
+        for (label, colour) in levels {
+            let id = format!("ID-{label}");
+            let row = text
+                .lines()
+                .find(|line| line.split_whitespace().any(|word| word == id))
+                .unwrap_or_else(|| panic!("{text}"));
+            let cell = row.split_whitespace().next().unwrap_or_default();
+            let expected = if colour.is_empty() { "" } else { RESET };
+            assert_eq!(cell, format!("{colour}{label}{expected}"), "{row:?}");
+        }
         // What was not read is yellow in the opening counts; a zero is plain.
+        let counts = text
+            .lines()
+            .find(|line| line.contains("not wholly read"))
+            .unwrap_or_else(|| panic!("{text}"));
         assert!(
-            text.contains("\u{1b}[33m1 not wholly read\u{1b}[0m"),
-            "{text}"
+            counts.contains(&format!("{YELLOW}1 not wholly read{RESET}")),
+            "{counts:?}"
         );
-        assert!(text.contains(" · 0 with no lockfile\n"), "{text}");
+        assert!(
+            counts
+                .split('·')
+                .any(|part| part.trim() == "0 with no lockfile"),
+            "{counts:?}"
+        );
     }
 
     #[test]

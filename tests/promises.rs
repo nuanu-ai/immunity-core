@@ -11655,6 +11655,12 @@ fn lists_are_capped_with_their_totals_and_names_and_times_are_stable() {
         (&matched[0]["id_text"], &matched[0]["matches"]),
         (&"invented-rule-69".into(), &70.into())
     );
+    // These invented ids have counts but no rule in the current build.
+    assert!(
+        matched
+            .iter()
+            .all(|row| row.get("rule") == Some(&serde_json::Value::Null))
+    );
     assert_eq!(r["rules"]["matched_last_day_total"], 70);
     assert_eq!(r["rules"]["matches_last_day"], 70 * 71 / 2);
     let changes = r["watched"]["changes"].as_array().unwrap();
