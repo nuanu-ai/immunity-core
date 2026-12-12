@@ -435,7 +435,13 @@ fn journaled(
             Ok(e)
         },
     )?;
-    rows.collect()
+    let entries = rows.collect();
+    // Across all runs the journal must already be in sequence order.
+    #[cfg(test)]
+    if run_id.is_none() {
+        assert_eq!(stmt.get_status(rusqlite::StatementStatus::Sort), 0);
+    }
+    entries
 }
 
 /// Counts things, not assertions: a new component is one addition however many assertions

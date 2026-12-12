@@ -301,12 +301,13 @@ fn beside_not_computed_a_count_or_a_boolean_is_optional_or_in_a_message_of_its_o
     const ALWAYS_KNOWN: [&str; 3] = ["format", "answered_at", "running"];
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let fds = protox::compile(SCHEMA, [root.join("contract")]).expect("the schema compiles");
-    let mut checked = 0;
+    let required = ["Status", "Rules", "Vulnerabilities", "Vulnerability"];
+    let mut seen = std::collections::BTreeSet::new();
     for m in fds.file.iter().flat_map(|f| &f.message_type) {
         if !m.field.iter().any(|f| f.name() == "not_computed") {
             continue;
         }
-        checked += 1;
+        seen.insert(m.name());
         for f in &m.field {
             let scalar = !matches!(
                 f.r#type(),
@@ -322,6 +323,7 @@ fn beside_not_computed_a_count_or_a_boolean_is_optional_or_in_a_message_of_its_o
             }
         }
     }
-    // Status, Rules, Vulnerabilities and Vulnerability name what they could not compute.
-    assert!(checked >= 4, "{checked}");
+    for name in required {
+        assert!(seen.contains(name), "{name} has no not_computed field");
+    }
 }

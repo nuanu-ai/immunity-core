@@ -86,8 +86,7 @@ fn sidecar(path: &Path, end: &str) -> PathBuf {
 fn aside_files(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(folder)
         .unwrap()
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|n| n.contains(".aside-"))
         .collect();
     names.sort();
@@ -156,9 +155,12 @@ fn a_readable_store_and_a_published_older_format_store_are_never_set_aside() {
                 assert!(err.contains("readable"), "{err}");
             }
         }
+        assert_eq!(common::store_bytes(&s.store()), before, "{form}");
+        assert!(
+            aside_files(s.store().parent().unwrap()).is_empty(),
+            "{form}"
+        );
     }
-    assert_eq!(common::store_bytes(&s.store()), before);
-    assert!(aside_files(s.store().parent().unwrap()).is_empty());
 
     // Published older format (format 11): migrates in place and returns store_readable; nothing moved.
     let s11 = Scene::new("reset-format-11");
@@ -175,16 +177,19 @@ fn a_readable_store_and_a_published_older_format_store_are_never_set_aside() {
     assert_eq!(f.errors[0].code, "store_readable");
     assert!(aside_files(s11.store().parent().unwrap()).is_empty());
     // Read `meta` directly with SQLite before any command opens the store again, so this proves
-    // `reset` itself migrated format 11 to format 14.
-    let format: String = Connection::open_with_flags(s11.store(), OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap()
-        .query_row(
-            "SELECT value FROM meta WHERE key = 'format_version'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(format, "14");
+    // `reset` itself migrated format 11 to the current format.
+    let [current, migrated] = [s.store(), s11.store()].map(|path| {
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'format_version'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+    });
+    assert_ne!(current, "11");
+    assert_eq!(migrated, current);
 }
 
 #[test]

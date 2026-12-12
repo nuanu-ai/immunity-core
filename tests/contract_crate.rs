@@ -189,7 +189,7 @@ macro_rules! read_both {
 }
 
 #[test]
-fn a_reader_on_the_crate_alone_reads_every_message_the_core_prints_in_both_forms() {
+fn a_reader_on_the_crate_alone_reads_known_matches_findings_and_finding_in_both_forms() {
     let e = Estate::new("forms");
     tasks(&e, "default");
     e.run();
@@ -205,9 +205,10 @@ fn a_reader_on_the_crate_alone_reads_every_message_the_core_prints_in_both_forms
     ] {
         let known = read_both!(e, v1::Known, args);
         assert_eq!(known.format, major, "{args:?}");
+        if args[0] == "project" {
+            assert!(known.thing.is_some());
+        }
     }
-    let project = read_both!(e, v1::Known, &["project", "~/dev/shop"]);
-    assert!(project.thing.is_some());
 
     let system = e.system();
     let matches = read_both!(
@@ -239,16 +240,14 @@ fn a_reader_on_the_crate_alone_reads_every_message_the_core_prints_in_both_forms
         .iter()
         .map(|f| f.finding.as_ref().unwrap().id.clone())
         .collect();
-    assert!(!ids.is_empty());
-    let mut kinds = Vec::new();
+    let mut kinds = std::collections::HashSet::new();
     for id in &ids {
         let finding = read_both!(e, v1::Finding, &["finding", id]);
         assert_eq!(finding.format, major);
         let body = finding.evidence.and_then(|e| e.body);
-        kinds.push(std::mem::discriminant(&body.expect("evidence of a kind")));
+        kinds.insert(std::mem::discriminant(&body.expect("evidence of a kind")));
     }
     // The run raised findings of more than one kind of evidence, each read through its one-of.
-    kinds.dedup();
     assert!(kinds.len() >= 2, "{ids:?}");
 }
 

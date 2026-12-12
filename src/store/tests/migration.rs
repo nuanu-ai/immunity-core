@@ -627,8 +627,8 @@ fn two_commands_meeting_an_old_store_at_once_migrate_it_once() {
     assert_eq!(migrations(&path).len(), 1);
 }
 
-/// `real_to_12`, failing unless the run lock on the store's folder is held while it runs.
-fn to_12_under_the_lock(tx: &Transaction) -> rusqlite::Result<()> {
+/// Runs a migration step only if the store's folder is already locked.
+fn under_run_lock(tx: &Transaction, step: Step) -> rusqlite::Result<()> {
     let file: String = tx.query_row(
         "SELECT file FROM pragma_database_list WHERE name = 'main'",
         [],
@@ -636,7 +636,7 @@ fn to_12_under_the_lock(tx: &Transaction) -> rusqlite::Result<()> {
     )?;
     let folder = std::fs::File::open(Path::new(&file).parent().unwrap()).unwrap();
     match folder.try_lock() {
-        Err(std::fs::TryLockError::WouldBlock) => real_to_12(tx),
+        Err(std::fs::TryLockError::WouldBlock) => step(tx),
         _ => Err(rusqlite::Error::InvalidQuery),
     }
 }
@@ -646,9 +646,9 @@ fn the_run_lock_is_held_for_the_whole_migration() {
     // A check or a short write of the release before takes the run lock first, so it cannot
     // enter.
     static STEPS: &[(u32, Step)] = &[
-        (11, to_12_under_the_lock),
-        (12, real_to_13),
-        (13, real_to_14),
+        (11, |tx| under_run_lock(tx, real_to_12)),
+        (12, |tx| under_run_lock(tx, real_to_13)),
+        (13, |tx| under_run_lock(tx, real_to_14)),
     ];
     let (_dir, path) = store_11();
     drop(opened(&path, &plan_14(STEPS)).unwrap());
@@ -667,24 +667,29 @@ fn a_read_command_on_a_published_older_store_answers_and_in_a_read_only_folder_s
     assert_eq!((read, format_of(&path).as_str()), (9, "14"));
     // In a folder this process cannot write, nothing is changed and the answer says why.
     let (_dir, path) = store_11();
-    super::wal::shut(&path);
-    let before = as_left(&path);
-    for refused in [
-        read_only(&path, &plan, false).err().unwrap(),
-        read_only(&path, &plan, true).err().unwrap(),
-        lock_run_waiting_with(&path, LOCK_WAIT, &plan)
-            .err()
-            .unwrap(),
-    ] {
+    refused_in_read_only_folder(&path, &plan, 11);
+}
+
+fn refused_in_read_only_folder(path: &Path, plan: &Plan, from: u32) {
+    super::wal::shut(path);
+    let before = as_left(path);
+    let unchanged = |outcome: Result<(), Outcome>| {
+        let refused = outcome.unwrap_err();
         assert_eq!(refused.code, Code::NotWritable, "{refused}");
         let said = refused.to_string();
         assert!(
-            said.contains("is of format 11, which this version migrates to format 14"),
+            said.contains(&format!(
+                "is of format {from}, which this version migrates to format {}",
+                plan.version
+            )),
             "{said}"
         );
         assert!(said.contains("Nothing was changed"), "{said}");
-        assert!(as_left(&path) == before);
-    }
+        assert!(as_left(path) == before, "{refused}");
+    };
+    unchanged(read_only(path, plan, false).map(drop));
+    unchanged(read_only(path, plan, true).map(drop));
+    unchanged(lock_run_waiting_with(path, LOCK_WAIT, plan).map(drop));
 }
 
 #[test]
@@ -857,40 +862,12 @@ fn a_format_12_draft_with_any_other_difference_is_refused_as_damaged_and_unchang
 
 #[test]
 fn a_format_12_draft_in_a_read_only_folder_is_refused_as_not_writable_and_unchanged() {
-    let plan = migrate::this();
     let (_dir, path) = store_12_draft();
-    super::wal::shut(&path);
-    let before = as_left(&path);
-    for refused in [
-        read_only(&path, &plan, false).err().unwrap(),
-        read_only(&path, &plan, true).err().unwrap(),
-        lock_run_waiting_with(&path, LOCK_WAIT, &plan)
-            .err()
-            .unwrap(),
-    ] {
-        assert_eq!(refused.code, Code::NotWritable, "{refused}");
-        let said = refused.to_string();
-        assert!(
-            said.contains("is of format 12, which this version migrates to format 14"),
-            "{said}"
-        );
-        assert!(said.contains("Nothing was changed"), "{said}");
-        assert!(as_left(&path) == before);
-    }
+    refused_in_read_only_folder(&path, &migrate::this(), 12);
 }
 
 #[test]
-fn journal_lookups_by_entry_use_journal_entry_seq_without_regressing_per_run_or_bulk_scans() {
-    fn explain(conn: &Connection, sql: &str, args: impl rusqlite::Params) -> String {
-        conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
-            .unwrap()
-            .query_map(args, |r| r.get::<_, String>(3))
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap()
-            .join("\n")
-    }
-
+fn journal_lookups_by_entry_and_run_do_not_scan_unrelated_history() {
     let fresh_dir = crate::common::Scratch::new("journal-indexes-fresh");
     let fresh_path = fresh_dir.join("store.db");
     let fresh = open_or_make(&fresh_path).unwrap();
@@ -901,39 +878,65 @@ fn journal_lookups_by_entry_use_journal_entry_seq_without_regressing_per_run_or_
     let (_draft_dir, draft_path) = store_12_draft();
     let migrated_draft = open(&draft_path).unwrap();
 
-    for (label, conn) in [
-        ("fresh", &fresh),
-        ("migrated", &migrated),
-        ("migrated-draft", &migrated_draft),
+    for (label, path, conn) in [
+        ("fresh", &fresh_path, fresh),
+        ("migrated", &migrated_path, migrated),
+        ("migrated-draft", &draft_path, migrated_draft),
     ] {
-        let by_entry = explain(
-            conn,
-            "SELECT run_id, at FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1",
-            [],
+        conn.execute_batch(
+            "INSERT INTO feed_reading (source, run_id, at, outcome, entries)
+             VALUES ('cisa-kev', 'chosen', 1, 'read', 1);
+             INSERT INTO journal (at, run_id, entry, reader)
+             VALUES (1, 'chosen', 'run_started', NULL),
+                    (1, 'chosen', 'threat_added', 'cisa-kev');",
+        )
+        .unwrap();
+
+        let connect =
+            || Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let by_entry = || {
+            steps::counted(|| {
+                let run = latest_run(&connect()).unwrap().unwrap();
+                assert_eq!(run.id, "chosen");
+            })
+            .1
+        };
+        let by_run = || {
+            steps::counted(|| {
+                let result = crate::status::catalogue(&connect()).unwrap();
+                assert!(matches!(
+                    result,
+                    Some(crate::status::Catalogue::Read { new: 1, .. })
+                ));
+            })
+            .1
+        };
+        let first_entry = by_entry();
+        let first_run = by_run();
+        assert!(first_entry > 0 && first_run > 0, "{label}");
+
+        // Other entries buried the last start and share the catalogue's entry kind.
+        conn.execute_batch(
+            "WITH RECURSIVE n (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 4096)
+             INSERT INTO journal (at, run_id, entry, reader)
+             SELECT i, 'other-' || i, 'threat_added', 'cisa-kev' FROM n;",
+        )
+        .unwrap();
+        let later_entry = by_entry();
+        let later_run = by_run();
+        assert!(
+            later_entry <= first_entry + 100,
+            "{label}: by entry {first_entry} -> {later_entry}"
         );
         assert!(
-            by_entry.contains("journal_entry_seq") && !by_entry.contains("TEMP B-TREE"),
-            "{label} by_entry: {by_entry}"
+            later_run <= first_run + 100,
+            "{label}: by run {first_run} -> {later_run}"
         );
 
-        let per_run = explain(
-            conn,
-            "SELECT COUNT(*) FROM journal WHERE run_id = ?1 AND reader = ?2 AND entry = ?3",
-            ["run-1", "threats", "added"],
-        );
-        assert!(
-            per_run.contains("journal_run"),
-            "{label} per_run: {per_run}"
-        );
-
-        let bulk = explain(
-            conn,
-            "SELECT seq FROM journal WHERE +entry IN ('added', 'changed', 'removed') ORDER BY seq",
-            [],
-        );
-        assert!(
-            !bulk.contains("journal_entry_seq") && !bulk.contains("TEMP B-TREE"),
-            "{label} bulk: {bulk}"
-        );
+        // The summary reads changes across all runs. journaled checks the actual statement
+        // for a temporary sort on each store, including both migrated ones.
+        journal_note(&conn, 3, "chosen", "changed", "").unwrap();
+        let run = latest_run(&conn).unwrap().unwrap();
+        crate::status::summary(&conn, run, path.parent().unwrap(), 3).unwrap();
     }
 }
