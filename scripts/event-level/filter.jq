@@ -1,7 +1,7 @@
 # The event level's filter, run by Apple's jq as root (collect.sh). One line of eslogger in,
 # one line out that keeps only what the reader uses: this is a list of what is kept, not of
-# what is removed. How far behind the events the log may fall before the filter ends its run
-# is at the end of this file.
+# what is removed. How far behind the events the log may fall before the filter lets create and
+# rename go, and before it ends its run, is at the end of this file.
 #
 # A program start (exec) keeps eslogger's own names and nesting: the numbers that count
 # losses, the time, its image, arguments, working directory, ids, signer and parent image.
@@ -134,6 +134,15 @@ def kept:
     end;
 # One line of eslogger, read: what is written for it.
 def one: try (fromjson | kept) catch marker;
+# One line of eslogger, read while letting create and rename go: when the event's kind is create
+# or rename, it is written as `kept` writes a file event it cannot shape: its kind with nothing
+# in it, the top-level numbers (through `whole`) and the time; any other kind goes through
+# `kept`, and a line that cannot be read becomes the marker.
+def short: try (fromjson | (.event | keys_unsorted[0]) as $kind
+  | if $kind == "create" or $kind == "rename" then
+      {schema_version: (.schema_version | whole), seq_num: (.seq_num | whole),
+        time: (.time | text), event: {($kind): {}}}
+    else kept end) catch marker;
 # One line of eslogger, read with its `time` as eslogger gave it, null when the line is the
 # marker.
 def read: try (fromjson | [kept, .time]) catch [marker, null];
@@ -158,38 +167,50 @@ def behind:
 # So the filter bounds the delay itself, with one number collect.sh gives it: $bound (BEHIND).
 # The bound holds while the times the filter looks at are ones it can read and the clock does
 # not step: a time it cannot read changes nothing, and a line dated ahead of the clock, as after
-# the clock is set back, is not late. jq runs once over the whole stream (--null-input, every line through
-# `inputs`) and keeps between lines only whether the last look was late and how many lines have
-# passed since that look.
+# the clock is set back, is not late. jq runs once over the whole stream (--null-input, every line
+# through `inputs`) and keeps between lines whether the last look was over half or all of the
+# bound, whether it is letting file events go, and how many lines have passed since the last look.
 #
-# The filter reads and writes every line, always, and looks at the time of every fiftieth line,
-# the first line among them. A delay is then seen at most fifty lines late.
+# Every fiftieth line (the first line among them) is always read and written whole, and its time
+# is compared with the clock. A delay is then seen at most fifty lines late.
+#
+# Letting go, like the end of the run, takes two looks in a row over its threshold: two looks in
+# a row more than half the bound behind ($bound / 2) turn it on, one look at or under half the
+# bound turns it off, and a look whose time gives no delay (null) changes nothing. While letting
+# go, a non-fiftieth line is read as JSON as always; when its kind is create or rename, only its
+# kind and numbers are written (`{"schema_version":N,"seq_num":N,"event":{"<kind>":{}}}` with
+# both numbers through `whole`), so the reader advances that kind's numbering, counts one
+# unreadable file event and opens uncertainty at once, while program starts, deleteextattr and
+# gatekeeper_user_override are still written whole, and a line that cannot be read becomes the
+# marker.
 #
 # A look whose time is more than $bound seconds behind the clock is a late look. A look at or
-# under the bound, or ahead of the clock, clears the late look. A look whose time gives no delay
-# (null) changes nothing.
-#
-# When two looks in a row are late, the filter writes the line it read at the second one and
-# ends in silence (halt): an end of this kind is the bound at work and no failure of the
-# scripts, and a line on the error stream would have the core call the level failing until the
-# next run wrote. collect.sh then asks launchd to stop eslogger, and what eslogger held goes
-# with it; launchd starts the filter again, which starts a new eslogger. The reader counts the
-# new run as a loss of unknown size for program starts and for file events, and that count is
-# the record of the end. Requiring two late looks in a row keeps one old line among fresh ones,
-# as after a Mac wakes from sleep, from ending the run.
-foreach inputs as $line ({late: false, since: 49, out: null};
-  if .since < 49 then
-    {late, since: (.since + 1), out: ($line | one)}
-  else
-    ($line | read) as [$out, $time]
-    | ($time | behind) as $behind
-    | if $behind == null then
-        {late, since: 0, out: $out}
-      elif $behind > $bound then
-        {late: true, since: 0, out: $out, ends: .late}
-      else
-        {late: false, since: 0, out: $out}
-      end
-  end;
-  .out,
-  (if .ends then halt else empty end))
+# under the bound, or ahead of the clock, clears the late look. When two looks in a row are late,
+# the filter writes the line it read at the second one and ends in silence (halt): an end of this
+# kind is the bound at work and no failure of the scripts, and a line on the error stream would
+# have the core call the level failing until the next run wrote. collect.sh then asks launchd to
+# stop eslogger, and what eslogger held goes with it; launchd starts the filter again, which
+# starts a new eslogger. The reader counts the new run as a loss of unknown size for program
+# starts and for file events, and that count is the record of the end. Requiring two looks in a
+# row keeps one old line among fresh ones, as after a Mac wakes from sleep, from letting events
+# go or ending the run.
+($bound / 2) as $half
+| foreach inputs as $line ({late: false, half: false, letting: false, since: 49, out: null};
+    if .since < 49 then
+      {late, half, letting, since: (.since + 1),
+        out: (if .letting then ($line | short) else ($line | one) end)}
+    else
+      ($line | read) as [$out, $time]
+      | ($time | behind) as $behind
+      | if $behind == null then
+          {late, half, letting, since: 0, out: $out}
+        elif $behind > $bound then
+          {late: true, half: true, letting: .half, since: 0, out: $out, ends: .late}
+        elif $behind > $half then
+          {late: false, half: true, letting: .half, since: 0, out: $out}
+        else
+          {late: false, half: false, letting: false, since: 0, out: $out}
+        end
+    end;
+    .out,
+    (if .ends then halt else empty end))
