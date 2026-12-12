@@ -2049,28 +2049,16 @@ mod tests {
 
     #[test]
     fn where_foundation_and_the_editor_could_differ_the_file_is_taken_as_holding_a_task() {
-        // Foundation keeps the first of two equal keys, the editor the last.
-        let twice = br#"{"tasks": [{"runOptions": {"runOn": "default", "runOn": "folderOpen"}}]}"#;
-        assert_eq!(runs_on_open(twice), Ok(true));
-        // The editor keeps the last, a reader that keeps the first would run it: watched.
-        let first = br#"{"tasks": [{"runOptions": {"runOn": "folderOpen", "runOn": "default"}}]}"#;
-        assert_eq!(runs_on_open(first), Ok(true));
-        // An escape spells the word unlike its letters.
-        let escaped = b"{\"tasks\": [{\"runOptions\": {\"runOn\": \"default\", \"runOn\": \"folder\\u004Fpen\"}}]}";
-        assert!(
-            !escaped
-                .windows(10)
-                .any(|w| w.eq_ignore_ascii_case(b"folderopen"))
-        );
-        assert_eq!(runs_on_open(escaped), Ok(true));
-    }
-
-    #[test]
-    fn a_task_that_runs_on_open_only_in_the_first_of_two_equal_keys_is_still_found() {
-        // The false calm: an editor that keeps the first of two equal keys runs the task, and
-        // the later `runOptions` holds no `runOn` for a doubt at that key to be named by.
-        let file = br#"{"tasks": [{"runOptions": {"runOn": "folderOpen"}, "runOptions": {}}]}"#;
-        assert_eq!(runs_on_open(file), Ok(true));
+        for file in [
+            // Foundation keeps the first of two equal keys, the editor the last.
+            r#"{"tasks": [{"runOptions": {"runOn": "default", "runOn": "folderOpen"}}]}"#,
+            r#"{"tasks": [{"runOptions": {"runOn": "folderOpen", "runOn": "default"}}]}"#,
+            r#"{"tasks": [{"runOptions": {"runOn": "default", "runOn": "folder\u004Fpen"}}]}"#,
+            // The later object has no runOn key of its own.
+            r#"{"tasks": [{"runOptions": {"runOn": "folderOpen"}, "runOptions": {}}]}"#,
+        ] {
+            assert_eq!(runs_on_open(file.as_bytes()), Ok(true), "{file}");
+        }
     }
 
     #[test]

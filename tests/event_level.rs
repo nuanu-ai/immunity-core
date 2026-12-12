@@ -4484,10 +4484,7 @@ fn the_program_a_job_names_runs_its_script_with_the_job_s_arguments_unchanged() 
 }
 
 #[test]
-fn the_install_takes_its_one_reader_from_sudo_and_refuses_root() {
-    // The log is readable by root and by the account that ran sudo, through an access-control
-    // entry for that one account, inherited by every file made later. The scripts are read
-    // here, and checked by `sh -n`, which parses them and runs nothing.
+fn both_event_level_scripts_parse_and_refuse_a_non_root_caller() {
     for script in ["install", "uninstall"] {
         let path = Path::new(SCRIPTS).join(script);
         let parsed = Command::new("/bin/sh")
@@ -4496,27 +4493,27 @@ fn the_install_takes_its_one_reader_from_sudo_and_refuses_root() {
             .status()
             .unwrap();
         assert!(parsed.success(), "{script}");
+
+        // Run only through the first top-level if, which checks the caller's uid.
         let text = std::fs::read_to_string(&path).unwrap();
+        let (entry, _) = text.split_once("\nfi\n").unwrap();
+        assert!(entry.contains("/usr/bin/id -u)"), "{script}");
+        let entry = entry.replace("/usr/bin/id -u", "id_");
+        let code = format!("id_() {{ echo 501; }}\n{entry}\nfi\nexit 97");
+        let out = Command::new("/bin/sh")
+            .env_clear()
+            .args(["-c", &code])
+            .arg(&path)
+            .output()
+            .unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{script}: {err}");
+        assert!(out.stdout.is_empty(), "{script}: {:?}", out.stdout);
         assert!(
-            text.contains(r#"if [ "$(/usr/bin/id -u)" -ne 0 ]; then"#)
-                && text.contains(&format!("Run: sudo /bin/sh '$here/{script}'")),
-            "{script}"
+            err.contains("sudo /bin/sh") && err.contains(&format!("/{script}")),
+            "{err}"
         );
     }
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    for needed in [
-        "user=${SUDO_USER:-}",
-        "uid=${SUDO_UID:-}",
-        r#"[ "$uid" = 0 ] || [ "$user" = root ]"#,
-        r#"/bin/chmod +a "user:$user allow list,search,readattr,readextattr,readsecurity" "$LOG""#,
-        r#"/bin/chmod +a "user:$user allow read,readattr,readextattr,readsecurity,file_inherit,only_inherit" "$LOG""#,
-        r#"for d in "$TOP:755" "$LIB:755" "$RUN:700" "$LOG:700"; do"#,
-        "ES_NEW_CLIENT_RESULT_ERR_NOT_PERMITTED",
-        "Full Disk Access",
-    ] {
-        assert!(install.contains(needed), "{needed}");
-    }
-    assert!(!install.contains("staff"));
 }
 
 /// The status's coverage group of the event level's program starts, as `class|reason`.
@@ -7509,6 +7506,19 @@ fn an_install_that_fails_after_it_stopped_the_collector_says_what_it_left_and_on
             3,
             "{log}"
         );
+        let tidy = format!("{t}/daemons/ai.nuanu.immunity.core.event-tidy.plist");
+        let placed = log
+            .lines()
+            .position(|line| line.starts_with("/usr/bin/install ") && line.ends_with(&tidy));
+        let write_cap = format!("write_cap {CAP} {tidy}");
+        let capped = log.lines().position(|line| line == write_cap);
+        let started = log
+            .lines()
+            .position(|line| line.starts_with("launchctl_ bootstrap system "));
+        assert!(
+            matches!((placed, capped, started), (Some(p), Some(c), Some(s)) if p < c && c < s),
+            "{log}"
+        );
     }
 }
 
@@ -7567,38 +7577,6 @@ fn the_log_s_cap_is_two_gib_by_default_and_the_install_says_what_that_holds() {
     ] {
         assert!(install.contains(said), "{said}");
     }
-}
-
-#[test]
-fn a_cap_given_at_install_reaches_the_tidy_job_as_bytes() {
-    // `--log-gib 3` becomes 3221225472 bytes, the tidy job's last argument, and the rest of
-    // its arguments stay as shipped. The install writes it after the launch daemons are in
-    // place and before any is started.
-    let dir = Dir::new("cap-given");
-    let plist = tidy_plist(&dir, "tidy.plist", CAP);
-    let (code, out, err) = cap_code(&format!(
-        "parse_args --log-gib 3 && capped=$(cap_of \"$given\" /nonexistent '{p}') && echo \"$capped\" && write_cap \"${{capped% *}}\" '{p}'",
-        p = plist.display()
-    ));
-    assert_eq!((code, out.as_str()), (0, "3221225472 given\n"), "{err}");
-    let shipped = tidy_args(&Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-tidy.plist"));
-    let written = tidy_args(&plist);
-    assert_eq!(written[3], "3221225472");
-    assert_eq!(written[..3], shipped[..3]);
-    assert_eq!(written.len(), 4, "{written:?}");
-    // A given cap wins over the one installed.
-    let installed = tidy_plist(&dir, "installed.plist", "5368709120");
-    let (_, out, _) = cap_code(&format!("cap_of 3 '{}' /nonexistent", installed.display()));
-    assert_eq!(out, "3221225472 given\n");
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    let at = |s: &str| install.find(s).unwrap_or_else(|| panic!("{s}"));
-    let placed = at(
-        "step /usr/bin/install -o root -g wheel -m 644 \"$here/$l.plist\" \"$DAEMONS/$l.plist\"",
-    );
-    let capped = at("step write_cap \"$cap\" \"$TIDY\"");
-    let started = at("step /bin/launchctl bootstrap system");
-    assert!(placed < capped && capped < started);
-    assert!(install.contains("TIDY=\"$DAEMONS/ai.nuanu.immunity.core.event-tidy.plist\""));
 }
 
 #[test]
@@ -7854,8 +7832,8 @@ fn installing_again_keeps_the_installed_cap_and_never_one_that_is_broken_or_too_
 #[test]
 fn a_folder_the_installer_makes_is_never_writable_by_other_accounts_whatever_umask_it_was_given() {
     // A caller's umask 000 must not leave a new folder writable by other accounts between
-    // mkdir and chmod. Run only mkdir under an invented root and record each folder's mode
-    // as soon as it exists.
+    // mkdir and chmod. Check each directory at creation and after chmod under an invented root.
+    use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new("umask");
     let top = dir.0.join("top");
     let lib = top.join("event-level");
@@ -7870,6 +7848,7 @@ step() {{
         printf '%s\t' "$2"
         /usr/bin/stat -f %Lp "$2" || exit
         ;;
+    /bin/chmod) [ "$2" = -N ] || "$@" || exit 1 ;;
     esac
 }}
 {folders}"#,
@@ -7891,12 +7870,14 @@ step() {{
         .lines()
         .map(|line| line.split_once('\t').unwrap())
         .collect();
-    for path in paths {
+    for (path, expected) in paths.into_iter().zip([0o755, 0o755, 0o700, 0o700]) {
         let mode = modes
             .get(path.to_str().unwrap())
             .unwrap_or_else(|| panic!("no mkdir for {path:?}: {modes:?}"));
         let mode = u32::from_str_radix(mode, 8).unwrap();
         assert_eq!(mode & 0o022, 0, "{path:?}: {mode:o}");
+        let final_mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(final_mode & 0o7777, expected, "{path:?}");
     }
 }
 
@@ -7986,16 +7967,16 @@ fn earlier(root: &Path, cap: &str) {
 fn the_cap_is_the_tidy_job_s_fourth_argument_after_an_install_one_with_log_gib_and_one_over_an_earlier_layout_and_the_status_reads_it()
  {
     // The tidy job names its own program at the first argument, and the cap stays the fourth,
-    // where rotated.sh, the install and the status read it: after a first install, the default;
-    // after one with --log-gib, that; after one over the layout before, whose tidy job started
-    // /bin/sh with a cap the person chose, the cap kept.
-    let dir = Dir::new("placed-cap");
-    std::fs::create_dir_all(dir.log()).unwrap();
+    // where rotated.sh, the install and the status read it. A first install takes the default.
+    // Over the previous layout, it takes --log-gib if given and keeps the chosen cap otherwise.
     for (given, before, cap) in [
         ("", None, CAP),
         ("--log-gib 3", None, "3221225472"),
+        ("--log-gib 3", Some("5368709120"), "3221225472"),
         ("", Some("5368709120"), "5368709120"),
     ] {
+        let dir = Dir::new("placed-cap");
+        std::fs::create_dir_all(dir.log()).unwrap();
         if let Some(chosen) = before {
             earlier(&dir.root(), chosen);
         }

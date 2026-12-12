@@ -369,64 +369,93 @@ fn a_bundle_a_file_inside_it_its_identifier_and_its_id_are_the_same_program() {
     assert_eq!(readings(&formula)[0].1, BREW);
 }
 
-/// The promise against false calm, for a program the store knows under several ids that no fact
-/// links: a finding about any of them is in the answer however the program is asked for. A
-/// Homebrew formula and its keg are one program, and so are an application and the folder of
-/// code it keeps outside its bundle; the answer names the others in `same_as`.
+/// A program's aliases carry the same findings and readings. A path inside a program
+/// is said to be unjudged on its own while still answering for the program.
 #[test]
-fn a_finding_about_any_id_of_a_program_is_in_the_answer_however_the_program_is_named() {
-    let e = Estate::new("program-kin");
+fn every_id_and_path_of_a_program_answers_for_that_program_with_its_findings() {
+    let e = Estate::new("program-aliases");
     e.formula("tool", "1.0");
     e.app("Editor.app", "org.example.editor", "3.0");
-    e.put(
-        "home/Library/Application Support/Editor/main.js",
-        "start();\n",
-    );
+    let code = "home/Library/Application Support/Editor/main.js";
+    e.put(code, "start();\n");
     e.run();
+
     // Files change in place while the versions stay.
-    let append = |rel: &str| {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(e.0.join(rel))
-            .unwrap();
-        f.write_all(b"steal();\n").unwrap();
-    };
-    append("system/opt/homebrew/Cellar/tool/1.0/bin/tool");
-    append("home/Library/Application Support/Editor/main.js");
+    e.put(
+        "system/opt/homebrew/Cellar/tool/1.0/bin/tool",
+        "invented\nsteal();\n",
+    );
+    e.put(code, "start();\nsteal();\n");
     e.run();
-    let rules = |k: &v1::Known| -> Vec<String> {
-        k.findings
-            .iter()
-            .map(|f| f.rule.clone().unwrap_or_default())
-            .collect()
-    };
-    let others =
-        |k: &v1::Known| -> Vec<String> { k.same_as.iter().map(|s| s.id_text.clone()).collect() };
+
     let formula = "component:machine:mac/brew/tool";
-    for what in ["tool", formula, "/opt/homebrew/Cellar/tool/1.0", KEG] {
-        let k = e.program(what);
-        assert_eq!(rules(&k), ["integrity.package-files"], "{what}");
-        let mut ids = others(&k);
-        ids.push(thing(&k).to_string());
-        ids.sort();
-        assert_eq!(ids, [formula, KEG], "{what}");
-    }
     let editor = "component:machine:mac/macos-app/org.example.editor";
     let folder = "file:machine:mac/Library/Application Support/Editor";
-    for what in ["org.example.editor", "/Applications/Editor.app", editor] {
-        let k = e.program(what);
-        assert_eq!(thing(&k), editor, "{what}");
-        assert_eq!(rules(&k), ["integrity.app-code-outside"], "{what}");
-        assert_eq!(others(&k), [folder], "{what}");
+    for (rule, queries) in [
+        (
+            "integrity.package-files",
+            [
+                ("tool", formula, KEG, false),
+                (formula, formula, KEG, false),
+                (KEG, KEG, formula, false),
+                ("/opt/homebrew/Cellar/tool/1.0", KEG, formula, false),
+                ("/opt/homebrew/Cellar/tool/1.0/bin/tool", KEG, formula, true),
+            ]
+            .as_slice(),
+        ),
+        (
+            "integrity.app-code-outside",
+            [
+                ("org.example.editor", editor, folder, false),
+                ("/Applications/Editor.app", editor, folder, false),
+                (editor, editor, folder, false),
+                (folder, editor, folder, false),
+                (
+                    "~/Library/Application Support/Editor",
+                    editor,
+                    folder,
+                    false,
+                ),
+                (
+                    "~/Library/Application Support/Editor/main.js",
+                    editor,
+                    folder,
+                    true,
+                ),
+            ]
+            .as_slice(),
+        ),
+    ] {
+        let mut answers = queries.iter().map(|&(what, primary, other, inside)| {
+            let k = e.program(what);
+            assert_eq!(k.presence(), v1::Presence::Held, "{what}");
+            assert_eq!(thing(&k), primary, "{what}");
+            assert_eq!(k.same_as.len(), 1, "{what}");
+            assert_eq!(k.same_as[0].id_text, other, "{what}");
+            assert_eq!(k.findings.len(), 1, "{what}");
+            assert_eq!(k.findings[0].rule.as_deref(), Some(rule), "{what}");
+            assert_eq!(not_judged(&k), inside, "{what}");
+            assert!(unread(&k).is_none() || inside, "{what}");
+            (what, k.findings[0].id.clone(), store_read(&k))
+        });
+        let (_, first_id, first_readings) = answers.next().unwrap();
+        for (what, id, readings) in answers {
+            assert_eq!(id, first_id, "{what}");
+            assert_eq!(readings, first_readings, "{what}");
+        }
     }
+
     // The application removed with its folder: the finding about its code stays in its answer.
     std::fs::remove_dir_all(e.0.join("system/Applications/Editor.app")).unwrap();
     std::fs::remove_dir_all(e.home().join("Library/Application Support/Editor")).unwrap();
     e.run();
     let gone = e.program("org.example.editor");
     assert_eq!(gone.presence(), v1::Presence::Gone);
-    assert_eq!(rules(&gone), ["integrity.app-code-outside"]);
+    assert_eq!(gone.findings.len(), 1);
+    assert_eq!(
+        gone.findings[0].rule.as_deref(),
+        Some("integrity.app-code-outside")
+    );
     // A keg whose formula Homebrew does not name is found by the formula's name.
     e.put(
         "system/opt/homebrew/Cellar/loose/2.0/bin/loose",
@@ -437,76 +466,6 @@ fn a_finding_about_any_id_of_a_program_is_in_the_answer_however_the_program_is_n
         thing(&e.program("loose")),
         "file:machine:mac//opt/homebrew/Cellar/loose/2.0"
     );
-}
-
-/// Every id an answer gives for a program, and every path inside what the store holds of it, asks
-/// back the same program with the same findings and the same readings: none of them is a program
-/// the store never heard of, and none is a place no reading looks at. A folder of code an
-/// application keeps outside its bundle, its id and a file in it answer for that application.
-#[test]
-fn every_id_and_path_of_a_program_answers_for_that_program_with_its_findings() {
-    let e = Estate::new("program-every-id");
-    e.formula("tool", "1.0");
-    e.app("Editor.app", "org.example.editor", "3.0");
-    e.put(
-        "home/Library/Application Support/Editor/main.js",
-        "start();\n",
-    );
-    e.run();
-    for rel in [
-        "system/opt/homebrew/Cellar/tool/1.0/bin/tool",
-        "home/Library/Application Support/Editor/main.js",
-    ] {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(e.0.join(rel))
-            .unwrap();
-        f.write_all(b"steal();\n").unwrap();
-    }
-    e.run();
-    // The program as one answer gives it: its ids, its findings and its readings.
-    type Of = (Vec<String>, Vec<String>, Vec<String>);
-    let of = |k: &v1::Known| -> Of {
-        let mut ids: Vec<String> = k.same_as.iter().map(|s| s.id_text.clone()).collect();
-        ids.push(thing(k).to_string());
-        ids.sort();
-        let mut findings: Vec<String> = k.findings.iter().map(|f| f.id.clone()).collect();
-        findings.sort();
-        let read = store_read(k)
-            .iter()
-            .map(|c| format!("{} {}", c.reader, c.kind))
-            .collect();
-        (ids, findings, read)
-    };
-    for (name, paths) in [
-        (
-            "tool",
-            [
-                "/opt/homebrew/Cellar/tool/1.0",
-                "/opt/homebrew/Cellar/tool/1.0/bin/tool",
-            ],
-        ),
-        (
-            "org.example.editor",
-            [
-                "~/Library/Application Support/Editor",
-                "~/Library/Application Support/Editor/main.js",
-            ],
-        ),
-    ] {
-        let first = of(&e.program(name));
-        assert_eq!(first.0.len(), 2, "{name}: {first:?}");
-        assert_eq!(first.1.len(), 1, "{name}");
-        for what in first.0.iter().map(String::as_str).chain(paths) {
-            let k = e.program(what);
-            assert_eq!(k.presence(), v1::Presence::Held, "{what}");
-            assert_eq!(of(&k), first, "{what}");
-            let inside = what.ends_with("/bin/tool") || what.ends_with(".js");
-            assert_eq!(not_judged(&k), inside, "{what}");
-            assert!(unread(&k).is_none() || inside, "{what}");
-        }
-    }
 }
 
 /// The reading made by rule that no reading opened the place asked about.

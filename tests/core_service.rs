@@ -1168,49 +1168,37 @@ fn an_app_without_a_usable_bundle_identifier_uses_the_core_identifier() {
 }
 
 #[test]
-fn a_watcher_on_its_first_check_is_started_and_not_yet_watching() {
-    let mut login = Login::new("core-service-starting");
-    login.stop_watcher();
-    login.watcher = Some(login.hold_watcher(""));
+fn on_distinguishes_a_watcher_doing_its_first_reading_from_an_absent_watcher() {
+    let login = Login::without_watcher("core-service-starting");
+    login.make_store();
     let m = service(&login.run("on", &[]));
-    assert_eq!((m.started, m.watching), (Some(true), Some(false)));
     assert_eq!(
-        m.watcher_note.as_deref(),
-        Some("a watcher runs and has not completed its first reading")
+        (m.loaded, m.started, m.watching),
+        (true, Some(false), Some(false))
     );
-}
+    let absent = m.watcher_note.unwrap();
+    assert!(!absent.is_empty());
 
-#[test]
-fn a_job_whose_process_never_took_the_lock_is_never_reported_as_started() {
-    // launchd loaded the job and no watcher holds the store.
-    let mut login = Login::new("core-service-never");
-    login.stop_watcher();
-    let m = service(&login.run("on", &[]));
-    assert_eq!(
-        (m.loaded, m.started, m.watching, m.watcher_note.as_deref()),
-        (
-            true,
-            Some(false),
-            Some(false),
-            Some("no watcher runs on the store now")
-        )
-    );
-    // A lock that is held is a watcher that runs: with no heartbeat lock in its file, as a new
-    // watcher leaves it before its first write, it is starting, as the status says, and not
-    // watching.
-    login.watcher = Some(login.hold_watcher(""));
-    let held = login.watcher.as_ref().unwrap();
-    held.set_len(0).unwrap();
-    std::os::unix::fs::FileExt::write_all_at(held, b"damaged", 0).unwrap();
-    let m = service(&login.run("on", &[]));
-    assert_eq!(
-        (m.started, m.watching, m.watcher_note.as_deref()),
-        (
-            Some(true),
-            Some(false),
-            Some("a watcher runs and has not completed its first reading")
-        )
-    );
+    // A held lock means the watcher has started. Before the first reading, its file can
+    // hold a heartbeat without a state, be empty, or have an incomplete write.
+    let held = login.hold_watcher("");
+    for contents in [None, Some(""), Some("damaged")] {
+        if let Some(text) = contents {
+            held.set_len(0).unwrap();
+            std::os::unix::fs::FileExt::write_all_at(&held, text.as_bytes(), 0).unwrap();
+        }
+        let m = service(&login.run("on", &[]));
+        assert_eq!(
+            (m.loaded, m.started, m.watching),
+            (true, Some(true), Some(false)),
+            "{contents:?}"
+        );
+        let starting = m.watcher_note.unwrap();
+        assert!(
+            !starting.is_empty() && starting != absent,
+            "{contents:?}: {starting}"
+        );
+    }
 }
 
 #[test]

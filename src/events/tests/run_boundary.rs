@@ -389,17 +389,27 @@ fn a_new_run_after_one_that_wrote_only_program_starts_is_a_loss_of_unknown_size_
 }
 
 #[test]
-fn a_first_reading_of_an_empty_store_counts_no_restart() {
-    let root = installed("run-gap-first-ever");
-    let f0 = run_file(0, 0);
-    write_at(&root, &f0, "", NOW - 200);
-    let (_dir, _, mut conn) = fresh("run-gap-first-ever-store");
-    reading(&mut conn, &root, NOW - 150);
-    write_at(&root, &f0, &(plain(5) + &rename_line(3)), NOW - 100);
-    reading(&mut conn, &root, NOW);
-    let (t, f) = tallies(&conn, NOW);
-    assert_eq!((t.starts, t.lost, t.unknown_gaps), (1, 0, 0));
-    assert_eq!((f.files, f.lost, f.unknown_gaps), (1, 0, 0));
+fn a_fresh_store_counts_no_restart_and_records_the_run_when_events_arrive() {
+    for (tag, empty_first, rename) in [
+        ("run-gap-first-ever", true, 3),
+        ("run-gap-fresh-none-held", false, 1),
+    ] {
+        let root = installed(tag);
+        let f0 = run_file(0, 0);
+        let run0 = key_of(&f0).unwrap().run;
+        let (_dir, _, mut conn) = fresh(&format!("{tag}-store"));
+        assert_eq!(stored_run(&conn), None, "{tag}");
+        if empty_first {
+            write_at(&root, &f0, "", NOW - 200);
+            reading(&mut conn, &root, NOW - 150);
+        }
+        write_at(&root, &f0, &(plain(5) + &rename_line(rename)), NOW - 100);
+        reading(&mut conn, &root, NOW);
+        let (t, f) = tallies(&conn, NOW);
+        assert_eq!((t.starts, t.lost, t.unknown_gaps), (1, 0, 0), "{tag}");
+        assert_eq!((f.files, f.lost, f.unknown_gaps), (1, 0, 0), "{tag}");
+        assert_eq!(stored_run(&conn), Some(run0), "{tag}");
+    }
 }
 
 #[test]
@@ -649,8 +659,7 @@ fn a_migrated_store_with_unknown_run_and_held_numbers_crosses_once_at_the_first_
     }
 
     // 2. Unknown run with held numbers and a pending marker: the first reading crosses once and
-    // drops the pending marker so a real drop inside the file is not absorbed; a fresh store with
-    // nothing held crosses zero times.
+    // drops the pending marker so a real drop inside the file is not absorbed.
     {
         let root = installed("run-gap-migrated-pending");
         let f0 = run_file(0, 0);
@@ -679,22 +688,6 @@ fn a_migrated_store_with_unknown_run_and_held_numbers_crosses_once_at_the_first_
             (3, 1, 1, 1)
         );
         assert_eq!((f.files, f.lost, f.unknown_gaps), (2, 0, 1));
-        assert_eq!(stored_run(&conn), Some(run0));
-    }
-
-    // 3. Fresh store (last_run is None, no numbers held): first reading counts zero unknown gaps
-    // and records the run.
-    {
-        let root = installed("run-gap-fresh-none-held");
-        let f0 = run_file(0, 0);
-        let run0 = key_of(&f0).unwrap().run;
-        write_at(&root, &f0, &(plain(5) + &rename_line(1)), NOW - 100);
-        let (_dir, _, mut conn) = fresh("run-gap-fresh-none-held-store");
-        assert_eq!(stored_run(&conn), None);
-        reading(&mut conn, &root, NOW);
-        let (t, f) = tallies(&conn, NOW);
-        assert_eq!((t.starts, t.lost, t.unknown_gaps), (1, 0, 0));
-        assert_eq!((f.files, f.lost, f.unknown_gaps), (1, 0, 0));
         assert_eq!(stored_run(&conn), Some(run0));
     }
 }

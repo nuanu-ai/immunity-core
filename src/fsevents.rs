@@ -662,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn an_event_whose_flags_say_events_were_dropped_or_coalesced_says_the_change_may_be_anywhere() {
+    fn lost_or_coalesced_events_and_events_without_a_path_say_the_change_may_be_anywhere() {
         // FSEvents says where it lost events only roughly ("/" when dropped): what it names
         // cannot choose what is read again, or a change it lost would never be read.
         let flags = [0x01, 0x01 | 0x02, 0x01 | 0x04, 0x20, 0x40, 0x80];
@@ -670,18 +670,14 @@ mod tests {
             let b = summarise(&[0x1000, flag], &named(&["/w/a", "/w"]));
             assert_eq!(b.at, Where::Anywhere, "{flag:#x}");
         }
+        let unnamed = summarise(&[0x1000, 0x1000], &[Some("/w/a".into()), None]);
+        assert_eq!(unnamed.at, Where::Anywhere);
         // Plain file events name where the change is.
         let plain = [0x100, 0x200, 0x800, 0x1000, 0x10000, 0x20000];
         for flag in plain {
             let b = summarise(&[flag], &named(&["/w/a"]));
             assert_eq!(b.at, at(&["/w/a"]), "{flag:#x}");
         }
-    }
-
-    #[test]
-    fn an_event_that_names_no_path_says_the_change_may_be_anywhere() {
-        let b = summarise(&[0x1000, 0x1000], &[Some("/w/a".into()), None]);
-        assert_eq!(b.at, Where::Anywhere);
     }
 
     #[test]
