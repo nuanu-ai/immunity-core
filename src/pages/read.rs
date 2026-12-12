@@ -1399,6 +1399,11 @@ mod tests {
         for id in ["watched-here", NOT_READ, crate::not_read_here::ANCHOR] {
             let section = section_of(&page, id);
             assert!(!section.is_empty(), "{id}");
+            assert_eq!(
+                section.contains("<details"),
+                id != NOT_READ,
+                "{id}: {section}"
+            );
             for (at, _) in section.match_indices("<details") {
                 let open = &section[at..];
                 let tag = &open[..open.find('>').unwrap() + 1];

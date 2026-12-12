@@ -1580,7 +1580,7 @@ mod tests {
     use crate::screen::visible;
     use crate::text::test_v1::{
         self, MARK, NOW, assert_lines_fit, assert_styles_own, finding_ref, pkg_record, release,
-        rule, screens,
+        rule, screens, visible_lines,
     };
     use v1::evidence::Body;
 
@@ -2070,15 +2070,6 @@ mod tests {
                     |line| line.trim() == MARK || line.starts_with("→ immunity "),
                     "finding_text",
                 );
-                // A command an answer needs is whole on its line, never broken before its flags.
-                for line in text.lines().map(visible).filter(|l| l.starts_with("→ ")) {
-                    if line.contains(" seen") || line.contains(" expected") {
-                        assert!(
-                            line.contains("--reason <text>") || line.contains("--journal-seq 57"),
-                            "{width}: {line:?}\n{text}"
-                        );
-                    }
-                }
                 assert!(text.contains("f1e26d7c725"), "{width}\n{text}");
             }
         }
@@ -2544,36 +2535,40 @@ mod tests {
         assert!(!text.contains("Permission denied odd"), "{text}");
     }
 
+    fn commands(text: &str) -> Vec<String> {
+        visible_lines(text)
+            .into_iter()
+            .filter(|l| l.starts_with('→'))
+            .map(|l| l.split("   ").next().unwrap().to_string())
+            .collect()
+    }
+
     #[test]
-    fn the_next_commands_are_those_the_state_of_the_finding_allows() {
-        let s = Screen::pipe();
+    fn the_next_commands_are_whole_and_are_those_the_state_of_the_finding_allows() {
         let open = finding_of(bodies("odd").remove(1).1, "odd");
-        let commands = |f: &v1::Finding| -> Vec<String> {
-            finding(f, &s)
-                .lines()
-                .filter(|l| l.starts_with('→'))
-                .map(|l| l.split("   ").next().unwrap().to_string())
-                .collect()
-        };
-        assert_eq!(
-            commands(&open),
-            [
-                "→ immunity finding f1e26d7c725 seen --reason <text>",
-                "→ immunity finding f1e26d7c725 expected --reason <text>",
-                "→ immunity finding f1e26d7c725 seen --with f7a76b7b86f --journal-seq 57",
-            ]
-        );
         let answered = answered_of(open.clone(), "odd");
-        assert_eq!(
-            commands(&answered),
-            [
-                "→ immunity finding f1e26d7c725 reopen",
-                "→ immunity finding f1e26d7c725 reopen --with f7a76b7b86f",
-            ]
-        );
-        let mut cleared = open;
+        let mut cleared = open.clone();
         cleared.finding.as_mut().unwrap().state = v1::FindingState::Cleared as i32;
-        assert!(commands(&cleared).is_empty());
+        for s in screens() {
+            assert_eq!(
+                commands(&finding(&open, &s)),
+                [
+                    "→ immunity finding f1e26d7c725 seen --reason <text>",
+                    "→ immunity finding f1e26d7c725 expected --reason <text>",
+                    "→ immunity finding f1e26d7c725 seen --with f7a76b7b86f --journal-seq 57",
+                ],
+                "{s:?}"
+            );
+            assert_eq!(
+                commands(&finding(&answered, &s)),
+                [
+                    "→ immunity finding f1e26d7c725 reopen",
+                    "→ immunity finding f1e26d7c725 reopen --with f7a76b7b86f",
+                ],
+                "{s:?}"
+            );
+            assert!(commands(&finding(&cleared, &s)).is_empty(), "{s:?}");
+        }
     }
 
     #[test]
@@ -2601,10 +2596,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("  Reason   reason odd"), "{text}");
-        assert!(
-            text.ends_with("→ immunity finding f1e26d7c725 reopen   takes the answer back\n"),
-            "{text}"
-        );
+        assert_eq!(commands(&text), ["→ immunity finding f1e26d7c725 reopen"]);
         assert!(
             !text.contains("What it is") && !text.contains("Evidence"),
             "{text}"
@@ -2621,10 +2613,11 @@ mod tests {
         let text = answered(&seen, &s);
         assert!(
             text.starts_with(
-                "✓ Marked f1e26d7c725 seen\n  It no longer needs a look. If it is found again, that is a new finding.\n\n→"
+                "✓ Marked f1e26d7c725 seen\n  It no longer needs a look. If it is found again, that is a new finding."
             ),
             "{text}"
         );
+        assert_eq!(commands(&text), ["→ immunity finding f1e26d7c725 reopen"]);
         // Reopened.
         let text = answered(&base, &s);
         assert!(
@@ -2633,10 +2626,7 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(
-            text.contains("→ immunity finding f1e26d7c725   shows it"),
-            "{text}"
-        );
+        assert_eq!(commands(&text), ["→ immunity finding f1e26d7c725"]);
         // A pair: both named, the other said whose it is, both taken back by one command.
         let mut pair = seen.clone();
         pair.answered_with = Some(finding_ref(
@@ -2658,11 +2648,9 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(
-            text.contains(
-                "→ immunity finding f1e26d7c725 reopen --with f7a76b7b86f   takes both answers back"
-            ),
-            "{text}"
+        assert_eq!(
+            commands(&text),
+            ["→ immunity finding f1e26d7c725 reopen --with f7a76b7b86f"]
         );
         assert!(!text.contains("Answered with it"), "{text}");
         let mut reopened = pair;
@@ -2695,11 +2683,9 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("same thing"), "{text}");
-        assert!(
-            text.contains(
-                "→ immunity finding f1e26d7c725 reopen --with f7a76b7b86f --with f00000000b2   takes every answer back"
-            ),
-            "{text}"
+        assert_eq!(
+            commands(&text),
+            ["→ immunity finding f1e26d7c725 reopen --with f7a76b7b86f --with f00000000b2"]
         );
         // Two of one group read as two, with no pair said.
         group.answered_together.truncate(1);
