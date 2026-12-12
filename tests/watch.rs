@@ -2866,16 +2866,18 @@ fn a_watcher_whose_reader_is_gone_stops_at_its_next_line() {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut lines = BufReader::new(out).lines();
-        for line in lines.by_ref() {
-            if line.unwrap().contains("\"event\":\"read\"") {
-                break;
-            }
-        }
+        let ready = lines.any(|line| {
+            let event: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            event["event"] == "read"
+        });
         // The reader goes away: the pipe's read end is closed.
         drop(lines);
-        let _ = tx.send(());
+        let _ = tx.send(ready);
     });
-    rx.recv_timeout(WAIT).expect("the watcher did not start");
+    assert!(
+        rx.recv_timeout(WAIT).expect("the watcher did not start"),
+        "stdout closed before the first read"
+    );
     mac.put(".zshrc", "one\n");
     let status = poll_until(WAIT, "the watcher outlived its reader", || {
         child.try_wait().unwrap()

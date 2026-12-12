@@ -1021,88 +1021,100 @@ mod tests {
         assert!(!said(None).contains("does not record"));
     }
 
-    /// The calm mark heads the text only when a watcher was seen watching live.
+    /// A live watcher alone gets the calm mark. A first check, an unknown start
+    /// and a failed start need different signals and next commands.
     #[test]
-    fn on_is_calm_only_when_a_watcher_watches() {
-        let text = service(&service_installed(), &Screen::pipe());
-        assert!(
-            text.starts_with("✓ Immunity Core is on: watching\n")
-                && text.contains("\n  ✓ Started             the watcher holds the store\n")
-                && text.contains("\n  ✓ Watching            live\n")
-                && text.ends_with("→ immunity status   what has been read so far\n"),
-            "{text}"
-        );
-    }
-
-    /// A watcher that started and runs its first check is a plain success of turning on: not
-    /// the calm mark of a watched Mac, and not a warning; where to look next is said.
-    #[test]
-    fn a_started_watcher_on_its_first_check_is_a_plain_success_of_turning_on() {
-        let first_check = v1::Service {
-            watching: Some(false),
-            watcher_note: Some(crate::watcher::STARTING_WORDS.to_string()),
-            ..service_installed()
-        };
-        let text = service(&first_check, &Screen::pipe());
-        assert!(
-            text.starts_with("Immunity Core is on: started, the first check is running\n")
-                && text.contains("\n  ✓ Started             the watcher holds the store\n")
-                && text.contains(&format!(
-                    "\n    Not watching yet    {}\n",
-                    crate::watcher::STARTING_WORDS
-                ))
-                && text.ends_with("→ immunity status   when watching begins\n"),
-            "{text}"
-        );
-        let coloured = service(&first_check, &Screen::terminal(200, true));
-        assert!(
-            coloured.starts_with("\u{1b}[1mImmunity Core is on: started"),
-            "{coloured:?}"
-        );
-    }
-
-    /// A job launchd loaded whose watcher never started is said as a failure, in red, with what
-    /// to do; it is never said to have started.
-    #[test]
-    fn a_job_whose_watcher_never_started_is_a_failure_with_what_to_do() {
-        let never = v1::Service {
-            started: Some(false),
-            watching: Some(false),
-            watcher_note: Some("no watcher runs on the store now".to_string()),
-            ..service_installed()
-        };
-        let text = service(&never, &Screen::pipe());
-        assert!(
-            text.starts_with("Immunity Core is on, but its watcher has not started: check the job and turn it on again\n")
-                && text.contains("\n    Not started         no watcher runs on the store now\n")
-                && !text.contains("Started ")
-                && text.contains("launchctl print gui/$(id -u)/ai.nuanu.immunity.core.watch")
-                && text.ends_with("→ immunity on   registers the job again\n"),
-            "{text}"
-        );
-        let coloured = service(&never, &Screen::terminal(200, true));
-        assert!(
-            coloured.starts_with("\u{1b}[1;31mImmunity Core is on, but"),
-            "{coloured:?}"
-        );
-    }
-
-    /// One that could not be told is said as not known, never as not started.
-    #[test]
-    fn on_says_unknown_as_not_known_and_never_as_no() {
-        let unknown = v1::Service {
-            started: None,
-            watching: None,
-            ..service_installed()
-        };
-        let text = service(&unknown, &Screen::pipe());
-        assert!(
-            text.starts_with("Immunity Core is on; whether its watcher started is not known\n")
-                && text.contains("\n    Started             not known\n")
-                && !text.contains("Not started")
-                && !text.contains("Not watching"),
-            "{text}"
-        );
+    fn on_distinguishes_live_starting_unknown_and_failed_watchers() {
+        let installed = service_installed();
+        let first = crate::watcher::STARTING_WORDS;
+        let failure = "invented watcher failure";
+        for (started, watching, note, style, next) in [
+            (
+                Some(true),
+                Some(true),
+                None,
+                "\u{1b}[1;32m",
+                "immunity status",
+            ),
+            (
+                Some(true),
+                Some(false),
+                Some(first),
+                "\u{1b}[1m",
+                "immunity status",
+            ),
+            (None, None, None, "\u{1b}[1;33m", "immunity status"),
+            (
+                Some(false),
+                Some(false),
+                Some(failure),
+                "\u{1b}[1;31m",
+                "immunity on",
+            ),
+        ] {
+            let m = v1::Service {
+                started,
+                watching,
+                watcher_note: note.map(str::to_string),
+                ..installed.clone()
+            };
+            let text = service(&m, &Screen::pipe());
+            let headline = text.lines().next().unwrap();
+            assert_eq!(headline.starts_with('✓'), watching == Some(true), "{text}");
+            assert!(
+                text.lines()
+                    .last()
+                    .unwrap()
+                    .starts_with(&format!("→ {next} ")),
+                "{text}"
+            );
+            let coloured = service(&m, &Screen::terminal(200, true));
+            assert!(coloured.starts_with(style), "{coloured:?}");
+            if let Some(reason) = note {
+                let line = text.lines().find(|l| l.contains(reason)).unwrap();
+                assert!(!line.contains('✓'), "{line}");
+            }
+            let steps = text.lines().skip(1).map(str::trim_start);
+            for (label, done) in [("Started", started), ("Watching", watching)] {
+                let marked = format!("✓ {label} ");
+                assert_eq!(
+                    steps.clone().any(|row| row.starts_with(&marked)),
+                    done == Some(true),
+                    "{text}"
+                );
+            }
+            match started {
+                Some(true) if watching == Some(false) => {
+                    assert!(headline.contains("first check"), "{text}");
+                }
+                Some(true) => {}
+                Some(false) => {
+                    assert!(headline.contains("not started"), "{text}");
+                    let step = steps.clone().find(|line| line.contains(failure)).unwrap();
+                    assert!(step.starts_with("Not started "), "{step}");
+                    assert!(
+                        text.contains(&format!("launchctl print gui/$(id -u)/{}", m.label)),
+                        "{text}"
+                    );
+                }
+                None => {
+                    assert!(headline.contains("not known"), "{text}");
+                    assert!(
+                        steps
+                            .clone()
+                            .any(|row| row.starts_with("Started ") && row.ends_with("not known")),
+                        "{text}"
+                    );
+                    assert!(
+                        !steps
+                            .clone()
+                            .any(|row| row.starts_with("Not started")
+                                || row.starts_with("Not watching")),
+                        "{text}"
+                    );
+                }
+            }
+        }
     }
 
     /// A core run where it is is named as such after `on`, and after `off` it is said to stay
@@ -1190,102 +1202,74 @@ mod tests {
 
     #[test]
     fn on_says_only_the_steps_the_message_says_were_done() {
+        let installed = service_installed();
         let not_loaded = v1::Service {
             loaded: false,
             replaced: false,
-            ..service_installed()
+            ..installed.clone()
         };
         let text = service(&not_loaded, &Screen::pipe());
+        let job = text
+            .lines()
+            .find(|line| line.ends_with(&not_loaded.label))
+            .unwrap();
         assert!(
-            text.starts_with("Immunity Core is on, but launchd has not loaded its login job\n"),
+            text.lines().next().unwrap().contains("not loaded"),
             "{text}"
         );
+        assert!(!job.contains('✓') && !text.starts_with('✓'), "{text}");
+        let replaced = v1::Service {
+            replaced: true,
+            ..not_loaded.clone()
+        };
+        assert!(job.trim_start().starts_with("Not loaded "), "{job}");
+        assert!(!text.contains("replaced"), "{text}");
+        assert!(service(&replaced, &Screen::pipe()).contains("replaced"));
         assert!(
-            !text.contains("Loaded by launchd") && !text.contains("replaced"),
+            text.lines().last().unwrap().starts_with("→ immunity on "),
             "{text}"
         );
+
+        let program = "~/Library/Application Support/ai.nuanu.immunity.core/bin/immunity";
+        let plist = "~/Library/LaunchAgents/ai.nuanu.immunity.core.watch.plist";
+        // The two paths stay whole in the same order, beside their labels or below.
+        for (width, below) in [(74, true), (120, false)] {
+            let text = service(&installed, &Screen::terminal(width, false));
+            let lines: Vec<_> = text.lines().collect();
+            let row = |value: &str, below: bool| {
+                let i = lines.iter().position(|l| l.ends_with(value)).expect(value);
+                assert_eq!(lines[i].trim() == value, below, "{text}");
+                assert!(
+                    lines[i - usize::from(below)].trim_start().starts_with('✓'),
+                    "{text}"
+                );
+                i
+            };
+            let core = row(program, below);
+            let job = row(plist, below);
+            let loaded = row(&installed.label, false);
+            assert!(core < job && job < loaded, "{text}");
+        }
+        let coloured = service(&installed, &Screen::terminal(100, true));
+        let core = coloured.lines().find(|l| l.contains(program)).unwrap();
         assert!(
-            text.contains("\n    Not loaded          ai.nuanu.immunity.core.watch\n"),
-            "{text}"
+            core.contains("\u{1b}[32m✓\u{1b}[0m") && core.contains("\u{1b}[1m"),
+            "{core:?}"
         );
-        assert!(
-            text.ends_with("→ immunity on   registers the job again\n"),
-            "{text}"
-        );
-        let text = service(&service_installed(), &Screen::pipe());
-        assert_eq!(
-            visible_lines(&text)[..5],
-            [
-                "✓ Immunity Core is on: watching",
-                "",
-                "  ✓ Core in place       ~/Library/Application Support/ai.nuanu.immunity.core/bin/immunity",
-                "  ✓ Login job written   ~/Library/LaunchAgents/ai.nuanu.immunity.core.watch.plist",
-                "  ✓ Loaded by launchd   ai.nuanu.immunity.core.watch",
-            ]
-        );
-        // A path that does not fit beside its label goes whole under it; one that fits stays.
-        let narrow = visible_lines(&service(&service_installed(), &Screen::terminal(80, false)));
-        assert_eq!(narrow[2], "  ✓ Core in place");
-        assert_eq!(
-            narrow[3],
-            "      ~/Library/Application Support/ai.nuanu.immunity.core/bin/immunity"
-        );
-        assert_eq!(narrow[4], "  ✓ Login job written");
-        assert_eq!(
-            narrow[5],
-            "      ~/Library/LaunchAgents/ai.nuanu.immunity.core.watch.plist"
-        );
-        let fits = visible_lines(&service(&service_installed(), &Screen::terminal(81, false)));
-        assert_eq!(fits[2], "  ✓ Core in place");
-        assert_eq!(
-            fits[4],
-            "  ✓ Login job written   ~/Library/LaunchAgents/ai.nuanu.immunity.core.watch.plist"
-        );
-        assert!(
-            text.contains("Immunity Core was on before, and this replaced its job."),
-            "{text}"
-        );
-        // The mark of a step done is green beside words that say it.
-        let coloured = service(&service_installed(), &Screen::terminal(100, true));
-        assert!(
-            coloured.contains("  \u{1b}[32m✓\u{1b}[0m \u{1b}[1mCore in place\u{1b}[0m"),
-            "{coloured:?}"
-        );
-        // Even a short value goes under its label once the terminal leaves fewer than VALUE_ROOM
-        // columns beside the label column (4 + 10 + 3 + 12 = 29).
-        assert_eq!(
-            step(
-                &Screen::terminal(27, false),
-                10,
-                true,
-                "Watching",
-                "live",
-                PLAIN
-            ),
-            ["  ✓ Watching", "      live"]
-        );
-        assert_eq!(
-            step(
-                &Screen::terminal(28, false),
-                10,
-                true,
-                "Watching",
-                "live",
-                PLAIN
-            ),
-            ["  ✓ Watching", "      live"]
-        );
-        assert_eq!(
-            step(
-                &Screen::terminal(29, false),
-                10,
-                true,
-                "Watching",
-                "live",
-                PLAIN
-            ),
-            ["  ✓ Watching     live"]
-        );
+
+        // At a fixed label width, exercise both the minimum room for a value
+        // and the exact fit of a longer path without depending on label copy.
+        for (value, fits) in [("live", 29), (plist, 4 + 10 + 3 + screen::columns(plist))] {
+            for (width, line_count) in [(fits - 1, 2), (fits, 1)] {
+                let screen = Screen::terminal(width, false);
+                let lines = step(&screen, 10, true, "Step", value, PLAIN);
+                assert_eq!(lines.len(), line_count, "{lines:?}");
+                assert!(
+                    lines[0].contains("✓ Step") && lines.last().unwrap().ends_with(value),
+                    "{lines:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1296,14 +1280,26 @@ mod tests {
             ..service_installed()
         };
         let text = service(&removed, &Screen::pipe());
+        let job = |s: &str| {
+            s.lines()
+                .find(|line| line.ends_with(&removed.label))
+                .unwrap()
+                .trim_start()
+                .to_owned()
+        };
         assert!(
-            text.starts_with("✓ Immunity Core is off for this account\n"),
+            text.starts_with('✓') && job(&text).starts_with('✓'),
             "{text}"
         );
         assert!(
-            text.contains("  ✓ Job not loaded      ai.nuanu.immunity.core.watch\n")
-                && text.contains("  ✓ No property list    ~/Library/LaunchAgents/")
-                && text.contains("The store and the optional event collector were kept."),
+            text.lines().any(|line| line.trim_start().starts_with('✓')
+                && line.ends_with("~/Library/LaunchAgents/ai.nuanu.immunity.core.watch.plist")),
+            "{text}"
+        );
+        assert!(
+            text.lines().any(|line| line.contains("store")
+                && line.contains("collector")
+                && line.contains("kept")),
             "{text}"
         );
         let still = service(
@@ -1313,22 +1309,19 @@ mod tests {
             },
             &Screen::pipe(),
         );
-        assert!(
-            still.contains("\n    Still loaded ") && !still.contains("Job not loaded"),
-            "{still}"
-        );
+        assert!(job(&still).starts_with("Still loaded "), "{still}");
         let nothing = service(
             &v1::Service {
                 replaced: false,
-                ..removed
+                ..removed.clone()
             },
             &Screen::pipe(),
         );
         assert!(
-            nothing.starts_with("Immunity Core was not on, so nothing was turned off\n")
+            nothing.lines().next().unwrap().contains("was not on")
                 && !nothing.contains('✓')
                 && !nothing.contains("kept")
-                && nothing.contains("\n    No login job        ai.nuanu.immunity.core.watch\n"),
+                && !job(&nothing).starts_with('✓'),
             "{nothing}"
         );
     }
