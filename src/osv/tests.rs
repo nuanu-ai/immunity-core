@@ -75,7 +75,7 @@ fn a_check_stage_is_read_back_as_noted_and_nothing_else_in_its_file_is_taken() {
         check.stage(s, at);
         assert_eq!((read(false), read(true)), (Some((s, at)), None));
     }
-    drop(check);
+    check.release_for_test();
     assert_eq!(read(true), Some((C::Places, 1_800_000_004)));
     let file = dir.0.join(super::FOLDER).join("check-7.lock");
     for text in [

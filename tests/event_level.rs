@@ -1514,9 +1514,10 @@ fn when_the_pipeline_ends_by_itself_the_filter_stops_eslogger_and_keeps_its_exit
         )
         .spawn()
         .unwrap();
-        let sensor_pid = read_sensor_pid(&lib.join("running"));
         let out = ended(child);
-        wait_gone(sensor_pid);
+        // The collector can stop the sensor and clear its live PID before the test runs again.
+        let started = std::fs::read_to_string(lib.join(SENSORS_STARTED)).unwrap();
+        wait_gone(started.trim_end().parse().unwrap());
         assert_eq!(out.status.code(), Some(0));
         assert!(
             String::from_utf8_lossy(&out.stderr).contains("jq:"),
@@ -1698,34 +1699,6 @@ fn launchd_starts_eslogger_only_when_the_filter_asks_so_it_never_makes_an_ordina
         (&filter["RunAtLoad"], &filter["KeepAlive"]),
         (&json!(true), &json!(true))
     );
-}
-
-#[test]
-fn the_sensor_s_label_in_collect_sh_is_its_launch_daemon_s_and_the_installer_loads_it_before_the_filter()
- {
-    // The collector starts the sensor's job by its label, and launchctl can start only a job
-    // that is loaded: a label that named no job, or a filter loaded before eslogger's job, would
-    // leave the level without eslogger.
-    let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
-    let sensor = collect
-        .lines()
-        .find_map(|l| l.strip_prefix("SENSOR="))
-        .unwrap();
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    let labels: Vec<&str> = install
-        .lines()
-        .find_map(|l| l.strip_prefix("LABELS="))
-        .unwrap()
-        .trim_matches('\'')
-        .split(' ')
-        .collect();
-    let at = |label: &str| labels.iter().position(|l| *l == label);
-    assert!(
-        at(sensor).unwrap() < at("ai.nuanu.immunity.core.event-filter").unwrap(),
-        "{labels:?}"
-    );
-    assert_eq!(plist(sensor)["Label"], sensor);
-    assert_eq!(plist(sensor)["ProgramArguments"][0], "/usr/bin/eslogger");
 }
 
 #[test]
@@ -4357,8 +4330,13 @@ fn the_labels_in_tidy_job_sh_are_the_shipped_launch_daemons_labels_and_launchctl
         .trim_matches('\'')
         .split(' ')
         .collect();
-    assert!(labels.contains(&sensor), "{labels:?}");
-    assert!(labels.contains(&filter), "{labels:?}");
+    let position = |label: &str| {
+        labels
+            .iter()
+            .position(|&name| name == label)
+            .unwrap_or_else(|| panic!("missing {label} in {labels:?}"))
+    };
+    assert!(position(sensor) < position(filter), "{labels:?}");
     let code: Vec<&str> = tidy_job
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))

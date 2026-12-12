@@ -273,6 +273,12 @@ pub struct Check {
 }
 
 impl Check {
+    /// Releases a fixture's lock immediately, even when a child inherits its file descriptor.
+    #[cfg(test)]
+    pub(crate) fn release_for_test(self) {
+        self.file.unlock().unwrap();
+    }
+
     /// Notes that the run entered `stage` at `at`, keeping whether it holds the store.
     pub fn stage(&mut self, stage: CheckStage, at: i64) {
         let prev = self.current.map_or(0, |(s, _)| s as i32);
