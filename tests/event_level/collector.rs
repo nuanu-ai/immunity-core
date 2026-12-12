@@ -353,6 +353,7 @@ launchctl_() {{
             return 113
             ;;
         unreadable)
+            printf '%s\n' "$2 = {{" '	state = running' '}}'
             echo "launchctl: an invented failure" >&2
             return 1
             ;;
