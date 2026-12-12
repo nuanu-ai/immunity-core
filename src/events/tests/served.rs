@@ -513,6 +513,12 @@ fn each_loss_has_a_named_count_and_a_note_and_a_clean_day_has_neither() {
             "{note}"
         );
     }
+    // A count alone cannot tell a reader whether those events were observed.
+    let restart = &said.notes[0];
+    assert!(
+        restart.contains("not seen") || restart.contains("missed"),
+        "{restart}"
+    );
     l.last_day.unknown_gaps = 1_200;
     assert!(words(&l).notes[0].contains("1,200"));
     l.state = NOT_INSTALLED.to_string();
