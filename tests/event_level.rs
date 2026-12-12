@@ -7399,6 +7399,10 @@ fn an_install_macos_refuses_full_disk_access_says_it_is_installed_with_one_step_
     for instruction in [
         "records nothing until",
         "Full Disk Access",
+        "turn on the switch",
+        "beside eslogger",
+        "\"+\"",
+        "Cmd-Shift-G",
         "/usr/bin/eslogger",
     ] {
         assert!(words.contains(instruction), "{said}");

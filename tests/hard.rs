@@ -1326,8 +1326,6 @@ fn lock_under_check() {
         // Non-blocking run-lock probe every 5 ms on `store_dir` (`flock` in `src/store.rs`).
         let probe_stop = Arc::new(AtomicBool::new(false));
         let probe_stop_bg = Arc::clone(&probe_stop);
-        let lock_held_contiguous = Arc::new(AtomicBool::new(false));
-        let lock_held_contig_bg = Arc::clone(&lock_held_contiguous);
         let probe_dir = mac.store_dir();
         let probe_handle = std::thread::spawn(move || {
             let f = File::open(&probe_dir).unwrap();
@@ -1335,21 +1333,15 @@ fn lock_under_check() {
             let mut max_span = Duration::ZERO;
             let mut span_start: Option<Instant> = None;
             let mut last_tick = Instant::now();
-            let mut consec_held: u32 = 0;
             while !probe_stop_bg.load(Ordering::Relaxed) {
                 let now = Instant::now();
                 let dt = now.saturating_duration_since(last_tick);
                 last_tick = now;
                 if run_lock_held(&f) {
                     total_held += dt;
-                    consec_held += 1;
-                    if consec_held >= 2 {
-                        lock_held_contig_bg.store(true, Ordering::Release);
-                    }
                     let start = *span_start.get_or_insert(now);
                     max_span = max_span.max(now.saturating_duration_since(start));
                 } else {
-                    consec_held = 0;
                     span_start = None;
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -1411,21 +1403,35 @@ fn lock_under_check() {
             .append(true)
             .open(&log_path)
             .unwrap();
-        let wait_lock_end = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < wait_lock_end {
-            if lock_held_contiguous.load(Ordering::Acquire) && run_lock_held(&dir_probe) {
-                break;
+        // The watcher uses the same directory lock. Only the measured run also holds
+        // a check file, marked store_held after it takes the directory lock.
+        let checks = mac.store_dir().join("feeds");
+        let wait_lock_end = Instant::now() + check_timeout;
+        let check = loop {
+            if run_child.try_wait().unwrap().is_some() || Instant::now() >= wait_lock_end {
+                break None;
             }
-            if run_child.try_wait().unwrap().is_some() {
-                break;
+            let active = fs::read_dir(&checks).unwrap().find_map(|entry| {
+                let entry = entry.unwrap();
+                if !entry.file_name().to_string_lossy().starts_with("check-") {
+                    return None;
+                }
+                let note = fs::read_to_string(entry.path()).ok()?;
+                if !note.ends_with("\nstore_held") {
+                    return None;
+                }
+                let file = File::open(entry.path()).ok()?;
+                run_lock_held(&file).then_some(file)
+            });
+            if active.is_some() && run_lock_held(&dir_probe) {
+                break active;
             }
             std::thread::sleep(Duration::from_millis(2));
-        }
-        let held_before_append = run_lock_held(&dir_probe);
+        };
         f.write_all(match_line.as_bytes()).unwrap();
         f.flush().unwrap();
-        let held_after_append = run_lock_held(&dir_probe);
-        let lock_held_at_append = held_before_append && held_after_append;
+        let lock_held_at_append =
+            check.as_ref().is_some_and(run_lock_held) && run_lock_held(&dir_probe);
         log_offset += match_line.len() as u64;
         let append_at = Instant::now();
 
