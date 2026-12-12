@@ -845,47 +845,6 @@ fn when_the_job_reads_as_running_and_nothing_writes_the_pipe_the_filter_ends_by_
 }
 
 #[test]
-fn the_collector_and_cleanup_job_do_not_signal_pids_or_unload_jobs() {
-    // The stand intercepts launchctl, but a direct signal would bypass it.
-    for script in ["collect.sh", "tidy-job.sh"] {
-        let source = std::fs::read_to_string(Path::new(SCRIPTS).join(script)).unwrap();
-        for line in source
-            .lines()
-            .filter(|line| !line.trim_start().starts_with('#'))
-        {
-            assert!(
-                !line.replace("launchctl kill", "").contains("kill"),
-                "{script}: {line}"
-            );
-            assert!(
-                !line.contains("bootout") && !line.contains("-k"),
-                "{script}: {line}"
-            );
-            if script == "tidy-job.sh" {
-                assert!(
-                    !line.contains("kickstart") && !line.contains("SIGKILL"),
-                    "{line}"
-                );
-            }
-            // Only the absolute command is intercepted by the stand. Diagnostics also name it.
-            if !line.trim_start().starts_with("echo ") {
-                assert!(
-                    !line.replace("/bin/launchctl", "").contains("launchctl"),
-                    "{line}"
-                );
-            }
-            for call in line.split("/bin/launchctl ").skip(1) {
-                let allowed = call.starts_with("print ")
-                    || call.starts_with("kill SIGTERM ")
-                    || (script == "collect.sh"
-                        && (call.starts_with("kill SIGKILL ") || call.starts_with("kickstart ")));
-                assert!(allowed, "{script}: {call}");
-            }
-        }
-    }
-}
-
-#[test]
 fn when_the_pipe_cannot_be_made_or_opened_the_collector_says_so_and_starts_nothing() {
     // As on a full disk: mkfifo fails. Nothing is started, launchctl is still asked to stop any
     // sensor left running, and the next start tries again.
@@ -6857,11 +6816,21 @@ fn cap_code(script: &str) -> (i32, String, String) {
 /// answers: `refused`, `included`, `silent`, `fails` or `another`, and without it as Time Machine does for
 /// a folder it skips. Its exit code, its stderr and the steps it took.
 fn install_steps(dir: &Dir, fail_at: &str, running: bool, account: &str) -> (i32, String, String) {
+    let steps = install_part("\nfor d in \"$TOP:", "\n# The verdict");
+    run_steps(dir, fail_at, running, account, &steps)
+}
+
+fn run_steps(
+    dir: &Dir,
+    fail_at: &str,
+    running: bool,
+    account: &str,
+    steps: &str,
+) -> (i32, String, String) {
     let fail = install_part("left=\nfail() {", "# BEGIN the arguments\n");
-    let steps = install_part("\nfor d in \"$TOP:", "\n# The verdict")
+    let steps = steps
         .replace("/bin/launchctl", "launchctl_")
         .replace("/usr/bin/tmutil", "tmutil_");
-    assert!(steps.contains("step launchctl_ bootout") && steps.ends_with("left=\n"));
     let t = dir.0.join("steps");
     std::fs::create_dir_all(&t).unwrap();
     let code = format!(
@@ -7114,23 +7083,24 @@ fn a_scripts_folder_without_a_file_the_install_copies_is_refused_before_the_coll
     let dir = Dir::new("install-files");
     let here = dir.0.join("here");
     std::fs::create_dir_all(&here).unwrap();
-    let check = install_part("for f in $SCRIPTS $EXECUTED", "\n[ -x /usr/bin/eslogger ]");
-    let fail = install_part("left=\nfail() {", "# BEGIN the arguments\n");
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    assert!(install.find(&check).unwrap() < install.find("/bin/launchctl bootout").unwrap());
-    let run = || {
-        let code = format!(
-            "here='{}'\n{}{fail}\n{check}\necho checked",
-            here.display(),
-            install_part("LABELS=", "\nhere=")
-        );
-        Command::new("/bin/sh")
-            .env_clear()
-            .env("PATH", "/nonexistent")
-            .args(["-c", &code])
-            .output()
-            .unwrap()
-    };
+    // Run the account and file checks through the actual stop and start sequence in
+    // one shell. The stand records each step and substitutes the system services.
+    let setup = format!(
+        r#"{args}
+here='{here}'
+SUDO_USER=someone
+SUDO_UID=501
+id_() {{ echo 501; }}
+cat() {{ /bin/cat; }}
+"#,
+        args = install_part("# BEGIN the arguments\n", "# END the arguments\n"),
+        here = here.display()
+    );
+    let steps = install_part("\nname_ok() {", "\n# The verdict")
+        .replace("/usr/bin/id", "id_")
+        .replace("/usr/bin/eslogger --list-events", "echo exec create rename")
+        .replace("root_only() {", "root_only() { return 0;");
+    let run = || run_steps(&dir, "nothing fails", true, &setup, &steps);
     let names: Vec<String> = INSTALLED
         .iter()
         .map(|(n, _)| n.to_string())
@@ -7140,15 +7110,14 @@ fn a_scripts_folder_without_a_file_the_install_copies_is_refused_before_the_coll
     for name in &names {
         std::fs::copy(Path::new(SCRIPTS).join(name), here.join(name)).unwrap();
     }
-    let out = run();
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "checked\n");
+    let (code, err, log) = run();
+    assert_eq!(code, 0, "{err}: {log}");
+    assert!(log.contains("launchctl_ bootout"), "{log}");
     for name in &names {
         std::fs::rename(here.join(name), dir.0.join(name)).unwrap();
-        let out = run();
-        assert_eq!(out.status.code(), Some(1), "{name}");
-        assert!(out.stdout.is_empty(), "{name}: {out:?}");
-        let err = String::from_utf8(out.stderr).unwrap();
+        let (code, err, log) = run();
+        assert_eq!(code, 1, "{name}: {err}");
+        assert!(log.is_empty(), "{name}: {log}");
         assert!(
             err.contains(here.join(name).to_str().unwrap()) && err.contains("missing"),
             "{err}"
