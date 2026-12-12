@@ -226,6 +226,32 @@ pub fn looks(status: &serde_json::Value) -> serde_json::Value {
         .collect()
 }
 
+/// The only match in the last day is for this published rule. The row keeps the
+/// original id even when the nested rule is no longer available in the build.
+pub fn assert_one_match(
+    rules: &serde_json::Value,
+    id: &str,
+    title: &str,
+    level: &str,
+    source: &str,
+    set: &str,
+) {
+    assert_eq!(rules["matches_last_day"], 1);
+    assert_eq!(rules["matched_last_day_total"], 1);
+    let rows = rules["matched_last_day"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row["matches"], 1);
+    assert_eq!(row["id_text"], id);
+    let rule = &row["rule"];
+    assert_eq!(rule["id_text"], id);
+    assert_eq!(rule["name"], format!("{source}:{id}"));
+    assert_eq!(rule["title_text"], title);
+    assert_eq!(rule["level"], level);
+    assert_eq!(rule["source"], source);
+    assert_eq!(rule["set"], set);
+}
+
 /// The bound on the log's delay a test gives the collector's filter when it is to read every
 /// line: ten years, in seconds. The invented lines are dated 2026-10-04, which the real clock puts
 /// far behind, and the shipped bound would end the run after two looks.

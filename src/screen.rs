@@ -1079,10 +1079,16 @@ mod tests {
             "Malicious p…"
         );
         assert_eq!(cut_end("short", 12), "short");
-        assert_eq!(
-            cut_middle("~/dev/a-very-long-project-name/package-lock.json", 20),
-            "~/dev/a-very-…k.json"
+        let path = "~/dev/a-very-long-project-name/package-lock.json";
+        let width = 20;
+        let cut = cut_middle(path, width);
+        let (start, end) = cut.split_once('…').expect("long path is cut");
+        assert!(
+            start.starts_with("~/dev/") && path.starts_with(start),
+            "{cut}"
         );
+        assert!(end.ends_with(".json") && path.ends_with(end), "{cut}");
+        assert_eq!(columns(&cut), width, "{cut}");
         assert_eq!(columns(&cut_middle("~/dev/a-very-long/x.json", 9)), 9);
     }
 

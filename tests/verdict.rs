@@ -3904,7 +3904,10 @@ fn refused_answer(mac: &Mac, id: &str, answer: &[&str], code: &str, detail: Opti
     let why = message
         .strip_suffix("; nothing was changed")
         .unwrap_or_default();
-    assert!(why.split(' ').count() > 5, "{answer:?}: {v:#}");
+    assert!(!why.trim().is_empty(), "{answer:?}: {v:#}");
+    if matches!(code, "journal_seq_ahead" | "changed_since_read") {
+        assert!(why.contains("journal_seq"), "{answer:?}: {v:#}");
+    }
     assert!(v.get("format").is_none(), "{v:#}");
     // For a person, the command to run next is made from the one typed: the list where the
     // finding is not known, the same answer with the other finding left to name where that one

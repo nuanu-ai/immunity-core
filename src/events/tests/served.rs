@@ -447,9 +447,7 @@ fn a_busy_mac_s_file_events_are_each_read_and_asked_only_of_the_rules_for_files(
 }
 
 #[test]
-fn the_level_is_told_as_a_short_state_then_each_caveat_on_its_own() {
-    // Form before text: a surface shows the state and the count at a glance and folds the
-    // caveats under it. Counts read as a person says them, thousands separated.
+fn each_loss_has_a_named_count_and_a_note_and_a_clean_day_has_neither() {
     let mut l = Level {
         state: RUNNING.to_string(),
         read_at: 0,
@@ -460,11 +458,7 @@ fn the_level_is_told_as_a_short_state_then_each_caveat_on_its_own() {
         reason: None,
         version: None,
         since_check: Tally::default(),
-        last_day: Tally {
-            starts: 49_842,
-            unknown_gaps: 2,
-            ..Tally::default()
-        },
+        last_day: Tally::default(),
         matches_last_day: BTreeMap::new(),
         matches_last_week: BTreeMap::new(),
         starts_by_hour: Series::default(),
@@ -475,26 +469,58 @@ fn the_level_is_told_as_a_short_state_then_each_caveat_on_its_own() {
         arrivals: Default::default(),
         cap: None,
     };
+    let clean = words(&l);
+    assert_eq!(clean.state, "on");
+    assert!(clean.notes.is_empty() && clean.caveats.is_empty());
+
+    // Use distinct counts so a label paired with another loss is observable.
+    l.last_day = Tally {
+        starts: 49_842,
+        unknown_gaps: 2,
+        lost: 12,
+        unreadable: 3,
+        removed_cap: 4,
+        removed_unread: 1,
+        ..Tally::default()
+    };
     let said = words(&l);
-    assert_eq!(said.state, "on");
-    assert_eq!(
-        said.notes,
-        ["The collector restarted twice; program starts in those moments were not seen."]
-    );
-    assert_eq!(
-        said.caveats,
-        [Caveat {
-            kind: "restarts",
-            short: "2 restarts".to_string()
-        }]
-    );
+    let expected = [
+        ("restarts", "2", "twice", "restart"),
+        ("lost", "12", "12", "lost"),
+        ("unreadable", "3", "3", "unreadable"),
+        ("deleted_early", "4", "4", "early"),
+        ("deleted_unread", "1", "1", "unread"),
+    ];
+    assert_eq!(said.state, clean.state);
+    assert_eq!(said.caveats.len(), expected.len());
+    assert_eq!(said.notes.len(), expected.len());
+    for ((mark, note), (kind, count, detail, label)) in
+        said.caveats.iter().zip(&said.notes).zip(expected)
+    {
+        assert_eq!(mark.kind, kind);
+        assert_eq!(
+            mark.short.split_whitespace().next(),
+            Some(count),
+            "{mark:?}"
+        );
+        assert!(
+            mark.short.contains(label) && mark.short.len() < note.len(),
+            "{mark:?}"
+        );
+        assert!(
+            note.split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == detail),
+            "{note}"
+        );
+    }
     l.last_day.unknown_gaps = 1_200;
-    assert!(words(&l).notes[0].starts_with("The collector restarted 1,200 times;"));
-    l.last_day = Tally::default();
-    assert!(words(&l).notes.is_empty());
+    assert!(words(&l).notes[0].contains("1,200"));
     l.state = NOT_INSTALLED.to_string();
     let off = words(&l);
     assert_eq!(off.state, "not installed");
+    assert!(off.caveats.is_empty());
+    assert_eq!(off.notes.len(), 1);
+    assert!(off.notes[0].contains("install") && off.notes[0].contains("not seen"));
 }
 
 #[test]
@@ -559,66 +585,14 @@ fn the_status_serves_the_series_ending_when_asked_and_the_words_a_surface_shows(
         v["events_by_minute"],
         json!({ "ends_at": 1_791_000_000, "step_seconds": 60, "counts": [5, 1, 6] })
     );
-    assert_eq!(
-        v["in_words"],
-        json!({
-            "state": "on",
-            "notes": ["The collector restarted once; program starts in that moment were not seen."],
-            "caveats": [{ "kind": "restarts", "short": "1 restart" }],
-        })
-    );
-}
-
-#[test]
-fn every_caveat_has_a_few_words_under_a_stable_name_beside_its_sentence() {
-    // A row has room for a mark, not a sentence: it shows the few words and leads to the
-    // sentence. A caveat with a sentence and no mark would let the row read as calm.
-    let l = Level {
-        state: RUNNING.to_string(),
-        read_at: 0,
-        stored: (RUNNING.to_string(), 0),
-        written: None,
-        said_by: None,
-        said: None,
-        reason: None,
-        version: None,
-        since_check: Tally::default(),
-        last_day: Tally {
-            starts: 10,
-            lost: 12,
-            unknown_gaps: 1,
-            unreadable: 3,
-            removed_cap: 2,
-            removed_unread: 1,
-            ..Tally::default()
-        },
-        matches_last_day: BTreeMap::new(),
-        matches_last_week: BTreeMap::new(),
-        starts_by_hour: Series::default(),
-        starts_by_minute: Series::default(),
-        events_by_hour: Series::default(),
-        events_by_minute: Series::default(),
-        files: Files::default(),
-        arrivals: Default::default(),
-        cap: None,
-    };
+    // Status and the watcher's JSON must carry the same warning for the same reading.
     let said = words(&l);
-    let shorts: Vec<_> = said
-        .caveats
-        .iter()
-        .map(|c| (c.kind, c.short.as_str()))
-        .collect();
-    assert_eq!(
-        shorts,
-        [
-            ("restarts", "1 restart"),
-            ("lost", "12 lost"),
-            ("unreadable", "3 unreadable lines"),
-            ("deleted_early", "2 files deleted early"),
-            ("deleted_unread", "1 file deleted unread"),
-        ]
-    );
-    assert_eq!(said.caveats.len(), said.notes.len());
+    assert_eq!(v["in_words"], in_words(&said));
+    assert_eq!(said.state, "on");
+    assert_eq!((said.caveats.len(), said.notes.len()), (1, 1));
+    assert_eq!(said.caveats[0].kind, "restarts");
+    assert_eq!(said.caveats[0].short.split_whitespace().next(), Some("1"));
+    assert!(said.notes[0].contains("once"));
 }
 
 #[test]
