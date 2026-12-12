@@ -2040,18 +2040,22 @@ mod tests {
 
     #[test]
     fn a_secret_across_the_cap_of_a_report_s_text_shows_no_part_of_it() {
-        // The cut comes before the 256 characters a report's text is cut to, so the cap never
-        // leaves the first part of a secret it would have split.
-        let token = format!("{}{}", ["gh", "p_"].concat(), body(ALNUM, 36, 23));
-        let arg = format!("{}={token}", "x".repeat(240));
-        let shown = crate::status::capped(
-            Args::raw(&[arg])
-                .shown(crate::escaped::shown)
-                .pop()
-                .unwrap(),
+        use crate::status::{TEXT_CAP, said_text};
+        let token = github_token();
+        let cut = mark("gitleaks:github-pat", token.len());
+        let prefix = format!("{}=", "x".repeat(TEXT_CAP - cut.len() - 1));
+
+        let args = Args::raw(&[format!("{prefix}{token}")]);
+        let shown = args.shown(crate::escaped::shown).pop().unwrap();
+        assert_eq!(crate::status::capped(shown), format!("{prefix}{cut}"));
+        assert_eq!(
+            said_text(&format!("{prefix}{token}")),
+            format!("{prefix}{cut}")
         );
-        assert!(!shown.contains("ghp"), "{shown}");
-        assert!(!shown.contains(&token[4..10]), "{shown}");
+        assert_eq!(
+            said_text(&format!("x{prefix}{token}")),
+            format!("x{prefix}…")
+        );
     }
 
     #[test]
@@ -2115,8 +2119,18 @@ mod tests {
         let a = Args::raw(&strings(&["tool", &long]));
         assert_eq!(plain(&a), [mark(TOO_LONG, 4), mark(TOO_LONG, LINE_CAP)]);
         // At the cap it is searched.
-        let a = Args::raw(&strings(&["tool", &long[..LINE_CAP - 5]]));
-        assert!(a.cuts().is_empty());
+        let token = github_token();
+        let prefix = &long[..LINE_CAP - "tool =".len() - token.len()];
+        let at_cap = format!("{prefix}={token}");
+        let a = Args::raw(&strings(&["tool", &at_cap]));
+        assert_eq!(
+            a.cuts(),
+            [Cut {
+                argument: 1,
+                kind: "gitleaks:github-pat".into(),
+                length: token.len(),
+            }]
+        );
     }
 
     #[test]
@@ -2206,15 +2220,23 @@ mod tests {
             {"id": "fine", "regex": "q[0-9]+", "keywords": ["zzz"]}]}"#;
         let own = r#"{"about": "", "flag_words": [], "rules": []}"#;
         let set = Set::of(gitleaks, own).unwrap();
-        let withheld = |args: &[&str]| {
-            cut_with(Some(&set), args.iter().map(|a| text_pieces(a)).collect())
-                .iter()
-                .flatten()
-                .all(|p| matches!(p, Piece::Cut { kind, .. } if kind == NO_PATTERNS))
+        let require_withheld = |args: &[&str]| {
+            let cut = cut_with(Some(&set), args.iter().map(|a| text_pieces(a)).collect());
+            assert_eq!(cut.len(), args.len());
+            for (pieces, arg) in cut.iter().zip(args) {
+                let length: usize = pieces
+                    .iter()
+                    .map(|piece| match piece {
+                        Piece::Cut { kind, length } if kind == NO_PATTERNS => *length,
+                        _ => panic!("expected a {NO_PATTERNS} cut: {piece:?}"),
+                    })
+                    .sum();
+                assert_eq!(length, arg.chars().count(), "{pieces:?}");
+            }
         };
-        assert!(withheld(&["t", "brk zzz q1"]));
-        let mark = mark(FLAG_VALUE, 5);
-        assert!(withheld(&["t", &format!("br{mark}k"), &mark]));
+        require_withheld(&["t", "brk zzz q1"]);
+        let flag = mark(FLAG_VALUE, 5);
+        require_withheld(&["t", &format!("br{flag}k"), &flag]);
         assert_eq!(cut_by(&set, &["t", "zzz q1"]), [(1, "q1".to_string())]);
     }
 

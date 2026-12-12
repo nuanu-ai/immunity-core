@@ -838,19 +838,21 @@ fn a_walk_given_a_folder_closes_the_known_projects_gone_from_it_and_none_outside
 fn a_checkout_deleted_and_made_again_is_not_gone_and_a_run_that_does_not_read_it_says_so() {
     // Made again at its path, it holds a retracted `located_on` and a live one. A run whose walk
     // is pointed elsewhere reads nothing in it: its readings are counted as not repeated, in the
-    // run's line, as those of a checkout that never went.
+    // status, as those of a checkout that never went.
     let e = Estate::new("made-again");
     let make = || put(&e.checkout("dev/shop").join("package-lock.json"), LOCK);
     make();
     e.full();
     std::fs::remove_dir_all(e.home().join("dev/shop")).unwrap();
     e.full();
+    assert_eq!(presence(&e, "dev/shop"), "gone");
     make();
     e.full();
-    let line = e.run_in(&e.0.join("empty"));
-    assert!(
-        line.contains("2 earlier readings were not repeated."),
-        "{line}"
+    e.run_in(&e.0.join("empty"));
+    assert_eq!(presence(&e, "dev/shop"), "held");
+    assert_eq!(
+        e.status()["last_finished_run"]["readings"]["not_repeated"],
+        2
     );
 }
 
@@ -1390,19 +1392,25 @@ fn a_mark_ends_when_the_configuration_told_no_longer_names_its_folder() {
 }
 
 #[test]
-fn a_mark_ends_when_its_file_is_gone() {
+fn an_unreadable_file_is_named_once_until_it_is_deleted() {
     let e = Estate::new("mark-gone");
-    let plist = e.home().join("Library/LaunchAgents/com.example.a.plist");
+    let rel = "Library/LaunchAgents/com.example.a.plist";
+    let plist = e.home().join(rel);
     put(&plist, "<plist><dict/></plist>\n");
     e.run();
+    assert!(marks(&e).is_empty());
     mode(&plist, 0o000);
     e.run();
-    // Its failed reading tells it.
+    assert!(marks(&e).iter().any(|unit| unit == rel));
     assert!(lost(&e).is_empty(), "{:?}", lost(&e));
+    let name = format!("~/{rel}");
+    // The failed reading names it once and replaces the separate loss of sight warning.
+    assert_eq!(about(&e.status(), &name), [("not-permitted".into(), true)]);
     std::fs::remove_file(&plist).unwrap();
     e.run();
+    assert!(about(&e.status(), &name).is_empty());
     assert!(lost(&e).is_empty(), "{:?}", lost(&e));
-    assert_eq!(held(&said(&e).1).1, Vec::<String>::new());
+    assert!(held(&said(&e).1).1.is_empty());
 }
 
 /// The names `immunity status` gives of what was read here before and is not read now.
@@ -1602,10 +1610,32 @@ fn a_skipped_project_leaves_the_home_folders_places_whole_and_a_file_not_read_a_
 #[test]
 fn a_place_in_the_home_folder_is_never_counted_as_a_way_present_in_projects() {
     let e = Estate::new("home-not-projects");
-    e.checkout("dev/shop");
-    put(&e.home().join(".codex/config.toml"), "model = \"x\"\n");
+    let shop = e.checkout("dev/shop");
+    let name = ".codex/config.toml";
+    let settings = "model = \"x\"\n";
+    put(&e.home().join(name), settings);
     e.full();
     assert_eq!(e.coverage(OTHERS_KIND), "full|");
+    let status = e.status();
+    let home = status["not_covered"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["id"] == "home-autorun")
+        .unwrap();
+    assert_eq!(home["count"], 1);
+    assert!(ways_held(&e, "dev/shop").0.is_empty());
+
+    put(&shop.join(name), settings);
+    e.full();
+    assert_eq!(
+        ways_held(&e, "dev/shop").0,
+        [".codex/config.toml, .codex/hooks.json"]
+    );
+    assert_eq!(
+        e.lacks(OTHERS_KIND),
+        ["way a project runs code by itself|.codex/config.toml, .codex/hooks.json"]
+    );
 }
 
 /// What the status's item on the ways a project runs code by itself that are not read means.
@@ -6327,7 +6357,7 @@ fn a_place_that_could_not_be_read_is_never_told_as_a_change_that_was_seen() {
     shut(&[&zshrc]);
     assert_eq!(
         said("watched.shell-profile").0,
-        "A file your terminal runs every time it starts was added, changed or removed."
+        level("watched.shell-profile").1
     );
 }
 
@@ -6611,9 +6641,14 @@ fn an_extension_there_since_the_first_check_as_a_link_into_a_guarded_folder_is_n
     link(real.to_str().unwrap(), &ext.join("invented.linked-1.0.0"));
     e.full();
     e.full();
+    let reading = "SELECT how FROM unit_read WHERE unit = '.vscode/extensions/invented.linked'
+                   ORDER BY how";
+    assert_eq!(e.rows(reading), ["seen"]);
     std::fs::remove_file(ext.join("invented.linked-1.0.0")).unwrap();
     put(&ext.join("invented.linked-1.0.0/package.json"), "{}\n");
     e.full();
+    assert_eq!(e.rows(reading), ["read", "seen"]);
+    assert_eq!(e.told(), ["file:machine:mac/.vscode/extensions (1)"]);
     assert!(
         !e.rules().contains(&"autorun.editor-extension".to_string()),
         "{:?}",
@@ -8571,8 +8606,17 @@ fn a_program_no_item_names_any_more_is_never_said_to_be_gone() {
     let agent = e.agent("a");
     launch_item(&agent, &["/usr/local/bin/runner"]);
     e.run();
+    let named_by = format!(
+        "SELECT object FROM assertion WHERE layer = 'live' AND predicate = 'started_by'
+           AND subject = '{RUNNER}'"
+    );
+    assert_eq!(
+        e.rows(&named_by),
+        ["file:machine:mac/Library/LaunchAgents/org.example.a.plist"]
+    );
     put(&agent, "<plist><dict/></plist>\n");
     e.run();
+    assert!(e.rows(&named_by).is_empty());
     assert_eq!(e.status()["watched"]["since_last_reading"]["gone"], 0);
 }
 

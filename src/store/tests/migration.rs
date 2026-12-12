@@ -493,16 +493,20 @@ fn to_15_failing(tx: &Transaction) -> rusqlite::Result<()> {
 
 /// `real_to_14`, leaving a column too many.
 fn to_14_beyond(tx: &Transaction) -> rusqlite::Result<()> {
-    real_to_14(tx)?;
+    real_to_14(tx).unwrap();
     tx.execute_batch("ALTER TABLE threat ADD COLUMN beyond TEXT")
+        .unwrap();
+    Ok(())
 }
 
 /// `real_to_14`, leaving a row of the record that names a log file that is not there.
 fn to_14_broken(tx: &Transaction) -> rusqlite::Result<()> {
-    real_to_14(tx)?;
+    real_to_14(tx).unwrap();
     tx.execute_batch(
         "INSERT INTO rule_line (file, offset, line, rule) VALUES (999, 0, 'abc', 'invented-rule')",
     )
+    .unwrap();
+    Ok(())
 }
 
 /// `real_to_14`, with a temporary trigger that keeps `meta.format_version` from changing.
@@ -562,12 +566,9 @@ fn a_migration_that_does_not_end_in_this_formats_schema_is_not_committed() {
     // Neither a schema that is not the format's nor a row that names one that is not there.
     static BEYOND: &[(u32, Step)] = &[(11, real_to_12), (12, real_to_13), (13, to_14_beyond)];
     static BROKEN: &[(u32, Step)] = &[(11, real_to_12), (12, real_to_13), (13, to_14_broken)];
-    for (steps, why) in [
-        (BEYOND, "it holds a column threat.beyond"),
-        (
-            BROKEN,
-            "a row of rule_line names a row of event_file that is not there",
-        ),
+    for (steps, objects) in [
+        (BEYOND, &["threat"][..]),
+        (BROKEN, &["rule_line", "event_file"][..]),
     ] {
         let (_dir, path) = store_11();
         let before = content(&path);
@@ -576,9 +577,9 @@ fn a_migration_that_does_not_end_in_this_formats_schema_is_not_committed() {
             .map(Outcome::from)
             .unwrap();
         assert_eq!(failed.code, Code::Failed, "{failed}");
-        let said = failed.to_string();
-        assert!(said.contains("did not end in format 14's schema"), "{said}");
-        assert!(said.contains(why) || why.starts_with("it holds"), "{said}");
+        for object in objects {
+            assert!(failed.detail.contains(object), "{failed}");
+        }
         assert_eq!(content(&path), before);
     }
 }

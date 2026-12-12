@@ -1086,8 +1086,17 @@ fn another_checkout_inside_a_project_is_not_looked_into() {
             ("libs/sub/a/b/c/package-lock.json", NPM),
         ],
     );
-    let (o, _) = dir.read();
+    let (o, said) = dir.read();
     assert_eq!((o.completeness, o.reason.as_deref()), ("full", None));
+    assert!(
+        said.iter().any(
+            |fact| fact.starts_with("crates.io/serde|has_version|1.0.210|dev/shop/Cargo.lock:")
+        ),
+        "{said:?}"
+    );
+    let texts = read_as_text(&dir.checkout());
+    assert_eq!(texts.opened, ["Cargo.lock"]);
+    assert!(texts.not_opened.is_empty(), "{:?}", texts.not_opened);
 }
 
 #[test]

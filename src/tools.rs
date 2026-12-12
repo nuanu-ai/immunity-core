@@ -1231,7 +1231,10 @@ mod tests {
             let n = self.poll_read(
                 &mut b,
                 limit,
-                &format!("timed out waiting for {expected:?}"),
+                &format!(
+                    "timed out waiting for {expected:?} on {}",
+                    self.path.display()
+                ),
             );
             assert_eq!(n, 1, "test pipe reached EOF before {expected:?}");
             assert_eq!(b[0], expected);
@@ -1685,15 +1688,25 @@ mod tests {
         // A tool that goes silent while the consumer waits is ended at the limit.
         let (silent, mut hang_pipe) =
             watched_script(&dir, "silent", "printf 'start'; exec /bin/sleep 5");
+        // The per-wait clock starts when the consumer needs bytes. Wait for the
+        // child to start before reading, so process startup cannot look like silence.
+        let ready = Duration::from_secs(5);
         let limit = Duration::from_secs(1);
-        let start = Instant::now();
+        let mut start = None;
         let f = tool_err(
             Run::new(&silent, limit)
                 .stderr(64)
-                .stream(read_all)
+                .stream(|mut r| {
+                    hang_pipe.expect_byte(b'R', ready);
+                    let mut prefix = [0; 5];
+                    r.read_exact(&mut prefix)?;
+                    assert_eq!(&prefix, b"start");
+                    start = Some(Instant::now());
+                    read_all(r)
+                })
                 .unwrap_err(),
         );
-        assert!(start.elapsed() < limit + END_MARGIN);
+        assert!(start.unwrap().elapsed() < limit + END_MARGIN);
         assert_timed_out(&f, limit, false);
         hang_pipe.expect_eof(Duration::from_secs(3));
 
@@ -1703,7 +1716,10 @@ mod tests {
         let f = tool_err(
             Run::new(&held, limit)
                 .stderr(64)
-                .stream(read_all)
+                .stream(|r| {
+                    held_pipe.expect_byte(b'R', ready);
+                    read_all(r)
+                })
                 .unwrap_err(),
         );
         assert_timed_out(&f, limit, true);
@@ -1715,14 +1731,19 @@ mod tests {
             "after-eof",
             "printf 'done'; exec >&- 2>&-; exec /bin/sleep 5",
         );
-        let start = Instant::now();
+        let mut start = None;
         let f = tool_err(
             Run::new(&after_eof, limit)
                 .stderr(64)
-                .stream(read_all)
+                .stream(|r| -> io::Result<()> {
+                    after_pipe.expect_byte(b'R', ready);
+                    assert_eq!(read_all(r)?, b"done");
+                    start = Some(Instant::now());
+                    Ok(())
+                })
                 .unwrap_err(),
         );
-        assert!(start.elapsed() < limit + END_MARGIN);
+        assert!(start.unwrap().elapsed() < limit + END_MARGIN);
         assert_timed_out(&f, limit, false);
         after_pipe.expect_eof(Duration::from_secs(3));
 
@@ -1731,6 +1752,7 @@ mod tests {
             Run::new(&err_held, limit)
                 .stderr(64)
                 .stream(|mut r| -> io::Result<()> {
+                    err_pipe.expect_byte(b'R', ready);
                     let mut b = [0u8; 4];
                     r.read_exact(&mut b)?;
                     assert_eq!(&b, b"done");

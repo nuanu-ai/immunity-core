@@ -246,6 +246,28 @@ fn a_store_whose_refusal_changes_before_the_lock_moves_nothing() {
 }
 
 #[test]
+fn two_resets_that_saw_the_same_refused_store_set_it_aside_once() {
+    let dir = crate::common::Scratch::new("reset-race");
+    let path = dir.join("store.db");
+    older_wal_store(&path);
+    let request = req(&path, "older_format");
+    let mut winner = None;
+    // Let the other reset finish between inspection and taking the lock.
+    let err = reset::run_at(&request, T1, &mut |stage| {
+        if stage == Stage::BeforeLock {
+            winner = Some(reset::run_at(&request, T0, &mut |_| true).unwrap());
+        }
+        true
+    })
+    .unwrap_err();
+    assert!(matches!(err, Error::StoreReadable), "{err:?}");
+    let done = winner.unwrap();
+    assert_eq!(read(&path, |conn| Ok(id(conn)?)).unwrap(), done.store_id);
+    assert!(dir.join(&done.set_aside).is_file());
+    assert!(!dir.join(format!("store.db.aside-{STAMP_T1}")).exists());
+}
+
+#[test]
 fn any_of_the_four_target_names_taken_ends_with_failure_and_moves_nothing() {
     for end in ["", "-wal", "-shm", "-journal"] {
         let dir = crate::common::Scratch::new("reset-taken");

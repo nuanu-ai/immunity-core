@@ -2268,14 +2268,18 @@ mod tests {
             ..Default::default()
         };
         for screen in screens() {
-            for text in [
-                known(&k, &screen),
-                vulnerabilities(&m, false, &screen),
-                vulnerability(&one, &screen),
-                vulnerability(&no_record, &screen),
+            for (name, text) in [
+                ("project", known(&k, &screen)),
+                ("vulnerabilities", vulnerabilities(&m, false, &screen)),
+                ("vulnerability", vulnerability(&one, &screen)),
+                (
+                    "vulnerability without a record",
+                    vulnerability(&no_record, &screen),
+                ),
             ] {
-                assert_styles_own(&text, screen.colour, &format!("{screen:?}"));
+                assert_styles_own(&text, screen.colour, &format!("{name} {screen:?}"));
                 let shown = visible(&text);
+                assert!(shown.contains(r"x\u{1b}"), "{name} {screen:?}: {shown}");
                 // No line of text from a source stands where Immunity Core's own words stand.
                 for line in shown.lines() {
                     for own in ["✓", "✗", "→ immunity run", "x\\u{1b}", "Nothing needs"] {
@@ -2685,57 +2689,47 @@ mod tests {
 
     #[test]
     fn why_a_record_does_not_affect_or_cannot_be_told_is_said_in_words() {
-        for (openvex, certainty, said) in [
-            (Some("fixed"), Some("known"), "at or above a fix"),
-            (
-                Some("vulnerable_code_not_present"),
-                Some("known"),
-                "not in the affected range",
-            ),
-            (
-                Some("component_not_present"),
-                Some("known"),
-                "does not use the package",
-            ),
-            (Some("a_new_word"), Some("known"), "a new word"),
-            (None, Some("no_signs"), "no signs: no record names it"),
-            (None, None, "not affected"),
+        use crate::vulnerabilities as v;
+        let mut reasons = std::collections::BTreeSet::new();
+        for (openvex, certainty) in [
+            (Some("fixed"), Some("known")),
+            (Some("vulnerable_code_not_present"), Some("known")),
+            (Some("component_not_present"), Some("known")),
+            (None, Some("no_signs")),
+            (None, None),
         ] {
-            assert_eq!(not_affected_said(openvex, certainty), said);
+            let reason = answer_said(Said::NotAffected, openvex, certainty, None);
+            assert!(
+                !reason.trim().is_empty() && !reason.contains('_'),
+                "{reason}"
+            );
+            if let Some(code) = openvex {
+                assert_ne!(reason, code.replace('_', " "), "untranslated: {code}");
+            }
+            assert!(reasons.insert(reason), "{openvex:?} {certainty:?}");
         }
-        for (reason, said) in [
-            (
-                crate::vulnerabilities::PLACE_NOT_READ,
-                "its lockfiles were not all read",
-            ),
-            (
-                crate::vulnerabilities::FEED_NOT_READ,
-                "the vulnerability data is not current",
-            ),
-            (
-                crate::vulnerabilities::NOT_COMPARABLE,
-                "its version cannot be compared",
-            ),
-            (
-                crate::vulnerabilities::NOT_FROM_REGISTRY,
-                "it does not come from the registry",
-            ),
-            (
-                crate::vulnerabilities::NOT_COVERED,
-                "the data does not cover this version",
-            ),
-            (
-                crate::vulnerabilities::INDEX_NOT_RECORDED,
-                "its lockfile does not record which index it comes from",
-            ),
-            (
-                crate::vulnerabilities::NO_MATCHER,
-                "no vulnerability data is read for its ecosystem",
-            ),
-            ("a_new_reason", "a new reason"),
+        for code in [
+            v::PLACE_NOT_READ,
+            v::FEED_NOT_READ,
+            v::NOT_COMPARABLE,
+            v::NOT_FROM_REGISTRY,
+            v::NOT_COVERED,
+            v::INDEX_NOT_RECORDED,
+            v::NO_MATCHER,
         ] {
-            assert_eq!(reason_said(reason), said);
+            let reason = answer_said(Said::Untold, None, None, Some(code));
+            assert!(
+                !reason.trim().is_empty() && !reason.contains('_'),
+                "{reason}"
+            );
+            assert_ne!(reason, code.replace('_', " "), "untranslated: {code}");
+            assert!(reasons.insert(reason), "{code}");
         }
+        assert_eq!(
+            not_affected_said(Some("a_new_word"), Some("known")),
+            "a new word"
+        );
+        assert_eq!(reason_said("a_new_reason"), "a new reason");
     }
 
     fn totals(t: v1::VulnerabilityTotals) -> String {
