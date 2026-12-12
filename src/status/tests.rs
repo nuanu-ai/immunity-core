@@ -1308,3 +1308,18 @@ fn a_clock_set_back_during_a_check_does_not_make_it_look_fresh() {
     .unwrap();
     assert!(!past.this_mac.as_ref().unwrap().fresh);
 }
+
+#[test]
+fn status_without_a_store_reports_autorun_limits_for_the_running_macos_version() {
+    use crate::autorun::{MacOs, not_checked_said};
+
+    let dir = crate::common::Scratch::new("status-macos");
+    let msg = message(None, None, false, &dir.join("store.db"), 1_800_000_000).unwrap();
+    // MacOs::running is checked independently against sw_vers. An unknown
+    // version would mark every autorun point as unchecked.
+    let version = MacOs::running();
+    assert!(matches!(version, MacOs::Major(_)));
+    let mut expected: Vec<String> = CANNOT_JUDGE.iter().map(|s| s.to_string()).collect();
+    expected.extend(not_checked_said(version));
+    assert_eq!(msg.cannot_judge, expected);
+}

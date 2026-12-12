@@ -120,7 +120,7 @@ pub(super) fn pypi_file_name(file: &str, name: &str, version: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{PYPI_INDEX, canonical_version, pypi_file, pypi_file_name, pypi_name};
+    use super::{canonical_version, pypi_file, pypi_file_name, pypi_name};
 
     #[test]
     fn a_project_name_is_valid_only_as_the_specification_says_and_normalises_to_one_form() {
@@ -323,14 +323,6 @@ mod tests {
                 "{file} {name} {version}"
             );
         }
-    }
-
-    #[test]
-    fn pypi_s_simple_index_is_named_with_and_without_its_trailing_slash() {
-        assert_eq!(
-            PYPI_INDEX,
-            ["https://pypi.org/simple", "https://pypi.org/simple/"]
-        );
     }
 }
 

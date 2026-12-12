@@ -319,6 +319,30 @@ mod tests {
     mod served;
     mod steps;
 
+    /// Run a test that changes RLIMIT_NOFILE in its own process. A stale filter
+    /// runs zero tests successfully, so require a receipt from the body itself.
+    fn in_file_limit_child() -> bool {
+        const CHILD: &str = "IMMUNITY_TEST_FD_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            println!("{CHILD}");
+            return true;
+        }
+        let thread = std::thread::current();
+        let name = thread.name().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains(CHILD),
+            "{name}: {stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        false
+    }
+
     #[test]
     fn the_cap_reported_is_the_one_tidy_sh_takes_and_is_said_in_gib_or_in_bytes_never_rounded() {
         // tidy.sh takes its cap as at most 16 digits without a leading zero, of at least 1 GiB,
