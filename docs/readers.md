@@ -6,7 +6,7 @@ What Immunity Core reads on this Mac and from server sweeps, when each reader ru
 
 | Trigger | When it runs |
 |---|---|
-| Full check | `immunity run` on request; `immunity watch --background` at startup, hourly, and once after sleep for an overdue check, 30-minute awake cap ([core-service.md](core-service.md)) |
+| Full check | `immunity run` on request; `immunity watch --background` at startup, hourly, once after sleep for an overdue check, and brought forward after a loss of events while the collector runs (at most once in 15 minutes), 30-minute awake cap ([core-service.md](core-service.md)) |
 | Live | `immunity watch`, about 1 second after FSEvents reports a change in subscribed places (see [Watched places](#watched-places)) |
 | Sample | `immunity watch` every 30 seconds (`--sample-every`), or `immunity sample` |
 | Events | `immunity watch` on its evaluator thread (`src/evaluator.rs`), woken by `kqueue` (`EVFILT_VNODE`) on the log folder and active log file with a 1-second recovery tick, concluding every 10 seconds (`--events-every`); also at every full check |
@@ -25,7 +25,7 @@ Each reader's name is the value carried in coverage and assertions under `reader
 |---|---|---|---|---|---|
 | `checkouts` | Home folder (or `--checkouts-root`) for `.git` directories | `checkout` (`located_on`) | observed | Full check | Depth 5; single filesystem |
 | `agent-folders` | Claude Code and Codex CLI `.jsonl` / `.jsonl.zst` sessions | `checkout` (`located_on`), `session_file` | observed | Full check | 50,000 dirs; 64 MiB line; 1 GiB zstd |
-| `lockfiles` | 13 lockfile formats in every known checkout | `component` (`part_of`, `has_version`), `has_lockfile` | declared | Full check | Depth 4; 50,000 dirs; 256 MiB file |
+| `lockfiles` | 13 lockfile formats in every known checkout | `component` (`part_of`, `has_version`), `has_lockfile` | declared | Full check | Depth 4; 5,000 dirs below it; 256 MiB file |
 | `brew` | `brew info --json=v2 --installed` | `brew`, `brew-cask` components | observed | Full check | Default prefixes or `--brew` |
 | `integrity` | App bundles, Homebrew kegs, global npm, App Support code | `has_version`, `installed_at`, `signed_by`, `has_seal`, `has_digest` | observed | Full check | Depth 16; 20,000 code files |
 | `watched-places` | Persistence places, autorun files, startup programs | `watched_as`, `located_on`, `has_content`, `links_to`, `signed_by`, `has_seal`, `started_by`, `holds_autorun_point` | observed | Live and full check | 8 MiB file (256 MiB startup; 1/32 MiB autorun) |
@@ -61,7 +61,7 @@ Session files must be regular files opened without following symlinks and withou
 
 ### `lockfiles`
 
-Walks every known checkout up to 4 levels deep (50,000-folder cap) for `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `uv.lock`, `poetry.lock`, `pdm.lock`, `pylock.toml`, `pylock.<name>.toml`, `Pipfile.lock`, and `requirements.txt` (case-insensitive). Records `component` (`part_of`, `has_version`), `has_lockfile`, and a raw manifest with paths, sizes, and git commit (`unknown` if `packed-refs` exceeds 256 MiB, other git files exceed 4 KiB or are non-regular, or `HEAD` points outside `.git`).
+Walks every known checkout up to 4 levels deep (below that, and in `vendor` and hidden folders, it looks through at most 5,000 folders of one checkout for lockfile names) for `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `uv.lock`, `poetry.lock`, `pdm.lock`, `pylock.toml`, `pylock.<name>.toml`, `Pipfile.lock`, and `requirements.txt` (case-insensitive). Records `component` (`part_of`, `has_version`), `has_lockfile`, and a raw manifest with paths, sizes, and git commit (`unknown` if `packed-refs` exceeds 256 MiB, other git files exceed 4 KiB or are non-regular, or `HEAD` points outside `.git`).
 
 Skips `node_modules`, `target`, and `.git` everywhere, and beyond depth 4 skips Python virtual environments beside `pyvenv.cfg`, conda environments (`conda-meta`), signed `CACHEDIR.TAG` caches, and nested `.git` checkouts. Lockfiles below depth 4, in `vendor`, in hidden folders, symlinks, or unsupported lockfile formats (`src/lockfiles.rs`) are noted by name without opening. Only regular files up to 256 MiB are opened.
 

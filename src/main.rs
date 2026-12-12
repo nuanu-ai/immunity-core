@@ -35,6 +35,7 @@ mod finding_answer;
 mod finding_text;
 mod findings;
 mod fsevents;
+mod gate;
 mod git_hooks;
 mod guarded;
 mod happens;
@@ -244,6 +245,9 @@ struct Args {
     /// The form of the status it answers with once the check finished; the report line and
     /// the table of watched places for a person.
     form: answer::Form,
+    /// Debug-only gate (`--test-gate <point>=<dir>`), absent in release builds.
+    #[cfg(debug_assertions)]
+    test_gate: Option<gate::Gate>,
 }
 
 /// `immunity status`: what the last finished run left, read without writing anything.
@@ -285,15 +289,27 @@ struct ViewArgs {
 
 fn parse_args(
     cmd: Option<&str>,
+    it: impl Iterator<Item = String>,
+    options: &mut answer::Options,
+    finding_write: &mut bool,
+) -> Result<Cmd, String> {
+    parse_args_with(cmd, it, options, finding_write, cfg!(debug_assertions))
+}
+
+fn parse_args_with(
+    cmd: Option<&str>,
     mut it: impl Iterator<Item = String>,
     options: &mut answer::Options,
     finding_write: &mut bool,
+    allow_test_gate: bool,
 ) -> Result<Cmd, String> {
     let cmd = cmd.ok_or("no command given")?;
     // The commands are those the help lists, so none can be added without its line there.
     if !usage::is_command(cmd) {
         return Err(format!("unknown command: {cmd}"));
     }
+    #[cfg(not(debug_assertions))]
+    let _ = allow_test_gate;
     let mut store = None;
     match cmd {
         "run" => {
@@ -302,6 +318,8 @@ fn parse_args(
             let (mut sessions_root, mut threats_input, mut curl) = (None, None, None);
             let (mut system_root, mut indicators) = (None, None);
             let (mut osv_crates_input, mut osv_npm_input, mut osv_pypi_input) = (None, None, None);
+            #[cfg(debug_assertions)]
+            let mut test_gate = None;
             options.read(it, |arg, it| {
                 match arg.as_str() {
                     "--osv-crates-input" => {
@@ -320,6 +338,10 @@ fn parse_args(
                     "--curl" => curl = Some(answer::value(it, &arg)?.into()),
                     "--system-root" => system_root = Some(answer::value(it, &arg)?.into()),
                     "--indicators" => indicators = Some(answer::value(it, &arg)?.into()),
+                    #[cfg(debug_assertions)]
+                    "--test-gate" if allow_test_gate => {
+                        test_gate = Some(gate::Gate::parse(&answer::value(it, &arg)?)?);
+                    }
                     _ => return Err(format!("unexpected argument: {arg}")),
                 }
                 Ok(())
@@ -346,6 +368,8 @@ fn parse_args(
                 system_root: watched::real(system_root.unwrap_or_else(|| PathBuf::from("/"))),
                 indicators,
                 form: options.form(),
+                #[cfg(debug_assertions)]
+                test_gate,
             })))
         }
         "status" => {
@@ -2020,11 +2044,19 @@ fn write_view_with(
             Current::Events(_) => view::event_pages(&result, &answers, now)?,
             _ => view::pages(&result, &answers, now)?,
         };
-        // The time until which the headline drawn can stand: the status is fresh until its
-        // check is older than `FRESH_FOR`. One already stale stays so.
+        // The time until which the headline drawn can stand: the status is fresh until the
+        // earlier of its check's start and finish is older than `FRESH_FOR`. One already stale
+        // stays so.
         let until = (result.this_mac.as_ref())
             .filter(|m| m.fresh)
-            .and_then(|m| Some(m.checked_at? + status::FRESH_FOR));
+            .and_then(|_| {
+                let finished = state.this_mac.checked_at?;
+                let earlier = state
+                    .this_mac
+                    .checked_started_at
+                    .map_or(finished, |s| s.min(finished));
+                Some(earlier + status::FRESH_FOR)
+            });
         Ok((current, pages, basis, events_basis, until))
     })?;
     std::fs::create_dir_all(folder.join(view_paths::DETAILS))?;
@@ -2967,18 +2999,32 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         .map_err(|e| format!("cannot write in the store's folder {}: {e}", home.display()))?
         .ok_or(Outcome::new(Code::CheckRunning, ""))?;
     let mut check = osv::lock_check(&home, &run_id)?;
-    let mut stage = |s| check.stage(s, now_secs());
     // The check has started, downloads and all: its start is written now, under the run lock
     // for that write alone, so that a status says from the first minute when it started.
     let started_id = store::write(&args.store, store::CHECK_WAIT, store::open_or_make, |tx| {
         start_run(tx, opened_id.as_deref(), at, &run_id)
     })?;
-    stage(CheckStage::Downloading);
-    let feeds = get_feeds(read_only.as_ref(), args, &home, at)?;
+    check.stage(CheckStage::Downloading, now_secs());
+    let mut feeds = get_feeds(read_only.as_ref(), args, &home, at)?;
     let catalogue = get_catalogue(read_only.as_ref(), args)?;
     drop(read_only);
+    osv::prepare_all(
+        &mut feeds,
+        &args.store,
+        &home,
+        osv::PREPARE_BUDGET,
+        #[cfg(debug_assertions)]
+        args.test_gate.as_ref(),
+    )?;
+    check.stage(CheckStage::Packages, now_secs());
+    let gathered = gather(args)?;
+    #[cfg(debug_assertions)]
+    if let Some(gate) = &args.test_gate {
+        gate.wait("after-gather")?;
+    }
     // Held until the run returns. Whoever holds it now is a reading or a command, waited out.
     let _lock = take_store(&args.store, store::CHECK_WAIT)?;
+    check.hold_store();
     let mut conn = store::open(&args.store)?;
 
     let tx = conn.transaction()?;
@@ -2996,11 +3042,10 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         readers: 0,
         settle: Settle::default(),
     };
-    stage(CheckStage::Packages);
-    read_brew(&mut run, args)?;
+    apply_brew(&mut run, args, gathered.brew)?;
     let servers = args.servers_input.clone();
     read_servers(&mut run, servers.as_deref())?;
-    stage(CheckStage::Projects);
+    check.stage(CheckStage::Projects, now_secs());
     // Where the walk starts, made real once: the walk and whether the run is a full check
     // (`narrowed`) both rest on it.
     let start = checkouts::start(args.checkouts_root.as_deref(), &args.home);
@@ -3011,11 +3056,13 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let mut found = walked.unwrap_or_default();
     let known: BTreeSet<String> = found.iter().map(|c| c.rel.clone()).collect();
     found.extend(from_agents.into_iter().filter(|c| !known.contains(&c.rel)));
-    stage(CheckStage::Lockfiles);
-    if any_checkouts {
-        read_lockfiles(&mut run, args, &found)?;
-    }
-    stage(CheckStage::Places);
+    check.stage(CheckStage::Lockfiles, now_secs());
+    let used_walks = if any_checkouts {
+        read_lockfiles(&mut run, args, &found, gathered.lockfiles)?
+    } else {
+        BTreeMap::new()
+    };
+    check.stage(CheckStage::Places, now_secs());
     let parsed = &mut git_hooks::Parsed::default();
     let (mut watched, mut opened) =
         watch_places(&mut run, args, &found, None, walk_failure, parsed)?;
@@ -3030,7 +3077,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         ));
     }
     read_other_autoruns(&mut run, &args.home, &found, walk_failure)?;
-    stage(CheckStage::Software);
+    check.stage(CheckStage::Software, now_secs());
     let mut changed = read_integrity(&mut run, args)?;
     changed.extend(read_indicators(
         &mut run,
@@ -3038,16 +3085,17 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         &found,
         walk_failure,
         &not_told,
+        &used_walks,
     )?);
     opened += findings::detect(run.tx, run.run_id, run.at, &changed)?;
-    stage(CheckStage::Events);
+    check.stage(CheckStage::Events, now_secs());
     opened += read_events(&mut run, args)?;
     read_traces(&mut run, args)?;
     opened += settled(&mut run, &mut watched)?;
-    stage(CheckStage::Saving);
+    check.stage(CheckStage::Saving, now_secs());
     resolve(&mut run)?;
     read_threats(&run, catalogue)?;
-    read_feeds(&run, feeds)?;
+    read_feeds(&run, args, feeds)?;
     opened += match_dependencies(&run)?;
     // A mark that ended is judged after the last matcher: one on a package that left in this
     // check opens now, as a read of the finding says it is (`findings::detect`).
@@ -3124,6 +3172,10 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     // The readings no page or answer asks for one by one any more are folded, under the run
     // lock still held; what the run did is committed, whatever comes of that.
     store::tidy(&conn);
+    #[cfg(debug_assertions)]
+    if let Some(gate) = &args.test_gate {
+        gate.write_counts();
+    }
     Ok(())
 }
 
@@ -3368,7 +3420,197 @@ impl Run<'_> {
     }
 }
 
-fn read_brew(run: &mut Run, args: &Args) -> Result<(), Box<dyn Error>> {
+/// One source's gathered value with the time its gather began (`observed_at`), so every apply
+/// writes the observation time of the gather rather than the run's start or commit time.
+struct GatheredValue<T> {
+    value: T,
+    observed_at: i64,
+}
+
+impl<T> GatheredValue<T> {
+    fn take(read: impl FnOnce() -> T) -> Self {
+        let observed_at = now_secs();
+        Self {
+            value: read(),
+            observed_at,
+        }
+    }
+}
+
+/// What a full check gathered from the Mac before taking the store.
+struct Gathered {
+    brew: GatheredValue<brew::Found>,
+    lockfiles: GatheredValue<BTreeMap<String, lockfiles::Walk>>,
+}
+
+/// Maximum entries the lockfile gather keeps in memory across all walked checkouts (about
+/// 200 MiB at 100 bytes an entry). Checkouts past this limit are walked under the lock.
+const GATHER_LOCKFILE_ENTRIES_LIMIT: usize = 2_000_000;
+
+/// Reads the Mac before the run lock is taken: given `Args` alone, with no write connection,
+/// transaction or `Run`, so nothing gathered here can write to the store.
+fn gather(args: &Args) -> Result<Gathered, Box<dyn Error>> {
+    let brew = GatheredValue::take(|| {
+        #[cfg(debug_assertions)]
+        if let Some(gate) = &args.test_gate {
+            gate.note_gather(brew::READER);
+        }
+        brew::read(args.brew_input.as_deref(), args.brew.as_deref(), &args.home)
+    });
+    let lockfiles = gather_lockfiles(args, GATHER_LOCKFILE_ENTRIES_LIMIT)?;
+    Ok(Gathered { brew, lockfiles })
+}
+
+/// Reads this machine's live `agent_folders` checkouts and session cursors over a short read-only
+/// connection, closing it before returning. A store that does not exist yet or cannot be read
+/// gives none.
+fn stored_agents_read_only(args: &Args) -> (Vec<String>, BTreeMap<PathBuf, agent_folders::Held>) {
+    let Ok(true) = store::exists(&args.store) else {
+        return (Vec::new(), BTreeMap::new());
+    };
+    let Ok(conn) = store::open_read_only(&args.store) else {
+        return (Vec::new(), BTreeMap::new());
+    };
+    let held = agent_folders::held(&conn).unwrap_or_default();
+    let agents = match covered::this_machine(&conn) {
+        Ok(m) => {
+            let machine = m.unwrap_or_else(|| format!("machine:{}", args.machine));
+            let prefix = format!("checkout:{machine}/");
+            store::live_subjects(&conn, agent_folders::READER)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|id| id.strip_prefix(&prefix).map(str::to_string))
+                .collect()
+        }
+        Err(_) => Vec::new(),
+    };
+    (agents, held)
+}
+
+/// Where a source's sessions lie for this run: `--sessions-root` stands in for Claude Code's
+/// default folder, and every other source lies under the home folder.
+fn session_dir(args: &Args, source: &agent_folders::Source) -> PathBuf {
+    match &args.sessions_root {
+        Some(dir) if source.dir == agent_folders::SESSIONS => dir.clone(),
+        _ => args.home.join(source.dir),
+    }
+}
+
+enum HeldAgentCheckout {
+    Present(PathBuf),
+    Absent,
+    Guarded(PathBuf),
+    Unknown(std::io::Error),
+}
+
+/// Checks a held checkout of `agent_folders::READER` on disk without entering a guarded folder,
+/// matching `read_agent_folders` (its fallback on `guarded::Real::Failed` included).
+fn held_agent_checkout(rel: &str, home: &Path, homes: &[&Path]) -> HeldAgentCheckout {
+    let path = if rel.starts_with('/') {
+        PathBuf::from(rel)
+    } else {
+        home.join(rel)
+    };
+    let there = match guarded::real(&path, homes) {
+        guarded::Real::Guarded(g) => return HeldAgentCheckout::Guarded(g),
+        guarded::Real::At(real) => agent_folders::still_there(&real),
+        guarded::Real::Failed(_) => agent_folders::still_there(&path),
+    };
+    match there {
+        Ok(true) => HeldAgentCheckout::Present(path),
+        Ok(false) => HeldAgentCheckout::Absent,
+        Err(e) => HeldAgentCheckout::Unknown(e),
+    }
+}
+
+/// Finds the checkouts to walk for lockfiles before the store is taken: what `checkouts::walk`
+/// finds from the check's start folder, the checkouts named by agents' sessions (read-only,
+/// keeping no cursors), and the live `agent_folders` checkouts the store holds that pass the
+/// same check `read_agent_folders` applies.
+fn lockfile_walk_candidates(
+    args: &Args,
+    stored_agents: &[String],
+    held_sessions: &BTreeMap<PathBuf, agent_folders::Held>,
+) -> BTreeMap<String, PathBuf> {
+    let start = checkouts::start(args.checkouts_root.as_deref(), &args.home);
+    let homes = [args.home.as_path(), start.real_home.as_path()];
+    let mut candidates = BTreeMap::new();
+    if start.root.is_dir() {
+        for c in checkouts::walk(&start.root, &start.home).checkouts {
+            candidates.insert(c.rel, c.path);
+        }
+    }
+    let mut session_folders = BTreeSet::new();
+    for source in &agent_folders::SOURCES {
+        let dir = session_dir(args, source);
+        if let agent_folders::Found::Read(s) = agent_folders::sessions(
+            source,
+            &dir,
+            &homes,
+            held_sessions,
+            SystemTime::now(),
+            agent_folders::LOOK_LIMIT,
+        ) {
+            session_folders.extend(s.folders);
+        }
+    }
+    for folder in &session_folders {
+        if let agent_folders::OnDisk::Checkout(path) =
+            agent_folders::checkout_of(folder, &start.real_home, &homes)
+        {
+            candidates
+                .entry(checkouts::rel(&start.real_home, &path))
+                .or_insert(path);
+        }
+    }
+    for rel in stored_agents {
+        if candidates.contains_key(rel) {
+            continue;
+        }
+        if let HeldAgentCheckout::Present(path) = held_agent_checkout(rel, &args.home, &homes) {
+            candidates.insert(rel.clone(), path);
+        }
+    }
+    candidates
+}
+
+fn gather_lockfiles(
+    args: &Args,
+    entry_limit: usize,
+) -> Result<GatheredValue<BTreeMap<String, lockfiles::Walk>>, Box<dyn Error>> {
+    let observed_at = now_secs();
+    let (stored_agents, held_sessions) = stored_agents_read_only(args);
+    let candidates = lockfile_walk_candidates(args, &stored_agents, &held_sessions);
+    #[cfg(debug_assertions)]
+    if let Some(gate) = &args.test_gate {
+        gate.wait("before-lockfiles-walk")?;
+    }
+    let mut walks = BTreeMap::new();
+    let mut entries = 0usize;
+    for (rel, path) in candidates {
+        #[cfg(debug_assertions)]
+        if let Some(gate) = &args.test_gate {
+            gate.note_gather(lockfiles::READER);
+        }
+        let walk = lockfiles::walk(&path);
+        entries = entries.saturating_add(walk.entries());
+        walks.insert(rel, walk);
+        if entries > entry_limit {
+            break;
+        }
+    }
+    Ok(GatheredValue {
+        value: walks,
+        observed_at,
+    })
+}
+
+fn apply_brew(
+    run: &mut Run,
+    args: &Args,
+    gathered: GatheredValue<brew::Found>,
+) -> Result<(), Box<dyn Error>> {
+    let (found, observed_at) = (gathered.value, gathered.observed_at);
     let (at, run_id, machine) = (run.at, run.run_id.to_string(), run.machine.to_string());
     let reading = Reading {
         reader: brew::READER,
@@ -3376,9 +3618,9 @@ fn read_brew(run: &mut Run, args: &Args) -> Result<(), Box<dyn Error>> {
         kind: brew::KIND,
         run_id: &run_id,
         at,
-        observed_at: at,
+        observed_at,
     };
-    match brew::read(args.brew_input.as_deref(), args.brew.as_deref(), &args.home) {
+    match found {
         brew::Found::Output(raw) => {
             run.readers += 1;
             let raw_file = run.keep_raw(brew::READER, brew::RAW, raw.as_bytes())?;
@@ -3423,7 +3665,7 @@ fn read_brew(run: &mut Run, args: &Args) -> Result<(), Box<dyn Error>> {
     }
     // Homebrew is looked for only at its two places, which no folder macOS asks permission
     // for holds; an earlier reading that met one is closed.
-    not_looked_into_when_met(run, brew::READER, &[], &args.home)?;
+    not_looked_into_when_met_at(run, brew::READER, &[], &args.home, observed_at)?;
     Ok(())
 }
 
@@ -3887,10 +4129,7 @@ fn read_agent_folders(
     // read in all of them: completeness, cause and reason follow from it.
     let (mut look, mut sessions, mut not_entered) = (look::Look::default(), None, Vec::new());
     for source in &agent_folders::SOURCES {
-        let dir = match &args.sessions_root {
-            Some(dir) if source.dir == agent_folders::SESSIONS => dir.clone(),
-            _ => args.home.join(source.dir),
-        };
+        let dir = session_dir(args, source);
         let unit = Unit::whole(dir.display().to_string());
         match agent_folders::sessions(source, &dir, &homes, &held, SystemTime::now(), look_limit) {
             agent_folders::Found::Absent(absent) => look.absent(unit, absent),
@@ -3991,27 +4230,17 @@ fn read_agent_folders(
         if found.contains_key(rel) {
             continue;
         }
-        let path = if rel.starts_with('/') {
-            PathBuf::from(rel)
-        } else {
-            args.home.join(rel)
-        };
-        let there = match guarded::real(&path, &homes) {
-            guarded::Real::Guarded(g) => {
-                look.met(g);
-                carried.insert(rel.to_string());
-                continue;
-            }
-            guarded::Real::At(real) => agent_folders::still_there(&real),
-            guarded::Real::Failed(_) => agent_folders::still_there(&path),
-        };
-        match there {
-            Ok(true) => {
+        match held_agent_checkout(rel, &args.home, &homes) {
+            HeldAgentCheckout::Present(path) => {
                 found.insert(rel.to_string(), path);
             }
-            Ok(false) => {}
+            HeldAgentCheckout::Absent => {}
+            HeldAgentCheckout::Guarded(g) => {
+                look.met(g);
+                carried.insert(rel.to_string());
+            }
             // Not known to be gone: the reading is partial, so it stays as it was.
-            Err(e) => {
+            HeldAgentCheckout::Unknown(e) => {
                 let why = "the disk could not say whether it is there".to_string();
                 let unit = Unit::whole(rel);
                 look.unread_as(unit, look::Said::Checkout, e.raw_os_error(), why);
@@ -4072,6 +4301,16 @@ fn not_looked_into_when_met(
     folders: &[PathBuf],
     home: &Path,
 ) -> rusqlite::Result<()> {
+    not_looked_into_when_met_at(run, reader, folders, home, run.at)
+}
+
+fn not_looked_into_when_met_at(
+    run: &mut Run,
+    reader: &'static str,
+    folders: &[PathBuf],
+    home: &Path,
+    observed_at: i64,
+) -> rusqlite::Result<()> {
     let held: bool = run.tx.query_row(
         &format!(
             "SELECT EXISTS (SELECT 1 FROM coverage WHERE id = {} AND completeness != 'full')",
@@ -4083,7 +4322,7 @@ fn not_looked_into_when_met(
     if folders.is_empty() && !held {
         return Ok(());
     }
-    not_looked_into(run, reader, folders, home)
+    not_looked_into_at(run, reader, folders, home, observed_at)
 }
 
 /// The reading of what a reader did not look into because macOS would have asked the owner's
@@ -4094,6 +4333,16 @@ fn not_looked_into(
     folders: &[PathBuf],
     home: &Path,
 ) -> rusqlite::Result<()> {
+    not_looked_into_at(run, reader, folders, home, run.at)
+}
+
+fn not_looked_into_at(
+    run: &mut Run,
+    reader: &'static str,
+    folders: &[PathBuf],
+    home: &Path,
+    observed_at: i64,
+) -> rusqlite::Result<()> {
     let (run_id, machine) = (run.run_id.to_string(), run.machine.to_string());
     let reading = Reading {
         reader,
@@ -4101,7 +4350,7 @@ fn not_looked_into(
         kind: guarded::KIND,
         run_id: &run_id,
         at: run.at,
-        observed_at: run.at,
+        observed_at,
     };
     if folders.is_empty() {
         return run.apply(&reading, "observed", "full", None, &Gap::default(), &[]);
@@ -4246,15 +4495,42 @@ fn resolve(run: &mut Run) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Whether the store holds any live `has_lockfile` fact for `checkout_id` that `walk` did not list.
+fn walk_misses_held_lockfile(
+    tx: &rusqlite::Connection,
+    checkout_id: &str,
+    walk: &lockfiles::Walk,
+) -> rusqlite::Result<bool> {
+    let mut stmt = tx.prepare(
+        "SELECT object FROM assertion
+         WHERE subject = ?1 AND predicate = ?2 AND reader = ?3 AND scope = ?1 AND +layer = 'live'",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![
+        checkout_id,
+        lockfiles::HAS_LOCKFILE,
+        lockfiles::READER
+    ])?;
+    while let Some(row) = rows.next()? {
+        let rel: String = row.get(0)?;
+        if !walk.has_lockfile(&rel) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn read_lockfiles(
     run: &mut Run,
     args: &Args,
     found: &[checkouts::Checkout],
-) -> Result<(), Box<dyn Error>> {
+    gathered: GatheredValue<BTreeMap<String, lockfiles::Walk>>,
+) -> Result<BTreeMap<String, lockfiles::Walk>, Box<dyn Error>> {
     run.readers += 1;
     let run_id = run.run_id.to_string();
     let real_home = std::fs::canonicalize(&args.home).unwrap_or_else(|_| args.home.clone());
     let homes = [args.home.as_path(), real_home.as_path()];
+    let (mut prewalked, gathered_at) = (gathered.value, gathered.observed_at);
+    let mut used_walks = BTreeMap::new();
     // A git folder in a folder macOS asks permission for is not entered: the commit is not
     // known, and the folder is named.
     let mut guarded = BTreeSet::new();
@@ -4262,17 +4538,38 @@ fn read_lockfiles(
     let mut manifest = String::new();
     for checkout in found {
         let id = format!("checkout:{}/{}", run.machine, checkout.rel);
+        let gathered_walk = match prewalked.remove(&checkout.rel) {
+            Some(walk) if !walk_misses_held_lockfile(run.tx, &id, &walk)? => Some(walk),
+            _ => None,
+        };
+        // A walk made under the lock is not kept past its checkout, so what a check holds of
+        // walks stays within the gather's limit; the indicators walk such a checkout again.
+        let fresh;
+        let (walk, observed_at) = match gathered_walk {
+            Some(walk) => (
+                &*used_walks.entry(checkout.rel.clone()).or_insert(walk),
+                gathered_at,
+            ),
+            None => {
+                #[cfg(debug_assertions)]
+                if let Some(gate) = &args.test_gate {
+                    gate.note_under_lock(lockfiles::READER);
+                }
+                fresh = lockfiles::walk(&checkout.path);
+                (&fresh, run.at)
+            }
+        };
         let reading = Reading {
             reader: lockfiles::READER,
             scope: &id,
             kind: lockfiles::KIND,
             run_id: &run_id,
             at: run.at,
-            observed_at: run.at,
+            observed_at,
         };
         // A checkout opened with no lockfile in it is read in full with a note, so that it is
         // told from one never opened, and what an earlier reading found in it goes.
-        let Some(found) = lockfiles::open(checkout) else {
+        let Some(found) = lockfiles::take_walk(checkout, walk) else {
             run.apply(
                 &reading,
                 lockfiles::BASIS,
@@ -4318,7 +4615,7 @@ fn read_lockfiles(
     let dir = run.home.join("raw").join(&run_id);
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("lockfiles.txt"), manifest)?;
-    Ok(())
+    Ok(used_walks)
 }
 
 /// How one reading is written: its coverage, and how its statements are compared with what is
@@ -5632,6 +5929,7 @@ fn read_indicators(
     found: &[checkouts::Checkout],
     walk_failure: Option<&str>,
     not_told: &[String],
+    walks: &BTreeMap<String, lockfiles::Walk>,
 ) -> Result<Vec<observed::Observed>, Box<dyn Error>> {
     let path = args
         .indicators
@@ -5708,7 +6006,10 @@ fn read_indicators(
     let homes = watched::homes(&args.home);
     let homes = [homes[0].as_path(), homes[1].as_path()];
     for c in found {
-        let texts = lockfiles::read_as_text(c);
+        let texts = match walks.get(&c.rel) {
+            Some(walk) => lockfiles::texts_from_walk(c, walk),
+            None => lockfiles::read_as_text(c),
+        };
         let in_project = |rel: &str| format!("{}/{rel}", c.rel);
         if !texts.not_opened.is_empty() {
             let n = figures::counted(texts.not_opened.len() as i64, "lockfile", "lockfiles");
@@ -6002,9 +6303,20 @@ fn get_feeds(
 
 /// Brings the advisories in line with what was got for each feed. A feed that could not be
 /// read changes nothing, and the data read before stays in force.
-fn read_feeds(run: &Run, got: Vec<osv::Got>) -> Result<(), Box<dyn Error>> {
+fn read_feeds(run: &Run, args: &Args, got: Vec<osv::Got>) -> Result<(), Box<dyn Error>> {
+    #[cfg(not(debug_assertions))]
+    let _ = args;
     for (feed, got) in osv::FEEDS.iter().zip(got) {
-        osv::record(run.tx, run.run_id, run.at, run.home, feed, got)?;
+        osv::record(
+            run.tx,
+            run.run_id,
+            run.at,
+            run.home,
+            feed,
+            got,
+            #[cfg(debug_assertions)]
+            args.test_gate.as_ref(),
+        )?;
     }
     Ok(())
 }
@@ -6014,7 +6326,7 @@ fn read_feeds(run: &Run, got: Vec<osv::Got>) -> Result<(), Box<dyn Error>> {
 /// Every other match is an answer in a list and raises nothing. Returns how many findings it
 /// opened.
 fn match_dependencies(run: &Run) -> Result<usize, Box<dyn Error>> {
-    let matched = vulnerabilities::match_all(run.tx, run.run_id, run.at)?;
+    let matched = vulnerabilities::match_all_at(run.tx, run.run_id, run.at, now_secs())?;
     let linked: BTreeSet<String> = {
         let mut stmt = run
             .tx
@@ -6571,6 +6883,8 @@ mod tests {
             system_root: dir.join("no-system"),
             indicators: None,
             form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         };
         let count = |conn: &rusqlite::Connection| -> i64 {
             conn.query_row("SELECT COUNT(*) FROM session_file", [], |r| r.get(0))
@@ -6629,6 +6943,8 @@ mod tests {
             system_root: dir.join("no-system"),
             indicators: None,
             form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         };
         let mut conn = store::open_or_make(&args.store).unwrap();
         let tx = conn.transaction().unwrap();
@@ -6846,6 +7162,8 @@ mod tests {
             system_root: dir.join("no-system"),
             indicators: None,
             form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         };
         let mut conn = store::open_or_make(&args.store).unwrap();
         let tx = conn.transaction().unwrap();
@@ -7242,9 +7560,11 @@ mod tests {
         let dir = crate::common::Scratch::new("view-until");
         let path = dir.join("store.db");
         let conn = store::open_or_make(&path).unwrap();
-        // Fresh now, and stale within `view::CURRENT_FOR` of now.
-        let checked = now_secs() - status::FRESH_FOR + view::CURRENT_FOR / 2;
-        store::journal_note(&conn, checked - 60, "run-1", "run_started", "").unwrap();
+        // Fresh now, and stale within `view::CURRENT_FOR` of now: freshness ages from the check's
+        // start (`started`), never from `finished_at`.
+        let started = now_secs() - status::FRESH_FOR + view::CURRENT_FOR / 2;
+        let checked = started + 60;
+        store::journal_note(&conn, started, "run-1", "run_started", "").unwrap();
         store::journal_note(&conn, checked, "run-1", "run_finished", "").unwrap();
         drop(conn);
         write_view(&path, false).unwrap();
@@ -7252,14 +7572,15 @@ mod tests {
             let current = store::read(&path, |tx| current_view(tx, &path, at));
             matches!(current.unwrap(), Current::Yes(_))
         };
-        let until = checked + status::FRESH_FOR;
+        let until = started + status::FRESH_FOR;
         assert!(current(until));
         assert!(!current(until + 1));
-        // Pages made on a check already stale stand as before: time does not make them calmer.
+        // A check whose start is already older than `FRESH_FOR` when it finishes is not fresh
+        // at all, even though it just committed.
         let conn = store::open(&path).unwrap();
-        let stale = now_secs() - status::FRESH_FOR - 60;
-        store::journal_note(&conn, stale - 60, "run-2", "run_started", "").unwrap();
-        store::journal_note(&conn, stale, "run-2", "run_finished", "").unwrap();
+        let stale_start = now_secs() - status::FRESH_FOR - 60;
+        store::journal_note(&conn, stale_start, "run-2", "run_started", "").unwrap();
+        store::journal_note(&conn, now_secs() - 1, "run-2", "run_finished", "").unwrap();
         drop(conn);
         write_view(&path, false).unwrap();
         assert!(current(now_secs() + 60));
@@ -7612,6 +7933,8 @@ mod tests {
             system_root: sys,
             indicators: None,
             form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         };
         let kind_of = |path: &str| {
             autorun::places()
@@ -7984,6 +8307,8 @@ mod tests {
             system_root: sys.clone(),
             indicators: None,
             form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         };
         let only = BTreeSet::from([(
             "machine:mac".to_string(),
@@ -8287,6 +8612,8 @@ mod tests {
             system_root: sys,
             indicators: None,
             form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         };
         let only = BTreeSet::from([(
             "machine:mac".to_string(),
@@ -8365,6 +8692,8 @@ mod tests {
             system_root: sys,
             indicators: None,
             form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         };
         let only = BTreeSet::from([(
             "machine:mac".to_string(),
@@ -8532,5 +8861,325 @@ mod tests {
         assert_eq!(run, &sample_run);
         assert!(run.starts_with(store::SAMPLE_RUN), "{run}");
         assert_eq!(*when, after);
+    }
+
+    #[test]
+    fn the_hidden_test_gate_flag_is_accepted_only_in_debug_builds_and_absent_from_help() {
+        let dir = crate::common::Scratch::new("parse-test-gate");
+        let spec = format!("after-gather={}", dir.display());
+        let args = || {
+            [
+                "--store",
+                "/nonexistent/store.db",
+                "--machine-name",
+                "mac",
+                "--test-gate",
+                &spec,
+            ]
+            .into_iter()
+            .map(str::to_string)
+        };
+        #[cfg(debug_assertions)]
+        {
+            // In debug builds (`allow_test_gate = true`), the flag parses into `Args.test_gate`.
+            let debug = parse_args_with(
+                Some("run"),
+                args(),
+                &mut answer::Options::default(),
+                &mut false,
+                true,
+            );
+            assert!(matches!(debug, Ok(Cmd::Run(ref a)) if a.test_gate.is_some()));
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            // In release builds the match arm itself is compiled out.
+            let release_compiled_out = parse_args_with(
+                Some("run"),
+                args(),
+                &mut answer::Options::default(),
+                &mut false,
+                true,
+            );
+            assert!(
+                matches!(release_compiled_out, Err(ref e) if e == "unexpected argument: --test-gate")
+            );
+        }
+
+        // In release builds (`allow_test_gate = false`, and the match arm is compiled out),
+        // the parser refuses the flag as an unexpected argument.
+        let release = parse_args_with(
+            Some("run"),
+            args(),
+            &mut answer::Options::default(),
+            &mut false,
+            false,
+        );
+        assert!(matches!(release, Err(ref e) if e == "unexpected argument: --test-gate"));
+
+        // Hidden: neither overall help nor `run` help mentions `--test-gate`.
+        let screen = screen::Screen::pipe();
+        assert!(!usage::help(&screen).contains("--test-gate"));
+        assert!(
+            !usage::command_help("run", &screen)
+                .unwrap()
+                .contains("--test-gate")
+        );
+    }
+
+    #[test]
+    fn lockfile_walk_candidates_guards_held_agent_checkouts_and_includes_outside_ones() {
+        let dir = common::Scratch::new("gather-lockfiles-guards");
+        let home = dir.join("home");
+        let outside = dir.join("outside-repo");
+        let hidden = home.join(".hidden/repo");
+        let guarded_proj = home.join("Documents/secret");
+        std::fs::create_dir_all(home.join("dev/normal/.git")).unwrap();
+        std::fs::create_dir_all(outside.join(".git")).unwrap();
+        std::fs::create_dir_all(hidden.join(".git")).unwrap();
+        // Leave Documents readable so `still_there` would accept it if the guarded check were removed.
+        std::fs::create_dir_all(guarded_proj.join(".git")).unwrap();
+
+        let outside_real = std::fs::canonicalize(&outside).unwrap();
+        let outside_rel = outside_real.to_string_lossy().into_owned();
+        let args = Args {
+            store: dir.join("store.db"),
+            machine: "mac".into(),
+            brew: None,
+            brew_input: None,
+            servers_input: None,
+            home: home.clone(),
+            checkouts_root: None,
+            sessions_root: None,
+            tailscale: None,
+            threats_input: None,
+            osv_crates_input: None,
+            osv_npm_input: None,
+            osv_pypi_input: None,
+            curl: None,
+            system_root: dir.join("sys"),
+            indicators: None,
+            form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
+        };
+
+        let candidates = lockfile_walk_candidates(
+            &args,
+            &[
+                "Documents/secret".to_string(),
+                outside_rel.clone(),
+                ".hidden/repo".to_string(),
+                "dev/gone".to_string(),
+            ],
+            &BTreeMap::new(),
+        );
+
+        assert!(candidates.contains_key("dev/normal"));
+        assert!(candidates.contains_key(&outside_rel));
+        assert!(candidates.contains_key(".hidden/repo"));
+        assert!(!candidates.contains_key("Documents/secret"));
+        assert!(!candidates.contains_key("dev/gone"));
+    }
+
+    #[test]
+    fn gather_lockfiles_stops_past_entry_limit_and_remaining_checkouts_walk_under_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        struct Restore(Vec<PathBuf>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for p in &self.0 {
+                    let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755));
+                }
+            }
+        }
+        let make_tree = |home: &Path, restore: &mut Restore| {
+            let lock = |pkg: &str, ver: &str| {
+                format!(
+                    r#"{{"lockfileVersion": 3, "packages": {{"": {{"name": "p"}}, "node_modules/{pkg}": {{"version": "{ver}", "resolved": "https://registry.npmjs.org/{pkg}/-/{pkg}-{ver}.tgz"}}}}}}"#
+                )
+            };
+            // dev/a: 1 lockfile + 1 listed + 1 aside (.git) + 1 unread (locked) = 4 entries.
+            // dev/b: same = 4 entries (cumulative = 8, equal to limit: must keep walking).
+            // dev/c: 0 lockfile + 1 listed + 1 aside (.git) + 0 unread = 2 entries (cumulative = 10 > 8: stops).
+            // dev/d: 1 lockfile + 1 listed + 1 aside (.git) = 3 entries (past limit: walked under lock).
+            for (rel, dep, unread) in [
+                ("dev/a", Some(("left-pad", "1.3.0")), true),
+                ("dev/b", Some(("is-odd", "3.0.1")), true),
+                ("dev/c", None, false),
+                ("dev/d", Some(("ms", "2.1.3")), false),
+            ] {
+                let repo = home.join(rel);
+                std::fs::create_dir_all(repo.join(".git")).unwrap();
+                if let Some((pkg, ver)) = dep {
+                    std::fs::write(repo.join("package-lock.json"), lock(pkg, ver)).unwrap();
+                }
+                if unread {
+                    let locked = repo.join("locked");
+                    std::fs::create_dir_all(&locked).unwrap();
+                    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+                        .unwrap();
+                    restore.0.push(locked);
+                }
+            }
+        };
+
+        let dir = common::Scratch::new("gather-lockfiles-entry-limit");
+        let mut restore = Restore(Vec::new());
+        let home1 = dir.join("home1");
+        make_tree(&home1, &mut restore);
+
+        let store1 = dir.join("s1/store.db");
+        let s1_home = store::home(&store1);
+        std::fs::create_dir_all(&s1_home).unwrap();
+        let mut conn1 = store::open_or_make(&store1).unwrap();
+        let start1 = checkouts::start(None, &home1);
+        let found1 = checkouts::walk(&start1.root, &start1.home).checkouts;
+        {
+            let tx = conn1.transaction().unwrap();
+            store::put_entity(&tx, "machine:mac").unwrap();
+            for c in &found1 {
+                store::put_entity(&tx, &format!("checkout:machine:mac/{}", c.rel)).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        #[cfg(debug_assertions)]
+        let gate_dir = {
+            let g = dir.join("gate");
+            std::fs::create_dir_all(&g).unwrap();
+            g
+        };
+        let args1 = Args {
+            store: store1.clone(),
+            machine: "mac".into(),
+            brew: None,
+            brew_input: None,
+            servers_input: None,
+            home: home1.clone(),
+            checkouts_root: None,
+            sessions_root: None,
+            tailscale: None,
+            threats_input: None,
+            osv_crates_input: None,
+            osv_npm_input: None,
+            osv_pypi_input: None,
+            curl: None,
+            system_root: dir.join("sys1"),
+            indicators: None,
+            form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: Some(gate::Gate::parse(&format!("never={}", gate_dir.display())).unwrap()),
+        };
+        let gathered = gather_lockfiles(&args1, 8).unwrap();
+        assert_eq!(
+            gathered.value.keys().cloned().collect::<Vec<_>>(),
+            vec!["dev/a", "dev/b", "dev/c"],
+            "gather must stop once total entries pass the limit"
+        );
+        {
+            let tx = conn1.transaction().unwrap();
+            let mut r = Run {
+                tx: &tx,
+                home: &s1_home,
+                run_id: "r1",
+                at: 1_800_000_000,
+                machine: "machine:mac",
+                notes: Vec::new(),
+                readers: 0,
+                settle: Settle::default(),
+            };
+            let used = read_lockfiles(&mut r, &args1, &found1, gathered).unwrap();
+            assert_eq!(
+                used.keys().cloned().collect::<Vec<_>>(),
+                vec!["dev/a", "dev/b", "dev/c"],
+                "a walk made under the lock is not kept"
+            );
+            tx.commit().unwrap();
+        }
+        #[cfg(debug_assertions)]
+        {
+            args1.test_gate.as_ref().unwrap().write_counts();
+            assert_eq!(
+                std::fs::read_to_string(gate_dir.join("counts")).unwrap(),
+                "lockfiles gather=3\nlockfiles under_lock=1\n"
+            );
+        }
+
+        // Compare against a full ungated run on the same four checkouts.
+        let home2 = dir.join("home2");
+        make_tree(&home2, &mut restore);
+        let store2 = dir.join("s2/store.db");
+        let s2_home = store::home(&store2);
+        let absent = dir.join("absent");
+        let brew = dir.join("brew.json");
+        std::fs::write(&brew, r#"{"formulae":[],"casks":[]}"#).unwrap();
+        run(&Args {
+            store: store2.clone(),
+            machine: "mac".into(),
+            brew: None,
+            brew_input: Some(brew),
+            servers_input: Some(absent.clone()),
+            home: home2,
+            checkouts_root: None,
+            sessions_root: Some(absent.clone()),
+            tailscale: Some(absent.clone()),
+            threats_input: Some(absent.clone()),
+            osv_crates_input: Some(absent.clone()),
+            osv_npm_input: Some(absent.clone()),
+            osv_pypi_input: Some(absent),
+            curl: None,
+            system_root: dir.join("sys2"),
+            indicators: None,
+            form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
+        })
+        .unwrap();
+
+        let query = |store_path: &Path, sql: &str| -> Vec<String> {
+            let conn = store::open_read_only(store_path).unwrap();
+            let mut stmt = conn.prepare(sql).unwrap();
+            let cols = stmt.column_count();
+            stmt.query_map([], |row| {
+                let mut parts = Vec::with_capacity(cols);
+                for i in 0..cols {
+                    parts.push(match row.get_ref(i)? {
+                        rusqlite::types::ValueRef::Null => String::new(),
+                        rusqlite::types::ValueRef::Integer(n) => n.to_string(),
+                        rusqlite::types::ValueRef::Real(x) => x.to_string(),
+                        rusqlite::types::ValueRef::Text(t) => {
+                            String::from_utf8_lossy(t).into_owned()
+                        }
+                        rusqlite::types::ValueRef::Blob(_) => "<blob>".to_string(),
+                    });
+                }
+                Ok(parts.join("|"))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        let facts_sql = "SELECT layer, subject, predicate, object, reader, scope, kind, basis
+             FROM assertion WHERE reader = 'lockfiles'
+             ORDER BY scope, subject, predicate, object";
+        let cov_sql = "SELECT reader, scope, kind, completeness, COALESCE(reason, '')
+             FROM coverage WHERE reader = 'lockfiles'
+             ORDER BY scope, kind";
+        let files_sql = "SELECT path, sha256 FROM coverage_file ORDER BY path";
+        assert_eq!(query(&store1, facts_sql), query(&store2, facts_sql));
+        assert_eq!(query(&store1, cov_sql), query(&store2, cov_sql));
+        assert_eq!(query(&store1, files_sql), query(&store2, files_sql));
+
+        let run2_id = query(
+            &store2,
+            "SELECT run_id FROM journal WHERE entry = 'run_finished' ORDER BY seq DESC LIMIT 1",
+        )
+        .pop()
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(s1_home.join("raw/r1/lockfiles.txt")).unwrap(),
+            std::fs::read_to_string(s2_home.join("raw").join(run2_id).join("lockfiles.txt"))
+                .unwrap()
+        );
     }
 }

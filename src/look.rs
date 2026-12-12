@@ -612,10 +612,13 @@ impl Look {
     }
 }
 
-/// Whether a reading taken at `at` speaks for now: taken by the latest check, `latest_run`, and
-/// not dated ahead of this Mac's clock (`store::age`). A time from the future proves nothing.
+/// Whether a reading observed at `at` speaks for now: taken by the latest check (`latest_run`,
+/// its start), within `store::FRESH_FOR` of `now`, and not dated ahead of this Mac's clock
+/// (`store::age`). A time from the future or an observation older than `store::FRESH_FOR` proves
+/// nothing, even when it belongs to the latest check.
 pub fn fresh(at: i64, latest_run: Option<i64>, now: i64) -> bool {
-    crate::store::age(at, now).is_some() && latest_run.is_some_and(|run| at >= run)
+    crate::store::age(at, now).is_some_and(|age| age <= crate::store::FRESH_FOR)
+        && latest_run.is_some_and(|run| at >= run)
 }
 
 /// Why what an earlier run read is closed as retired: this build has no row that reads it.
@@ -1389,9 +1392,10 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_dated_ahead_of_the_clock_never_speaks_for_now() {
+    fn a_reading_dated_ahead_of_the_clock_or_older_than_fresh_for_never_speaks_for_now() {
         let (run, now) = (Some(1_000_000), 1_000_100);
         let allowed = crate::store::AHEAD_ALLOWED;
+        let fresh_for = crate::store::FRESH_FOR;
         assert!(fresh(1_000_000, run, now));
         assert!(fresh(now + allowed, run, now));
         assert!(!fresh(now + allowed + 1, run, now));
@@ -1399,6 +1403,10 @@ mod tests {
         // Taken before the latest check, or with no check at all.
         assert!(!fresh(999_999, run, now));
         assert!(!fresh(now, None, now));
+        // Even when it belongs to the latest check, an observation older than `FRESH_FOR` is stale.
+        let old_run = Some(now - fresh_for - 10);
+        assert!(fresh(now - fresh_for, old_run, now));
+        assert!(!fresh(now - fresh_for - 1, old_run, now));
     }
 
     /// A store with the facts of an earlier build, of the machine `machine:mac` and the

@@ -1075,6 +1075,11 @@ fn a_line_waiting_past_the_evaluator_s_place_is_behind_once_it_was_silent_past_t
         (v1::EvaluatorState::Behind, v1::BehindReason::NotAdvancing)
     );
     check.stage(v1::CheckStage::Packages, NOW);
+    assert_eq!(
+        evaluator_of(&asked(&dir, &root, None, LIMIT, late)),
+        (v1::EvaluatorState::Behind, v1::BehindReason::NotAdvancing)
+    );
+    check.hold_store();
     let a = asked(&dir, &root, None, LIMIT, late);
     assert_eq!(
         evaluator_of(&a),

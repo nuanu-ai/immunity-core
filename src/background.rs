@@ -5,11 +5,14 @@ use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// How soon a full check that could not get the store, another run or process holding it, is
 /// tried again: within minutes, not at the next hour.
 const RETRY: i64 = 5 * 60;
+/// How long after a loss of events brought a check forward a new loss may bring another, in
+/// awake time: a collector that starts again and again gets one such check in 15 minutes.
+const SOON: Duration = Duration::from_secs(15 * 60);
 pub const CHECK_ARG: &str = "--background-check";
 /// The most of a check's output the watcher keeps, to read the `Failure` it prints: the longest
 /// text the cut of secrets reads (`secrets::LINE_CAP`), as a detail longer is withheld whole.
@@ -88,6 +91,10 @@ pub struct Checks {
     running: Option<Running>,
     next: i64,
     last: i64,
+    /// Whether the loss of events that stands has brought a check forward already (`soon`).
+    brought: bool,
+    /// When a loss of events last brought a check forward, in awake time.
+    asked: Option<Instant>,
     /// What the latest check printed, up to `SAID_CAP`, sent once its output closes (`kept`).
     said: Option<Receiver<Vec<u8>>>,
     /// How the latest check failed and when it started, while its reason may still come: a
@@ -112,6 +119,8 @@ impl Checks {
             running: None,
             next: 0,
             last: 0,
+            brought: false,
+            asked: None,
             said: None,
             late: None,
         }
@@ -177,6 +186,29 @@ impl Checks {
             }
         }
         None
+    }
+
+    /// Told at every conclusion of the evaluator whether the running event level has a loss
+    /// since the latest full check, or `None` when the level is not running, which says nothing
+    /// and changes nothing here. The status says this Mac is watched in part until a check that
+    /// began after the loss finishes, so a loss brings the next full check forward to now,
+    /// whenever the latest one ran. It does so once: a check that ends without clearing it, as one
+    /// stopped at its limit, is followed by the hourly one and not by another at once, and a new
+    /// loss brings a check again only after the level was seen running without one. Nothing is
+    /// brought while a check runs, which may be the one that clears it, nor within `SOON` of the
+    /// last time.
+    pub fn soon(&mut self, lost: Option<bool>, now: i64, awake: Instant) {
+        let Some(lost) = lost else { return };
+        if !lost {
+            self.brought = false;
+            return;
+        }
+        let lately = (self.asked).is_some_and(|at| awake.saturating_duration_since(at) < SOON);
+        if self.brought || lately || self.running.is_some() {
+            return;
+        }
+        (self.brought, self.asked) = (true, Some(awake));
+        self.next = self.next.min(now);
     }
 
     /// The failure the latest check's tick said, in the check's own words once what it printed
@@ -633,5 +665,102 @@ mod tests {
         finished(&mut checks, 10).unwrap();
         assert!(checks.tick(11, Instant::now()).is_none());
         assert!(checks.running.is_none());
+    }
+
+    #[test]
+    fn a_loss_brings_a_check_at_the_next_tick_however_lately_one_ran_and_the_hour_runs_from_it() {
+        let mut checks = Checks::new(command("exit 0"));
+        finished(&mut checks, 10_000).unwrap();
+        // Two minutes after the check at the start, as when recording is paused and resumed.
+        checks.soon(Some(true), 10_120, Instant::now());
+        assert_eq!(checks.next, 10_120);
+        assert!(checks.tick(10_120, Instant::now()).is_none());
+        assert!(checks.running.is_some());
+        finished(&mut checks, 10_120).unwrap();
+        assert!(checks.tick(13_719, Instant::now()).is_none());
+        assert!(checks.running.is_none());
+        assert!(checks.tick(13_720, Instant::now()).is_none());
+        assert!(checks.running.is_some());
+        finished(&mut checks, 13_720).unwrap();
+    }
+
+    #[test]
+    fn a_loss_a_check_did_not_clear_brings_no_second_check_and_waits_for_the_hourly_one() {
+        let mut checks = Checks::new(command("exit 0"));
+        let start = Instant::now();
+        finished(&mut checks, 10_000).unwrap();
+        checks.soon(Some(true), 10_120, start);
+        finished(&mut checks, 10_120).unwrap();
+        // The same loss still stands, long past the fifteen minutes.
+        for (now, mins) in [(10_130, 0), (11_100, 16), (12_000, 31)] {
+            // The level not running in between, as when the collector is stopped, resets nothing.
+            checks.soon(None, now, start + Duration::from_secs(mins * 60));
+            checks.soon(Some(true), now, start + Duration::from_secs(mins * 60));
+            assert_eq!(checks.next, 13_720, "a check brought again at {now}");
+        }
+    }
+
+    #[test]
+    fn a_new_loss_after_the_level_was_whole_brings_a_check_again_once_fifteen_awake_minutes_passed()
+    {
+        let mut checks = Checks::new(command("exit 0"));
+        let start = Instant::now();
+        let awake = |mins: u64| start + Duration::from_secs(mins * 60);
+        finished(&mut checks, 10_000).unwrap();
+        checks.soon(Some(true), 10_120, start);
+        finished(&mut checks, 10_120).unwrap();
+        checks.soon(Some(false), 10_130, awake(0));
+        // A collector that starts again at once: no check one after another, whatever the wall
+        // clock says, which here is moved half an hour on.
+        checks.soon(Some(true), 10_400, awake(5));
+        checks.soon(Some(true), 12_000, awake(14));
+        assert_eq!(checks.next, 13_720);
+        // Fifteen minutes awake, with the wall clock moved back.
+        checks.soon(Some(true), 11_020, awake(15));
+        assert_eq!(checks.next, 11_020);
+        assert!(checks.tick(11_020, awake(15)).is_none());
+        assert!(checks.running.is_some());
+        finished(&mut checks, 11_020).unwrap();
+    }
+
+    #[test]
+    fn a_loss_seen_while_a_check_runs_brings_nothing_until_that_check_has_ended() {
+        let dir = crate::common::Scratch::new("check-soon-running");
+        let gate = dir.join("gate");
+        let mut cmd = command("while [ ! -f \"$1\" ]; do /bin/sleep 0.01; done; exit 0");
+        cmd.arg("check").arg(&gate);
+        let mut checks = Checks::new(cmd);
+        assert!(checks.tick(10_000, Instant::now()).is_none());
+        assert!(checks.running.is_some());
+        checks.soon(Some(true), 10_100, Instant::now());
+        assert_eq!(checks.next, 13_600);
+        std::fs::write(&gate, "").unwrap();
+        finished(&mut checks, 10_200).unwrap();
+        // That check began before the loss and left it standing: asked again, the next comes.
+        checks.soon(Some(true), 10_210, Instant::now());
+        assert_eq!(checks.next, 10_210);
+    }
+
+    #[test]
+    fn a_check_a_loss_brought_that_could_not_get_the_store_is_tried_again_within_minutes() {
+        let reaped = |checks: &mut Checks, now: i64| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while checks.running.is_some() {
+                assert!(checks.tick(now, Instant::now()).is_none());
+                assert!(Instant::now() < end, "the skipped check was not reaped");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let mut checks = Checks::new(command("exit 4"));
+        checks.tick(10_000, Instant::now());
+        reaped(&mut checks, 10_000);
+        assert!(checks.tick(10_300, Instant::now()).is_none());
+        reaped(&mut checks, 10_300);
+        assert_eq!(checks.next, 10_600);
+        checks.soon(Some(true), 10_310, Instant::now());
+        assert_eq!(checks.next, 10_310);
+        assert!(checks.tick(10_310, Instant::now()).is_none());
+        reaped(&mut checks, 10_310);
+        assert_eq!(checks.next, 10_610);
     }
 }

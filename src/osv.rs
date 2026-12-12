@@ -144,13 +144,32 @@ fn kept_failed(feed: &Feed) -> String {
     format!("{FOLDER}/{}.failed.zip", feed.source)
 }
 
+/// The most that is kept across all feeds prepared before the store is taken, counted as the
+/// bytes of each kept record's JSON text and of each gone id. A parsed record takes more than
+/// its text by the fixed size of each of its strings and lists.
+pub const PREPARE_BUDGET: usize = 32 * 1024 * 1024;
+
+/// One feed's prepared update, carried with its `Got::Archive` and applied once under the run
+/// lock when the feed's latest successful reading has not moved on.
+pub struct Prepared {
+    last_good_id: i64,
+    sha256: String,
+    /// `None` when the downloaded archive matches the last good SHA-256 unchanged.
+    counts: Option<Counts>,
+    writes: Vec<(Record, bool)>,
+    gone: Vec<String>,
+    lines_part: Option<PathBuf>,
+}
+
 /// What asking for a feed brought.
 pub enum Got {
-    /// An archive to read: a file given, or what curl downloaded, with the ETag it came with.
+    /// An archive to read: a file given, or what curl downloaded, with the ETag it came with
+    /// and an optional delta prepared before the store was taken.
     Archive {
         path: PathBuf,
         etag: Option<String>,
         downloaded: bool,
+        prepared: Option<Prepared>,
     },
     /// The server said the archive has not changed since the ETag it was asked with.
     Unchanged,
@@ -235,15 +254,22 @@ pub fn lock_check(home: &Path, run_id: &str) -> std::io::Result<Check> {
     }
     let file = std::fs::File::create(check_lock(home, run_id))?;
     file.lock()?;
-    Ok(Check { file, noted: 0 })
+    Ok(Check {
+        file,
+        current: None,
+        holds_store: false,
+    })
 }
 
-/// A full run's lock on its file (`lock_check`), held while this lives, and the stage the run
-/// noted last in the file, which `check_stage` reads for `immunity status`. The store cannot
-/// hold the stage: the run writes it in a transaction no reader sees until the end.
+const STORE_HELD: &str = "store_held";
+const STORE_FREE: &str = "store_free";
+
+/// A full run's lock on its file (`lock_check`), held while this lives, and what the run noted
+/// last in the file: its stage, when it entered it, and whether it holds the store now.
 pub struct Check {
     file: std::fs::File,
-    noted: i32,
+    current: Option<(CheckStage, i64)>,
+    holds_store: bool,
 }
 
 impl Check {
@@ -253,27 +279,52 @@ impl Check {
         self.file.unlock().unwrap();
     }
 
-    /// Notes that the run entered `stage` at `at`: the stage's name as the schema spells it,
-    /// after the time on a line of its own. The file is emptied first, so a reader meanwhile, or
-    /// after a write that failed, finds no stage rather than an earlier one or a mix of two.
+    /// Notes that the run entered `stage` at `at`, keeping whether it holds the store.
     pub fn stage(&mut self, stage: CheckStage, at: i64) {
-        debug_assert_eq!(
-            stage as i32,
-            self.noted + 1,
-            "a check notes its stages in order"
-        );
-        self.noted = stage as i32;
-        let text = format!("{at}\n{}", stage.as_str_name());
+        let prev = self.current.map_or(0, |(s, _)| s as i32);
+        debug_assert_eq!(stage as i32, prev + 1, "a check notes its stages in order");
+        self.current = Some((stage, at));
+        self.write(stage, at);
+    }
+
+    /// Notes that the run now holds the run lock on the store, until this lock drops.
+    pub fn hold_store(&mut self) {
+        self.holds_store = true;
+        if let Some((stage, at)) = self.current {
+            self.write(stage, at);
+        }
+    }
+
+    /// Writes `<at>\n<stage>\nstore_held|store_free`. Empties the file first so a reader meanwhile
+    /// or after a failed write finds no note rather than an earlier one or a mix of two.
+    fn write(&self, stage: CheckStage, at: i64) {
+        let held = if self.holds_store {
+            STORE_HELD
+        } else {
+            STORE_FREE
+        };
+        let text = format!("{at}\n{}\n{held}", stage.as_str_name());
         let _ = self.file.set_len(0).and_then(|()| {
             std::os::unix::fs::FileExt::write_all_at(&self.file, text.as_bytes(), 0)
         });
     }
 }
 
-/// The stage `run_id` noted last in its file, and when it entered it, read as data: only a time
-/// and stage name as `Check::stage` writes them are taken; anything else is no stage. With
+/// The stage `run_id` noted last in its file, and when it entered it, read as data. With
 /// `unlocked`, the file is read only while no process holds its lock.
 pub fn check_stage(home: &Path, run_id: &str, unlocked: bool) -> Option<(CheckStage, i64)> {
+    read_note(home, run_id, unlocked).map(|(stage, at, _)| (stage, at))
+}
+
+/// Whether `run_id` is running and its note says it holds the store now. A note written by an
+/// older build without that mark is read by its rule (every stage after `Downloading`); a missing
+/// or unreadable note says it does not hold the store.
+pub fn check_holds_store(home: &Path, run_id: &str) -> bool {
+    check_in_progress(home, run_id).unwrap_or(false)
+        && read_note(home, run_id, false).is_some_and(|(_, _, holds)| holds)
+}
+
+fn read_note(home: &Path, run_id: &str, unlocked: bool) -> Option<(CheckStage, i64, bool)> {
     // The longest text written is under 64 bytes, so a file of megabytes is never read whole.
     let (file, _) =
         crate::open::open(&check_lock(home, run_id), crate::open::Reach::Own, 64).ok()?;
@@ -281,9 +332,18 @@ pub fn check_stage(home: &Path, run_id: &str, unlocked: bool) -> Option<(CheckSt
         return None;
     }
     let text = String::from_utf8(crate::open::bounded(file, 64).ok()?).ok()?;
-    let (at, name) = text.split_once('\n')?;
-    let stage = CheckStage::from_str_name(name).filter(|s| *s != CheckStage::Unspecified)?;
-    Some((stage, at.parse().ok()?))
+    let mut lines = text.split('\n');
+    let at: i64 = lines.next()?.parse().ok()?;
+    let stage =
+        CheckStage::from_str_name(lines.next()?).filter(|s| *s != CheckStage::Unspecified)?;
+    let holds = match (lines.next(), lines.next()) {
+        (Some(STORE_HELD), None) => true,
+        (Some(STORE_FREE), None) => false,
+        // A note written by an older build carries no third line: read by its rule.
+        (None, None) => stage != CheckStage::Downloading,
+        _ => return None,
+    };
+    Some((stage, at, holds))
 }
 
 fn check_lock(home: &Path, run_id: &str) -> PathBuf {
@@ -312,6 +372,7 @@ pub fn get(
             path: path.to_path_buf(),
             etag: None,
             downloaded: false,
+            prepared: None,
         });
     }
     if feed.every > 0
@@ -351,6 +412,7 @@ pub fn get(
                 path: part.clone(),
                 etag,
                 downloaded: true,
+                prepared: None,
             },
             Answer::NotModified => Got::Unchanged,
             Answer::Failed(reason) => Got::Failed(reason),
@@ -461,6 +523,173 @@ pub fn held(conn: &Connection, source: &str) -> rusqlite::Result<(usize, usize, 
     )
 }
 
+/// Prepares each downloaded feed whose data the store already holds, before the run lock is
+/// taken. Any preparation failure or exceeding `budget` drops that feed's preparation.
+pub fn prepare_all(
+    feeds: &mut [Got],
+    store_path: &Path,
+    home: &Path,
+    budget: usize,
+    #[cfg(debug_assertions)] gate: Option<&crate::gate::Gate>,
+) -> Result<(), String> {
+    let mut remaining = budget;
+    #[cfg(debug_assertions)]
+    let mut waited = false;
+    for (feed, got) in FEEDS.iter().zip(feeds) {
+        let Got::Archive {
+            path,
+            downloaded: true,
+            prepared,
+            ..
+        } = got
+        else {
+            continue;
+        };
+        let Some((id, sha, held)) = crate::store::read(store_path, |conn| {
+            let Some((id, sha)) = conn
+                .query_row(
+                    "SELECT id, sha256 FROM feed_reading
+                     WHERE source = ?1 AND outcome != 'failed' ORDER BY id DESC LIMIT 1",
+                    [feed.source],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+                )
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            let held = load_held(conn, feed.source)?;
+            Ok((!held.is_empty()).then_some((id, sha, held)))
+        })
+        .ok()
+        .flatten() else {
+            continue;
+        };
+        #[cfg(debug_assertions)]
+        if let Some(gate) = gate {
+            if !waited {
+                waited = true;
+                gate.wait("before-feeds-prepare")?;
+            }
+            gate.note_gather(feed.source);
+        }
+        *prepared = prepare_one(feed, path, home, (id, sha.as_deref()), held, &mut remaining);
+    }
+    Ok(())
+}
+
+fn prepare_one(
+    feed: &Feed,
+    archive: &Path,
+    home: &Path,
+    last_good: (i64, Option<&str>),
+    mut held: HashMap<String, Held>,
+    budget: &mut usize,
+) -> Option<Prepared> {
+    let (last_good_id, last_good_sha) = last_good;
+    let sha = archive_sha(archive, feed.cap).ok()?;
+    if last_good_sha == Some(sha.as_str()) {
+        return Some(Prepared {
+            last_good_id,
+            sha256: sha,
+            counts: None,
+            writes: Vec::new(),
+            gone: Vec::new(),
+            lines_part: None,
+        });
+    }
+    let (mut writes, mut gone, mut kept_bytes, limit) = (Vec::new(), Vec::new(), 0usize, *budget);
+    let (mut counts, buf, spans) = scan_archive(
+        archive,
+        STREAM_CAP,
+        RECORD_CAP,
+        &mut held,
+        |record, was_held, add| {
+            if kept_bytes.saturating_add(add) > limit {
+                return Err(Stop::Feed(String::new()));
+            }
+            kept_bytes += add;
+            writes.push((record, was_held));
+            Ok(())
+        },
+    )
+    .ok()?;
+    for (id, _) in held.iter().filter(|(_, h)| !h.gone && !h.seen) {
+        let add = id.len();
+        if kept_bytes.saturating_add(add) > limit {
+            return None;
+        }
+        kept_bytes += add;
+        gone.push(id.clone());
+        counts.gone += 1;
+    }
+    drop(held);
+    let part = write_lines_part(home, feed, &buf, &spans).ok()?;
+    *budget -= kept_bytes;
+    Some(Prepared {
+        last_good_id,
+        sha256: sha,
+        counts: Some(counts),
+        writes,
+        gone,
+        lines_part: Some(part),
+    })
+}
+
+fn write_lines_part(
+    home: &Path,
+    feed: &Feed,
+    buf: &[u8],
+    spans: &[(usize, usize)],
+) -> std::io::Result<PathBuf> {
+    let part = home.join(kept_lines(feed)).with_extension("txt.part");
+    std::fs::File::create(&part)
+        .and_then(|file| {
+            let mut out = std::io::BufWriter::new(file);
+            for &(start, end) in spans {
+                out.write_all(&buf[start..end])?;
+            }
+            out.flush()
+        })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })?;
+    Ok(part)
+}
+
+fn finish_read(
+    tx: &Transaction,
+    run_id: &str,
+    at: i64,
+    feed: &Feed,
+    etag: Option<String>,
+    sha: String,
+    counts: &Counts,
+) -> rusqlite::Result<()> {
+    let text = json!({
+        "first": counts.first, "records": counts.records, "new": counts.new,
+        "changed": counts.changed, "withdrawn": counts.withdrawn, "gone": counts.gone,
+    });
+    tx.execute(
+        "INSERT INTO journal (at, run_id, entry, reader, text)
+         VALUES (?1, ?2, 'advisories_read', ?3, ?4)",
+        params![at, run_id, feed.source, text.to_string()],
+    )?;
+    put_reading(
+        tx,
+        feed.source,
+        run_id,
+        at,
+        &Reading {
+            outcome: "read",
+            etag,
+            sha256: Some(sha),
+            raw_path: Some(kept(feed)),
+            entries: Some(counts.records),
+            ..Reading::default()
+        },
+    )
+}
+
 /// Records what was got for a feed, in the run's transaction. A reading that failed changes
 /// no advisory. An archive read whole is kept, with its lines (see `kept`).
 pub fn record(
@@ -470,14 +699,23 @@ pub fn record(
     home: &Path,
     feed: &Feed,
     got: Got,
+    #[cfg(debug_assertions)] gate: Option<&crate::gate::Gate>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let put = |r: Reading| put_reading(tx, feed.source, run_id, at, &r);
+    let unchanged = |etag, before| -> rusqlite::Result<()> {
+        put(Reading {
+            outcome: "unchanged",
+            etag,
+            entries: Some(held(tx, feed.source)?.0),
+            ..before
+        })
+    };
     let failed = |reason: String| Reading {
         outcome: "failed",
         reason: Some(reason),
         ..Reading::default()
     };
-    let (path, etag, downloaded) = match got {
+    let (path, etag, downloaded, prepared) = match got {
         Got::NotDue => return Ok(()),
         Got::Failed(reason) => {
             put(failed(reason))?;
@@ -489,15 +727,13 @@ pub fn record(
                 home.join(kept_failed(feed)),
                 last_etag(tx, feed.source)?.map(|(e, _)| e),
                 false,
+                None,
             ),
             _ => {
-                let before = last_good(tx, feed.source)?.unwrap_or_default();
-                put(Reading {
-                    outcome: "unchanged",
-                    etag: last_etag(tx, feed.source)?.map(|(e, _)| e),
-                    entries: Some(held(tx, feed.source)?.0),
-                    ..before
-                })?;
+                unchanged(
+                    last_etag(tx, feed.source)?.map(|(e, _)| e),
+                    last_good(tx, feed.source)?.unwrap_or_default(),
+                )?;
                 return Ok(());
             }
         },
@@ -505,9 +741,40 @@ pub fn record(
             path,
             etag,
             downloaded,
-        } => (path, etag, downloaded),
+            prepared,
+        } => (path, etag, downloaded, prepared),
     };
     let failed_path = home.join(kept_failed(feed));
+    if let Some(mut prepared) = prepared {
+        if last_good_at(tx, feed.source)?.map(|(id, _)| id) == Some(prepared.last_good_id) {
+            let Some(counts) = prepared.counts.take() else {
+                let _ = std::fs::remove_file(&path);
+                unchanged(etag, last_good(tx, feed.source)?.unwrap_or_default())?;
+                return Ok(());
+            };
+            let mut writer = Writer::new(tx)?;
+            for (record, was_held) in &prepared.writes {
+                put_advisory(&mut writer, run_id, at, feed, record, *was_held)?;
+            }
+            drop(writer);
+            if !prepared.gone.is_empty() {
+                let mut mark = tx.prepare(
+                    "UPDATE advisory SET gone_at = ?1, gone_run = ?2 WHERE source = ?3 AND id = ?4",
+                )?;
+                for id in &prepared.gone {
+                    mark.execute(params![at, run_id, feed.source, id])?;
+                }
+            }
+            std::fs::rename(&path, home.join(kept(feed)))?;
+            let _ = std::fs::remove_file(&failed_path);
+            if let Some(part) = prepared.lines_part.as_deref() {
+                std::fs::rename(part, home.join(kept_lines(feed)))?;
+            }
+            finish_read(tx, run_id, at, feed, etag, prepared.sha256.clone(), &counts)?;
+            return Ok(());
+        }
+        drop(prepared);
+    }
     let reread = path == failed_path;
     let sha = match archive_sha(&path, feed.cap) {
         Ok(sha) => sha,
@@ -529,13 +796,12 @@ pub fn record(
         if downloaded {
             let _ = std::fs::remove_file(&path);
         }
-        put(Reading {
-            outcome: "unchanged",
-            etag,
-            entries: Some(held(tx, feed.source)?.0),
-            ..before
-        })?;
+        unchanged(etag, before)?;
         return Ok(());
+    }
+    #[cfg(debug_assertions)]
+    if let Some(gate) = gate {
+        gate.note_under_lock(feed.source);
     }
     match ingest(tx, run_id, at, feed, &path, STREAM_CAP, RECORD_CAP)? {
         Err(reason) => {
@@ -568,35 +834,9 @@ pub fn record(
             }
             let _ = std::fs::remove_file(&failed_path);
             // What was read, one line per record, in place of the one before.
-            let lines_at = home.join(kept_lines(feed));
-            let part = lines_at.with_extension("txt.part");
-            let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
-            for (start, end) in spans {
-                out.write_all(&buf[start..end])?;
-            }
-            out.flush()?;
-            std::fs::rename(&part, &lines_at)?;
-            let text = json!({
-                "first": counts.first,
-                "records": counts.records,
-                "new": counts.new,
-                "changed": counts.changed,
-                "withdrawn": counts.withdrawn,
-                "gone": counts.gone,
-            });
-            tx.execute(
-                "INSERT INTO journal (at, run_id, entry, reader, text)
-                 VALUES (?1, ?2, 'advisories_read', ?3, ?4)",
-                params![at, run_id, feed.source, text.to_string()],
-            )?;
-            put(Reading {
-                outcome: "read",
-                reason: None,
-                etag,
-                sha256: Some(sha),
-                raw_path: Some(kept(feed)),
-                entries: Some(counts.records),
-            })?;
+            let part = write_lines_part(home, feed, &buf, &spans)?;
+            std::fs::rename(&part, home.join(kept_lines(feed)))?;
+            finish_read(tx, run_id, at, feed, etag, sha, &counts)?;
             Ok(())
         }
     }
@@ -696,43 +936,47 @@ struct Held {
     seen: bool,
 }
 
-fn write_all(
-    tx: &Transaction,
-    run_id: &str,
-    at: i64,
-    feed: &Feed,
+fn load_held(conn: &Connection, source: &str) -> rusqlite::Result<HashMap<String, Held>> {
+    conn.prepare(
+        "SELECT id, modified, withdrawn IS NOT NULL, gone_at IS NOT NULL FROM advisory
+         WHERE source = ?1",
+    )?
+    .query_map([source], |r| {
+        Ok((
+            r.get(0)?,
+            Held {
+                modified: r.get(1)?,
+                withdrawn: r.get(2)?,
+                gone: r.get(3)?,
+                seen: false,
+            },
+        ))
+    })?
+    .collect()
+}
+
+fn scan_archive(
     archive: &Path,
     stream_cap: u64,
     record_cap: usize,
+    held: &mut HashMap<String, Held>,
+    mut on_write: impl FnMut(Record, bool, usize) -> Result<(), Stop>,
 ) -> Result<Ingested, Stop> {
-    let mut held: HashMap<String, Held> = tx
-        .prepare(
-            "SELECT id, modified, withdrawn IS NOT NULL, gone_at IS NOT NULL FROM advisory
-             WHERE source = ?1",
-        )?
-        .query_map([feed.source], |r| {
-            Ok((
-                r.get(0)?,
-                Held {
-                    modified: r.get(1)?,
-                    withdrawn: r.get(2)?,
-                    gone: r.get(3)?,
-                    seen: false,
-                },
-            ))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
     let mut counts = Counts {
         first: held.is_empty(),
         ..Counts::default()
     };
-    let mut buf: Vec<u8> = Vec::new();
-    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(held.len());
-    let mut writer = Writer::new(tx)?;
-    let records = each_record(archive, stream_cap, record_cap, |text, record| {
-        let sha = sha256::hex(text);
+    let mut buf = Vec::new();
+    let mut spans = Vec::with_capacity(held.len());
+    counts.records = each_record(archive, stream_cap, record_cap, |text, record| {
         let start = buf.len();
-        let _ = writeln!(&mut buf, "{}\t{}\t{sha}", record.id, record.modified);
+        let _ = writeln!(
+            &mut buf,
+            "{}\t{}\t{}",
+            record.id,
+            record.modified,
+            sha256::hex(text)
+        );
         spans.push((start, buf.len()));
         let before = held.get_mut(&record.id).map(|h| {
             h.seen = true;
@@ -757,23 +1001,51 @@ fn write_all(
             Some(_) => false,
         };
         if write {
-            put_advisory(&mut writer, run_id, at, feed, &record, before.is_some())?;
+            on_write(record, before.is_some(), text.len())?;
         }
         Ok(())
     })?;
+    if counts.first {
+        // The first reading is the baseline: nothing in it is news.
+        counts.new = 0;
+    }
+    spans.sort_unstable_by(|&(a0, a1), &(b0, b1)| buf[a0..a1].cmp(&buf[b0..b1]));
+    Ok((counts, buf, spans))
+}
+
+fn write_all(
+    tx: &Transaction,
+    run_id: &str,
+    at: i64,
+    feed: &Feed,
+    archive: &Path,
+    stream_cap: u64,
+    record_cap: usize,
+) -> Result<Ingested, Stop> {
+    let mut held = load_held(tx, feed.source)?;
+    let mut writer = Writer::new(tx)?;
+    let (mut counts, buf, spans) = scan_archive(
+        archive,
+        stream_cap,
+        record_cap,
+        &mut held,
+        |record, was_held, _| {
+            Ok(put_advisory(
+                &mut writer,
+                run_id,
+                at,
+                feed,
+                &record,
+                was_held,
+            )?)
+        },
+    )?;
     let mut gone = tx
         .prepare("UPDATE advisory SET gone_at = ?1, gone_run = ?2 WHERE source = ?3 AND id = ?4")?;
     for (id, _) in held.iter().filter(|(_, h)| !h.gone && !h.seen) {
         gone.execute(params![at, run_id, feed.source, id])?;
         counts.gone += 1;
     }
-    drop(held);
-    counts.records = records;
-    if counts.first {
-        // The first reading is the baseline: nothing in it is news.
-        counts.new = 0;
-    }
-    spans.sort_unstable_by(|&(a0, a1), &(b0, b1)| buf[a0..a1].cmp(&buf[b0..b1]));
     Ok((counts, buf, spans))
 }
 
@@ -1391,570 +1663,4 @@ pub fn states(conn: &Connection) -> rusqlite::Result<Vec<State>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Record, STREAM_CAP, Stop, archive_sha, each_record, normalized, parse, stream};
-    use serde_json::{Value, json};
-    use std::path::{Path, PathBuf};
-    use std::process::Command;
-
-    /// A folder of its own for one test, removed after it.
-    struct Dir(PathBuf);
-
-    impl Dir {
-        fn new(tag: &str) -> Dir {
-            let dir =
-                std::env::temp_dir().join(format!("immunity-osv-{tag}-{}", std::process::id()));
-            crate::common::remove(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            Dir(dir)
-        }
-    }
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            crate::common::remove(&self.0);
-        }
-    }
-
-    #[test]
-    fn a_feed_read_after_the_clock_was_set_back_is_not_fetched_again_before_its_interval() {
-        // The latest good reading is the one read last, by the store's order. A reading
-        // dated ahead from before the clock was set back is the largest time, and taking it
-        // would fetch the large archives at every check until the clock passed it.
-        let dir = Dir::new("set-back");
-        let mut conn = crate::store::open_or_make(&dir.0.join("store.db")).unwrap();
-        let feed = super::FEEDS.iter().find(|f| f.every > 0).unwrap();
-        let now = 1_800_000_000;
-        let tx = conn.transaction().unwrap();
-        let good = super::Reading {
-            outcome: "read",
-            ..Default::default()
-        };
-        super::put_reading(&tx, feed.source, "run-1", now + 86_400, &good).unwrap();
-        super::put_reading(&tx, feed.source, "run-2", now - 60, &good).unwrap();
-        tx.commit().unwrap();
-        let curl = dir.0.join("no-curl");
-        let got = super::get(Some(&conn), feed, None, &curl, &dir.0, now).unwrap();
-        assert!(matches!(got, super::Got::NotDue));
-    }
-
-    /// A public record from the test fixtures, as OSV serves it.
-    fn record(ecosystem: &str, id: &str) -> Vec<u8> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/osv")
-            .join(ecosystem)
-            .join(format!("{id}.json"));
-        std::fs::read(path).unwrap()
-    }
-
-    /// What `immunity status` reads of a running check's stage: each stage as it is noted, with
-    /// when it began, a stage after a longer one with nothing of the longer left over, and from
-    /// a file that anything may have written, only what the core writes and nothing else.
-    #[test]
-    fn a_check_stage_is_read_back_as_noted_and_nothing_else_in_its_file_is_taken() {
-        use crate::contract::v1::CheckStage as C;
-        let dir = Dir::new("stage");
-        std::fs::create_dir_all(dir.0.join(super::FOLDER)).unwrap();
-        let mut check = super::lock_check(&dir.0, "7").unwrap();
-        let read = |u| super::check_stage(&dir.0, "7", u);
-        assert_eq!(read(false), None);
-        let stages = [
-            C::Downloading,
-            C::Packages,
-            C::Projects,
-            C::Lockfiles,
-            C::Places,
-        ];
-        for (i, s) in stages.into_iter().enumerate() {
-            let at = 1_800_000_000 + i as i64;
-            check.stage(s, at);
-            assert_eq!((read(false), read(true)), (Some((s, at)), None));
-        }
-        check.release_for_test();
-        assert_eq!(read(true), Some((C::Places, 1_800_000_004)));
-        let file = dir.0.join(super::FOLDER).join("check-7.lock");
-        for text in [
-            &b"1800000000\nCHECK_STAGE_UNSPECIFIED"[..],
-            b"1800000000\nCHECK_STAGE_STOPPED",
-            b"1800000000\nCHECK_STAGE_EVENTS\n",
-            b"1800000000\ncheck_stage_events",
-            b"soon\nCHECK_STAGE_EVENTS",
-            b"1800000000 CHECK_STAGE_EVENTS",
-            b"1800000000\nCHECK_STAGE_\xffVENTS",
-        ] {
-            std::fs::write(&file, text).unwrap();
-            assert_eq!(read(true), None);
-        }
-        // A file with no end is read no further than the longest text the core writes.
-        let _ = std::fs::remove_file(&file);
-        std::os::unix::fs::symlink("/dev/zero", &file).unwrap();
-        assert_eq!(read(true), None);
-        let _ = std::fs::remove_file(&file);
-        std::fs::create_dir(&file).unwrap();
-        assert_eq!(read(true), None);
-    }
-
-    /// The stages of a check are noted in the order it goes through them: a debug build, which
-    /// every test of a full check runs, stops at a stage noted out of turn.
-    #[test]
-    #[should_panic(expected = "a check notes its stages in order")]
-    fn a_check_stage_noted_out_of_turn_stops_a_debug_build() {
-        let dir = Dir::new("stage-order");
-        std::fs::create_dir_all(dir.0.join(super::FOLDER)).unwrap();
-        let mut check = super::lock_check(&dir.0, "7").unwrap();
-        check.stage(crate::contract::v1::CheckStage::Projects, 1_800_000_000);
-    }
-
-    const NPM: [&str; 4] = [
-        "GHSA-2275-rpf5-xv8h",
-        "GHSA-f29h-pxvx-f335",
-        "MAL-2021-1",
-        "MAL-2025-47141",
-    ];
-
-    /// What an entry of a test archive is.
-    enum Entry {
-        Text(Vec<u8>),
-        Link(&'static str),
-    }
-
-    /// A zip archive made by bsdtar, with these entries in this order, names as given.
-    fn zip(dir: &Path, name: &str, entries: Vec<(&str, Entry)>) -> PathBuf {
-        let mut cmd = Command::new("/usr/bin/bsdtar");
-        cmd.args(["-c", "--format", "zip"]);
-        let mut files = Vec::new();
-        for (i, (entry_name, entry)) in entries.into_iter().enumerate() {
-            let folder = dir.join(format!("{name}-src/{i}"));
-            std::fs::create_dir_all(&folder).unwrap();
-            let file = format!("e{i}");
-            match entry {
-                Entry::Text(bytes) => std::fs::write(folder.join(&file), bytes).unwrap(),
-                Entry::Link(target) => {
-                    std::os::unix::fs::symlink(target, folder.join(&file)).unwrap()
-                }
-            }
-            cmd.arg("-s").arg(format!("|^{file}$|{entry_name}|"));
-            files.push((folder, file));
-        }
-        let out = dir.join(name);
-        cmd.arg("-f").arg(&out);
-        for (folder, file) in files {
-            cmd.arg("-C").arg(folder).arg(file);
-        }
-        assert!(cmd.status().unwrap().success());
-        out
-    }
-
-    /// A hostile archive: what it is, the entries added to good ones, and the reason it fails.
-    type Case<'a> = (&'a str, Vec<(&'a str, Entry)>, &'a str);
-
-    /// The four npm records, each under its own name, and these entries after them.
-    fn npm_zip(dir: &Path, name: &str, more: Vec<(&str, Entry)>) -> PathBuf {
-        let names: Vec<String> = NPM.iter().map(|id| format!("{id}.json")).collect();
-        let mut entries: Vec<(&str, Entry)> = names
-            .iter()
-            .zip(NPM)
-            .map(|(n, id)| (n.as_str(), Entry::Text(record("npm", id))))
-            .collect();
-        entries.extend(more);
-        zip(dir, name, entries)
-    }
-
-    /// The ids read, in order, or why the reading failed.
-    fn read(archive: &Path, stream_cap: u64, record_cap: usize) -> Result<Vec<String>, String> {
-        let mut ids = Vec::new();
-        let n = each_record(archive, stream_cap, record_cap, |_, r| {
-            ids.push(r.id);
-            Ok(())
-        })
-        .map_err(|stop| match stop {
-            Stop::Feed(reason) => reason,
-            Stop::Store(e) => panic!("{e}"),
-        })?;
-        assert_eq!(n, ids.len());
-        Ok(ids)
-    }
-
-    #[test]
-    fn an_archive_whose_entries_are_not_its_records_one_for_one_fails_the_whole_reading() {
-        // A reading that took a record twice, lost one or took one under another's name
-        // would mark records gone or keep a false one; any of these fails the reading, and
-        // the data read before stays in force.
-        let dir = Dir::new("entries");
-        let good = npm_zip(&dir.0, "good.zip", vec![]);
-        assert_eq!(read(&good, STREAM_CAP, super::RECORD_CAP).unwrap(), NPM);
-        let mal = || Entry::Text(record("npm", "MAL-2021-1"));
-        let cases: Vec<Case> = vec![
-            (
-                "added",
-                vec![(
-                    "GHSA-0000-0000-0000.json",
-                    Entry::Text(record("npm", "GHSA-2299-ghjr-6vjp")),
-                )],
-                "record GHSA-2299-ghjr-6vjp is not the record its entry names",
-            ),
-            (
-                "copied under another name",
-                vec![("GHSA-0000-0000-0000.json", mal())],
-                "record MAL-2021-1 is in the archive more than once",
-            ),
-            (
-                "missing",
-                vec![("GHSA-0000-0000-0000.json", Entry::Text(Vec::new()))],
-                "1 of the archive's 5 entries hold no record",
-            ),
-            (
-                "doubled",
-                vec![("MAL-2021-1.json", mal())],
-                "the archive holds MAL-2021-1.json more than once",
-            ),
-            (
-                "not a record",
-                vec![("README.txt", Entry::Text(b"hello".to_vec()))],
-                "an entry of the archive is not a record: README.txt",
-            ),
-            (
-                "up a folder",
-                vec![("../GHSA-0000-0000-0000.json", mal())],
-                "an entry of the archive is not a record: ../GHSA-0000-0000-0000.json",
-            ),
-            (
-                "in a folder",
-                vec![("x/GHSA-0000-0000-0000.json", mal())],
-                "an entry of the archive is not a record: x/GHSA-0000-0000-0000.json",
-            ),
-            (
-                "a link",
-                vec![("GHSA-0000-0000-0000.json", Entry::Link("/etc/hosts"))],
-                "1 of the archive's 5 entries hold no record",
-            ),
-        ];
-        for (case, more, reason) in cases {
-            let archive = npm_zip(&dir.0, &format!("{case}.zip"), more);
-            assert_eq!(
-                read(&archive, STREAM_CAP, super::RECORD_CAP),
-                Err(reason.to_string()),
-                "{case}"
-            );
-        }
-        // One entry that holds two records, the second under no name of its own.
-        let mut merged = record("npm", "MAL-2021-1");
-        merged.extend(record("npm", "GHSA-2275-rpf5-xv8h"));
-        let archive = zip(
-            &dir.0,
-            "merged.zip",
-            vec![("MAL-2021-1.json", Entry::Text(merged))],
-        );
-        assert_eq!(
-            read(&archive, STREAM_CAP, super::RECORD_CAP),
-            Err("record GHSA-2275-rpf5-xv8h is not the record its entry names".to_string())
-        );
-        // A truncated archive, and a file that is not one.
-        let bytes = std::fs::read(&good).unwrap();
-        let cut = dir.0.join("cut.zip");
-        std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
-        let said = read(&cut, STREAM_CAP, super::RECORD_CAP).unwrap_err();
-        assert!(said.starts_with("bsdtar"), "{said}");
-        let html = dir.0.join("page.zip");
-        std::fs::write(&html, "<html>Service unavailable</html>").unwrap();
-        assert_eq!(
-            archive_sha(&html, 1024).err().as_deref(),
-            Some("not a zip archive")
-        );
-    }
-
-    #[test]
-    fn an_archive_or_its_records_over_their_caps_are_not_read() {
-        // The archive comes from the network: however it arrives, it is not read past what
-        // the real one could be, and no record is held in memory past its cap.
-        let dir = Dir::new("caps");
-        let good = npm_zip(&dir.0, "good.zip", vec![]);
-        let size = std::fs::metadata(&good).unwrap().len();
-        // Hashed in pieces, the archive's hash is the hash of its whole bytes.
-        let whole = crate::sha256::hex(&std::fs::read(&good).unwrap());
-        assert_eq!(archive_sha(&good, size), Ok(whole));
-        // So is the hash of one larger than a piece, as npm's is.
-        let mut bytes = b"PK\x03\x04".to_vec();
-        bytes.extend((0..3 * 1024 * 1024 + 7).map(|i: u32| (i % 251) as u8));
-        let large = dir.0.join("large.zip");
-        std::fs::write(&large, &bytes).unwrap();
-        assert_eq!(
-            archive_sha(&large, bytes.len() as u64),
-            Ok(crate::sha256::hex(&bytes))
-        );
-        assert_eq!(
-            archive_sha(&good, size - 1).err(),
-            Some(format!(
-                "the archive is larger than the cap of {} bytes",
-                size - 1
-            ))
-        );
-        let total: usize = NPM.iter().map(|id| record("npm", id).len()).sum();
-        let largest = NPM.iter().map(|id| record("npm", id).len()).max().unwrap();
-        assert_eq!(read(&good, total as u64, largest).unwrap().len(), 4);
-        assert_eq!(
-            read(&good, total as u64 - 1, largest),
-            Err(format!(
-                "the unpacked records are larger than the cap of {} bytes",
-                total - 1
-            ))
-        );
-        assert_eq!(
-            read(&good, total as u64, largest - 1),
-            Err(format!(
-                "a record is larger than the cap of {} bytes",
-                largest - 1
-            ))
-        );
-        use super::{Duration, Failed as F, Stream::Stdout, bsdtar_failed as bf};
-        let to = |h| F::TimedOut {
-            limit: Duration::from_secs(30),
-            output_held_open: h,
-        };
-        assert!(bf(to(false)).contains("30 seconds") && bf(to(true)).contains("held open"));
-        assert!(
-            bf(F::Over {
-                stream: Stdout,
-                cap: 8
-            })
-            .contains("8 bytes")
-        );
-        assert!(bf(F::Signaled(9)).contains("signal 9"));
-    }
-
-    /// A reader that gives at most a few bytes at a time, as a pipe may.
-    struct Trickle<'a>(&'a [u8]);
-
-    impl std::io::Read for Trickle<'_> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let n = buf.len().min(7).min(self.0.len());
-            buf[..n].copy_from_slice(&self.0[..n]);
-            self.0 = &self.0[n..];
-            Ok(n)
-        }
-    }
-
-    #[test]
-    fn records_written_one_after_another_are_read_one_each_with_their_own_text() {
-        // The SHA-256 kept for each record is of exactly its text, wherever the pipe cut it,
-        // and whitespace between records belongs to none of them.
-        let records: Vec<Vec<u8>> = NPM.iter().map(|id| record("npm", id)).collect();
-        let mut text = records.concat();
-        text.extend(b"\n ");
-        let mut seen = Vec::new();
-        stream(
-            Trickle(&text),
-            STREAM_CAP,
-            super::RECORD_CAP,
-            |bytes, value| {
-                seen.push((bytes.to_vec(), value["id"].as_str().unwrap().to_string()));
-                Ok(())
-            },
-        )
-        .map_err(|_| "failed")
-        .unwrap();
-        assert_eq!(
-            seen.iter().map(|(_, id)| id.as_str()).collect::<Vec<_>>(),
-            NPM
-        );
-        assert_eq!(
-            seen.into_iter().map(|(b, _)| b).collect::<Vec<_>>(),
-            records
-        );
-        // A stream that ends inside a record is not a record fewer.
-        let cut = &text[..text.len() - 40];
-        let stopped = stream(Trickle(cut), STREAM_CAP, super::RECORD_CAP, |_, _| Ok(()));
-        assert!(matches!(stopped, Err(Stop::Feed(r)) if r.starts_with("a record is not JSON")));
-    }
-
-    fn with(mut v: Value, path: &[&str], value: Value) -> Value {
-        let (last, head) = path.split_last().unwrap();
-        let mut at = &mut v;
-        for key in head {
-            at = match key.parse::<usize>() {
-                Ok(i) => &mut at[i],
-                Err(_) => &mut at[*key],
-            };
-        }
-        match last.parse::<usize>() {
-            Ok(i) => at[i] = value,
-            Err(_) => at[*last] = value,
-        }
-        v
-    }
-
-    fn reason(v: &Value) -> String {
-        parse(v).err().unwrap_or_else(|| "parsed".to_string())
-    }
-
-    #[test]
-    fn a_record_out_of_shape_is_refused_by_name_and_unknown_fields_are_ignored() {
-        // A field the program keeps that is not in its shape fails the whole reading, so no
-        // record is half read; a field it does not keep is never a reason to fail.
-        let v: Value = serde_json::from_slice(&record("npm", "GHSA-2275-rpf5-xv8h")).unwrap();
-        let r = parse(&with(v.clone(), &["anything_new"], json!({"x": [1]}))).unwrap();
-        assert_eq!(r.id, "GHSA-2275-rpf5-xv8h");
-        assert_eq!(r.modified, "2023-11-08T04:08:51.701195Z");
-        assert_eq!(r.aliases, ["CVE-2022-25906"]);
-        assert_eq!(r.label.as_deref(), Some("HIGH"));
-        assert_eq!(r.cwe_ids, ["CWE-20", "CWE-78"]);
-        assert_eq!(
-            r.severity,
-            [(
-                "CVSS_V3".to_string(),
-                "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H".to_string()
-            )]
-        );
-        let a = &r.affected[0];
-        assert_eq!((a.ecosystem.as_str(), a.name.as_str()), ("npm", "is-http2"));
-        assert_eq!(
-            a.ranges[0].events,
-            [
-                ("introduced", "0".to_string()),
-                ("last_affected", "1.2.0".to_string())
-            ]
-        );
-        let out = |key: &str| format!("record GHSA-2275-rpf5-xv8h is out of shape: {key}");
-        let cases = [
-            (
-                with(v.clone(), &["modified"], json!(20231108)),
-                out("modified"),
-            ),
-            (with(v.clone(), &["modified"], Value::Null), out("modified")),
-            (
-                with(v.clone(), &["modified"], json!("2023-11-08 04:08:51")),
-                out("modified"),
-            ),
-            (
-                with(v.clone(), &["modified"], json!("2023-11-08T04:08:51+00:00")),
-                out("modified"),
-            ),
-            (
-                with(v.clone(), &["modified"], json!("2023-11-08T04:08:51.Z")),
-                out("modified"),
-            ),
-            (
-                with(v.clone(), &["withdrawn"], json!("yesterday")),
-                out("withdrawn"),
-            ),
-            (with(v.clone(), &["summary"], json!(["a"])), out("summary")),
-            (
-                with(v.clone(), &["aliases"], json!("CVE-2022-25906")),
-                out("aliases"),
-            ),
-            (with(v.clone(), &["aliases", "0"], json!(1)), out("aliases")),
-            (
-                with(v.clone(), &["severity", "0", "score"], json!(7.8)),
-                out("score"),
-            ),
-            (
-                with(v.clone(), &["database_specific"], json!("HIGH")),
-                out("database_specific"),
-            ),
-            (
-                with(
-                    v.clone(),
-                    &["database_specific", "cwe_ids"],
-                    json!("CWE-20"),
-                ),
-                out("cwe_ids"),
-            ),
-            (
-                with(v.clone(), &["affected", "0"], json!("is-http2")),
-                out("affected"),
-            ),
-            (
-                with(v.clone(), &["affected", "0", "package", "name"], json!("")),
-                out("package"),
-            ),
-            (
-                with(
-                    v.clone(),
-                    &["affected", "0", "package", "ecosystem"],
-                    json!(1),
-                ),
-                out("ecosystem"),
-            ),
-            (
-                with(
-                    v.clone(),
-                    &["affected", "0", "ranges", "0", "type"],
-                    Value::Null,
-                ),
-                out("ranges"),
-            ),
-            (
-                with(
-                    v.clone(),
-                    &["affected", "0", "ranges", "0", "events", "1"],
-                    json!({"fixed": "1", "last_affected": "1"}),
-                ),
-                out("events"),
-            ),
-            (
-                with(
-                    v.clone(),
-                    &["affected", "0", "ranges", "0", "events", "1"],
-                    json!({"until": "1"}),
-                ),
-                out("events"),
-            ),
-            (
-                with(
-                    v.clone(),
-                    &["affected", "0", "ranges", "0", "events", "1"],
-                    json!({"fixed": 1}),
-                ),
-                out("events"),
-            ),
-            (
-                with(v.clone(), &["affected", "0", "versions"], json!(["1.0", 2])),
-                out("versions"),
-            ),
-            (
-                with(v.clone(), &["id"], json!("GHSA/../x")),
-                "a record has no valid id".to_string(),
-            ),
-            (
-                with(v.clone(), &["id"], json!("")),
-                "a record has no valid id".to_string(),
-            ),
-            (
-                json!(["GHSA-2275-rpf5-xv8h"]),
-                "a record is not a JSON object".to_string(),
-            ),
-        ];
-        for (value, said) in cases {
-            assert_eq!(reason(&value), said);
-        }
-        // Null is absent, and a record may name no package in an affected entry.
-        let r = parse(&with(v.clone(), &["summary"], Value::Null)).unwrap();
-        assert_eq!(r.summary, None);
-        let r = parse(&with(v, &["affected", "0", "package"], Value::Null)).unwrap();
-        assert!(r.affected.is_empty());
-    }
-
-    fn kind(ecosystem: &str, id: &str) -> &'static str {
-        let v: Value = serde_json::from_slice(&record(ecosystem, id)).unwrap();
-        let r: Record = parse(&v).unwrap();
-        r.kind()
-    }
-
-    #[test]
-    fn malicious_means_a_mal_id_or_cwe_506_and_rustsec_informational_is_told_apart() {
-        // A malicious-package record is what makes a match urgent; GitHub reports malware
-        // under its own ids with CWE-506, as for eslint-config-prettier.
-        assert_eq!(kind("npm", "MAL-2021-1"), "malicious");
-        assert_eq!(kind("npm", "GHSA-f29h-pxvx-f335"), "malicious");
-        assert_eq!(kind("crates.io", "RUSTSEC-2016-0004"), "informational");
-        assert_eq!(kind("npm", "GHSA-2275-rpf5-xv8h"), "vulnerability");
-        assert_eq!(kind("npm", "GHSA-257q-pv89-v3xv"), "vulnerability");
-    }
-
-    #[test]
-    fn a_crates_io_name_is_compared_as_cargo_compares_it_and_an_npm_name_exactly() {
-        // Cargo takes `Foo_Bar` and `foo-bar` for one crate; npm's names are exact.
-        assert_eq!(normalized("crates.io", "Foo_Bar"), "foo-bar");
-        assert_eq!(normalized("npm", "Foo_Bar"), "Foo_Bar");
-    }
-}
+mod tests;

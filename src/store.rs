@@ -2132,6 +2132,11 @@ pub fn read_any(conn: &Connection, reader: &str) -> rusqlite::Result<bool> {
     )
 }
 
+/// How long a check or a reading stays fresh from when the check started or the reading was
+/// observed: the service starts a full check every hour with a limit of 30 minutes, so an older
+/// check or reading is one that should have been followed by another and was not.
+pub const FRESH_FOR: i64 = 2 * 60 * 60;
+
 /// How far ahead of this Mac's clock a time may be and still be taken as now: clocks of two
 /// sources differ by seconds, not by minutes.
 pub const AHEAD_ALLOWED: i64 = 5 * 60;

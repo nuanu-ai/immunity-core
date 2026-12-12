@@ -109,11 +109,19 @@ impl Dir {
         .unwrap();
     }
 
-    /// Removes everything an install laid out, logs included, as the uninstall does.
+    /// Removes everything an install laid out, logs included, in the order `uninstall` deletes
+    /// them (`LABELS` in `scripts/event-level/uninstall`).
     fn uninstall(&self) {
-        std::fs::remove_file(self.root().join(PLIST)).unwrap();
         let _ = std::fs::remove_file(self.root().join(TIDY));
-        std::fs::remove_dir_all(self.log()).unwrap();
+        std::fs::remove_file(self.root().join(PLIST)).unwrap();
+        std::fs::remove_dir_all(self.log().parent().unwrap()).unwrap();
+    }
+
+    /// Stops recording while keeping the cleanup job's property list and the folder, as
+    /// `uninstall --keep-log` leaves it.
+    fn pause(&self) {
+        assert!(self.root().join(TIDY).is_file());
+        std::fs::remove_file(self.root().join(PLIST)).unwrap();
     }
 
     /// Appends to one log file.
@@ -2567,6 +2575,830 @@ fn the_reader_counts_a_run_the_filter_ended_as_one_loss_of_unknown_size_for_prog
             "{tag}: {l:#}"
         );
     }
+}
+
+/// Runs `filter.jq` directly through `/usr/bin/jq` with `UNBOUNDED` (10 years, so half the bound
+/// is 5 years), feeding `lines` from a file so an early `halt` never breaks a pipe. Returns the
+/// exit status, stderr, and stdout lines.
+fn filter_lines_status(
+    dir: &Dir,
+    tag: &str,
+    lines: &[String],
+) -> (Option<i32>, String, Vec<String>) {
+    let from = dir.0.join(format!("in-{tag}.jsonl"));
+    std::fs::write(
+        &from,
+        lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+    )
+    .unwrap();
+    let out = common::filter_jq(&Path::new(SCRIPTS).join("filter.jq"))
+        .stdin(std::fs::File::open(&from).unwrap())
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8(out.stderr).unwrap(),
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// Times relative to `UNBOUNDED` (10 years; half the bound is 5 years):
+/// - `over_half_time`: 7 years behind (strictly over half, strictly under the bound)
+/// - `under_half_time`: 1 day behind (behind the clock, strictly under half)
+/// - `over_bound_time`: 20 years behind (strictly over the whole bound)
+fn over_half_time() -> Value {
+    json!(time_from_now(-7 * 365 * 86_400))
+}
+
+fn under_half_time() -> Value {
+    json!(time_from_now(-86_400))
+}
+
+fn over_bound_time() -> Value {
+    json!(time_from_now(-20 * 365 * 86_400))
+}
+
+fn create_at(seq: u64, time: &Value) -> String {
+    let mut m = whole_file_event(
+        seq,
+        "create",
+        "/usr/bin/touch",
+        existing("/Users/example/a"),
+        None,
+    );
+    m["time"] = time.clone();
+    m.to_string()
+}
+
+fn rename_at(seq: u64, time: &Value) -> String {
+    let mut m = whole_file_event(
+        seq,
+        "rename",
+        "/bin/mv",
+        new_path("/Users/example", "b"),
+        Some("/Users/example/c"),
+    );
+    m["time"] = time.clone();
+    m.to_string()
+}
+
+fn deleteextattr_at(seq: u64, time: &Value) -> String {
+    json!({
+        "schema_version": 1, "mach_time": 7000000401u64, "event_type": 74,
+        "thread": {"thread_id": 8803}, "version": 10, "seq_num": seq, "global_seq_num": 400 + seq,
+        "action_type": 1, "time": time,
+        "action": {"result": {"result": {"auth": 0}, "result_type": 0}},
+        "process": process("/usr/bin/xattr", 401, token(402), "com.apple.xattr"),
+        "event": {"deleteextattr": {
+            "target": es_file("/Users/example/Downloads/tool.dmg", false),
+            "extattr": "com.apple.quarantine"
+        }}
+    })
+    .to_string()
+}
+
+fn gatekeeper_override_at(seq: u64, time: &Value, file: Value, sha256: Option<&str>) -> String {
+    let mut gk = json!({"file": file, "file_type": 0, "signing_info": {"cdhash": "0011223344"}});
+    if let Some(h) = sha256 {
+        gk["sha256"] = json!(h);
+    }
+    json!({
+        "schema_version": 1, "mach_time": 7000000501u64, "event_type": 152,
+        "thread": {"thread_id": 8804}, "version": 10, "seq_num": seq, "global_seq_num": 500 + seq,
+        "action_type": 1, "time": time,
+        "action": {"result": {"result": {"auth": 0}, "result_type": 0}},
+        "process": process("/usr/libexec/syspolicyd", 401, token(402), "com.apple.syspolicy"),
+        "event": {"gatekeeper_user_override": gk}
+    })
+    .to_string()
+}
+
+fn short_file(schema: u64, seq: u64, kind: &str) -> String {
+    format!(r#"{{"schema_version":{schema},"seq_num":{seq},"event":{{"{kind}":{{}}}}}}"#)
+}
+
+/// A line the filter wrote, without its `time`, to compare with `short_file`.
+fn untimed(line: &str) -> String {
+    let key = r#","time":""#;
+    match line.find(key) {
+        Some(i) => {
+            let rest = &line[i + key.len()..];
+            let end = rest.find('"').expect("a time that ends");
+            format!("{}{}", &line[..i], &rest[end + 1..])
+        }
+        None => line.to_string(),
+    }
+}
+
+#[test]
+fn two_looks_over_half_the_bound_let_create_and_rename_go_as_short_lines_while_keeping_other_kinds_whole()
+ {
+    // Two looks in a row over half the bound turn letting go on: non-fiftieth create and rename
+    // lines after them come out as short lines with their own schema_version and seq_num (across
+    // sequential numbers, gaps, zero and another schema_version); program starts, deleteextattr
+    // and gatekeeper_user_override among them, plus every fiftieth line, still come out whole,
+    // and no environment value ever reaches the output.
+    let dir = Dir::new("let-go-on");
+    let over = over_half_time();
+    let mut sent = Vec::new();
+    // Lines 1..=51: look 1 at line 1 and look 2 at line 51 are over half; lines 2..=50 are before
+    // the second look so every line in 1..=51 comes out whole.
+    for n in 1..=51u64 {
+        sent.push(create_at(n, &over));
+    }
+    // Lines 52..=100 while letting go is on: mix of create, rename, exec, deleteextattr and
+    // gatekeeper_user_override.
+    let mut sv2_create = whole_file_event(
+        71,
+        "create",
+        "/usr/bin/touch",
+        existing("/Users/example/v2"),
+        None,
+    );
+    sv2_create["schema_version"] = json!(2);
+    sv2_create["time"] = over.clone();
+    let mixed = vec![
+        create_at(52, &over),
+        create_at(53, &over),
+        create_at(70, &over),
+        sv2_create.to_string(),
+        rename_at(1, &over),
+        rename_at(2, &over),
+        rename_at(0, &over),
+        exec_at(1, &over),
+        deleteextattr_at(1, &over),
+        gatekeeper_override_at(
+            1,
+            &over,
+            json!("/Applications/Invented.app"),
+            Some("abc123"),
+        ),
+        gatekeeper_override_at(2, &over, es_file("/Applications/Obj.app", false), None),
+    ];
+    sent.extend(mixed);
+    for n in 80..80 + (100 - sent.len() as u64) {
+        sent.push(create_at(n, &over));
+    }
+    assert_eq!(sent.len(), 100);
+    // Line 101 is the fiftieth look line: even while letting go, it comes out whole.
+    sent.push(create_at(200, &over));
+    // Line 102 is after the look: create is let go as a short line again.
+    sent.push(create_at(201, &over));
+
+    let (code, err, got) = filter_lines_status(&dir, "on", &sent);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert_eq!(got.len(), sent.len());
+    for line in &got {
+        assert!(!line.contains("INVENTED_VARIABLE"), "env leaked: {line}");
+    }
+    // Lines 1..=51 (indices 0..51) are all whole: one look over half (line 1) must not let lines
+    // 2..=50 go short. Check explicitly against single-line runs (which always take `read`) and
+    // against the kept destination path, never by running the filter over the same 51 lines.
+    for (i, line) in got[0..51].iter().enumerate() {
+        assert!(
+            line.contains(r#""destination":"/Users/example/a""#) && line.contains(r#""process":{"#),
+            "line {} between first and second look was not whole: {line}",
+            i + 1
+        );
+    }
+    assert_eq!(got[0], filtered_at(&sent, &[0])[0]);
+    assert_eq!(got[1], filtered_at(&sent, &[1])[0]);
+    assert_eq!(got[49], filtered_at(&sent, &[49])[0]);
+    assert_eq!(got[50], filtered_at(&sent, &[50])[0]);
+    // Indices 51..58: create 52, create 53, create 70, create(sv=2) 71, rename 1, rename 2, rename 0.
+    assert_eq!(untimed(&got[51]), short_file(1, 52, "create"));
+    // The short line carries the line's own time, as the whole line does: the reader dates the
+    // rules' uncertainty by it.
+    let (short, whole): (Value, Value) = (
+        serde_json::from_str(&got[51]).unwrap(),
+        serde_json::from_str(&filtered_at(&sent, &[51])[0]).unwrap(),
+    );
+    assert!(short["time"].is_string(), "{short}");
+    assert_eq!(short["time"], whole["time"]);
+    assert_eq!(untimed(&got[52]), short_file(1, 53, "create"));
+    assert_eq!(untimed(&got[53]), short_file(1, 70, "create"));
+    assert_eq!(untimed(&got[54]), short_file(2, 71, "create"));
+    assert_eq!(untimed(&got[55]), short_file(1, 1, "rename"));
+    assert_eq!(untimed(&got[56]), short_file(1, 2, "rename"));
+    assert_eq!(untimed(&got[57]), short_file(1, 0, "rename"));
+    // Indices 58..62: exec, deleteextattr, two gatekeeper_user_override -> all whole.
+    for (offset, line) in got[58..62].iter().enumerate() {
+        assert_eq!(line, &filtered_at(&sent, &[58 + offset])[0]);
+    }
+    assert!(got[58].contains(r#""exec":{"#));
+    assert!(got[59].contains("com.apple.quarantine"));
+    assert!(got[60].contains("/Applications/Invented.app"));
+    assert!(got[61].contains("/Applications/Obj.app"));
+    // Index 100 (line 101, fiftieth look): whole. Index 101 (line 102): short.
+    assert_eq!(got[100], filtered_at(&sent, &[100])[0]);
+    assert!(got[100].contains(r#""destination":"/Users/example/a""#));
+    assert_eq!(untimed(&got[101]), short_file(1, 201, "create"));
+}
+
+#[test]
+fn one_stale_look_among_fresh_ones_lets_nothing_go() {
+    // As after a wake from sleep: one look over half the bound (or even over the whole bound)
+    // followed by a fresh look clears the stale look and lets no file event go. Compare against
+    // the same lines with every time fresh (and check their kept paths directly) so the test
+    // cannot pass by comparing the filter with itself if one look turned letting go on.
+    let dir = Dir::new("stale-wake");
+    let over_half = over_half_time();
+    let over_bound = over_bound_time();
+    let near = fresh_time();
+    let sent: Vec<String> = (1..=250u64)
+        .map(|n| {
+            let t = match n {
+                1 => &over_half,
+                101 => &over_bound,
+                201 => &over_half,
+                _ => &near,
+            };
+            if n % 2 == 0 {
+                rename_at(n, t)
+            } else {
+                create_at(n, t)
+            }
+        })
+        .collect();
+    let all_fresh: Vec<String> = (1..=250u64)
+        .map(|n| {
+            if n % 2 == 0 {
+                rename_at(n, &near)
+            } else {
+                create_at(n, &near)
+            }
+        })
+        .collect();
+    let (code, err, got) = filter_lines_status(&dir, "wake", &sent);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let (fcode, ferr, want_fresh) = filter_lines_status(&dir, "wake-fresh", &all_fresh);
+    assert_eq!((fcode, ferr.as_str()), (Some(0), ""));
+    assert_eq!(got.len(), sent.len());
+    for (i, line) in got.iter().enumerate() {
+        let n = i + 1;
+        if matches!(n, 1 | 101 | 201) {
+            assert_eq!(line, &filtered_at(&sent, &[i])[0], "look line {n}");
+        } else {
+            assert_eq!(line, &want_fresh[i], "line {n} after stale look");
+        }
+        if n % 2 == 0 {
+            assert!(
+                line.contains(r#""destination":"/Users/example/b""#)
+                    && line.contains(r#""source":"/Users/example/c""#),
+                "rename line {n} was not whole: {line}"
+            );
+        } else {
+            assert!(
+                line.contains(r#""destination":"/Users/example/a""#),
+                "create line {n} was not whole: {line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_look_at_or_under_half_the_bound_turns_letting_go_off() {
+    // One look under half the bound (behind the clock, under half) or exactly at half the bound
+    // turns letting go off so the next create and rename come out whole, and requires two looks
+    // over half in a row again to turn it back on.
+    let dir = Dir::new("let-go-off");
+    let over = over_half_time();
+    let under = under_half_time();
+    let sent: Vec<String> = (1..=210u64)
+        .map(|n| {
+            let t = if (101..=150).contains(&n) {
+                &under
+            } else {
+                &over
+            };
+            if n == 103 {
+                rename_at(n, t)
+            } else {
+                create_at(n, t)
+            }
+        })
+        .collect();
+    let (code, err, got) = filter_lines_status(&dir, "off", &sent);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert_eq!(got.len(), sent.len());
+    // After lines 1 and 51 (both over half): line 52 (index 51) is short.
+    assert_eq!(untimed(&got[51]), short_file(1, 52, "create"));
+    // Line 101 (index 100) is under half -> turns letting go off; lines 102 and 103 come out whole.
+    assert_eq!(got[101], filtered_at(&sent, &[101])[0]);
+    assert!(got[101].contains(r#""destination":"/Users/example/a""#));
+    assert_eq!(got[102], filtered_at(&sent, &[102])[0]);
+    assert!(got[102].contains(r#""destination":"/Users/example/b""#));
+    // Line 151 (index 150) is only the first look over half again -> line 152 still comes out whole.
+    assert_eq!(got[151], filtered_at(&sent, &[151])[0]);
+    assert!(got[151].contains(r#""destination":"/Users/example/a""#));
+    // Line 201 (index 200) is the second look over half in a row -> line 202 is short again.
+    assert_eq!(untimed(&got[201]), short_file(1, 202, "create"));
+
+    // Exact boundary: freeze jq's `now` at 2026-10-04T00:00:30Z (1791072030) with bound = 30
+    // (half = 15 exactly). A look at 2026-10-04T00:00:15Z (behind == 15 == half) turns letting go
+    // off and clears `half`, and two such looks in a row never turn letting go on.
+    let frozen_filter = dir.0.join("filter-frozen.jq");
+    let src = std::fs::read_to_string(Path::new(SCRIPTS).join("filter.jq")).unwrap();
+    std::fs::write(&frozen_filter, format!("def now: 1791072030;\n{src}")).unwrap();
+    let run_frozen = |tag: &str, lines: &[String]| -> Vec<String> {
+        let from = dir.0.join(format!("in-{tag}.jsonl"));
+        std::fs::write(
+            &from,
+            lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+        )
+        .unwrap();
+        let out = Command::new("/usr/bin/jq")
+            .env_clear()
+            .args([
+                "--null-input",
+                "--raw-input",
+                "--compact-output",
+                "--unbuffered",
+                "--argjson",
+                "bound",
+                "30",
+                "-f",
+            ])
+            .arg(&frozen_filter)
+            .stdin(std::fs::File::open(&from).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(
+            (
+                out.status.code(),
+                String::from_utf8(out.stderr).unwrap().as_str()
+            ),
+            (Some(0), "")
+        );
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    let over_16 = json!("2026-10-04T00:00:14Z");
+    let exact_15 = json!("2026-10-04T00:00:15Z");
+    let exact_sent: Vec<String> = (1..=210u64)
+        .map(|n| {
+            let t = if (101..=150).contains(&n) {
+                &exact_15
+            } else {
+                &over_16
+            };
+            if n == 103 {
+                rename_at(n, t)
+            } else {
+                create_at(n, t)
+            }
+        })
+        .collect();
+    let exact_got = run_frozen("exact-off", &exact_sent);
+    assert_eq!(exact_got.len(), exact_sent.len());
+    assert_eq!(untimed(&exact_got[51]), short_file(1, 52, "create"));
+    assert_eq!(exact_got[101], filtered_at(&exact_sent, &[101])[0]);
+    assert!(exact_got[101].contains(r#""destination":"/Users/example/a""#));
+    assert_eq!(exact_got[102], filtered_at(&exact_sent, &[102])[0]);
+    assert!(exact_got[102].contains(r#""destination":"/Users/example/b""#));
+    assert_eq!(exact_got[151], filtered_at(&exact_sent, &[151])[0]);
+    assert!(exact_got[151].contains(r#""destination":"/Users/example/a""#));
+    assert_eq!(untimed(&exact_got[201]), short_file(1, 202, "create"));
+
+    let two_at_half: Vec<String> = (1..=60u64).map(|n| create_at(n, &exact_15)).collect();
+    let two_got = run_frozen("two-exact-half", &two_at_half);
+    assert_eq!(two_got[51], filtered_at(&two_at_half, &[51])[0]);
+    assert!(two_got[51].contains(r#""destination":"/Users/example/a""#));
+}
+
+#[test]
+fn a_null_delay_keeps_the_letting_go_state_it_found() {
+    // A look whose time gives no delay (null) leaves the half-bound and letting-go state
+    // untouched: while off it stays off, between two over-half looks it leaves the first standing
+    // so the second turns letting go on, and while on it stays on.
+    let dir = Dir::new("null-state");
+    let over = over_half_time();
+    let near = fresh_time();
+    let null = Value::Null;
+    // Looks at 1 (fresh), 51 (null -> still off), 101 (over_half -> 1st over half, still off),
+    // 151 (null -> keeps 1st over half, still off), 201 (over_half -> 2nd over half, turns ON),
+    // 251 (null -> stays ON), 301 (fresh -> turns OFF).
+    let sent: Vec<String> = (1..=310u64)
+        .map(|n| {
+            let t = match n {
+                1 => &near,
+                51 | 151 | 251 => &null,
+                101 | 201 => &over,
+                301 => &near,
+                _ => &near,
+            };
+            create_at(n, t)
+        })
+        .collect();
+    let (code, err, got) = filter_lines_status(&dir, "null", &sent);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert_eq!(got.len(), sent.len());
+    // Line 52 (after fresh + null): whole.
+    assert_eq!(got[51], filtered_at(&sent, &[51])[0]);
+    // Line 102 (after 1st over_half): whole.
+    assert_eq!(got[101], filtered_at(&sent, &[101])[0]);
+    // Line 152 (after 1st over_half + null): still whole.
+    assert_eq!(got[151], filtered_at(&sent, &[151])[0]);
+    // Line 202 (after 1st over_half + null + 2nd over_half): short!
+    assert_eq!(untimed(&got[201]), short_file(1, 202, "create"));
+    // Line 252 (after letting on + null): still short!
+    assert_eq!(untimed(&got[251]), short_file(1, 252, "create"));
+    // Line 302 (after fresh): back to whole!
+    assert_eq!(got[301], filtered_at(&sent, &[301])[0]);
+}
+
+#[test]
+fn two_looks_over_the_whole_bound_still_write_the_looked_at_line_and_end_in_silence_while_letting_go()
+ {
+    // Once letting go is on, two looks in a row over the full bound still write the second
+    // looked-at line whole and halt in silence with nothing after it. Also, one look over the
+    // full bound followed by one over half clears `late` without ending while turning letting
+    // go on.
+    let dir = Dir::new("bound-while-letting");
+    let over_half = over_half_time();
+    let over_bound = over_bound_time();
+    // Look 1 (line 1): over_bound (late=true, half=true, letting=false).
+    // Look 2 (line 51): over_half (late=false, half=true, letting=true -> no halt, letting turns on).
+    // Look 3 (line 101): over_bound (late=true, half=true, letting=true -> 1st late look).
+    // Look 4 (line 151): over_bound (ends=true -> writes line 151 whole and halts).
+    let sent: Vec<String> = (1..=200u64)
+        .map(|n| {
+            let t = if n == 1 || n >= 101 {
+                &over_bound
+            } else {
+                &over_half
+            };
+            create_at(n, t)
+        })
+        .collect();
+    let (code, err, got) = filter_lines_status(&dir, "halt", &sent);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert_eq!(got.len(), 151);
+    // Lines 1..=51 came out whole; lines 52..=100 came out short; line 101 whole;
+    // lines 102..=150 short; line 151 whole before halting.
+    assert_eq!(got[1], filtered_at(&sent, &[1])[0]);
+    assert!(got[1].contains(r#""destination":"/Users/example/a""#));
+    assert_eq!(got[50], filtered_at(&sent, &[50])[0]);
+    assert_eq!(untimed(&got[51]), short_file(1, 52, "create"));
+    assert_eq!(got[100], filtered_at(&sent, &[100])[0]);
+    assert_eq!(untimed(&got[101]), short_file(1, 102, "create"));
+    assert_eq!(got[150], filtered_at(&sent, &[150])[0]);
+}
+
+#[test]
+fn letting_go_follows_the_parsed_kind_and_top_level_numbers_and_marks_cut_short_lines_unreadable() {
+    // While letting go, every non-fiftieth line is parsed as JSON: marker texts inside arguments
+    // or paths follow the real event kind (exec whole, create/rename short); a seq_num or
+    // schema_version key inside the event object is ignored in favour of the top-level number; a
+    // top-level seq_num or schema_version outside `whole` is written as null in the short line
+    // (matching the normal path); and a line cut short becomes the unreadable marker.
+    let dir = Dir::new("marker-safety");
+    let over = over_half_time();
+    let mut sent: Vec<String> = (1..=51u64).map(|n| create_at(n, &over)).collect();
+
+    // Index 51: exec whose args and env carry the create/rename and number markers.
+    let mut decoy_exec = full(
+        10,
+        &[
+            "echo",
+            r#""event":{"create":{"#,
+            r#""event":{"rename":{"#,
+            r#""schema_version":1,"seq_num":99,"#,
+        ],
+        token(402),
+    );
+    decoy_exec["time"] = over.clone();
+    decoy_exec["event"]["exec"]["env"] = json!([
+        r#"DECOY_CREATE="event":{"create":{"#,
+        r#"DECOY_RENAME="event":{"rename":{"#,
+        "INVENTED_SECRET=keep-off-disk"
+    ]);
+    sent.push(decoy_exec.to_string());
+
+    // Index 52: create whose paths carry `"event":{"exec":{` and `"seq_num":999,`.
+    let mut decoy_create = whole_file_event(
+        60,
+        "create",
+        r#"/tmp/"event":{"exec":{/tool"#,
+        new_path(r#"/private/tmp/"event":{"exec":{"#, r#""seq_num":999,"#),
+        None,
+    );
+    decoy_create["time"] = over.clone();
+    sent.push(decoy_create.to_string());
+
+    // Index 53: rename whose paths carry `"event":{"exec":{`.
+    let mut decoy_rename = whole_file_event(
+        61,
+        "rename",
+        "/bin/mv",
+        existing(r#"/tmp/"event":{"exec":{/dst"#),
+        Some(r#"/tmp/"event":{"exec":{/src"#),
+    );
+    decoy_rename["time"] = over.clone();
+    sent.push(decoy_rename.to_string());
+
+    // Index 54: create with `seq_num` and `schema_version` keys inside its event object placed
+    // before the top-level keys; must take the top-level numbers (1 and 62).
+    sent.push(
+        r#"{"event":{"create":{"seq_num":999,"schema_version":99,"destination":{"existing_file":{"path":"/tmp/x","path_truncated":false}}}},"process":{"executable":{"path":"/usr/bin/touch","path_truncated":false}},"time":"2026-10-04T00:00:03Z","schema_version":1,"seq_num":62}"#
+            .to_string(),
+    );
+
+    // Index 55: create with the largest exact whole number (2^53 - 1).
+    sent.push(create_at(9_007_199_254_740_991, &over));
+
+    // Create lines whose top-level seq_num is absent or not a whole number in range -> short line
+    // with `seq_num: null`, matching the normal path's `seq_num`.
+    let bad_seq_start = sent.len();
+    let mut no_seq = whole_file_event(
+        70,
+        "create",
+        "/usr/bin/touch",
+        existing("/Users/example/no-seq"),
+        None,
+    );
+    no_seq.as_object_mut().unwrap().remove("seq_num");
+    sent.push(no_seq.to_string());
+    for bad in [
+        json!(9_007_199_254_740_992u64),
+        Value::Null,
+        json!("71"),
+        json!(-1),
+        json!(1.5),
+    ] {
+        let mut m = whole_file_event(
+            72,
+            "create",
+            "/usr/bin/touch",
+            existing("/Users/example/bad-seq"),
+            None,
+        );
+        m["seq_num"] = bad;
+        sent.push(m.to_string());
+    }
+    let bad_seq_end = sent.len();
+
+    // Create lines whose top-level schema_version is absent or not a whole number -> short line
+    // with `schema_version: null`, matching the normal path's `schema_version`.
+    let bad_sv_start = sent.len();
+    let mut no_sv = whole_file_event(
+        73,
+        "create",
+        "/usr/bin/touch",
+        existing("/Users/example/no-sv"),
+        None,
+    );
+    no_sv.as_object_mut().unwrap().remove("schema_version");
+    sent.push(no_sv.to_string());
+    for bad in [Value::Null, json!("1"), json!(1.5)] {
+        let mut m = whole_file_event(
+            74,
+            "create",
+            "/usr/bin/touch",
+            existing("/Users/example/bad-sv"),
+            None,
+        );
+        m["schema_version"] = bad;
+        sent.push(m.to_string());
+    }
+    let bad_sv_end = sent.len();
+
+    // A create whose time is not a text -> short line with `time: null`, as the normal path.
+    let bad_time_idx = sent.len();
+    let mut bad_time = whole_file_event(
+        75,
+        "create",
+        "/usr/bin/touch",
+        existing("/Users/example/bad-time"),
+        None,
+    );
+    bad_time["time"] = json!(5);
+    sent.push(bad_time.to_string());
+
+    // A line cut short that still holds the create marker and numbers -> unreadable marker.
+    let truncated_idx = sent.len();
+    sent.push(r#"{"event":{"create":{}},"schema_version":1,"seq_num":42"#.to_string());
+    assert!(sent.len() <= 100, "stay within one look window");
+
+    let (code, err, got) = filter_lines_status(&dir, "safety", &sent);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert_eq!(got.len(), sent.len());
+    // Exec with marker decoys came out whole and kept no env secret.
+    assert_eq!(got[51], filtered_at(&sent, &[51])[0]);
+    assert!(!got[51].contains("DECOY_CREATE"), "{}", got[51]);
+    assert!(!got[51].contains("INVENTED_SECRET"), "{}", got[51]);
+    // Create and rename with exec marker in paths came out short with their real numbers.
+    assert_eq!(untimed(&got[52]), short_file(1, 60, "create"));
+    assert_eq!(untimed(&got[53]), short_file(1, 61, "rename"));
+    // Nested seq_num / schema_version inside event.create ignored in favour of top-level numbers.
+    assert_eq!(untimed(&got[54]), short_file(1, 62, "create"));
+    // 2^53 - 1 kept intact.
+    assert_eq!(
+        untimed(&got[55]),
+        short_file(1, 9_007_199_254_740_991, "create")
+    );
+    // Bad top-level seq_num -> short line with seq_num null, matching the normal path.
+    for (offset, line) in got[bad_seq_start..bad_seq_end].iter().enumerate() {
+        assert_eq!(
+            untimed(line),
+            r#"{"schema_version":1,"seq_num":null,"event":{"create":{}}}"#
+        );
+        let normal: Value =
+            serde_json::from_str(&filtered_at(&sent, &[bad_seq_start + offset])[0]).unwrap();
+        assert_eq!(normal["seq_num"], Value::Null, "{normal}");
+    }
+    // Bad top-level schema_version -> short line with schema_version null, matching normal path.
+    for (offset, line) in got[bad_sv_start..bad_sv_end].iter().enumerate() {
+        let seq = if offset == 0 { 73 } else { 74 };
+        assert_eq!(
+            untimed(line),
+            format!(r#"{{"schema_version":null,"seq_num":{seq},"event":{{"create":{{}}}}}}"#)
+        );
+        let normal: Value =
+            serde_json::from_str(&filtered_at(&sent, &[bad_sv_start + offset])[0]).unwrap();
+        assert_eq!(normal["schema_version"], Value::Null, "{normal}");
+    }
+    assert_eq!(
+        got[bad_time_idx],
+        r#"{"schema_version":1,"seq_num":75,"time":null,"event":{"create":{}}}"#
+    );
+    // Line cut short -> unreadable marker.
+    assert_eq!(got[truncated_idx], MARKER);
+}
+
+#[test]
+fn short_lines_from_letting_go_count_as_unreadable_file_events_with_gaps_and_open_uncertainty() {
+    // Through the real reader: genuine short lines 5, 6, 7 (generated by filter.jq while letting
+    // go) count as 3 unreadable file events, open rules uncertainty (`rules.judged == "part"`,
+    // `rules.judged_note`, `files_coverage_of`, `this_mac.state == "watched_in_part"`) while
+    // leaving program starts untouched (`coverage_of == None`), advance create's numbering so a
+    // following whole create numbered 10 counts a gap of exactly 2 lost, and open a sequence
+    // shadow (`evaluated.sequence_shadowed`) over a whole event read right after a short line.
+    let dir = Dir::new("short-lines-reader");
+    dir.install();
+    let over = over_half_time();
+    // Generate genuine short lines 5, 6, 7 through the real filter.jq.
+    let mut filter_in: Vec<String> = (1..=51u64).map(|n| exec_at(n, &over)).collect();
+    for seq in [5u64, 6, 7] {
+        filter_in.push(create_at(seq, &over));
+    }
+    let (code, err, filter_out) = filter_lines_status(&dir, "gen", &filter_in);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let short_creates = &filter_out[51..54];
+    assert_eq!(untimed(&short_creates[0]), short_file(1, 5, "create"));
+    assert_eq!(untimed(&short_creates[1]), short_file(1, 6, "create"));
+    assert_eq!(untimed(&short_creates[2]), short_file(1, 7, "create"));
+
+    let file = "exec-20261004T000013-20261004T000000.jsonl";
+    let rules_note = "Over the last day some file events were lost, could not be read or were deleted before they were read, so the rules judged only those that were read.";
+
+    // Part 1: ONLY the 3 short lines (5, 6, 7). No gap yet, so rules uncertainty is opened by the
+    // short lines alone.
+    dir.append(
+        file,
+        &short_creates
+            .iter()
+            .map(|l| format!("{l}\n"))
+            .collect::<String>(),
+    );
+    dir.run();
+    let s1 = dir.status();
+    let fe1 = &s1["event_level"]["file_events"];
+    assert_eq!(
+        (
+            since_check(
+                fe1,
+                &["events", "unreadable_events", "lost", "unknown_losses"]
+            ),
+            since_check(
+                &s1["event_level"],
+                &["unreadable_lines", "lost", "unknown_losses"]
+            ),
+            files_coverage_of(&s1).as_deref(),
+            coverage_of(&s1),
+            &s1["rules"]["judged"],
+            &s1["rules"]["judged_note"],
+            &s1["this_mac"]["state"],
+        ),
+        (
+            vec![0, 3, 0, 0],
+            vec![0, 0, 0],
+            Some("not_given|over the last day, file events that could not be made out: 3"),
+            None,
+            &json!("part"),
+            &json!(rules_note),
+            &json!("watched_in_part"),
+        ),
+        "{s1:#}"
+    );
+    let m1 = dir.contract(&["matches"]);
+    assert_eq!(
+        (
+            &m1["evaluated"]["file_events"],
+            &m1["evaluated"]["unreadable_file_events"],
+            &m1["evaluated"]["file_events_lost"],
+            &m1["evaluated"]["file_events_unknown_losses"],
+            &m1["evaluated"]["unreadable_lines"],
+        ),
+        (&json!(0), &json!(3), &json!(0), &json!(0), &json!(0)),
+        "{m1:#}"
+    );
+
+    // Part 2: append a whole create numbered 10 (seqs 8 and 9 missing -> lost == 2).
+    let whole_create_10 =
+        filtered(&[create_at(10, &json!("2026-10-04T00:00:00Z")).into_bytes()])[0].clone();
+    dir.append(file, &format!("{whole_create_10}\n"));
+    dir.run_apart();
+    let s2 = dir.status();
+    let fe2 = &s2["event_level"]["file_events"];
+    assert_eq!(
+        (
+            since_check(
+                fe2,
+                &["events", "unreadable_events", "lost", "unknown_losses"]
+            ),
+            &fe2["events"]["last_day"],
+            &fe2["unreadable_events"]["last_day"],
+            &fe2["lost"]["last_day"],
+            &fe2["unknown_losses"]["last_day"],
+            files_coverage_of(&s2).as_deref(),
+            coverage_of(&s2),
+            &s2["rules"]["judged"],
+            &s2["rules"]["judged_note"],
+            &s2["this_mac"]["state"],
+        ),
+        (
+            vec![1, 0, 2, 0],
+            &json!(1),
+            &json!(3),
+            &json!(2),
+            &json!(0),
+            Some(
+                "not_given|over the last day, file events missing from the numbering: 2; file events that could not be made out: 3"
+            ),
+            None,
+            &json!("part"),
+            &json!(rules_note),
+            &json!("watched_in_part"),
+        ),
+        "{s2:#}"
+    );
+    let m2 = dir.contract(&["matches"]);
+    assert_eq!(
+        (
+            &m2["evaluated"]["file_events"],
+            &m2["evaluated"]["unreadable_file_events"],
+            &m2["evaluated"]["file_events_lost"],
+            &m2["evaluated"]["file_events_unknown_losses"],
+            &m2["evaluated"]["unreadable_lines"],
+            &m2["evaluated"]["sequence_shadowed"],
+        ),
+        (
+            &json!(1),
+            &json!(3),
+            &json!(2),
+            &json!(0),
+            &json!(0),
+            &json!(1),
+        ),
+        "{m2:#}"
+    );
+
+    // Part 3: past the sequence shadow (10 minutes later), a whole create (11) is unshadowed;
+    // then a short create (12, no gap) opens a new sequence shadow that covers the following
+    // whole create (13).
+    let whole_create_11 =
+        filtered(&[create_at(11, &json!("2026-10-04T00:10:00Z")).into_bytes()])[0].clone();
+    let whole_create_13 =
+        filtered(&[create_at(13, &json!("2026-10-04T00:10:01Z")).into_bytes()])[0].clone();
+    let more = [
+        whole_create_11,
+        short_file(1, 12, "create"),
+        whole_create_13,
+    ];
+    dir.append(
+        file,
+        &more.iter().map(|l| format!("{l}\n")).collect::<String>(),
+    );
+    dir.run_apart();
+    let m3 = dir.contract(&["matches"]);
+    assert_eq!(
+        (
+            &m3["evaluated"]["file_events"],
+            &m3["evaluated"]["unreadable_file_events"],
+            &m3["evaluated"]["file_events_lost"],
+            &m3["evaluated"]["sequence_shadowed"],
+        ),
+        (&json!(3), &json!(4), &json!(2), &json!(2)),
+        "{m3:#}"
+    );
 }
 
 #[test]
@@ -8165,5 +8997,486 @@ fn installing_or_updating_the_collector_with_install_steps_raises_no_autostart_f
     assert_eq!(
         raised[0]["where_text"],
         "/Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist"
+    );
+}
+
+/// Every file under `dir`, sorted by relative path, with its byte length and full contents.
+fn tree_snapshot(dir: &Path) -> Vec<(String, u64, Vec<u8>)> {
+    fn walk(base: &Path, cur: &Path, out: &mut Vec<(String, u64, Vec<u8>)>) {
+        for entry in std::fs::read_dir(cur).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(base, &path, out);
+            } else {
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                let bytes = std::fs::read(&path).unwrap();
+                let len = bytes.len() as u64;
+                out.push((rel, len, bytes));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+#[test]
+fn uninstall_keep_log_stops_and_removes_the_daemons_keeps_every_file_in_the_folder_and_refuses_other_arguments()
+ {
+    // `uninstall --keep-log` stops and unloads the two recording launch daemons (`event-filter`
+    // then `eslogger`) and deletes their property lists while leaving `event-tidy` loaded with its
+    // property list and cap and leaving every file under `event-level/` untouched; a second run
+    // finds nothing recording to stop and changes nothing; `install` without `--log-gib` keeps the
+    // custom cap from the untouched tidy property list; any other argument fails with usage and
+    // changes nothing; a failed bootout stops with the same error handling and leaves the folder
+    // and tidy job intact; and `uninstall` without arguments removes the tidy job and folder.
+    let dir = Dir::new("uninstall-keep-log");
+    let system = dir.0.join("system");
+    let top = system.join("top");
+    let lib = top.join("event-level");
+    let daemons = system.join("daemons");
+    let state = system.join("loaded");
+    let calls = system.join("launchctl");
+    std::fs::create_dir_all(lib.join("log")).unwrap();
+    std::fs::create_dir_all(lib.join("run")).unwrap();
+    std::fs::create_dir_all(&daemons).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    for (name, _) in INSTALLED {
+        std::fs::copy(Path::new(SCRIPTS).join(name), lib.join(name)).unwrap();
+    }
+    std::fs::write(lib.join("collects"), cached_collects()).unwrap();
+    std::fs::write(
+        lib.join("log/exec-20260101T000000-20260101T000000.jsonl"),
+        "{\"schema_version\":1,\"seq_num\":1}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib.join("log/removed"),
+        "1790000000 exec-20251231T000000-20251231T000000.jsonl 42 age\n",
+    )
+    .unwrap();
+    std::fs::write(lib.join("log/eslogger.err"), "prior notice\n").unwrap();
+    std::fs::write(lib.join("log/scripts.err"), "prior script line\n").unwrap();
+    let custom_cap = "5368709120";
+    for label in LABELS {
+        std::fs::copy(
+            Path::new(SCRIPTS).join(format!("{label}.plist")),
+            daemons.join(format!("{label}.plist")),
+        )
+        .unwrap();
+        std::fs::write(state.join(label), "").unwrap();
+    }
+    let tidy_plist = daemons.join("ai.nuanu.immunity.core.event-tidy.plist");
+    with_cap(&tidy_plist, custom_cap);
+    let tidy_bytes = std::fs::read(&tidy_plist).unwrap();
+
+    let mut script = std::fs::read_to_string(Path::new(SCRIPTS).join("uninstall")).unwrap();
+    let stand_ins = format!(
+        "export PATH\n\
+id_() {{ echo 0; }}\n\
+launchctl_() {{\n\
+    echo \"$*\" >>'{calls}'\n\
+    case $1 in\n\
+    print) [ -e '{state}/'\"${{2#system/}}\" ] ;;\n\
+    bootout)\n\
+        if [ \"${{FAIL_BOOTOUT:-}}\" = \"${{2#system/}}\" ]; then return 1; fi\n\
+        /bin/rm -f '{state}/'\"${{2#system/}}\"\n\
+        ;;\n\
+    esac\n\
+}}\n",
+        calls = calls.display(),
+        state = state.display(),
+    );
+    for (from, to) in [
+        (format!("LIB='{LIB}'"), format!("LIB='{}'", lib.display())),
+        (
+            "TOP='/Library/Application Support/ai.nuanu.immunity.core'".to_string(),
+            format!("TOP='{}'", top.display()),
+        ),
+        (
+            "DAEMONS=/Library/LaunchDaemons".to_string(),
+            format!("DAEMONS='{}'", daemons.display()),
+        ),
+        ("/bin/launchctl".to_string(), "launchctl_".to_string()),
+        ("/usr/bin/id -u".to_string(), "id_".to_string()),
+        ("export PATH\n".to_string(), stand_ins),
+    ] {
+        assert!(script.contains(&from), "{from}");
+        script = script.replace(&from, &to);
+    }
+    let script_path = lib.join("uninstall");
+    std::fs::write(&script_path, script).unwrap();
+
+    let before_lib = tree_snapshot(&lib);
+    let before_daemons = tree_snapshot(&daemons);
+
+    let run_uninstall = |args: &[&str], env: &[(&str, &str)]| {
+        let _ = std::fs::remove_file(&calls);
+        Command::new("/bin/sh")
+            .arg(&script_path)
+            .args(args)
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .envs(env.iter().copied())
+            .current_dir(&system)
+            .output()
+            .unwrap()
+    };
+
+    // Any argument other than `--keep-log` is refused with usage and changes nothing.
+    for bad in [
+        &["--unknown"][..],
+        &["keep-log"][..],
+        &["--keep-log", "--extra"][..],
+        &["--keep-log", "--keep-log"][..],
+    ] {
+        let out = run_uninstall(bad, &[]);
+        assert_eq!(out.status.code(), Some(64), "{bad:?}");
+        assert!(out.stdout.is_empty(), "{bad:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            err.contains("uninstall:")
+                && err.contains("usage: sudo /bin/sh")
+                && err.contains("--keep-log"),
+            "{bad:?}: {err}"
+        );
+        assert!(!calls.exists(), "{bad:?}");
+        assert_eq!(tree_snapshot(&lib), before_lib, "{bad:?}");
+        assert_eq!(tree_snapshot(&daemons), before_daemons, "{bad:?}");
+    }
+
+    // A failed bootout stops with the same error handling and leaves the folder and tidy job intact.
+    let failed = run_uninstall(
+        &["--keep-log"],
+        &[("FAIL_BOOTOUT", "ai.nuanu.immunity.core.event-filter")],
+    );
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(
+        String::from_utf8(failed.stderr)
+            .unwrap()
+            .contains("this step failed, and the removal stopped here:")
+    );
+    assert_eq!(tree_snapshot(&lib), before_lib);
+    assert_eq!(tree_snapshot(&daemons), before_daemons);
+    assert!(state.join("ai.nuanu.immunity.core.event-tidy").exists());
+
+    // Clean run of `uninstall --keep-log`: unloads only `event-filter` and `eslogger`, removes
+    // their two plists, leaves `event-tidy` loaded with its plist unchanged, and leaves every file
+    // in `event-level/` untouched.
+    let out = run_uninstall(&["--keep-log"], &[]);
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success() && out.stderr.is_empty(),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap(),
+        concat!(
+            "print system/ai.nuanu.immunity.core.event-filter\n",
+            "bootout system/ai.nuanu.immunity.core.event-filter\n",
+            "print system/ai.nuanu.immunity.core.eslogger\n",
+            "bootout system/ai.nuanu.immunity.core.eslogger\n",
+        )
+    );
+    assert_eq!(
+        files(&daemons),
+        vec!["ai.nuanu.immunity.core.event-tidy.plist"]
+    );
+    assert_eq!(std::fs::read(&tidy_plist).unwrap(), tidy_bytes);
+    assert!(state.join("ai.nuanu.immunity.core.event-tidy").exists());
+    assert!(!state.join("ai.nuanu.immunity.core.event-filter").exists());
+    assert!(!state.join("ai.nuanu.immunity.core.eslogger").exists());
+    assert_eq!(tree_snapshot(&lib), before_lib);
+    assert!(
+        said.contains("Stopped recording.")
+            && said.contains("cleanup job")
+            && said.contains("`install`")
+            && said.contains(&format!("sudo /bin/sh \"{}/uninstall\"", lib.display())),
+        "{said}"
+    );
+
+    // `install` without `--log-gib` over a stopped collector keeps the cap from the untouched tidy
+    // plist by its ordinary "kept" path.
+    let template = Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-tidy.plist");
+    assert_eq!(
+        cap_code(&format!(
+            "cap_of '' '{}' '{}'",
+            tidy_plist.display(),
+            template.display()
+        )),
+        (0, format!("{custom_cap} kept\n"), String::new())
+    );
+
+    // Second run of `uninstall --keep-log`: nothing recording to stop, leaves tidy and folder whole.
+    let again = run_uninstall(&["--keep-log"], &[]);
+    let said_again = String::from_utf8(again.stdout).unwrap();
+    assert!(
+        again.status.success() && again.stderr.is_empty(),
+        "{said_again}{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    assert!(!std::fs::read_to_string(&calls).unwrap().contains("bootout"));
+    assert!(
+        said_again.contains("Nothing was recording to stop"),
+        "{said_again}"
+    );
+    assert_eq!(tree_snapshot(&lib), before_lib);
+    assert!(state.join("ai.nuanu.immunity.core.event-tidy").exists());
+    assert_eq!(std::fs::read(&tidy_plist).unwrap(), tidy_bytes);
+
+    // `uninstall` without arguments stops the remaining tidy job and removes its plist and folder.
+    let removed = run_uninstall(&[], &[]);
+    assert!(
+        removed.status.success() && removed.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(
+        std::fs::read_to_string(&calls)
+            .unwrap()
+            .contains("bootout system/ai.nuanu.immunity.core.event-tidy\n")
+    );
+    assert!(!lib.exists() && !tidy_plist.exists());
+}
+
+#[test]
+fn install_over_a_folder_left_by_uninstall_keep_log_keeps_every_existing_log_file_and_records_again()
+ {
+    // Re-running `install` over the folder left by `uninstall --keep-log` (existing folders, pipe,
+    // log files and notes) skips recreating existing folders and pipe, leaves every existing log
+    // file intact, refreshes its read ACLs, installs scripts and plists, and starts recording into
+    // a new run's file beside the kept ones.
+    let dir = Dir::new("install-over-keep-log");
+    let pre_existing = format!(
+        r#"{SOMEONE}
+/bin/mkdir -p "$RUN" "$LOG"
+/usr/bin/mkfifo -m 600 "$FIFO"
+printf '{{"seq_num":1}}\n' >"$LOG/exec-20260101T000000-20260101T000000.jsonl"
+printf '1790000000 exec-20251231T000000-20251231T000000.jsonl 42 age\n' >"$LOG/removed"
+printf '["/usr/bin/eslogger","exec","create","rename"]' >"$LIB/collects"
+"#
+    );
+    let (code, err, log) = install_steps(&dir, "nothing fails", false, &pre_existing);
+    assert_eq!((code, err.as_str()), (0, ""), "{log}");
+    // Existing folders and FIFO are kept rather than recreated; nothing in the log folder is
+    // removed; existing log files receive read ACLs anew.
+    assert!(!log.contains("/bin/mkdir "), "{log}");
+    assert!(!log.contains("/usr/bin/mkfifo "), "{log}");
+    assert!(!log.contains("/bin/rm -rf"), "{log}");
+    assert!(
+        log.contains("-type f -exec /bin/chmod +a user:someone allow read,"),
+        "{log}"
+    );
+    assert!(!log.contains("launchctl_ bootout"), "{log}");
+    for label in LABELS {
+        assert!(
+            log.contains("launchctl_ bootstrap system ") && log.contains(&format!("{label}.plist")),
+            "{label}: {log}"
+        );
+    }
+
+    // After `uninstall --keep-log` the cleanup job is still loaded: the install stops that one
+    // job, asks nothing of the two that are not loaded, and starts all three.
+    let paused = format!(
+        r#"{SOMEONE}
+: >"$T/out-ai.nuanu.immunity.core.event-filter"
+: >"$T/out-ai.nuanu.immunity.core.eslogger"
+"#
+    );
+    let (code, err, log) = install_steps(&dir, "nothing fails", true, &paused);
+    assert_eq!((code, err.as_str()), (0, ""), "{log}");
+    assert_eq!(log.matches("launchctl_ bootout").count(), 1, "{log}");
+    assert!(
+        log.contains("launchctl_ bootout system/ai.nuanu.immunity.core.event-tidy"),
+        "{log}"
+    );
+    assert_eq!(
+        log.matches("launchctl_ bootstrap system ").count(),
+        3,
+        "{log}"
+    );
+    assert!(log.ends_with("left=[]\n"), "{log}");
+
+    // Starting the filter (`collect.sh`) over a log folder that already holds a kept log file from
+    // an earlier run preserves the kept file byte for byte and writes the new run's events into a
+    // new file beside it.
+    let top = dir.0.join("collector");
+    let (lib, log_dir) = collector_at(&top, CAP);
+    let kept_name = "exec-20260101T000000-20260101T000000.jsonl";
+    let kept_body = format!("{}\n", kept_with(1, &["git", "status"], KEPT_OBJECT));
+    std::fs::write(log_dir.join(kept_name), &kept_body).unwrap();
+
+    let fifo = dir.0.join("events.fifo");
+    assert!(
+        Command::new("/usr/bin/mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let emit = dir.0.join("emit");
+    let sent = full(1, &["ls"], token(402)).to_string();
+    std::fs::write(&emit, format!("{sent}\n")).unwrap();
+    let mut command = Command::new("/bin/sh");
+    command
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .env("EMIT", &emit)
+        .arg(lib.join("collect.sh"))
+        .arg(&lib)
+        .arg(&fifo)
+        .arg(&log_dir);
+    let out = run_alone(command, None);
+    assert!(
+        out.status.success() && out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(log_dir.join(kept_name)).unwrap(),
+        kept_body
+    );
+    let names = files(&log_dir);
+    let new_files: Vec<&String> = names.iter().filter(|n| n.as_str() != kept_name).collect();
+    assert!(!new_files.is_empty(), "{names:?}");
+    let mut new_written = String::new();
+    for name in new_files {
+        new_written.push_str(&std::fs::read_to_string(log_dir.join(name)).unwrap());
+    }
+    assert_eq!(
+        new_written,
+        format!("{}\n", kept_with(1, &["ls"], KEPT_OBJECT))
+    );
+}
+
+#[test]
+fn stopping_with_keep_log_keeps_every_recorded_match_and_reinstalling_appends_new_ones() {
+    // Stopping the collector while keeping its log (`uninstall --keep-log`) leaves every earlier
+    // match in `immunity matches --json` under the same numbers with its event intact, even after
+    // full checks while stopped; reinstalling and recording new matching lines gives both earlier
+    // and new matches in order, none doubled, and counts the pause as one new run of the collector.
+    let dir = Dir::new("keep-log-matches");
+    let f0 = "exec-20261004T000013-20261004T000000.jsonl";
+    let f1 = "exec-20261004T010013-20261004T010000.jsonl";
+    let root_arg = dir.root().display().to_string();
+    let matches_json = |extra: &[&str]| {
+        let mut args = vec!["matches", "--json", "--system-root", &root_arg];
+        args.extend_from_slice(extra);
+        serde_json::from_str::<Value>(&dir.immunity(&args)).unwrap()
+    };
+
+    dir.install();
+    dir.append(
+        f0,
+        &(started(1, "/bin/sh", "/bin/dd", &DD)
+            + &started(
+                2,
+                "/bin/sh",
+                "/usr/bin/sw_vers",
+                &["sw_vers", "-productVersion"],
+            )),
+    );
+    dir.run();
+
+    let before = matches_json(&[]);
+    let before_matches = before["matches"].as_array().unwrap().clone();
+    assert!(before_matches.len() >= 2, "{before:#}");
+    assert!(
+        before_matches.iter().all(|m| !m["event"].is_null()),
+        "{before:#}"
+    );
+    let place = before["continue_after"].as_str().unwrap().to_string();
+
+    // Append a matching line just before the stop without reading it yet, then stop as
+    // `uninstall --keep-log` does: remove `eslogger.plist` (leaving `event-tidy.plist` and
+    // `event-level/` whole).
+    dir.append(
+        f0,
+        &started(3, "/bin/sh", "/usr/bin/base64", &["base64", "-d", "in.txt"]),
+    );
+    dir.pause();
+    dir.run();
+
+    let stopped_status = dir.status();
+    let l = &stopped_status["event_level"];
+    assert_eq!(l["state"], "not_installed", "{l:#}");
+    assert!(
+        l["log_cap_bytes"].is_null() && l["log_cap_reason_text"].is_null(),
+        "{l:#}"
+    );
+    assert_eq!(
+        (
+            &l["lost"]["last_day"],
+            &l["unknown_losses"]["last_day"],
+            &l["files_removed_unread"]["last_day"],
+        ),
+        (&json!(0), &json!(0), &json!(0)),
+        "{l:#}"
+    );
+
+    let stopped = matches_json(&[]);
+    assert_eq!(stopped["collector"]["state"], "not_installed");
+    assert_eq!(stopped["evaluated"]["gone"], false);
+    let stopped_matches = stopped["matches"].as_array().unwrap().clone();
+    assert!(stopped_matches.len() > before_matches.len(), "{stopped:#}");
+    assert_eq!(
+        &stopped_matches[..before_matches.len()],
+        &before_matches[..]
+    );
+    assert!(
+        stopped_matches[before_matches.len()..]
+            .iter()
+            .all(|m| !m["event"].is_null()),
+        "{stopped:#}"
+    );
+    let stopped_after = matches_json(&["--after", &place]);
+    assert_eq!(
+        stopped_after["matches"].as_array().unwrap(),
+        &stopped_matches[before_matches.len()..]
+    );
+    assert_eq!(stopped_after["evaluated"]["gone"], false);
+    let stopped_place = stopped["continue_after"].as_str().unwrap().to_string();
+
+    // Reinstall over the kept log and write a new matching line in a new run.
+    dir.install();
+    dir.append(f1, &started(1, "/bin/sh", "/bin/dd", &DD));
+    dir.run();
+
+    let resumed_status = dir.status();
+    let l = &resumed_status["event_level"];
+    assert_eq!(l["state"], "running", "{l:#}");
+    assert_eq!(l["unknown_losses"]["last_day"], 1, "{l:#}");
+    assert_eq!(l["files_removed_unread"]["last_day"], 0, "{l:#}");
+
+    let resumed = matches_json(&[]);
+    assert_eq!(resumed["evaluated"]["gone"], false);
+    let resumed_matches = resumed["matches"].as_array().unwrap();
+    assert!(resumed_matches.len() > stopped_matches.len(), "{resumed:#}");
+    assert_eq!(
+        &resumed_matches[..stopped_matches.len()],
+        &stopped_matches[..]
+    );
+    // Every new match comes from the new run's file and carries its event; none is doubled.
+    for m in &resumed_matches[stopped_matches.len()..] {
+        assert!(
+            m["position"]
+                .as_str()
+                .unwrap()
+                .starts_with("20261004T010013-20261004T010000-"),
+            "{m:#}"
+        );
+        assert!(!m["event"].is_null(), "{m:#}");
+    }
+    let delta = matches_json(&["--after", &stopped_place]);
+    assert_eq!(delta["evaluated"]["gone"], false);
+    assert_eq!(
+        delta["matches"].as_array().unwrap(),
+        &resumed_matches[stopped_matches.len()..]
     );
 }

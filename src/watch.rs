@@ -1414,6 +1414,12 @@ impl Watcher<'_> {
                 if self.unwatched.is_some() || self.check_result.is_some() {
                     let _ = self.lock();
                 }
+                if let Some(checks) = &mut self.checks {
+                    let lost = (read.level.as_ref())
+                        .filter(|l| l.state == crate::events::RUNNING)
+                        .map(|l| l.lost_since_check());
+                    checks.soon(lost, crate::figures::now_secs(), Instant::now());
+                }
                 // A page that is open shows these numbers; one that could not be written is a
                 // page that says it is not updating, not a failed reading.
                 let behind = read.behind.then_some(crate::happens::CATCHING_UP);
@@ -1665,6 +1671,8 @@ fn reader_args(args: &WatchArgs) -> crate::Args {
         system_root: args.system_root.clone(),
         indicators: None,
         form: crate::answer::Form::Text,
+        #[cfg(debug_assertions)]
+        test_gate: None,
     }
 }
 
@@ -2522,6 +2530,82 @@ mod tests {
     }
 
     #[test]
+    fn a_conclusion_with_a_loss_since_the_latest_check_asks_for_a_full_check_only_while_running() {
+        let (dir, lock) = held("watch-check-soon");
+        let args = args_in(&dir);
+        let mut w = ready(&args, &lock);
+        w.checks = Some(crate::background::Checks::new(std::process::Command::new(
+            "/no/such/immunity-test-tool",
+        )));
+        let now = crate::figures::now_secs();
+        // The check at the start ran 20 minutes ago, so the next is 40 minutes away by the hour.
+        let started = now - 20 * 60;
+        assert!(
+            w.checks
+                .as_mut()
+                .unwrap()
+                .tick(started, Instant::now())
+                .unwrap()
+                .is_err()
+        );
+        let level = |state: &str, lost: bool| crate::events::Level {
+            state: state.to_string(),
+            read_at: now,
+            stored: (state.to_string(), now),
+            written: None,
+            said_by: None,
+            said: None,
+            reason: None,
+            version: None,
+            since_check: crate::events::Tally {
+                unknown_gaps: i64::from(lost),
+                ..Default::default()
+            },
+            last_day: Default::default(),
+            matches_last_day: BTreeMap::new(),
+            matches_last_week: BTreeMap::new(),
+            starts_by_hour: Default::default(),
+            starts_by_minute: Default::default(),
+            events_by_hour: Default::default(),
+            events_by_minute: Default::default(),
+            files: Default::default(),
+            arrivals: Default::default(),
+            cap: None,
+        };
+        let concluded = |level: Option<crate::events::Level>| {
+            crate::evaluator::Said::Concluded(Box::new(crate::evaluator::Read {
+                starts: 0,
+                changed: false,
+                level,
+                at: now,
+                behind: false,
+            }))
+        };
+        for idle in [
+            None,
+            Some(level(crate::events::NOT_INSTALLED, true)),
+            Some(level(crate::events::RUNNING, false)),
+        ] {
+            assert!(w.evaluated(concluded(idle)));
+            assert!(
+                w.checks
+                    .as_mut()
+                    .unwrap()
+                    .tick(crate::figures::now_secs(), Instant::now())
+                    .is_none()
+            );
+        }
+        assert!(w.evaluated(concluded(Some(level(crate::events::RUNNING, true)))));
+        assert!(
+            w.checks
+                .as_mut()
+                .unwrap()
+                .tick(crate::figures::now_secs(), Instant::now())
+                .is_some()
+        );
+    }
+
+    #[test]
     fn a_reading_cut_short_by_a_closed_stdout_clears_no_failure_of_the_reading() {
         const CHILD: &str = "IMMUNITY_TEST_CUT_SHORT";
         if std::env::var_os(CHILD).is_none() {
@@ -2752,6 +2836,8 @@ mod tests {
             system_root: sys.clone(),
             indicators: None,
             form: crate::answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         })
         .unwrap();
         let w = WatchArgs {
@@ -3008,6 +3094,8 @@ mod tests {
             system_root: w.system_root.clone(),
             indicators: None,
             form: crate::answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
         })
         .unwrap();
         let snapshot = || -> Vec<(String, String, String, String, Option<i32>)> {

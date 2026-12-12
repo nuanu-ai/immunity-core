@@ -13,7 +13,7 @@
 # A layer is the place of its first line: a later line of the same name adds modules to it.
 
 # Helpers over macOS and over formats someone else defines. They know nothing of the store.
-layer base: account codesign contract escaped figures fsevents icu jsonc open plist screen secrets sha256 spelling unit yarn1
+layer base: account codesign contract escaped figures fsevents gate icu jsonc open plist screen secrets sha256 spelling unit yarn1
 
 # The store, how an access to it ends, and how a reading becomes live.
 layer store: lifecycle outcome resolver store unchanged

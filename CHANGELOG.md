@@ -6,6 +6,20 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Added
+
+- `scripts/event-level/uninstall --keep-log` of this version stops and unloads the two recording launch daemons (`ai.nuanu.immunity.core.event-filter` and `ai.nuanu.immunity.core.eslogger`) and deletes their property lists while leaving `ai.nuanu.immunity.core.event-tidy` loaded with its property list and cap and leaving `/Library/Application Support/ai.nuanu.immunity.core/event-level/` and its log intact (a copy installed or shipped before this version ignores `--keep-log` and removes the log). Immunity Core tells a paused collector from a removed one by the presence of `ai.nuanu.immunity.core.event-tidy.plist`: while `ai.nuanu.immunity.core.eslogger.plist` is absent and `ai.nuanu.immunity.core.event-tidy.plist` stays, any whole lines still unread in the kept log are read to the end, `immunity status` reports `not_installed`, `immunity matches` keeps giving matches with their events under the same numbers (and calls the evaluator caught up only once every whole line is read), no reading counts the stop as a loss, and retention by age and cap continues; running `install` without `--log-gib` keeps the cap from the tidy job's property list and starts recording again into the same folder, and `/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall` without arguments removes all three launch daemons, their property lists, the folder and the log as before, letting the held log and matches go uncharged once both property lists are gone.
+- A full check looks through at most 5,000 folders of one project for lockfiles it does not open (deeper than 4 folders, in `vendor` and in hidden folders), where it looked through 50,000. On a Mac with many projects that hold large built trees the check's `lockfiles` stage took tens of minutes and the check was stopped at its limit; now its time is bounded by the number of projects. A project with more such folders than that is read in part, as one past 50,000 was: `affected` is still answered from the lockfiles it opens, and `not_affected` for it is `unknown` with `place_not_read`.
+
+### Changed
+
+- While a full check prepares downloaded OSV vulnerability feeds, reads Homebrew's packages and walks projects for lockfiles, it does not hold the store, so commands that write to the store are not kept waiting.
+
+### Fixed
+
+- Under heavy load the event level's collector no longer restarts, losing every kind of event for about half a minute, as soon as it falls behind. After two looks in a row more than 15 seconds behind it lets file creations and renames go, each counted as an unreadable file event, and keeps recording program starts, extended-attribute removals and Gatekeeper overrides. It still restarts after two looks in a row more than 30 seconds behind. The event level must be installed again (`scripts/event-level/install`) to get it.
+- When the event level runs with a loss since the latest full check (as after the collector starts again, is installed again in place, or resumes recording), the background watcher (`immunity watch --background`) brings its next full check forward to now, so `immunity status` returns from `watched_in_part` to watched when that check finishes, where it waited for the hourly check, up to an hour. A loss brings one check: if that check does not clear it, the hourly one follows as before, and a collector that starts again and again gets at most one such check in 15 minutes.
+
 ## 0.4.6 (2026-12-10)
 
 `main` at `15f2c8bf`. Contract 1.61.0, store format 14.

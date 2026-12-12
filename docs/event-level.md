@@ -14,13 +14,20 @@ sudo /bin/sh scripts/event-level/install      # optional: --log-gib <n>
 
 A package installer running as root can pass `--reader <uid>` (`500` to `2147483647`) to pick the reading account; otherwise `install` uses the account that ran `sudo`. Re-running `install` updates the collector while keeping logs and any installed cap (unless `--log-gib` is given). For transitions from older builds or packages, see [updating and removing](reference.md#updating-and-removing).
 
-Removal needs no checkout because `install` copies the removal script into the installed folder:
+Removal without arguments needs no checkout because `install` copies the removal script into the installed folder:
 
 ```sh
 sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall"
 ```
 
-`scripts/event-level/uninstall` does the same and deletes all collector files and logs.
+To stop the collector from recording while keeping its log, run `scripts/event-level/uninstall --keep-log` of this version. A copy installed or shipped before this version ignores `--keep-log` and removes the log.
+
+```sh
+sudo /bin/sh scripts/event-level/uninstall --keep-log
+```
+
+- With `--keep-log`: stops and unloads `ai.nuanu.immunity.core.event-filter` and `ai.nuanu.immunity.core.eslogger` and deletes their property lists, leaving `ai.nuanu.immunity.core.event-tidy` loaded with its property list and cap and leaving `/Library/Application Support/ai.nuanu.immunity.core/event-level/` whole (the log, notes and scripts). Immunity Core tells a paused collector from a removed one by the cleanup job's property list (`/Library/LaunchDaemons/ai.nuanu.immunity.core.event-tidy.plist`): while `ai.nuanu.immunity.core.eslogger.plist` is absent and `ai.nuanu.immunity.core.event-tidy.plist` is present, `immunity status` reports `not_installed`, any whole lines still unread in the kept log are read to the end, `immunity matches` keeps returning matches with their events under the same numbers without counting the stop as a loss, and `ai.nuanu.immunity.core.event-tidy` keeps enforcing retention by age and cap (deleting files untouched for 24 hours with their matches, as while running). Re-running `install` without `--log-gib` keeps the cap from the tidy job's property list and records again into the same log folder; retention by age and cap applies as always.
+- Without arguments: stops and unloads the three launch daemons, deletes their property lists, and deletes `/Library/Application Support/ai.nuanu.immunity.core/event-level/` (including all scripts, notes and logs) and its parent folder if empty. Once both `ai.nuanu.immunity.core.eslogger.plist` and `ai.nuanu.immunity.core.event-tidy.plist` are gone, the next reading lets the held log and its recorded matches go uncharged.
 
 Grant Full Disk Access to `/usr/bin/eslogger` in System Settings, Privacy & Security, Full Disk Access; without it, `eslogger` exits at once and records nothing. If `eslogger` is not listed there after refusal, click `+`, press Cmd-Shift-G, and enter `/usr/bin/eslogger`.
 
@@ -48,7 +55,7 @@ Three launch daemons run as root under `/Library/LaunchDaemons`, invoking only m
 Scripts under `scripts/event-level/` are their own description:
 
 - `install`: checks root-only ownership on `/`, `/Library`, `/Library/Application Support`, `/Library/LaunchDaemons`, and its parent folder; installs scripts and plists; sets ACLs; asks Time Machine to exclude the log folder; writes `collects`; loads daemons.
-- `uninstall`: unloads the three daemons and deletes their plists and `event-level/`.
+- `uninstall`: unloads the three daemons and deletes their plists and `event-level/` (or with `--keep-log`, unloads `event-filter` and `eslogger`, deletes their two plists, and leaves `event-tidy` and `event-level/` in place).
 - `collect.sh`: makes the FIFO if absent, kickstarts `eslogger`, pipes `jq` into `rotatelogs`, and asks `launchd` to stop `eslogger` and waits for the pipeline to drain whenever the filter ends.
 - `filter.jq`: allowlist filter keeping only fields Immunity Core reads, which ends its run when two looks in a row are more than 30 seconds behind ([When the filter falls behind](#when-the-filter-falls-behind)).
 - `rotated.sh`: rotation hook reading the cap from the tidy plist and calling `tidy.sh`.
@@ -77,7 +84,8 @@ Malformed or `path_truncated` file events become empty event objects with sequen
 
 The filter therefore bounds how far behind the log may fall, in time, with one number in `collect.sh`: 30 seconds (`BEHIND`). The bound holds while the filter reads lines whose `time` it can read and the clock does not step: a time it cannot read changes nothing, and a line dated ahead of the clock, as after the clock is set back, counts as not late. `jq` runs once over the whole stream and keeps a small state between lines:
 
-- The filter reads and writes every line, always, and compares the `time` of every fiftieth line (the first line among them) with the clock.
+- The filter compares the `time` of every fiftieth line (the first line among them) with the clock, reading and writing every fiftieth line whole.
+- When two looks in a row are more than half the bound behind (15 seconds), the filter lets `create` and `rename` lines go, until a look is at or under half the bound: it reads each line and writes only its kind with nothing in it, its `schema_version`, `seq_num` and `time`, as it writes a file event whose shape it does not know. Each such line is counted (`unreadable_file_events`) and marks this Mac watched in part. Program starts, `deleteextattr` and Gatekeeper overrides are still written whole. The 30-second bound and the end of the run at two looks in a row past it are unchanged.
 - A look more than 30 seconds behind is a late look. A look at or under 30 seconds behind, or ahead of the clock, clears any prior late look. A look whose time gives no delay (`null`) changes nothing.
 - When two looks in a row are late, the filter writes the line it read at the second look and ends in silence (`halt`). It writes nothing on `scripts.err`: such an end is the bound at work, and the level is not shown as `failing` for it, unless `eslogger` does not stop within five seconds of being asked, which `collect.sh` says there as at any other end. `collect.sh` then asks `launchd` to stop `eslogger`, and what `eslogger` held goes with it. `launchd` starts the filter again (`KeepAlive`, no sooner than ten seconds after its last start), and the filter starts a new `eslogger`, which holds nothing yet. `collect.sh` itself exits with `rotatelogs`'s status, 0, as when `jq` fails.
 - One late look followed by a fresh look ends nothing, so a Mac that wakes from sleep with a few lines from before it slept does not restart the sensor. With more than fifty such lines unread it does, once, and so does a clock set forward by more than the bound while that many lines wait; either is counted like any other restart.
@@ -103,7 +111,7 @@ The log holds full command-line arguments of every program started on the Mac, b
 ## The log's life and size
 
 - Rotation (`scripts/event-level/collect.sh`): `rotatelogs` starts a new file hourly and at 128 MiB (`SEGMENT_MIB`), naming files `exec-<run>-<start>.jsonl` in UTC without closing the FIFO, keeping `eslogger`'s sequence numbering continuous. Because `<run>` comes first, a restarted filter never reopens an older run's file. Legacy `exec-YYYYMMDDTHH.jsonl` files are read first and cleaned up the same way.
-- Retention (`scripts/event-level/tidy.sh`): `rotated.sh` runs `tidy.sh` on each rotation and `ai.nuanu.immunity.core.event-tidy` runs it every 10 minutes under `tidy.lock` (stale after 10 minutes). `tidy.sh` deletes files untouched for 24 hours, then the oldest files until total size is under the cap, never deleting the most recently written file.
+- Retention (`scripts/event-level/tidy.sh`): `rotated.sh` runs `tidy.sh` on each rotation and `ai.nuanu.immunity.core.event-tidy` runs it every 10 minutes under `tidy.lock` (stale after 10 minutes). `tidy.sh` deletes files untouched for 24 hours, then the oldest files until total size is under the cap, never deleting the most recently written file. While stopped with `uninstall --keep-log`, `ai.nuanu.immunity.core.event-tidy` stays loaded, so retention continues as always until `uninstall` without arguments removes it.
 - Cap: defaults to 2 GiB (`2,147,483,648` bytes), configurable via `--log-gib <n>` (`1` to `1,048,576`). Reinstalling without `--log-gib` keeps an existing valid cap (`>= 1 GiB`). The cap lives only in root-owned `ai.nuanu.immunity.core.event-tidy.plist` so unprivileged processes cannot shrink it. `immunity status --json` reports `event_level.log_cap_bytes` (or `event_level.log_cap_reason_text` on error).
 - Disk bound and logs: total log size is at most the cap, plus the active file (128 MiB unless more arrives in one second), plus writes during a `tidy.sh` pass. Deletions append `timestamp`, name, size, and `age` or `cap` to `removed`. `eslogger.err`, `scripts.err`, and `removed` are trimmed to their last 16 KiB above 64 KiB.
 
@@ -148,7 +156,7 @@ Every loss is counted, and a loss of unknown size is never counted as zero.
 - Kernel drops: gaps in per-kind `seq_num` count events Endpoint Security dropped, tracked separately for starts and each file event kind.
 - Restarts: a `seq_num` at or below the previous one, or a new run of the filter, means `eslogger` started again (crash, reboot, a filter restart, or the filter ending its run past its bound in [When the filter falls behind](#when-the-filter-falls-behind)), counted as one unknown-size loss (`restarts` / `unknown_losses`). A new run counts one for program starts and one for file events whenever anything was read before, whichever of them the run before it wrote.
 - Unread deletions: a file deleted, replaced, or truncated before read to end counts in `files_removed_unread` (`deleted_unread`), reconciled against `removed` (by note hash). Cap deletions after full reading count in `files_removed_by_cap` (`deleted_early`) and are not a detection loss; they only shorten re-reads for `immunity matches` and verdicts.
-- Unreadable lines and events: `{"unreadable":true}` markers absorb into the next sequence gap so they count once as unreadable (one count may shift between kinds while the total stays exact). Oversized or non-JSON lines and malformed or truncated file events are also counted.
+- Unreadable lines and events: `{"unreadable":true}` markers absorb into the next sequence gap so they count once as unreadable (one count may shift between kinds while the total stays exact). Oversized or non-JSON lines and file events that were malformed, truncated, or let go when the collector fell behind are also counted.
 
 Coverage is judged over 24 hours; any loss, unreadable line, or unread deletion marks it partial (`not_given`). A loss keeps `this_mac.state` at `watched_in_part` only while read since the latest finished full check (by journal sequence, not wall clock). A subsequent finished full check clears `watched_in_part`, while `last_day` counts and caveats keep the loss for 24 hours.
 
