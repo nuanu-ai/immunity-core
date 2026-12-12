@@ -14918,7 +14918,7 @@ fn the_summary_page_stays_small_on_a_large_store() {
 }
 
 #[test]
-fn the_version_of_macos_is_learnt_without_starting_a_program() {
+fn status_reports_the_same_limits_when_it_cannot_start_a_program_to_ask_for_the_macos_version() {
     // Starting a program to ask the version is itself an event a published rule matches, so
     // every start of the core would queue a match of its own making. With no process left to
     // the user, the status still knows the version.
@@ -14927,6 +14927,9 @@ fn the_version_of_macos_is_learnt_without_starting_a_program() {
     let mut cmd = immunity_cmd(&dir);
     cmd.args(["status", "--json", "--store"])
         .arg(dir.join("store.db"));
+    let normal: serde_json::Value = serde_json::from_str(&ok(&mut cmd)).unwrap();
+    let expected = normal["cannot_judge"].as_array().unwrap();
+    assert!(!expected.is_empty());
     // SAFETY: setrlimit is safe to call in the child before exec; exec starts no process.
     unsafe {
         cmd.pre_exec(|| {
@@ -14934,13 +14937,21 @@ fn the_version_of_macos_is_learnt_without_starting_a_program() {
                 rlim_cur: 0,
                 rlim_max: 0,
             };
-            libc::setrlimit(libc::RLIMIT_NPROC, &none);
+            if libc::setrlimit(libc::RLIMIT_NPROC, &none) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
             Ok(())
         });
     }
     let status: serde_json::Value = serde_json::from_str(&ok(&mut cmd)).unwrap();
-    let said = status["cannot_judge"].to_string();
-    assert!(!said.contains("is not known"), "{said}");
+    let said = status["cannot_judge"].as_array().unwrap();
+    assert_eq!(said, expected);
+    // The running version itself is checked against sw_vers in autorun.
+    // A change to the wording of a limit should affect both readings alike.
+    assert!(
+        said.iter()
+            .all(|item| item.as_str().is_some_and(|s| !s.is_empty()))
+    );
 }
 
 #[test]
@@ -15319,8 +15330,10 @@ fn a_check_killed_while_reading_homebrew_leaves_the_store_as_it_was() {
 }
 
 /// Ensures a gated child process is released if a test panics before opening `<gate>/go`.
+#[cfg(debug_assertions)]
 struct OpenOnDrop(PathBuf);
 
+#[cfg(debug_assertions)]
 impl Drop for OpenOnDrop {
     fn drop(&mut self) {
         let _ = std::fs::write(self.0.join("go"), "");
