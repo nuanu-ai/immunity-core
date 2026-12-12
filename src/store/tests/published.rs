@@ -351,7 +351,7 @@ pub(super) fn loaded(dump: &str, path: &Path) {
 }
 
 #[test]
-fn the_fixture_of_format_11_loads_into_a_store_this_build_opens_and_lists_the_findings_beside_it() {
+fn migrating_format_11_preserves_every_finding_the_release_listed() {
     let dir = crate::common::Scratch::new("format-11");
     let path = dir.join("store.db");
     loaded(FORMAT_11, &path);
@@ -365,6 +365,11 @@ fn the_fixture_of_format_11_loads_into_a_store_this_build_opens_and_lists_the_fi
     }
     let mut beside: crate::contract::v1::Findings =
         serde_json::from_str(FORMAT_11_FINDINGS).unwrap();
+    assert!(beside.findings.iter().any(|f| {
+        f.finding
+            .as_ref()
+            .is_some_and(|f| f.urgent && f.state() == crate::contract::v1::FindingState::Open)
+    }));
     // Opening migrated format 11 to format 12, which appended the one `migrated` journal entry.
     beside.journal_seq += 1;
     assert_eq!(listed, beside);
@@ -394,29 +399,6 @@ fn every_published_format_has_its_fixture_and_the_fixture_its_published_shape() 
         loaded(&format_12_draft(), &path);
         let conn = Connection::open(&path).unwrap();
         assert_eq!(migrate::hash(&shape(&conn).unwrap()), *hashed, "draft");
-    }
-}
-
-#[test]
-fn what_the_release_showed_as_needing_a_look_this_build_shows_after_migrating() {
-    // No false calm across an update: every finding the release listed, with its state and its
-    // levels, is listed after the store is migrated, the open and urgent ones among them.
-    let dir = crate::common::Scratch::new("format-11-migrated");
-    let path = dir.join("store.db");
-    loaded(FORMAT_11, &path);
-    drop(open(&path).unwrap());
-    let conn = Connection::open(&path).unwrap();
-    let listed = crate::finding_answer::list(&conn, FORMAT_11_LISTED_AT).unwrap();
-    let after = serde_json::to_value(&listed).unwrap();
-    let beside: serde_json::Value = serde_json::from_str(FORMAT_11_FINDINGS).unwrap();
-    let headers = |v: &serde_json::Value| -> Vec<serde_json::Value> {
-        let findings = v["findings"].as_array().unwrap();
-        findings.iter().map(|f| f["finding"].clone()).collect()
-    };
-    let (before, after) = (headers(&beside), headers(&after));
-    assert!(before.iter().any(|f| f["urgent"] == true), "{before:?}");
-    for finding in &before {
-        assert!(after.contains(finding), "{finding}");
     }
 }
 

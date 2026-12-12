@@ -99,55 +99,49 @@ dependencies = [
     }
 
     #[test]
-    fn a_cargo_package_whose_header_carries_a_comment_is_read() {
-        // Cargo reads a comment after `[[package]]`; a reader that skipped the block would say
-        // the crate is not there.
-        let text = format!(
-            "{CARGO_HEAD}
+    fn cargo_reads_packages_with_comments_literal_strings_and_reordered_keys() {
+        for (tag, package, line) in [
+            (
+                "cargo-comment",
+                r#"
 [[package]] # kept back for the release
-name = \"tallow\"
-version = \"2.4.1\"
-source = \"registry+https://github.com/rust-lang/crates.io-index\"
-checksum = \"4444444444444444444444444444444444444444444444444444444444444444\"
-"
-        );
-        tallow_read(&text, "cargo-comment", 13);
-    }
-
-    #[test]
-    fn a_cargo_name_version_and_source_in_single_quotes_are_read_without_the_quotes() {
-        // A literal string is a string: kept with its quotes it would match no advisory, and
-        // its source would not be crates.io's.
-        let text = format!(
-            "{CARGO_HEAD}
+name = "tallow"
+version = "2.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4444444444444444444444444444444444444444444444444444444444444444"
+"#,
+                13,
+            ),
+            (
+                "cargo-literal",
+                r#"
 [[package]]
 name = 'tallow'
 version = '2.4.1'
 source = 'sparse+https://index.crates.io/'
-"
-        );
-        tallow_read(&text, "cargo-literal", 13);
-    }
-
-    #[test]
-    fn keys_in_another_order_blank_lines_and_comments_between_keys_change_nothing_in_a_cargo_lock()
-    {
-        let text = format!(
-            "{CARGO_HEAD}
+"#,
+                13,
+            ),
+            (
+                "cargo-order",
+                r#"
 [[package]]
-checksum = \"4444444444444444444444444444444444444444444444444444444444444444\"
-source = \"registry+https://github.com/rust-lang/crates.io-index\"
+checksum = "4444444444444444444444444444444444444444444444444444444444444444"
+source = "registry+https://github.com/rust-lang/crates.io-index"
 
 # the version the release was tested with
-version = \"2.4.1\" # pinned
+version = "2.4.1" # pinned
 
-name = \"tallow\"
+name = "tallow"
 dependencies = [
- \"quill\",
+ "quill",
 ]
-"
-        );
-        tallow_read(&text, "cargo-order", 19);
+"#,
+                19,
+            ),
+        ] {
+            tallow_read(&format!("{CARGO_HEAD}{package}"), tag, line);
+        }
     }
 
     #[test]

@@ -2742,83 +2742,58 @@ fn git_hooks_shared_between_checkouts_are_gone_only_after_the_last_checkout_stop
     assert_eq!(e.status()["watched"]["since_last_reading"]["gone"], 1);
 }
 
-/// What one run leaves of a hook in a folder two checkouts' configurations can name: the
-/// findings, what the status counts as new and gone since the last reading, the entries of the
-/// run journaled of it as entry and note, the checkout that places it and how many digests of
-/// it are still read.
-type Moved = (
-    Vec<(String, String)>,
-    [i64; 2],
-    Vec<String>,
-    Vec<String>,
-    usize,
-);
-
-/// What one run leaves of a hook as it moves from the checkout `from` to the checkout `to`.
-fn a_hook_moved(tag: &str, from: &str, to: &str) -> Moved {
-    let e = Estate::new(tag);
-    let hooks = e.home().join(".shared-hooks");
-    put(&hooks.join("pre-commit"), "# shared\n");
-    let config = |rel: &str| e.checkout(rel).join(".git/config");
-    let shared = format!("[core]\n hooksPath = {}\n", hooks.display());
-    put(&config(from), &shared);
-    e.checkout(to);
-    e.full();
-    let before = e.last_entry();
-    put(&config(from), "[core]\n hooksPath = /dev/null\n");
-    put(&config(to), &shared);
-    e.full();
-    let subject = "file:machine:mac/.shared-hooks/pre-commit";
-    let since = &e.status()["watched"]["since_last_reading"];
-    let journaled = e.rows(&format!(
-        "SELECT entry, text FROM journal WHERE predicate = 'watched_as' AND subject = '{subject}'
-           AND seq > {before} ORDER BY seq"
-    ));
-    let placed = e.rows(&format!(
-        "SELECT object FROM assertion WHERE layer = 'live' AND predicate = 'located_on'
-           AND subject = '{subject}'"
-    ));
-    let content = e.rows(&format!(
-        "SELECT object FROM assertion WHERE layer = 'live' AND predicate = 'has_content'
-           AND subject = '{subject}'"
-    ));
-    let count = |v: &serde_json::Value| v.as_i64().unwrap();
-    let placed = placed.iter().map(|p| p.replace(to, "<to>")).collect();
-    (
-        e.found(),
-        [count(&since["new"]), count(&since["gone"])],
-        journaled,
-        placed,
-        content.len(),
-    )
-}
-
 #[test]
-fn a_hook_that_leaves_one_checkout_and_is_found_in_another_in_the_same_run_is_neither_removed_nor_new()
- {
-    let (found, since, journaled, placed, content) = a_hook_moved("hook-moves", "dev/a", "dev/b");
-    assert!(found.is_empty(), "{found:?}");
-    assert_eq!(since, [0, 0]);
-    assert_eq!(
-        journaled,
-        [
-            "added|this hook is already watched in another checkout",
-            "removed|this hook is still watched in another checkout"
-        ]
-    );
-    assert_eq!(
-        (placed, content),
-        (vec!["checkout:machine:mac/<to>".to_string()], 1)
-    );
-}
-
-#[test]
-fn what_goes_does_not_depend_on_whether_the_checkout_a_hook_leaves_is_read_first_or_last() {
+fn moving_a_hook_between_checkouts_is_neither_removal_nor_addition_in_either_order() {
     // Checkouts are read in the order of their names: `dev/a` before `dev/b`.
-    assert_eq!(
-        a_hook_moved("hook-leaves-first", "dev/a", "dev/b"),
-        a_hook_moved("hook-leaves-last", "dev/b", "dev/a")
-    );
+    for (from, to) in [("dev/a", "dev/b"), ("dev/b", "dev/a")] {
+        let e = Estate::new("hook-moves");
+        let hooks = e.home().join(".shared-hooks");
+        put(&hooks.join("pre-commit"), "# shared\n");
+        let config = |rel: &str| e.checkout(rel).join(".git/config");
+        let shared = format!("[core]\n hooksPath = {}\n", hooks.display());
+        put(&config(from), &shared);
+        e.checkout(to);
+        e.full();
+        let before = e.last_entry();
+        put(&config(from), "[core]\n hooksPath = /dev/null\n");
+        put(&config(to), &shared);
+        e.full();
+
+        let found = e.found();
+        assert!(found.is_empty(), "{from} to {to}: {found:?}");
+        let since = &e.status()["watched"]["since_last_reading"];
+        assert_eq!(since["new"], 0, "{from} to {to}");
+        assert_eq!(since["gone"], 0, "{from} to {to}");
+        let subject = "file:machine:mac/.shared-hooks/pre-commit";
+        // These notes are persisted keys. Status reads them back to suppress
+        // false additions and removals, including entries written by older builds.
+        let journaled = e.rows(&format!(
+            "SELECT entry, text FROM journal WHERE predicate = 'watched_as' AND subject = '{subject}'
+               AND seq > {before} ORDER BY seq"
+        ));
+        assert_eq!(
+            journaled,
+            [
+                "added|this hook is already watched in another checkout",
+                "removed|this hook is still watched in another checkout"
+            ],
+            "{from} to {to}"
+        );
+        let placed = e.rows(&format!(
+            "SELECT object FROM assertion WHERE layer = 'live' AND predicate = 'located_on'
+               AND subject = '{subject}'"
+        ));
+        assert_eq!(
+            placed,
+            [format!("checkout:machine:mac/{to}")],
+            "{from} to {to}"
+        );
+        let content = e.rows(&format!(
+            "SELECT object FROM assertion WHERE layer = 'live' AND predicate = 'has_content'
+               AND subject = '{subject}'"
+        ));
+        assert_eq!(content.len(), 1, "{from} to {to}");
+    }
 }
 
 #[test]
