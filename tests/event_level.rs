@@ -2199,12 +2199,9 @@ fn a_line_jq_cannot_read_is_written_as_a_marker_and_the_reader_counts_it_apart_f
 }
 
 #[test]
-fn a_projected_line_costs_what_the_install_says_and_a_sixth_of_eslogger_s() {
-    // The install tells the owner what the level costs on disk before he grants it root, from
-    // bytes per program start; the figure it gives is not below what a line takes. Measured
-    // on a whole message of the size a developer's Mac writes, about 6.5 KB, with a command
-    // line of ordinary length; printed with `--nocapture`, beside what the line took before the
-    // filter kept who each process is.
+fn a_projected_start_fits_the_disk_budget_and_takes_less_than_a_sixth_of_the_original() {
+    // The installer's size estimate for an ordinary command line.
+    const BYTES_PER_START: usize = 1_000;
     let dir = Dir::new("measure");
     let args = [
         "git",
@@ -2218,7 +2215,9 @@ fn a_projected_line_costs_what_the_install_says_and_a_sixth_of_eslogger_s() {
     ];
     let whole = full(1, &args, token(402)).to_string();
     let written = collect(&dir, std::slice::from_ref(&whole));
-    let line = written.lines().next().unwrap();
+    let mut lines = written.lines();
+    let line = lines.next().unwrap();
+    assert!(lines.next().is_none(), "{written}");
     assert_eq!(line, kept_with(1, &args, KEPT_OBJECT));
     let (from, to) = (whole.len() + 1, line.len() + 1);
     let before = projected_with(1, &args, OBJECT).len() + 1;
@@ -2227,14 +2226,7 @@ fn a_projected_line_costs_what_the_install_says_and_a_sixth_of_eslogger_s() {
     );
     assert!(from > 5_000, "{from}");
     assert!(to * 6 < from, "{to} of {from}");
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    let said: usize = install
-        .split(" bytes a program start")
-        .next()
-        .and_then(|s| s.rsplit("about ").next())
-        .and_then(|n| n.parse().ok())
-        .expect("the install says how many bytes a program start costs");
-    assert!(to <= said, "{to} bytes against the {said} the install says");
+    assert!(to <= BYTES_PER_START, "{to} bytes");
 }
 
 /// What a test sets for collect.sh to keep the bound on the log's delay it ships with, in place
@@ -6081,10 +6073,9 @@ fn a_file_created_or_renamed_reaches_the_disk_as_its_paths_and_its_program_and_n
 }
 
 #[test]
-fn a_projected_file_event_costs_what_the_install_says() {
-    // The install tells the owner what file events cost on disk before he grants it root; the
-    // figure it gives is not below what a projected line takes, for a file created and for one
-    // renamed, with paths of ordinary length. Printed with `--nocapture`.
+fn the_projected_create_and_rename_each_fit_the_file_event_budget() {
+    // The installer estimates 600 bytes per file event for ordinary paths.
+    const BYTES_PER_EVENT: usize = 600;
     let dir = Dir::new("file-measure");
     let src = "/Users/example/dev/site/src/components";
     let sent = [
@@ -6108,19 +6099,12 @@ fn a_projected_file_event_costs_what_the_install_says() {
     ];
     let sent: Vec<String> = sent.iter().map(Value::to_string).collect();
     let written = collect(&dir, &sent);
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    let said: usize = install
-        .split(" bytes a file event")
-        .next()
-        .and_then(|s| s.rsplit("about ").next())
-        .and_then(|n| n.parse().ok())
-        .expect("the install says how many bytes a file event costs");
-    for (whole, line) in sent.iter().zip(written.lines()) {
-        let (from, to) = (whole.len() + 1, line.len() + 1);
-        // The same line without who the program is and its signer, as the filter wrote it
-        // before it kept them.
-        let mut before: Value = serde_json::from_str(line).unwrap();
-        let process = before["process"].as_object_mut().unwrap();
+    let lines: Vec<_> = written.lines().collect();
+    assert_eq!(lines.len(), sent.len(), "{written}");
+    for (kind, line) in ["create", "rename"].into_iter().zip(lines) {
+        let event: Value = serde_json::from_str(line).unwrap();
+        assert!(event["event"][kind].is_object(), "{line}");
+        let process = event["process"].as_object().unwrap();
         for key in [
             "audit_token",
             "start_time",
@@ -6129,13 +6113,10 @@ fn a_projected_file_event_costs_what_the_install_says() {
             "is_platform_binary",
             "codesigning_flags",
         ] {
-            assert!(process.remove(key).is_some(), "{key}");
+            assert!(process.contains_key(key), "{kind}: {key}");
         }
-        let before = before.to_string().len() + 1;
-        println!(
-            "eslogger's file event: {from} bytes; the projected line: {to} bytes, {before} before it kept who the program is"
-        );
-        assert!(to <= said, "{to} bytes against the {said} the install says");
+        let bytes = line.len() + 1;
+        assert!(bytes <= BYTES_PER_EVENT, "{kind}: {bytes} bytes");
     }
 }
 

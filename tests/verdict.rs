@@ -11,8 +11,9 @@ use common::looks;
 use immunity_contract::v1;
 use prost::Message;
 use serde_json::{Value, json};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -1718,17 +1719,19 @@ fn a_verdict_sent_again_under_its_id_gets_its_first_answer_and_writes_and_raises
         with_id(about_match(&store, &position, SW_VERS, "harmless"), "rl-4"),
     ];
     let first: Vec<Value> = sent.iter().map(|v| mac.send(v)).collect();
-    for f in &first {
+    let mut raised = std::collections::BTreeSet::new();
+    for (v, f) in sent.iter().zip(&first) {
         assert_eq!(f["already_recorded"], false, "{f:#}");
-        assert_eq!(
-            f["recorded"]["verdict"]["verdict_id"]
-                .as_str()
-                .map(|s| &s[..3]),
-            Some("rl-")
-        );
+        assert_eq!(f["recorded"]["verdict"]["verdict_id"], v["verdict_id"]);
+        let finding = &f["recorded"]["finding"];
+        if v["kind"] == "suspicious" {
+            assert!(raised.insert(finding["id"].as_str().unwrap()), "{f:#}");
+        } else {
+            assert!(finding.is_null(), "{f:#}");
+        }
     }
     let own = mac.verdict_findings();
-    assert_eq!(own.len(), 2);
+    assert_eq!(raised, own.iter().map(String::as_str).collect());
     let again = |state: &str| {
         let before = common::store_bytes(&mac.store());
         for (v, first) in sent.iter().zip(&first) {
@@ -1740,13 +1743,18 @@ fn a_verdict_sent_again_under_its_id_gets_its_first_answer_and_writes_and_raises
                     "{state}: {field}"
                 );
             }
-            // Its finding as it stands now, not as it was when the verdict was recorded.
-            if let Some(f) = answer["recorded"]["finding"]["id"].as_str() {
+            // Its original finding, with its current state.
+            let finding = &answer["recorded"]["finding"];
+            let original = &first["recorded"]["finding"];
+            if let Some(id) = original["id"].as_str() {
+                assert_eq!(finding["id"], id, "{state}: {answer:#}");
                 assert_eq!(
-                    answer["recorded"]["finding"]["state"],
-                    mac.finding(f)["finding"]["state"],
+                    finding["state"],
+                    mac.finding(id)["finding"]["state"],
                     "{state}"
                 );
+            } else {
+                assert!(finding.is_null(), "{state}: {answer:#}");
             }
         }
         assert_eq!(
@@ -3201,8 +3209,7 @@ fn every_command_refuses_a_damaged_store_in_the_check_s_words_and_leaves_it_unch
     // the reviewer's probe: a run used to make it again and the findings in it were gone.
     let r = Refusable::new("damaged");
     r.damage("DROP TABLE finding");
-    let note = reset("damaged");
-    r.refused_by_every_command(&["is damaged", &note]);
+    r.refused_by_every_command("damaged", Some("missing_schema_object"));
     // Nothing a refusal did took a finding out: the store as it was still holds both.
     r.restore();
     assert_eq!(r.findings(), 2);
@@ -3216,18 +3223,14 @@ fn verdict_and_run_refuse_a_store_of_another_format_in_one_wording_and_leave_it_
     // `condition` tells both from any other refusal (`store::tests`).
     let r = Refusable::new("format");
     r.damage("UPDATE meta SET value = '8' WHERE key = 'format_version'");
-    let note = reset("older_format");
     r.refused_by(
         &[
             vec!["verdict", "--json"],
             vec!["run"],
             vec!["run", "--json"],
         ],
-        &["is from an older format (8)", &note],
-        Some(&[
-            "error: this store was made by another build of Immunity Core",
-            "It was left unchanged. Run immunity reset --refused older_format to set this store aside and start a new one; it deletes nothing. Or pass another --store.",
-        ]),
+        "older_format",
+        None,
     );
 }
 
@@ -3237,7 +3240,7 @@ fn two_first_commands_at_once_and_one_killed_part_way_leave_no_store_or_a_whole_
     let r = Refusable::new("first");
     let fresh = r.mac.0.join("fresh");
     let store = fresh.join("store.db");
-    let sample = |kill_after: Option<u64>| {
+    let sample = || {
         let mut c = Command::new(env!("CARGO_BIN_EXE_immunity"));
         c.env("HOME", r.mac.home())
             .args([
@@ -3250,60 +3253,101 @@ fn two_first_commands_at_once_and_one_killed_part_way_leave_no_store_or_a_whole_
             .arg(&store)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = c.spawn().unwrap();
-        if let Some(ms) = kill_after {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
-            let _ = child.kill();
+        c.spawn().unwrap()
+    };
+    let clear = || {
+        if let Err(e) = std::fs::remove_dir_all(&fresh) {
+            assert_eq!(e.kind(), ErrorKind::NotFound, "{}: {e}", fresh.display());
         }
-        child
+    };
+    let files = || match std::fs::read_dir(&fresh) {
+        Ok(entries) => entries
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>(),
+        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("{}: {e}", fresh.display()),
+    };
+    let store_id = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+            .env("HOME", r.mac.home())
+            .args(["status", "--json", "--store"])
+            .arg(&store)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let status: v1::Status = serde_json::from_slice(&out.stdout).unwrap();
+        status.store_id.unwrap()
     };
     // A first command killed part way, at moments from its start to its end.
+    let mut killed = false;
     for ms in [0, 2, 5, 10, 20, 40, 80] {
-        let _ = std::fs::remove_dir_all(&fresh);
-        let _ = sample(Some(ms)).wait();
-        if std::fs::symlink_metadata(&store).is_ok() {
-            let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-                .env("HOME", r.mac.home())
-                .args(["status", "--json", "--store"])
-                .arg(&store)
-                .output()
-                .unwrap();
+        clear();
+        let mut child = sample();
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        if let Err(e) = child.kill() {
             assert!(
-                out.status.success(),
-                "{ms} ms: {}",
-                String::from_utf8_lossy(&out.stdout)
+                child.try_wait().unwrap().is_some(),
+                "{ms} ms: could not kill sample: {e}"
             );
         }
-        for entry in std::fs::read_dir(&fresh).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
+        let out = child.wait_with_output().unwrap();
+        let interrupted = out.status.signal() == Some(libc::SIGKILL);
+        assert!(interrupted || out.status.success(), "{ms} ms: {out:?}");
+        killed |= interrupted;
+        let published = match std::fs::symlink_metadata(&store) {
+            Ok(_) => {
+                assert!(!store_id().is_empty(), "{ms} ms");
+                true
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                assert!(interrupted, "{ms} ms: {out:?}");
+                false
+            }
+            Err(e) => panic!("{ms} ms: {}: {e}", store.display()),
+        };
+        for name in files() {
             assert!(
                 // The `-wal` and `-shm` are the whole store's own, from when it was in place.
-                name == "store.db"
-                    || name == "store.db-wal"
-                    || name == "store.db-shm"
-                    || name.starts_with(".store.db.making-")
-                    || !name.starts_with("store.db"),
+                !name.starts_with("store.db")
+                    || published
+                        && ["store.db", "store.db-wal", "store.db-shm"].contains(&name.as_str()),
                 "{ms} ms: {name}"
             );
         }
     }
-    // Four first commands at once: one store, the same for all, and nothing left of the making.
-    let _ = std::fs::remove_dir_all(&fresh);
-    let children: Vec<_> = (0..4).map(|_| sample(None)).collect();
-    let ids: std::collections::BTreeSet<String> = children
+    assert!(
+        killed,
+        "every sample finished before it could be interrupted"
+    );
+    // Four first commands at once: every success sees one store, and a command that
+    // gives up waiting for the lock or the store tells its caller to retry.
+    clear();
+    let children: Vec<_> = (0..4).map(|_| sample()).collect();
+    let outputs: Vec<_> = children
         .into_iter()
         .map(|c| c.wait_with_output().unwrap())
-        .filter(|o| o.status.success())
-        .map(|o| {
-            let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-            v["store_id"].as_str().unwrap().to_string()
-        })
         .collect();
-    assert_eq!(ids.len(), 1, "{ids:?}");
-    let left: Vec<String> = std::fs::read_dir(&fresh)
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().to_string())
+    assert!(outputs.iter().any(|o| o.status.success()), "{outputs:?}");
+    let published = store_id();
+    for out in outputs {
+        if out.status.success() {
+            let sample: v1::Sample = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(sample.store_id.as_deref(), Some(published.as_str()));
+        } else {
+            let error = command_failure(&out, "sample", 4);
+            assert_eq!(error.code, "run_in_progress");
+            assert!(
+                matches!(
+                    error.outcome.as_deref(),
+                    Some("run_lock_held" | "store_busy")
+                ),
+                "{error:?}"
+            );
+            assert_eq!(error.recovery.as_deref(), Some("retry"));
+        }
+    }
+    let left: Vec<_> = files()
+        .into_iter()
         .filter(|n| n.starts_with(".store.db"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
@@ -3342,12 +3386,18 @@ fn a_command_that_only_reads_changes_not_a_byte_of_a_store_of_its_format() {
     }
 }
 
-/// What every refusal of a store whose recovery is `review_replacement` ends with.
-fn reset(outcome: &str) -> String {
-    format!(
-        "Nothing was changed. Run immunity reset --refused {outcome} to set the store aside \
-         and start a new one; it deletes nothing. Or pass another --store."
-    )
+/// The single error returned in place of a command's JSON answer.
+fn command_failure(out: &Output, operation: &str, exit: i32) -> v1::Error {
+    assert_eq!(out.status.code(), Some(exit), "{operation}: {out:?}");
+    assert!(out.stderr.is_empty(), "{operation}: {out:?}");
+    let failed: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(failed.operation, operation, "{failed:?}");
+    assert!(!failed.ok, "{failed:?}");
+    let [error] = failed
+        .errors
+        .try_into()
+        .expect("expected exactly one error");
+    error
 }
 
 /// A store with a finding of the response layer open and a finding the person saw, kept as it
@@ -3432,14 +3482,18 @@ impl Refusable {
     /// and `-shm` empty to read a store in write-ahead mode that has none.
     fn nothing_beside(&self, what: &str) {
         let folder = self.mac.0.join("store");
-        assert!(!folder.join("store.db-journal").exists(), "{what}");
-        let wal = std::fs::metadata(folder.join("store.db-wal"));
-        assert!(wal.map_or(true, |m| m.len() == 0), "{what}: store.db-wal");
+        for (name, may_be_empty) in [("store.db-journal", false), ("store.db-wal", true)] {
+            match std::fs::symlink_metadata(folder.join(name)) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Ok(meta) if may_be_empty && meta.is_file() && meta.len() == 0 => {}
+                other => panic!("{what}: unexpected {name}: {other:?}"),
+            }
+        }
     }
 
-    /// Every command, reading or writing, refuses the store as it is now, saying each of `said`,
-    /// and leaves it byte for byte as it was, with nothing beside it.
-    fn refused_by_every_command(&self, said: &[&str]) {
+    /// Every command, reading or writing, gives the same reason for refusing the store and
+    /// leaves it byte for byte as it was, with nothing beside it.
+    fn refused_by_every_command(&self, outcome: &str, cause: Option<&str>) {
         let root = self.mac.root();
         let root = root.to_str().unwrap();
         let missing = self.mac.0.join("missing");
@@ -3466,13 +3520,15 @@ impl Refusable {
                 vec!["run", "--json"],
                 vec!["sample", "--sample-input", self.sample.as_str()],
             ],
-            said,
-            None,
+            outcome,
+            cause,
         );
     }
 
-    fn refused_by(&self, commands: &[Vec<&str>], said: &[&str], told: Option<&[&str]>) {
+    fn refused_by(&self, commands: &[Vec<&str>], outcome: &str, cause: Option<&str>) {
         let before = common::store_bytes(&self.mac.store());
+        let reset = format!("immunity reset --refused {outcome}");
+        let mut message = None;
         for args in commands {
             let mut cmd = if args[0] == "run" {
                 let mut c = self.mac.run_cmd();
@@ -3492,16 +3548,33 @@ impl Refusable {
                 .unwrap()
                 .write_all(self.verdict.as_bytes());
             let out = child.wait_with_output().unwrap();
-            assert_ne!(out.status.code(), Some(0), "{args:?}");
-            let all = String::from_utf8_lossy(&out.stdout).to_string()
-                + &String::from_utf8_lossy(&out.stderr);
-            let for_a_person = !args.iter().any(|a| *a == "--json" || *a == "--proto");
-            let said = match told {
-                Some(told) if for_a_person => told,
-                _ => said,
-            };
-            for s in said {
-                assert!(all.contains(s), "{args:?}: {all}");
+            if args.contains(&"--json") {
+                let error = command_failure(&out, args[0], 3);
+                assert_eq!(error.code, "store_unreadable", "{args:?}: {error:?}");
+                assert_eq!(error.outcome.as_deref(), Some(outcome), "{args:?}");
+                assert_eq!(error.cause.as_deref(), cause, "{args:?}");
+                assert_eq!(
+                    error.recovery.as_deref(),
+                    Some("review_replacement"),
+                    "{args:?}"
+                );
+                let detail = error.detail_text.as_deref().unwrap();
+                assert!(detail.contains(&reset), "{args:?}: {detail}");
+                if outcome == "older_format" {
+                    assert!(detail.contains("(8)"), "{args:?}: {detail}");
+                }
+                assert!(!error.message.trim().is_empty(), "{args:?}");
+                assert_eq!(
+                    message.get_or_insert_with(|| error.message.clone()),
+                    &error.message,
+                    "{args:?}"
+                );
+            } else {
+                assert_eq!(out.status.code(), Some(3), "{args:?}: {out:?}");
+                assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+                let stderr = String::from_utf8(out.stderr).unwrap();
+                let shown = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+                assert!(shown.contains(&reset), "{args:?}: {stderr}");
             }
             self.nothing_beside(&format!("{args:?}"));
             assert_eq!(common::store_bytes(&self.mac.store()), before, "{args:?}");
