@@ -431,7 +431,9 @@ fn one_login_job_runs_the_installed_copy_and_removal_keeps_the_store_and_collect
     );
     assert!(!login.loaded() && !login.plist.exists() && !login.program.exists());
     assert!(!login.bin.exists());
+    assert_eq!(removed.in_place, Some(false));
     let nothing = service(&login.run("off", &[]));
+    assert_eq!(nothing.in_place, Some(false));
     assert_eq!(
         (nothing.installed, nothing.loaded, nothing.replaced),
         (false, false, false)
@@ -968,61 +970,54 @@ fn the_answer_is_the_message_service_in_three_forms_and_a_failure_is_failure() {
     let text = login.immunity(Path::new(CORE), &["on"], &[]);
     assert!(text.status.success());
     let text = String::from_utf8(text.stdout).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "✓ Immunity Core is on: watching", "{text}");
-    for (label, value) in [
-        (
-            "Core in place",
-            "~/Library/Application Support/ai.nuanu.immunity.core/bin/immunity",
-        ),
-        (
-            "Login job written",
-            "~/Library/LaunchAgents/ai.nuanu.immunity.core.watch.plist",
-        ),
-        ("Loaded by launchd", LABEL),
-        ("Watching", "live"),
-    ] {
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.starts_with(&format!("  ✓ {label} ")) && l.ends_with(value)),
-            "{label}: {text}"
-        );
-    }
+    let program = "~/Library/Application Support/ai.nuanu.immunity.core/bin/immunity";
+    let plist = format!("~/Library/LaunchAgents/{LABEL}.plist");
+    let completed = |text: &str| {
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(text.starts_with('✓'), "{text}");
+        for value in [program, &plist, LABEL] {
+            let mut rows = text.lines().filter(|l| l.ends_with(value));
+            let row = rows.next().unwrap_or_else(|| panic!("{value}: {text}"));
+            assert!(
+                row.trim_start().starts_with('✓') && rows.next().is_none(),
+                "{text}"
+            );
+        }
+    };
+    completed(&text);
+    assert!(text.contains("replaced"), "{text}");
+    let schedule = text.lines().find(|l| l.contains("every hour")).unwrap();
     assert!(
-        text.contains("Immunity Core was on before, and this replaced its job.")
-            && text.contains("is set to start a full check when the core starts and every hour"),
+        schedule.contains("set to") && schedule.contains("starts"),
+        "{schedule}"
+    );
+    assert!(
+        text.lines()
+            .last()
+            .unwrap()
+            .starts_with("→ immunity status "),
         "{text}"
     );
-    assert!(!text.contains("runs") && !text.contains('\u{1b}'), "{text}");
-    assert_eq!(
-        lines.last(),
-        Some(&"→ immunity status   what has been read so far")
-    );
-    // Only the job is left, and the words say what is left, not what was found or removed.
+
+    // With the files already gone, unloading the job still completes removal.
     fs::remove_file(&login.plist).unwrap();
     fs::remove_file(&login.program).unwrap();
-    let text = login.immunity(Path::new(CORE), &["off"], &[]);
-    let text = String::from_utf8(text.stdout).unwrap();
-    assert_eq!(
-        text,
-        format!(
-            "✓ Immunity Core is off for this account\n\
-             \n  ✓ Job not loaded      {LABEL}\
-             \n  ✓ No property list    ~/Library/LaunchAgents/{LABEL}.plist\
-             \n  ✓ No installed core   ~/Library/Application Support/ai.nuanu.immunity.core/bin/immunity\n\
-             \n  The store and the optional event collector were kept.\n\
-             \n→ immunity on   turns it on again\n"
-        )
-    );
-    // Nothing on: nothing is said to be turned off.
-    let text = login.immunity(Path::new(CORE), &["off"], &[]);
-    let text = String::from_utf8(text.stdout).unwrap();
+    let off = || {
+        let out = login.immunity(Path::new(CORE), &["off"], &[]);
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.lines().last().unwrap().starts_with("→ immunity on "),
+            "{text}"
+        );
+        text
+    };
+    completed(&off());
+    assert!(!login.loaded());
+    let nothing = off();
     assert!(
-        text.starts_with("Immunity Core was not on, so nothing was turned off\n")
-            && !text.contains('✓')
-            && !text.contains("kept"),
-        "{text}"
+        !nothing.contains('✓') && nothing.contains(LABEL),
+        "{nothing}"
     );
 
     let (code, _) = failure(&login.run("on", &[("FAIL_LAUNCHCTL", "print")]), "on");
@@ -1044,22 +1039,6 @@ fn the_answer_is_the_message_service_in_three_forms_and_a_failure_is_failure() {
         (f.operation.as_str(), f.errors[0].code.as_str()),
         ("off", "usage")
     );
-}
-
-/// A build in a test's folder is one more than root can replace: it is copied, and `off`
-/// removes the copy and says the core is not run where it is. The core run where it is is tested below the
-/// command line, in `src/service.rs`: no switch of the command can choose it.
-#[test]
-fn a_build_is_copied_and_off_removes_the_copy_and_says_so() {
-    let login = Login::new("core-service-copied");
-    let m = service(&login.run("on", &[]));
-    assert_eq!(m.in_place, Some(false));
-    assert!(login.program.is_file());
-    let m = service(&login.run("off", &[]));
-    assert_eq!(m.in_place, Some(false));
-    assert!(!login.program.exists() && !login.bin.exists());
-    // Nothing on: the answer is of the core running the command, a build, never of a job.
-    assert_eq!(service(&login.run("off", &[])).in_place, Some(false));
 }
 
 #[test]

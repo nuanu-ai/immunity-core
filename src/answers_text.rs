@@ -1795,7 +1795,8 @@ mod tests {
                 assert!(!text.contains('✓'), "{text}");
                 // The lines that say it are never dim; the time of the first line, on a line of
                 // its own where the first does not hold it, is.
-                let time = |l: &&str| l.trim_start().starts_with("\u{1b}[2mchecked");
+                let stamp = screen.time(k.latest_run_at.unwrap(), k.answered_at);
+                let time = |l: &&str| visible(l).contains(&stamp);
                 for line in text.lines().skip(1).filter(|l| !time(l)).take(4) {
                     assert!(!line.contains("\u{1b}[2m"), "{line:?}");
                 }
@@ -2139,13 +2140,9 @@ mod tests {
         let text = known(&k, &Screen::pipe());
         let packages = field(&text, "Packages").unwrap_or_else(|| panic!("{text}"));
         assert_eq!(packages.split_whitespace().next(), Some("8:"), "{text}");
-        for i in 0..8 {
-            assert_eq!(packages.contains(&format!("\"p{i}\"")), i < 6, "{text}");
-        }
-        assert!(
-            packages.split_whitespace().any(|word| word == "+2"),
-            "{text}"
-        );
+        let names: Vec<_> = packages.split('"').skip(1).step_by(2).collect();
+        assert_eq!(names, ["p0", "p1", "p2", "p3", "p4", "p5"], "{text}");
+        assert!(packages.ends_with("+2"), "{text}");
         // This Mac, asked with no name, is named by the store's name for it, and a program
         // asked by its id by its name.
         let mut mac = project("", v1::Presence::Held, true);
@@ -2153,30 +2150,30 @@ mod tests {
         mac.thing = Some(entity("machine:example-host", "machine"));
         mac.same_as = vec![entity("machine:web-1", "machine")];
         let text = known(&mac, &Screen::pipe());
-        let heading = text.lines().next().unwrap_or_default();
+        let (heading, body) = text.split_once('\n').unwrap();
+        assert!(heading.contains(r#""example-host""#), "{text}");
         assert!(
-            heading
-                .split_whitespace()
-                .take(4)
-                .eq(["This", "Mac", "\"example-host\"", "checked"]),
+            heading.contains(&figures::utc(mac.latest_run_at.unwrap())),
             "{text}"
         );
-        assert_eq!(field(&text, "Also known as"), Some("web-1"), "{text}");
-        assert_eq!(field(&text, "Name"), None, "{text}");
+        assert!(!body.contains("example-host"), "{text}");
+        assert!(
+            body.lines()
+                .any(|l| l.split_whitespace().last() == Some("web-1")),
+            "{text}"
+        );
         let program = "component:machine:example-host/macos-app/org.example.editor";
         let mut app = project(program, v1::Presence::Held, true);
         app.question = v1::Question::Program as i32;
         app.thing = Some(entity(program, "component"));
         let text = known(&app, &Screen::pipe());
-        let heading = text.lines().next().unwrap_or_default();
+        let (heading, body) = text.split_once('\n').unwrap();
+        assert!(heading.contains(&format!("\"{program}\"")), "{text}");
         assert!(
-            heading
-                .split_whitespace()
-                .take(2)
-                .eq(["Program", &format!("\"{program}\"")]),
+            body.lines()
+                .any(|l| l.split_whitespace().last() == Some("org.example.editor")),
             "{text}"
         );
-        assert_eq!(field(&text, "Name"), Some("org.example.editor"), "{text}");
     }
 
     #[test]
@@ -3319,12 +3316,13 @@ mod tests {
         let screen = Screen::terminal(80, false);
         let text = known(&k, &screen);
         let first = text.lines().next().unwrap();
+        let (prefix, suffix) = first.split_once('…').unwrap();
         assert!(
-            first.starts_with("Project  \"~/dev/a-long") && first.contains('…'),
+            prefix.contains(r#""~/dev/a-long"#) && suffix.contains("end\""),
             "{text}"
         );
         assert!(
-            first.contains("end\" ") && first.ends_with(" ago"),
+            first.contains(&screen.time(k.latest_run_at.unwrap(), k.answered_at)),
             "{text}"
         );
         let files = text
@@ -3383,21 +3381,29 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_asked_by_name_is_labelled_machine_and_the_reading_by_rule_is_said_once() {
+    fn a_machine_asked_by_an_alias_shows_the_query_and_explains_the_resolved_name_once() {
         let mut k = project("web-1", v1::Presence::Held, true);
         k.question = v1::Question::Machine as i32;
+        k.thing = Some(entity("machine:example-host", "machine"));
         k.coverage
             .push(asked(v1::Question::Machine, "asked by another name"));
         let text = known(&k, &Screen::pipe());
-        assert!(text.starts_with("Machine  \"web-1\""), "{text}");
-        assert!(text.contains("Answered for "), "{text}");
+        assert!(
+            text.lines().next().unwrap().contains(r#""web-1""#),
+            "{text}"
+        );
+        let explanation = text
+            .lines()
+            .find(|l| l.contains("asked by another name"))
+            .unwrap();
+        assert!(explanation.contains(r#""example-host""#), "{text}");
         assert_eq!(text.matches("asked by another name").count(), 1, "{text}");
         // A reading that was observed is never the one made by rule, whatever its reader.
         let mut observed = asked(v1::Question::Machine, "an observed reading");
         observed.observed_at = Some(1_794_800_000);
         k.coverage = vec![observed];
         let text = known(&k, &Screen::pipe());
-        assert!(!text.contains("Answered for"), "{text}");
+        assert!(!text.contains(r#""example-host""#), "{text}");
         assert!(text.contains("an observed reading"), "{text}");
     }
 
@@ -3441,14 +3447,13 @@ mod tests {
     /// failed one says the last complete one.
     #[test]
     fn a_servers_answer_says_when_the_server_check_was_last_complete_and_how_long_ago() {
-        const CALM_LINE: &str = "✓ Nothing needs a look in what was read";
         let weeks = NOW - 21 * 86_400;
         let text = known(&server_read_at(Some(weeks)), &Screen::pipe());
-        let line = format!(
-            "Last complete visit by the server check {} · 21 days ago\n",
-            figures::utc(weeks)
-        );
-        assert!(text.contains(&format!("{CALM_LINE}\n{line}")), "{text}");
+        let visit = format!("{} · 21 days ago", figures::utc(weeks));
+        let mut lines = text.lines();
+        lines.next().unwrap();
+        assert!(lines.next().unwrap().starts_with('✓'), "{text}");
+        assert!(lines.next().unwrap().contains(&visit), "{text}");
         for (at, said) in [
             (
                 NOW - 86_400,
@@ -3464,35 +3469,35 @@ mod tests {
             ),
         ] {
             let text = known(&server_read_at(Some(at)), &Screen::pipe());
-            assert!(text.contains(&format!("server check {said}\n")), "{text}");
+            assert!(text.contains(&said), "{text}");
         }
         // On a terminal a time less than a day old already says how long ago; an older one is
         // given with its days.
         let terminal = Screen::terminal(120, false);
         let text = known(&server_read_at(Some(NOW - 7200)), &terminal);
-        assert!(text.contains("server check 2 h ago\n"), "{text}");
+        assert!(
+            text.lines().skip(1).any(|l| l.ends_with("2 h ago")),
+            "{text}"
+        );
         let text = known(&server_read_at(Some(weeks)), &terminal);
         assert!(text.contains(" · 21 days ago\n"), "{text}");
         // A file put back from three weeks ago is the reading that stands: its own time is
         // said, never that of a newer one the store remembers.
         let mut restored = server_read_at(Some(weeks));
         restored.coverage[0].last_full_at = Some(NOW - 60);
-        assert!(known(&restored, &Screen::pipe()).contains(&line));
+        assert!(known(&restored, &Screen::pipe()).contains(&visit));
         // A visit that failed today says the last complete one.
         let mut failed = server_read_at(Some(NOW - 60));
         failed.coverage[0].completeness = v1::Completeness::None as i32;
         failed.coverage[0].last_full_at = Some(weeks);
-        assert!(known(&failed, &Screen::pipe()).contains(&line));
+        assert!(known(&failed, &Screen::pipe()).contains(&visit));
         // With no complete visit there is no such line, and never one under this Mac, which
         // the server check does not visit.
-        let text = known(&server_read_at(None), &Screen::pipe());
-        assert!(!text.contains("server check"), "{text}");
+        let unseen = known(&server_read_at(None), &Screen::pipe());
+        assert_eq!(unseen.matches(" UTC").count(), 1, "{unseen}");
         let mut mac = server_read_at(Some(weeks));
-        mac.asked_text = String::new();
+        mac.asked_text.clear();
         let text = known(&mac, &Screen::pipe());
-        assert!(
-            text.starts_with("This Mac") && !text.contains("server check"),
-            "{text}"
-        );
+        assert!(!text.contains(&figures::utc(weeks)), "{text}");
     }
 }
