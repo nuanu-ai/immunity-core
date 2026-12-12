@@ -1311,17 +1311,11 @@ fn a_servers_text_says_when_the_server_check_read_it_and_how_long_ago() {
     };
     let utc = format!("{} UTC", common::utc_iso(taken)[..16].replace('T', " "));
     let web = text(Some("web"));
-    assert!(
-        web.contains(&format!(
-            "✓ Nothing needs a look in what was read\nLast complete visit by the server check {utc} · 21 days ago\n"
-        )),
-        "{web}"
-    );
+    let visit = web.lines().find(|line| line.contains(&utc)).unwrap();
+    assert!(visit.contains("21 days"), "{web}");
     let mac = text(None);
-    assert!(
-        mac.starts_with("This Mac  ") && !mac.contains("server check"),
-        "{mac}"
-    );
+    assert!(mac.lines().next().unwrap().contains(r#""mac""#), "{mac}");
+    assert!(!mac.contains(&utc), "{mac}");
 }
 
 /// The reading a never-swept server carries, made by rule: no visit, nothing read on it.

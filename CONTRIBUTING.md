@@ -26,6 +26,9 @@ To try a debug build of the program on its own, run `cargo build` and call `./ta
 
 Use `cargo test -- --list` for the inventory. The test of the CI shares compares their contents with Cargo's own target list. Review one behaviour at a time across unit and command tests. Run a case with `cargo test --bin immunity <name>` or `cargo test --test <target> <name>` and check how many tests matched. A command test can catch a wiring error even when a unit test covers the same rule.
 
+- For each assertion, name a plausible fault and the place where a user or caller would notice it. Keep a second check when it catches a distinct failure. A count of tests or caught mutations cannot establish that a check is useful.
+- Try a harmless change as well as a fault. For a heading, change the caption and spacing, then remove the requested name or substitute the wrong time. Only the latter changes should fail. Splitting a sentence into words can still freeze its wording.
+- If two outputs share a formatter, comparing them checks delivery. Check the underlying decision independently, especially where a warning could turn into a claim of full coverage.
 - For human-readable output, check the decision the reader can make. A refusal of a newer store must offer a safe next step. Fixed spelling matters for command names, machine-readable fields and values, and text that must be escaped.
 - Drop assertions about a retired name or a particular CSS declaration when they have no current contract. Keep negative cases for writes after refusal, secrets in output and findings on a quiet baseline.
 - Make a negative result observable. An empty list after a successful reading and a missing reading are different outcomes. Let errors in the fixture or its queries fail the test.
