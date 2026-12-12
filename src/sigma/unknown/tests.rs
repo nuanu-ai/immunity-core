@@ -80,9 +80,9 @@ fn names(m: &[Match]) -> BTreeSet<String> {
 
 /// What a judgement says of the rule named `name`.
 fn answer_of(j: &Judgement, name: &str) -> Answer {
-    if names(&j.matched).contains(name) {
+    if j.matched.iter().any(|m| m.meta.name == name) {
         Answer::Match
-    } else if names(&j.not_judged).contains(name) {
+    } else if j.not_judged.iter().any(|m| m.meta.name == name) {
         Answer::NotJudged
     } else {
         Answer::No
@@ -315,6 +315,8 @@ fn an_answer_holds_for_every_value_a_field_not_known_could_take() {
     let sets = invented_rules();
     let (mut judged, mut lost, mut open) = (0, 0, 0);
     let mut wrong = Vec::new();
+    // The possible parent values come from the rule, independent of the sample start.
+    let mut by_rule = BTreeMap::new();
     for s in every_start() {
         let image = s
             .parent_executable
@@ -332,18 +334,20 @@ fn an_answer_holds_for_every_value_a_field_not_known_could_take() {
                     if l.meta.is_none() || !l.asked_about(Subject::Start(&variant)) {
                         continue;
                     }
-                    let (programs, args) = completions(l);
+                    let (programs, args) = by_rule
+                        .entry((l.source.name, l.open.text))
+                        .or_insert_with(|| completions(l));
                     let programs = match unknown & l.open.reads & PROGRAM {
-                        0 => vec![Some(image.clone())],
-                        _ => programs,
+                        0 => &[Some(image.clone())][..],
+                        _ => programs.as_slice(),
                     };
                     let args = match unknown & l.open.reads & ARGS {
-                        0 => vec![None],
-                        _ => args,
+                        0 => &[None][..],
+                        _ => args.as_slice(),
                     };
                     let mut seen = BTreeSet::new();
-                    for program in &programs {
-                        for a in &args {
+                    for program in programs {
+                        for a in args {
                             let c = with_parent(
                                 &variant,
                                 Found::OwnStart,
