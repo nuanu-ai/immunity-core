@@ -1123,32 +1123,46 @@ fn an_event_tau_before_the_clock_still_completes_a_sequence_within_its_span_afte
 }
 
 #[test]
-fn a_stream_of_distinct_keys_never_holds_more_pending_than_the_rule_s_own_span_and_sweep_interval_allow()
- {
-    // "short" has own window 6_000 ms (5 s + TAU) and is the shortest rule, so sweeps run once
-    // the clock advances by more than 6_000 ms; an entry lives at most 6_000 + 6_000 = 12_000 ms.
-    // At one distinct key every 250 ms over 300 s (nearly five 61 s longest windows), at most
-    // 12_000 / 250 + 1 = 49 entries can be pending at once.
+fn a_stream_of_distinct_keys_stays_bounded_with_sweeps_spaced_by_the_shortest_window() {
+    let short_span_seconds = 5;
     let rules = invented(&[
-        rule_file("short", &["a", "b"], &["process.working_directory"], "5s"),
+        rule_file(
+            "short",
+            &["a", "b"],
+            &["process.working_directory"],
+            &format!("{short_span_seconds}s"),
+        ),
         rule_file("long", &["c", "d"], &["process.working_directory"], "60s"),
     ]);
     let mut feed = Feed::new(rules);
-    let max_expected = (6_000 + 6_000) / 250 + 1;
-    assert_eq!(max_expected, 49);
-    let mut peak = 0;
+    let window = short_span_seconds * 1_000 + TAU;
+    let event_interval = 250;
+    // A key can wait one short window to expire and one more for the sweep to drop it.
+    let max_pending = (2 * window / event_interval + 1) as usize;
+    let mut previous_held = 0;
+    let mut last_eviction = None;
     for n in 1..=1_200u64 {
-        let ms = n as i64 * 250;
+        let ms = n as i64 * event_interval;
         feed.line(n, &start(n, ms, &["a"], &format!("k{n}")).line(), None);
         let held = feed.state.held().0;
+        // Every key still within the inclusive window can complete its sequence.
+        let live = (n as usize).min((window / event_interval + 1) as usize);
         assert!(
-            held <= max_expected,
-            "at n={n} ({ms} ms): held {held} exceeded {max_expected}"
+            (live..=max_pending).contains(&held),
+            "at {ms} ms: held {held} entries, expected {live}..={max_pending}"
         );
-        peak = peak.max(held);
+        // Every line adds one key, so a steady or falling count means a sweep removed entries.
+        if held <= previous_held {
+            if let Some(previous) = last_eviction {
+                assert!(
+                    ms - previous > window,
+                    "sweeps removed entries at {previous} ms and {ms} ms"
+                );
+            }
+            last_eviction = Some(ms);
+        }
+        previous_held = held;
     }
-    // Reaches the full sweep-interval bound rather than walking the map on every line.
-    assert_eq!(peak, max_expected);
 }
 
 #[test]
