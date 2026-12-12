@@ -526,6 +526,17 @@ impl Drop for Reap {
     }
 }
 
+fn wait_for_orphan_to_exit(reap: Reap) {
+    poll_until(WAIT, "the orphaned watcher lives on", || {
+        // SAFETY: signal 0 only asks if this test's orphaned process still exists.
+        let not_found = unsafe { libc::kill(reap.0, 0) } == -1;
+        (not_found && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+            .then_some(())
+    });
+    // The process has exited and its id may be another process's now.
+    std::mem::forget(reap);
+}
+
 fn count(v: &Value, change: &str) -> u64 {
     v[change].as_u64().unwrap()
 }
@@ -656,7 +667,7 @@ fn a_watcher_already_running_never_makes_a_store_in_a_file_whose_schema_is_gone(
 }
 
 #[test]
-fn a_watchers_reading_never_reads_in_the_view_as_a_check_that_did_not_finish() {
+fn a_watcher_updates_the_view_without_replacing_the_last_finished_check() {
     // A watcher's reading never writes `run_finished`, and calling it a check that never
     // finished would say nothing it read is in the store when it is.
     let mac = Mac::new("view");
@@ -671,12 +682,21 @@ fn a_watchers_reading_never_reads_in_the_view_as_a_check_that_did_not_finish() {
             .status
             .success()
     );
+    let check = mac.status()["last_run"].clone();
+    assert!(check["finished_at"].is_number(), "{check}");
     let mut w = mac.watch().started();
     mac.put(".zshrc", "two\n");
     w.until("read", |v| count(v, "changed") == 1);
     drop(w);
+    let status = mac.status();
+    assert_eq!(status["last_run"], check);
+    assert_eq!(status["running"], false);
     let pages = mac.view();
-    assert!(!pages.contains("never finished"), "{pages}");
+    assert!(
+        pages.contains("id=\"coverage\"") && pages.contains("web-1"),
+        "{pages}"
+    );
+    assert!(pages.contains(".zshrc"), "{pages}");
 }
 
 #[test]
@@ -831,8 +851,17 @@ fn every_start_reads_every_place_a_change_made_while_stopped_is_found_and_none_i
     assert_eq!(said, [0, 0, 0, 0], "{first}");
     assert_eq!(count(&first, "needs_a_look_total"), needs);
     let after = latest_watched(&mac);
+    for path in ["/.zshrc", "/Library/LaunchAgents/org.example.sync.plist"] {
+        assert!(
+            before
+                .iter()
+                .any(|r| r.0.ends_with(path) && r.1 == "content of a watched file"),
+            "{path}: {before:?}"
+        );
+    }
     assert_eq!(after.len(), before.len());
     for (was, now) in before.iter().zip(&after) {
+        assert_eq!((&was.0, &was.1), (&now.0, &now.1));
         assert_ne!(
             was.2, now.2,
             "{} of {} was not read at the start",
@@ -1007,8 +1036,6 @@ fn an_hourly_full_run_is_not_lost_to_a_long_reading_of_the_watcher() {
 
 #[test]
 fn a_watcher_started_while_a_full_run_holds_the_store_starts_and_reads_once_the_run_ends() {
-    // What a full run in progress holds: the run lock and a write transaction. The watcher
-    // must neither fail with "database is locked" nor write around them.
     let mac = Mac::new("busy");
     mac.put(".zshrc", "0\n");
     mac.run();
@@ -1016,11 +1043,17 @@ fn a_watcher_started_while_a_full_run_holds_the_store_starts_and_reads_once_the_
     folder.lock().unwrap();
     let conn = Connection::open(mac.store()).unwrap();
     conn.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let mut w = mac.watch();
+    mac.put(".zshrc", "1\n");
+    let mut w = mac.watch_with(&["--alive-every", "1"]);
     w.next("watching");
+    // The reading is due at start. Its lock wait sends a heartbeat before publishing a read.
     conn.execute_batch("COMMIT").unwrap();
-    folder.unlock().unwrap();
-    w.next("read");
+    w.next("alive");
+    assert!(w.lines("read").is_empty(), "{:?}", w.seen);
+    assert!(mac.journaled(".zshrc", "changed").is_empty());
+    common::release(folder);
+    assert_eq!(count(&w.next("read"), "changed"), 1);
+    assert_eq!(mac.journaled(".zshrc", "changed"), vec!["has_content"]);
     assert!(w.lines("problem").is_empty(), "{:?}", w.seen);
 }
 
@@ -1516,7 +1549,7 @@ fn a_subscription_that_leaves_no_place_unwatched_records_no_failure() {
     let mac = Mac::new("subscribed");
     let _w = mac.watch().started();
     assert!(mac.rows("SELECT what FROM watcher_failed").is_empty());
-    assert_eq!(failing(&mac).1, Vec::<Value>::new());
+    assert_eq!(mac.status()["watching"]["failed"], serde_json::json!([]));
 }
 
 #[test]
@@ -1834,12 +1867,30 @@ fn a_place_left_unwatched_that_the_store_did_not_take_is_not_calm_and_is_recorde
 fn no_content_of_a_watched_file_is_in_stdout_or_the_store() {
     const SECRET: &str = "export TOKEN=watcher-must-never-keep-this";
     let mac = Mac::new("content");
+    use std::io::Read;
     let mut w = mac.watch().started();
     mac.put(".zshrc", SECRET);
     mac.put("Library/LaunchAgents/a.plist", SECRET);
     w.until("read", |v| count(v, "new") == 2);
+    let findings = found(&mac);
+    for path in [".zshrc", "Library/LaunchAgents/a.plist"] {
+        assert!(
+            findings.iter().any(|(_, name)| name.ends_with(path)),
+            "{findings:?}"
+        );
+    }
+    w.signal(libc::SIGTERM);
+    assert!(w.exit().success());
+    w.seen.extend(w.rx.iter());
     assert!(w.seen.iter().all(|v| !v.to_string().contains(SECRET)));
-    drop(w);
+    let mut stderr = String::new();
+    w.child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(!stderr.contains(SECRET));
     let mut files = vec![mac.root.join("store")];
     while let Some(path) = files.pop() {
         if path.is_dir() {
@@ -2989,56 +3040,74 @@ fn a_watcher_whose_parent_is_gone_stops_and_frees_the_store() {
     // The app died and its child was handed to launchd: the watcher must not keep the
     // store's watcher lock, or the next app's watcher could not start.
     let mac = Mac::new("parent");
+    mac.sample(now(), &[]);
     let (out, pid) = (mac.root.join("out.txt"), mac.root.join("pid.txt"));
     let mut parent = Command::new("/bin/sh")
         .env("HOME", mac.home())
         .current_dir(mac.home())
         .arg("-c")
-        .arg(r#""$0" watch --store "$1" --system-root "$2" > "$3" & echo $! > "$4"; wait"#)
+        .arg(r#""$0" watch --store "$1" --system-root "$2" --sample-input "$5" > "$3" & echo $! > "$4"; wait"#)
         .arg(env!("CARGO_BIN_EXE_immunity"))
         .arg(mac.store())
         .arg(mac.sys())
         .arg(&out)
         .arg(&pid)
+        .arg(mac.root.join("sample.json"))
         .spawn()
         .unwrap();
+    let watcher = poll_until(
+        WAIT,
+        "the launcher did not report the watcher's pid",
+        || std::fs::read_to_string(&pid).ok()?.trim().parse().ok(),
+    );
+    let reap = Reap(watcher);
     poll_until(WAIT, "the watcher did not start", || {
         std::fs::read_to_string(&out)
-            .is_ok_and(|s| s.contains("\"event\":\"read\""))
+            .ok()?
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|line| line["event"] == "read")
             .then_some(())
     });
-    let watcher: i32 = std::fs::read_to_string(&pid)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let reap = Reap(watcher);
     parent.kill().unwrap();
     parent.wait().unwrap();
-    poll_until(WAIT, "the orphaned watcher kept the store", || {
-        mac.status()["watching"].is_null().then_some(())
-    });
-    // It is gone and its id may be another process's now.
-    std::mem::forget(reap);
+    wait_for_orphan_to_exit(reap);
+    assert!(mac.status()["watching"].is_null());
+    assert!(mac.watch().started().stop().success());
 }
 
 #[test]
 fn a_watcher_whose_parent_is_gone_before_it_starts_stops_at_once() {
-    // As the app builder met it: a shell starts the watcher in the background and exits at
-    // once, so the watcher may begin life already handed to launchd. It must not take that
-    // for its parent and live on holding the store.
+    use std::io::Write;
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+
     let mac = Mac::new("orphan-at-start");
-    let (out, pid) = (mac.root.join("out.txt"), mac.root.join("pid.txt"));
+    mac.sample(now(), &[]);
+    let [out, err, pid] = ["out.txt", "err.txt", "pid.txt"].map(|name| mac.root.join(name));
+    let (mut release, gate) = UnixStream::pair().unwrap();
+    release.set_read_timeout(Some(WAIT)).unwrap();
+    let gate: OwnedFd = gate.into();
+    // The background shell waits on a separate descriptor and execs only after its parent exits.
     let status = Command::new("/bin/sh")
         .env("HOME", mac.home())
         .current_dir(mac.home())
+        .stdin(Stdio::from(gate))
         .arg("-c")
-        .arg(r#""$0" watch --store "$1" --system-root "$2" > "$3" & echo $! > "$4""#)
+        .arg(
+            r#"exec 3<&0
+               (
+                   read -r start <&3 && printf 'exec\n' >&3 &&
+                       exec "$0" watch --store "$1" --system-root "$2" --sample-input "$6"
+               ) > "$3" 2> "$5" &
+               echo $! > "$4""#,
+        )
         .arg(env!("CARGO_BIN_EXE_immunity"))
         .arg(mac.store())
         .arg(mac.sys())
         .arg(&out)
         .arg(&pid)
+        .arg(&err)
+        .arg(mac.root.join("sample.json"))
         .status()
         .unwrap();
     assert!(status.success());
@@ -3048,15 +3117,16 @@ fn a_watcher_whose_parent_is_gone_before_it_starts_stops_at_once() {
         .parse()
         .unwrap();
     let reap = Reap(watcher);
-    // SAFETY: kill(2) with signal 0 only asks whether the process exists.
-    poll_until(WAIT, "the orphaned watcher lives on", || {
-        (unsafe { libc::kill(watcher, 0) } != 0).then_some(())
-    });
-    // It is gone and its id may be another process's now.
-    std::mem::forget(reap);
+    release.write_all(b"start\n").unwrap();
+    let mut started = String::new();
+    BufReader::new(&release).read_line(&mut started).unwrap();
+    assert_eq!(started, "exec\n");
+    wait_for_orphan_to_exit(reap);
     assert!(mac.status()["watching"].is_null());
-    let said = std::fs::read_to_string(&out).unwrap_or_default();
-    assert!(!said.contains("\"problem\""), "{said}");
+    for path in [out, err] {
+        let said = std::fs::read_to_string(&path).unwrap();
+        assert!(said.is_empty(), "{}: {said}", path.display());
+    }
 }
 
 #[test]
@@ -4424,12 +4494,11 @@ fn changes_in_two_places_that_come_before_the_reading_is_due_are_both_read() {
         "Library/LaunchAgents/org.example.sync.plist",
         "<plist><dict/></plist>\n",
     );
-    let seen = std::cell::Cell::new((0, 0));
-    w.until("read", |v| {
-        let (changed, new) = seen.get();
-        seen.set((changed + count(v, "changed"), new + count(v, "new")));
-        seen.get() == (1, 1)
-    });
+    let together = w.next("read");
+    assert_eq!(
+        (count(&together, "changed"), count(&together, "new")),
+        (1, 1)
+    );
 }
 
 #[test]
