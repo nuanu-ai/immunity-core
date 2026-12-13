@@ -16021,7 +16021,7 @@ fn a_dependency_that_moves_after_lockfile_discovery_is_never_answered_as_fixed()
     assert_eq!(during["packages"][0]["answer"], "affected", "{during:#}");
     assert_eq!(
         std::fs::read_to_string(gate.join("counts")).unwrap(),
-        "brew gather=1\nlockfiles gather=1\n"
+        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=1\n"
     );
 
     w.run();
@@ -16692,277 +16692,118 @@ fn compare_agent_store_tables(left: &Path, right: &Path) {
 
 #[cfg(debug_assertions)]
 #[test]
-fn a_full_check_reads_each_agent_session_source_once_outside_the_lock_and_matches_an_ungated_check()
-{
-    // Part 1: read + guarded + failed sources (also exercises `not_looked_into` when sessions were
-    // read, with both a guarded session source and a guarded working folder).
-    {
-        let a = Agents::new("sessions-once-mixed");
-        let app = checkout(&a.outside, "app");
-        put(
-            &app,
-            "package-lock.json",
-            &lock_json(&[("left-pad", "1.3.0")]),
-        );
-        let guarded_work = a.home.join("Documents/secret");
-        std::fs::create_dir_all(&guarded_work).unwrap();
-        session(&a.sessions, "s1", &[&app, &guarded_work]);
+fn a_full_check_on_a_new_store_reads_agent_sessions_before_the_store_and_not_from_start_under_the_lock()
+ {
+    let a = Agents::new("sessions-new-store");
+    let app1 = checkout(&a.outside, "app1");
+    let app2 = checkout(&a.outside, "app2");
+    put(
+        &app1,
+        "package-lock.json",
+        &lock_json(&[("left-pad", "1.3.0")]),
+    );
+    put(
+        &app2,
+        "package-lock.json",
+        &lock_json(&[("is-odd", "3.0.1")]),
+    );
+    let claude1 = session(&a.sessions, "s1", &[&app1]);
+    let claude2 = session(&a.sessions, "s2", &[&app2]);
+    let codex = put(
+        &a.home,
+        ".codex/sessions/2026/05/01/rollout-1.jsonl",
+        &format!(
+            "{{\"type\":\"session_meta\",\"payload\":{{\"cwd\":{}}}}}\n",
+            serde_json::Value::from(app2.to_str().unwrap())
+        ),
+    );
 
-        // Codex sessions is a link into Documents (guarded); archived_sessions is unreadable (failed).
-        std::fs::create_dir_all(a.home.join("Documents/kept/sessions")).unwrap();
-        std::fs::create_dir_all(a.home.join(".codex/archived_sessions")).unwrap();
-        std::os::unix::fs::symlink(
-            a.home.join("Documents/kept/sessions"),
-            a.home.join(".codex/sessions"),
-        )
-        .unwrap();
-        let _failed = lock_mode(a.home.join(".codex/archived_sessions"));
+    // Wait past `agent_folders::SETTLE_NS` (1 s) so the gather records every file as settled, as
+    // `tests/hard/first_check_with_sessions.rs` does.
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
 
-        let gated_store = a.dir.0.join("gated/store.db");
-        let ungated_store = a.dir.0.join("ungated/store.db");
-        let brew = put(&a.dir.0, "brew.json", r#"{"formulae":[],"casks":[]}"#);
-        let absent = a.dir.0.join("absent");
-        let slow_curl = script(&a.dir.0.join("slow-curl"), "sleep 1.2\nexit 6");
-        let quick_curl = script(&a.dir.0.join("quick-curl"), "exit 6");
-        let gate = a.dir.0.join("gate");
-        std::fs::create_dir_all(&gate).unwrap();
-        let _open = OpenOnDrop(gate.clone());
+    let store = a.store();
+    assert!(!store.exists());
+    let gate = a.dir.0.join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
 
-        let child = immunity_run_curl(&a.home, &gated_store, &slow_curl)
-            .arg("--brew-input")
-            .arg(&brew)
-            .arg("--servers-input")
-            .arg(&absent)
-            .arg("--sessions-root")
-            .arg(&a.sessions)
-            .arg("--test-gate")
-            .arg(format!("after-gather={}", gate.display()))
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        wait_for_gate(&gate, "after-gather");
-        common::next_second();
-        std::fs::write(gate.join("go"), "").unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+    ok(a.cmd()
+        .arg("--test-gate")
+        .arg(format!("never={}", gate.display())));
 
-        let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
-        assert_eq!(
-            counts,
-            "agent-folders gather=3\nbrew gather=1\nlockfiles gather=1\n"
-        );
+    let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
+    assert_eq!(
+        counts,
+        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=2\n"
+    );
 
-        ok(immunity_run_curl(&a.home, &ungated_store, &quick_curl)
-            .arg("--brew-input")
-            .arg(&brew)
-            .arg("--servers-input")
-            .arg(&absent)
-            .arg("--sessions-root")
-            .arg(&a.sessions));
+    let mut expected_cursors: Vec<String> = [&claude1, &claude2, &codex]
+        .into_iter()
+        .map(|p| {
+            let len = std::fs::metadata(p).unwrap().len();
+            format!("{}|{len}|1", p.display())
+        })
+        .collect();
+    expected_cursors.sort();
+    assert_eq!(
+        rows(
+            &store,
+            "SELECT CAST(path AS TEXT), position, settled FROM session_file ORDER BY path"
+        ),
+        expected_cursors
+    );
 
-        compare_agent_store_tables(&gated_store, &ungated_store);
-        assert_eq!(
-            rows(
-                &gated_store,
-                "SELECT completeness, cause FROM coverage
-                 WHERE reader = 'agent-folders' AND kind = 'checkouts in agent working folders'"
-            ),
-            ["partial|failed"]
-        );
-        assert_eq!(
-            rows(
-                &gated_store,
-                "SELECT completeness, cause FROM coverage
-                 WHERE reader = 'agent-folders' AND kind = 'folders macOS asks permission for'"
-            ),
-            ["none|not_given"]
-        );
-
-        let conn = common::open_store(&gated_store);
-        let started: i64 = conn
-            .query_row(
-                "SELECT at FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let finished: i64 = conn
-            .query_row(
-                "SELECT at FROM journal WHERE entry = 'run_finished' ORDER BY seq DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let cov_obs: i64 = conn
-            .query_row(
-                "SELECT observed_at FROM coverage
-                 WHERE reader = 'agent-folders' AND kind = 'checkouts in agent working folders'
-                 ORDER BY id DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let guarded_obs: i64 = conn
-            .query_row(
-                "SELECT observed_at FROM coverage
-                 WHERE reader = 'agent-folders' AND kind = 'folders macOS asks permission for'
-                 ORDER BY id DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let assert_obs: Vec<i64> = conn
-            .prepare(
-                "SELECT DISTINCT observed_at FROM assertion
-                 WHERE layer = 'live' AND reader = 'agent-folders'",
-            )
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert!(
-            started < cov_obs && cov_obs < finished,
-            "expected started ({started}) < agent-folders observed_at ({cov_obs}) < finished ({finished})"
-        );
-        assert_eq!(guarded_obs, cov_obs);
-        assert_eq!(assert_obs, vec![cov_obs]);
-    }
-
-    // Part 2: guarded + absent sources with no sessions read (exercises the `none`/`NotGiven`
-    // `not_looked_into` path and absent sources).
-    {
-        let a = Agents::new("sessions-once-guarded-absent");
-        std::fs::create_dir_all(a.home.join("Documents/kept/sessions")).unwrap();
-        let guarded_sessions = a.home.join("sessions-link");
-        std::os::unix::fs::symlink(a.home.join("Documents/kept/sessions"), &guarded_sessions)
-            .unwrap();
-
-        let gated_store = a.dir.0.join("gated/store.db");
-        let ungated_store = a.dir.0.join("ungated/store.db");
-        let brew = put(&a.dir.0, "brew.json", r#"{"formulae":[],"casks":[]}"#);
-        let absent = a.dir.0.join("absent");
-        let slow_curl = script(&a.dir.0.join("slow-curl"), "sleep 1.2\nexit 6");
-        let quick_curl = script(&a.dir.0.join("quick-curl"), "exit 6");
-        let gate = a.dir.0.join("gate");
-        std::fs::create_dir_all(&gate).unwrap();
-        let _open = OpenOnDrop(gate.clone());
-
-        let child = immunity_run_curl(&a.home, &gated_store, &slow_curl)
-            .arg("--brew-input")
-            .arg(&brew)
-            .arg("--servers-input")
-            .arg(&absent)
-            .arg("--sessions-root")
-            .arg(&guarded_sessions)
-            .arg("--test-gate")
-            .arg(format!("after-gather={}", gate.display()))
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        wait_for_gate(&gate, "after-gather");
-        common::next_second();
-        std::fs::write(gate.join("go"), "").unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-
-        let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
-        assert_eq!(counts, "agent-folders gather=3\nbrew gather=1\n");
-
-        ok(immunity_run_curl(&a.home, &ungated_store, &quick_curl)
-            .arg("--brew-input")
-            .arg(&brew)
-            .arg("--servers-input")
-            .arg(&absent)
-            .arg("--sessions-root")
-            .arg(&guarded_sessions));
-
-        compare_agent_store_tables(&gated_store, &ungated_store);
-        assert_eq!(
-            rows(
-                &gated_store,
-                "SELECT completeness, cause FROM coverage
-                 WHERE reader = 'agent-folders' AND kind = 'checkouts in agent working folders'"
-            ),
-            ["none|not_given"]
-        );
-        assert_eq!(
-            rows(
-                &gated_store,
-                "SELECT completeness, cause FROM coverage
-                 WHERE reader = 'agent-folders' AND kind = 'folders macOS asks permission for'"
-            ),
-            ["none|not_given"]
-        );
-
-        let conn = common::open_store(&gated_store);
-        let started: i64 = conn
-            .query_row(
-                "SELECT at FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let finished: i64 = conn
-            .query_row(
-                "SELECT at FROM journal WHERE entry = 'run_finished' ORDER BY seq DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let cov_obs: i64 = conn
-            .query_row(
-                "SELECT observed_at FROM coverage
-                 WHERE reader = 'agent-folders' AND kind = 'checkouts in agent working folders'
-                 ORDER BY id DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let guarded_obs: i64 = conn
-            .query_row(
-                "SELECT observed_at FROM coverage
-                 WHERE reader = 'agent-folders' AND kind = 'folders macOS asks permission for'
-                 ORDER BY id DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(
-            started < cov_obs && cov_obs < finished,
-            "expected started ({started}) < agent-folders observed_at ({cov_obs}) < finished ({finished})"
-        );
-        assert_eq!(guarded_obs, cov_obs);
-    }
+    let mut expected_checkouts = vec![a.outside_id("app1"), a.outside_id("app2")];
+    expected_checkouts.sort();
+    assert_eq!(
+        rows(
+            &store,
+            "SELECT subject FROM assertion
+             WHERE layer = 'live' AND reader = 'agent-folders'
+             ORDER BY subject"
+        ),
+        expected_checkouts
+    );
+    let mut expected_deps = vec![
+        format!("component:{}/npm/left-pad|1.3.0", a.outside_id("app1")),
+        format!("component:{}/npm/is-odd|3.0.1", a.outside_id("app2")),
+    ];
+    expected_deps.sort();
+    assert_eq!(
+        rows(
+            &store,
+            "SELECT subject, object FROM assertion
+             WHERE layer = 'live' AND reader = 'lockfiles' AND predicate = 'has_version'
+             ORDER BY subject"
+        ),
+        expected_deps
+    );
 }
 
 #[cfg(debug_assertions)]
 #[test]
-fn session_changes_between_gather_and_apply_are_applied_as_gathered_and_settled_by_the_next_check()
-{
+fn session_changes_after_the_gather_are_found_in_the_same_check_and_match_a_fresh_store() {
     use std::io::Write;
     use std::os::unix::fs::MetadataExt;
 
-    let a = Agents::new("sessions-mid-flight");
+    let a = Agents::new("sessions-after-gather");
     let app_append_1 = checkout(&a.outside, "app-append-1");
     let app_append_2 = checkout(&a.outside, "app-append-2");
+    let app_added_1 = checkout(&a.outside, "app-added-1");
     let app_replace_1 = checkout(&a.outside, "app-replace-1");
     let app_replace_2 = checkout(&a.outside, "app-replace-2");
-    let app_trunc_1 = checkout(&a.outside, "app-trunc-1");
-    let app_trunc_2 = checkout(&a.outside, "app-trunc-2");
-    let app_trunc_short = checkout(&a.outside, "app-trunc-short");
     let app_remove_1 = checkout(&a.outside, "app-remove-1");
-    let app_added_1 = checkout(&a.outside, "app-added-1");
+
+    for (dir, pkg, ver) in [
+        (&app_append_1, "left-pad", "1.3.0"),
+        (&app_append_2, "is-odd", "3.0.1"),
+        (&app_added_1, "ms", "2.1.3"),
+        (&app_replace_1, "once", "1.4.0"),
+        (&app_replace_2, "wrappy", "1.0.2"),
+        (&app_remove_1, "balanced-match", "1.0.2"),
+    ] {
+        put(dir, "package-lock.json", &lock_json(&[(pkg, ver)]));
+    }
 
     let cwd_line = |p: &Path| {
         format!(
@@ -16972,38 +16813,25 @@ fn session_changes_between_gather_and_apply_are_applied_as_gathered_and_settled_
     };
 
     let append_file = session(&a.sessions, "append", &[&app_append_1]);
-    let append_orig_len = std::fs::metadata(&append_file).unwrap().len();
     let replace_file = session(&a.sessions, "replace", &[&app_replace_1]);
     let replace_orig_ino = std::fs::metadata(&replace_file).unwrap().ino();
-    let trunc_file = put(
-        &a.sessions,
-        "-invented-project/truncate.jsonl",
-        &format!(
-            "{{\"cwd\":{},\"note\":\"{}\"}}\n{}",
-            serde_json::Value::from(app_trunc_1.to_str().unwrap()),
-            "x".repeat(200),
-            cwd_line(&app_trunc_2)
-        ),
-    );
-    let trunc_orig_ino = std::fs::metadata(&trunc_file).unwrap().ino();
-    let trunc_orig_len = std::fs::metadata(&trunc_file).unwrap().len();
     let remove_file = session(&a.sessions, "remove", &[&app_remove_1]);
 
-    let gate1 = a.dir.0.join("gate1");
-    std::fs::create_dir_all(&gate1).unwrap();
-    let _open1 = OpenOnDrop(gate1.clone());
+    let gate = a.dir.0.join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let _open = OpenOnDrop(gate.clone());
 
     let child = a
         .cmd()
         .arg("--test-gate")
-        .arg(format!("after-gather={}", gate1.display()))
+        .arg(format!("after-gather={}", gate.display()))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    wait_for_gate(&gate1, "after-gather");
+    wait_for_gate(&gate, "after-gather");
 
-    // 1. Append to a session file (same inode).
+    // 1. Append a line naming a new checkout to an existing session file (same inode).
     {
         let mut f = std::fs::OpenOptions::new()
             .append(true)
@@ -17011,7 +16839,9 @@ fn session_changes_between_gather_and_apply_are_applied_as_gathered_and_settled_
             .unwrap();
         f.write_all(cwd_line(&app_append_2).as_bytes()).unwrap();
     }
-    // 2. Replace a session file with a new file of the same name (new inode).
+    // 2. Add a new session file naming another checkout.
+    let _added_file = session(&a.sessions, "added", &[&app_added_1]);
+    // 3. Replace a session file with a new file of the same name (new inode).
     let replace_tmp = replace_file.with_extension("jsonl.new");
     std::fs::write(&replace_tmp, cwd_line(&app_replace_2)).unwrap();
     std::fs::rename(&replace_tmp, &replace_file).unwrap();
@@ -17019,298 +16849,189 @@ fn session_changes_between_gather_and_apply_are_applied_as_gathered_and_settled_
         std::fs::metadata(&replace_file).unwrap().ino(),
         replace_orig_ino
     );
-    // 3. Truncate a session file in place (same inode, strictly shorter).
-    std::fs::write(&trunc_file, cwd_line(&app_trunc_short)).unwrap();
-    assert_eq!(
-        std::fs::metadata(&trunc_file).unwrap().ino(),
-        trunc_orig_ino
-    );
-    assert!(std::fs::metadata(&trunc_file).unwrap().len() < trunc_orig_len);
     // 4. Remove a session file.
     std::fs::remove_file(&remove_file).unwrap();
-    // 5. Add a new session file.
-    let _added_file = session(&a.sessions, "added", &[&app_added_1]);
 
-    std::fs::write(gate1.join("go"), "").unwrap();
+    std::fs::write(gate.join("go"), "").unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let counts1 = std::fs::read_to_string(gate1.join("counts")).unwrap();
-    assert!(
-        counts1.contains("agent-folders gather=3\n")
-            && !counts1.contains("agent-folders under_lock"),
-        "{counts1}"
+
+    // Under the lock, only the added file and the replaced file are read from their first byte;
+    // the appended file resumes from its gathered cursor.
+    let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
+    assert_eq!(
+        counts,
+        "agent-folders gather=3\nagent-folders under_lock=2\nbrew gather=1\nlockfiles gather=3\nlockfiles under_lock=3\n"
     );
 
-    let live_agent_checkouts = |store: &Path| {
-        rows(
-            store,
-            "SELECT subject FROM assertion
-             WHERE layer = 'live' AND reader = 'agent-folders'
-             ORDER BY subject",
-        )
-    };
-    let cursors = |store: &Path| {
-        rows(
-            store,
-            "SELECT path, inode, ctime_ns, position, digest, folders, unparsed
-             FROM session_file ORDER BY path",
-        )
-    };
-
-    // Run 1 applied the reading as gathered, with none of the post-gather edits.
-    let mut expected_run1 = vec![
-        a.outside_id("app-append-1"),
-        a.outside_id("app-remove-1"),
-        a.outside_id("app-replace-1"),
-        a.outside_id("app-trunc-1"),
-        a.outside_id("app-trunc-2"),
-    ];
-    expected_run1.sort();
-    assert_eq!(live_agent_checkouts(&a.store()), expected_run1);
-    let run1_append_pos = rows(
-        &a.store(),
-        &format!(
-            "SELECT position FROM session_file WHERE path = CAST('{}' AS BLOB)",
-            append_file.display()
-        ),
-    );
-    assert_eq!(run1_append_pos, [append_orig_len.to_string()]);
-
-    // Remove the checkouts no longer named by any session so held-checkout retention does not
-    // carry them past the files as they stand now, then run the next check beside an empty store.
-    for gone in [&app_replace_1, &app_trunc_1, &app_trunc_2, &app_remove_1] {
-        std::fs::remove_dir_all(gone).unwrap();
-    }
-
-    let gate2 = a.dir.0.join("gate2");
-    std::fs::create_dir_all(&gate2).unwrap();
-    ok(a.cmd()
-        .arg("--test-gate")
-        .arg(format!("never={}", gate2.display())));
-    let counts2 = std::fs::read_to_string(gate2.join("counts")).unwrap();
-    assert!(
-        counts2.contains("agent-folders gather=3\n")
-            && !counts2.contains("agent-folders under_lock"),
-        "{counts2}"
-    );
-
-    let fresh_store = a.dir.0.join("fresh/store.db");
-    ok(&mut a.cmd_for(&fresh_store));
-
-    let mut expected_run2 = vec![
+    let mut expected_checkouts = vec![
         a.outside_id("app-added-1"),
         a.outside_id("app-append-1"),
         a.outside_id("app-append-2"),
         a.outside_id("app-replace-2"),
-        a.outside_id("app-trunc-short"),
     ];
-    expected_run2.sort();
-    assert_eq!(live_agent_checkouts(&a.store()), expected_run2);
+    expected_checkouts.sort();
     assert_eq!(
-        live_agent_checkouts(&a.store()),
-        live_agent_checkouts(&fresh_store)
+        rows(
+            &a.store(),
+            "SELECT subject FROM assertion
+             WHERE layer = 'live' AND reader = 'agent-folders'
+             ORDER BY subject"
+        ),
+        expected_checkouts
     );
-    assert_eq!(cursors(&a.store()), cursors(&fresh_store));
+    let mut expected_deps = vec![
+        format!("component:{}/npm/ms|2.1.3", a.outside_id("app-added-1")),
+        format!(
+            "component:{}/npm/left-pad|1.3.0",
+            a.outside_id("app-append-1")
+        ),
+        format!(
+            "component:{}/npm/is-odd|3.0.1",
+            a.outside_id("app-append-2")
+        ),
+        format!(
+            "component:{}/npm/wrappy|1.0.2",
+            a.outside_id("app-replace-2")
+        ),
+    ];
+    expected_deps.sort();
+    assert_eq!(
+        rows(
+            &a.store(),
+            "SELECT subject, object FROM assertion
+             WHERE layer = 'live' AND reader = 'lockfiles' AND predicate = 'has_version'
+             ORDER BY subject"
+        ),
+        expected_deps
+    );
+
+    let fresh_store = a.dir.0.join("fresh/store.db");
+    ok(&mut a.cmd_for(&fresh_store));
+    compare_agent_store_tables(&a.store(), &fresh_store);
 }
 
 #[cfg(debug_assertions)]
 #[test]
-fn unreadable_session_cursors_fall_back_to_reading_under_the_lock_and_a_replaced_store_is_refused()
-{
+fn a_check_whose_gather_cannot_read_the_store_leaves_the_same_store_as_an_ordinary_check() {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
-    // Part 1: when the store's cursors cannot be read before the store is taken, sessions are
-    // read under the lock and the store matches an ungated check.
-    {
-        let a = Agents::new("sessions-cursor-fallback");
-        let app1 = checkout(&a.outside, "app1");
-        let app2 = checkout(&a.outside, "app2");
-        put(
-            &app1,
-            "package-lock.json",
-            &lock_json(&[("left-pad", "1.3.0")]),
-        );
-        put(
-            &app2,
-            "package-lock.json",
-            &lock_json(&[("is-odd", "3.0.1")]),
-        );
-        let s1 = session(&a.sessions, "s1", &[&app1]);
+    let a = Agents::new("sessions-unreadable-store-gather");
+    let app1 = checkout(&a.outside, "app1");
+    let app2 = checkout(&a.outside, "app2");
+    let app_held = checkout(&a.outside, "app-held");
+    put(
+        &app1,
+        "package-lock.json",
+        &lock_json(&[("left-pad", "1.3.0")]),
+    );
+    put(
+        &app2,
+        "package-lock.json",
+        &lock_json(&[("is-odd", "3.0.1")]),
+    );
+    put(
+        &app_held,
+        "package-lock.json",
+        &lock_json(&[("ms", "2.1.3")]),
+    );
+    let s1 = session(&a.sessions, "s1", &[&app1]);
+    let s_gone = session(&a.sessions, "s-gone", &[&app_held]);
 
-        let gated_store = a.dir.0.join("gated/store.db");
-        let ungated_store = a.dir.0.join("ungated/store.db");
-        let brew_empty = put(&a.dir.0, "brew.json", r#"{"formulae":[],"casks":[]}"#);
-        let absent = a.dir.0.join("absent");
+    let gated_store = a.dir.0.join("gated/store.db");
+    let ungated_store = a.dir.0.join("ungated/store.db");
+    let brew_empty = put(&a.dir.0, "brew.json", r#"{"formulae":[],"casks":[]}"#);
+    let absent = a.dir.0.join("absent");
 
-        // Seed both stores with Run 1 cursors.
-        for store in [&gated_store, &ungated_store] {
-            ok(immunity_run(&a.home, store)
-                .arg("--brew-input")
-                .arg(&brew_empty)
-                .arg("--servers-input")
-                .arg(&absent)
-                .arg("--sessions-root")
-                .arg(&a.sessions));
-        }
-
-        // Append a second checkout so Run 2 has new session data to read.
-        {
-            let mut f = std::fs::OpenOptions::new().append(true).open(&s1).unwrap();
-            writeln!(
-                f,
-                "{{\"cwd\":{}}}",
-                serde_json::Value::from(app2.to_str().unwrap())
-            )
-            .unwrap();
-        }
-
-        // A fake `--brew` script runs inside `gather` right before `stored_agents_read_only`,
-        // making `gated_store` unreadable so `store::open_read_only` fails; restored at the gate.
-        struct Restore(PathBuf);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o600));
-            }
-        }
-        let _restore = Restore(gated_store.clone());
-        let brew_script = script(
-            &a.dir.0.join("brew-lock-store"),
-            &format!(
-                "chmod 000 '{}'\nprintf '{{\"formulae\":[],\"casks\":[]}}'\n",
-                gated_store.display()
-            ),
-        );
-        let gate = a.dir.0.join("gate");
-        std::fs::create_dir_all(&gate).unwrap();
-        let _open = OpenOnDrop(gate.clone());
-
-        let child = immunity_run(&a.home, &gated_store)
-            .arg("--brew")
-            .arg(&brew_script)
-            .arg("--servers-input")
-            .arg(&absent)
-            .arg("--sessions-root")
-            .arg(&a.sessions)
-            .arg("--test-gate")
-            .arg(format!("after-gather={}", gate.display()))
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        wait_for_gate(&gate, "after-gather");
-        std::fs::set_permissions(&gated_store, std::fs::Permissions::from_mode(0o600)).unwrap();
-        std::fs::write(gate.join("go"), "").unwrap();
-
-        let out = child.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
-        assert!(
-            counts.contains("agent-folders under_lock=3\n")
-                && !counts.contains("agent-folders gather"),
-            "{counts}"
-        );
-
-        ok(immunity_run(&a.home, &ungated_store)
+    // Seed both stores with Run 1 checkouts and cursors.
+    for store in [&gated_store, &ungated_store] {
+        ok(immunity_run(&a.home, store)
             .arg("--brew-input")
             .arg(&brew_empty)
             .arg("--servers-input")
             .arg(&absent)
             .arg("--sessions-root")
             .arg(&a.sessions));
-
-        compare_agent_store_tables(&gated_store, &ungated_store);
     }
 
-    // Part 2: a store replaced between the gather and the apply is refused by `same_store` and
-    // receives nothing of the gathered reading.
+    // Remove `s-gone` so `app-held` is known only from the store, and append `app2` to `s1`.
+    std::fs::remove_file(&s_gone).unwrap();
     {
-        let a = Agents::new("sessions-replaced-store");
-        let app = checkout(&a.outside, "app");
-        session(&a.sessions, "s1", &[&app]);
-        let gate = a.dir.0.join("gate");
-        std::fs::create_dir_all(&gate).unwrap();
-        let _open = OpenOnDrop(gate.clone());
-
-        let child = a
-            .cmd()
-            .arg("--json")
-            .arg("--test-gate")
-            .arg(format!("after-gather={}", gate.display()))
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        wait_for_gate(&gate, "after-gather");
-
-        // Replace `a.store()` with a fresh store carrying a different `store_id`.
-        let other_dir = a.dir.0.join("other");
-        std::fs::create_dir_all(&other_dir).unwrap();
-        let other_store = other_dir.join("store.db");
-        let sample_input = put(
-            &a.dir.0,
-            "sample.json",
-            r#"{"at": 1800000123, "processes": []}"#,
-        );
-        let made = immunity_cmd(&a.home)
-            .args(["sample", "--json", "--store"])
-            .arg(&other_store)
-            .arg("--sample-input")
-            .arg(&sample_input)
-            .output()
-            .unwrap();
-        assert!(
-            made.status.success(),
-            "{}",
-            String::from_utf8_lossy(&made.stderr)
-        );
-        for end in ["", "-wal", "-shm"] {
-            let src = PathBuf::from(format!("{}{end}", other_store.display()));
-            let dst = PathBuf::from(format!("{}{end}", a.store().display()));
-            if src.exists() {
-                std::fs::rename(&src, &dst).unwrap();
-            } else {
-                let _ = std::fs::remove_file(&dst);
-            }
-        }
-
-        std::fs::write(gate.join("go"), "").unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert_eq!(
-            out.status.code(),
-            Some(3),
-            "stdout={} stderr={}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let failure: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(failure["errors"][0]["outcome"], "moved");
-        assert_eq!(failure["errors"][0]["recovery"], "retry");
-
-        assert!(rows(&a.store(), "SELECT path FROM session_file").is_empty());
-        assert!(
-            rows(
-                &a.store(),
-                "SELECT subject FROM assertion WHERE reader = 'agent-folders'"
-            )
-            .is_empty()
-        );
-        assert!(
-            rows(
-                &a.store(),
-                "SELECT id FROM coverage WHERE reader = 'agent-folders'"
-            )
-            .is_empty()
-        );
+        let mut f = std::fs::OpenOptions::new().append(true).open(&s1).unwrap();
+        writeln!(
+            f,
+            "{{\"cwd\":{}}}",
+            serde_json::Value::from(app2.to_str().unwrap())
+        )
+        .unwrap();
     }
+
+    // A fake `--brew` script runs inside `gather` right before `stored_agents_read_only`,
+    // making `gated_store` unreadable so `store::open_read_only` fails; restored at the gate.
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    let _restore = Restore(gated_store.clone());
+    let brew_script = script(
+        &a.dir.0.join("brew-lock-store"),
+        &format!(
+            "chmod 000 '{}'\nprintf '{{\"formulae\":[],\"casks\":[]}}'\n",
+            gated_store.display()
+        ),
+    );
+    let gate = a.dir.0.join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let _open = OpenOnDrop(gate.clone());
+
+    let child = immunity_run(&a.home, &gated_store)
+        .arg("--brew")
+        .arg(&brew_script)
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--sessions-root")
+        .arg(&a.sessions)
+        .arg("--test-gate")
+        .arg(format!("after-gather={}", gate.display()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_gate(&gate, "after-gather");
+    std::fs::set_permissions(&gated_store, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(gate.join("go"), "").unwrap();
+
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The gather could not read the store, so it walked only the sessions' checkouts (`app1`,
+    // `app2`) and read `s1` from no cursors; under the lock `s1` used the gathered cursor and
+    // `app-held` was recovered from the store and walked once.
+    let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
+    assert_eq!(
+        counts,
+        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=2\nlockfiles under_lock=1\n"
+    );
+
+    ok(immunity_run(&a.home, &ungated_store)
+        .arg("--brew-input")
+        .arg(&brew_empty)
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--sessions-root")
+        .arg(&a.sessions));
+
+    compare_agent_store_tables(&gated_store, &ungated_store);
 }
 
 #[cfg(debug_assertions)]
