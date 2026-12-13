@@ -3050,7 +3050,12 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     // (`narrowed`) both rest on it.
     let start = checkouts::start(args.checkouts_root.as_deref(), &args.home);
     let (walked, walk_failure, not_told) = read_checkouts(&mut run, args, &start)?;
-    let from_agents = read_agent_folders(&mut run, args, agent_folders::LOOK_LIMIT)?;
+    let from_agents = read_agent_folders(
+        &mut run,
+        args,
+        agent_folders::LOOK_LIMIT,
+        gathered.agent_folders,
+    )?;
     let any_checkouts = walked.is_some() || !from_agents.is_empty();
     // One checkout found by both readers is read once.
     let mut found = walked.unwrap_or_default();
@@ -3440,6 +3445,7 @@ impl<T> GatheredValue<T> {
 /// What a full check gathered from the Mac before taking the store.
 struct Gathered {
     brew: GatheredValue<brew::Found>,
+    agent_folders: Option<GatheredValue<Vec<agent_folders::Found>>>,
     lockfiles: GatheredValue<BTreeMap<String, lockfiles::Walk>>,
 }
 
@@ -3457,21 +3463,44 @@ fn gather(args: &Args) -> Result<Gathered, Box<dyn Error>> {
         }
         brew::read(args.brew_input.as_deref(), args.brew.as_deref(), &args.home)
     });
-    let lockfiles = gather_lockfiles(args, GATHER_LOCKFILE_ENTRIES_LIMIT)?;
-    Ok(Gathered { brew, lockfiles })
+    let start = checkouts::start(args.checkouts_root.as_deref(), &args.home);
+    let homes = [args.home.as_path(), start.real_home.as_path()];
+    let (stored_agents, held_sessions) = stored_agents_read_only(args);
+    let agent_folders = held_sessions
+        .as_ref()
+        .map(|held| gather_sessions(args, &homes, held));
+    let gathered_sessions = agent_folders.as_ref().map_or(&[][..], |g| &g.value);
+    let lockfiles = gather_lockfiles(
+        args,
+        &start,
+        &stored_agents,
+        gathered_sessions,
+        GATHER_LOCKFILE_ENTRIES_LIMIT,
+    )?;
+    Ok(Gathered {
+        brew,
+        agent_folders,
+        lockfiles,
+    })
 }
 
 /// Reads this machine's live `agent_folders` checkouts and session cursors over a short read-only
-/// connection, closing it before returning. A store that does not exist yet or cannot be read
-/// gives none.
-fn stored_agents_read_only(args: &Args) -> (Vec<String>, BTreeMap<PathBuf, agent_folders::Held>) {
-    let Ok(true) = store::exists(&args.store) else {
-        return (Vec::new(), BTreeMap::new());
+/// connection, closing it before returning. `None` for the cursors means the store could not be
+/// opened or read; a new store that holds no cursors returns `Some(empty)`.
+fn stored_agents_read_only(
+    args: &Args,
+) -> (Vec<String>, Option<BTreeMap<PathBuf, agent_folders::Held>>) {
+    let exists = match store::exists(&args.store) {
+        Ok(exists) => exists,
+        Err(_) => return (Vec::new(), None),
     };
+    if !exists {
+        return (Vec::new(), Some(BTreeMap::new()));
+    }
     let Ok(conn) = store::open_read_only(&args.store) else {
-        return (Vec::new(), BTreeMap::new());
+        return (Vec::new(), None);
     };
-    let held = agent_folders::held(&conn).unwrap_or_default();
+    let held = agent_folders::held(&conn).ok();
     let agents = match covered::this_machine(&conn) {
         Ok(m) => {
             let machine = m.unwrap_or_else(|| format!("machine:{}", args.machine));
@@ -3485,6 +3514,35 @@ fn stored_agents_read_only(args: &Args) -> (Vec<String>, BTreeMap<PathBuf, agent
         Err(_) => Vec::new(),
     };
     (agents, held)
+}
+
+/// Reads each source in `agent_folders::SOURCES` once before the store is taken, using the
+/// cursors read from the store, and keeps each `Found` in order beside the time the reading began.
+fn gather_sessions(
+    args: &Args,
+    homes: &[&Path],
+    held: &BTreeMap<PathBuf, agent_folders::Held>,
+) -> GatheredValue<Vec<agent_folders::Found>> {
+    GatheredValue::take(|| {
+        agent_folders::SOURCES
+            .iter()
+            .map(|source| {
+                #[cfg(debug_assertions)]
+                if let Some(gate) = &args.test_gate {
+                    gate.note_gather(agent_folders::READER);
+                }
+                let dir = session_dir(args, source);
+                agent_folders::sessions(
+                    source,
+                    &dir,
+                    homes,
+                    held,
+                    SystemTime::now(),
+                    agent_folders::LOOK_LIMIT,
+                )
+            })
+            .collect()
+    })
 }
 
 /// Where a source's sessions lie for this run: `--sessions-root` stands in for Claude Code's
@@ -3524,15 +3582,15 @@ fn held_agent_checkout(rel: &str, home: &Path, homes: &[&Path]) -> HeldAgentChec
 }
 
 /// Finds the checkouts to walk for lockfiles before the store is taken: what `checkouts::walk`
-/// finds from the check's start folder, the checkouts named by agents' sessions (read-only,
-/// keeping no cursors), and the live `agent_folders` checkouts the store holds that pass the
-/// same check `read_agent_folders` applies.
+/// finds from the check's start folder, the checkouts named by the gathered agent sessions, and
+/// the live `agent_folders` checkouts the store holds that pass the same check `read_agent_folders`
+/// applies.
 fn lockfile_walk_candidates(
     args: &Args,
+    start: &checkouts::Start,
     stored_agents: &[String],
-    held_sessions: &BTreeMap<PathBuf, agent_folders::Held>,
+    gathered_sessions: &[agent_folders::Found],
 ) -> BTreeMap<String, PathBuf> {
-    let start = checkouts::start(args.checkouts_root.as_deref(), &args.home);
     let homes = [args.home.as_path(), start.real_home.as_path()];
     let mut candidates = BTreeMap::new();
     if start.root.is_dir() {
@@ -3541,20 +3599,12 @@ fn lockfile_walk_candidates(
         }
     }
     let mut session_folders = BTreeSet::new();
-    for source in &agent_folders::SOURCES {
-        let dir = session_dir(args, source);
-        if let agent_folders::Found::Read(s) = agent_folders::sessions(
-            source,
-            &dir,
-            &homes,
-            held_sessions,
-            SystemTime::now(),
-            agent_folders::LOOK_LIMIT,
-        ) {
-            session_folders.extend(s.folders);
+    for found in gathered_sessions {
+        if let agent_folders::Found::Read(s) = found {
+            session_folders.extend(s.folders.iter().map(String::as_str));
         }
     }
-    for folder in &session_folders {
+    for folder in session_folders {
         if let agent_folders::OnDisk::Checkout(path) =
             agent_folders::checkout_of(folder, &start.real_home, &homes)
         {
@@ -3576,11 +3626,13 @@ fn lockfile_walk_candidates(
 
 fn gather_lockfiles(
     args: &Args,
+    start: &checkouts::Start,
+    stored_agents: &[String],
+    gathered_sessions: &[agent_folders::Found],
     entry_limit: usize,
 ) -> Result<GatheredValue<BTreeMap<String, lockfiles::Walk>>, Box<dyn Error>> {
     let observed_at = now_secs();
-    let (stored_agents, held_sessions) = stored_agents_read_only(args);
-    let candidates = lockfile_walk_candidates(args, &stored_agents, &held_sessions);
+    let candidates = lockfile_walk_candidates(args, start, stored_agents, gathered_sessions);
     #[cfg(debug_assertions)]
     if let Some(gate) = &args.test_gate {
         gate.wait("before-lockfiles-walk")?;
@@ -4112,7 +4164,36 @@ fn read_agent_folders(
     run: &mut Run,
     args: &Args,
     look_limit: usize,
+    gathered: Option<GatheredValue<Vec<agent_folders::Found>>>,
 ) -> Result<Vec<checkouts::Checkout>, Box<dyn Error>> {
+    let home = std::fs::canonicalize(&args.home).unwrap_or_else(|_| args.home.clone());
+    let homes = [args.home.as_path(), home.as_path()];
+    // No comparison of cursor maps is made: a full check holds the fetch lock from before the
+    // gather to its end and is the only caller of `agent_folders::keep`, and `same_store` refuses
+    // a store replaced or reset in between before anything is applied.
+    let (found_by_source, observed_at) = match gathered {
+        Some(g) => (g.value, g.observed_at),
+        None => {
+            let held = agent_folders::held(run.tx)?;
+            let mut found = Vec::with_capacity(agent_folders::SOURCES.len());
+            for source in &agent_folders::SOURCES {
+                #[cfg(debug_assertions)]
+                if let Some(gate) = &args.test_gate {
+                    gate.note_under_lock(agent_folders::READER);
+                }
+                let dir = session_dir(args, source);
+                found.push(agent_folders::sessions(
+                    source,
+                    &dir,
+                    &homes,
+                    &held,
+                    SystemTime::now(),
+                    look_limit,
+                ));
+            }
+            (found, run.at)
+        }
+    };
     let (run_id, machine) = (run.run_id.to_string(), run.machine.to_string());
     let reading = Reading {
         reader: agent_folders::READER,
@@ -4120,18 +4201,15 @@ fn read_agent_folders(
         kind: agent_folders::KIND,
         run_id: &run_id,
         at: run.at,
-        observed_at: run.at,
+        observed_at,
     };
-    let home = std::fs::canonicalize(&args.home).unwrap_or_else(|_| args.home.clone());
-    let homes = [args.home.as_path(), home.as_path()];
-    let held = agent_folders::held(run.tx)?;
     // The folders of sessions, each read, not here, failed or not entered, and what was not
     // read in all of them: completeness, cause and reason follow from it.
     let (mut look, mut sessions, mut not_entered) = (look::Look::default(), None, Vec::new());
-    for source in &agent_folders::SOURCES {
+    for (source, found) in agent_folders::SOURCES.iter().zip(found_by_source) {
         let dir = session_dir(args, source);
         let unit = Unit::whole(dir.display().to_string());
-        match agent_folders::sessions(source, &dir, &homes, &held, SystemTime::now(), look_limit) {
+        match found {
             agent_folders::Found::Absent(absent) => look.absent(unit, absent),
             agent_folders::Found::Read(s) => match &mut sessions {
                 None => sessions = Some(*s),
@@ -4167,7 +4245,13 @@ fn read_agent_folders(
         )?;
         if gap.cause == Some(Cause::NotGiven) {
             let folders: Vec<PathBuf> = not_entered.into_iter().map(|(_, g)| g).collect();
-            not_looked_into(run, agent_folders::READER, &folders, &args.home)?;
+            not_looked_into_at(
+                run,
+                agent_folders::READER,
+                &folders,
+                &args.home,
+                observed_at,
+            )?;
         } else {
             let failed: Vec<String> = (look.not_read())
                 .filter(|u| u.cause == Cause::Failed)
@@ -4258,7 +4342,13 @@ fn read_agent_folders(
     let raw_file = run.keep_raw(agent_folders::READER, "agent-folders.txt", raw.as_bytes())?;
     let mut guarded = look.guarded.clone();
     guarded.sort();
-    not_looked_into(run, agent_folders::READER, &guarded, &args.home)?;
+    not_looked_into_at(
+        run,
+        agent_folders::READER,
+        &guarded,
+        &args.home,
+        observed_at,
+    )?;
     let statements: Vec<Statement> = found
         .keys()
         .chain(&carried)
@@ -6904,7 +6994,7 @@ mod tests {
                 readers: 0,
                 settle: Settle::default(),
             };
-            read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT).unwrap();
+            read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT, None).unwrap();
             assert_eq!(count(&tx), 1);
             // Not visible outside the run's transaction before it commits.
             let other = store::open_read_only(&store_path).unwrap();
@@ -6960,7 +7050,7 @@ mod tests {
             settle: Settle::default(),
         };
 
-        read_agent_folders(&mut run, &args, 2).unwrap();
+        read_agent_folders(&mut run, &args, 2, None).unwrap();
 
         let (completeness, reason, cause, lack): (String, String, String, String) = tx
             .query_row(
@@ -7003,13 +7093,13 @@ mod tests {
             .unwrap()
         };
         run.run_id = "run-2";
-        read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT).unwrap();
+        read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT, None).unwrap();
         assert_eq!(said(&tx), ("partial".into(), "not_given".into(), 1));
         // Beside another agent's sessions, which have no reader and are the worse cause, the
         // folder not entered still keeps what it may name.
         std::fs::create_dir_all(home.join(".gemini/tmp")).unwrap();
         run.run_id = "run-2b";
-        read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT).unwrap();
+        read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT, None).unwrap();
         assert_eq!(said(&tx), ("partial".into(), "no_reader".into(), 1));
 
         // With no folder of sessions entered, nothing was read: the folders alone are named, as
@@ -7019,7 +7109,7 @@ mod tests {
             ..args
         };
         run.run_id = "run-3";
-        read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT).unwrap();
+        read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT, None).unwrap();
         let (completeness, cause, reason): (String, String, String) = tx
             .query_row(
                 "SELECT completeness, cause, reason FROM coverage
@@ -7184,7 +7274,7 @@ mod tests {
             };
             let start = checkouts::start(args.checkouts_root.as_deref(), &args.home);
             read_checkouts(&mut run, &args, &start).unwrap();
-            read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT).unwrap();
+            read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT, None).unwrap();
         };
         let said = |s: [&str; 3]| s.map(|s| Some(s.to_string()));
         let held = || Vec::from_iter(store::live_subjects(&tx, checkouts::READER).unwrap());
@@ -8955,15 +9045,17 @@ mod tests {
             test_gate: None,
         };
 
+        let start = checkouts::start(args.checkouts_root.as_deref(), &args.home);
         let candidates = lockfile_walk_candidates(
             &args,
+            &start,
             &[
                 "Documents/secret".to_string(),
                 outside_rel.clone(),
                 ".hidden/repo".to_string(),
                 "dev/gone".to_string(),
             ],
-            &BTreeMap::new(),
+            &[],
         );
 
         assert!(candidates.contains_key("dev/normal"));
@@ -9061,7 +9153,7 @@ mod tests {
             #[cfg(debug_assertions)]
             test_gate: Some(gate::Gate::parse(&format!("never={}", gate_dir.display())).unwrap()),
         };
-        let gathered = gather_lockfiles(&args1, 8).unwrap();
+        let gathered = gather_lockfiles(&args1, &start1, &[], &[], 8).unwrap();
         assert_eq!(
             gathered.value.keys().cloned().collect::<Vec<_>>(),
             vec!["dev/a", "dev/b", "dev/c"],
