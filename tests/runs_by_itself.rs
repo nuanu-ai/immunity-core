@@ -451,10 +451,20 @@ fn a_task_file_that_is_not_a_regular_file_or_is_too_large_is_a_failed_reading() 
     let big = format!("{{\"tasks\": []}}{}", " ".repeat(1024 * 1024));
     put(&e.checkout("dev/b").join(".vscode/tasks.json"), &big);
     e.run();
-    assert_eq!(
-        e.coverage(TASKS_KIND),
-        "none|could not be read: dev/a/.vscode/tasks.json (a folder, not a regular file); dev/b/.vscode/tasks.json (over the size cap of 1024 KiB)"
-    );
+    let coverage = e.coverage(TASKS_KIND);
+    let (completeness, reason) = coverage.split_once('|').unwrap();
+    assert_eq!(completeness, "none");
+    for (path, why) in [
+        ("dev/a/.vscode/tasks.json", "not a regular file"),
+        ("dev/b/.vscode/tasks.json", "over the size cap of 1024 KiB"),
+    ] {
+        assert!(
+            reason
+                .split(';')
+                .any(|item| item.contains(path) && item.contains(why)),
+            "{path}: {reason}"
+        );
+    }
 }
 
 #[test]
@@ -838,19 +848,21 @@ fn a_walk_given_a_folder_closes_the_known_projects_gone_from_it_and_none_outside
 fn a_checkout_deleted_and_made_again_is_not_gone_and_a_run_that_does_not_read_it_says_so() {
     // Made again at its path, it holds a retracted `located_on` and a live one. A run whose walk
     // is pointed elsewhere reads nothing in it: its readings are counted as not repeated, in the
-    // run's line, as those of a checkout that never went.
+    // status, as those of a checkout that never went.
     let e = Estate::new("made-again");
     let make = || put(&e.checkout("dev/shop").join("package-lock.json"), LOCK);
     make();
     e.full();
     std::fs::remove_dir_all(e.home().join("dev/shop")).unwrap();
     e.full();
+    assert_eq!(presence(&e, "dev/shop"), "gone");
     make();
     e.full();
-    let line = e.run_in(&e.0.join("empty"));
-    assert!(
-        line.contains("2 earlier readings were not repeated."),
-        "{line}"
+    e.run_in(&e.0.join("empty"));
+    assert_eq!(presence(&e, "dev/shop"), "held");
+    assert_eq!(
+        e.status()["last_finished_run"]["readings"]["not_repeated"],
+        2
     );
 }
 
@@ -1390,19 +1402,25 @@ fn a_mark_ends_when_the_configuration_told_no_longer_names_its_folder() {
 }
 
 #[test]
-fn a_mark_ends_when_its_file_is_gone() {
+fn an_unreadable_file_is_named_once_until_it_is_deleted() {
     let e = Estate::new("mark-gone");
-    let plist = e.home().join("Library/LaunchAgents/com.example.a.plist");
+    let rel = "Library/LaunchAgents/com.example.a.plist";
+    let plist = e.home().join(rel);
     put(&plist, "<plist><dict/></plist>\n");
     e.run();
+    assert!(marks(&e).is_empty());
     mode(&plist, 0o000);
     e.run();
-    // Its failed reading tells it.
+    assert!(marks(&e).iter().any(|unit| unit == rel));
     assert!(lost(&e).is_empty(), "{:?}", lost(&e));
+    let name = format!("~/{rel}");
+    // The failed reading names it once and replaces the separate loss of sight warning.
+    assert_eq!(about(&e.status(), &name), [("not-permitted".into(), true)]);
     std::fs::remove_file(&plist).unwrap();
     e.run();
+    assert!(about(&e.status(), &name).is_empty());
     assert!(lost(&e).is_empty(), "{:?}", lost(&e));
-    assert_eq!(held(&said(&e).1).1, Vec::<String>::new());
+    assert!(held(&said(&e).1).1.is_empty());
 }
 
 /// The names `immunity status` gives of what was read here before and is not read now.
@@ -1602,10 +1620,32 @@ fn a_skipped_project_leaves_the_home_folders_places_whole_and_a_file_not_read_a_
 #[test]
 fn a_place_in_the_home_folder_is_never_counted_as_a_way_present_in_projects() {
     let e = Estate::new("home-not-projects");
-    e.checkout("dev/shop");
-    put(&e.home().join(".codex/config.toml"), "model = \"x\"\n");
+    let shop = e.checkout("dev/shop");
+    let name = ".codex/config.toml";
+    let settings = "model = \"x\"\n";
+    put(&e.home().join(name), settings);
     e.full();
     assert_eq!(e.coverage(OTHERS_KIND), "full|");
+    let status = e.status();
+    let home = status["not_covered"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["id"] == "home-autorun")
+        .unwrap();
+    assert_eq!(home["count"], 1);
+    assert!(ways_held(&e, "dev/shop").0.is_empty());
+
+    put(&shop.join(name), settings);
+    e.full();
+    assert_eq!(
+        ways_held(&e, "dev/shop").0,
+        [".codex/config.toml, .codex/hooks.json"]
+    );
+    assert_eq!(
+        e.lacks(OTHERS_KIND),
+        ["way a project runs code by itself|.codex/config.toml, .codex/hooks.json"]
+    );
 }
 
 /// What the status's item on the ways a project runs code by itself that are not read means.
@@ -2742,83 +2782,58 @@ fn git_hooks_shared_between_checkouts_are_gone_only_after_the_last_checkout_stop
     assert_eq!(e.status()["watched"]["since_last_reading"]["gone"], 1);
 }
 
-/// What one run leaves of a hook in a folder two checkouts' configurations can name: the
-/// findings, what the status counts as new and gone since the last reading, the entries of the
-/// run journaled of it as entry and note, the checkout that places it and how many digests of
-/// it are still read.
-type Moved = (
-    Vec<(String, String)>,
-    [i64; 2],
-    Vec<String>,
-    Vec<String>,
-    usize,
-);
-
-/// What one run leaves of a hook as it moves from the checkout `from` to the checkout `to`.
-fn a_hook_moved(tag: &str, from: &str, to: &str) -> Moved {
-    let e = Estate::new(tag);
-    let hooks = e.home().join(".shared-hooks");
-    put(&hooks.join("pre-commit"), "# shared\n");
-    let config = |rel: &str| e.checkout(rel).join(".git/config");
-    let shared = format!("[core]\n hooksPath = {}\n", hooks.display());
-    put(&config(from), &shared);
-    e.checkout(to);
-    e.full();
-    let before = e.last_entry();
-    put(&config(from), "[core]\n hooksPath = /dev/null\n");
-    put(&config(to), &shared);
-    e.full();
-    let subject = "file:machine:mac/.shared-hooks/pre-commit";
-    let since = &e.status()["watched"]["since_last_reading"];
-    let journaled = e.rows(&format!(
-        "SELECT entry, text FROM journal WHERE predicate = 'watched_as' AND subject = '{subject}'
-           AND seq > {before} ORDER BY seq"
-    ));
-    let placed = e.rows(&format!(
-        "SELECT object FROM assertion WHERE layer = 'live' AND predicate = 'located_on'
-           AND subject = '{subject}'"
-    ));
-    let content = e.rows(&format!(
-        "SELECT object FROM assertion WHERE layer = 'live' AND predicate = 'has_content'
-           AND subject = '{subject}'"
-    ));
-    let count = |v: &serde_json::Value| v.as_i64().unwrap();
-    let placed = placed.iter().map(|p| p.replace(to, "<to>")).collect();
-    (
-        e.found(),
-        [count(&since["new"]), count(&since["gone"])],
-        journaled,
-        placed,
-        content.len(),
-    )
-}
-
 #[test]
-fn a_hook_that_leaves_one_checkout_and_is_found_in_another_in_the_same_run_is_neither_removed_nor_new()
- {
-    let (found, since, journaled, placed, content) = a_hook_moved("hook-moves", "dev/a", "dev/b");
-    assert!(found.is_empty(), "{found:?}");
-    assert_eq!(since, [0, 0]);
-    assert_eq!(
-        journaled,
-        [
-            "added|this hook is already watched in another checkout",
-            "removed|this hook is still watched in another checkout"
-        ]
-    );
-    assert_eq!(
-        (placed, content),
-        (vec!["checkout:machine:mac/<to>".to_string()], 1)
-    );
-}
-
-#[test]
-fn what_goes_does_not_depend_on_whether_the_checkout_a_hook_leaves_is_read_first_or_last() {
+fn moving_a_hook_between_checkouts_is_neither_removal_nor_addition_in_either_order() {
     // Checkouts are read in the order of their names: `dev/a` before `dev/b`.
-    assert_eq!(
-        a_hook_moved("hook-leaves-first", "dev/a", "dev/b"),
-        a_hook_moved("hook-leaves-last", "dev/b", "dev/a")
-    );
+    for (from, to) in [("dev/a", "dev/b"), ("dev/b", "dev/a")] {
+        let e = Estate::new("hook-moves");
+        let hooks = e.home().join(".shared-hooks");
+        put(&hooks.join("pre-commit"), "# shared\n");
+        let config = |rel: &str| e.checkout(rel).join(".git/config");
+        let shared = format!("[core]\n hooksPath = {}\n", hooks.display());
+        put(&config(from), &shared);
+        e.checkout(to);
+        e.full();
+        let before = e.last_entry();
+        put(&config(from), "[core]\n hooksPath = /dev/null\n");
+        put(&config(to), &shared);
+        e.full();
+
+        let found = e.found();
+        assert!(found.is_empty(), "{from} to {to}: {found:?}");
+        let since = &e.status()["watched"]["since_last_reading"];
+        assert_eq!(since["new"], 0, "{from} to {to}");
+        assert_eq!(since["gone"], 0, "{from} to {to}");
+        let subject = "file:machine:mac/.shared-hooks/pre-commit";
+        // These notes are persisted keys. Status reads them back to suppress
+        // false additions and removals, including entries written by older builds.
+        let journaled = e.rows(&format!(
+            "SELECT entry, text FROM journal WHERE predicate = 'watched_as' AND subject = '{subject}'
+               AND seq > {before} ORDER BY seq"
+        ));
+        assert_eq!(
+            journaled,
+            [
+                "added|this hook is already watched in another checkout",
+                "removed|this hook is still watched in another checkout"
+            ],
+            "{from} to {to}"
+        );
+        let placed = e.rows(&format!(
+            "SELECT object FROM assertion WHERE layer = 'live' AND predicate = 'located_on'
+               AND subject = '{subject}'"
+        ));
+        assert_eq!(
+            placed,
+            [format!("checkout:machine:mac/{to}")],
+            "{from} to {to}"
+        );
+        let content = e.rows(&format!(
+            "SELECT object FROM assertion WHERE layer = 'live' AND predicate = 'has_content'
+               AND subject = '{subject}'"
+        ));
+        assert_eq!(content.len(), 1, "{from} to {to}");
+    }
 }
 
 #[test]
@@ -4455,8 +4470,7 @@ fn the_page_of_this_mac_lists_the_hooks_kept_in_its_projects() {
     let page = e.this_mac_page();
     let hooks = section(&page, "git-hooks-in-projects");
     assert!(
-        hooks.contains("~/dev/shop/.git/hooks/pre-commit</bdi></td>")
-            && !hooks.contains("None found here."),
+        hooks.contains("~/dev/shop/.git/hooks/pre-commit") && !hooks.contains("None found here."),
         "{hooks}"
     );
 }
@@ -6352,7 +6366,7 @@ fn a_place_that_could_not_be_read_is_never_told_as_a_change_that_was_seen() {
     shut(&[&zshrc]);
     assert_eq!(
         said("watched.shell-profile").0,
-        "A file your terminal runs every time it starts was added, changed or removed."
+        level("watched.shell-profile").1
     );
 }
 
@@ -6636,9 +6650,14 @@ fn an_extension_there_since_the_first_check_as_a_link_into_a_guarded_folder_is_n
     link(real.to_str().unwrap(), &ext.join("invented.linked-1.0.0"));
     e.full();
     e.full();
+    let reading = "SELECT how FROM unit_read WHERE unit = '.vscode/extensions/invented.linked'
+                   ORDER BY how";
+    assert_eq!(e.rows(reading), ["seen"]);
     std::fs::remove_file(ext.join("invented.linked-1.0.0")).unwrap();
     put(&ext.join("invented.linked-1.0.0/package.json"), "{}\n");
     e.full();
+    assert_eq!(e.rows(reading), ["read", "seen"]);
+    assert_eq!(e.told(), ["file:machine:mac/.vscode/extensions (1)"]);
     assert!(
         !e.rules().contains(&"autorun.editor-extension".to_string()),
         "{:?}",
@@ -8596,8 +8615,17 @@ fn a_program_no_item_names_any_more_is_never_said_to_be_gone() {
     let agent = e.agent("a");
     launch_item(&agent, &["/usr/local/bin/runner"]);
     e.run();
+    let named_by = format!(
+        "SELECT object FROM assertion WHERE layer = 'live' AND predicate = 'started_by'
+           AND subject = '{RUNNER}'"
+    );
+    assert_eq!(
+        e.rows(&named_by),
+        ["file:machine:mac/Library/LaunchAgents/org.example.a.plist"]
+    );
     put(&agent, "<plist><dict/></plist>\n");
     e.run();
+    assert!(e.rows(&named_by).is_empty());
     assert_eq!(e.status()["watched"]["since_last_reading"]["gone"], 0);
 }
 
@@ -8656,11 +8684,20 @@ fn an_item_whose_program_cannot_be_told_at_its_first_check_leaves_the_reading_no
     );
     e.run();
     assert_eq!(
-        e.coverage(TARGET_KIND),
-        format!(
-            "none|not read in full: startup items that could not be read and whose programs are kept as last read: 3; {AT_CHECKS}"
-        )
+        e.rows(&format!(
+            "SELECT completeness, cause FROM coverage WHERE kind = '{TARGET_KIND}' ORDER BY id DESC LIMIT 1"
+        )),
+        ["none|failed"]
     );
+    let coverage = e.coverage(TARGET_KIND);
+    let (_, reason) = coverage.split_once('|').unwrap();
+    assert!(
+        reason.split(';').any(|item| {
+            item.contains("startup items that could not be read") && item.trim().ends_with(": 3")
+        }),
+        "{reason}"
+    );
+    assert!(reason.contains(AT_CHECKS), "{reason}");
 }
 
 #[test]

@@ -2981,25 +2981,31 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_package_finding_is_told_by_its_package_releases_and_project() {
-        let text = findings(&findings_of("x"), false, false, &Screen::pipe());
+    fn a_package_finding_keeps_its_package_and_releases_whole_when_its_project_folder_is_cut() {
+        let f = findings_of("x");
+        let package = r#""@ctrl/tinycolor-x" "4.1.1", "4.1.2" in ""#;
+        let folder = LONG.split_once("/package-lock.json").unwrap().0;
+        let text = findings(&f, false, false, &Screen::pipe());
+        assert!(text.contains(&format!("{package}{folder}\"")), "{text}");
+
+        let width = 120;
+        let cut = findings(&f, false, false, &Screen::terminal(width, false));
+        let (row, path) = cut
+            .lines()
+            .find_map(|row| row.split_once(package).map(|(_, path)| (row, path)))
+            .unwrap_or_else(|| panic!("missing package and releases:\n{cut}"));
+        let (path, _) = path
+            .split_once('"')
+            .unwrap_or_else(|| panic!("missing closing quote for project folder: {row}"));
+        let (start, end) = path
+            .split_once('…')
+            .unwrap_or_else(|| panic!("project folder was displayed whole: {row}"));
         assert!(
-            text.contains(
-                r#""@ctrl/tinycolor-x" "4.1.1", "4.1.2" in "~/Developer/clients/northwind-traders/customer-portal-frontend-monorepo-with-a-very-long-name""#
-            ),
-            "{text}"
+            start.starts_with("~/Developer/") && folder.starts_with(start),
+            "{row}"
         );
-        // On a terminal the package and its releases stay whole while the folder is cut.
-        let cut = findings(
-            &findings_of("x"),
-            false,
-            false,
-            &Screen::terminal(120, false),
-        );
-        assert!(
-            cut.contains(r#""@ctrl/tinycolor-x" "4.1.1", "4.1.2" in "~/Dev"#),
-            "{cut}"
-        );
+        assert!(end.ends_with("long-name") && folder.ends_with(end), "{row}");
+        assert!(screen::columns(row) <= width, "{row}");
     }
 
     #[test]
@@ -4465,14 +4471,21 @@ pub(crate) mod tests {
             lines[2],
             "            urgent   immunity finding f0000000007"
         );
-        assert_eq!(lines[3], "  medium    Short title of rule.0");
-        assert_eq!(lines[4], "            2 findings   immunity findings");
-        assert_eq!(
-            lines[6],
-            "            3 findings, 1 urgent   immunity findings"
-        );
-        assert_eq!(lines[19], "  medium    Short title of rule.8");
-        assert_eq!(lines[20], "            10 findings   immunity findings");
+        for (i, [title, detail]) in lines[3..21].as_chunks::<2>().0.iter().enumerate() {
+            assert!(title.trim_start().starts_with("medium"), "{text}");
+            assert!(
+                title.ends_with(&format!("Short title of rule.{i}")),
+                "{text}"
+            );
+            assert!(
+                detail
+                    .trim_start()
+                    .starts_with(&format!("{} findings", 2 + i)),
+                "{text}"
+            );
+            assert_eq!(detail.contains("1 urgent"), i % 2 == 1, "{text}");
+            assert!(detail.ends_with("immunity findings"), "{text}");
+        }
         assert_eq!(
             lines[21],
             "  Watching live · this Mac and 1,234,567 projects"

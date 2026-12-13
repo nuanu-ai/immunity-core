@@ -1635,6 +1635,25 @@ esac"#,
         let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
         done(|| on_with(answering(&launchctl), Some(&home), |_| false));
 
+        // SAFETY: geteuid has no preconditions.
+        let domain = format!("gui/{}", unsafe { libc::geteuid() });
+        let print_domain = format!("print:{domain}");
+        let job = format!("{domain}/{LABEL}");
+        let print_job = format!("print:{job}");
+        let bootout = [
+            print_domain.clone(),
+            print_job.clone(),
+            format!("bootout:{job}"),
+            print_job.clone(),
+        ];
+        let bootstrap = [
+            print_domain,
+            print_job.clone(),
+            format!("enable:{job}"),
+            format!("bootstrap:{domain}"),
+            print_job,
+        ];
+
         // 1. bootout does not answer; follow-up print says: Loaded or Unknown.
         for (mode, want_on, want_off) in [
             ("loaded", "still loaded", "still loaded"),
@@ -1687,7 +1706,7 @@ esac"#,
             assert!(plist.is_file() && copy.is_file());
             // Verify print was called once after bootout (print domain, print job, bootout, print job).
             let log = fs::read_to_string(&calls).unwrap();
-            assert_eq!(log.lines().count(), 4, "{mode}: {log}");
+            assert_eq!(log.lines().collect::<Vec<_>>(), bootout, "{mode}");
 
             let _ = fs::remove_file(dir.join("bootout-seen"));
             let _ = fs::remove_file(&calls);
@@ -1711,7 +1730,7 @@ esac"#,
                 );
             }
             let log = fs::read_to_string(&calls).unwrap();
-            assert_eq!(log.lines().count(), 4, "{mode}: {log}");
+            assert_eq!(log.lines().collect::<Vec<_>>(), bootout, "{mode}");
         }
 
         // 2. bootout answers 0, then print stops answering during the wait loop -> never treated
@@ -1797,7 +1816,7 @@ esac"#,
             }
             // print domain, print job (not loaded), enable, bootstrap, print job (once).
             let log = fs::read_to_string(&calls).unwrap();
-            assert_eq!(log.lines().count(), 5, "{mode}: {log}");
+            assert_eq!(log.lines().collect::<Vec<_>>(), bootstrap, "{mode}");
         }
 
         // 4. enable or post-bootstrap print not answering fails cleanly.

@@ -80,9 +80,9 @@ fn names(m: &[Match]) -> BTreeSet<String> {
 
 /// What a judgement says of the rule named `name`.
 fn answer_of(j: &Judgement, name: &str) -> Answer {
-    if names(&j.matched).contains(name) {
+    if j.matched.iter().any(|m| m.meta.name == name) {
         Answer::Match
-    } else if names(&j.not_judged).contains(name) {
+    } else if j.not_judged.iter().any(|m| m.meta.name == name) {
         Answer::NotJudged
     } else {
         Answer::No
@@ -315,6 +315,8 @@ fn an_answer_holds_for_every_value_a_field_not_known_could_take() {
     let sets = invented_rules();
     let (mut judged, mut lost, mut open) = (0, 0, 0);
     let mut wrong = Vec::new();
+    // The possible parent values come from the rule, independent of the sample start.
+    let mut by_rule = BTreeMap::new();
     for s in every_start() {
         let image = s
             .parent_executable
@@ -332,18 +334,20 @@ fn an_answer_holds_for_every_value_a_field_not_known_could_take() {
                     if l.meta.is_none() || !l.asked_about(Subject::Start(&variant)) {
                         continue;
                     }
-                    let (programs, args) = completions(l);
+                    let (programs, args) = by_rule
+                        .entry((l.source.name, l.open.text))
+                        .or_insert_with(|| completions(l));
                     let programs = match unknown & l.open.reads & PROGRAM {
-                        0 => vec![Some(image.clone())],
-                        _ => programs,
+                        0 => &[Some(image.clone())][..],
+                        _ => programs.as_slice(),
                     };
                     let args = match unknown & l.open.reads & ARGS {
-                        0 => vec![None],
-                        _ => args,
+                        0 => &[None][..],
+                        _ => args.as_slice(),
                     };
                     let mut seen = BTreeSet::new();
-                    for program in &programs {
-                        for a in &args {
+                    for program in programs {
+                        for a in args {
                             let c = with_parent(
                                 &variant,
                                 Found::OwnStart,
@@ -599,29 +603,34 @@ fn the_starts_that_change_are_an_exec_in_place_a_launch_job_and_a_parent_not_fou
 }
 
 #[test]
-fn a_selection_on_one_side_of_not_makes_one_pair_of_bounds_and_one_on_both_two() {
-    // Each way of taking a selection on both sides of `not` is a pair of rules to ask; a
-    // selection on one side, outside `not` or under it, needs one pair.
-    let not_found = with_parent(
+fn an_unknown_parent_only_prevents_an_answer_when_the_condition_depends_on_it() {
+    let start = with_parent(
         &start("/bin/x", &["x"], "/bin/zsh"),
         Found::Nothing,
         None,
         None,
     );
-    for (condition, pairs) in [
-        ("sel_a and sel_p", 1),
-        ("sel_a and not sel_p", 1),
-        ("sel_a and not (sel_p or sel_q)", 1),
-        ("sel_a and (sel_p or not sel_p)", 2),
-        ("sel_a and (sel_p or not sel_p) and (sel_q or not sel_q)", 4),
+    for (condition, expected) in [
+        ("sel_a and sel_p", Answer::NotJudged),
+        ("sel_a and not sel_p", Answer::NotJudged),
+        ("sel_a and not (sel_p or sel_q)", Answer::NotJudged),
+        (
+            "sel_a and (sel_p or not sel_p) and (sel_q or not sel_q)",
+            Answer::Match,
+        ),
+        (
+            "sel_a and (sel_p and not sel_p) and (sel_q or not sel_q)",
+            Answer::No,
+        ),
+        (
+            "sel_a and ((sel_p and not sel_q) or (not sel_p and sel_q))",
+            Answer::NotJudged,
+        ),
     ] {
         let rules = sel_a_p_q(condition);
-        rules.judge(&not_found);
-        let built = rules.rules[0].open.bounds[usize::from(PROGRAM) - 1].get();
-        let b = built.unwrap().as_ref().unwrap();
         assert_eq!(
-            (b.lower.len(), b.upper.len()),
-            (pairs, pairs),
+            answer_of(&rules.judge(&start), name(&rules.rules[0])),
+            expected,
             "{condition}"
         );
     }

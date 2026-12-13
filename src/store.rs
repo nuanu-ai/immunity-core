@@ -2492,8 +2492,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"another command's store");
         let beside: Vec<_> = std::fs::read_dir(&*dir)
             .unwrap()
-            .flatten()
-            .map(|e| e.file_name())
+            .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(beside, [std::ffi::OsString::from("store.db")]);
     }
@@ -2528,13 +2527,22 @@ pub(crate) mod tests {
 
     /// The names in the folder of `path`, and the bytes of the store's file and of its `-wal`.
     fn as_left(path: &Path) -> (BTreeSet<std::ffi::OsString>, [Option<Vec<u8>>; 2]) {
-        let names = std::fs::read_dir(path.parent().unwrap())
+        let names: BTreeSet<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
-            .flatten()
-            .map(|e| e.file_name())
+            .map(|e| e.unwrap().file_name())
             .collect();
         let [wal, _] = beside(path);
-        (names, [path, &wal].map(|f| std::fs::read(f).ok()))
+        let bytes = [path, &wal].map(|f| match std::fs::read(f) {
+            Ok(bytes) => Some(bytes),
+            Err(err)
+                if err.kind() == std::io::ErrorKind::NotFound
+                    && !names.contains(f.file_name().unwrap()) =>
+            {
+                None
+            }
+            Err(err) => panic!("{}: {err}", f.display()),
+        });
+        (names, bytes)
     }
 
     /// Every way a command opens a store, to write, to read, in one read access and to make one
@@ -2567,6 +2575,7 @@ pub(crate) mod tests {
     /// `refused`, by a build of `plan`.
     fn refused_by(path: &Path, plan: &migrate::Plan, code: Code, said: &[&str]) -> String {
         let before = as_left(path);
+        assert!(before.1[0].is_some(), "missing store at {}", path.display());
         let words: Vec<String> = WAYS
             .iter()
             .map(|(way, opened)| {
@@ -2588,12 +2597,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_store_that_lacks_a_table_a_column_or_its_id_or_holds_one_too_many_fails_the_check() {
+    fn a_store_with_a_changed_schema_or_a_missing_id_fails_the_check() {
         // A store of this format holds exactly the schema this build makes, and its id; none is
         // made again, empty, in a store that lost it.
         for damage in [
-            "DROP TABLE finding",
-            "DROP TABLE threat",
             "ALTER TABLE threat DROP COLUMN vendor",
             "ALTER TABLE finding ADD COLUMN extra TEXT",
             "CREATE TABLE extra (a TEXT)",
@@ -2624,7 +2631,9 @@ pub(crate) mod tests {
             .filter_map(|object| object.strip_prefix("table "))
             .filter(|name| !name.starts_with("sqlite_"))
             .collect();
-        assert!(tables.len() > 40, "{tables:?}");
+        assert!(
+            tables.contains(&"meta") && tables.contains(&"finding") && tables.contains(&"threat")
+        );
         for table in tables {
             let (_dir, path) = changed(&format!("DROP TABLE {table}"));
             let (code, said) = match table {

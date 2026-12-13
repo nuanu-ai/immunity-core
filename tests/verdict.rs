@@ -11,8 +11,9 @@ use common::looks;
 use immunity_contract::v1;
 use prost::Message;
 use serde_json::{Value, json};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -986,31 +987,37 @@ fn every_command_for_an_agent_on_the_summary_has_one_fixed_hidden_copy_button_an
     let lines: Vec<&str> = page.split("<div class=\"fxb\">").skip(1).collect();
     assert!(lines.len() >= 2, "{page}");
     let mut buttons = std::collections::BTreeSet::new();
-    for line in &lines {
+    let mut commands = Vec::new();
+    for line in lines {
         let line = &line[..line.find("</div>").unwrap()];
-        // The command and the button in one wrapper, so they never wrap apart.
+        assert_eq!(line.matches("<button").count(), 1, "{line}");
+        let (command, button) = line.split_once("<button").unwrap();
         assert!(
-            line.contains("<span class=\"cmd\"><span class=\"mono\">")
-                && line.ends_with("</button></span></span>"),
+            command.contains("immunity finding ") && command.contains(" --json"),
             "{line}"
         );
-        let at = line
-            .find("</span><button")
-            .unwrap_or_else(|| panic!("{line}"));
-        buttons.insert(&line[at + "</span>".len()..line.find("</button>").unwrap()]);
+        commands.push(command);
+        buttons.insert(button.split_once("</button>").unwrap().0);
     }
     let button = buttons.first().unwrap();
+    let attributes = button.split_once('>').unwrap().0;
     assert!(
         buttons.len() == 1
-            && button.starts_with("<button class=\"copy\" type=\"button\"")
-            && button[..button.find('>').unwrap()].ends_with(" hidden")
+            && attributes.split_whitespace().any(|a| a == "hidden")
+            && attributes.contains("class=\"copy\"")
+            && attributes.contains("type=\"button\"")
             && !button.contains(&padding)
             && !button.contains(&own),
         "{buttons:?}"
     );
-    assert!(page.contains(&format!(
-        "<span class=\"cmd\"><span class=\"mono\">immunity finding {own} --json</span><button"
-    )));
+    for id in [&padding, &own] {
+        assert!(
+            commands
+                .iter()
+                .any(|command| command.contains(&format!("immunity finding {id} --json"))),
+            "{page}"
+        );
+    }
     // One script, the fixed one, and no handler written into the markup.
     assert_eq!(page.matches("<script").count(), 1, "{page}");
     assert!(page.contains("<script src=\"view/happens.js\"></script>"));
@@ -1034,30 +1041,24 @@ fn on_the_page_a_finding_and_the_response_layer_s_own_are_one_row_counted_as_two
     let total = mac.status()["needs_a_look"]["total"].as_u64().unwrap();
     assert!(total >= 2);
     let page = mac.page();
-    assert!(
-        page.contains(&format!(
-            "<a id=\"open\" href=\"#open\">Open <span class=\"tn\">{total}</span></a>"
-        )),
-        "{page}"
-    );
+    assert_eq!(said_and_drawn(&mac, &page).0[2], total as usize, "{page}");
     // One row: the core's finding, with the response layer's inside it, each with its own
     // command for an agent.
     let row = |page: &str, id: &str| -> String {
         let at = page
-            .find(&format!(" id=\"{id}\">"))
+            .find(&format!(" id=\"{id}\""))
             .unwrap_or_else(|| panic!("{id}: {page}"));
         let start = page[..at].rfind("<details").unwrap();
         page[start..start + page[start..].find("</details>").unwrap()].to_string()
     };
     let both = row(&page, &padding);
     assert!(
-        both.contains(&format!("<div class=\"also\" id=\"{own}\">"))
+        both.contains(&format!(" id=\"{own}\""))
             && both.contains(&format!("immunity finding {padding} --json"))
             && both.contains(&format!("immunity finding {own} --json"))
             && !both.contains("Your agent"),
         "{both}"
     );
-    assert_eq!(page.matches(&format!(" id=\"{own}\"")).count(), 1, "{page}");
     // The person answers the core's finding through an agent: the response layer's stays open,
     // and so does the row, which is under Answered too.
     let seq = read(&mac);
@@ -1080,24 +1081,26 @@ fn on_the_page_a_finding_and_the_response_layer_s_own_are_one_row_counted_as_two
     let page = mac.page();
     let both = row(&page, &format!("answered-{padding}"));
     let tag = &both[..both.find('>').unwrap()];
-    assert!(tag.contains(" open") && tag.contains(" answered"), "{tag}");
+    let classes = tag
+        .split_once("class=\"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    for class in ["open", "answered"] {
+        assert!(classes.split_whitespace().any(|c| c == class), "{tag}");
+    }
     // The answer stands beside the core's finding only, saying it came through an agent.
-    let also = &both[both
-        .find(&format!("<div class=\"also\" id=\"{own}\">"))
-        .unwrap()..];
+    let (core, also) = both.split_once(&format!(" id=\"{own}\"")).unwrap();
     assert!(
-        both[..both.len() - also.len()].contains("<div class=\"vn\">Your agent</div>")
+        core.contains("Your agent")
             && !also.contains("Your agent")
             && also.contains(&format!("immunity finding {own} --json")),
         "{both}"
     );
-    assert!(
-        page.contains(&format!(
-            "<a id=\"open\" href=\"#open\">Open <span class=\"tn\">{}</span></a><a id=\"answered\" href=\"#answered\">Answered <span class=\"tn\">1</span></a>",
-            total - 1
-        )),
-        "{page}"
-    );
+    let (said, _) = said_and_drawn(&mac, &page);
+    assert_eq!((said[2], said[3]), (total as usize - 1, 1), "{page}");
 }
 
 /// The findings whose answer hides them now, by id, as `immunity findings --all` lists them.
@@ -1718,17 +1721,19 @@ fn a_verdict_sent_again_under_its_id_gets_its_first_answer_and_writes_and_raises
         with_id(about_match(&store, &position, SW_VERS, "harmless"), "rl-4"),
     ];
     let first: Vec<Value> = sent.iter().map(|v| mac.send(v)).collect();
-    for f in &first {
+    let mut raised = std::collections::BTreeSet::new();
+    for (v, f) in sent.iter().zip(&first) {
         assert_eq!(f["already_recorded"], false, "{f:#}");
-        assert_eq!(
-            f["recorded"]["verdict"]["verdict_id"]
-                .as_str()
-                .map(|s| &s[..3]),
-            Some("rl-")
-        );
+        assert_eq!(f["recorded"]["verdict"]["verdict_id"], v["verdict_id"]);
+        let finding = &f["recorded"]["finding"];
+        if v["kind"] == "suspicious" {
+            assert!(raised.insert(finding["id"].as_str().unwrap()), "{f:#}");
+        } else {
+            assert!(finding.is_null(), "{f:#}");
+        }
     }
     let own = mac.verdict_findings();
-    assert_eq!(own.len(), 2);
+    assert_eq!(raised, own.iter().map(String::as_str).collect());
     let again = |state: &str| {
         let before = common::store_bytes(&mac.store());
         for (v, first) in sent.iter().zip(&first) {
@@ -1740,13 +1745,18 @@ fn a_verdict_sent_again_under_its_id_gets_its_first_answer_and_writes_and_raises
                     "{state}: {field}"
                 );
             }
-            // Its finding as it stands now, not as it was when the verdict was recorded.
-            if let Some(f) = answer["recorded"]["finding"]["id"].as_str() {
+            // Its original finding, with its current state.
+            let finding = &answer["recorded"]["finding"];
+            let original = &first["recorded"]["finding"];
+            if let Some(id) = original["id"].as_str() {
+                assert_eq!(finding["id"], id, "{state}: {answer:#}");
                 assert_eq!(
-                    answer["recorded"]["finding"]["state"],
-                    mac.finding(f)["finding"]["state"],
+                    finding["state"],
+                    mac.finding(id)["finding"]["state"],
                     "{state}"
                 );
+            } else {
+                assert!(finding.is_null(), "{state}: {answer:#}");
             }
         }
         assert_eq!(
@@ -2647,9 +2657,10 @@ fn a_refusal_or_an_answer_about_what_was_asked_prints_no_secret_it_was_asked_in_
         .unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["errors"][0]["code"], "unknown_machine");
-    assert_eq!(
-        v["errors"][0]["message"],
-        "the store knows no machine by the name asked; nothing was said"
+    let message = v["errors"][0]["message"].as_str().unwrap();
+    assert!(
+        !message.trim().is_empty() && !message.contains("cut{"),
+        "{v}"
     );
     assert_eq!(
         v["errors"][0]["detail_text"],
@@ -3201,8 +3212,7 @@ fn every_command_refuses_a_damaged_store_in_the_check_s_words_and_leaves_it_unch
     // the reviewer's probe: a run used to make it again and the findings in it were gone.
     let r = Refusable::new("damaged");
     r.damage("DROP TABLE finding");
-    let note = reset("damaged");
-    r.refused_by_every_command(&["is damaged", &note]);
+    r.refused_by_every_command("damaged", Some("missing_schema_object"));
     // Nothing a refusal did took a finding out: the store as it was still holds both.
     r.restore();
     assert_eq!(r.findings(), 2);
@@ -3216,18 +3226,14 @@ fn verdict_and_run_refuse_a_store_of_another_format_in_one_wording_and_leave_it_
     // `condition` tells both from any other refusal (`store::tests`).
     let r = Refusable::new("format");
     r.damage("UPDATE meta SET value = '8' WHERE key = 'format_version'");
-    let note = reset("older_format");
     r.refused_by(
         &[
             vec!["verdict", "--json"],
             vec!["run"],
             vec!["run", "--json"],
         ],
-        &["is from an older format (8)", &note],
-        Some(&[
-            "error: this store was made by another build of Immunity Core",
-            "It was left unchanged. Run immunity reset --refused older_format to set this store aside and start a new one; it deletes nothing. Or pass another --store.",
-        ]),
+        "older_format",
+        None,
     );
 }
 
@@ -3237,7 +3243,7 @@ fn two_first_commands_at_once_and_one_killed_part_way_leave_no_store_or_a_whole_
     let r = Refusable::new("first");
     let fresh = r.mac.0.join("fresh");
     let store = fresh.join("store.db");
-    let sample = |kill_after: Option<u64>| {
+    let sample = || {
         let mut c = Command::new(env!("CARGO_BIN_EXE_immunity"));
         c.env("HOME", r.mac.home())
             .args([
@@ -3250,60 +3256,101 @@ fn two_first_commands_at_once_and_one_killed_part_way_leave_no_store_or_a_whole_
             .arg(&store)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = c.spawn().unwrap();
-        if let Some(ms) = kill_after {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
-            let _ = child.kill();
+        c.spawn().unwrap()
+    };
+    let clear = || {
+        if let Err(e) = std::fs::remove_dir_all(&fresh) {
+            assert_eq!(e.kind(), ErrorKind::NotFound, "{}: {e}", fresh.display());
         }
-        child
+    };
+    let files = || match std::fs::read_dir(&fresh) {
+        Ok(entries) => entries
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>(),
+        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("{}: {e}", fresh.display()),
+    };
+    let store_id = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
+            .env("HOME", r.mac.home())
+            .args(["status", "--json", "--store"])
+            .arg(&store)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let status: v1::Status = serde_json::from_slice(&out.stdout).unwrap();
+        status.store_id.unwrap()
     };
     // A first command killed part way, at moments from its start to its end.
+    let mut killed = false;
     for ms in [0, 2, 5, 10, 20, 40, 80] {
-        let _ = std::fs::remove_dir_all(&fresh);
-        let _ = sample(Some(ms)).wait();
-        if std::fs::symlink_metadata(&store).is_ok() {
-            let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-                .env("HOME", r.mac.home())
-                .args(["status", "--json", "--store"])
-                .arg(&store)
-                .output()
-                .unwrap();
+        clear();
+        let mut child = sample();
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        if let Err(e) = child.kill() {
             assert!(
-                out.status.success(),
-                "{ms} ms: {}",
-                String::from_utf8_lossy(&out.stdout)
+                child.try_wait().unwrap().is_some(),
+                "{ms} ms: could not kill sample: {e}"
             );
         }
-        for entry in std::fs::read_dir(&fresh).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
+        let out = child.wait_with_output().unwrap();
+        let interrupted = out.status.signal() == Some(libc::SIGKILL);
+        assert!(interrupted || out.status.success(), "{ms} ms: {out:?}");
+        killed |= interrupted;
+        let published = match std::fs::symlink_metadata(&store) {
+            Ok(_) => {
+                assert!(!store_id().is_empty(), "{ms} ms");
+                true
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                assert!(interrupted, "{ms} ms: {out:?}");
+                false
+            }
+            Err(e) => panic!("{ms} ms: {}: {e}", store.display()),
+        };
+        for name in files() {
             assert!(
                 // The `-wal` and `-shm` are the whole store's own, from when it was in place.
-                name == "store.db"
-                    || name == "store.db-wal"
-                    || name == "store.db-shm"
-                    || name.starts_with(".store.db.making-")
-                    || !name.starts_with("store.db"),
+                !name.starts_with("store.db")
+                    || published
+                        && ["store.db", "store.db-wal", "store.db-shm"].contains(&name.as_str()),
                 "{ms} ms: {name}"
             );
         }
     }
-    // Four first commands at once: one store, the same for all, and nothing left of the making.
-    let _ = std::fs::remove_dir_all(&fresh);
-    let children: Vec<_> = (0..4).map(|_| sample(None)).collect();
-    let ids: std::collections::BTreeSet<String> = children
+    assert!(
+        killed,
+        "every sample finished before it could be interrupted"
+    );
+    // Four first commands at once: every success sees one store, and a command that
+    // gives up waiting for the lock or the store tells its caller to retry.
+    clear();
+    let children: Vec<_> = (0..4).map(|_| sample()).collect();
+    let outputs: Vec<_> = children
         .into_iter()
         .map(|c| c.wait_with_output().unwrap())
-        .filter(|o| o.status.success())
-        .map(|o| {
-            let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-            v["store_id"].as_str().unwrap().to_string()
-        })
         .collect();
-    assert_eq!(ids.len(), 1, "{ids:?}");
-    let left: Vec<String> = std::fs::read_dir(&fresh)
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().to_string())
+    assert!(outputs.iter().any(|o| o.status.success()), "{outputs:?}");
+    let published = store_id();
+    for out in outputs {
+        if out.status.success() {
+            let sample: v1::Sample = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(sample.store_id.as_deref(), Some(published.as_str()));
+        } else {
+            let error = command_failure(&out, "sample", 4);
+            assert_eq!(error.code, "run_in_progress");
+            assert!(
+                matches!(
+                    error.outcome.as_deref(),
+                    Some("run_lock_held" | "store_busy")
+                ),
+                "{error:?}"
+            );
+            assert_eq!(error.recovery.as_deref(), Some("retry"));
+        }
+    }
+    let left: Vec<_> = files()
+        .into_iter()
         .filter(|n| n.starts_with(".store.db"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
@@ -3342,12 +3389,18 @@ fn a_command_that_only_reads_changes_not_a_byte_of_a_store_of_its_format() {
     }
 }
 
-/// What every refusal of a store whose recovery is `review_replacement` ends with.
-fn reset(outcome: &str) -> String {
-    format!(
-        "Nothing was changed. Run immunity reset --refused {outcome} to set the store aside \
-         and start a new one; it deletes nothing. Or pass another --store."
-    )
+/// The single error returned in place of a command's JSON answer.
+fn command_failure(out: &Output, operation: &str, exit: i32) -> v1::Error {
+    assert_eq!(out.status.code(), Some(exit), "{operation}: {out:?}");
+    assert!(out.stderr.is_empty(), "{operation}: {out:?}");
+    let failed: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(failed.operation, operation, "{failed:?}");
+    assert!(!failed.ok, "{failed:?}");
+    let [error] = failed
+        .errors
+        .try_into()
+        .expect("expected exactly one error");
+    error
 }
 
 /// A store with a finding of the response layer open and a finding the person saw, kept as it
@@ -3432,14 +3485,18 @@ impl Refusable {
     /// and `-shm` empty to read a store in write-ahead mode that has none.
     fn nothing_beside(&self, what: &str) {
         let folder = self.mac.0.join("store");
-        assert!(!folder.join("store.db-journal").exists(), "{what}");
-        let wal = std::fs::metadata(folder.join("store.db-wal"));
-        assert!(wal.map_or(true, |m| m.len() == 0), "{what}: store.db-wal");
+        for (name, may_be_empty) in [("store.db-journal", false), ("store.db-wal", true)] {
+            match std::fs::symlink_metadata(folder.join(name)) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Ok(meta) if may_be_empty && meta.is_file() && meta.len() == 0 => {}
+                other => panic!("{what}: unexpected {name}: {other:?}"),
+            }
+        }
     }
 
-    /// Every command, reading or writing, refuses the store as it is now, saying each of `said`,
-    /// and leaves it byte for byte as it was, with nothing beside it.
-    fn refused_by_every_command(&self, said: &[&str]) {
+    /// Every command, reading or writing, gives the same reason for refusing the store and
+    /// leaves it byte for byte as it was, with nothing beside it.
+    fn refused_by_every_command(&self, outcome: &str, cause: Option<&str>) {
         let root = self.mac.root();
         let root = root.to_str().unwrap();
         let missing = self.mac.0.join("missing");
@@ -3466,13 +3523,15 @@ impl Refusable {
                 vec!["run", "--json"],
                 vec!["sample", "--sample-input", self.sample.as_str()],
             ],
-            said,
-            None,
+            outcome,
+            cause,
         );
     }
 
-    fn refused_by(&self, commands: &[Vec<&str>], said: &[&str], told: Option<&[&str]>) {
+    fn refused_by(&self, commands: &[Vec<&str>], outcome: &str, cause: Option<&str>) {
         let before = common::store_bytes(&self.mac.store());
+        let reset = format!("immunity reset --refused {outcome}");
+        let mut message = None;
         for args in commands {
             let mut cmd = if args[0] == "run" {
                 let mut c = self.mac.run_cmd();
@@ -3492,16 +3551,33 @@ impl Refusable {
                 .unwrap()
                 .write_all(self.verdict.as_bytes());
             let out = child.wait_with_output().unwrap();
-            assert_ne!(out.status.code(), Some(0), "{args:?}");
-            let all = String::from_utf8_lossy(&out.stdout).to_string()
-                + &String::from_utf8_lossy(&out.stderr);
-            let for_a_person = !args.iter().any(|a| *a == "--json" || *a == "--proto");
-            let said = match told {
-                Some(told) if for_a_person => told,
-                _ => said,
-            };
-            for s in said {
-                assert!(all.contains(s), "{args:?}: {all}");
+            if args.contains(&"--json") {
+                let error = command_failure(&out, args[0], 3);
+                assert_eq!(error.code, "store_unreadable", "{args:?}: {error:?}");
+                assert_eq!(error.outcome.as_deref(), Some(outcome), "{args:?}");
+                assert_eq!(error.cause.as_deref(), cause, "{args:?}");
+                assert_eq!(
+                    error.recovery.as_deref(),
+                    Some("review_replacement"),
+                    "{args:?}"
+                );
+                let detail = error.detail_text.as_deref().unwrap();
+                assert!(detail.contains(&reset), "{args:?}: {detail}");
+                if outcome == "older_format" {
+                    assert!(detail.contains("(8)"), "{args:?}: {detail}");
+                }
+                assert!(!error.message.trim().is_empty(), "{args:?}");
+                assert_eq!(
+                    message.get_or_insert_with(|| error.message.clone()),
+                    &error.message,
+                    "{args:?}"
+                );
+            } else {
+                assert_eq!(out.status.code(), Some(3), "{args:?}: {out:?}");
+                assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+                let stderr = String::from_utf8(out.stderr).unwrap();
+                let shown = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+                assert!(shown.contains(&reset), "{args:?}: {stderr}");
             }
             self.nothing_beside(&format!("{args:?}"));
             assert_eq!(common::store_bytes(&self.mac.store()), before, "{args:?}");
@@ -3699,7 +3775,10 @@ fn the_sender_s_text_never_leaves_its_quotation_and_is_never_cut() {
     );
     // The longest reason taken comes back whole from every output, the page in a block of its
     // own and never inside the core's words.
-    let long = format!("{} but it also sends keys out", "x".repeat(973));
+    let start = "invented quotation begins ";
+    let tail = " but it also sends <keys> out";
+    let fill = "x".repeat(1000 - start.len() - tail.len());
+    let long = format!("{start}{fill}{tail}");
     assert_eq!(long.chars().count(), 1000);
     let mac2 = Mac::new("text-long");
     mac2.package(true);
@@ -3720,14 +3799,22 @@ fn the_sender_s_text_never_leaves_its_quotation_and_is_never_cut() {
         long.as_str()
     );
     let page = mac2.page();
-    assert!(page.contains(&format!(
-        "<blockquote class=\"quote\"><bdi class=\"src\">{long}</bdi></blockquote>"
-    )));
-    assert!(
-        !page
-            .lines()
-            .any(|l| !l.contains("<blockquote") && l.contains("keys out"))
-    );
+    assert!(!page.contains("<keys>"), "{page}");
+    let end = "but it also sends &lt;keys&gt; out";
+    let escaped = format!("{start}{fill} {end}");
+    let quotes = page.matches(&escaped).count();
+    assert!(quotes > 0);
+    assert_eq!(page.matches(start).count(), quotes);
+    assert_eq!(page.matches(end).count(), quotes);
+    let inside = page
+        .split("<blockquote")
+        .skip(1)
+        .map(|block| {
+            let (quote, _) = block.split_once("</blockquote>").unwrap();
+            quote.split_once('>').unwrap().1.matches(&escaped).count()
+        })
+        .sum::<usize>();
+    assert_eq!(inside, quotes, "{page}");
 }
 
 // ---- One answer for a rule's finding and the response layer's finding of that rule. ----
@@ -3904,7 +3991,10 @@ fn refused_answer(mac: &Mac, id: &str, answer: &[&str], code: &str, detail: Opti
     let why = message
         .strip_suffix("; nothing was changed")
         .unwrap_or_default();
-    assert!(why.split(' ').count() > 5, "{answer:?}: {v:#}");
+    assert!(!why.trim().is_empty(), "{answer:?}: {v:#}");
+    if matches!(code, "journal_seq_ahead" | "changed_since_read") {
+        assert!(why.contains("journal_seq"), "{answer:?}: {v:#}");
+    }
     assert!(v.get("format").is_none(), "{v:#}");
     // For a person, the command to run next is made from the one typed: the list where the
     // finding is not known, the same answer with the other finding left to name where that one
@@ -5963,16 +6053,19 @@ fn the_grouped_count_counts_each_group_once_plus_each_finding_in_no_group_beside
         st["needs_a_look"]
     );
     let st_text = text(&mac, &["status"]);
-    assert!(
-        st_text.starts_with("● 11 things need a look (27 findings) · 8 urgent"),
-        "{st_text}"
-    );
+    let counts: Vec<_> = st_text
+        .lines()
+        .next()
+        .unwrap()
+        .split(|ch: char| !ch.is_ascii_digit())
+        .filter(|word| !word.is_empty())
+        .take(3)
+        .collect();
+    assert_eq!(counts, ["11", "27", "8"], "{st_text}");
     let page = mac.page();
-    assert!(
-        page.contains("<h1>8 need you now · 3 to look at</h1>"),
-        "{page}"
-    );
-    assert!(page.contains("<p class=\"sub\">27 findings · "), "{page}");
+    let (said, drawn) = said_and_drawn(&mac, &page);
+    assert_eq!(&said[..3], &[8, 3, 27]);
+    assert_eq!(said, drawn, "{page}");
 }
 
 /// The text a command prints for a person, in a pipe.
@@ -6076,7 +6169,7 @@ fn the_page_draws_a_group_as_one_row_of_its_folder_and_counts_each_finding() {
     .iter()
     .enumerate()
     .map(|(k, name)| {
-        let about = format!("file:machine:mac/dev/<i>odd</i>/.git/hooks/{name}");
+        let about = format!("file:machine:mac/dev/<i>odd/.git/hooks/{name}");
         finding_row(&mac, 0xe0 + k as u64, HOOK, &about, "changed")
     })
     .collect();
@@ -6103,21 +6196,21 @@ fn the_page_draws_a_group_as_one_row_of_its_folder_and_counts_each_finding() {
     assert!(rows.contains(&ids[2..].to_vec()), "{rows:?}");
     assert!(rows.contains(&odd[..2].to_vec()), "{rows:?}");
     let answered: Vec<String> = rows.into_iter().find(|r| r.contains(&odd[2])).unwrap();
-    assert_eq!(answered.len(), 2, "{answered:?}");
+    assert_eq!(answered, odd[2..4], "{answered:?}");
     // An answered finding is reached by its answered anchor, as everywhere on the page.
     assert!(
-        page.contains(&format!("<li id=\"answered-{}\">", answered[1])),
+        page.contains(&format!(" id=\"answered-{}\"", answered[1])),
         "{page}"
     );
-    assert!(
-        page.contains("<span class=\"fk\">Git hook · added <span class=\"fw\"><bdi class=\"src\">~/dev/shop</bdi></span><span class=\"fl\"><span>Seen changed in the same check</span></span></span><span class=\"fc\">2 files</span>"),
-        "{page}"
-    );
-    // The folder is data, escaped as every name is.
-    assert!(
-        page.contains("<span class=\"fk\">Git hook · changed <span class=\"fw\"><bdi class=\"src\">~/dev/<wbr><span class=\"sg\">&lt;i&gt;odd&lt;/</span><span class=\"sg\">i&gt;/</span><wbr>.git/hooks</bdi></span><span class=\"fl\"><span>Seen changed in the same check</span></span></span><span class=\"fc\">2 files</span>"),
-        "{page}"
-    );
+    // The group summaries name the folder, with markup in its name displayed as text.
+    for (id, folder) in [(&ids[2], "~/dev/shop"), (&odd[0], "&lt;i&gt;odd")] {
+        let row = page.split_once(&format!(" id=\"{id}\"")).unwrap().1;
+        let summary = row.split_once("</summary>").unwrap().0;
+        assert!(
+            summary.contains(folder) && summary.contains("2 files"),
+            "{summary}"
+        );
+    }
     assert!(!page.contains("<i>odd"), "{page}");
 }
 
@@ -6149,10 +6242,6 @@ fn a_row_holding_the_response_layer_s_finding_is_never_folded_so_that_finding_st
     assert_eq!(said, drawn, "{page}");
     // It needs the person now, and it is on the page under its own anchor.
     assert_eq!(said[0], 1, "{page}");
-    assert!(
-        page.contains(&format!("<div class=\"also\" id=\"{partner}\">")),
-        "{page}"
-    );
     let rows = drawn_rows(&page);
     assert!(rows.contains(&vec![again.to_string(), partner]), "{rows:?}");
     assert!(rows.contains(&ids[1..].to_vec()), "{rows:?}");

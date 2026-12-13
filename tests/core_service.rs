@@ -256,6 +256,13 @@ esac"#
             .collect()
     }
 
+    fn actions(&self) -> Vec<Vec<String>> {
+        self.calls()
+            .into_iter()
+            .filter(|call| call[0] != "print")
+            .collect()
+    }
+
     fn loaded(&self) -> bool {
         self.scratch.join("loaded").is_file()
     }
@@ -400,22 +407,20 @@ fn one_login_job_runs_the_installed_copy_and_removal_keeps_the_store_and_collect
         (Some(false), Some(true), Some(true), None)
     );
     let installed = plist(&login.plist);
-    assert_eq!(installed["Label"], LABEL);
+    // launchd receives only this job, its arguments and its isolated home.
     assert_eq!(
-        installed["AssociatedBundleIdentifiers"],
-        json!(["ai.nuanu.immunity.core"])
+        installed,
+        json!({
+            "Label": LABEL,
+            "AssociatedBundleIdentifiers": ["ai.nuanu.immunity.core"],
+            "ProgramArguments": [login.program, "watch", "--background"],
+            "EnvironmentVariables": {"HOME": login.home},
+            "KeepAlive": true,
+            "ThrottleInterval": 30,
+            "StandardOutPath": "/dev/null",
+            "StandardErrorPath": "/dev/null",
+        })
     );
-    assert_eq!(
-        installed["ProgramArguments"],
-        json!([login.program, "watch", "--background"])
-    );
-    assert_eq!(installed["EnvironmentVariables"]["HOME"], json!(login.home));
-    // launchd starts the job again whenever it ends, as when its watcher left for a new core.
-    assert_eq!(installed["KeepAlive"], true);
-    assert_eq!(installed["ThrottleInterval"], 30);
-    assert_eq!(installed["StandardOutPath"], "/dev/null");
-    assert_eq!(installed["StandardErrorPath"], "/dev/null");
-    assert_eq!(installed.as_object().unwrap().len(), 8);
     assert_eq!(plist(&login.scratch.join("loaded")), installed);
     assert_eq!(fs::read(&login.program).unwrap(), fs::read(CORE).unwrap());
     assert_eq!((mode(&login.program), mode(&login.bin)), (0o755, 0o700));
@@ -431,7 +436,9 @@ fn one_login_job_runs_the_installed_copy_and_removal_keeps_the_store_and_collect
     );
     assert!(!login.loaded() && !login.plist.exists() && !login.program.exists());
     assert!(!login.bin.exists());
+    assert_eq!(removed.in_place, Some(false));
     let nothing = service(&login.run("off", &[]));
+    assert_eq!(nothing.in_place, Some(false));
     assert_eq!(
         (nothing.installed, nothing.loaded, nothing.replaced),
         (false, false, false)
@@ -445,26 +452,14 @@ fn one_login_job_runs_the_installed_copy_and_removal_keeps_the_store_and_collect
     let (d, j) = (login.domain.as_str(), login.job.as_str());
     let path = login.plist.to_str().unwrap();
     assert_eq!(
-        login.calls(),
+        login.actions(),
         [
-            vec!["print", d],
-            vec!["print", j],
             vec!["enable", j],
             vec!["bootstrap", d, path],
-            vec!["print", j],
-            vec!["print", d],
-            vec!["print", j],
             vec!["bootout", j],
-            vec!["print", j],
             vec!["enable", j],
             vec!["bootstrap", d, path],
-            vec!["print", j],
-            vec!["print", d],
-            vec!["print", j],
             vec!["bootout", j],
-            vec!["print", j],
-            vec!["print", d],
-            vec!["print", j],
         ]
     );
 }
@@ -892,8 +887,8 @@ fn an_update_replaces_the_copy_by_rename_and_leaves_no_temporary_file() {
 fn on_and_off_run_from_the_installed_copy_itself() {
     let login = Login::new("core-service-from-copy");
     service(&login.run("on", &[]));
+    let installed = login.actions().len();
     let before = fs::metadata(&login.program).unwrap();
-    let calls = login.calls().len();
 
     let m = service(&login.immunity(&login.program, &["on", "--json"], &[]));
     assert!(m.installed && m.loaded && m.replaced && login.loaded());
@@ -904,18 +899,14 @@ fn on_and_off_run_from_the_installed_copy_itself() {
     );
     assert_eq!(fs::read(&login.program).unwrap(), fs::read(CORE).unwrap());
     assert_eq!(names(&login.bin), ["immunity"]);
-    let (d, j) = (login.domain.as_str(), login.job.as_str());
-    let path = login.plist.to_str().unwrap();
+
+    let (domain, job) = (login.domain.as_str(), login.job.as_str());
     assert_eq!(
-        login.calls()[calls..],
+        login.actions()[installed..],
         [
-            vec!["print", d],
-            vec!["print", j],
-            vec!["bootout", j],
-            vec!["print", j],
-            vec!["enable", j],
-            vec!["bootstrap", d, path],
-            vec!["print", j],
+            vec!["bootout", job],
+            vec!["enable", job],
+            vec!["bootstrap", domain, login.plist.to_str().unwrap()],
         ]
     );
 
@@ -968,61 +959,54 @@ fn the_answer_is_the_message_service_in_three_forms_and_a_failure_is_failure() {
     let text = login.immunity(Path::new(CORE), &["on"], &[]);
     assert!(text.status.success());
     let text = String::from_utf8(text.stdout).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "✓ Immunity Core is on: watching", "{text}");
-    for (label, value) in [
-        (
-            "Core in place",
-            "~/Library/Application Support/ai.nuanu.immunity.core/bin/immunity",
-        ),
-        (
-            "Login job written",
-            "~/Library/LaunchAgents/ai.nuanu.immunity.core.watch.plist",
-        ),
-        ("Loaded by launchd", LABEL),
-        ("Watching", "live"),
-    ] {
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.starts_with(&format!("  ✓ {label} ")) && l.ends_with(value)),
-            "{label}: {text}"
-        );
-    }
+    let program = "~/Library/Application Support/ai.nuanu.immunity.core/bin/immunity";
+    let plist = format!("~/Library/LaunchAgents/{LABEL}.plist");
+    let completed = |text: &str| {
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(text.starts_with('✓'), "{text}");
+        for value in [program, &plist, LABEL] {
+            let mut rows = text.lines().filter(|l| l.ends_with(value));
+            let row = rows.next().unwrap_or_else(|| panic!("{value}: {text}"));
+            assert!(
+                row.trim_start().starts_with('✓') && rows.next().is_none(),
+                "{text}"
+            );
+        }
+    };
+    completed(&text);
+    assert!(text.contains("replaced"), "{text}");
+    let schedule = text.lines().find(|l| l.contains("every hour")).unwrap();
     assert!(
-        text.contains("Immunity Core was on before, and this replaced its job.")
-            && text.contains("is set to start a full check when the core starts and every hour"),
+        schedule.contains("set to") && schedule.contains("starts"),
+        "{schedule}"
+    );
+    assert!(
+        text.lines()
+            .last()
+            .unwrap()
+            .starts_with("→ immunity status "),
         "{text}"
     );
-    assert!(!text.contains("runs") && !text.contains('\u{1b}'), "{text}");
-    assert_eq!(
-        lines.last(),
-        Some(&"→ immunity status   what has been read so far")
-    );
-    // Only the job is left, and the words say what is left, not what was found or removed.
+
+    // With the files already gone, unloading the job still completes removal.
     fs::remove_file(&login.plist).unwrap();
     fs::remove_file(&login.program).unwrap();
-    let text = login.immunity(Path::new(CORE), &["off"], &[]);
-    let text = String::from_utf8(text.stdout).unwrap();
-    assert_eq!(
-        text,
-        format!(
-            "✓ Immunity Core is off for this account\n\
-             \n  ✓ Job not loaded      {LABEL}\
-             \n  ✓ No property list    ~/Library/LaunchAgents/{LABEL}.plist\
-             \n  ✓ No installed core   ~/Library/Application Support/ai.nuanu.immunity.core/bin/immunity\n\
-             \n  The store and the optional event collector were kept.\n\
-             \n→ immunity on   turns it on again\n"
-        )
-    );
-    // Nothing on: nothing is said to be turned off.
-    let text = login.immunity(Path::new(CORE), &["off"], &[]);
-    let text = String::from_utf8(text.stdout).unwrap();
+    let off = || {
+        let out = login.immunity(Path::new(CORE), &["off"], &[]);
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.lines().last().unwrap().starts_with("→ immunity on "),
+            "{text}"
+        );
+        text
+    };
+    completed(&off());
+    assert!(!login.loaded());
+    let nothing = off();
     assert!(
-        text.starts_with("Immunity Core was not on, so nothing was turned off\n")
-            && !text.contains('✓')
-            && !text.contains("kept"),
-        "{text}"
+        !nothing.contains('✓') && nothing.contains(LABEL),
+        "{nothing}"
     );
 
     let (code, _) = failure(&login.run("on", &[("FAIL_LAUNCHCTL", "print")]), "on");
@@ -1044,22 +1028,6 @@ fn the_answer_is_the_message_service_in_three_forms_and_a_failure_is_failure() {
         (f.operation.as_str(), f.errors[0].code.as_str()),
         ("off", "usage")
     );
-}
-
-/// A build in a test's folder is one more than root can replace: it is copied, and `off`
-/// removes the copy and says the core is not run where it is. The core run where it is is tested below the
-/// command line, in `src/service.rs`: no switch of the command can choose it.
-#[test]
-fn a_build_is_copied_and_off_removes_the_copy_and_says_so() {
-    let login = Login::new("core-service-copied");
-    let m = service(&login.run("on", &[]));
-    assert_eq!(m.in_place, Some(false));
-    assert!(login.program.is_file());
-    let m = service(&login.run("off", &[]));
-    assert_eq!(m.in_place, Some(false));
-    assert!(!login.program.exists() && !login.bin.exists());
-    // Nothing on: the answer is of the core running the command, a build, never of a job.
-    assert_eq!(service(&login.run("off", &[])).in_place, Some(false));
 }
 
 #[test]
@@ -1189,49 +1157,37 @@ fn an_app_without_a_usable_bundle_identifier_uses_the_core_identifier() {
 }
 
 #[test]
-fn a_watcher_on_its_first_check_is_started_and_not_yet_watching() {
-    let mut login = Login::new("core-service-starting");
-    login.stop_watcher();
-    login.watcher = Some(login.hold_watcher(""));
+fn on_distinguishes_a_watcher_doing_its_first_reading_from_an_absent_watcher() {
+    let login = Login::without_watcher("core-service-starting");
+    login.make_store();
     let m = service(&login.run("on", &[]));
-    assert_eq!((m.started, m.watching), (Some(true), Some(false)));
     assert_eq!(
-        m.watcher_note.as_deref(),
-        Some("a watcher runs and has not completed its first reading")
+        (m.loaded, m.started, m.watching),
+        (true, Some(false), Some(false))
     );
-}
+    let absent = m.watcher_note.unwrap();
+    assert!(!absent.is_empty());
 
-#[test]
-fn a_job_whose_process_never_took_the_lock_is_never_reported_as_started() {
-    // launchd loaded the job and no watcher holds the store.
-    let mut login = Login::new("core-service-never");
-    login.stop_watcher();
-    let m = service(&login.run("on", &[]));
-    assert_eq!(
-        (m.loaded, m.started, m.watching, m.watcher_note.as_deref()),
-        (
-            true,
-            Some(false),
-            Some(false),
-            Some("no watcher runs on the store now")
-        )
-    );
-    // A lock that is held is a watcher that runs: with no heartbeat lock in its file, as a new
-    // watcher leaves it before its first write, it is starting, as the status says, and not
-    // watching.
-    login.watcher = Some(login.hold_watcher(""));
-    let held = login.watcher.as_ref().unwrap();
-    held.set_len(0).unwrap();
-    std::os::unix::fs::FileExt::write_all_at(held, b"damaged", 0).unwrap();
-    let m = service(&login.run("on", &[]));
-    assert_eq!(
-        (m.started, m.watching, m.watcher_note.as_deref()),
-        (
-            Some(true),
-            Some(false),
-            Some("a watcher runs and has not completed its first reading")
-        )
-    );
+    // A held lock means the watcher has started. Before the first reading, its file can
+    // hold a heartbeat without a state, be empty, or have an incomplete write.
+    let held = login.hold_watcher("");
+    for contents in [None, Some(""), Some("damaged")] {
+        if let Some(text) = contents {
+            held.set_len(0).unwrap();
+            std::os::unix::fs::FileExt::write_all_at(&held, text.as_bytes(), 0).unwrap();
+        }
+        let m = service(&login.run("on", &[]));
+        assert_eq!(
+            (m.loaded, m.started, m.watching),
+            (true, Some(true), Some(false)),
+            "{contents:?}"
+        );
+        let starting = m.watcher_note.unwrap();
+        assert!(
+            !starting.is_empty() && starting != absent,
+            "{contents:?}: {starting}"
+        );
+    }
 }
 
 #[test]

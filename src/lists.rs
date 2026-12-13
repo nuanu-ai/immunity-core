@@ -2029,6 +2029,13 @@ mod tests {
         for screen in screens() {
             for (name, text) in every_text(ODD, &screen) {
                 assert_styles_own(&text, screen.colour, &format!("{name} {screen:?}"));
+                // Very narrow columns can cut the source value or wrap the escape on its own.
+                if name != "replay not installed" && screen.fits().is_none_or(|width| width >= 80) {
+                    assert!(
+                        visible(&text).contains(r"x\u{1b}"),
+                        "{name} {screen:?}: {text}"
+                    );
+                }
                 // The line shaped like Immunity Core's own is written out inside the text it came in,
                 // never at the start of a line.
                 for line in text.lines().map(visible) {
@@ -2607,19 +2614,26 @@ mod tests {
 
     #[test]
     fn what_a_translation_said_names_its_reasons_in_words_and_keeps_the_rest() {
-        assert_eq!(
-            translated("needs_fields process.parent.name; backslash_in_wildcard file.path: x"),
-            "needs fields the events do not give: process.parent.name; has a backslash in a wildcard pattern: file.path: x"
+        let detail =
+            translated("needs_fields process.parent.name; backslash_in_wildcard file.path: x");
+        let (fields, path) = detail.split_once("; ").unwrap();
+        use v1::UnevaluatedReason as Reason;
+        let needs = reason_words(Reason::NeedsFields as i32).0;
+        let escape = reason_words(Reason::BackslashInWildcard as i32).0;
+        assert_ne!(needs, escape);
+        assert!(
+            fields.starts_with(needs) && fields.ends_with("process.parent.name"),
+            "{fields}"
         );
-        assert_eq!(
-            translated("not_eql"),
-            "is not written in EQL, the language translated"
+        assert!(
+            path.starts_with(escape) && path.ends_with("file.path: x"),
+            "{path}"
         );
-        assert_eq!(translated("regex match~(x)"), "regex match~(x)");
-        assert_eq!(
-            translated("Sequence of two events"),
-            "Sequence of two events"
-        );
+        assert!(!detail.contains('_'), "{detail}");
+        let other = translated("not_eql");
+        assert!(!other.contains('_') && other.contains("EQL"), "{other}");
+        let unknown = "regex match~(x); Sequence of two events";
+        assert_eq!(translated(unknown), unknown);
     }
 
     #[test]
@@ -2875,12 +2889,31 @@ mod tests {
     #[test]
     fn the_parents_line_of_matches_is_drawn_only_when_program_starts_were_read() {
         // How the parents of program starts were found says nothing of a reading that read none.
-        let mut m = matches_of("odd");
-        m.evaluated = Some(v1::Evaluated {
-            parents_seen: Some(v1::ParentsSeen::default()),
-            ..Default::default()
-        });
-        let text = matches(&m, false, &Screen::pipe());
-        assert!(!text.contains("  Parents "), "{text}");
+        let shown = |program_starts, parents_seen| {
+            let mut m = matches_of("odd");
+            m.evaluated = Some(v1::Evaluated {
+                program_starts,
+                parents_seen,
+                ..Default::default()
+            });
+            matches(&m, false, &Screen::pipe())
+        };
+        assert_eq!(shown(0, Some(v1::ParentsSeen::default())), shown(0, None));
+
+        let counts = v1::ParentsSeen {
+            own_start: 23,
+            launchd: 31,
+            image_at_fork: 53,
+            not_found: 71,
+        };
+        let with = shown(178, Some(counts));
+        let without = shown(178, None);
+        assert!(
+            with.lines().any(|line| {
+                !without.lines().any(|other| other == line)
+                    && ["23", "31", "53", "71"].iter().all(|n| line.contains(n))
+            }),
+            "{with}"
+        );
     }
 }

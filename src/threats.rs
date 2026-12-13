@@ -667,7 +667,12 @@ mod tests {
             ]
         );
         // A wrong clock is named first, as the likelier cause on a person's Mac.
-        assert!(CERTIFICATE.said.find("clock") < CERTIFICATE.said.find("inspect"));
+        let clock = CERTIFICATE.said.find("clock").expect("check the clock");
+        let inspect = CERTIFICATE
+            .said
+            .find("inspect")
+            .expect("inspect the certificate");
+        assert!(clock < inspect);
     }
 
     fn catalogue(ids: &[serde_json::Value]) -> Vec<u8> {

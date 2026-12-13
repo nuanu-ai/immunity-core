@@ -1082,11 +1082,28 @@ mod tests {
         // command waiting for it, `LOCK_WAIT` at most, is never refused while lines come.
         let (dir, root, store) = scene("evaluator-run-lock");
         let (mut e, _rx) = started(&store, &root);
-        for n in 0..200 {
-            append(
-                &root,
-                &HIGH.replace(r#""seq_num":1"#, &format!(r#""seq_num":{}"#, n + 2)),
+        // Hold the SQLite writer until we see the evaluator take the run lock.
+        // Otherwise every command could finish before the evaluator even starts.
+        let writer = rusqlite::Connection::open(&store).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        append(&root, HIGH);
+        let start = Instant::now();
+        loop {
+            let folder = std::fs::File::open(store::home(&store)).unwrap();
+            match folder.try_lock_shared() {
+                Err(std::fs::TryLockError::WouldBlock) => break,
+                Err(err) => panic!("{err}"),
+                Ok(()) => drop(folder),
+            }
+            assert!(
+                start.elapsed() < TICK * 5,
+                "the evaluator never took the run lock"
             );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(writer);
+        for n in 0..200u32 {
+            append(&root, &with_seq(HIGH, u64::from(n + 2)));
             let wrote = store::write::<_, Box<dyn std::error::Error>>(
                 &store,
                 store::LOCK_WAIT,
@@ -1578,7 +1595,9 @@ mod tests {
         // The evaluator wakes for the end of the group: a match read inside it does not wait for
         // the idle write, a second after the last one.
         let (dir, root, store) = scene("evaluator-group-end");
-        let (mut e, _rx) = started_with_group(&store, &root, Duration::from_millis(200));
+        let group = Duration::from_millis(200);
+        let (mut e, _rx) = started_with_group(&store, &root, group);
+        let before_first = Instant::now();
         append(&root, &with_seq(HIGH, 1));
         let t = Instant::now();
         while match_rows(&store) == 0 {
@@ -1595,6 +1614,12 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+        // The first commit cannot precede the first append. Measuring from
+        // its observation instead could shorten the interval by a poll.
+        assert!(
+            before_first.elapsed() >= group,
+            "second match written too early"
+        );
         e.stop();
         drop(dir);
     }

@@ -1042,27 +1042,31 @@ fn a_place_not_read_then_read_again_unchanged_is_titled_by_the_time_it_was_not_r
         "UPDATE journal SET at = at - 3600 WHERE entry = 'not_read'",
     );
     let id = id_of(&e, "watched.shell-profile");
-    let title = |at: i64| {
-        format!(
-            "At {} Immunity Core could not read a watched shell profile, so it is not known whether it was added, changed or removed.",
-            utc(at)
-        )
-    };
-    let first_at = latest_entry(&e.finding(&id), "not_read", None);
-    let first = title(first_at);
+    let original = e.finding(&id);
+    let first_at = latest_entry(&original, "not_read", None);
+    let first = original["title"].as_str().unwrap();
+    assert!(first.contains(&utc(first_at)), "{first}");
+    assert!(
+        first.contains(original["kind"].as_str().unwrap()),
+        "{first}"
+    );
     step_back_since(&e.store(), first_at + 1, 2);
     e.run();
     let whole = e.finding(&id);
     assert_eq!(whole["title"], first, "{whole:#}");
     assert_eq!(e.shown("watched.shell-profile")["title"], first);
-    assert!(e.text(&id).contains(&first));
-    assert!(!e.text(&id).contains("the last check"));
+    assert!(e.text(&id).contains(first));
     step_back_since(&e.store(), first_at + 1, 2);
     e.run_unreadable(&profile);
     assert_eq!(id_of(&e, "watched.shell-profile"), id);
-    let latest = title(latest_entry(&e.finding(&id), "not_read", None));
-    assert_ne!(latest, first);
-    assert_eq!(e.finding(&id)["title"], latest);
+    let whole = e.finding(&id);
+    let latest = utc(latest_entry(&whole, "not_read", None));
+    assert_ne!(latest, utc(first_at));
+    let title = whole["title"].as_str().unwrap();
+    assert!(
+        title.contains(&latest) && !title.contains(&utc(first_at)),
+        "{title}"
+    );
 }
 
 #[test]
@@ -1097,7 +1101,7 @@ fn a_place_not_read_is_titled_by_its_latest_reading_in_the_journal_s_order_after
     assert!(unread.len() == 2 && unread[1] < unread[0], "{whole:#}");
     let title = whole["title"].as_str().unwrap();
     assert!(
-        title.starts_with(&format!("At {} ", utc(unread[1]))),
+        title.contains(&utc(unread[1])) && !title.contains(&utc(unread[0])),
         "{title}"
     );
 }

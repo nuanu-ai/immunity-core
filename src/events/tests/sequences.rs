@@ -1226,6 +1226,9 @@ fn the_listing_passes_over_a_name_that_leads_to_no_file_and_fails_on_a_file_it_c
 
 #[test]
 fn raising_the_limit_of_open_files_never_lowers_it_and_a_second_raise_changes_nothing() {
+    if !in_file_limit_child() {
+        return;
+    }
     // From where the process stands it never goes down; from one below what the system allows a
     // process it goes up to that, and a second raise leaves it there.
     let limit = || {

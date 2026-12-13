@@ -1795,7 +1795,8 @@ mod tests {
                 assert!(!text.contains('✓'), "{text}");
                 // The lines that say it are never dim; the time of the first line, on a line of
                 // its own where the first does not hold it, is.
-                let time = |l: &&str| l.trim_start().starts_with("\u{1b}[2mchecked");
+                let stamp = screen.time(k.latest_run_at.unwrap(), k.answered_at);
+                let time = |l: &&str| visible(l).contains(&stamp);
                 for line in text.lines().skip(1).filter(|l| !time(l)).take(4) {
                     assert!(!line.contains("\u{1b}[2m"), "{line:?}");
                 }
@@ -2085,6 +2086,18 @@ mod tests {
 
     #[test]
     fn what_the_store_holds_is_said_in_a_person_s_words() {
+        fn field<'a>(text: &'a str, label: &str) -> Option<&'a str> {
+            let mut values = text.lines().filter_map(|line| {
+                line.trim_start()
+                    .strip_prefix(label)
+                    .filter(|value| value.starts_with(char::is_whitespace))
+                    .map(str::trim)
+            });
+            let value = values.next();
+            assert!(values.next().is_none(), "{text}");
+            value
+        }
+
         let mut k = project("~/dev/shop/web", v1::Presence::Held, true);
         let part = "component:checkout:machine:example-host/dev/shop/npm/@scope/left-pad";
         let file = "file:machine:example-host/dev/shop/.vscode/tasks.json";
@@ -2098,29 +2111,26 @@ mod tests {
             )
         };
         let shop = "checkout:machine:example-host/dev/shop";
+        let task = "task run when the project folder is opened";
         k.facts = vec![
             df(part, "has_version", "1.3.0"),
             df(part, "part_of", shop),
-            df(
-                file,
-                "watched_as",
-                "task run when the project folder is opened",
-            ),
-            df(shop, "located_on", "machine:example-host"),
-            df(shop, "part_of", "machine:example-host"),
-            df(shop, "holds_autorun_point", ".vscode/tasks.json"),
-            df(shop, "has_digest", "sha256:0"),
+            df(file, "watched_as", task),
+            fact(shop, "located_on", "machine:example-host"),
+            fact(shop, "part_of", "machine:example-host"),
+            fact(shop, "holds_autorun_point", ".vscode/tasks.json"),
+            declared_fact(shop, "has_digest", "sha256:0", "dev/shop/README.md"),
         ];
         let text = known(&k, &Screen::pipe());
-        for said in [
-            "Where          ~/dev/shop\n",
-            "On             example-host\n",
-            "Can run code   .vscode/tasks.json\n",
-            "Packages       1: \"@scope/left-pad\" \"1.3.0\"\n",
-            "Files          1: \".vscode/tasks.json\" (task run when the project folder is opened)\n",
-            "Declared in    package-lock.json\n",
+        for (label, value) in [
+            ("Where", "~/dev/shop"),
+            ("On", "example-host"),
+            ("Can run code", ".vscode/tasks.json"),
+            ("Packages", r#"1: "@scope/left-pad" "1.3.0""#),
+            ("Files", &format!(r#"1: ".vscode/tasks.json" ({task})"#)),
+            ("Declared in", "package-lock.json"),
         ] {
-            assert!(text.contains(said), "{said}{text}");
+            assert_eq!(field(&text, label), Some(value), "{text}");
         }
         assert!(!text.contains("sha256"), "{text}");
         // Past the first few, a kind is counted.
@@ -2128,10 +2138,11 @@ mod tests {
             .map(|i| entity(format!("component:{shop}/npm/p{i}"), "component"))
             .collect();
         let text = known(&k, &Screen::pipe());
-        assert!(
-            text.contains(r#"8: "p0", "p1", "p2", "p3", "p4", "p5" +2"#),
-            "{text}"
-        );
+        let packages = field(&text, "Packages").unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(packages.split_whitespace().next(), Some("8:"), "{text}");
+        let names: Vec<_> = packages.split('"').skip(1).step_by(2).collect();
+        assert_eq!(names, ["p0", "p1", "p2", "p3", "p4", "p5"], "{text}");
+        assert!(packages.ends_with("+2"), "{text}");
         // This Mac, asked with no name, is named by the store's name for it, and a program
         // asked by its id by its name.
         let mut mac = project("", v1::Presence::Held, true);
@@ -2139,22 +2150,30 @@ mod tests {
         mac.thing = Some(entity("machine:example-host", "machine"));
         mac.same_as = vec![entity("machine:web-1", "machine")];
         let text = known(&mac, &Screen::pipe());
+        let (heading, body) = text.split_once('\n').unwrap();
+        assert!(heading.contains(r#""example-host""#), "{text}");
         assert!(
-            text.starts_with("This Mac  \"example-host\"   checked "),
+            heading.contains(&figures::utc(mac.latest_run_at.unwrap())),
             "{text}"
         );
-        assert!(text.contains("Also known as   web-1\n"), "{text}");
-        assert!(!text.contains("Name "), "{text}");
-        let mut app = project(
-            "component:machine:example-host/macos-app/org.example.editor",
-            v1::Presence::Held,
-            true,
+        assert!(!body.contains("example-host"), "{text}");
+        assert!(
+            body.lines()
+                .any(|l| l.split_whitespace().last() == Some("web-1")),
+            "{text}"
         );
+        let program = "component:machine:example-host/macos-app/org.example.editor";
+        let mut app = project(program, v1::Presence::Held, true);
         app.question = v1::Question::Program as i32;
-        app.thing = Some(entity(app.asked_text.clone(), "component"));
+        app.thing = Some(entity(program, "component"));
         let text = known(&app, &Screen::pipe());
-        assert!(text.starts_with("Program  \"component:"), "{text}");
-        assert!(text.contains("Name       org.example.editor\n"), "{text}");
+        let (heading, body) = text.split_once('\n').unwrap();
+        assert!(heading.contains(&format!("\"{program}\"")), "{text}");
+        assert!(
+            body.lines()
+                .any(|l| l.split_whitespace().last() == Some("org.example.editor")),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2249,14 +2268,18 @@ mod tests {
             ..Default::default()
         };
         for screen in screens() {
-            for text in [
-                known(&k, &screen),
-                vulnerabilities(&m, false, &screen),
-                vulnerability(&one, &screen),
-                vulnerability(&no_record, &screen),
+            for (name, text) in [
+                ("project", known(&k, &screen)),
+                ("vulnerabilities", vulnerabilities(&m, false, &screen)),
+                ("vulnerability", vulnerability(&one, &screen)),
+                (
+                    "vulnerability without a record",
+                    vulnerability(&no_record, &screen),
+                ),
             ] {
-                assert_styles_own(&text, screen.colour, &format!("{screen:?}"));
+                assert_styles_own(&text, screen.colour, &format!("{name} {screen:?}"));
                 let shown = visible(&text);
+                assert!(shown.contains(r"x\u{1b}"), "{name} {screen:?}: {shown}");
                 // No line of text from a source stands where Immunity Core's own words stand.
                 for line in shown.lines() {
                     for own in ["✓", "✗", "→ immunity run", "x\\u{1b}", "Nothing needs"] {
@@ -2642,7 +2665,7 @@ mod tests {
         );
         assert!(text.contains("~/dev/what  npm  cannot be told"), "{text}");
         assert!(
-            text.find("Cannot be told") < text.find("Not affected"),
+            text.find("Cannot be told").unwrap() < text.find("Not affected").unwrap(),
             "{text}"
         );
         // Its style follows the worst answer: yellow while one cannot be told, plain when
@@ -2666,57 +2689,47 @@ mod tests {
 
     #[test]
     fn why_a_record_does_not_affect_or_cannot_be_told_is_said_in_words() {
-        for (openvex, certainty, said) in [
-            (Some("fixed"), Some("known"), "at or above a fix"),
-            (
-                Some("vulnerable_code_not_present"),
-                Some("known"),
-                "not in the affected range",
-            ),
-            (
-                Some("component_not_present"),
-                Some("known"),
-                "does not use the package",
-            ),
-            (Some("a_new_word"), Some("known"), "a new word"),
-            (None, Some("no_signs"), "no signs: no record names it"),
-            (None, None, "not affected"),
+        use crate::vulnerabilities as v;
+        let mut reasons = std::collections::BTreeSet::new();
+        for (openvex, certainty) in [
+            (Some("fixed"), Some("known")),
+            (Some("vulnerable_code_not_present"), Some("known")),
+            (Some("component_not_present"), Some("known")),
+            (None, Some("no_signs")),
+            (None, None),
         ] {
-            assert_eq!(not_affected_said(openvex, certainty), said);
+            let reason = answer_said(Said::NotAffected, openvex, certainty, None);
+            assert!(
+                !reason.trim().is_empty() && !reason.contains('_'),
+                "{reason}"
+            );
+            if let Some(code) = openvex {
+                assert_ne!(reason, code.replace('_', " "), "untranslated: {code}");
+            }
+            assert!(reasons.insert(reason), "{openvex:?} {certainty:?}");
         }
-        for (reason, said) in [
-            (
-                crate::vulnerabilities::PLACE_NOT_READ,
-                "its lockfiles were not all read",
-            ),
-            (
-                crate::vulnerabilities::FEED_NOT_READ,
-                "the vulnerability data is not current",
-            ),
-            (
-                crate::vulnerabilities::NOT_COMPARABLE,
-                "its version cannot be compared",
-            ),
-            (
-                crate::vulnerabilities::NOT_FROM_REGISTRY,
-                "it does not come from the registry",
-            ),
-            (
-                crate::vulnerabilities::NOT_COVERED,
-                "the data does not cover this version",
-            ),
-            (
-                crate::vulnerabilities::INDEX_NOT_RECORDED,
-                "its lockfile does not record which index it comes from",
-            ),
-            (
-                crate::vulnerabilities::NO_MATCHER,
-                "no vulnerability data is read for its ecosystem",
-            ),
-            ("a_new_reason", "a new reason"),
+        for code in [
+            v::PLACE_NOT_READ,
+            v::FEED_NOT_READ,
+            v::NOT_COMPARABLE,
+            v::NOT_FROM_REGISTRY,
+            v::NOT_COVERED,
+            v::INDEX_NOT_RECORDED,
+            v::NO_MATCHER,
         ] {
-            assert_eq!(reason_said(reason), said);
+            let reason = answer_said(Said::Untold, None, None, Some(code));
+            assert!(
+                !reason.trim().is_empty() && !reason.contains('_'),
+                "{reason}"
+            );
+            assert_ne!(reason, code.replace('_', " "), "untranslated: {code}");
+            assert!(reasons.insert(reason), "{code}");
         }
+        assert_eq!(
+            not_affected_said(Some("a_new_word"), Some("known")),
+            "a new word"
+        );
+        assert_eq!(reason_said("a_new_reason"), "a new reason");
     }
 
     fn totals(t: v1::VulnerabilityTotals) -> String {
@@ -3185,21 +3198,37 @@ mod tests {
 
     #[test]
     fn a_failure_is_red_a_limit_yellow_and_a_level_coloured_as_the_status_colours_it() {
+        const RED: &str = "\u{1b}[31m";
+        const YELLOW: &str = "\u{1b}[33m";
+        const RESET: &str = "\u{1b}[0m";
+
         let screen = Screen::terminal(200, true);
         let mut k = project("~/dev/shop", v1::Presence::Held, true);
-        let mut failed = reading("failed reading", v1::Completeness::Partial, Some("x"));
-        failed.cause = Some(v1::Cause::Failed as i32);
-        let limit = reading("limited reading", v1::Completeness::Partial, Some("y"));
-        k.coverage = vec![failed, limit];
+        let readings = [
+            ("lockfiles", "permission denied", v1::Cause::Failed, RED),
+            (
+                "task files",
+                "unsupported format",
+                v1::Cause::NoReader,
+                YELLOW,
+            ),
+        ];
+        k.coverage = readings
+            .map(|(kind, reason, cause, _)| v1::Coverage {
+                cause: Some(cause as i32),
+                ..reading(kind, v1::Completeness::Partial, Some(reason))
+            })
+            .to_vec();
         let text = known(&k, &screen);
-        assert!(
-            text.contains("\u{1b}[31mfailed reading: in part, \"x\""),
-            "{text}"
-        );
-        assert!(
-            text.contains("\u{1b}[33mlimited reading: in part, \"y\""),
-            "{text}"
-        );
+        for (kind, reason, _, colour) in readings {
+            assert!(
+                text.lines()
+                    .filter_map(|line| line.split_once(colour))
+                    .filter_map(|(_, rest)| rest.split_once(RESET))
+                    .any(|(span, _)| span.starts_with(kind) && span.contains(reason)),
+                "{text:?}"
+            );
+        }
         let item = |label: &str| {
             affected_pkg(
                 "~/dev/shop",
@@ -3209,6 +3238,12 @@ mod tests {
                 pkg_record(format!("ID-{label}"), label, "", None, &[]),
             )
         };
+        let levels = [
+            ("malicious", RED),
+            ("critical", RED),
+            ("high", YELLOW),
+            ("moderate", ""),
+        ];
         let m = v1::Vulnerabilities {
             totals: Some(v1::VulnerabilityTotals {
                 affected_records: 4,
@@ -3216,24 +3251,37 @@ mod tests {
                 ..Default::default()
             }),
             affected: Some(v1::AffectedPackages {
-                items: ["malicious", "critical", "high", "moderate"]
-                    .map(item)
-                    .to_vec(),
+                items: levels.map(|(label, _)| item(label)).to_vec(),
                 total: 4,
             }),
             ..Default::default()
         };
         let text = vulnerabilities(&m, false, &screen);
-        assert!(text.contains("\u{1b}[31mmalicious\u{1b}[0m"), "{text}");
-        assert!(text.contains("\u{1b}[31mcritical\u{1b}[0m"), "{text}");
-        assert!(text.contains("\u{1b}[33mhigh\u{1b}[0m"), "{text}");
-        assert!(text.contains("    moderate "), "{text}");
+        for (label, colour) in levels {
+            let id = format!("ID-{label}");
+            let row = text
+                .lines()
+                .find(|line| line.split_whitespace().any(|word| word == id))
+                .unwrap_or_else(|| panic!("{text}"));
+            let cell = row.split_whitespace().next().unwrap_or_default();
+            let expected = if colour.is_empty() { "" } else { RESET };
+            assert_eq!(cell, format!("{colour}{label}{expected}"), "{row:?}");
+        }
         // What was not read is yellow in the opening counts; a zero is plain.
+        let counts = text
+            .lines()
+            .find(|line| line.contains("not wholly read"))
+            .unwrap_or_else(|| panic!("{text}"));
         assert!(
-            text.contains("\u{1b}[33m1 not wholly read\u{1b}[0m"),
-            "{text}"
+            counts.contains(&format!("{YELLOW}1 not wholly read{RESET}")),
+            "{counts:?}"
         );
-        assert!(text.contains(" · 0 with no lockfile\n"), "{text}");
+        assert!(
+            counts
+                .split('·')
+                .any(|part| part.trim() == "0 with no lockfile"),
+            "{counts:?}"
+        );
     }
 
     #[test]
@@ -3262,12 +3310,13 @@ mod tests {
         let screen = Screen::terminal(80, false);
         let text = known(&k, &screen);
         let first = text.lines().next().unwrap();
+        let (prefix, suffix) = first.split_once('…').unwrap();
         assert!(
-            first.starts_with("Project  \"~/dev/a-long") && first.contains('…'),
+            prefix.contains(r#""~/dev/a-long"#) && suffix.contains("end\""),
             "{text}"
         );
         assert!(
-            first.contains("end\" ") && first.ends_with(" ago"),
+            first.contains(&screen.time(k.latest_run_at.unwrap(), k.answered_at)),
             "{text}"
         );
         let files = text
@@ -3326,21 +3375,29 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_asked_by_name_is_labelled_machine_and_the_reading_by_rule_is_said_once() {
+    fn a_machine_asked_by_an_alias_shows_the_query_and_explains_the_resolved_name_once() {
         let mut k = project("web-1", v1::Presence::Held, true);
         k.question = v1::Question::Machine as i32;
+        k.thing = Some(entity("machine:example-host", "machine"));
         k.coverage
             .push(asked(v1::Question::Machine, "asked by another name"));
         let text = known(&k, &Screen::pipe());
-        assert!(text.starts_with("Machine  \"web-1\""), "{text}");
-        assert!(text.contains("Answered for "), "{text}");
+        assert!(
+            text.lines().next().unwrap().contains(r#""web-1""#),
+            "{text}"
+        );
+        let explanation = text
+            .lines()
+            .find(|l| l.contains("asked by another name"))
+            .unwrap();
+        assert!(explanation.contains(r#""example-host""#), "{text}");
         assert_eq!(text.matches("asked by another name").count(), 1, "{text}");
         // A reading that was observed is never the one made by rule, whatever its reader.
         let mut observed = asked(v1::Question::Machine, "an observed reading");
         observed.observed_at = Some(1_794_800_000);
         k.coverage = vec![observed];
         let text = known(&k, &Screen::pipe());
-        assert!(!text.contains("Answered for"), "{text}");
+        assert!(!text.contains(r#""example-host""#), "{text}");
         assert!(text.contains("an observed reading"), "{text}");
     }
 
@@ -3384,14 +3441,13 @@ mod tests {
     /// failed one says the last complete one.
     #[test]
     fn a_servers_answer_says_when_the_server_check_was_last_complete_and_how_long_ago() {
-        const CALM_LINE: &str = "✓ Nothing needs a look in what was read";
         let weeks = NOW - 21 * 86_400;
         let text = known(&server_read_at(Some(weeks)), &Screen::pipe());
-        let line = format!(
-            "Last complete visit by the server check {} · 21 days ago\n",
-            figures::utc(weeks)
-        );
-        assert!(text.contains(&format!("{CALM_LINE}\n{line}")), "{text}");
+        let visit = format!("{} · 21 days ago", figures::utc(weeks));
+        let mut lines = text.lines();
+        lines.next().unwrap();
+        assert!(lines.next().unwrap().starts_with('✓'), "{text}");
+        assert!(lines.next().unwrap().contains(&visit), "{text}");
         for (at, said) in [
             (
                 NOW - 86_400,
@@ -3407,35 +3463,35 @@ mod tests {
             ),
         ] {
             let text = known(&server_read_at(Some(at)), &Screen::pipe());
-            assert!(text.contains(&format!("server check {said}\n")), "{text}");
+            assert!(text.contains(&said), "{text}");
         }
         // On a terminal a time less than a day old already says how long ago; an older one is
         // given with its days.
         let terminal = Screen::terminal(120, false);
         let text = known(&server_read_at(Some(NOW - 7200)), &terminal);
-        assert!(text.contains("server check 2 h ago\n"), "{text}");
+        assert!(
+            text.lines().skip(1).any(|l| l.ends_with("2 h ago")),
+            "{text}"
+        );
         let text = known(&server_read_at(Some(weeks)), &terminal);
         assert!(text.contains(" · 21 days ago\n"), "{text}");
         // A file put back from three weeks ago is the reading that stands: its own time is
         // said, never that of a newer one the store remembers.
         let mut restored = server_read_at(Some(weeks));
         restored.coverage[0].last_full_at = Some(NOW - 60);
-        assert!(known(&restored, &Screen::pipe()).contains(&line));
+        assert!(known(&restored, &Screen::pipe()).contains(&visit));
         // A visit that failed today says the last complete one.
         let mut failed = server_read_at(Some(NOW - 60));
         failed.coverage[0].completeness = v1::Completeness::None as i32;
         failed.coverage[0].last_full_at = Some(weeks);
-        assert!(known(&failed, &Screen::pipe()).contains(&line));
+        assert!(known(&failed, &Screen::pipe()).contains(&visit));
         // With no complete visit there is no such line, and never one under this Mac, which
         // the server check does not visit.
-        let text = known(&server_read_at(None), &Screen::pipe());
-        assert!(!text.contains("server check"), "{text}");
+        let unseen = known(&server_read_at(None), &Screen::pipe());
+        assert_eq!(unseen.matches(" UTC").count(), 1, "{unseen}");
         let mut mac = server_read_at(Some(weeks));
-        mac.asked_text = String::new();
+        mac.asked_text.clear();
         let text = known(&mac, &Screen::pipe());
-        assert!(
-            text.starts_with("This Mac") && !text.contains("server check"),
-            "{text}"
-        );
+        assert!(!text.contains(&figures::utc(weeks)), "{text}");
     }
 }

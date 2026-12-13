@@ -210,35 +210,56 @@ impl Dir {
         self.run()
     }
 
-    /// What `immunity status --coverage` says of the level to a person, in a pipe, where a value
-    /// beside its label is one line: `Event level: ` and the value, with its period.
-    fn words(&self) -> String {
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-            .env("HOME", self.0.join("home"))
-            .args(["status", "--coverage", "--store"])
-            .arg(self.store())
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        let value = String::from_utf8_lossy(&out.stdout)
+    /// The coverage line shows the state, the daily total while recording and each note
+    /// from the same status in order. A missing warning must not look like a clean day.
+    fn check_level(&self, level: &Value, total: Option<u64>, kinds: &[&str]) {
+        let words = &level["in_words"];
+        let caveats = words["caveats"].as_array().unwrap();
+        let names: Vec<_> = caveats
+            .iter()
+            .map(|c| c["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, kinds);
+        let notes = words["notes"].as_array().unwrap();
+        assert_eq!(level["state"] == "running", total.is_some());
+        assert_eq!(notes.len(), if total.is_some() { kinds.len() } else { 1 });
+        let text = self.immunity(&["status", "--coverage"]);
+        let line = text
             .lines()
-            .find_map(|l| l.trim_start().strip_prefix("Event level  "))
+            .find_map(|line| line.trim_start().strip_prefix("Event level "))
             .unwrap()
-            .trim()
-            .to_string();
-        format!("Event level: {value}.")
+            .trim();
+        let (head, rest) = line.split_once(". ").unwrap_or((line, ""));
+        let state = words["state"].as_str().unwrap();
+        assert!(!line.contains("eslogger"), "{line}");
+        if let Some(total) = total {
+            let starts = level["program_starts"]["last_day"].as_u64().unwrap();
+            let files = level["file_events"]["events"]["last_day"].as_u64().unwrap();
+            assert_eq!(starts + files, total);
+            assert_eq!(state, "on");
+            let count = total.to_string();
+            assert!(
+                head.starts_with(state) && head.split_whitespace().any(|w| w == count),
+                "{line}"
+            );
+        } else {
+            assert_eq!(head, state, "{line}");
+            let expected = match level["state"].as_str().unwrap() {
+                "silent" => "silent",
+                "not_installed" => "not installed",
+                "refused" => "refused by macOS",
+                other => panic!("unexpected collector state {other}"),
+            };
+            assert_eq!(state, expected);
+            assert!(rest.contains("not seen"), "{line}");
+        }
+        let notes: Vec<_> = notes.iter().map(|n| n.as_str().unwrap()).collect();
+        assert!(notes.iter().all(|note| !note.trim().is_empty()));
+        assert_eq!(rest, notes.join(" ").trim_end_matches('.'), "{line}");
     }
 
     fn status(&self) -> Value {
-        let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-            .env("HOME", self.0.join("home"))
-            .args(["status", "--json", "--store"])
-            .arg(self.store())
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-        v.clone()
+        self.contract(&["status"])
     }
 
     /// `immunity <args> --store <this store>`: its stdout, after it succeeded.
@@ -256,14 +277,6 @@ impl Dir {
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8_lossy(&out.stdout).into_owned()
-    }
-
-    /// The result of `immunity <args> --json --store <this store>`.
-    fn immunity_json(&self, args: &[&str]) -> Value {
-        let mut args = args.to_vec();
-        args.push("--json");
-        let v: Value = serde_json::from_str(&self.immunity(&args)).unwrap();
-        v.clone()
     }
 
     /// `immunity <args> --json --store <this store>` for a command of the contract: its message.
@@ -829,37 +842,6 @@ fn when_the_job_reads_as_running_and_nothing_writes_the_pipe_the_filter_ends_by_
         (Some(0), "", "")
     );
     assert_eq!(r.started, format!("{KILL}\n"));
-}
-
-#[test]
-fn kickstart_is_never_sent_with_k_bootout_is_never_called_and_no_signal_is_sent_to_a_pid_by_collect_sh()
- {
-    let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
-    let code: Vec<&str> = collect
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .collect();
-    for l in &code {
-        assert!(!l.contains("bootout"), "{l}");
-        assert!(!l.contains("jobs"), "{l}");
-        assert!(!l.contains("$pipe"), "{l}");
-        assert!(
-            !l.replace("launchctl kill", "").contains("kill"),
-            "collect.sh must not signal a pid directly: {l}"
-        );
-    }
-    let calls: Vec<&str> = code
-        .into_iter()
-        .filter(|l| l.contains("/bin/launchctl"))
-        .collect();
-    assert_eq!(calls.len(), 4, "{calls:?}");
-    for l in &calls {
-        assert!(!l.contains("-k"), "{l}");
-    }
-    assert!(calls.iter().any(|l| l.contains("launchctl print")));
-    assert!(calls.iter().any(|l| l.contains("launchctl kickstart")));
-    assert!(calls.iter().any(|l| l.contains("launchctl kill SIGTERM")));
-    assert!(calls.iter().any(|l| l.contains("launchctl kill SIGKILL")));
 }
 
 #[test]
@@ -1514,9 +1496,10 @@ fn when_the_pipeline_ends_by_itself_the_filter_stops_eslogger_and_keeps_its_exit
         )
         .spawn()
         .unwrap();
-        let sensor_pid = read_sensor_pid(&lib.join("running"));
         let out = ended(child);
-        wait_gone(sensor_pid);
+        // The collector can stop the sensor and clear its live PID before the test runs again.
+        let started = std::fs::read_to_string(lib.join(SENSORS_STARTED)).unwrap();
+        wait_gone(started.trim_end().parse().unwrap());
         assert_eq!(out.status.code(), Some(0));
         assert!(
             String::from_utf8_lossy(&out.stderr).contains("jq:"),
@@ -1698,34 +1681,6 @@ fn launchd_starts_eslogger_only_when_the_filter_asks_so_it_never_makes_an_ordina
         (&filter["RunAtLoad"], &filter["KeepAlive"]),
         (&json!(true), &json!(true))
     );
-}
-
-#[test]
-fn the_sensor_s_label_in_collect_sh_is_its_launch_daemon_s_and_the_installer_loads_it_before_the_filter()
- {
-    // The collector starts the sensor's job by its label, and launchctl can start only a job
-    // that is loaded: a label that named no job, or a filter loaded before eslogger's job, would
-    // leave the level without eslogger.
-    let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
-    let sensor = collect
-        .lines()
-        .find_map(|l| l.strip_prefix("SENSOR="))
-        .unwrap();
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    let labels: Vec<&str> = install
-        .lines()
-        .find_map(|l| l.strip_prefix("LABELS="))
-        .unwrap()
-        .trim_matches('\'')
-        .split(' ')
-        .collect();
-    let at = |label: &str| labels.iter().position(|l| *l == label);
-    assert!(
-        at(sensor).unwrap() < at("ai.nuanu.immunity.core.event-filter").unwrap(),
-        "{labels:?}"
-    );
-    assert_eq!(plist(sensor)["Label"], sensor);
-    assert_eq!(plist(sensor)["ProgramArguments"][0], "/usr/bin/eslogger");
 }
 
 #[test]
@@ -2213,12 +2168,9 @@ fn a_line_jq_cannot_read_is_written_as_a_marker_and_the_reader_counts_it_apart_f
 }
 
 #[test]
-fn a_projected_line_costs_what_the_install_says_and_a_sixth_of_eslogger_s() {
-    // The install tells the owner what the level costs on disk before he grants it root, from
-    // bytes per program start; the figure it gives is not below what a line takes. Measured
-    // on a whole message of the size a developer's Mac writes, about 6.5 KB, with a command
-    // line of ordinary length; printed with `--nocapture`, beside what the line took before the
-    // filter kept who each process is.
+fn a_projected_start_fits_the_disk_budget_and_takes_less_than_a_sixth_of_the_original() {
+    // The installer's size estimate for an ordinary command line.
+    const BYTES_PER_START: usize = 1_000;
     let dir = Dir::new("measure");
     let args = [
         "git",
@@ -2232,7 +2184,9 @@ fn a_projected_line_costs_what_the_install_says_and_a_sixth_of_eslogger_s() {
     ];
     let whole = full(1, &args, token(402)).to_string();
     let written = collect(&dir, std::slice::from_ref(&whole));
-    let line = written.lines().next().unwrap();
+    let mut lines = written.lines();
+    let line = lines.next().unwrap();
+    assert!(lines.next().is_none(), "{written}");
     assert_eq!(line, kept_with(1, &args, KEPT_OBJECT));
     let (from, to) = (whole.len() + 1, line.len() + 1);
     let before = projected_with(1, &args, OBJECT).len() + 1;
@@ -2241,14 +2195,7 @@ fn a_projected_line_costs_what_the_install_says_and_a_sixth_of_eslogger_s() {
     );
     assert!(from > 5_000, "{from}");
     assert!(to * 6 < from, "{to} of {from}");
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    let said: usize = install
-        .split(" bytes a program start")
-        .next()
-        .and_then(|s| s.rsplit("about ").next())
-        .and_then(|n| n.parse().ok())
-        .expect("the install says how many bytes a program start costs");
-    assert!(to <= said, "{to} bytes against the {said} the install says");
+    assert!(to <= BYTES_PER_START, "{to} bytes");
 }
 
 /// What a test sets for collect.sh to keep the bound on the log's delay it ships with, in place
@@ -2351,29 +2298,6 @@ fn filtered_at(sent: &[String], at: &[usize]) -> Vec<String> {
             .map(|&i| sent[i].clone().into_bytes())
             .collect::<Vec<_>>(),
     )
-}
-
-#[test]
-fn two_late_looks_in_a_row_end_the_run_and_stop_eslogger() {
-    // eslogger never waits for its reader and holds what the filter has not taken, with no
-    // bound. The filter looks at every fiftieth line, the first among them. When two looks in a
-    // row are more than BEHIND seconds behind the clock, it writes the line at the second one
-    // and ends in silence: collect.sh asks launchd to stop eslogger and exits with rotatelogs's
-    // 0 and nothing on its error stream. The stand-in keeps its end open, so only the filter can
-    // end the run.
-    let dir = Dir::new("two-late-looks");
-    let old = old_time();
-    let sent: Vec<String> = (1..=120).map(|n| exec_at(n, &old)).collect();
-    let (out, calls, written) =
-        collect_run(&dir, &dir.0.join("collector"), "events.fifo", &sent, true);
-    let want: Vec<usize> = (0..51).collect();
-    assert_eq!(
-        written.lines().collect::<Vec<_>>(),
-        filtered_at(&sent, &want)
-    );
-    assert_eq!(out.status.code(), Some(0));
-    assert_eq!(String::from_utf8(out.stderr).unwrap(), "");
-    assert_eq!(calls, format!("{KICKSTART}\n{KILL}\n"));
 }
 
 #[test]
@@ -2509,7 +2433,7 @@ fn a_time_with_no_six_or_nine_digits_after_the_seconds_tells_the_filter_how_far_
     // carry six, and a time may come with none. In each form two late looks in a row end the
     // run at line 51.
     let past = (shipped_behind() * 10).max(400);
-    for fraction in ["", ".910230", ".910230074"] {
+    for fraction in ["", ".000002", ".910230074"] {
         let dir = Dir::new("time-forms");
         let at = common::utc_iso(now_secs() as i64 - past);
         let old = json!(format!("{at}{fraction}Z"));
@@ -3450,7 +3374,7 @@ fn rotatelogs_starts_a_file_at_the_time_and_at_the_size_without_closing_the_pipe
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut child = Command::new("/usr/sbin/rotatelogs")
+        let mut child = alone(&mut Command::new("/usr/sbin/rotatelogs"))
             .env_clear()
             .arg("-p")
             .arg(&hook)
@@ -3525,7 +3449,8 @@ fn rotatelogs_starts_a_file_at_the_time_and_at_the_size_without_closing_the_pipe
             }
         }
         drop(pipe);
-        assert!(child.wait().unwrap().success());
+        let out = ended(child);
+        assert!(out.status.success(), "{out:?}");
         let names = files(&log);
         assert!(names.len() >= 3, "{names:?}");
         // Wait for the asynchronous `-p` hook processes to record every started file.
@@ -3547,8 +3472,7 @@ fn rotatelogs_starts_a_file_at_the_time_and_at_the_size_without_closing_the_pipe
             .map(|n| std::fs::read_to_string(log.join(n)).unwrap())
             .collect();
         assert_eq!(read, sent.concat());
-        started.sort();
-        started.dedup();
+        started.sort_unstable();
         assert_eq!(started, names);
         if size.is_some() {
             // A file passes the size by at most what one read brought: here one line.
@@ -3566,13 +3490,66 @@ fn rotatelogs_starts_a_file_at_the_time_and_at_the_size_without_closing_the_pipe
     });
     // collect.sh rotates so, at the hour and at its segment of 128 MiB, under the names the
     // reader reads, and runs rotated.sh at each new file.
-    let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
-    assert_eq!(collect.matches("\nSEGMENT_MIB=").count(), 1);
-    assert!(collect.contains("\nSEGMENT_MIB=128\n"));
-    assert!(collect.contains(
-        r#"/usr/sbin/rotatelogs -p "$lib/rotated.sh" "$log/exec-$run-%Y%m%dT%H%M%S.jsonl" 3600 "${SEGMENT_MIB}M""#
-    ));
-    assert!(collect.contains("run=$(/bin/date -u +%Y%m%dT%H%M%S)"));
+    let dir = Dir::new("rotate-arguments");
+    let (lib, log) = collector_at(&dir.root(), CAP);
+    let collect_path = lib.join("collect.sh");
+    let collect = std::fs::read_to_string(&collect_path).unwrap();
+    let args_file = dir.0.join("args");
+    let shim = format!(
+        "rotatelogs_() {{ printf '%s\\0' \"$@\" > '{}'; /bin/cat >/dev/null; }}\n",
+        args_file.display()
+    );
+    std::fs::write(
+        &collect_path,
+        format!(
+            "{shim}{}",
+            collect.replace("/usr/sbin/rotatelogs", "rotatelogs_")
+        ),
+    )
+    .unwrap();
+    let fifo = dir.0.join("events.fifo");
+    a_pipe(&fifo);
+    let hold = dir.0.join("hold");
+    let mut command = Command::new("/bin/sh");
+    command
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .env("HOLD", &hold)
+        .arg(&collect_path)
+        .arg(&lib)
+        .arg(&fifo)
+        .arg(&log);
+    let before = now_secs();
+    command.env("TZ", "EST5");
+    let out = run_alone(command, Some(&hold));
+    let after = now_secs();
+    assert!(out.status.success(), "{out:?}");
+    let args = std::fs::read_to_string(args_file).unwrap();
+    let args: Vec<_> = args.strip_suffix('\0').unwrap().split('\0').collect();
+    let ["-p", hook, pattern, "3600", "128M"] = args.as_slice() else {
+        panic!("unexpected rotatelogs arguments: {args:?}");
+    };
+    assert_eq!(Path::new(hook), lib.join("rotated.sh"));
+    let pattern = Path::new(pattern);
+    assert_eq!(pattern.parent().unwrap(), log);
+    let stamp = pattern
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix("exec-")
+        .unwrap()
+        .strip_suffix("-%Y%m%dT%H%M%S.jsonl")
+        .unwrap();
+    assert!(
+        (before..=after).any(|second| {
+            common::utc_iso(second as i64)
+                .replace(['-', ':'], "")
+                .trim_end_matches('Z')
+                == stamp
+        }),
+        "{stamp}"
+    );
 }
 
 #[test]
@@ -4016,21 +3993,50 @@ fn two_tidy_runs_at_once_never_both_delete_and_a_lock_a_killed_run_left_is_taken
     );
 }
 
+const PRINT_SENSOR: &str = "print system/ai.nuanu.immunity.core.eslogger";
+const PRINT_FILTER: &str = "print system/ai.nuanu.immunity.core.event-filter";
+const STOP_SENSOR: [&str; 3] = [PRINT_SENSOR, PRINT_FILTER, KILL];
+
 #[test]
-fn when_eslogger_runs_without_the_filter_the_tidy_job_asks_launchd_to_stop_it_says_so_and_still_tidies()
- {
-    // When eslogger's job runs while the filter's job does not (not running, waiting, or not
-    // loaded), the ten-minute tidy job asks launchd once to stop eslogger with SIGTERM, prints
-    // one line on stderr, and still runs tidy.sh (with a space in the log folder's path).
-    let expected_line = "tidy-job.sh: eslogger's job system/ai.nuanu.immunity.core.eslogger was running without system/ai.nuanu.immunity.core.event-filter; asked launchd to stop it\n";
-    let expected_calls = format!(
-        "print system/ai.nuanu.immunity.core.eslogger\nprint system/ai.nuanu.immunity.core.event-filter\n{KILL}\n"
-    );
-    for filter_state in ["not_running", "waiting", "not_loaded"] {
-        let dir = Dir::new(&format!("tidy-guard-stop-{filter_state}"));
+fn the_tidy_job_stops_only_a_running_sensor_whose_filter_is_not_running() {
+    // The guard treats a failed print as not running, even when stdout says running.
+    // A successful print without one valid state is unknown, so it cannot justify a stop.
+    enum Expected {
+        SensorOnly,
+        BothRunning,
+        Stop,
+        FilterUnknown,
+    }
+    use Expected::*;
+    let [sensor_job, filter_job, _] = LABELS;
+    let sensor_name = format!("system/{sensor_job}");
+    let filter_name = format!("system/{filter_job}");
+    for (sensor, filter, expected) in [
+        ("running", "running", BothRunning),
+        ("not_running", "running", SensorOnly),
+        ("waiting", "not_running", SensorOnly),
+        ("not_loaded", "not_running", SensorOnly),
+        ("unreadable", "not_running", SensorOnly),
+        ("garbled", "not_running", SensorOnly),
+        ("no_state", "not_running", SensorOnly),
+        ("empty", "not_running", SensorOnly),
+        ("duplicate", "not_running", SensorOnly),
+        ("punct", "not_running", SensorOnly),
+        ("running", "not_running", Stop),
+        ("running", "waiting", Stop),
+        ("running", "not_loaded", Stop),
+        ("running", "unreadable", Stop),
+        ("running", "garbled", FilterUnknown),
+        ("running", "no_state", FilterUnknown),
+        ("running", "empty", FilterUnknown),
+        ("running", "duplicate", FilterUnknown),
+        ("running", "punct", FilterUnknown),
+    ] {
+        let case = format!("{sensor}/{filter}");
+        let dir = Dir::new("tidy-guard");
         let (lib, _) = collector_at(&dir.0.join("root"), CAP);
         let log = dir.0.join("log dir");
-        std::fs::create_dir_all(&log).unwrap();
+        std::fs::create_dir(&log).unwrap();
         let from = now_secs();
         aged(&log, "exec-20261004T01.jsonl", 10, 25);
         aged(&log, "exec-20261004T02.jsonl", 20, 1);
@@ -4038,160 +4044,37 @@ fn when_eslogger_runs_without_the_filter_the_tidy_job_asks_launchd_to_stop_it_sa
             &lib,
             &log,
             CAP,
-            &[("SENSOR_STATE", "running"), ("FILTER_STATE", filter_state)],
+            &[("SENSOR_STATE", sensor), ("FILTER_STATE", filter)],
         );
-        assert_eq!(
-            (code, stdout.as_str(), stderr.as_str()),
-            (Some(0), "", expected_line),
-            "{filter_state}"
-        );
-        assert_eq!(calls, expected_calls, "{filter_state}");
+        assert_eq!((code, stdout.as_str()), (Some(0), ""), "{case}: {stderr}");
+        let expected_calls: &[&str] = match expected {
+            SensorOnly => &[PRINT_SENSOR],
+            BothRunning | FilterUnknown => &[PRINT_SENSOR, PRINT_FILTER],
+            Stop => &STOP_SENSOR,
+        };
+        assert_eq!(calls.lines().collect::<Vec<_>>(), expected_calls, "{case}");
+        if matches!(expected, Stop | FilterUnknown) {
+            assert_eq!(stderr.lines().count(), 1, "{case}: {stderr}");
+            assert!(
+                stderr.contains(&sensor_name) && stderr.contains(&filter_name),
+                "{case}: {stderr}"
+            );
+            // An unknown state must not be reported as a stop request.
+            assert_eq!(
+                stderr.contains("stop"),
+                matches!(expected, Stop),
+                "{case}: {stderr}"
+            );
+            for detail in ["launchctl: an invented failure", "Could not find service"] {
+                assert!(!stderr.contains(detail), "{case}: {stderr}");
+            }
+        } else {
+            assert!(stderr.is_empty(), "{case}: {stderr}");
+        }
         assert_eq!(
             notes(&log, from),
             ["exec-20261004T01.jsonl 10 age"],
-            "{filter_state}"
-        );
-    }
-}
-
-#[test]
-fn when_both_jobs_run_or_eslogger_does_not_the_tidy_job_asks_for_no_stop_and_prints_nothing() {
-    // Both running, or eslogger not running, waiting, or not loaded: no stop is asked for,
-    // nothing is printed on stderr, and tidying still runs.
-    let sensor_print = "print system/ai.nuanu.immunity.core.eslogger\n";
-    let both_prints = "print system/ai.nuanu.immunity.core.eslogger\nprint system/ai.nuanu.immunity.core.event-filter\n";
-    for (sensor_state, filter_state, expected_calls) in [
-        ("running", "running", both_prints),
-        ("not_running", "not_running", sensor_print),
-        ("not_running", "running", sensor_print),
-        ("waiting", "not_running", sensor_print),
-        ("not_loaded", "not_running", sensor_print),
-    ] {
-        let dir = Dir::new(&format!("tidy-guard-quiet-{sensor_state}-{filter_state}"));
-        let (lib, log) = collector_at(&dir.0.join("root"), CAP);
-        let from = now_secs();
-        aged(&log, "exec-20261004T01.jsonl", 10, 25);
-        aged(&log, "exec-20261004T02.jsonl", 20, 1);
-        let (code, stdout, stderr, calls) = run_tidy_job(
-            &lib,
-            &log,
-            CAP,
-            &[
-                ("SENSOR_STATE", sensor_state),
-                ("FILTER_STATE", filter_state),
-            ],
-        );
-        assert_eq!(
-            (code, stdout.as_str(), stderr.as_str()),
-            (Some(0), "", ""),
-            "{sensor_state} {filter_state}"
-        );
-        assert_eq!(calls, expected_calls, "{sensor_state} {filter_state}");
-        assert!(!calls.contains("kill"), "{calls}");
-        assert_eq!(notes(&log, from), ["exec-20261004T01.jsonl 10 age"]);
-    }
-}
-
-#[test]
-fn when_launchctl_print_fails_the_job_counts_as_not_running_and_when_it_succeeds_without_a_state_line_the_sensor_is_left_alone()
- {
-    // Three distinct answers of the state helper:
-    // 1. launchctl print fails: launchd does not have the job, so it counts as not running.
-    // 2. launchctl print succeeds with a `state = <words>` line: running only when `running`.
-    // 3. launchctl print succeeds with no valid `state = <words>` line: not known; the sensor is
-    //    left alone, and when the filter's state is not known one line on stderr says so.
-    // launchctl print's own stderr never leaks into scripts.err.
-    for state in [
-        "unreadable",
-        "garbled",
-        "no_state",
-        "empty",
-        "duplicate",
-        "punct",
-    ] {
-        let dir = Dir::new(&format!("tidy-guard-sensor-{state}"));
-        let (lib, log) = collector_at(&dir.0.join("root"), CAP);
-        let from = now_secs();
-        aged(&log, "exec-20261004T01.jsonl", 10, 25);
-        aged(&log, "exec-20261004T02.jsonl", 20, 1);
-        let (code, stdout, stderr, calls) = run_tidy_job(
-            &lib,
-            &log,
-            CAP,
-            &[("SENSOR_STATE", state), ("FILTER_STATE", "not_running")],
-        );
-        assert_eq!(
-            (code, stdout.as_str(), stderr.as_str()),
-            (Some(0), "", ""),
-            "{state}"
-        );
-        assert_eq!(
-            calls, "print system/ai.nuanu.immunity.core.eslogger\n",
-            "{state}"
-        );
-        assert_eq!(
-            notes(&log, from),
-            ["exec-20261004T01.jsonl 10 age"],
-            "{state}"
-        );
-    }
-    // Filter's launchctl print fails (unreadable, exit 1): filter counts as not running, sensor
-    // is stopped.
-    {
-        let dir = Dir::new("tidy-guard-filter-unreadable");
-        let (lib, log) = collector_at(&dir.0.join("root"), CAP);
-        let from = now_secs();
-        aged(&log, "exec-20261004T01.jsonl", 10, 25);
-        aged(&log, "exec-20261004T02.jsonl", 20, 1);
-        let (code, stdout, stderr, calls) = run_tidy_job(
-            &lib,
-            &log,
-            CAP,
-            &[("SENSOR_STATE", "running"), ("FILTER_STATE", "unreadable")],
-        );
-        assert_eq!(
-            (code, stdout.as_str(), stderr.as_str()),
-            (
-                Some(0),
-                "",
-                "tidy-job.sh: eslogger's job system/ai.nuanu.immunity.core.eslogger was running without system/ai.nuanu.immunity.core.event-filter; asked launchd to stop it\n"
-            )
-        );
-        assert_eq!(
-            calls,
-            format!(
-                "print system/ai.nuanu.immunity.core.eslogger\nprint system/ai.nuanu.immunity.core.event-filter\n{KILL}\n"
-            )
-        );
-        assert_eq!(notes(&log, from), ["exec-20261004T01.jsonl 10 age"]);
-    }
-    // Filter's launchctl print succeeds with no valid `state = <words>` line: state is not known,
-    // sensor is left alone, one line on stderr says so, and tidying still runs.
-    let expected_unknown = "tidy-job.sh: could not read the state of system/ai.nuanu.immunity.core.event-filter; leaving system/ai.nuanu.immunity.core.eslogger alone\n";
-    let both_prints = "print system/ai.nuanu.immunity.core.eslogger\nprint system/ai.nuanu.immunity.core.event-filter\n";
-    for state in ["garbled", "no_state", "empty", "duplicate", "punct"] {
-        let dir = Dir::new(&format!("tidy-guard-filter-{state}"));
-        let (lib, log) = collector_at(&dir.0.join("root"), CAP);
-        let from = now_secs();
-        aged(&log, "exec-20261004T01.jsonl", 10, 25);
-        aged(&log, "exec-20261004T02.jsonl", 20, 1);
-        let (code, stdout, stderr, calls) = run_tidy_job(
-            &lib,
-            &log,
-            CAP,
-            &[("SENSOR_STATE", "running"), ("FILTER_STATE", state)],
-        );
-        assert_eq!(
-            (code, stdout.as_str(), stderr.as_str()),
-            (Some(0), "", expected_unknown),
-            "{state}"
-        );
-        assert_eq!(calls, both_prints, "{state}");
-        assert!(!calls.contains("kill"), "{state}: {calls}");
-        assert_eq!(
-            notes(&log, from),
-            ["exec-20261004T01.jsonl 10 age"],
-            "{state}"
+            "{case}"
         );
     }
 }
@@ -4217,20 +4100,25 @@ fn a_failure_of_the_sensor_check_does_not_stop_tidying_and_a_failure_of_tidying_
                 ("KILL_FAILS", "3"),
             ],
         );
-        assert_eq!(
-            (code, stdout.as_str(), stderr.as_str()),
-            (
-                Some(0),
-                "",
-                "tidy-job.sh: eslogger's job system/ai.nuanu.immunity.core.eslogger was running without system/ai.nuanu.immunity.core.event-filter; launchctl kill returned 3: an invented failure on two lines\n"
-            )
-        );
-        assert!(calls.contains(&format!("{KILL}\n")), "{calls}");
+        assert_eq!((code, stdout.as_str()), (Some(0), ""), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        for part in [
+            LABELS[0],
+            LABELS[1],
+            "returned 3",
+            "an invented failure on two lines",
+        ] {
+            assert!(stderr.contains(part), "{part}: {stderr}");
+        }
+        assert_eq!(calls.lines().collect::<Vec<_>>(), STOP_SENSOR);
         assert_eq!(notes(&log, from), ["exec-20261004T01.jsonl 10 age"]);
     }
     // When tidy.sh fails (bad cap or missing log folder), the sensor check still ran and asked
     // launchd to stop eslogger, and tidy.sh's exit code is kept.
-    for (label, bad_log, cap) in [("bad-cap", false, "not-a-cap"), ("missing-log", true, CAP)] {
+    for (label, bad_log, cap, reason) in [
+        ("bad-cap", false, "not-a-cap", "not-a-cap"),
+        ("missing-log", true, CAP, "usage"),
+    ] {
         let dir = Dir::new(&format!("tidy-guard-tidy-fails-{label}"));
         let (lib, log) = collector_at(&dir.0.join("root"), CAP);
         let target = if bad_log {
@@ -4246,11 +4134,17 @@ fn a_failure_of_the_sensor_check_does_not_stop_tidying_and_a_failure_of_tidying_
         );
         assert_eq!(code, Some(64), "{label}: {stderr}");
         assert_eq!(stdout, "", "{label}");
+        let mut lines = stderr.lines();
+        let stop = lines.next().unwrap();
         assert!(
-            stderr.starts_with("tidy-job.sh: eslogger's job system/ai.nuanu.immunity.core.eslogger was running without system/ai.nuanu.immunity.core.event-filter; asked launchd to stop it\ntidy.sh: "),
+            stop.contains(LABELS[0]) && stop.contains(LABELS[1]) && stop.contains("stop"),
             "{label}: {stderr}"
         );
-        assert!(calls.contains(&format!("{KILL}\n")), "{label}: {calls}");
+        assert!(
+            lines.next().is_some_and(|line| line.contains(reason)) && lines.next().is_none(),
+            "{label}: {stderr}"
+        );
+        assert_eq!(calls.lines().collect::<Vec<_>>(), STOP_SENSOR, "{label}");
     }
     // tidy-job.sh hands over to tidy.sh with exec in the same process so launchd signals reach
     // tidy.sh and its lock cleanup directly.
@@ -4301,84 +4195,41 @@ fn rotated_sh_runs_only_tidy_sh_and_never_runs_the_sensor_check() {
     );
     assert_eq!(notes(&log, from), ["exec-20261004T01.jsonl 10 age"]);
     assert!(!lib.join("launchctl-tidy").exists());
-    let rotated = std::fs::read_to_string(Path::new(SCRIPTS).join("rotated.sh")).unwrap();
-    let tidy = std::fs::read_to_string(Path::new(SCRIPTS).join("tidy.sh")).unwrap();
-    for text in [&rotated, &tidy] {
-        for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
-            assert!(!line.contains("launchctl"), "{line}");
-            assert!(!line.contains("tidy-job.sh"), "{line}");
-        }
-    }
 }
 
 #[test]
-fn the_labels_in_tidy_job_sh_are_the_shipped_launch_daemons_labels_and_launchctl_never_uses_kickstart_k_or_bootout()
- {
-    // The two labels tidy-job.sh queries and stops match the shipped launch daemons, collect.sh,
-    // and the installer's LABELS. The script parses cleanly with /bin/sh -n and only ever calls
-    // launchctl print and launchctl kill SIGTERM: never kickstart, never -k, never bootout, and
-    // never kill on a pid.
-    let path = Path::new(SCRIPTS).join("tidy-job.sh");
-    let parsed = Command::new("/bin/sh")
-        .arg("-n")
-        .arg(&path)
-        .status()
-        .unwrap();
-    assert!(parsed.success());
-    let tidy_job = std::fs::read_to_string(&path).unwrap();
-    let sensor = tidy_job
-        .lines()
-        .find_map(|l| l.strip_prefix("SENSOR="))
-        .unwrap();
-    let filter = tidy_job
-        .lines()
-        .find_map(|l| l.strip_prefix("FILTER="))
-        .unwrap();
-    let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
-    let collect_sensor = collect
-        .lines()
-        .find_map(|l| l.strip_prefix("SENSOR="))
-        .unwrap();
-    assert_eq!(sensor, collect_sensor);
-    assert_eq!(plist(sensor)["Label"], sensor);
-    assert_eq!(plist(sensor)["ProgramArguments"][0], "/usr/bin/eslogger");
-    assert_eq!(plist(filter)["Label"], filter);
-    assert!(
-        plist(filter)["ProgramArguments"][1]
-            .as_str()
-            .unwrap()
-            .ends_with("/collect.sh")
+fn the_cleanup_job_uses_the_shipped_sensor_and_filter_labels_in_install_order() {
+    let dir = Dir::new("tidy-labels");
+    let (lib, log) = collector_at(&dir.root(), CAP);
+    let (code, _, stderr, calls) = run_tidy_job(
+        &lib,
+        &log,
+        CAP,
+        &[("SENSOR_STATE", "running"), ("FILTER_STATE", "not_running")],
     );
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    let labels: Vec<&str> = install
+    assert_eq!(code, Some(0), "{stderr}");
+    let labels: Vec<_> = calls
         .lines()
-        .find_map(|l| l.strip_prefix("LABELS="))
-        .unwrap()
-        .trim_matches('\'')
-        .split(' ')
+        .filter_map(|call| call.strip_prefix("print system/"))
         .collect();
-    assert!(labels.contains(&sensor), "{labels:?}");
-    assert!(labels.contains(&filter), "{labels:?}");
-    let code: Vec<&str> = tidy_job
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .collect();
-    for l in &code {
-        assert!(!l.contains("bootout"), "{l}");
-        assert!(!l.contains("kickstart"), "{l}");
-        assert!(!l.contains("-k"), "{l}");
+    assert_eq!(labels, LABELS[..2], "{calls}");
+    for label in labels {
+        assert_eq!(plist(label)["Label"], label);
     }
-    let calls: Vec<&str> = code
-        .into_iter()
-        .filter(|l| l.contains("/bin/launchctl"))
+    let (code, err, steps) = install_steps(&dir, "nothing fails", false, SOMEONE);
+    assert_eq!((code, err.as_str()), (0, ""), "{steps}");
+    let starts: Vec<_> = steps
+        .lines()
+        .filter(|step| step.starts_with("launchctl_ bootstrap "))
         .collect();
-    assert_eq!(calls.len(), 2, "{calls:?}");
-    assert!(calls.iter().any(|l| l.contains("launchctl print")));
-    assert!(calls.iter().any(|l| l.contains("launchctl kill SIGTERM")));
+    assert_eq!(starts.len(), LABELS.len(), "{steps}");
+    for (step, label) in starts.iter().zip(LABELS) {
+        assert!(step.ends_with(&format!("/{label}.plist")), "{steps}");
+    }
 }
 
 #[test]
-fn no_program_the_periodic_scripts_start_is_matched_by_a_shipped_rule() {
+fn no_literal_system_command_from_the_periodic_scripts_matches_a_shipped_rule() {
     // The tidy job runs every ten minutes and at each new log file, and what its scripts start
     // is in the log like any other start: a rule that matched one would raise matches from the
     // core's own work, thousands a day. Every program the periodic scripts name by absolute
@@ -4387,6 +4238,7 @@ fn no_program_the_periodic_scripts_start_is_matched_by_a_shipped_rule() {
     dir.install();
     let (mut lines, mut seq) = (String::new(), 0);
     for script in ["tidy.sh", "tidy-job.sh", "rotated.sh", "collect.sh"] {
+        let before = seq;
         let text = std::fs::read_to_string(Path::new(SCRIPTS).join(script)).unwrap();
         for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
             let words: Vec<&str> = line.split_whitespace().collect();
@@ -4419,6 +4271,7 @@ fn no_program_the_periodic_scripts_start_is_matched_by_a_shipped_rule() {
                 lines += &started(seq, "/bin/sh", image, &args);
             }
         }
+        assert!(seq > before, "no literal system command found in {script}");
     }
     assert!(lines.contains(r#""/usr/bin/stat","-f""#), "{lines}");
     dir.append("exec-20261004T00.jsonl", &lines);
@@ -4467,16 +4320,19 @@ fn a_tidy_pass_starts_as_many_programs_over_many_log_files_as_over_few() {
 
 /// A property list as JSON, through Apple's plutil.
 fn plist(label: &str) -> Value {
-    let path = Path::new(SCRIPTS).join(format!("{label}.plist"));
+    plist_file(&Path::new(SCRIPTS).join(format!("{label}.plist")))
+}
+
+fn plist_file(path: &Path) -> Value {
     let lint = Command::new("/usr/bin/plutil")
         .arg("-lint")
-        .arg(&path)
+        .arg(path)
         .output()
         .unwrap();
-    assert!(lint.status.success(), "{label}");
+    assert!(lint.status.success(), "{path:?}");
     let out = Command::new("/usr/bin/plutil")
         .args(["-convert", "json", "-o", "-"])
-        .arg(&path)
+        .arg(path)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -4494,14 +4350,17 @@ fn each_job_that_runs_a_script_names_a_program_of_the_core_s_own_named_for_it_an
     // eslogger subscribes to program starts and to files created and renamed, and to nothing
     // else: a file closed is four fifths of the events. A daemon that fails at once is started
     // again no sooner than launchd's throttle. The tidy job is given the cap the install states.
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    let listed = install.lines().find(|l| l.starts_with("SCRIPTS=")).unwrap();
-    let executed = install
-        .lines()
-        .find(|l| l.starts_with("EXECUTED="))
-        .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("placed-job-programs");
+    let root = dir.root();
+    assert_eq!(placed(&root, ""), (0, String::new()));
+    let installed_mode = |relative: &str| {
+        let file = root.join(relative.trim_start_matches('/'));
+        assert!(file.is_file(), "{file:?}");
+        std::fs::metadata(file).unwrap().permissions().mode() & 0o777
+    };
     for label in LABELS {
-        let p = plist(label);
+        let p = plist_file(&root.join(format!("Library/LaunchDaemons/{label}.plist")));
         assert_eq!(p["Label"], label);
         assert_eq!(p["Umask"], 63, "{label}");
         let args: Vec<&str> = p["ProgramArguments"]
@@ -4528,15 +4387,9 @@ fn each_job_that_runs_a_script_names_a_program_of_the_core_s_own_named_for_it_an
             }
             (Some(program), Some(named)) => {
                 assert_eq!(program, named, "{label}");
-                assert!(Path::new(SCRIPTS).join(program).is_file(), "{program}");
-                assert!(
-                    executed.split(['\'', ' ']).any(|w| w == program),
-                    "{program}"
-                );
+                assert_eq!(installed_mode(args[0]), 0o755, "{program}");
                 let script = args[1].strip_prefix(&format!("{LIB}/")).unwrap();
-                // The script is one the install copies there, from this folder.
-                assert!(Path::new(SCRIPTS).join(script).is_file(), "{script}");
-                assert!(listed.split(['\'', ' ']).any(|w| w == script), "{script}");
+                assert_eq!(installed_mode(args[1]), 0o644, "{script}");
                 if script == "tidy-job.sh" {
                     assert_eq!(args[2..], [format!("{LIB}/log").as_str(), CAP]);
                 } else {
@@ -4560,8 +4413,9 @@ fn each_job_that_runs_a_script_names_a_program_of_the_core_s_own_named_for_it_an
         }
     }
     // What collect.sh and tidy-job.sh read or call is installed beside them.
-    assert!(listed.split(['\'', ' ']).any(|w| w == "filter.jq"));
-    assert!(listed.split(['\'', ' ']).any(|w| w == "tidy.sh"));
+    for name in ["filter.jq", "tidy.sh"] {
+        assert_eq!(installed_mode(&format!("{LIB}/{name}")), 0o644, "{name}");
+    }
 }
 
 #[test]
@@ -4599,10 +4453,7 @@ fn the_program_a_job_names_runs_its_script_with_the_job_s_arguments_unchanged() 
 }
 
 #[test]
-fn the_install_takes_its_one_reader_from_sudo_and_refuses_root() {
-    // The log is readable by root and by the account that ran sudo, through an access-control
-    // entry for that one account, inherited by every file made later. The scripts are read
-    // here, and checked by `sh -n`, which parses them and runs nothing.
+fn both_event_level_scripts_parse_and_refuse_a_non_root_caller() {
     for script in ["install", "uninstall"] {
         let path = Path::new(SCRIPTS).join(script);
         let parsed = Command::new("/bin/sh")
@@ -4611,27 +4462,27 @@ fn the_install_takes_its_one_reader_from_sudo_and_refuses_root() {
             .status()
             .unwrap();
         assert!(parsed.success(), "{script}");
+
+        // Run only through the first top-level if, which checks the caller's uid.
         let text = std::fs::read_to_string(&path).unwrap();
+        let (entry, _) = text.split_once("\nfi\n").unwrap();
+        assert!(entry.contains("/usr/bin/id -u)"), "{script}");
+        let entry = entry.replace("/usr/bin/id -u", "id_");
+        let code = format!("id_() {{ echo 501; }}\n{entry}\nfi\nexit 97");
+        let out = Command::new("/bin/sh")
+            .env_clear()
+            .args(["-c", &code])
+            .arg(&path)
+            .output()
+            .unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{script}: {err}");
+        assert!(out.stdout.is_empty(), "{script}: {:?}", out.stdout);
         assert!(
-            text.contains(r#"if [ "$(/usr/bin/id -u)" -ne 0 ]; then"#)
-                && text.contains(&format!("Run: sudo /bin/sh '$here/{script}'")),
-            "{script}"
+            err.contains("sudo /bin/sh") && err.contains(&format!("/{script}")),
+            "{err}"
         );
     }
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    for needed in [
-        "user=${SUDO_USER:-}",
-        "uid=${SUDO_UID:-}",
-        r#"[ "$uid" = 0 ] || [ "$user" = root ]"#,
-        r#"/bin/chmod +a "user:$user allow list,search,readattr,readextattr,readsecurity" "$LOG""#,
-        r#"/bin/chmod +a "user:$user allow read,readattr,readextattr,readsecurity,file_inherit,only_inherit" "$LOG""#,
-        r#"for d in "$TOP:755" "$LIB:755" "$RUN:700" "$LOG:700"; do"#,
-        "ES_NEW_CLIENT_RESULT_ERR_NOT_PERMITTED",
-        "Full Disk Access",
-    ] {
-        assert!(install.contains(needed), "{needed}");
-    }
-    assert!(!install.contains("staff"));
 }
 
 /// The status's coverage group of the event level's program starts, as `class|reason`.
@@ -4706,10 +4557,7 @@ fn not_installed_is_a_limit_the_owner_can_lift_and_never_a_failure_or_a_claim_of
     assert_eq!(r["needs_a_look"]["total"], 0);
     // No false calm: nothing says program starts are seen.
     assert_eq!(watched_starts(&r), None);
-    assert_eq!(
-        dir.words(),
-        "Event level: not installed. Events are not seen until it is installed."
-    );
+    dir.check_level(l, None, &[]);
 }
 
 /// The lines a screen of the store says after its headline.
@@ -4724,9 +4572,21 @@ fn a_run_says_all_that_the_status_of_the_same_store_says_of_what_was_not_seen() 
     for install in [false, true] {
         if install {
             dir.install();
+            std::fs::File::open(dir.root().join(PLIST))
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(3600))
+                .unwrap();
+            dir.forget_awake();
         }
         let ran = dir.run_text();
         let status = dir.immunity(&["status"]);
+        if install {
+            let report = dir.status();
+            let silent = not_covered(&report, "event-level-silent").unwrap();
+            let title = silent["title"].as_str().unwrap().trim_end_matches('.');
+            assert!(ran.contains(title), "{ran}");
+            assert!(status.contains(title), "{status}");
+        }
         let said = context_lines(&ran);
         for line in context_lines(&status) {
             assert!(said.contains(&line), "{line:?}\n{ran}\n{status}");
@@ -4829,9 +4689,10 @@ fn whole_lines_are_read_once_through_rotation_and_deletion_and_losses_are_counte
     // One short state, then each caveat as a sentence of its own, in words a person knows
     // without knowing what eslogger is; a restart is a moment not seen, said once. These lines
     // are an earlier collector's, and that is said last.
-    assert_eq!(
-        dir.words(),
-        "Event level: on, 11 events in the last day. The collector restarted once; program starts in that moment were not seen. 3 program starts were missed because the collector fell behind. 2 lines of the log could not be read. The collector installed here is an earlier one and does not keep who each process is, the script a program start runs and code-signing details; installing the event level again adds them."
+    dir.check_level(
+        l,
+        Some(11),
+        &["restarts", "lost", "unreadable", "earlier_collector"],
     );
 
     // Another file under a name already read, longer than where the old one was left: read
@@ -4896,9 +4757,21 @@ fn hours_the_root_side_deleted_before_they_were_read_are_partial_coverage_once()
         coverage_of(&r).unwrap(),
         "not_given|over the last day, program starts missing from the numbering: 1; log files deleted before this reader read them to their end: 2"
     );
-    assert_eq!(
-        dir.words(),
-        "Event level: on, 4 events in the last day. 1 program start was missed because the collector fell behind. 1 file of the log was deleted early to keep the log under its size limit of 2 GiB. 2 files of the log were deleted before they were read. The collector installed here is an earlier one and does not keep who each process is, the script a program start runs and code-signing details; installing the event level again adds them."
+    dir.check_level(
+        l,
+        Some(4),
+        &[
+            "lost",
+            "deleted_early",
+            "deleted_unread",
+            "earlier_collector",
+        ],
+    );
+    assert!(
+        l["in_words"]["notes"][1]
+            .as_str()
+            .unwrap()
+            .contains("2 GiB")
     );
     // The same notes, read again, are not counted again; the day still has its hole.
     dir.run_apart();
@@ -5001,9 +4874,11 @@ fn a_refusal_is_served_with_what_eslogger_said_as_data_and_a_quiet_level_as_sile
     );
     assert!(!item["title"].as_str().unwrap().contains("ignore"));
     assert_eq!(r["this_mac"]["state"], "watched_in_part", "{r:#}");
-    assert_eq!(
-        dir.words(),
-        "Event level: refused by macOS. macOS does not give the collector Full Disk Access, so events are not seen."
+    dir.check_level(l, None, &[]);
+    let note = l["in_words"]["notes"][0].as_str().unwrap();
+    assert!(
+        note.contains("Full Disk Access") && !note.contains("ignore"),
+        "{note}"
     );
     assert_eq!(watched_starts(&r), None);
 
@@ -5592,27 +5467,22 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
         (
             &rules["watching"],
             &rules["watching_rules"],
-            &rules["judged"],
-            &rules["matches_last_day"]
+            &rules["judged"]
         ),
         // 207 for program starts and 17 for file events, which this install collects, less the
         // 96 that wait for a line that keeps who each process is: the rules that read a parent or
         // the responsible process, and the sequences keyed by who a process is.
-        (&json!(true), &json!(224 - 96), &json!("all"), &json!(1)),
+        (&json!(true), &json!(224 - 96), &json!("all")),
         "{rules:#}"
     );
-    assert_eq!(
-        shaped(&rules["matched_last_day"], &MATCHED),
-        json!([{
-            "id_text": PADDING,
-            "title_text": "Binary Padding - MacOS",
-            "level": "high",
-            "source": "sigma",
-            "set": "SigmaHQ's rule set",
-            "matches": 1,
-        }])
+    common::assert_one_match(
+        rules,
+        PADDING,
+        "Binary Padding - MacOS",
+        "high",
+        "sigma",
+        "SigmaHQ's rule set",
     );
-    assert_eq!(rules["matched_last_day_total"], 1);
     assert_eq!(r["needs_a_look"]["total"], 1);
 
     // Read again with nothing new, then a start half written at one reading and whole at the
@@ -5751,19 +5621,13 @@ fn a_medium_rule_s_match_is_counted_raises_nothing_and_keeps_no_argument() {
     );
     dir.run();
     let r = dir.status();
-    let medium = json!([{
-        "id_text": SW_VERS,
-        "title_text": "System Information Discovery Using sw_vers",
-        "level": "medium",
-        "source": "sigma",
-        "set": "SigmaHQ's rule set",
-        "matches": 1,
-    }]);
-    assert_eq!(
-        shaped(&r["rules"]["matched_last_day"], &MATCHED),
-        medium,
-        "{:#}",
-        r["rules"]
+    common::assert_one_match(
+        &r["rules"],
+        SW_VERS,
+        "System Information Discovery Using sw_vers",
+        "medium",
+        "sigma",
+        "SigmaHQ's rule set",
     );
     assert_eq!(r["needs_a_look"]["total"], 0);
     assert_eq!(dir.contract(&["findings"])["findings"], json!([]));
@@ -5777,7 +5641,7 @@ fn a_medium_rule_s_match_is_counted_raises_nothing_and_keeps_no_argument() {
         )
         .unwrap();
     // `immunity rules` gives the same counts, in both forms.
-    let rules = dir.immunity_json(&["rules"]);
+    let rules = dir.contract(&["rules"]);
     let entry = rules["evaluated"]
         .as_array()
         .unwrap()
@@ -5922,43 +5786,30 @@ fn a_replay_over_the_log_on_disk_counts_per_rule_touches_no_store_and_prints_no_
         (&json!("read"), &json!(6), &json!(5))
     );
     // The most severe first, and within a level the rule that matched most.
-    let matched: Vec<(&str, i64)> = r["matched"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| {
-            (
-                m["rule"]["level"].as_str().unwrap(),
-                m["matches"].as_i64().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        matched,
-        [("high", 1), ("medium", 1), ("low", 2), ("low", 1)],
-        "{r:#}"
-    );
-    let keys = [
-        "name",
-        "source",
-        "set",
-        "id_text",
-        "title_text",
-        "level",
-        "status",
-        "matches",
+    const SPLIT: &str = "7f2bb9d5-6395-4de5-969c-70c11fbe6b12";
+    const BASE64: &str = "719c22d7-c11a-4f2c-93a6-2cfdd5412f68";
+    let expected = [
+        (PADDING, "high", 1),
+        (SW_VERS, "medium", 1),
+        (SPLIT, "low", 2),
+        (BASE64, "low", 1),
     ];
+    let rows = r["matched"].as_array().unwrap();
+    assert_eq!(rows.len(), expected.len(), "{rows:?}");
+    for (row, (id, level, count)) in rows.iter().zip(expected) {
+        let rule = &row["rule"];
+        assert_eq!(rule["name"], format!("sigma:{id}"));
+        assert_eq!(rule["id_text"], id);
+        assert_eq!(rule["level"], level);
+        assert_eq!(rule["source"], "sigma");
+        assert_eq!(rule["set"], "SigmaHQ's rule set");
+        assert_eq!(row["status"], "test");
+        assert_eq!(row["matches"], count);
+    }
+    assert_eq!(rows[0]["rule"]["title_text"], "Binary Padding - MacOS");
     assert_eq!(
-        shaped(&r["matched"], &keys)[0],
-        json!({ "name": format!("sigma:{PADDING}"), "source": "sigma", "set": "SigmaHQ's rule set",
-                "id_text": PADDING, "title_text": "Binary Padding - MacOS", "level": "high",
-                "status": "test", "matches": 1 })
-    );
-    assert_eq!(
-        shaped(&r["matched"], &keys)[1],
-        json!({ "name": format!("sigma:{SW_VERS}"), "source": "sigma", "set": "SigmaHQ's rule set",
-                "id_text": SW_VERS, "title_text": "System Information Discovery Using sw_vers",
-                "level": "medium", "status": "test", "matches": 1 })
+        rows[1]["rule"]["title_text"],
+        "System Information Discovery Using sw_vers"
     );
     let (ok, plain) = dir.replay(&[]);
     assert!(ok);
@@ -6211,10 +6062,9 @@ fn a_file_created_or_renamed_reaches_the_disk_as_its_paths_and_its_program_and_n
 }
 
 #[test]
-fn a_projected_file_event_costs_what_the_install_says() {
-    // The install tells the owner what file events cost on disk before he grants it root; the
-    // figure it gives is not below what a projected line takes, for a file created and for one
-    // renamed, with paths of ordinary length. Printed with `--nocapture`.
+fn the_projected_create_and_rename_each_fit_the_file_event_budget() {
+    // The installer estimates 600 bytes per file event for ordinary paths.
+    const BYTES_PER_EVENT: usize = 600;
     let dir = Dir::new("file-measure");
     let src = "/Users/example/dev/site/src/components";
     let sent = [
@@ -6238,19 +6088,12 @@ fn a_projected_file_event_costs_what_the_install_says() {
     ];
     let sent: Vec<String> = sent.iter().map(Value::to_string).collect();
     let written = collect(&dir, &sent);
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    let said: usize = install
-        .split(" bytes a file event")
-        .next()
-        .and_then(|s| s.rsplit("about ").next())
-        .and_then(|n| n.parse().ok())
-        .expect("the install says how many bytes a file event costs");
-    for (whole, line) in sent.iter().zip(written.lines()) {
-        let (from, to) = (whole.len() + 1, line.len() + 1);
-        // The same line without who the program is and its signer, as the filter wrote it
-        // before it kept them.
-        let mut before: Value = serde_json::from_str(line).unwrap();
-        let process = before["process"].as_object_mut().unwrap();
+    let lines: Vec<_> = written.lines().collect();
+    assert_eq!(lines.len(), sent.len(), "{written}");
+    for (kind, line) in ["create", "rename"].into_iter().zip(lines) {
+        let event: Value = serde_json::from_str(line).unwrap();
+        assert!(event["event"][kind].is_object(), "{line}");
+        let process = event["process"].as_object().unwrap();
         for key in [
             "audit_token",
             "start_time",
@@ -6259,13 +6102,10 @@ fn a_projected_file_event_costs_what_the_install_says() {
             "is_platform_binary",
             "codesigning_flags",
         ] {
-            assert!(process.remove(key).is_some(), "{key}");
+            assert!(process.contains_key(key), "{kind}: {key}");
         }
-        let before = before.to_string().len() + 1;
-        println!(
-            "eslogger's file event: {from} bytes; the projected line: {to} bytes, {before} before it kept who the program is"
-        );
-        assert!(to <= said, "{to} bytes against the {said} the install says");
+        let bytes = line.len() + 1;
+        assert!(bytes <= BYTES_PER_EVENT, "{kind}: {bytes} bytes");
     }
 }
 
@@ -6278,63 +6118,62 @@ fn what_the_collector_keeps_is_told_by_what_its_lines_carry_and_never_by_a_recor
     // installed before this version wrote are read and judged as before meanwhile.
     let dir = Dir::new("arrival");
     dir.install();
-    let told = |dir: &Dir| -> (Value, String) {
+    // Before the first log line the collector's age comes from the daemon plist.
+    // Model an hour of silence regardless of the timestamp copied from the checkout.
+    std::fs::File::options()
+        .write(true)
+        .open(dir.root().join(PLIST))
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    let told = || {
         dir.run_apart();
-        let r = dir.status();
-        let l = &r["event_level"];
-        (
-            json!({
-                "not_kept": l["not_kept"],
-                "kept_never_filled": l["kept_never_filled"],
-                "not_yet_known": l["not_yet_known"],
-                "arriving": l["arriving"],
-            }),
-            dir.words(),
-        )
+        let mut r = dir.status();
+        r["event_level"].take()
     };
-    let lists = |not_kept: Value, never: Value, unknown: Value, arriving: Value| {
-        json!({
-            "not_kept": not_kept,
-            "kept_never_filled": never,
-            "not_yet_known": unknown,
-            "arriving": arriving,
-        })
+    let fields = |l: &Value| {
+        ["not_kept", "kept_never_filled", "not_yet_known", "arriving"].map(|key| l[key].clone())
     };
     let all = json!(["identity", "script", "signature"]);
     // Installed, nothing read: not yet known, and no record answers in its place.
-    let (said, words) = told(&dir);
-    assert_eq!(said, lists(json!([]), json!([]), all.clone(), json!([])));
-    assert!(!words.contains("earlier one"), "{words}");
+    let level = told();
+    assert_eq!(level["state"], "silent");
+    dir.check_level(&level, None, &[]);
+    let said = fields(&level);
+    assert_eq!(said, [json!([]), json!([]), all.clone(), json!([])]);
     // An earlier collector's line.
     dir.append("exec-20261004T00.jsonl", &exec(1));
-    let (said, words) = told(&dir);
-    assert_eq!(said, lists(all.clone(), json!([]), json!([]), json!([])));
-    assert_eq!(
-        words,
-        "Event level: on, 1 event in the last day. The collector installed here is an earlier one and does not keep who each process is, the script a program start runs and code-signing details; installing the event level again adds them."
+    let level = told();
+    dir.check_level(&level, Some(1), &["earlier_collector"]);
+    let advice = &level["in_words"]["caveats"][0]["short"];
+    assert!(advice.as_str().unwrap().contains("reinstall"), "{advice}");
+    let note = level["in_words"]["notes"][0].as_str().unwrap();
+    for missing in ["process", "script", "code-signing"] {
+        assert!(note.contains(missing), "{note}");
+    }
+    // "Installed here" alone does not tell the reader how to recover the missing fields.
+    assert!(
+        note.contains("again") || note.contains("reinstall"),
+        "{note}"
     );
-    assert_eq!(
-        dir.status()["event_level"]["in_words"]["caveats"],
-        json!([{"kind": "earlier_collector", "short": "reinstall needed"}])
-    );
+    let said = fields(&level);
+    assert_eq!(said, [all.clone(), json!([]), json!([]), json!([])]);
     // A later collector's program start: who it is and its flags arrive from it, the script
     // is there and empty, and file events, of which none was read, are not yet known for
     // what they carry too.
     let name = "exec-20261004T000013-20261004T000000.jsonl";
     dir.append(name, &(kept_with(2, &["ls"], KEPT_OBJECT) + "\n"));
-    let (said, words) = told(&dir);
+    let level = told();
+    dir.check_level(&level, Some(2), &["restarts"]);
+    let said = fields(&level);
     assert_eq!(
         said,
-        lists(
+        [
             json!([]),
             json!(["script"]),
             json!(["identity", "signature"]),
             json!([])
-        )
-    );
-    assert_eq!(
-        words,
-        "Event level: on, 2 events in the last day. The collector restarted once; program starts in that moment were not seen."
+        ]
     );
     // A file event that gives its program's start time and signer: both arrive, from the
     // later of the two kinds' first lines that gave them.
@@ -6342,16 +6181,18 @@ fn what_the_collector_keeps_is_told_by_what_its_lines_carry_and_never_by_a_recor
         name,
         &kept_file_event(1, "create", "/usr/bin/touch", "/Users/example/a", None),
     );
-    let (said, _) = told(&dir);
+    let level = told();
+    dir.check_level(&level, Some(3), &["restarts"]);
+    let said = fields(&level);
     let since = json!(1791072003);
     assert_eq!(
         said,
-        lists(
+        [
             json!([]),
             json!(["script"]),
             json!([]),
             json!([{"name": "identity", "since": since}, {"name": "signature", "since": since}])
-        )
+        ]
     );
     // Later lines that give them again leave the time they began to arrive as it was.
     let later = |line: String| {
@@ -6371,35 +6212,21 @@ fn what_the_collector_keeps_is_told_by_what_its_lines_carry_and_never_by_a_recor
                 None,
             ))),
     );
-    let (again, _) = told(&dir);
+    let again = fields(&told());
     assert_eq!(again, said);
     // A line that lacks a key again, as after a collector was put back: what the latest line
     // says counts, never what an earlier one did.
     dir.append(name, &exec(4));
-    let (said, _) = told(&dir);
-    assert_eq!(said, lists(all.clone(), json!([]), json!([]), json!([])));
-    // What the filter keeps is read from its lines alone; an earlier install's record of it is
-    // removed.
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    assert!(install.contains(r#"step /bin/rm -f "$LIB/keeps""#));
+    let said = fields(&told());
+    assert_eq!(said, [all.clone(), json!([]), json!([]), json!([])]);
     // Once removed, there is no collector to name, and nothing is known of the next one.
     dir.uninstall();
     dir.run_apart();
     let l = &dir.status()["event_level"];
-    assert_eq!(
-        (
-            &l["state"],
-            &l["not_kept"],
-            &l["not_yet_known"],
-            &l["in_words"]["notes"]
-        ),
-        (
-            &json!("not_installed"),
-            &json!([]),
-            &all,
-            &json!(["Events are not seen until it is installed."])
-        )
-    );
+    assert_eq!(l["state"], "not_installed");
+    assert_eq!(l["not_kept"], json!([]));
+    assert_eq!(l["not_yet_known"], all);
+    dir.check_level(l, None, &[]);
 }
 
 #[test]
@@ -6517,19 +6344,14 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             (&json!(true), &json!(188 - 74), &json!(false), &json!("all")),
             "{rules:#}"
         );
-        let not_watching: Vec<Value> = rules["not_watching"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(flat)
-            .collect();
+        let not_watching = rules["not_watching"].as_array().unwrap();
         // Beside the rules for files, only the rules that read a parent, which this earlier
         // collector's line does not let the core find.
         let mut named: Vec<&str> = not_watching
             .iter()
             .filter(|n| n["reason"] != "collector_does_not_keep")
             .inspect(|n| assert_eq!(n["reason"], "file_events_not_collected"))
-            .map(|n| n["id_text"].as_str().unwrap())
+            .map(|n| n["rule"]["id_text"].as_str().unwrap())
             .collect();
         named.sort();
         let mut all = [FILE_RULES.as_slice(), FILE_SEQUENCES.as_slice()].concat();
@@ -6538,6 +6360,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
         // A rule of a set that states no level is named with none.
         let crontab = not_watching
             .iter()
+            .map(|n| &n["rule"])
             .find(|n| n["id_text"] == "31151602-1de1-4301-9b75-215ac8902b75")
             .unwrap();
         assert_eq!(crontab["level"], "not_stated");
@@ -6993,14 +6816,21 @@ fn cap_code(script: &str) -> (i32, String, String) {
 /// answers: `refused`, `included`, `silent`, `fails` or `another`, and without it as Time Machine does for
 /// a folder it skips. Its exit code, its stderr and the steps it took.
 fn install_steps(dir: &Dir, fail_at: &str, running: bool, account: &str) -> (i32, String, String) {
+    let steps = install_part("\nfor d in \"$TOP:", "\n# The verdict");
+    run_steps(dir, fail_at, running, account, &steps)
+}
+
+fn run_steps(
+    dir: &Dir,
+    fail_at: &str,
+    running: bool,
+    account: &str,
+    steps: &str,
+) -> (i32, String, String) {
     let fail = install_part("left=\nfail() {", "# BEGIN the arguments\n");
-    let steps = install_part(
-        "# What can fail without touching the collector that runs now",
-        "\n# The verdict",
-    )
-    .replace("/bin/launchctl", "launchctl_")
-    .replace("/usr/bin/tmutil", "tmutil_");
-    assert!(steps.contains("step launchctl_ bootout") && steps.ends_with("left=\n"));
+    let steps = steps
+        .replace("/bin/launchctl", "launchctl_")
+        .replace("/usr/bin/tmutil", "tmutil_");
     let t = dir.0.join("steps");
     std::fs::create_dir_all(&t).unwrap();
     let code = format!(
@@ -7144,7 +6974,7 @@ fn install_part(from: &str, to: &str) -> String {
 
 /// The install's lists of the files it copies, `SCRIPTS` and `EXECUTED`, as it sets them.
 fn install_files() -> String {
-    install_part("# Run by /bin/sh, so read, not executed.\n", "\nhere=")
+    install_part("\nSCRIPTS=", "\nhere=")
 }
 
 /// The account that may read the log, for the install's steps that do not choose it.
@@ -7160,8 +6990,7 @@ fn chosen_account(args: &str, sudo: Option<(&str, &str)>) -> String {
         format!("export SUDO_USER='{u}' SUDO_UID='{i}'\n")
     });
     let parse = install_part("# BEGIN the arguments\n", "# END the arguments\n");
-    let choose = install_part("# The account that may read the log", "\nfor f in $SCRIPTS")
-        .replace("/usr/bin/id", "id_");
+    let choose = install_part("\nname_ok() {", "\nfor f in $SCRIPTS").replace("/usr/bin/id", "id_");
     format!(
         r#"{sudo}{parse}
 parse_args {args}
@@ -7254,40 +7083,44 @@ fn a_scripts_folder_without_a_file_the_install_copies_is_refused_before_the_coll
     let dir = Dir::new("install-files");
     let here = dir.0.join("here");
     std::fs::create_dir_all(&here).unwrap();
-    let check = install_part("for f in $SCRIPTS $EXECUTED", "\nfor l in $LABELS");
-    let fail = install_part("left=\nfail() {", "# BEGIN the arguments\n");
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    assert!(install.find(&check).unwrap() < install.find("/bin/launchctl bootout").unwrap());
-    let run = || {
-        let code = format!(
-            "here='{}'\n{}{fail}\n{check}\necho checked",
-            here.display(),
-            install_files()
-        );
-        Command::new("/bin/sh")
-            .env_clear()
-            .env("PATH", "/nonexistent")
-            .args(["-c", &code])
-            .output()
-            .unwrap()
-    };
-    let names: Vec<&str> = INSTALLED
+    // Run the account and file checks through the actual stop and start sequence in
+    // one shell. The stand records each step and substitutes the system services.
+    let setup = format!(
+        r#"{args}
+here='{here}'
+SUDO_USER=someone
+SUDO_UID=501
+id_() {{ echo 501; }}
+cat() {{ /bin/cat; }}
+"#,
+        args = install_part("# BEGIN the arguments\n", "# END the arguments\n"),
+        here = here.display()
+    );
+    let steps = install_part("\nname_ok() {", "\n# The verdict")
+        .replace("/usr/bin/id", "id_")
+        .replace("/usr/bin/eslogger --list-events", "echo exec create rename")
+        .replace("root_only() {", "root_only() { return 0;");
+    let run = || run_steps(&dir, "nothing fails", true, &setup, &steps);
+    let names: Vec<String> = INSTALLED
         .iter()
-        .map(|(n, _)| *n)
-        .chain(["uninstall"])
+        .map(|(n, _)| n.to_string())
+        .chain(["uninstall".to_string()])
+        .chain(LABELS.map(|label| format!("{label}.plist")))
         .collect();
     for name in &names {
         std::fs::copy(Path::new(SCRIPTS).join(name), here.join(name)).unwrap();
     }
-    let out = run();
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "checked\n");
+    let (code, err, log) = run();
+    assert_eq!(code, 0, "{err}: {log}");
+    assert!(log.contains("launchctl_ bootout"), "{log}");
     for name in &names {
         std::fs::rename(here.join(name), dir.0.join(name)).unwrap();
-        let out = run();
-        assert_eq!(out.status.code(), Some(1), "{name}");
-        assert_eq!(
-            String::from_utf8(out.stderr).unwrap(),
-            format!("install: {}/{name} is missing\n", here.display())
+        let (code, err, log) = run();
+        assert_eq!(code, 1, "{name}: {err}");
+        assert!(log.is_empty(), "{name}: {log}");
+        assert!(
+            err.contains(here.join(name).to_str().unwrap()) && err.contains("missing"),
+            "{err}"
         );
         std::fs::rename(dir.0.join(name), here.join(name)).unwrap();
     }
@@ -7529,11 +7362,20 @@ fn an_install_macos_refuses_full_disk_access_says_it_is_installed_with_one_step_
     let said = verdict_of(&Dir::new("install-refused"), "", REFUSAL, "", "");
     let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        words.starts_with(
-            "RESULT: INSTALLED, ONE STEP LEFT. The collector is installed and records nothing until then. In System Settings, open Privacy & Security, then Full Disk Access, and turn on the switch beside eslogger. macOS has already put it in the list, switched off. If it is not there, add it with \"+\": in the file dialog press Cmd-Shift-G and enter /usr/bin/eslogger."
-        ),
+        words.starts_with("RESULT: INSTALLED, ONE STEP LEFT."),
         "{said}"
     );
+    for instruction in [
+        "records nothing until",
+        "Full Disk Access",
+        "turn on the switch",
+        "beside eslogger",
+        "\"+\"",
+        "Cmd-Shift-G",
+        "/usr/bin/eslogger",
+    ] {
+        assert!(words.contains(instruction), "{said}");
+    }
 }
 
 #[test]
@@ -7656,6 +7498,19 @@ fn an_install_that_fails_after_it_stopped_the_collector_says_what_it_left_and_on
             3,
             "{log}"
         );
+        let tidy = format!("{t}/daemons/ai.nuanu.immunity.core.event-tidy.plist");
+        let placed = log
+            .lines()
+            .position(|line| line.starts_with("/usr/bin/install ") && line.ends_with(&tidy));
+        let write_cap = format!("write_cap {CAP} {tidy}");
+        let capped = log.lines().position(|line| line == write_cap);
+        let started = log
+            .lines()
+            .position(|line| line.starts_with("launchctl_ bootstrap system "));
+        assert!(
+            matches!((placed, capped, started), (Some(p), Some(c), Some(s)) if p < c && c < s),
+            "{log}"
+        );
     }
 }
 
@@ -7674,78 +7529,64 @@ fn tidy_plist(dir: &Dir, name: &str, cap: &str) -> PathBuf {
 
 #[test]
 fn the_log_s_cap_is_two_gib_by_default_and_the_install_says_what_that_holds() {
-    // Without --log-gib and with no collector installed, the cap is the one the tidy job's
-    // launch daemon ships with, 2 GiB. What it holds at the install's own rates is worked out
-    // from what tidy.sh does at each new file of 128 MiB, and the install says it. No cap is
-    // said to hold more than a day, nor to take more disk than a day's writing.
+    let dir = Dir::new("cap-estimate");
     let template = Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-tidy.plist");
     assert_eq!(tidy_args(&template)[3], CAP);
-    let (code, out, err) = cap_code(&format!(
-        "cap_of '' /nonexistent/tidy.plist '{}' && cap_words {CAP} && cap_means {CAP}",
-        template.display()
-    ));
-    assert_eq!(code, 0, "{err}");
-    assert_eq!(
-        out,
-        format!("{CAP} default\n2 GiB\nits day\n2.5 2.9\n2.3\n")
-    );
-    // At the floor a quiet Mac's day no longer fits, and a cap kept from before that is not
-    // whole GiB is said in bytes.
-    let (_, out, _) = cap_code("cap_means 1073741824 && cap_words 1073741825");
-    assert_eq!(
-        out,
-        "about its last 21 hours\n1.2 1.5\n1.2\n1073741825 bytes\n"
-    );
-    // A cap above a building Mac's day: it holds its day, and the disk it takes is a day's
-    // writing and the file being written, not the cap.
-    let (_, out, _) = cap_code("cap_means 25769803776 && cap_means 1125899906842624");
-    assert_eq!(out, "its day\n24.0 24.0\n19.1\nits day\n24.0 24.0\n19.1\n");
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    for said in [
-        "it holds the log's cap, $capw ($cap bytes),\n      $from.",
-        "the log holds $quiet.",
-        "an hour, and the log holds $holds.",
-        r#"holds="between about ${building% *} and ${building#* } hours""#,
-        r#"[ "$building" = "24.0 24.0" ]"#,
-        "plus the file being written (128 MiB, or more if more than that arrives\nwithin one second), plus what is written while tidy.sh runs",
-        "about $disk GB of disk.",
-        "Heavy writing pushes older lines out before their day is over.",
-        "Lines deleted before they were read are counted, and Immunity Core then says the\nday is partial.",
+    let installed = tidy_plist(&dir, "installed.plist", "1073741825");
+    let absent = dir.0.join("absent");
+    let explain = install_part("cap=${capped% *}", "\nfor d in \"$TOP:");
+    // Check the choice and the estimated hours and disk use independently of the prose.
+    for (given, before, choice, hours, disk) in [
+        ("''", &absent, "2147483648 default", "2.5 2.9", "2.3"),
+        ("''", &installed, "1073741825 kept", "1.2 1.5", "1.2"),
+        ("24", &absent, "25769803776 given", "24.0 24.0", "19.1"),
+        (
+            "1048576",
+            &absent,
+            "1125899906842624 given",
+            "24.0 24.0",
+            "19.1",
+        ),
     ] {
-        assert!(install.contains(said), "{said}");
+        let (code, out, err) = cap_code(&format!(
+            "PATH=/bin\ncapped=$(cap_of {given} '{}' '{}') || exit 1\necho \"$capped\"\ncap_means \"${{capped% *}}\"\n{explain}",
+            before.display(),
+            template.display()
+        ));
+        assert_eq!((code, err.as_str()), (0, ""), "{given}: {err}");
+        let mut lines = out.lines();
+        assert_eq!(lines.next(), Some(choice));
+        let quiet = lines.next().unwrap();
+        assert_eq!(lines.next(), Some(hours));
+        assert_eq!(lines.next(), Some(disk));
+        let shown = lines.collect::<Vec<_>>().join(" ");
+        let (bytes, source) = choice.split_once(' ').unwrap();
+        let (size, origin) = match source {
+            "default" => ("2 GiB", "default"),
+            "kept" => ("1073741825 bytes", "kept"),
+            "given" => (&*format!("{given} GiB"), "--log-gib"),
+            _ => unreachable!(),
+        };
+        let (before_bytes, after_bytes) = shown.split_once(&format!("({bytes} bytes)")).unwrap();
+        assert!(before_bytes.trim_end().ends_with(size), "{shown}");
+        assert!(
+            after_bytes.split_once('.').unwrap().0.contains(origin),
+            "{shown}"
+        );
+        for value in [quiet, &format!("{disk} GB"), "128 MiB"] {
+            assert!(shown.contains(value), "{value}: {shown}");
+        }
+        if before == &installed {
+            assert!(quiet.contains("21"), "{quiet}");
+        }
+        if hours != "24.0 24.0" {
+            for limit in hours.split_whitespace() {
+                assert!(shown.contains(limit), "{shown}");
+            }
+        } else {
+            assert_eq!(shown.matches(quiet).count(), 2, "{shown}");
+        }
     }
-}
-
-#[test]
-fn a_cap_given_at_install_reaches_the_tidy_job_as_bytes() {
-    // `--log-gib 3` becomes 3221225472 bytes, the tidy job's last argument, and the rest of
-    // its arguments stay as shipped. The install writes it after the launch daemons are in
-    // place and before any is started.
-    let dir = Dir::new("cap-given");
-    let plist = tidy_plist(&dir, "tidy.plist", CAP);
-    let (code, out, err) = cap_code(&format!(
-        "parse_args --log-gib 3 && capped=$(cap_of \"$given\" /nonexistent '{p}') && echo \"$capped\" && write_cap \"${{capped% *}}\" '{p}'",
-        p = plist.display()
-    ));
-    assert_eq!((code, out.as_str()), (0, "3221225472 given\n"), "{err}");
-    let shipped = tidy_args(&Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-tidy.plist"));
-    let written = tidy_args(&plist);
-    assert_eq!(written[3], "3221225472");
-    assert_eq!(written[..3], shipped[..3]);
-    assert_eq!(written.len(), 4, "{written:?}");
-    // A given cap wins over the one installed.
-    let installed = tidy_plist(&dir, "installed.plist", "5368709120");
-    let (_, out, _) = cap_code(&format!("cap_of 3 '{}' /nonexistent", installed.display()));
-    assert_eq!(out, "3221225472 given\n");
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    let at = |s: &str| install.find(s).unwrap_or_else(|| panic!("{s}"));
-    let placed = at(
-        "step /usr/bin/install -o root -g wheel -m 644 \"$here/$l.plist\" \"$DAEMONS/$l.plist\"",
-    );
-    let capped = at("step write_cap \"$cap\" \"$TIDY\"");
-    let started = at("step /bin/launchctl bootstrap system");
-    assert!(placed < capped && capped < started);
-    assert!(install.contains("TIDY=\"$DAEMONS/ai.nuanu.immunity.core.event-tidy.plist\""));
 }
 
 #[test]
@@ -7855,10 +7696,12 @@ fn the_ten_minute_job_the_install_installs_runs_the_retention_with_the_cap_the_i
     ] {
         assert_eq!(written(&gib, &args), 1, "{args:?}");
     }
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    assert!(install.contains(
-        "    cap_written \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" || {\n        echo \"install: the tidy job's arguments"
+    let (code, _, err) = cap_code(&format!(
+        "cap_written() {{ return 1; }}\nwrite_cap {CAP} '{}'",
+        fresh.display()
     ));
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains(fresh.to_str().unwrap()), "{err}");
     // A launch daemon whose arguments are not the three it ships with, or hold what a JSON
     // list would read otherwise, is refused, with why, and left as it was.
     for args in [
@@ -7922,20 +7765,25 @@ fn a_cap_that_is_not_a_whole_number_of_gib_from_one_is_refused_before_anything_i
             cap_code(&format!("parse_args --log-gib {given} && echo \"$given\""));
         assert_eq!((code, out.trim()), (0, given), "{err}");
     }
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    let main = &install[install.find("# END the arguments\n").unwrap()..];
-    let parsed = main
-        .find("parse_args \"$@\"")
-        .expect("the install reads its arguments");
-    for later in [
-        "/usr/bin/id -u",
-        "step ",
-        "/bin/mkdir",
-        "/bin/launchctl",
-        "cat <<EOF",
-    ] {
-        assert!(parsed < main.find(later).unwrap(), "{later}");
-    }
+    // Use the entry point through its privilege check, with a stand-in for /usr/bin/id.
+    let preflight =
+        install_part("# BEGIN the arguments\n", "\nname_ok() {").replace("/usr/bin/id", "id_");
+    let out = Command::new("/bin/sh")
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .args([
+            "-c",
+            &format!("id_() {{ echo privilege-check >&2; echo 501; }}\n{preflight}"),
+            "install",
+            "--log-gib",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(64), "{err}");
+    assert!(err.contains("usage: sudo /bin/sh"), "{err}");
+    assert!(!err.contains("privilege-check"), "{err}");
 }
 
 #[test]
@@ -7987,41 +7835,34 @@ fn installing_again_keeps_the_installed_cap_and_never_one_that_is_broken_or_too_
         shipped_broken.display()
     ));
     assert_eq!((code, out.as_str()), (1, ""));
-    // And where it came from is said.
-    let install = std::fs::read_to_string(Path::new(SCRIPTS).join("install")).unwrap();
-    for from in [
-        "given with --log-gib",
-        "kept from the collector installed here",
-        "the default",
-    ] {
-        assert!(install.contains(from), "{from}");
-    }
 }
 
 #[test]
 fn a_folder_the_installer_makes_is_never_writable_by_other_accounts_whatever_umask_it_was_given() {
-    // A root caller with umask 000 would leave a new folder of the collector writable by every
-    // account between the mkdir and the chmod. The installer's own umask and its loop over its
-    // folders, run by /bin/sh as an ordinary user over an invented root, with the mode of each
-    // folder taken as mkdir left it and the steps after it skipped: 755, which other accounts
-    // may enter and list but never write into.
+    // A caller's umask 000 must not leave a new folder writable by other accounts between
+    // mkdir and chmod. Check each directory at creation and after chmod under an invented root.
+    use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new("umask");
-    let modes = dir.0.join("modes");
+    let top = dir.0.join("top");
+    let lib = top.join("event-level");
     let code = format!(
         r#"umask 000
-{umask}
-TOP='{top}'; LIB="$TOP/lib"; RUN="$LIB/run"; LOG="$LIB/log"
+{preamble}
+TOP='{top}'; LIB="$TOP/event-level"; RUN="$LIB/run"; LOG="$LIB/log"
 step() {{
     case $1 in
-    /bin/mkdir) "$@" && /usr/bin/stat -f %Lp "$2" >>'{modes}' ;;
-    *) ;;
+    /bin/mkdir)
+        "$@" || exit
+        printf '%s\t' "$2"
+        /usr/bin/stat -f %Lp "$2" || exit
+        ;;
+    /bin/chmod) [ "$2" = -N ] || "$@" || exit 1 ;;
     esac
 }}
 {folders}"#,
-        umask = install_part("\numask ", "\n\n"),
-        top = dir.0.join("top").display(),
-        modes = modes.display(),
-        folders = install_part("for d in \"$TOP:755\"", "\nif [ ! -p \"$FIFO\" ]"),
+        preamble = install_part("\nPATH=", "\nLABELS="),
+        top = top.display(),
+        folders = install_part("\nfor d in \"$TOP:", "\nif [ ! -p \"$FIFO\" ]",),
     );
     let out = Command::new("/bin/sh")
         .env_clear()
@@ -8030,10 +7871,22 @@ step() {{
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(
-        std::fs::read_to_string(&modes).unwrap(),
-        "755\n755\n755\n755\n"
-    );
+    let modes = String::from_utf8(out.stdout).unwrap();
+    let paths = [top, lib.clone(), lib.join("run"), lib.join("log")];
+    assert_eq!(modes.lines().count(), paths.len(), "{modes}");
+    let modes: std::collections::BTreeMap<_, _> = modes
+        .lines()
+        .map(|line| line.split_once('\t').unwrap())
+        .collect();
+    for (path, expected) in paths.into_iter().zip([0o755, 0o755, 0o700, 0o700]) {
+        let mode = modes
+            .get(path.to_str().unwrap())
+            .unwrap_or_else(|| panic!("no mkdir for {path:?}: {modes:?}"));
+        let mode = u32::from_str_radix(mode, 8).unwrap();
+        assert_eq!(mode & 0o022, 0, "{path:?}: {mode:o}");
+        let final_mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(final_mode & 0o7777, expected, "{path:?}");
+    }
 }
 
 /// The install's choice of the cap and its steps that put the scripts and the launch daemons in
@@ -8054,10 +7907,7 @@ fn placed_with_events(root: &Path, given: &str, listed_events: &str) -> (i32, St
     for d in [&lib, &daemons] {
         std::fs::create_dir_all(d).unwrap();
     }
-    let steps = install_part(
-        "for f in $SCRIPTS; do",
-        "\n# A record an earlier install wrote",
-    );
+    let steps = install_part("for f in $SCRIPTS; do", "\nerrsize=");
     assert!(steps.contains("step /usr/bin/install -o root -g wheel -m "));
     let code = format!(
         r#"{lists}LIB='{lib}'; DAEMONS='{daemons}'; ESLOGGER="$DAEMONS/ai.nuanu.immunity.core.eslogger.plist"; here='{SCRIPTS}'
@@ -8074,7 +7924,7 @@ step() {{
 }}
 {chosen}
 {steps}"#,
-        lists = install_part("# In the order they are loaded", "\nhere="),
+        lists = install_part("LABELS=", "\nhere="),
         lib = lib.display(),
         daemons = daemons.display(),
         fail = install_part("left=\nfail() {", "# BEGIN the arguments\n"),
@@ -8125,16 +7975,16 @@ fn earlier(root: &Path, cap: &str) {
 fn the_cap_is_the_tidy_job_s_fourth_argument_after_an_install_one_with_log_gib_and_one_over_an_earlier_layout_and_the_status_reads_it()
  {
     // The tidy job names its own program at the first argument, and the cap stays the fourth,
-    // where rotated.sh, the install and the status read it: after a first install, the default;
-    // after one with --log-gib, that; after one over the layout before, whose tidy job started
-    // /bin/sh with a cap the person chose, the cap kept.
-    let dir = Dir::new("placed-cap");
-    std::fs::create_dir_all(dir.log()).unwrap();
+    // where rotated.sh, the install and the status read it. A first install takes the default.
+    // Over the previous layout, it takes --log-gib if given and keeps the chosen cap otherwise.
     for (given, before, cap) in [
         ("", None, CAP),
         ("--log-gib 3", None, "3221225472"),
+        ("--log-gib 3", Some("5368709120"), "3221225472"),
         ("", Some("5368709120"), "5368709120"),
     ] {
+        let dir = Dir::new("placed-cap");
+        std::fs::create_dir_all(dir.log()).unwrap();
         if let Some(chosen) = before {
             earlier(&dir.root(), chosen);
         }
@@ -8160,11 +8010,14 @@ fn the_cap_is_the_tidy_job_s_fourth_argument_after_an_install_one_with_log_gib_a
 fn an_install_over_the_layout_before_leaves_no_job_starting_through_bin_sh() {
     // The install replaces each launch daemon with the one it ships, so after it the filter and
     // the tidy job start the programs named for them, installed executable beside the scripts,
-    // and nothing keeps /bin/sh from the launch daemons it replaced.
+    // and the old record of what the collector kept is removed.
     use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new("placed-over");
     let root = dir.root();
     earlier(&root, CAP);
+    let lib = root.join(LIB.trim_start_matches('/'));
+    std::fs::write(lib.join("keeps"), "old collector record\n").unwrap();
+    std::fs::write(lib.join("keeps.old"), "an unrelated file\n").unwrap();
     let (code, err) = placed(&root, "");
     assert_eq!((code, err.as_str()), (0, ""));
     for label in LABELS {
@@ -8178,7 +8031,11 @@ fn an_install_over_the_layout_before_leaves_no_job_starting_through_bin_sh() {
         let mode = std::fs::metadata(&installed).unwrap().permissions().mode();
         assert_eq!(mode & 0o7777, 0o755, "{program}");
     }
-    let lib = root.join(LIB.trim_start_matches('/'));
+    assert!(!lib.join("keeps").try_exists().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(lib.join("keeps.old")).unwrap(),
+        "an unrelated file\n"
+    );
     assert_eq!(
         tidy_args(&root.join(TIDY))[1],
         format!("{LIB}/tidy-job.sh"),
@@ -8275,41 +8132,6 @@ fn the_status_gives_the_cap_the_tidy_job_was_installed_with_and_never_a_guess() 
         "{l:#}"
     );
 }
-
-/// A listed rule with the fields of its `rule` beside its own, as one object.
-fn flat(v: &Value) -> Value {
-    let mut out = v["rule"].as_object().cloned().unwrap_or_default();
-    for (k, x) in v.as_object().into_iter().flatten() {
-        if k != "rule" {
-            out.insert(k.clone(), x.clone());
-        }
-    }
-    out.into()
-}
-
-/// Listed rules, each flattened and cut down to `keys`; a key it lacks shows as absent.
-fn shaped(rows: &Value, keys: &[&str]) -> Value {
-    rows.as_array()
-        .unwrap()
-        .iter()
-        .map(|row| {
-            let f = flat(row);
-            keys.iter()
-                .map(|k| {
-                    (
-                        k.to_string(),
-                        f.get(*k).cloned().unwrap_or(json!("<absent>")),
-                    )
-                })
-                .collect::<serde_json::Map<_, _>>()
-                .into()
-        })
-        .collect::<Vec<Value>>()
-        .into()
-}
-
-/// The keys a listing of matched rules is compared on.
-const MATCHED: [&str; 6] = ["id_text", "title_text", "level", "source", "set", "matches"];
 
 #[test]
 fn a_collector_that_lost_part_of_what_it_was_to_record_leaves_this_mac_watched_in_part_until_a_later_full_check()

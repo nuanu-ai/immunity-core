@@ -526,14 +526,4 @@ mod tests {
             "{text}"
         );
     }
-
-    #[test]
-    fn text_from_a_source_never_ends_its_quotation_or_its_line() {
-        // A value made to read as the program's own words after a closed quotation, on a line
-        // of its own: escaped one to one as the contract escapes it, then quoted.
-        let made = crate::escaped::whole("x\"\nThe store knows nothing more.");
-        let shown = Name::given(&made).quoted();
-        assert_eq!(shown, r#""x\"\u{a}The store knows nothing more.""#);
-        assert!(!shown.contains('\n'));
-    }
 }

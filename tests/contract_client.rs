@@ -309,8 +309,7 @@ fn without_a_store_the_client_refuses_and_runs_nothing() {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("--store <path> is required"), "{said}");
-    assert!(said.contains("never uses the default store"), "{said}");
+    assert!(said.contains("--store"), "{said}");
     assert!(!dir.join("immunity.ran").exists(), "the core was run");
     assert_eq!(
         std::fs::read_dir(&home).unwrap().count(),

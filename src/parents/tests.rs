@@ -341,18 +341,23 @@ fn the_same_token_from_another_run_or_boot_is_never_joined() {
 #[test]
 fn an_older_version_or_a_reused_pid_at_the_parent_s_pid_is_never_joined() {
     let child = exec(4, 402, 9430, "/usr/bin/git").by(401, 9401);
-    // zsh at 9401 replaced itself with bash at 9410; the child names a version neither has.
+    // zsh at 9401 replaced itself with bash at 9410; the child names the old version.
     let older = Log::new("parents-older");
-    let bash = exec(2, 401, 9410, "/bin/bash").before("/bin/zsh", 9401);
+    let bash = exec(3, 401, 9410, "/bin/bash").before("/bin/zsh", 9401);
     older.add(F1, &lines(&[earlier(1), zsh(2), bash, child.clone()]));
     // pid 401 ended and was given to another process, forked later.
     let reused = Log::new("parents-reused");
     let other = exec(3, 401, 9412, "/bin/sh").started(T1);
     reused.add(F1, &lines(&[earlier(1), zsh(2), other, child]));
     for p in [older.parent(F1, 3), reused.parent(F1, 3)] {
-        assert_ne!(p.found, Found::OwnStart);
-        assert_ne!(program(&p), Some("/bin/bash"));
-        assert_ne!(program(&p), Some("/bin/sh"));
+        assert_eq!(
+            (p.found, program(&p), p.cause),
+            (
+                Found::ImageAtFork,
+                Some("/bin/zsh"),
+                Some(Cause::ParentStartNotInLog)
+            )
+        );
     }
 }
 
@@ -589,7 +594,7 @@ fn a_deleted_file_moves_the_clean_mark() {
 /// The table holds no command line: an entry is a few numbers and where its line is, and a list
 /// of arguments would not fit in it.
 #[test]
-fn the_table_holds_no_command_line() {
+fn a_process_table_entry_uses_no_more_than_64_bytes() {
     assert!(std::mem::size_of::<Entry>() <= 64);
 }
 

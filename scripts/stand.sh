@@ -15,39 +15,41 @@ rust_prerequisites
 
 stand_dir="${CARGO_TARGET_DIR:-target}/stand"
 mkdir -p "$stand_dir"
-if [ $# -eq 0 ]; then
-  for f in killed_at_any_moment event_storm log_left_unread lock_under_check sensor_under_load large_mac evaluator_under_check; do
-    rm -f "$stand_dir/$f.jsonl"
-  done
-fi
+stand_dir=$(cd "$stand_dir" && pwd -P)
+# A filter can match no case. A previous run's figures must never count as this run's.
+run=$(mktemp -d "$stand_dir/run.XXXXXXXX")
+trap 'rm -rf "$run"' EXIT
+export IMMUNITY_STAND_OUTPUT="$run"
 
 # The test binary's output is kept to name the failed cases, and its status in a file, since a
 # pipeline's status is its last command's.
-output="$stand_dir/output.txt"
-status_file="$stand_dir/status.txt"
-rm -f "$status_file"
+output="$run/output.txt"
+status_file="$run/status.txt"
 { cargo test --release --test hard -- --ignored --test-threads=1 "$@" 2>&1 ||
   echo "$?" >"$status_file"; } | tee "$output"
+cp "$output" "$stand_dir/output.txt"
 status=0
 [ ! -f "$status_file" ] || status=$(cat "$status_file")
 
-# Print all present JSONL files in fixed case order as one aligned table.
-files=
-for f in killed_at_any_moment event_storm log_left_unread lock_under_check sensor_under_load large_mac evaluator_under_check; do
-  if [ -f "$stand_dir/$f.jsonl" ]; then
-    files="$files $stand_dir/$f.jsonl"
+# Show only this run in case order. Keep the last figures of unselected cases on disk.
+filters=$#
+set --
+for f in killed_at_any_moment event_storm log_left_unread lock_under_check sensor_under_load sensor_under_load_utility large_mac evaluator_under_check first_check_with_sessions; do
+  if [ -f "$run/$f.jsonl" ]; then
+    set -- "$@" "$run/$f.jsonl"
+  elif [ "$filters" -eq 0 ]; then
+    rm -f "$stand_dir/$f.jsonl"
   fi
 done
 
-if [ -z "$files" ]; then
-  echo "stand: no figure files found under $stand_dir" >&2
+if [ "$#" -eq 0 ]; then
+  echo "stand: this run produced no figures" >&2
   [ "$status" -eq 0 ] || exit "$status"
   exit 1
 fi
 
-# A case's lines of each second (kind "second") stay in its file and out of the table.
-# shellcheck disable=SC2086
-/usr/bin/jq -r '
+# Keep jq's exit status even when awk can print a header from empty input.
+/usr/bin/jq -er '
   select(.kind != "second") |
   def fmt_ms:
     if . == null then "-"
@@ -68,7 +70,12 @@ fi
     (if .store_bytes == null then "-" else (.store_bytes | fmt_mib) + "+" + ((.wal_bytes // 0) | fmt_mib) end),
     (.note // "")
   ] | @tsv
-' $files | /usr/bin/awk -F '\t' '
+' "$@" > "$run/table.tsv" || {
+  [ "$status" -ne 0 ] || status=1
+}
+mv "$@" "$stand_dir/"
+
+/usr/bin/awk -F '\t' '
   BEGIN {
     n = 1
     h[1]="CASE"; h[2]="ITEM"; h[3]="WALL"; h[4]="CPU(u/s)"; h[5]="PEAK_MEM"; h[6]="IO(r/w)"; h[7]="STORE(db+wal)"; h[8]="DETAIL"
@@ -96,7 +103,7 @@ fi
       }
     }
   }
-'
+' "$run/table.tsv"
 
 if [ "$status" -ne 0 ]; then
   failed=$(/usr/bin/sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' "$output" | /usr/bin/tr '\n' ' ')

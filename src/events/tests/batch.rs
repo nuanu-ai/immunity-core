@@ -1516,7 +1516,8 @@ fn a_late_deletion_note_after_a_file_is_unlinked_between_pieces_never_miscounts_
     std::fs::remove_file(root_b.join(LOG).join(&fa)).unwrap();
     write_at(&root_b, &fb, &sb, NOW - 300);
     write_at(&root_b, &fc, &sc, NOW - 200);
-    write_at(&root_b, &fd, &sd, NOW - 100);
+    // Both stores have a previous reading. A last write at NOW fixes the quiet count at zero.
+    write_at(&root_b, &fd, &sd, NOW);
     {
         let tx = b_one.transaction().unwrap();
         read_with_budget(
@@ -1591,18 +1592,7 @@ fn a_multi_piece_check_opens_a_static_log_only_once_under_a_tight_descriptor_lim
     // Case 5: a static log whose file count fits under RLIMIT_NOFILE once and not twice drains
     // cleanly across many pieces because the check opens the folder's handles once. Runs in an
     // isolated child process so lowering RLIMIT_NOFILE never affects parallel tests.
-    if std::env::var_os("IMMUNITY_TEST_FD_CHILD").is_none() {
-        let exe = std::env::current_exe().unwrap();
-        let status = std::process::Command::new(exe)
-            .args([
-                "--exact",
-                "events::tests::batch::a_multi_piece_check_opens_a_static_log_only_once_under_a_tight_descriptor_limit",
-                "--nocapture",
-            ])
-            .env("IMMUNITY_TEST_FD_CHILD", "1")
-            .status()
-            .unwrap();
-        assert!(status.success(), "child test failed under tight fd limit");
+    if !in_file_limit_child() {
         return;
     }
 

@@ -468,7 +468,7 @@ fn an_unfinished_check_takes_stopped_in_only_from_its_own_unlocked_and_readable_
     assert_eq!((locked.stopped_in, locked.stopped_in_since), (None, None));
 
     // Once unlocked, `stopped_in` and `stopped_in_since` are taken from `run-2`'s file.
-    drop(held);
+    held.release_for_test();
     let unlocked = status_last();
     assert_eq!(unlocked.stopped_in, Some(S::Packages as i32));
     assert_eq!(unlocked.stopped_in_since, Some(now - 80));
@@ -600,7 +600,7 @@ fn a_check_that_committed_its_end_between_the_store_read_and_the_lock_look_is_an
         calls += 1;
         if calls == 1 {
             store::journal_note(&conn, now - 1, "run-1", "run_finished", "").unwrap();
-            held.take();
+            held.take().unwrap().release_for_test();
         }
         crate::osv::check_in_progress(&dir, id)
     })
@@ -651,7 +651,7 @@ fn a_check_that_committed_its_end_between_the_store_read_and_the_lock_look_is_an
     );
 
     // Once its lock is gone without a finish, `status_answer` sees it unfinished with `stopped_in`.
-    drop(held2);
+    held2.release_for_test();
     let stopped = crate::status_answer(&store, now).unwrap();
     assert!(!stopped.running);
     let last = stopped.last_run.as_ref().unwrap();
@@ -674,7 +674,7 @@ fn a_check_that_started_and_finished_while_a_dead_one_was_looked_at_is_answered_
     for stage in [S::Downloading, S::Packages, S::Projects, S::Lockfiles] {
         died.stage(stage, now - 50);
     }
-    drop(died);
+    died.release_for_test();
 
     // After the first look `run-2` starts, and it commits its end and frees its lock between the
     // second read of the store and the look at its lock. Only a read begun after that look may
@@ -692,7 +692,7 @@ fn a_check_that_started_and_finished_while_a_dead_one_was_looked_at_is_answered_
             }
             2 => {
                 store::journal_note(&conn, now - 1, "run-2", "run_finished", "").unwrap();
-                held.take();
+                held.take().unwrap().release_for_test();
             }
             _ => {}
         }
@@ -722,7 +722,7 @@ fn a_further_look_that_fails_leaves_the_answer_of_the_read_before_it() {
     for stage in [S::Downloading, S::Packages, S::Projects, S::Lockfiles] {
         died.stage(stage, now - 50);
     }
-    drop(died);
+    died.release_for_test();
 
     let mut calls = 0;
     let answer = crate::status_answer_with(&store, now, |id| {
@@ -1007,28 +1007,48 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
         v1::NotWatchingReason::FileEventsNotCollected as i32
     );
 
-    // Rules page of `immunity view` gives the rare-kind reason and way out, never "program starts only".
+    // Both presentations tell the reader what installing again will restore.
+    let explains_missing_kind = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        assert!(
+            text.contains("a kind of file event") && text.contains("is not recorded here"),
+            "{text}"
+        );
+        assert!(
+            text.contains("installing the event level again") && text.contains("adds the kinds"),
+            "{text}"
+        );
+        assert!(!text.contains("records program starts only"), "{text}");
+        assert!(!text.contains("adds files created and renamed"), "{text}");
+    };
     let mut rules_msg = Rules::shipped().message(None);
     rules_msg.now = msg.rules.clone();
     let html = crate::pages::rules::page(&rules_msg, &msg, now);
-    assert!(
-        html.contains("Not watching on this Mac: a kind of file event it looks for is not recorded here. Installing the event level again adds the kinds this macOS names."),
-        "{html}"
-    );
-    assert!(
-        html.contains("1 rule for file events is not watching because a kind of file event it looks for is not recorded here; installing the event level again adds the kinds this macOS names."),
-        "{html}"
-    );
-    assert!(!html.contains("records program starts only"), "{html}");
-    assert!(!html.contains("adds files created and renamed"), "{html}");
-
-    // `immunity rules` text gives the rare-kind reason and way out, never "program starts only".
+    let summary = html
+        .split("</p>")
+        .find(|p| p.contains("1 rule for file events is not watching"))
+        .unwrap();
+    let missing = html
+        .split_once("<p class=\"missing\">")
+        .unwrap()
+        .1
+        .split_once("</p>")
+        .unwrap()
+        .0;
+    explains_missing_kind(summary);
+    assert!(missing.contains("Not watching"), "{missing}");
+    explains_missing_kind(missing);
+    assert!(!html.contains("records program starts only"));
+    assert!(!html.contains("adds files created and renamed"));
     let text = crate::lists::rules(&rules_msg, false, &crate::screen::Screen::pipe());
-    assert!(
-        text.contains("; 1 rule for files is not watching, since a kind of file event it looks for is not recorded here; installing the event level again adds the kinds this macOS names"),
-        "{text}"
-    );
-    assert!(!text.contains("records program starts only"), "{text}");
+    let explains_count = |text: &str, count: &str| {
+        let line = text
+            .lines()
+            .find(|line| line.contains(count))
+            .unwrap_or_else(|| panic!("{text}"));
+        explains_missing_kind(line);
+    };
+    explains_count(&text, "1 rule for files is not watching");
 
     // Also verify plural wording when both rare kinds are missing (`create` and `rename` only).
     let mut earlier = running(Arrivals::from([Arrival::Kept(Some(now)); 5]));
@@ -1042,16 +1062,18 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
     let r_earlier = rules_now_of(Rules::shipped(), Some(&earlier));
     assert!(r_earlier.not_watching.len() > 1);
     let said = crate::text::rules_said("", &r_earlier);
+    let n = r_earlier.not_watching.len();
     assert!(
-        said.contains("rules for file events are not watching because a kind of file event they look for is not recorded here; installing the event level again adds the kinds this macOS names."),
+        said.contains(&format!("{n} rules for file events are not watching")),
         "{said}"
     );
+    explains_missing_kind(&said);
     let mut earlier_msg = Rules::shipped().message(None);
     earlier_msg.now = Some(r_earlier);
     let text_earlier = crate::lists::rules(&earlier_msg, false, &crate::screen::Screen::pipe());
-    assert!(
-        text_earlier.contains("rules for files are not watching, since a kind of file event they look for is not recorded here; installing the event level again adds the kinds this macOS names"),
-        "{text_earlier}"
+    explains_count(
+        &text_earlier,
+        &format!("{n} rules for files are not watching"),
     );
 
     // When every kind is collected, neither summary says a file kind is not recorded.
@@ -1136,7 +1158,7 @@ fn check_note_says_the_store_is_held_only_between_taking_it_and_the_end_and_read
     }
 
     // At the end, the lock drops while the note stays on disk: held is false again.
-    drop(check);
+    check.release_for_test();
     assert_eq!(
         crate::osv::check_stage(&dir, "run-1", true),
         Some((S::Saving, 1_800_000_008))
@@ -1198,7 +1220,7 @@ fn check_note_says_the_store_is_held_only_between_taking_it_and_the_end_and_read
     // Even with a valid old note, once its lock drops it no longer holds the store.
     write("1800000100\nCHECK_STAGE_PACKAGES");
     assert!(check_holds_store(&conn, &dir).unwrap());
-    drop(lock);
+    lock.unlock().unwrap();
     assert!(!check_holds_store(&conn, &dir).unwrap());
 }
 
@@ -1307,4 +1329,19 @@ fn a_clock_set_back_during_a_check_does_not_make_it_look_fresh() {
     )
     .unwrap();
     assert!(!past.this_mac.as_ref().unwrap().fresh);
+}
+
+#[test]
+fn status_without_a_store_reports_autorun_limits_for_the_running_macos_version() {
+    use crate::autorun::{MacOs, not_checked_said};
+
+    let dir = crate::common::Scratch::new("status-macos");
+    let msg = message(None, None, false, &dir.join("store.db"), 1_800_000_000).unwrap();
+    // MacOs::running is checked independently against sw_vers. An unknown
+    // version would mark every autorun point as unchecked.
+    let version = MacOs::running();
+    assert!(matches!(version, MacOs::Major(_)));
+    let mut expected: Vec<String> = CANNOT_JUDGE.iter().map(|s| s.to_string()).collect();
+    expected.extend(not_checked_said(version));
+    assert_eq!(msg.cannot_judge, expected);
 }

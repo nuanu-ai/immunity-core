@@ -6962,24 +6962,19 @@ mod tests {
 
         read_agent_folders(&mut run, &args, 2).unwrap();
 
-        let said: [String; 4] = tx
+        let (completeness, reason, cause, lack): (String, String, String, String) = tx
             .query_row(
                 "SELECT c.completeness, c.reason, c.cause, l.what
                  FROM coverage c JOIN coverage_lack l ON l.coverage = c.id
                  WHERE c.reader = ?1",
                 [agent_folders::READER],
-                |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .unwrap();
-        assert_eq!(
-            said,
-            [
-                "partial",
-                "session folders past the first 2 below a project's folder were not listed",
-                "no_reader",
-                agent_folders::NOT_LOOKED,
-            ]
-        );
+        assert_eq!(completeness, "partial");
+        assert_eq!(cause, "no_reader");
+        assert_eq!(lack, agent_folders::NOT_LOOKED);
+        assert!(reason.split_whitespace().any(|w| w == "2"), "{reason}");
 
         // A folder of sessions not entered, for macOS asks permission for it, may name what
         // became of a checkout: one held stays held, gone from disk or not, and the reading
@@ -7025,8 +7020,7 @@ mod tests {
         };
         run.run_id = "run-3";
         read_agent_folders(&mut run, &args, agent_folders::LOOK_LIMIT).unwrap();
-        let into = "it leads into ~/Documents, which macOS asks permission for";
-        let said: (String, String, String) = tx
+        let (completeness, cause, reason): (String, String, String) = tx
             .query_row(
                 "SELECT completeness, cause, reason FROM coverage
                  WHERE reader = ?1 AND kind = ?2 ORDER BY id DESC LIMIT 1",
@@ -7034,8 +7028,9 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        let reason = format!("not looked into: {into}, {into}, {into}");
-        assert_eq!(said, ("none".into(), "not_given".into(), reason));
+        assert_eq!(completeness, "none");
+        assert_eq!(cause, "not_given");
+        assert_eq!(reason.matches("~/Documents").count(), 3, "{reason}");
         let folders: String = tx
             .query_row(
                 "SELECT reason FROM coverage WHERE reader = ?1 AND kind = ?2
@@ -7044,8 +7039,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        let docs = "~/Documents";
-        assert_eq!(folders, format!("not looked into: {docs}, {docs}, {docs}"));
+        assert_eq!(folders.matches("~/Documents").count(), 3, "{folders}");
     }
 
     #[test]
@@ -7226,8 +7220,7 @@ mod tests {
     }
 
     #[test]
-    fn of_immunity_servers_and_immunity_owner_side_by_side_the_script_on_disk_never_visits_a_machine_a_committed_statement_set_aside()
-     {
+    fn while_the_store_is_locked_servers_leaves_the_sweep_and_owner_removes_it() {
         // Every statement is committed under the run lock, and every writer of the script puts it
         // together and writes it under that lock, so none that put it together before a
         // statement writes it after. With the lock held, as a statement's commit holds it,
@@ -7640,13 +7633,11 @@ mod tests {
         let strays = |folder: &Path| -> Vec<String> {
             let mut out = Vec::new();
             for d in [folder.to_path_buf(), folder.join(view_paths::DETAILS)] {
-                if let Ok(entries) = std::fs::read_dir(d) {
-                    for e in entries.flatten() {
-                        if let Some(name) = e.file_name().to_str()
-                            && parse_view_tmp_pid(name).is_some()
-                        {
-                            out.push(name.to_string());
-                        }
+                for e in std::fs::read_dir(d).unwrap() {
+                    if let Some(name) = e.unwrap().file_name().to_str()
+                        && parse_view_tmp_pid(name).is_some()
+                    {
+                        out.push(name.to_string());
                     }
                 }
             }

@@ -2454,23 +2454,13 @@ fn a_behaviour_rule_states_no_level_so_its_match_is_counted_and_handed_over_and_
         )
     );
     let r = dir.report(&["status"]);
-    let counted: Vec<Value> = shaped(&r["rules"]["matched_last_day"], &MATCHED)
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|x| x["id_text"] == SETFILE)
-        .cloned()
-        .collect();
-    assert_eq!(
-        counted,
-        [json!({
-            "id_text": SETFILE,
-            "title_text": "File Hidden via SetFile",
-            "level": "not_stated",
-            "source": "elastic-behaviour",
-            "set": "Elastic's behaviour rules",
-            "matches": 1,
-        })]
+    common::assert_one_match(
+        &r["rules"],
+        SETFILE,
+        "File Hidden via SetFile",
+        "not_stated",
+        "elastic-behaviour",
+        "Elastic's behaviour rules",
     );
     // No other rule matches this start, so nothing at all asks for a look.
     assert_eq!(r["needs_a_look"]["total"], 0, "{r:#}");
@@ -3459,30 +3449,6 @@ fn flat(v: &Value) -> Value {
     }
     out.into()
 }
-
-/// Listed rules, each flattened and cut down to `keys`; a key it lacks shows as absent.
-fn shaped(rows: &Value, keys: &[&str]) -> Value {
-    rows.as_array()
-        .unwrap()
-        .iter()
-        .map(|row| {
-            let f = flat(row);
-            keys.iter()
-                .map(|k| {
-                    (
-                        k.to_string(),
-                        f.get(*k).cloned().unwrap_or(json!("<absent>")),
-                    )
-                })
-                .collect::<serde_json::Map<_, _>>()
-                .into()
-        })
-        .collect::<Vec<Value>>()
-        .into()
-}
-
-/// The keys a listing of matched rules is compared on.
-const MATCHED: [&str; 6] = ["id_text", "title_text", "level", "source", "set", "matches"];
 
 /// The words a list of `{name, meaning}` gives for `name`, or null when it names none.
 fn meaning(list: &Value, name: &str) -> Value {
