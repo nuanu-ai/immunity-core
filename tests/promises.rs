@@ -15966,6 +15966,84 @@ fn a_gathered_walk_for_a_checkout_removed_before_the_apply_writes_nothing_for_it
 
 #[cfg(debug_assertions)]
 #[test]
+fn a_dependency_that_moves_after_lockfile_discovery_is_never_answered_as_fixed() {
+    let w = Watch::new("lockfiles-move-after-gather");
+    checkout(w.home(), "dev/shop");
+    let advisory = "GHSA-fv66-9v8q-g76r";
+    let package = "react-server-dom-webpack";
+    osv_npm(w.home(), &[advisory]);
+    lock_deps(&w, &[(package, "19.0.0")]);
+    let answer = || {
+        let reply: serde_json::Value = serde_json::from_str(&ok(immunity_cmd(w.home())
+            .args(["vulnerability", advisory, "--json", "--store"])
+            .arg(w.store())))
+        .unwrap();
+        reply["records"][0]["answers"][0].clone()
+    };
+    w.run();
+    let before = answer();
+    assert_eq!(before["packages"][0]["answer"], "affected", "{before:#}");
+
+    let gate = w.home().join("gate");
+    std::fs::create_dir(&gate).unwrap();
+    let _open = OpenOnDrop(gate.clone());
+    let child = w
+        .cmd()
+        .arg("--test-gate")
+        .arg(format!("after-gather={}", gate.display()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_gate(&gate, "after-gather");
+    // The affected version is in at least one lockfile throughout the change.
+    let nested = put(
+        w.home(),
+        "dev/shop/sub/package-lock.json",
+        &lock_json(&[(package, "19.0.0")]),
+    );
+    lock_deps(&w, &[(package, "19.0.1")]);
+    std::fs::write(gate.join("go"), "").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let during = answer();
+    assert!(
+        matches!(
+            during["packages"][0]["answer"].as_str(),
+            Some("affected" | "unknown")
+        ),
+        "{during:#}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(gate.join("counts")).unwrap(),
+        "brew gather=1\nlockfiles gather=1\n"
+    );
+
+    w.run();
+    let after = answer();
+    assert_eq!(after["packages"][0]["answer"], "affected", "{after:#}");
+    assert!(
+        after["packages"][0]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["version_text"] == "19.0.1" && entry["affected"] == false),
+        "{after:#}"
+    );
+
+    std::fs::write(nested, lock_json(&[(package, "19.0.1")])).unwrap();
+    w.run();
+    let fixed = answer();
+    assert_eq!(fixed["packages"][0]["answer"], "not_affected", "{fixed:#}");
+    assert_eq!(fixed["packages"][0]["certainty"], "known", "{fixed:#}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn a_held_lockfile_absent_at_the_gather_and_back_before_the_apply_is_read_in_full_under_the_lock() {
     let setup = |tag: &str| {
         let w = Watch::new(tag);
