@@ -11,8 +11,16 @@ mod collector;
 mod common;
 #[path = "hard/env.rs"]
 mod env;
+#[path = "hard/evaluator_under_check.rs"]
+mod evaluator_under_check;
+#[path = "hard/first_check_with_sessions.rs"]
+mod first_check_with_sessions;
+#[path = "hard/large_mac.rs"]
+mod large_mac;
 #[path = "hard/measure.rs"]
 mod measure;
+#[path = "hard/phase.rs"]
+mod phase;
 #[path = "hard/sensor.rs"]
 mod sensor;
 
