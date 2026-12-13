@@ -16011,13 +16011,8 @@ fn a_dependency_that_moves_after_lockfile_discovery_is_never_answered_as_fixed()
         String::from_utf8_lossy(&out.stderr)
     );
     let during = answer();
-    assert!(
-        matches!(
-            during["packages"][0]["answer"].as_str(),
-            Some("affected" | "unknown")
-        ),
-        "{during:#}"
-    );
+    // The lockfile that changed is unread, so what was read from it before stays.
+    assert_eq!(during["packages"][0]["answer"], "affected", "{during:#}");
     assert_eq!(
         std::fs::read_to_string(gate.join("counts")).unwrap(),
         "brew gather=1\nlockfiles gather=1\n"
