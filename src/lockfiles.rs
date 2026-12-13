@@ -18,6 +18,8 @@ use crate::store::Statement;
 use crate::store::{Cause, Gap, Lack};
 use crate::unit::Unit;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::Metadata;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 mod bun;
@@ -281,6 +283,32 @@ enum Where {
     Linked,
 }
 
+/// A lockfile's identity, size and change time as seen by the walk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    identity: (u64, u64),
+    size: u64,
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    fn of(m: &Metadata) -> Self {
+        Self {
+            identity: (m.dev(), m.ino()),
+            size: m.len(),
+            changed: (m.ctime(), m.ctime_nsec()),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Lockfile {
+    rel: String,
+    kind: &'static str,
+    at: Where,
+    stamp: Option<Stamp>,
+}
+
 /// What the walk of a checkout found: lockfiles relative to it, each with its kind and where,
 /// and the folders and entries it met, before a reading formats its `Look` in its own words.
 /// A folder listed is read; a folder that could not be listed in full and an entry named as a
@@ -289,7 +317,7 @@ enum Where {
 /// and a folder a mark sets aside, is aside; and folders the look limit kept it from looking
 /// through are said together, with a lack of no name.
 pub struct Walk {
-    lockfiles: Vec<(String, &'static str, Where)>,
+    lockfiles: Vec<Lockfile>,
     present: usize,
     listed: Vec<String>,
     aside: Vec<String>,
@@ -306,7 +334,7 @@ enum WalkUnread {
 impl Walk {
     /// Whether the walk found a lockfile at `rel` (relative to the checkout).
     pub fn has_lockfile(&self, rel: &str) -> bool {
-        self.lockfiles.iter().any(|(p, ..)| p == rel)
+        self.lockfiles.iter().any(|file| file.rel == rel)
     }
 
     /// Number of entries this walk holds in memory (lockfiles, listed, aside and unread).
@@ -432,7 +460,19 @@ fn walk_within(checkout: &Path, limit: usize) -> Walk {
             let (kind, link) = (lockfile_kind(&name), file_type.is_symlink());
             let no_reader = kind.is_some_and(|kind| reader_of(kind).is_none());
             if file_type.is_file() || no_reader {
-                files.extend(kind.map(|kind| (name, kind, at)));
+                files.extend(kind.map(|kind| {
+                    let stamp = if at == Where::Opened {
+                        entry.metadata().ok().map(|m| Stamp::of(&m))
+                    } else {
+                        None
+                    };
+                    Lockfile {
+                        rel: format!("{rel}{name}"),
+                        kind,
+                        at,
+                        stamp,
+                    }
+                }));
                 continue;
             }
             // A lockfile of a kind with a reader that is neither a regular file nor a link, such
@@ -449,7 +489,12 @@ fn walk_within(checkout: &Path, limit: usize) -> Walk {
             // let go unless something else makes this reading of the project partial. A lockfile that is a link is also said.
             out.aside.push(format!("{rel}{name}"));
             if link {
-                files.extend(kind.map(|kind| (name, kind, Where::Linked)));
+                files.extend(kind.map(|kind| Lockfile {
+                    rel: format!("{rel}{name}"),
+                    kind,
+                    at: Where::Linked,
+                    stamp: None,
+                }));
             }
         }
         match missed {
@@ -472,11 +517,7 @@ fn walk_within(checkout: &Path, limit: usize) -> Walk {
             out.unread
                 .push(WalkUnread::File(format!("{rel}{name}"), kind, why));
         }
-        out.lockfiles.extend(
-            files
-                .into_iter()
-                .map(|(name, kind, at)| (format!("{rel}{name}"), kind, at)),
-        );
+        out.lockfiles.extend(files);
         for (name, path) in folders {
             let next = match at {
                 Where::Opened if name.starts_with('.') || name == SET_ASIDE_FOLDER => {
@@ -489,7 +530,8 @@ fn walk_within(checkout: &Path, limit: usize) -> Walk {
             stack.push((format!("{rel}{name}/"), path, depth + 1, next, not_own));
         }
     }
-    out.lockfiles.sort();
+    out.lockfiles
+        .sort_by(|a, b| (&a.rel, a.kind, a.at).cmp(&(&b.rel, b.kind, b.at)));
     out
 }
 
@@ -521,10 +563,9 @@ pub fn texts_from_walk(checkout: &Checkout, walked: &Walk) -> Texts {
     };
     let prefix = format!("{}/", checkout.rel);
     let (opened, not_opened) = (walked.lockfiles.iter())
-        .filter(|(_, kind, _)| reader_of(kind).is_some())
-        .partition::<Vec<_>, _>(|(_, _, at)| *at == Where::Opened);
-    let paths =
-        |found: Vec<&(String, &str, Where)>| found.into_iter().map(|(p, ..)| p.clone()).collect();
+        .filter(|file| reader_of(file.kind).is_some())
+        .partition::<Vec<_>, _>(|file| file.at == Where::Opened);
+    let paths = |found: Vec<&Lockfile>| found.into_iter().map(|file| file.rel.clone()).collect();
     Texts {
         opened: paths(opened),
         not_opened: paths(not_opened),
@@ -555,7 +596,7 @@ fn read_within(checkout: &Checkout, id: &str, limit: usize, cap: u64) -> Option<
 /// again (`unchanged.rs`).
 pub struct Opened {
     prefix: String,
-    lockfiles: Vec<(String, &'static str, Where)>,
+    lockfiles: Vec<Lockfile>,
     look: Look,
     /// Each lockfile the walk found, in the walk's order: `None` for one not opened where it
     /// is.
@@ -587,16 +628,20 @@ pub fn take_walk(checkout: &Checkout, walked: &Walk) -> Option<Opened> {
     take_within(checkout, walked, CAP)
 }
 
-/// Takes one lockfile where lockfiles are opened. Its size is the file's own, never what was
-/// read of it, 0 when that cannot be had. One of a kind with a reader is opened as the walk
-/// found it, a regular file, a link in its place not followed, without waiting, up to the cap;
-/// one refused could not be read. This is the one place a reader's bytes come from, so the
-/// files a reading says it opened (`Opened::files`) are the bytes its readers read.
-fn take(path: &Path, readable: bool, cap: u64) -> Taken {
-    let size = std::fs::symlink_metadata(path).map_or(0, |m| m.len());
+/// Takes one lockfile where lockfiles are opened. Its size is as seen by the walk, 0 when
+/// unavailable. A file that has changed since discovery is unread in this walk.
+fn take(path: &Path, readable: bool, stamp: Option<Stamp>, cap: u64) -> Taken {
+    let size = stamp.map_or(0, |m| m.size);
+    let read = || {
+        use crate::open::{Reach, Refused, bounded, open};
+        let (file, meta) = open(path, Reach::Place, cap)?;
+        if stamp != Some(Stamp::of(&meta)) {
+            return Err(Refused::Changed);
+        }
+        bounded(file, cap)
+    };
     let text = readable.then(|| {
-        let bytes = crate::open::read(path, crate::open::Reach::Place, cap)
-            .map_err(|e| (e.errno(), e.to_string()))?;
+        let bytes = read().map_err(|e| (e.errno(), e.to_string()))?;
         let sha256 = crate::sha256::hex(&bytes);
         let text = String::from_utf8(bytes).map_err(|_| (None, "not UTF-8 text".to_string()))?;
         Ok((text, sha256))
@@ -631,9 +676,10 @@ fn take_within(checkout: &Checkout, walked: &Walk, cap: u64) -> Option<Opened> {
         return None;
     }
     let taken = (walked.lockfiles.iter())
-        .map(|(rel, kind, at)| {
-            let readable = reader_of(kind).is_some();
-            (*at == Where::Opened).then(|| take(&checkout.path.join(rel), readable, cap))
+        .map(|file| {
+            let readable = reader_of(file.kind).is_some();
+            (file.at == Where::Opened)
+                .then(|| take(&checkout.path.join(&file.rel), readable, file.stamp, cap))
         })
         .collect();
     Some(Opened {
@@ -649,7 +695,9 @@ impl Opened {
     /// input of the reading, which is the manifest of where they are.
     pub fn lockfiles(&self) -> Vec<(String, u64)> {
         (self.lockfiles.iter().zip(&self.taken))
-            .filter_map(|((rel, ..), t)| Some((format!("{}{rel}", self.prefix), t.as_ref()?.size)))
+            .filter_map(|(file, t)| {
+                Some((format!("{}{}", self.prefix, file.rel), t.as_ref()?.size))
+            })
             .collect()
     }
 
@@ -662,9 +710,9 @@ impl Opened {
             return None;
         }
         (self.lockfiles.iter().zip(&self.taken))
-            .map(|((rel, ..), taken)| match taken.as_ref()?.text.as_ref()? {
+            .map(|(file, taken)| match taken.as_ref()?.text.as_ref()? {
                 Ok((_, sha256)) => Some(crate::unchanged::File {
-                    path: format!("{}{rel}", self.prefix),
+                    path: format!("{}{}", self.prefix, file.rel),
                     sha256: sha256.clone(),
                 }),
                 Err(_) => None,
@@ -681,7 +729,7 @@ impl Opened {
 /// The reading of what a walk found and took (`Opened::read`).
 fn read_taken(
     prefix: &str,
-    lockfiles: Vec<(String, &'static str, Where)>,
+    lockfiles: Vec<Lockfile>,
     walked_look: Look,
     taken: Vec<Option<Taken>>,
     id: &str,
@@ -698,12 +746,12 @@ fn read_taken(
     let mut deps: BTreeMap<(&str, String), Found> = BTreeMap::new();
     let mut no_reader = |kind: String, unit| not_supported.entry(kind).or_default().push(unit);
 
-    for ((rel, kind, at), taken) in lockfiles.iter().zip(taken) {
-        let source = format!("{prefix}{rel}");
-        let (name, unit): (&str, _) = (kind, Unit::whole(&source));
+    for (file, taken) in lockfiles.iter().zip(taken) {
+        let source = format!("{prefix}{}", file.rel);
+        let (name, unit) = (file.kind, Unit::whole(&source));
         // A kind with no reader is that wherever it is; one read here is not opened where the
         // walk does not open lockfiles, or when it is a link, and is named as such.
-        let unopened = match at {
+        let unopened = match file.at {
             Where::Opened => None,
             Where::Deeper => Some(DEEPER),
             Where::SetAside => Some(SET_ASIDE),
@@ -771,11 +819,11 @@ fn read_taken(
     // Every lockfile found, of any kind, read or not: the ecosystems matching has something to
     // say of in this checkout (`vulnerabilities::match_all`).
     let mut statements: Vec<Statement> = (lockfiles.iter())
-        .map(|(rel, ..)| Statement {
+        .map(|file| Statement {
             subject: id.to_string(),
             predicate: HAS_LOCKFILE,
-            object: rel.clone(),
-            source_ref: rel.clone(),
+            object: file.rel.clone(),
+            source_ref: file.rel.clone(),
         })
         .collect();
     for ((ecosystem, name), (first, versions)) in deps {
