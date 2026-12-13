@@ -14,6 +14,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 ### Changed
 
 - While a full check prepares downloaded OSV vulnerability feeds, reads Homebrew's packages and walks projects for lockfiles, it does not hold the store, so commands that write to the store are not kept waiting.
+- On the first check of a new store, commands that write to the store are no longer kept waiting while coding agents' sessions are read in full; the check reads them before it takes the store and, under it, reads again only the files written since.
 
 ### Fixed
 
