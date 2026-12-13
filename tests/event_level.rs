@@ -8922,7 +8922,7 @@ fn uninstall_keep_log_stops_and_removes_the_daemons_keeps_every_file_in_the_fold
     let mut script = std::fs::read_to_string(Path::new(SCRIPTS).join("uninstall")).unwrap();
     let stand_ins = format!(
         "export PATH\n\
-id_() {{ echo 0; }}\n\
+id_() {{ echo \"${{TEST_UID:-0}}\"; }}\n\
 launchctl_() {{\n\
     echo \"$*\" >>'{calls}'\n\
     case $1 in\n\
@@ -8993,6 +8993,24 @@ launchctl_() {{\n\
         assert_eq!(tree_snapshot(&lib), before_lib, "{bad:?}");
         assert_eq!(tree_snapshot(&daemons), before_daemons, "{bad:?}");
     }
+
+    let retry = format!(
+        "sudo /bin/sh '{}/uninstall'",
+        lib.canonicalize().unwrap().display()
+    );
+    for (args, suffix) in [(&["--keep-log"][..], " --keep-log"), (&[][..], "")] {
+        let out = run_uninstall(args, &[("TEST_UID", "501")]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            err.trim_end().ends_with(&format!("{retry}{suffix}")),
+            "{err}"
+        );
+        assert!(!calls.exists());
+    }
+    assert_eq!(tree_snapshot(&lib), before_lib);
+    assert_eq!(tree_snapshot(&daemons), before_daemons);
 
     // A failed bootout stops with the same error handling and leaves the folder and tidy job intact.
     let failed = run_uninstall(
