@@ -27,6 +27,9 @@ use std::path::{Path, PathBuf};
 
 use crate::store::{Cause, Gap, Lack};
 
+/// A reading of the watched places as `immunity run` writes its coverage: its scope and kind.
+pub type Reading = (String, String);
+
 pub const READER: &str = crate::store::WATCHED_READER;
 pub const BASIS: &str = "observed";
 /// The kind of the reading of one file's content, scoped to the file.
