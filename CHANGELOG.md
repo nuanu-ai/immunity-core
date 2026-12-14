@@ -9,6 +9,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 ### Fixed
 
 - `immunity status` and `immunity run` answer faster on a large store, with the same answer as before: the latest reading of each project's lockfiles and of each machine is found in one step for each, where every reading of every check was gone through, and a check that stopped without finishing is read once where it was read twice. On an invented store of 1.1 GB a warm `immunity status` takes 0.2 s where it took 1.0 s.
+- A "not affected, known for certain" answer about a project holds only while the reading of its lockfiles is fresh when the answer is given, within 2 hours. Before, the age of that reading was judged only when a check compared, so when checks stopped the answer stayed known for as long as the vulnerability data was current. Once the reading is older, `immunity vulnerability`, `immunity vulnerabilities` and `immunity status` answer `unknown` for the project in place of `not_affected`, count it in `projects_not_read` and not in `not_affected_known` or `projects_compared`, and `immunity vulnerabilities` lists it under `unread` with the reading's time. An `affected` answer stays.
 
 ## 0.4.7 (2026-12-13)
 
