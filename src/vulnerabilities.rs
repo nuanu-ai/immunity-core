@@ -699,34 +699,34 @@ fn lockfiles_for(
             Some("its lockfiles were not read in the latest check".to_string()),
         );
     }
-    match crate::store::age(observed_at, now) {
-        None => {
-            return (
-                "not_read",
-                Some(format!(
-                    "its lockfiles reading is dated {}: {}",
-                    crate::figures::utc(observed_at),
-                    crate::store::AHEAD
-                )),
-            );
-        }
-        Some(age) if age > crate::store::FRESH_FOR => {
-            return (
-                "not_read",
-                Some(format!(
-                    "its lockfiles were read at {}, more than {} hours before this check",
-                    crate::figures::utc(observed_at),
-                    crate::store::FRESH_FOR / 3600
-                )),
-            );
-        }
-        Some(_) => {}
+    if let Some(why) = lockfiles_not_fresh(observed_at, now) {
+        return ("not_read", Some(why));
     }
     match completeness {
         "full" => ("full", None),
         "partial" if !crate::lockfiles::partial_for(rows, lacks, ecosystem) => ("full", None),
         "partial" => ("partial", reason.map(str::to_string)),
         _ => ("not_read", reason.map(str::to_string)),
+    }
+}
+
+/// Why a reading of a project's lockfiles observed at `observed_at` no longer speaks for what
+/// the project holds at `now`, or `None` while it does: its age is within `store::FRESH_FOR` and
+/// it is not dated ahead of this Mac's clock (`store::age`). The matching in a check and every
+/// answer given later judge a reading by this alone, so an answer never outlives its reading.
+fn lockfiles_not_fresh(observed_at: i64, now: i64) -> Option<String> {
+    match crate::store::age(observed_at, now) {
+        None => Some(format!(
+            "its lockfiles reading is dated {}: {}",
+            crate::figures::utc(observed_at),
+            crate::store::AHEAD
+        )),
+        Some(age) if age > crate::store::FRESH_FOR => Some(format!(
+            "its lockfiles were read at {}, more than {} hours ago",
+            crate::figures::utc(observed_at),
+            crate::store::FRESH_FOR / 3600
+        )),
+        Some(_) => None,
     }
 }
 
@@ -2159,10 +2159,11 @@ pub const NOT_READ: &str = "not_read";
 /// project, built here alone, so the list, the totals and the answer for one record, held or
 /// not, say the same. A place is a project's lockfiles of one ecosystem, read in part or not in
 /// the latest check (`vulnerability_place`), of a kind this version has no reader for
-/// (`no_reader_places`), a project in which the latest check found no lockfile at all, and one
-/// the reading of lockfiles did not open in the latest check, which no other table holds. The
-/// last two stand for every ecosystem, `any`. What they declare is not known, so none is ever
-/// "not affected".
+/// (`no_reader_places`), a project in which the latest check found no lockfile at all, one the
+/// reading of lockfiles did not open in the latest check, which no other table holds, and one
+/// whose latest reading of lockfiles is not fresh at `now` (`lockfiles_not_fresh`), whatever it
+/// found. The last three stand for every ecosystem, `any`. What they declare is not known, so
+/// none is ever "not affected".
 pub fn unread_places(conn: &Connection, now: i64) -> rusqlite::Result<Vec<UnreadPlace>> {
     let rows: Vec<UnreadPlace> = conn
         .prepare(
@@ -2203,7 +2204,7 @@ pub fn unread_places(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Unread
     }
     // Each project the store holds, with its latest reading of lockfiles, if any: none found
     // only where that reading opened it in the latest check and found nothing; not read where
-    // no reading opened it then.
+    // no reading opened it then, or where that reading is not fresh now.
     // The latest check that looked for projects: the reading of lockfiles opens what it found
     // in that same check, so a note from an earlier one is not of the latest check.
     let latest_run: Option<String> = conn
@@ -2216,8 +2217,8 @@ pub fn unread_places(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Unread
     struct ProjectRow {
         checkout: String,
         reason: Option<String>,
-        run: Option<String>,
-        observed_at: Option<i64>,
+        /// The latest reading of its lockfiles: its check and when it was observed.
+        reading: Option<(String, i64)>,
     }
     let projects: Vec<ProjectRow> = conn
         .prepare(&format!(
@@ -2236,11 +2237,15 @@ pub fn unread_places(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Unread
                 crate::lockfiles::KIND,
             ],
             |r| {
+                // A coverage row has both: either both are there or the project has no reading.
+                let reading = match (r.get(2)?, r.get(3)?) {
+                    (Some(run), Some(at)) => Some((run, at)),
+                    _ => None,
+                };
                 Ok(ProjectRow {
                     checkout: r.get(0)?,
                     reason: r.get(1)?,
-                    run: r.get(2)?,
-                    observed_at: r.get(3)?,
+                    reading,
                 })
             },
         )?
@@ -2248,29 +2253,29 @@ pub fn unread_places(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Unread
     for ProjectRow {
         checkout,
         reason,
-        run,
-        observed_at,
+        reading,
     } in projects
     {
         let none = reason.as_deref() == Some(crate::lockfiles::NONE_FOUND_NOTE);
-        let (lockfiles, why) = match run {
-            None => (NOT_READ, NEVER_OPENED),
-            Some(run) if none && Some(&run) == latest_run.as_ref() => {
-                match observed_at.and_then(|at| crate::store::age(at, now)) {
-                    Some(age) if age <= crate::store::FRESH_FOR => (NONE_FOUND, NONE_FOUND_SAID),
-                    Some(_) => (NOT_READ, NOT_FRESH_LOCKFILES),
-                    None => (NOT_READ, crate::store::AHEAD),
-                }
+        let (lockfiles, why) = match reading {
+            None => (NOT_READ, NEVER_OPENED.to_string()),
+            Some((run, _)) if none && Some(&run) != latest_run.as_ref() => {
+                (NOT_READ, NOT_OPENED_LATEST.to_string())
             }
-            Some(_) if none => (NOT_READ, NOT_OPENED_LATEST),
-            // A reading that found lockfiles has its places in `vulnerability_place`.
-            Some(_) => continue,
+            // Judged now, when it is asked: what the matching stored from a reading that has
+            // aged since stands no longer, except what it found affected (`untold_now`).
+            Some((_, at)) => match lockfiles_not_fresh(at, now) {
+                Some(why) => (NOT_READ, why),
+                None if none => (NONE_FOUND, NONE_FOUND_SAID.to_string()),
+                // A fresh reading that found lockfiles has its places in `vulnerability_place`.
+                None => continue,
+            },
         };
         out.push((
             checkout,
             ANY_ECOSYSTEM.to_string(),
             lockfiles.to_string(),
-            Some(why.to_string()),
+            Some(why),
         ));
     }
     out.sort();
@@ -2281,8 +2286,6 @@ pub fn unread_places(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Unread
 const NEVER_OPENED: &str = "the reading of lockfiles never opened it";
 /// Why a project it did not open in the latest check is not compared.
 const NOT_OPENED_LATEST: &str = "its lockfiles were not read in the latest check";
-/// Why a project whose lockfile reading is older than `store::FRESH_FOR` is not compared.
-const NOT_FRESH_LOCKFILES: &str = "its lockfiles were read more than 2 hours ago";
 
 /// How many projects in `places` have no lockfile this version reads (`none_found`), and how
 /// many others were not wholly read: the first are one counted item, never a row per record.
