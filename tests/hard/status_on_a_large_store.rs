@@ -1,0 +1,555 @@
+//! Case `status_on_a_large_store` of the hard-conditions stand.
+//!
+//! Question: how long does `immunity status --json` take on a store of a Mac that has been
+//! checked for a long time, cold and warm, when the latest check finished and when it did not?
+//!
+//! The store is made in two steps. Real checks (`immunity run`) read an invented Mac: projects
+//! with lockfiles across npm, Cargo and PyPI whose versions move between checks, vulnerability
+//! data that matches some of their packages, and agents in `~/Library/LaunchAgents` that change
+//! too. That gives every table its real shape. Then the history those checks left is copied
+//! a day further into the past each time, until the store reaches a size, as a long-lived Mac
+//! would hold it (`grow_history`): each day is a set of earlier runs with their readings
+//! (`coverage` with `coverage_lack` and `coverage_unread`), their facts, now retracted
+//! (`assertion`), their journal entries (`journal`), their past vulnerability answers
+//! (`vulnerability_answer_past`) and units of their own (`unit_read`). A day takes ids below
+//! every real one, so the latest reading of everything stays the one the real checks made. The
+//! owner's tailnet (an invented `tailscale`) names phones, other people's laptops and servers.
+//! Nothing is read from this Mac.
+//!
+//! A cold run reads a copy of the store written with `F_NOCACHE`, which leaves none of its pages
+//! in the file cache: `mincore` says how many were there before the run, and the bytes the run
+//! read from the disk are given. The program itself is run once before, so only the store is
+//! cold. A warm run is the second run on the same file.
+//!
+//! `IMMUNITY_STAND_STATUS_BEFORE`, the path of another build of `immunity`, measures it on the
+//! same stores and asserts that both print the same bytes, with `--json` and with `--proto`,
+//! run side by side until both answer in the same second (`same_second`).
+//! `IMMUNITY_STAND_STATUS_MIB` sets the size the copies grow the store to (1024),
+//! `IMMUNITY_STAND_STATUS_CHECKS` how many checks' readings a copied day holds (48), and
+//! `IMMUNITY_STAND_STATUS_KEEP`, a folder, keeps both stores there to be read again by hand.
+
+use crate::env::{FeedInputs, StandMac, build_osv_zip, now_secs, write_kev_file};
+use crate::env::{write_cargo_lock, write_npm_lock, write_uv_lock};
+use crate::measure::{Figures, Sampler, Usage, is_small, store_sizes, wait_measured};
+use rusqlite::Connection;
+use serde_json::json;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// How far back each copy of the history lies: a day.
+const COPY_SPAN: i64 = 24 * 60 * 60;
+
+#[test]
+#[ignore]
+fn status_on_a_large_store() {
+    let small = is_small();
+    let number = |name: &str, default: u64| -> u64 {
+        std::env::var(name)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(default)
+    };
+    let (per_eco, packages, rounds, target_mib, checks) = if small {
+        (2, 60, 3, 8, 2)
+    } else {
+        (
+            30,
+            120,
+            6,
+            number("IMMUNITY_STAND_STATUS_MIB", 1024),
+            number("IMMUNITY_STAND_STATUS_CHECKS", 48) as i64,
+        )
+    };
+    let before = std::env::var_os("IMMUNITY_STAND_STATUS_BEFORE").map(PathBuf::from);
+    let mac = StandMac::new("stand-status-large");
+    let feeds = feeds(&mac, packages);
+    let tailscale = tailnet(&mac, if small { 6 } else { 60 });
+
+    let t0 = Instant::now();
+    for round in 0..rounds {
+        write_projects(&mac, per_eco, packages, round);
+        write_agents(&mac, round);
+        let out = (mac.run_cmd(&mac.store(), &mac.sys(), &feeds, false))
+            .arg("--tailscale")
+            .arg(&tailscale)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let checks_ms = t0.elapsed().as_millis() as u64;
+    let checkpoint = Connection::open(mac.store()).unwrap();
+    checkpoint
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    drop(checkpoint);
+    let (base, _) = store_sizes(&mac.store());
+
+    let t0 = Instant::now();
+    let copies = grow_history(&mac.store(), target_mib << 20, checks);
+    let grow_ms = t0.elapsed().as_millis() as u64;
+    let (db, wal) = store_sizes(&mac.store());
+
+    let unfinished_dir = mac.scratch.join("unfinished");
+    fs::create_dir_all(&unfinished_dir).unwrap();
+    let unfinished = unfinished_dir.join("store.db");
+    fs::copy(mac.store(), &unfinished).unwrap();
+    start_a_check(&unfinished);
+
+    let mut figs = Figures::create("status_on_a_large_store");
+    figs.write(&json!({
+        "case": "status_on_a_large_store",
+        "item": "store",
+        "wall_ms": checks_ms + grow_ms,
+        "store_bytes": db,
+        "wal_bytes": wal,
+        "rows": rows(&mac.store()),
+        "note": format!(
+            "{rounds} checks of {n} projects of {packages} packages ({checks_ms} ms), \
+             their history copied {copies} days back with {checks} checks' readings a day \
+             ({grow_ms} ms) from {base_mib} MiB",
+            n = per_eco * 3,
+            base_mib = base >> 20,
+        ),
+    }));
+
+    if let Some(keep) = std::env::var_os("IMMUNITY_STAND_STATUS_KEEP").map(PathBuf::from) {
+        for (name, from) in [
+            ("finished", mac.store()),
+            ("unfinished", unfinished.clone()),
+        ] {
+            fs::create_dir_all(keep.join(name)).unwrap();
+            fs::copy(from, keep.join(name).join("store.db")).unwrap();
+        }
+    }
+
+    let mut builds: Vec<(&str, PathBuf)> =
+        vec![("this", PathBuf::from(env!("CARGO_BIN_EXE_immunity")))];
+    if let Some(b) = &before {
+        builds.push(("before", b.clone()));
+    }
+    for (variant, store) in [("finished", mac.store()), ("unfinished", unfinished)] {
+        for (build, binary) in &builds {
+            // The path is in the answer, so every build reads the store at the same one.
+            let cold = mac.scratch.join(format!("cold-{variant}"));
+            fs::create_dir_all(&cold).unwrap();
+            let cold_store = cold.join("store.db");
+            copy_uncached(&store, &cold_store);
+            status(&mac, binary, &mac.absent(), "--json");
+            let resident = resident_pages(&cold_store);
+            let first = status(&mac, binary, &cold_store, "--json");
+            let warm = status(&mac, binary, &cold_store, "--json");
+            assert!(first.ok && warm.ok, "{variant} {build}: status failed");
+            for (temp, run, note) in [
+                (
+                    "cold",
+                    &first,
+                    format!("{} of {} pages cached before", resident.0, resident.1),
+                ),
+                ("warm", &warm, String::new()),
+            ] {
+                let u = run.usage;
+                figs.write(&json!({
+                    "case": "status_on_a_large_store",
+                    "item": format!("{variant} {build} {temp}"),
+                    "wall_ms": u.wall_ms,
+                    "user_ms": u.user_ms,
+                    "sys_ms": u.sys_ms,
+                    "peak_footprint_bytes": u.peak_footprint_bytes,
+                    "disk_read_bytes": u.disk_read_bytes,
+                    "disk_write_bytes": u.disk_write_bytes,
+                    "note": note,
+                }));
+            }
+            fs::remove_dir_all(&cold).unwrap();
+        }
+        if let [(_, this), (_, before)] = builds.as_slice() {
+            for form in ["--json", "--proto"] {
+                let (a, b) = same_second(&mac, [this, before], &store, form);
+                assert!(
+                    a == b,
+                    "{variant}: {form} differs between the builds:\n{}",
+                    first_difference(&a, &b)
+                );
+            }
+        }
+    }
+}
+
+/// What two builds print for one store, run side by side until both answer in the same second,
+/// so that every byte, the time of the answer too, is to be the same.
+fn same_second(mac: &StandMac, builds: [&Path; 2], store: &Path, form: &str) -> (Vec<u8>, Vec<u8>) {
+    for _ in 0..20 {
+        let [a, b] = builds.map(|binary| {
+            let (home, binary, store) = (mac.home(), binary.to_path_buf(), store.to_path_buf());
+            let form = form.to_string();
+            std::thread::spawn(move || {
+                let out = Command::new(binary)
+                    .args(["status", &form, "--store"])
+                    .arg(store)
+                    .env("HOME", &home)
+                    .current_dir(&home)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success());
+                out.stdout
+            })
+        });
+        let (a, b) = (a.join().unwrap(), b.join().unwrap());
+        if answered_at(&a, form) == answered_at(&b, form) {
+            return (a, b);
+        }
+    }
+    panic!("the two builds never answered in the same second");
+}
+
+/// When an answer printed in `form` was made.
+fn answered_at(out: &[u8], form: &str) -> i64 {
+    if form == "--proto" {
+        use immunity_contract::prost::Message;
+        return immunity_contract::v1::Status::decode(out)
+            .unwrap()
+            .answered_at;
+    }
+    serde_json::from_slice::<serde_json::Value>(out).unwrap()["answered_at"]
+        .as_i64()
+        .unwrap()
+}
+
+/// Where two answers first differ, with what each says there.
+fn first_difference(a: &[u8], b: &[u8]) -> String {
+    let at = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let around = |s: &[u8]| {
+        String::from_utf8_lossy(&s[at.saturating_sub(200)..(at + 200).min(s.len())]).into_owned()
+    };
+    format!(
+        "at byte {at} of {} and {}:\n{}\n---\n{}",
+        a.len(),
+        b.len(),
+        around(a),
+        around(b)
+    )
+}
+
+/// An invented catalogue and vulnerability data for the three ecosystems, matching a quarter of
+/// each project's packages.
+fn feeds(mac: &StandMac, packages: usize) -> FeedInputs {
+    let dir = mac.scratch.join("feeds");
+    fs::create_dir_all(&dir).unwrap();
+    let matched = (packages / 4).min(150);
+    let (npm, other) = if is_small() {
+        (300, 100)
+    } else {
+        (12_000, 3_000)
+    };
+    FeedInputs {
+        threats: Some(write_kev_file(&dir.join("kev.json"), 20)),
+        crates: Some(build_osv_zip(
+            &dir,
+            "crates.zip",
+            "crates.io",
+            "INV-CRATE",
+            "crate-pkg",
+            other,
+            matched,
+        )),
+        npm: Some(build_osv_zip(
+            &dir, "npm.zip", "npm", "INV-NPM", "npm-pkg", npm, matched,
+        )),
+        pypi: Some(build_osv_zip(
+            &dir, "pypi.zip", "PyPI", "INV-PYPI", "pypi-pkg", other, matched,
+        )),
+    }
+}
+
+/// A stand-in for `tailscale` whose network has `peers` machines: a third the owner's own phones,
+/// a third other people's laptops and a third servers.
+fn tailnet(mac: &StandMac, peers: usize) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let peer = |i: usize| {
+        let (os, user) = match i % 3 {
+            0 => ("iOS", 1),
+            1 => ("macOS", 2),
+            _ => ("linux", 1),
+        };
+        format!(
+            r#""nodekey:invented-{i}": {{"HostName": "peer-{i}", "DNSName": "peer-{i}.example-tail.ts.net.", "TailscaleIPs": ["100.64.1.{i}"], "OS": "{os}", "UserID": {user}}}"#
+        )
+    };
+    let status = format!(
+        r#"{{"BackendState": "Running", "Self": {{"UserID": 1}}, "Peer": {{{}}}}}"#,
+        (0..peers).map(peer).collect::<Vec<_>>().join(", ")
+    );
+    let answer = mac.scratch.join("tailscale.json");
+    fs::write(&answer, status).unwrap();
+    let script = mac.scratch.join("tailscale");
+    fs::write(&script, format!("#!/bin/sh\ncat '{}'\n", answer.display())).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+/// The projects' lockfiles at `round`: a quarter of the packages moves to a new release each
+/// round, some across the fix at 1.5.0, so answers change and past ones are kept.
+fn write_projects(mac: &StandMac, per_eco: usize, packages: usize, round: usize) {
+    let release = |i: usize| {
+        if i % 4 == round % 4 && round > 0 {
+            format!("1.{}.{}", round % 9 + 1, round / 9)
+        } else {
+            "1.2.0".to_string()
+        }
+    };
+    let set = |prefix: &str| -> Vec<(String, String)> {
+        (0..packages)
+            .map(|i| (format!("{prefix}-{i:04}"), release(i)))
+            .collect()
+    };
+    for p in 0..per_eco {
+        write_npm_lock(&mac.home().join(format!("dev/npm-{p}")), &set("npm-pkg"));
+        write_cargo_lock(
+            &mac.home().join(format!("dev/cargo-{p}")),
+            &set("crate-pkg"),
+        );
+        write_uv_lock(&mac.home().join(format!("dev/pypi-{p}")), &set("pypi-pkg"));
+    }
+}
+
+/// Agents in `~/Library/LaunchAgents`: one more each round, and the first one changed, so the
+/// watched places have changes in the journal.
+fn write_agents(mac: &StandMac, round: usize) {
+    for i in 0..=round {
+        let program = format!("/Users/example/bin/tool-{i}");
+        let argument = if i == 0 { round } else { 0 };
+        mac.put(
+            &format!("Library/LaunchAgents/org.example.agent-{i}.plist"),
+            &format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>org.example.agent-{i}</string>
+<key>ProgramArguments</key><array><string>{program}</string><string>--round</string><string>{argument}</string></array>
+</dict></plist>
+"#
+            ),
+        );
+    }
+}
+
+/// Copies the history the real checks left into the past, a day further back each time, until
+/// the store holds `target` bytes, each day below every id the store holds and in a transaction
+/// of its own. Returns how many days were copied. A day holds what the real checks journaled,
+/// the facts they made, retracted, and the vulnerability answers they gave, as past ones, once,
+/// and the readings of the latest real check `checks` times, as the hourly checks of a day leave
+/// the readings that changed.
+fn grow_history(store: &Path, target: u64, checks: i64) -> i64 {
+    let conn = Connection::open(store).unwrap();
+    let span = |table: &str, id: &str| -> i64 {
+        let (low, high): (i64, i64) = conn
+            .query_row(
+                &format!("SELECT MIN({id}), MAX({id}) FROM {table}"),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        high - low.min(1) + 1
+    };
+    let (assertion, journal) = (span("assertion", "id"), span("journal", "seq"));
+    let latest: String = conn
+        .query_row(
+            "SELECT run_id FROM journal WHERE entry = 'run_finished' ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let bytes = |conn: &Connection| -> u64 {
+        conn.query_row(
+            "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap() as u64
+    };
+    let mut days = 0;
+    while bytes(&conn) < target && days < 1_000 {
+        days += 1;
+        let (k, a, j, back) = (days, days * assertion, days * journal, days * COPY_SPAN);
+        let run = format!("run_id || '~{k}'");
+        let tx = conn.unchecked_transaction().unwrap();
+        tx.execute_batch(&format!(
+            "INSERT INTO assertion (id, layer, subject, predicate, object, reader, scope, kind,
+                                    source_ref, basis, observed_at, run_id, retracted_at, retracted_by)
+             SELECT id - {a}, 'retracted', subject, predicate, object, reader, scope, kind,
+                    source_ref, basis, observed_at - {back}, {run},
+                    COALESCE(retracted_at, observed_at) - {back} + 60, {run}
+             FROM assertion WHERE id > 0;
+             INSERT INTO journal (seq, at, run_id, entry, reader, scope, kind, subject, predicate,
+                                  old_value, new_value, text)
+             SELECT seq - {j}, at - {back}, {run}, entry, reader, scope, kind, subject, predicate,
+                    old_value, new_value, text
+             FROM journal WHERE seq > 0;
+             INSERT INTO vulnerability_answer_past
+             SELECT checkout, ecosystem, package, source, advisory, modified, answer, reason,
+                    detail, entries, fixed, reading, read_at, since_run || '~{k}', since_at - {back},
+                    {run}, at - {back}, {run}, at - {back} + 60
+             FROM vulnerability_answer;
+             INSERT INTO unit_read (reader, kind, unit, how, run_id, at)
+             SELECT reader, kind, unit || '~{k}', how, {run}, at - {back} FROM unit_read
+             WHERE run_id NOT LIKE '%~%';"
+        ))
+        .unwrap();
+        for h in 0..checks {
+            // Below every reading there is: the readings of this hour, then their gaps by the
+            // ids they were given.
+            let low: i64 = tx
+                .query_row("SELECT MIN(id) FROM coverage", [], |r| r.get(0))
+                .unwrap();
+            let back = back + h * 3600;
+            tx.execute_batch(&format!(
+                "CREATE TEMP TABLE hour AS
+                 SELECT id AS was, {low} - 1 - ROW_NUMBER() OVER (ORDER BY id DESC) AS id
+                 FROM coverage WHERE run_id = '{latest}';
+                 INSERT INTO coverage (id, reader, run_id, observed_at, scope, kind, completeness,
+                                       reason, cause)
+                 SELECT h.id, c.reader, c.run_id || '~{k}.{h}', c.observed_at - {back}, c.scope,
+                        c.kind, c.completeness, c.reason, c.cause
+                 FROM temp.hour h JOIN coverage c ON c.id = h.was;
+                 INSERT INTO coverage_lack (coverage, what, name)
+                 SELECT h.id, l.what, l.name FROM temp.hour h JOIN coverage_lack l ON l.coverage = h.was;
+                 INSERT INTO coverage_unread (coverage, path, part, cause, how, errno, said)
+                 SELECT h.id, u.path, u.part, u.cause, u.how, u.errno, u.said
+                 FROM temp.hour h JOIN coverage_unread u ON u.coverage = h.was;
+                 DROP TABLE temp.hour;"
+            ))
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    days
+}
+
+/// A check that started after the latest one and never finished: its start in the journal and
+/// no lock held, as a check killed in the middle leaves it.
+fn start_a_check(store: &Path) {
+    let conn = Connection::open(store).unwrap();
+    conn.execute(
+        "INSERT INTO journal (at, run_id, entry) VALUES (?1, 'run-stopped', 'run_started')",
+        [now_secs()],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+}
+
+/// Rows of the tables that make a store large.
+fn rows(store: &Path) -> serde_json::Value {
+    let conn = Connection::open(store).unwrap();
+    let mut out = serde_json::Map::new();
+    for table in [
+        "coverage",
+        "coverage_unread",
+        "assertion",
+        "journal",
+        "vulnerability_answer",
+        "vulnerability_answer_past",
+        "unit_read",
+        "advisory",
+        "finding",
+    ] {
+        let n: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        out.insert(table.to_string(), json!(n));
+    }
+    let readings: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT reader, scope, kind FROM coverage)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    out.insert("readings".to_string(), json!(readings));
+    out.into()
+}
+
+/// One run of `immunity status`: whether it ended with 0 and what it cost, measured from
+/// outside (`measure::Sampler`). What it printed is thrown away.
+struct Run {
+    ok: bool,
+    usage: Usage,
+}
+
+fn status(mac: &StandMac, binary: &Path, store: &Path, form: &str) -> Run {
+    let mut child = Command::new(binary)
+        .args(["status", form, "--store"])
+        .arg(store)
+        .env("HOME", mac.home())
+        .current_dir(mac.home())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let sampler = Sampler::start(child.id());
+    let exit = wait_measured(&mut child, Duration::from_secs(600), &sampler);
+    Run {
+        ok: exit.is_some_and(|e| e.success()),
+        usage: sampler.finish(),
+    }
+}
+
+/// Copies `from` to `to` with the file cache off on both, so that no page of the copy is
+/// cached: the next read of it is from the disk.
+fn copy_uncached(from: &Path, to: &Path) {
+    let mut src = File::open(from).unwrap();
+    let mut dst = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .unwrap();
+    for f in [src.as_raw_fd(), dst.as_raw_fd()] {
+        // SAFETY: `f` is an open descriptor of this function's files.
+        assert_ne!(unsafe { libc::fcntl(f, libc::F_NOCACHE, 1) }, -1);
+    }
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = src.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        dst.write_all(&buf[..n]).unwrap();
+    }
+    dst.sync_all().unwrap();
+}
+
+/// How many pages of the file are in the file cache, of how many, as `mincore` says.
+fn resident_pages(path: &Path) -> (usize, usize) {
+    let file = File::open(path).unwrap();
+    let len = file.metadata().unwrap().len() as usize;
+    // SAFETY: a read-only private map of an open file, unmapped below; `mincore` only reads
+    // which of its pages are resident and touches none.
+    unsafe {
+        let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+        let map = libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ,
+            libc::MAP_PRIVATE,
+            file.as_raw_fd(),
+            0,
+        );
+        assert_ne!(map, libc::MAP_FAILED);
+        let pages = len.div_ceil(page);
+        let mut vec = vec![0 as libc::c_char; pages];
+        assert_eq!(libc::mincore(map, len, vec.as_mut_ptr()), 0);
+        libc::munmap(map, len);
+        (vec.iter().filter(|v| **v & 1 != 0).count(), pages)
+    }
+}

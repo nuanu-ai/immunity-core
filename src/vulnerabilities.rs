@@ -620,12 +620,12 @@ type LockfileReading = (
 fn lockfile_readings(conn: &Connection) -> rusqlite::Result<Vec<LockfileReading>> {
     let readings: Vec<(i64, String, String, Option<String>, String, i64)> = conn
         .prepare(&format!(
-            "SELECT c.id, c.scope, c.completeness, c.reason, c.run_id, c.observed_at
-             FROM coverage c
-             WHERE {}
-               AND NOT {}
+            "{}
+             SELECT c.id, c.scope, c.completeness, c.reason, c.run_id, c.observed_at
+             FROM of_kind c
+             WHERE NOT {}
              ORDER BY c.scope",
-            crate::store::latest_reading_of("c", "?1", "?2"),
+            crate::store::latest_of_kind("?1", "?2"),
             crate::store::gone_entity("c.scope")
         ))?
         .query_map([crate::lockfiles::READER, crate::lockfiles::KIND], |r| {
@@ -2313,11 +2313,12 @@ pub const NO_ECOSYSTEM: &str = "none";
 /// completeness and why.
 fn not_full_readings(conn: &Connection) -> rusqlite::Result<Vec<(String, String, Option<String>)>> {
     conn.prepare(&format!(
-        "SELECT c.scope, c.completeness, c.reason FROM coverage c
-         WHERE {} AND c.completeness != 'full'
+        "{}
+         SELECT c.scope, c.completeness, c.reason FROM of_kind c
+         WHERE c.completeness != 'full'
            AND NOT {}
          ORDER BY c.scope",
-        crate::store::latest_reading_of("c", "?1", "?2"),
+        crate::store::latest_of_kind("?1", "?2"),
         crate::store::gone_entity("c.scope")
     ))?
     .query_map([crate::lockfiles::READER, crate::lockfiles::KIND], |r| {
@@ -2343,11 +2344,12 @@ fn no_reader_places(
 ) -> rusqlite::Result<Vec<(String, String, String)>> {
     let rows: Vec<(String, String)> = conn
         .prepare(&format!(
-            "SELECT c.scope, l.name FROM coverage c JOIN coverage_lack l ON l.coverage = c.id
-             WHERE {} AND l.what = ?2 AND l.name IS NOT NULL
+            "{}
+             SELECT c.scope, l.name FROM of_kind c JOIN coverage_lack l ON l.coverage = c.id
+             WHERE l.what = ?2 AND l.name IS NOT NULL
                AND NOT {}
              ORDER BY c.scope, l.name",
-            crate::store::latest_reading_of("c", "?1", "?3"),
+            crate::store::latest_of_kind("?1", "?3"),
             crate::store::gone_entity("c.scope")
         ))?
         .query_map(
@@ -2410,7 +2412,37 @@ pub fn catalogue_current_at(read_at: Option<i64>, now: i64) -> bool {
 /// sources and summaries, from `list`, what `affecting` gives. `None` when no answer affects it
 /// now.
 pub fn finding_detail(list: &[Affecting], about: &str) -> Option<(String, String)> {
-    let mine: Vec<&Affecting> = list.iter().filter(|a| a.is_about(about)).collect();
+    detail_of(list.iter().filter(|a| a.is_about(about)).collect(), about)
+}
+
+/// The answers of a list by the component each is kept under, `component:<checkout>/<ecosystem>/
+/// <package>`, by their places in the list, in its order: a finding's own are one look-up, where
+/// `finding_detail` goes through every answer for each finding.
+pub struct ByComponent(HashMap<String, Vec<usize>>);
+
+impl ByComponent {
+    pub fn of(list: &[Affecting]) -> ByComponent {
+        let mut by: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, a) in list.iter().enumerate() {
+            let id = format!("component:{}/{}/{}", a.checkout, a.ecosystem, a.package);
+            by.entry(id).or_default().push(i);
+        }
+        ByComponent(by)
+    }
+
+    /// `finding_detail` of the list this was made of.
+    pub fn detail(&self, list: &[Affecting], about: &str) -> Option<(String, String)> {
+        let (plain, _) = crate::lockfiles::split_name(about);
+        let mine = (self.0.get(plain)?.iter())
+            .map(|i| &list[*i])
+            .filter(|a| a.is_about(about))
+            .collect();
+        detail_of(mine, about)
+    }
+}
+
+/// `finding_detail` of the answers about the component `about`.
+fn detail_of(mine: Vec<&Affecting>, about: &str) -> Option<(String, String)> {
     let first = mine.first()?;
     let mut at: Vec<String> = Vec::new();
     let mut releases: BTreeSet<String> = BTreeSet::new();
@@ -2967,6 +2999,9 @@ pub(crate) mod tests {
             let about = component("site", "quill", source);
             let at = format!("~/dev/site/{at}");
             let (place, value) = finding_detail(&list, &about).unwrap();
+            // The list of findings tells the answers apart by component once, to the same end.
+            let once = ByComponent::of(&list).detail(&list, &about);
+            assert_eq!(once, Some((place.clone(), value.clone())));
             assert_eq!(place, at);
             let named: Vec<&str> = (value.split("; ").skip(1))
                 .map(|r| r.split(' ').next().unwrap())

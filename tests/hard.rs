@@ -23,6 +23,8 @@ mod measure;
 mod phase;
 #[path = "hard/sensor.rs"]
 mod sensor;
+#[path = "hard/status_on_a_large_store.rs"]
+mod status_on_a_large_store;
 
 use env::{
     FeedInputs, StandMac, StandWatcher, benign_exec_line, build_osv_zip, matching_exec_line,
