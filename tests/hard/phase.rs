@@ -1,5 +1,5 @@
 //! Shared check-phase runner, stage poller, and project snapshot helpers for the
-//! hard-conditions stand (`large_mac` and `first_check_with_sessions`).
+//! hard-conditions stand (`large_mac`, `first_check_with_sessions` and `many_applications`).
 
 use crate::env::{
     BUILT_TREE_NAMES, FeedInputs, LargeMacSpec, StandMac, TRACKED_LOCKFILES,

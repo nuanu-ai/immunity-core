@@ -14,7 +14,7 @@
 
 use crate::collector::{CAP, LIB, SCRIPTS, collector_at, ended, full, token};
 use crate::common;
-use crate::measure::{is_small, tree_readings};
+use crate::measure::{param, tree_readings};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
@@ -88,16 +88,6 @@ impl Params {
         } else {
             "sensor_under_load"
         }
-    }
-}
-
-fn param(name: &str, full: u64, small: u64) -> u64 {
-    match std::env::var(name) {
-        Ok(text) => text
-            .parse()
-            .unwrap_or_else(|_| panic!("{name} is a whole number, not {text:?}")),
-        Err(_) if is_small() => small,
-        Err(_) => full,
     }
 }
 

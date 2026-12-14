@@ -5,9 +5,10 @@
 
 use crate::common;
 use crate::env::{
-    FeedInputs, LargeMacSpec, StandMac, StandWatcher, all_matches_json, benign_exec_line,
-    build_large_mac, build_osv_zip, developer_git, is_finished_check_outcome, matching_exec_line,
-    now_secs, run_lock_held, write_cargo_lock, write_kev_file, write_npm_lock, write_uv_lock,
+    FeedInputs, LargeMacSpec, LockProbe, StandMac, StandWatcher, all_matches_json,
+    benign_exec_line, build_large_mac, build_osv_zip, developer_git, is_finished_check_outcome,
+    matching_exec_line, now_secs, run_lock_held, write_cargo_lock, write_kev_file, write_npm_lock,
+    write_uv_lock,
 };
 use crate::large_mac::SMALL_SPEC;
 use crate::measure::{
@@ -728,30 +729,7 @@ fn run_part2() -> Part2Result {
     settle_run_lock(&mac.store_dir(), Duration::from_secs(15));
 
     // Probe the run lock every 5 ms without blocking.
-    let probe_stop = Arc::new(AtomicBool::new(false));
-    let probe_stop_bg = Arc::clone(&probe_stop);
-    let probe_dir = mac.store_dir();
-    let probe_handle = std::thread::spawn(move || {
-        let f = File::open(&probe_dir).unwrap();
-        let mut total_held = Duration::ZERO;
-        let mut max_span = Duration::ZERO;
-        let mut span_start: Option<Instant> = None;
-        let mut last_tick = Instant::now();
-        while !probe_stop_bg.load(Ordering::Relaxed) {
-            let now = Instant::now();
-            let dt = now.saturating_duration_since(last_tick);
-            last_tick = now;
-            if run_lock_held(&f) {
-                total_held += dt;
-                let start = *span_start.get_or_insert(now);
-                max_span = max_span.max(now.saturating_duration_since(start));
-            } else {
-                span_start = None;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        (total_held.as_millis() as u64, max_span.as_millis() as u64)
-    });
+    let probe = LockProbe::start(&mac.store_dir());
 
     // Poll `rule_line` read-only every 5 ms to capture exact arrival time of every match.
     let seen_matches: Arc<Mutex<HashMap<u64, Instant>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -864,8 +842,7 @@ fn run_part2() -> Part2Result {
     };
     let usage = sampler.finish();
 
-    probe_stop.store(true, Ordering::Relaxed);
-    let (lock_held_ms, lock_max_span_ms) = probe_handle.join().unwrap();
+    let (lock_held_ms, lock_max_span_ms) = probe.finish();
 
     // Wait briefly for any matches delayed by the check to commit so we record true lateness.
     let flush_deadline = Instant::now() + Duration::from_secs(30);
