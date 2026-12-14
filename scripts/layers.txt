@@ -36,7 +36,7 @@ layer text: after_run answers_text finding_text happens lists not_read_here over
 layer text: usage view
 
 # The commands, the watcher and the background checks: what runs the rest.
-layer commands: background command_output evaluator machine main matches_command program project service verdict_command watch
+layer commands: background check command_output evaluator machine main matches_command program project service verdict_command watch
 
 # The uses of a layer above that existed when the rule was made, as
 # `up <module> <uses> <places>`.
