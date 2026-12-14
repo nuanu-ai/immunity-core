@@ -99,7 +99,7 @@ if writes=$(printf '%s\n' "$sources" | /usr/bin/grep -vxE \
   match($0, /^ *(pub(\([a-z]+\))? )?fn [a-z0-9_]+/) {
     fn = substr($0, RSTART, RLENGTH); sub(/.* /, "", fn) }
   /store::(open|open_or_make)\(|Connection::open/ &&
-    FILENAME ":" fn !~ /^src\/(main\.rs:run|watch\.rs:read_held|evaluator\.rs:connect)$/ ||
+    FILENAME ":" fn !~ /^src\/(check\.rs:run|watch\.rs:read_held|evaluator\.rs:connect)$/ ||
     /store::write_held\(/ && FILENAME ":" fn !~ /^src\/watch\.rs:(sample|mark)$/ ||
     /^ *use crate::store::.*(open|write_held)/ {
     print FILENAME ":" FNR ": " $0 }'); then

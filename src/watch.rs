@@ -1599,7 +1599,7 @@ fn read_held(
         return Ok(None);
     }
     store::put_entity(&tx, &machine)?;
-    let mut run = crate::Run {
+    let mut run = crate::check::Run {
         tx: &tx,
         home: folder,
         run_id: &run_id,
@@ -1612,8 +1612,8 @@ fn read_held(
     // The reading and the rules of `immunity run`: a change seen here is a finding at once. It
     // settles what it read alone.
     let (mut rows, mut opened) =
-        crate::watch_places(&mut run, &reader_args(args), &found, only, None, parsed)?;
-    opened += crate::settled(&mut run, &mut rows)?;
+        crate::check::watch_places(&mut run, &reader_args(args), &found, only, None, parsed)?;
+    opened += crate::check::settled(&mut run, &mut rows)?;
     // What needs a look after it, counted by the code `immunity status --json` counts it with.
     let needs = status::needs(&tx, at)?.items.len();
     // The row says when every place was last read: only a reading of every place moves it.
@@ -1652,8 +1652,8 @@ fn holds(args: &WatchArgs) -> Result<(String, Vec<checkouts::Checkout>), Box<dyn
 }
 
 /// What `watch_places` takes from the run's arguments: the home folder and the system root.
-fn reader_args(args: &WatchArgs) -> crate::Args {
-    crate::Args {
+fn reader_args(args: &WatchArgs) -> crate::check::Args {
+    crate::check::Args {
         store: args.store.clone(),
         machine: String::new(),
         brew: None,
@@ -1728,8 +1728,7 @@ fn held_checkouts(
         .collect())
 }
 
-/// A reading of the watched places as `immunity run` writes its coverage: its scope and kind.
-pub type Reading = (String, String);
+use crate::watched::Reading;
 
 /// The paths to watch, each path with the reading its place belongs to, and each place that
 /// cannot be watched with why.
@@ -2819,7 +2818,7 @@ mod tests {
         );
         put(dir.join("brew.json"), r#"{"formulae": [], "casks": []}"#);
         let (store, absent) = (dir.join("store/store.db"), dir.join("absent"));
-        crate::run(&crate::Args {
+        crate::check::run(&crate::check::Args {
             store: store.clone(),
             machine: "mac".into(),
             brew: None,
@@ -3077,7 +3076,7 @@ mod tests {
         );
         // A full check discovers `dev/vanished` as a new checkout and opens a finding for each file.
         let absent = dir.join("absent");
-        crate::run(&crate::Args {
+        crate::check::run(&crate::check::Args {
             store: w.store.clone(),
             machine: "mac".into(),
             brew: None,
