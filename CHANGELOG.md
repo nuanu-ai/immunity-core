@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Fixed
+
+- `immunity status` and `immunity run` answer faster on a large store, with the same answer as before: the latest reading of each project's lockfiles and of each machine is found in one step for each, where every reading of every check was gone through, and a check that stopped without finishing is read once where it was read twice. On an invented store of 1.1 GB a warm `immunity status` takes 0.2 s where it took 1.0 s.
+
 ## 0.4.7 (2026-12-13)
 
 `main` at `2d6e965d`. Contract 1.61.1, store format 14. Everything since 0.4.5: 0.4.6 was built for a trial and not released, and what it held is here.

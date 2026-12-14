@@ -1386,13 +1386,15 @@ fn status_answer(store: &Path, now: i64) -> Result<contract::v1::Status, Outcome
 /// is told as stopped, with the stage it noted last, only by a read begun after its lock was
 /// seen free: one that committed its end between a read of the store and the look at its lock
 /// is then seen finished, and one that started meanwhile is looked at the same way in its turn.
-/// When that further read fails, the read before it stands, as it would have alone.
+/// The latest check's lock is looked at before the first read (`status::stopped_before`), so a
+/// further read is made only when a check started, stopped or ended meanwhile. When that further
+/// read fails, the read before it stands, as it would have alone.
 fn status_answer_with(
     store: &Path,
     now: i64,
     mut in_progress: impl FnMut(&str) -> std::io::Result<bool>,
 ) -> Result<contract::v1::Status, Outcome> {
-    let mut free: Option<String> = None;
+    let mut free = status::stopped_before(store, &mut in_progress);
     let mut before = None;
     loop {
         let read = store::read(store, |tx| {

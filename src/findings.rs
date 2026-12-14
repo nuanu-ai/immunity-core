@@ -1198,6 +1198,7 @@ pub(crate) fn all_with(
     let mut gone: std::collections::HashMap<String, Option<i64>> = Default::default();
     let mut affecting: Option<Vec<crate::vulnerabilities::Affecting>> = None;
     let mut kept: Option<std::collections::BTreeMap<String, crate::vulnerabilities::Kept>> = None;
+    let mut by_component: Option<crate::vulnerabilities::ByComponent> = None;
     conn.prepare(&format!(
         "SELECT id, rule, about, state, change, first_seen_at, first_seen_run, last_seen_at,
                 last_seen_run, answered_at, reason, until_at,
@@ -1303,22 +1304,26 @@ pub(crate) fn all_with(
             // A finding about a dependency says where its lockfile lines are and what records
             // it rests on, from the answers that stand now, or from what it kept when it was
             // cleared or its package left. They are read once for all such findings, not once
-            // for each.
+            // for each, and the answers that stand are told apart by component once too.
             if f.rule.starts_with("lockfiles.") {
                 let kept = kept.get_or_insert_with(|| {
                     crate::vulnerabilities::kept(conn).unwrap_or_default()
                 });
-                let list = match kept.get(&f.id) {
-                    Some(k) => k.was.as_slice(),
-                    None => match preloaded_affecting {
-                        Some(pre) => pre,
-                        None => affecting.get_or_insert_with(|| {
-                            crate::vulnerabilities::affecting(conn).unwrap_or_default()
-                        }),
-                    },
+                let detail = match kept.get(&f.id) {
+                    Some(k) => crate::vulnerabilities::finding_detail(&k.was, &f.about),
+                    None => {
+                        let list: &[crate::vulnerabilities::Affecting] = match preloaded_affecting {
+                            Some(pre) => pre,
+                            None => affecting.get_or_insert_with(|| {
+                                crate::vulnerabilities::affecting(conn).unwrap_or_default()
+                            }),
+                        };
+                        by_component
+                            .get_or_insert_with(|| crate::vulnerabilities::ByComponent::of(list))
+                            .detail(list, &f.about)
+                    }
                 };
-                if let Some((place, value)) = crate::vulnerabilities::finding_detail(list, &f.about)
-                {
+                if let Some((place, value)) = detail {
                     f.place = place;
                     f.became = Some(value);
                 }

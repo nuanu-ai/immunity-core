@@ -1285,6 +1285,19 @@ pub fn message(
     Ok(crate::headline::headed(out))
 }
 
+/// The latest check, by its id, when it did not finish and its lock is free, looked at in a
+/// read of its own before the state is read: the read of the state that follows is then begun
+/// after the lock was seen free and serves alone (`stopped_in`), where a check that stopped was
+/// otherwise read whole twice. `None` when there is no check, when it finished or runs, or when
+/// the look fails, and the state is read as it was without it.
+pub fn stopped_before(
+    store: &Path,
+    in_progress: &mut dyn FnMut(&str) -> std::io::Result<bool>,
+) -> Option<String> {
+    let last = store::read(store, |tx| Ok(store::latest_run(tx)?)).ok()??;
+    (last.finished_at.is_none() && matches!(in_progress(&last.id), Ok(false))).then_some(last.id)
+}
+
 /// A run as the contract gives it.
 /// Adds to `m.last_run` the stage its check noted last in its own file, for a check that did
 /// not finish and does not run, read while no process holds that file's lock. The caller asks

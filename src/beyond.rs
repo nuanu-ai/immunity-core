@@ -41,10 +41,13 @@ pub struct Beyond {
 type Said = (Option<String>, Option<String>);
 
 /// What the tailnet alone says of each machine no other trace names and nothing was read
-/// on: whose it is and its system, where it says.
+/// on: whose it is and its system, where it says. That nothing was read on a machine is that no
+/// reader, scope and kind of `store::LATEST`'s `reading` has it as its scope: those are found
+/// once, a step for each, where a look for each machine went through every reading.
 fn tailnet_only(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Said>> {
-    conn.prepare(
-        "SELECT a.subject,
+    conn.prepare(&format!(
+        "{}
+         SELECT a.subject,
                 (SELECT r.object FROM assertion r WHERE r.layer = 'live' AND r.reader = ?1
                    AND r.subject = a.subject AND r.predicate = 'relation_to_owner' LIMIT 1),
                 (SELECT p.object FROM assertion p WHERE p.layer = 'live' AND p.reader = ?1
@@ -54,8 +57,9 @@ fn tailnet_only(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Said>> {
          WHERE NOT EXISTS (SELECT 1 FROM assertion o
                            WHERE o.layer = 'live' AND o.subject = a.subject
                              AND o.reader NOT IN (?1, ?2))
-           AND NOT EXISTS (SELECT 1 FROM coverage c WHERE c.scope = a.subject)",
-    )?
+           AND a.subject NOT IN (SELECT scope FROM reading)",
+        store::LATEST
+    ))?
     .query_map([tailnet::READER, resolver::READER], |r| {
         Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
     })?
@@ -63,16 +67,19 @@ fn tailnet_only(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Said>> {
 }
 
 /// Machine entities known only as another user's device: the reader that says so is the
-/// only one that names them, besides the resolver, and nothing was ever read on them.
+/// only one that names them, besides the resolver, and nothing was ever read on them
+/// (`tailnet_only`).
 fn other_users_devices(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
-    conn.prepare(
-        "SELECT DISTINCT a.subject FROM assertion a
+    conn.prepare(&format!(
+        "{}
+         SELECT DISTINCT a.subject FROM assertion a
          WHERE a.layer = 'live' AND a.predicate = 'relation_to_owner' AND a.object = ?1
            AND NOT EXISTS (SELECT 1 FROM assertion o
                            WHERE o.layer = 'live' AND o.subject = a.subject
                              AND o.reader NOT IN (a.reader, ?2))
-           AND NOT EXISTS (SELECT 1 FROM coverage c WHERE c.scope = a.subject)",
-    )?
+           AND a.subject NOT IN (SELECT scope FROM reading)",
+        store::LATEST
+    ))?
     .query_map(params![tailnet::OTHER_USER, resolver::READER], |r| r.get(0))?
     .collect()
 }

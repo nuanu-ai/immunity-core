@@ -49,7 +49,9 @@ pub(crate) mod reset;
 mod runs;
 mod schema;
 pub use latest::{Latest, latest_coverage, this_machine};
-pub(crate) use latest::{WATCHED_READER, lacks_of, latest_all, latest_id_of, latest_reading_of};
+pub(crate) use latest::{
+    WATCHED_READER, lacks_of, latest_all, latest_id_of, latest_of_kind, latest_reading_of,
+};
 pub use runs::{FULL_CHECKS, RunMark, latest_check, latest_finished, latest_run};
 
 /// The reader of what is installed on servers (`servers::READER`), named here for the store's layer.

@@ -121,6 +121,31 @@ pub(crate) fn latest_reading_of(c: &str, reader: &str, kind: &str) -> String {
     )
 }
 
+/// The start of a query that names `of_kind`: the coverage row, with every column of `coverage`,
+/// of the latest reading of the kind `kind` that the reader `reader` made of each scope, which is
+/// what `coverage c WHERE` `latest_reading_of("c", reader, kind)` gives. It is found a step for
+/// each scope the reader read, from one to the next in `coverage_reading` and the latest of each
+/// in the same index, so its cost follows the scopes and not the readings of every run, which
+/// the condition goes through. `reader` and `kind` are SQL, such as `?1`. Scopes of entities that
+/// are gone are not left out here (`gone_entity`).
+pub(crate) fn latest_of_kind(reader: &str, kind: &str) -> String {
+    format!(
+        "WITH RECURSIVE of_scope (scope) AS (
+             SELECT (SELECT f.scope FROM coverage f WHERE f.reader = {reader}
+                     ORDER BY f.reader, f.scope LIMIT 1)
+             UNION ALL
+             SELECT (SELECT n.scope FROM coverage n WHERE n.reader = {reader} AND n.scope > s.scope
+                     ORDER BY n.reader, n.scope LIMIT 1)
+             FROM of_scope s WHERE s.scope IS NOT NULL
+         ),
+         of_kind AS (
+             SELECT l.* FROM of_scope s CROSS JOIN coverage l
+             ON l.id = (SELECT MAX(m.id) FROM coverage m
+                        WHERE m.reader = {reader} AND m.scope = s.scope AND m.kind = {kind})
+         )"
+    )
+}
+
 /// The machine the store's readings of this Mac are scoped to: the id the store keeps for it
 /// (`held_mac`), else that of the latest reading of the resolver, which every full run makes,
 /// else that of the watched places, which a watcher makes. `None` before any of them.
