@@ -30,6 +30,18 @@ pub fn mode_name() -> &'static str {
     if is_small() { "small" } else { "full" }
 }
 
+/// A whole number from the environment variable `name`, else `small` in small mode and `full`
+/// otherwise.
+pub fn param(name: &str, full: u64, small: u64) -> u64 {
+    match std::env::var(name) {
+        Ok(text) => text
+            .parse()
+            .unwrap_or_else(|_| panic!("{name} is a whole number, not {text:?}")),
+        Err(_) if is_small() => small,
+        Err(_) => full,
+    }
+}
+
 /// Cumulative and peak resource measurements for a process tree.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Usage {

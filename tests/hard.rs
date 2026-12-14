@@ -17,6 +17,8 @@ mod evaluator_under_check;
 mod first_check_with_sessions;
 #[path = "hard/large_mac.rs"]
 mod large_mac;
+#[path = "hard/many_applications.rs"]
+mod many_applications;
 #[path = "hard/measure.rs"]
 mod measure;
 #[path = "hard/phase.rs"]

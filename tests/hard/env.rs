@@ -13,7 +13,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -438,6 +439,48 @@ pub fn run_lock_held(store_dir_file: &File) -> bool {
         }
         Err(fs::TryLockError::WouldBlock) => true,
         Err(_) => false,
+    }
+}
+
+/// Looks at the core's run lock on a store's folder every 5 ms until finished: how long it was
+/// held in all, and its longest unbroken stretch, which is how long another writer would wait.
+pub struct LockProbe {
+    stop: Arc<AtomicBool>,
+    handle: std::thread::JoinHandle<(u64, u64)>,
+}
+
+impl LockProbe {
+    pub fn start(store_dir: &Path) -> LockProbe {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let f = File::open(store_dir).unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut total_held = Duration::ZERO;
+            let mut max_span = Duration::ZERO;
+            let mut span_start: Option<Instant> = None;
+            let mut last_tick = Instant::now();
+            while !stop_bg.load(Ordering::Relaxed) {
+                let now = Instant::now();
+                let dt = now.saturating_duration_since(last_tick);
+                last_tick = now;
+                if run_lock_held(&f) {
+                    total_held += dt;
+                    let start = *span_start.get_or_insert(now);
+                    max_span = max_span.max(now.saturating_duration_since(start));
+                } else {
+                    span_start = None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            (total_held.as_millis() as u64, max_span.as_millis() as u64)
+        });
+        LockProbe { stop, handle }
+    }
+
+    /// Stops looking and returns `(held_ms, longest_span_ms)`.
+    pub fn finish(self) -> (u64, u64) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.handle.join().unwrap()
     }
 }
 
