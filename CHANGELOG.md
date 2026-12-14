@@ -6,6 +6,8 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+- A "not affected, known for certain" answer about a project holds only while the reading of its lockfiles is fresh when the answer is given, within 2 hours. Before, the age of that reading was judged only when a check compared, so when checks stopped the answer stayed known for as long as the vulnerability data was current. Once the reading is older, `immunity vulnerability`, `immunity vulnerabilities` and `immunity status` answer `unknown` for the project in place of `not_affected`, count it in `projects_not_read` and not in `not_affected_known` or `projects_compared`, and `immunity vulnerabilities` lists it under `unread` with the reading's time. An `affected` answer stays.
+
 ## 0.4.7 (2026-12-13)
 
 `main` at `2d6e965d`. Contract 1.61.1, store format 14. Everything since 0.4.5: 0.4.6 was built for a trial and not released, and what it held is here.
