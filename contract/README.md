@@ -1,6 +1,6 @@
 # immunity-contract
 
-`immunity-contract` (version `1.61.1`, MIT licence) holds the Rust types for Immunity Core's contract, package `immunity.v1`: the messages contract commands print in binary protobuf and in Immunity Core's own JSON.
+`immunity-contract` (version `1.61.2`, MIT licence) holds the Rust types for Immunity Core's contract, package `immunity.v1`: the messages contract commands print in binary protobuf and in Immunity Core's own JSON.
 
 The protobuf schema in [`immunity/v1/`](immunity/v1/) is the source of truth. Every message, field, and enum value is documented in those `.proto` comments, and the generated Rust types in [`src/immunity.v1.rs`](src/immunity.v1.rs) carry the same comments. Because `src/immunity.v1.rs` is committed, builds need no `protoc`. [`samples/`](samples/) holds real answers made on an invented Mac (a status and one finding for each kind of evidence) to test client decoding; [`tests/contract_samples.rs`](../tests/contract_samples.rs) regenerates them and fails if they drift.
 
@@ -27,7 +27,7 @@ For how events, rule matches, and findings relate, see [Events, matches and find
 
 [Artificial Immunity](https://immunity.bot), a closed product from Nuanu AI Lab, sits above Immunity Core to triage findings with a model, respond, and hand work to agents. It runs the `immunity` binary unchanged and shares no code with the core except this crate.
 
-Any program that runs `immunity` and parses its output uses this contract. Immunity Core works on its own and requires no external layer.
+Any program that runs `immunity` and parses its output uses this contract. Immunity Core works on its own and requires no external responder.
 
 ## Conventions and the three forms of an answer
 
@@ -126,7 +126,7 @@ It exits without `--store` so it never writes to the default store. Arguments af
 
 ## Versions
 
-The crate version in [`Cargo.toml`](Cargo.toml) (`1.61.1`) follows the contract:
+The crate version in [`Cargo.toml`](Cargo.toml) (`1.61.2`) follows the contract:
 
 - Major version equals `format` (`1` for `immunity.v1`). Renaming, removing, or changing a field's meaning creates package `immunity.v2`, `format` `2`, and major version `2`.
 - Minor version rises on every additive schema change and whenever a field or enum value is retired to `reserved` by number and name.
@@ -142,7 +142,7 @@ Within version 1, a reader built on an older `1.x` crate reads what a newer `1.y
 - `Process.instance` and `Identity.instance` are absent on lines from an earlier collector, when `pid` or `pid_version` is absent, and in stored finding evidence, and do not join across collector restarts or `exec` in place ([`event.proto`](immunity/v1/event.proto)).
 - `ProgramStart.responsible_program_text` uses macOS's responsible process as a stand-in for Elastic's effective parent; the two are not shown to be the same ([`event.proto`](immunity/v1/event.proto)).
 - For a field group filled only by some events (such as `script`), an empty `immunity matches` answer can stay quiet after the collector stops filling it until the evaluator counts the group's bound (1,000 starts for `script`; no shipped rule reads one) ([`matches.proto`](immunity/v1/matches.proto)).
-- `Status.needs_a_look.items` caps at 50 core findings and 50 response-layer findings (`immunity findings` lists all); `Vulnerabilities` lists cap at 200 without `--all` ([`status.proto`](immunity/v1/status.proto), [`vulnerabilities.proto`](immunity/v1/vulnerabilities.proto)).
+- `Status.needs_a_look.items` caps at 50 core findings and 50 of the responder's findings (`immunity findings` lists all); `Vulnerabilities` lists cap at 200 without `--all` ([`status.proto`](immunity/v1/status.proto), [`vulnerabilities.proto`](immunity/v1/vulnerabilities.proto)).
 - `ChangedInPlace.written` does not report whether file events were lost during its window; check `immunity status` or `immunity matches` ([`findings.proto`](immunity/v1/findings.proto)).
 - Missing newer file-event kinds (`deleteextattr`, `gatekeeper_user_override`) when `create` and `rename` are recorded are reported as a non-fault limit (`kinds_not_collected`, `not_covered` `file-event-kinds-not-seen`) and never change `headline` or `this_mac.state` ([event-level.md](../docs/event-level.md)).
 - `projects_found` covers only places this version searches. Detection limits on a Mac are in [What this version does not see](../docs/reference.md#what-this-version-does-not-see), and secret-cutting gaps are in [Secrets](../docs/reference.md#secrets-in-what-immunity-core-keeps-and-prints).

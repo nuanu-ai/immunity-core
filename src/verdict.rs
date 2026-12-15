@@ -1,4 +1,4 @@
-//! Verdicts of the response layer, as the store keeps them and as a finding carries them.
+//! Verdicts of the responder, as the store keeps them and as a finding carries them.
 //!
 //! A verdict never writes into a finding the core raised. A `suspicious` verdict is an event of
 //! one rule of Immunity Core's own, `verdict.suspicious` (`RULE`), and goes through the path every rule
@@ -29,21 +29,21 @@ pub const LISTED: i64 = 20;
 /// rule begins in the store: `verdict.suspicious:<the rule the verdict is about>`.
 pub const RULE: &str = "verdict.suspicious";
 pub const PREFIX: &str = "verdict.suspicious:";
-pub const KIND: &str = "verdict of the response layer";
+pub const KIND: &str = "verdict of the responder";
 /// The core's words for a finding of `RULE`. What it is about is beside them: the rule's title
 /// and the thing.
 pub const WORDS: Words = Words::fixed(
-    "The response layer judged something on this Mac suspicious.",
-    "Judged suspicious by the response layer",
-    "Another program that runs Immunity Core, the response layer, looked into what a rule found here and judged it suspicious. The rule and the thing are named with this finding; the reason is the response layer's own, quoted.",
+    "The responder judged something on this Mac suspicious.",
+    "Judged suspicious by the responder",
+    "Another program that runs Immunity Core, the responder, looked into what a rule found here and judged it suspicious. The rule and the thing are named with this finding; the reason is the responder's own, quoted.",
     "Read its reason and look at what it is about. Mark this finding seen once you have. Immunity Core's own finding about the same thing, if there is one, keeps an answer of its own; one answer that names both answers both.",
 );
 /// The core's words for an occurrence raised by a verdict whose line had left the log
-/// (`event_gone`): the response layer names a match Immunity Core could no longer check.
+/// (`event_gone`): the responder names a match Immunity Core could no longer check.
 pub const WORDS_EVENT_GONE: Words = Words::fixed(
-    "The response layer judged something on this Mac suspicious.",
+    "The responder judged something on this Mac suspicious.",
     "Judged suspicious, event not checked",
-    "Another program that runs Immunity Core, the response layer, judged suspicious a match of this rule whose event is no longer in the event log, so Immunity Core could not read that event again or check that the rule matched it. The rule and the thing are named with this finding; the reason is the response layer's own, quoted.",
+    "Another program that runs Immunity Core, the responder, judged suspicious a match of this rule whose event is no longer in the event log, so Immunity Core could not read that event again or check that the rule matched it. The rule and the thing are named with this finding; the reason is the responder's own, quoted.",
     "Read its reason and look at what it is about. Mark this finding seen once you have. Immunity Core's own finding about the same thing, if there is one, keeps an answer of its own; one answer that names both answers both.",
 );
 
@@ -57,7 +57,7 @@ pub fn words(verdicts: Option<&Summary>) -> Words {
 
 // The table is defined in `store/schema.rs` (`VERDICT`).
 
-/// What the response layer concluded.
+/// What the responder concluded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Suspicious,
@@ -89,10 +89,10 @@ pub struct Recorded {
     pub raised: bool,
     pub severity: Option<String>,
     pub confidence: Option<String>,
-    /// The response layer's text, read cut (`secrets::Kept`), as every reader shows it.
+    /// The responder's text, read cut (`secrets::Kept`), as every reader shows it.
     pub reason: Text,
     pub case: Text,
-    /// The response layer's id for it, a token kept and shown as sent (`verdict_command.rs`);
+    /// The responder's id for it, a token kept and shown as sent (`verdict_command.rs`);
     /// `None` when it gave none.
     pub verdict_id: Option<String>,
     /// About a match whose line was no longer in the log: the event was not read again.

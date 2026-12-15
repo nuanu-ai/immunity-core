@@ -4353,7 +4353,7 @@ mod tests {
         s.user_id = Some(0);
         s.responsible_program =
             Some("/Applications/ExampleTerm.app/Contents/MacOS/ExampleTerm".into());
-        // The signer of the process before the `exec` is handed to the response layer, never to
+        // The signer of the process before the `exec` is handed to the responder, never to
         // a rule.
         s.who.instigator_signing_id = Some("com.example.zsh".into());
         s.who.instigator_team_id = Some("EXAMPLE123".into());

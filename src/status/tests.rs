@@ -180,7 +180,7 @@ fn a_rule_that_reads_what_does_not_arrive_is_named_with_which_and_never_counted_
 #[test]
 fn grouped_count_counts_each_group_once_for_both_total_and_urgent_counts() {
     // One group of 17, a single finding, one vulnerable package in 7 projects, and a core
-    // finding with the response layer's finding about it: 1 + 1 + 7 + 2 = 11 beside 27
+    // finding with the responder's finding about it: 1 + 1 + 7 + 2 = 11 beside 27
     // findings; the same rule holds for urgent items.
     let make = |id: &str, rule: &str, about: &str, checkout: Option<&str>, urgent: bool| {
         let (severity, confidence) = if urgent {

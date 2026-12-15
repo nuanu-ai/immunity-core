@@ -1,6 +1,6 @@
 //! `immunity matches`: every match of the published rules over the collector's log, of every
 //! level, each with the event it matched, printed as the contract's `Matches` message
-//! (`contract/immunity/v1/matches.proto`). The response layer reads it to look into what the core
+//! (`contract/immunity/v1/matches.proto`). The responder reads it to look into what the core
 //! is not sure of.
 //!
 //! Nothing is written to the store and nothing is evaluated. The answer is the record the
@@ -309,7 +309,7 @@ fn answered(
                 ),
             };
         let position = row.at.to_string();
-        // The response layer's verdicts about the match, read by the match; the finding its
+        // The responder's verdicts about the match, read by the match; the finding its
         // latest suspicious one went to is named after the core's.
         let said = verdict::listed(tx, "position = ?1 AND rule = ?2", &[&position, &row.rule])?;
         if let Some(f) = said.2.iter().rev().find_map(|v| v.finding.as_ref())

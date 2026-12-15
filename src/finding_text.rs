@@ -71,8 +71,8 @@ fn state_of(f: &v1::Finding) -> v1::FindingState {
     }
 }
 
-/// Whether the finding is the response layer's, raised by a `suspicious` verdict.
-fn of_the_response_layer(f: &v1::Finding) -> bool {
+/// Whether the finding is the responder's, raised by a `suspicious` verdict.
+fn of_the_responder(f: &v1::Finding) -> bool {
     f.finding
         .as_ref()
         .and_then(|r| r.rule.as_deref())
@@ -1132,10 +1132,10 @@ fn kind_said(kind: i32) -> (String, Style) {
     }
 }
 
-/// The verdicts of the response layer: what a verdict is, said first in the core's words, then
+/// The verdicts of the responder: what a verdict is, said first in the core's words, then
 /// each verdict listed with its kind in its colour, when it came, its reason and its case as
 /// source text under labels. A harmless verdict on an open finding says the finding stays open,
-/// and the response layer's own finding about the same thing is named by its id last.
+/// and the responder's own finding about the same thing is named by its id last.
 fn verdict_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
     let Some(v) = &f.verdicts else {
         return Vec::new();
@@ -1145,8 +1145,8 @@ fn verdict_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
     }
     let mut out = vec![head(s, "Verdicts")];
     let plural = |n: u32, one: &str, many: &str| count(u64::from(n), one, many);
-    let what = "The response layer is another program that runs Immunity Core and looks into what its rules found; a verdict is what it concluded, and it never changes Immunity Core's own finding.";
-    let intro = if of_the_response_layer(f) {
+    let what = "The responder is another program that runs Immunity Core and looks into what its rules found; a verdict is what it concluded, and it never changes Immunity Core's own finding.";
+    let intro = if of_the_responder(f) {
         let more = v.total.saturating_sub(1);
         match more {
             0 => format!("{what} It judged this suspicious."),
@@ -1190,7 +1190,7 @@ fn verdict_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
             _ => String::new(),
         };
         let at = format!(" · {}", s.time(r.recorded_at, f.answered_at));
-        let raised = match r.raised && of_the_response_layer(f) {
+        let raised = match r.raised && of_the_responder(f) {
             true => " · raised this finding",
             false => "",
         };
@@ -1203,7 +1203,7 @@ fn verdict_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
                 (raised, PLAIN),
             ],
         ));
-        // The core's own words come before the response layer's text, never after it.
+        // The core's own words come before the responder's text, never after it.
         if r.event_gone {
             out.extend(s.para(6, EVENT_GONE, PLAIN));
         }
@@ -1234,7 +1234,7 @@ fn verdict_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
         out.extend(s.para(
             4,
             &format!(
-                "The response layer's own finding about the same thing is {}, {state}.",
+                "The responder's own finding about the same thing is {}, {state}.",
                 other.id
             ),
             PLAIN,
@@ -1388,7 +1388,7 @@ fn steps(f: &v1::Finding) -> Vec<(String, &'static str)> {
                         "immunity finding {id} reopen --with {}",
                         crate::text::shell_word_or(&o.id, "<id>")
                     ),
-                    "takes back this answer and the response layer's",
+                    "takes back this answer and the responder's",
                 ));
             }
         }
@@ -1409,7 +1409,7 @@ fn steps(f: &v1::Finding) -> Vec<(String, &'static str)> {
                         crate::text::shell_word_or(&o.id, "<id>"),
                         f.journal_seq
                     ),
-                    "answers this and the response layer's finding together",
+                    "answers this and the responder's finding together",
                 ));
             }
         }
@@ -1512,7 +1512,7 @@ pub fn answered(f: &v1::Finding, s: &Screen) -> String {
             .as_deref()
             .is_some_and(|r| r == crate::verdict::RULE || r.starts_with(crate::verdict::PREFIX))
         {
-            "the response layer's finding about the same thing"
+            "the responder's finding about the same thing"
         } else {
             "Immunity Core's own finding about the same thing"
         };
@@ -1859,7 +1859,7 @@ mod tests {
     }
 
     /// A finding with this evidence, every text from a source holding `odd`: open, urgent, with
-    /// a harmless and a suspicious verdict and the response layer's own finding beside it.
+    /// a harmless and a suspicious verdict and the responder's own finding beside it.
     fn finding_of(body: Body, odd: &str) -> v1::Finding {
         v1::Finding {
             answered_at: NOW,
@@ -2300,7 +2300,7 @@ mod tests {
                 "harmless · 1 min ago",
                 "suspicious · high, confidence medium · 1 min ago",
                 "A harmless verdict",
-                "The response layer's own finding",
+                "The responder's own finding",
                 // A published rule is named once, in the evidence.
                 if kind == "published" || kind == "sequence" {
                     "confidence low"
@@ -2643,9 +2643,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains(
-                "f7a76b7b86f is the response layer's finding about the same thing, now seen"
-            ),
+            text.contains("f7a76b7b86f is the responder's finding about the same thing, now seen"),
             "{text}"
         );
         assert_eq!(
@@ -2857,8 +2855,8 @@ mod tests {
             package.contains(r#"    Declared     "2.0.0" at "~/dev/b/package-lock.json""#),
             "{package}"
         );
-        // Verdicts: how many are listed when not all are; a verdict that raised the response
-        // layer's finding says so only there; a harmless one keeps an open finding open, and
+        // Verdicts: how many are listed when not all are; a verdict that raised the
+        // responder's finding says so only there; a harmless one keeps an open finding open, and
         // says so only while it is open.
         let mut f = finding_of(bodies("odd").remove(1).1, "odd");
         assert!(!finding(&f, &s).contains("Listed here:"));
@@ -2921,7 +2919,7 @@ mod tests {
         assert!(answered(&app, &s).contains("\n  Given in the app.\n"));
         assert!(finding(&app, &s).contains("given 1 min ago in the app"));
         // A verdict about a match whose line had left the log says, in Immunity Core's words and
-        // before the response layer's reason, that the event was not read again; only that one.
+        // before the responder's reason, that the event was not read again; only that one.
         let mut late = f.clone();
         late.verdicts.as_mut().unwrap().listed[1].event_gone = true;
         let text = finding(&late, &s);

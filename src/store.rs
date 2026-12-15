@@ -207,7 +207,7 @@ const JOURNAL_ENTRIES: [&str; 28] = [
     // A fact of a kind this version no longer reads, closed with why: not a removal, see
     // `lifecycle::retire`.
     "retired",
-    // A verdict of the response layer about a match or a finding, see `verdict.rs`.
+    // A verdict of the responder about a match or a finding, see `verdict.rs`.
     "verdict",
     // `immunity on` loaded the login job, and `immunity off` stopped it or removed its property
     // list: the time alone, see `service.rs`.

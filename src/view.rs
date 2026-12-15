@@ -330,9 +330,9 @@ const HEAD: &str = r#"<!doctype html>
    are the custom properties below; a change of design is a change of these values.
    The neutrals are tinted, warm in light and cool in dark, with hairlines of 1px. Five colour
    roles:
-   --now (red): needs the person now; the response layer said suspicious.
+   --now (red): needs the person now; the responder said suspicious.
    --look (orange): to look at, not urgent; watched or read in part; could not be read; you can fix.
-   --calm (green): watched, read in full, nothing to look at; the response layer said harmless.
+   --calm (green): watched, read in full, nothing to look at; the responder said harmless.
    --link (blue): what opens something: links, counts that are links, the selected control.
    --quiet (grey): none here, not applicable, off, never checked.
    Colour is a mark (a dot, a glyph, one word), never a filled row and never body text, and it
@@ -546,7 +546,7 @@ body:has(#as-it-happens[data-moved="yes"]) .chart { opacity: .5; }
 .findings .fr > summary::before { left: 11px; top: 17px; }
 .findings .fr.open > summary::before { left: 10px; top: 16px; }
 /* What happened, heaviest in the first tier, then the thing in the secondary ink, a path or a name
-   from the Mac in the monospace face; under them the response layer's word and the answer. */
+   from the Mac in the monospace face; under them the responder's word and the answer. */
 .findings .fr .fk { overflow-wrap: break-word; font: 400 14px/20px var(--font); color: var(--t1); }
 .findings .fr.open .fk { font-weight: 500; }
 .findings .fr.urgent .fk { font-weight: 600; }
@@ -573,7 +573,7 @@ bdi.src .sg { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .fr .fw .v { color: var(--t2); }
 .fr .fk { min-width: 0; }
 .fr .fc, .fr .fs { color: var(--t2); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* The response layer's word under what happened, whose word it is said first. */
+/* The responder's word under what happened, whose word it is said first. */
 .fr .fv .src { color: var(--t2); }
 .fr .fch { color: var(--t3); justify-self: end; }
 .fr .fch::before { content: "\203A"; }

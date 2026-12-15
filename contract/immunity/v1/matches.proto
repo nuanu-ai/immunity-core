@@ -139,7 +139,7 @@ message NotJudged {
   optional ParentCause cause = 5;
   // The `verdict.suspicious` finding of the latest `suspicious` verdict about it, as for a match.
   repeated FindingRef findings = 6;
-  // The response layer's verdicts about it. Absent when there are none.
+  // The responder's verdicts about it. Absent when there are none.
   Verdicts verdicts = 7;
 }
 
@@ -283,7 +283,7 @@ message RuleMatch {
   // `immunity finding <id>` shows one. After them, the `verdict.suspicious` finding of the latest
   // `suspicious` verdict about the match, whatever `raised` is.
   repeated FindingRef findings = 5;
-  // The response layer's verdicts about this match. The `verdict.suspicious` finding a
+  // The responder's verdicts about this match. The `verdict.suspicious` finding a
   // `suspicious` one went to is also among `findings`; `raised` stays what the core did. Absent
   // when there are none.
   Verdicts verdicts = 6;

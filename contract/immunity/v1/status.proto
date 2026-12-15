@@ -984,7 +984,7 @@ message Unreached {
 // The findings that need a look: open, urgent first, then the most severe, then the latest
 // seen, then by id.
 message NeedsALook {
-  // At most fifty of the core's findings and fifty of the response layer's, each in that order,
+  // At most fifty of the core's findings and fifty of the responder's, each in that order,
   // so that neither source can push the other's findings out. Within a source, urgent findings
   // come first, so its cut never drops an urgent finding while it keeps one that is not.
   repeated LookFinding items = 1;
@@ -1000,8 +1000,8 @@ message NeedsALook {
   repeated RuleCount by_rule = 4;
   // How many things need a look when the findings of each group (`ListedFinding.group`) are
   // counted once and every finding in no group is counted as one. Only a group joins: a
-  // vulnerable package in seven projects counts as seven, and a core finding with the response
-  // layer's finding about it counts as two. Absent in messages from cores before 1.47.0.
+  // vulnerable package in seven projects counts as seven, and a core finding with the
+  // responder's finding about it counts as two. Absent in messages from cores before 1.47.0.
   // Since 1.47.0.
   optional uint64 grouped_total = 5;
   // How many of those are urgent, counted the same way over all urgent findings and not over

@@ -1,4 +1,4 @@
-//! `immunity verdict` as a command of the contract: the response layer's verdict about a rule
+//! `immunity verdict` as a command of the contract: the responder's verdict about a rule
 //! match or a finding, read as the contract's `Verdict` message on standard input, recorded, and
 //! answered with `VerdictRecorded` (`contract/immunity/v1/verdict.proto`).
 //!
@@ -8,12 +8,12 @@
 //! keeps about a day: a `suspicious` verdict about a line no longer in it is recorded all the same,
 //! marked `event_gone`, so a late decision is not lost (`checked_match`).
 //!
-//! A verdict may carry `verdict_id`, the response layer's id for it, a token (`token`), as an
+//! A verdict may carry `verdict_id`, the responder's id for it, a token (`token`), as an
 //! idempotency key: a repeat with the same id gets the first answer and writes nothing, and the
 //! same id on another message is refused (`by_id`). Without an id, sameness is by content
 //! (`same`).
 //!
-//! Text from the response layer is data: it read files an attacker may have written. Its reason
+//! Text from the responder is data: it read files an attacker may have written. Its reason
 //! and its case are shown only in `_text` fields, escaped as all such text is, and after the
 //! core's own words, never inside them. Its reason is prose: a secret in it is cut where it is
 //! kept, as in every text the core keeps (`secrets::Text`), and the verdict lands. Its keys (the
@@ -152,7 +152,7 @@ struct Sent {
     case: String,
     severity: Option<&'static str>,
     confidence: Option<&'static str>,
-    /// The response layer's id for this verdict, a token (`token`), kept as sent.
+    /// The responder's id for this verdict, a token (`token`), kept as sent.
     verdict_id: Option<String>,
 }
 
@@ -315,7 +315,7 @@ fn parsed(bytes: &[u8], json: bool) -> Result<Sent, Refusal> {
 
 /// A verdict whose key holds a secret the core recognises is refused before anything is read or
 /// written, and the refusal names the field, never what it holds. A key is never cut instead:
-/// the case is the response layer's reference and what a retry is compared on, and the others
+/// the case is the responder's reference and what a retry is compared on, and the others
 /// name what the verdict is about, so a rewritten one would mean something else. With patterns
 /// that did not load, nothing can be checked and nothing is taken.
 fn holds_secret(field: &str) -> Refusal {
@@ -770,7 +770,7 @@ fn by_id(conn: &Connection, s: &Sent) -> Result<Option<i64>, Refusal> {
 
 /// The verdict recorded before that is the same message, while it means the same: a `harmless`
 /// one, or a `suspicious` one whose finding is still open. After the person answered that
-/// finding, the same message is the response layer saying it again. Only between verdicts that
+/// finding, the same message is the responder saying it again. Only between verdicts that
 /// carry no id: one with an id is told apart by it (`by_id`).
 fn same(tx: &Transaction, s: &Sent) -> rusqlite::Result<Option<i64>> {
     let (named, position, rule) = s.named();

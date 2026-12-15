@@ -260,7 +260,7 @@ pub const COMMANDS: &[Command] = &[
             "[--store <path>]",
             "[--system-root <dir>]",
         ]],
-        about: "Records the response layer's verdict about a match or a finding: one Verdict \
+        about: "Records the responder's verdict about a match or a finding: one Verdict \
                 message on standard input, binary with --proto or JSON with --json, answered in \
                 the same form. A verdict never closes or quiets a finding.",
         note: "",
@@ -479,7 +479,7 @@ const GROUPS: &[(&str, &[Entry])] = &[
         ],
     ),
     (
-        "For the response layer",
+        "For the responder",
         &[
             (
                 "immunity matches [--after <place>] [--limit <n>]",

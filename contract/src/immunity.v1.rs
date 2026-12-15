@@ -750,7 +750,7 @@ impl FileAction {
         }
     }
 }
-/// A verdict, as the response layer sends it to `immunity verdict`.
+/// A verdict, as the responder sends it to `immunity verdict`.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -758,12 +758,12 @@ pub struct Verdict {
     /// The version of this contract: 1. The core refuses another number.
     #[prost(uint32, tag = "1")]
     pub format: u32,
-    /// The store the response layer read the answer it judges from: its `store_id`. A verdict whose
+    /// The store the responder read the answer it judges from: its `store_id`. A verdict whose
     /// store is not the one the command writes to is refused, since a finding's id is unique only
     /// within one store.
     #[prost(string, tag = "2")]
     pub store_id: ::prost::alloc::string::String,
-    /// What the response layer concluded. Required: `UNSPECIFIED`, or a value the core does not
+    /// What the responder concluded. Required: `UNSPECIFIED`, or a value the core does not
     /// know, is refused.
     #[prost(enumeration = "VerdictKind", tag = "5")]
     #[serde(
@@ -771,14 +771,14 @@ pub struct Verdict {
         deserialize_with = "crate::enum_from_name::<VerdictKind, _>"
     )]
     pub kind: i32,
-    /// Why, in the response layer's words. Required, at most 1,000 Unicode scalar values.
+    /// Why, in the responder's words. Required, at most 1,000 Unicode scalar values.
     #[prost(string, tag = "6")]
     pub reason_text: ::prost::alloc::string::String,
-    /// The response layer's own reference to its case, so the person can find it there. Required,
+    /// The responder's own reference to its case, so the person can find it there. Required,
     /// at most 200 Unicode scalar values.
     #[prost(string, tag = "7")]
     pub case_text: ::prost::alloc::string::String,
-    /// How bad the response layer judges it, and how sure it is, on the core's scale: the levels of
+    /// How bad the responder judges it, and how sure it is, on the core's scale: the levels of
     /// the finding it raises. Both are required on a `suspicious` verdict and refused on a
     /// `harmless` one; a confidence is low, medium or high.
     #[prost(enumeration = "Level", optional, tag = "8")]
@@ -793,7 +793,7 @@ pub struct Verdict {
         deserialize_with = "crate::optional_enum_from_name::<Level, _>"
     )]
     pub confidence: ::core::option::Option<i32>,
-    /// An id the response layer makes for this one verdict, so that sending it again after a
+    /// An id the responder makes for this one verdict, so that sending it again after a
     /// failure is told from a new decision. Make one nobody can guess, such as a UUID. Optional. It
     /// is a token, not text: 1 to 200 characters of printable ASCII, `!` to `~`, with no backslash,
     /// as the IETF draft of the `Idempotency-Key` header takes one; any other is refused with
@@ -920,7 +920,7 @@ pub struct VerdictRecorded {
     #[prost(bool, tag = "5")]
     pub already_recorded: bool,
 }
-/// What the response layer concluded about a match or a finding. `UNSPECIFIED`, or a value the
+/// What the responder concluded about a match or a finding. `UNSPECIFIED`, or a value the
 /// reader does not know, is read as no verdict: the core refuses one, and a reader of a recorded
 /// verdict takes it for something it cannot judge.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1465,7 +1465,7 @@ pub struct NotJudged {
     /// The `verdict.suspicious` finding of the latest `suspicious` verdict about it, as for a match.
     #[prost(message, repeated, tag = "6")]
     pub findings: ::prost::alloc::vec::Vec<FindingRef>,
-    /// The response layer's verdicts about it. Absent when there are none.
+    /// The responder's verdicts about it. Absent when there are none.
     #[prost(message, optional, tag = "7")]
     pub verdicts: ::core::option::Option<Verdicts>,
 }
@@ -1610,7 +1610,7 @@ pub struct RuleMatch {
     /// `suspicious` verdict about the match, whatever `raised` is.
     #[prost(message, repeated, tag = "5")]
     pub findings: ::prost::alloc::vec::Vec<FindingRef>,
-    /// The response layer's verdicts about this match. The `verdict.suspicious` finding a
+    /// The responder's verdicts about this match. The `verdict.suspicious` finding a
     /// `suspicious` one went to is also among `findings`; `raised` stays what the core did. Absent
     /// when there are none.
     #[prost(message, optional, tag = "6")]
@@ -2236,7 +2236,7 @@ pub struct ListedFinding {
     /// The person's answer, absent when it has none. A finding whose answer was taken back has none.
     #[prost(message, optional, tag = "7")]
     pub answer: ::core::option::Option<Answer>,
-    /// What the response layer said about it, counted: for a finding of the core, the verdicts that
+    /// What the responder said about it, counted: for a finding of the core, the verdicts that
     /// name it and its `verdict.suspicious` finding when one stands; for a `verdict.suspicious`
     /// finding, the verdicts of this occurrence, with the one that raised it. Absent when there are
     /// none.
@@ -2522,7 +2522,7 @@ pub mod evidence {
         /// `sigma:<id>` and `elastic:<rule_id>`: events a published rule matched.
         #[prost(message, tag = "6")]
         PublishedRuleMatched(super::PublishedRuleMatched),
-        /// `verdict.suspicious`: what the response layer judged suspicious. Its verdicts are in
+        /// `verdict.suspicious`: what the responder judged suspicious. Its verdicts are in
         /// `Finding.verdicts`.
         #[prost(message, tag = "7")]
         VerdictGiven(super::VerdictGiven),
@@ -5289,7 +5289,7 @@ pub struct Unreached {
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct NeedsALook {
-    /// At most fifty of the core's findings and fifty of the response layer's, each in that order,
+    /// At most fifty of the core's findings and fifty of the responder's, each in that order,
     /// so that neither source can push the other's findings out. Within a source, urgent findings
     /// come first, so its cut never drops an urgent finding while it keeps one that is not.
     #[prost(message, repeated, tag = "1")]
@@ -5309,8 +5309,8 @@ pub struct NeedsALook {
     pub by_rule: ::prost::alloc::vec::Vec<RuleCount>,
     /// How many things need a look when the findings of each group (`ListedFinding.group`) are
     /// counted once and every finding in no group is counted as one. Only a group joins: a
-    /// vulnerable package in seven projects counts as seven, and a core finding with the response
-    /// layer's finding about it counts as two. Absent in messages from cores before 1.47.0.
+    /// vulnerable package in seven projects counts as seven, and a core finding with the
+    /// responder's finding about it counts as two. Absent in messages from cores before 1.47.0.
     /// Since 1.47.0.
     #[prost(uint64, optional, tag = "5")]
     pub grouped_total: ::core::option::Option<u64>,
@@ -6281,7 +6281,7 @@ pub struct Catalogue {
     /// What a finding of a published rule says.
     #[prost(message, optional, tag = "2")]
     pub published_rules: ::core::option::Option<PublishedWords>,
-    /// What a finding the response layer's `suspicious` verdict raises says.
+    /// What a finding the responder's `suspicious` verdict raises says.
     #[prost(message, optional, tag = "3")]
     pub verdict_rule: ::core::option::Option<VerdictWords>,
     /// Every cause of what is not covered, with its words. In the words `{n}` is the count, `{what}`

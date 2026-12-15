@@ -435,7 +435,7 @@ fn signer() -> Rules {
 
 #[test]
 fn a_rule_that_reads_what_does_not_arrive_is_handed_over_as_judging_nothing_with_which() {
-    // The response layer reads a quiet queue as calm only for the rules that judge: a rule
+    // The responder reads a quiet queue as calm only for the rules that judge: a rule
     // that reads what no line gives a value for is listed, with the field and which of the
     // three it is, and is not once values arrive.
     let rules = signer();
