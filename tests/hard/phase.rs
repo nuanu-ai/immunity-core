@@ -416,9 +416,7 @@ fn evaluate_snapshots(snaps: &[ProjectSnapshot]) -> (bool, Vec<String>, Vec<Stri
                 && (c.lacks.iter().any(|(what, _)| {
                     matches!(
                         what.as_str(),
-                        "lockfile below the folders read"
-                            | "lockfile in a folder set aside"
-                            | "folders not looked through for lockfiles"
+                        "lockfile below the folders read" | "lockfile in a folder set aside"
                     )
                 }) || c
                     .reason_text

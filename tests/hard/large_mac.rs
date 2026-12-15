@@ -38,9 +38,11 @@ const FULL_CHECK_LIMIT: Duration = Duration::from_secs(600);
 /// of headroom for parallel scratch teardown so the whole case cannot run past 45 minutes in all.
 const FULL_CASE_BUDGET: Duration = Duration::from_secs(30 * 60);
 
-/// A quiet check ends within three minutes, the first one and the one after it alike: the walk
-/// of the folders is most of either, and a second check walks the same folders.
-const QUIET_WALL_LIMIT_MS: u64 = 180_000;
+/// A quiet check ends within five minutes, the first one and the one after it alike: the walk
+/// of the folders is most of either, every folder of every project is walked, and a second
+/// check walks the same folders. Five minutes is a sixth of the 30 the watcher gives a check,
+/// and a check on a busy Mac, held to three times that, ends in half of them.
+const QUIET_WALL_LIMIT_MS: u64 = 300_000;
 const QUIET_FIRST_LOCKFILES_LIMIT_MS: u64 = 60_000;
 
 #[test]
