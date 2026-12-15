@@ -48,9 +48,10 @@
 # -k, and looks again at once; when the job does not run yet, it waits a second and looks again
 # before another try, so every start follows a look that found the job not running. An eslogger
 # that runs already is left alone; no start is asked for.
-# When the job has not started after TRIES, the script says so and exits; launchd starts it
-# again no sooner than its ThrottleInterval. Once the job runs, the script opens a reading end
-# of its own, which returns at once while its first end is open, and closes that first end, so
+# When the job has not started after TRIES, the script says so and exits, unless it said the
+# same last and no log file was written since; launchd starts it again no sooner than its
+# ThrottleInterval. Once the job runs, the script opens a reading end of its own, which
+# returns at once while its first end is open, and closes that first end, so
 # that the end of eslogger is the end of the pipe. jq into rotatelogs then reads that end in the
 # background while the script waits for it, so a stop signal wakes wait at once. Every end of this
 # script (a stop signal, the pipeline ending, or a refusal at the start) asks launchd to stop
@@ -162,7 +163,20 @@ exec 3<>"$fifo" || {
 tried=0
 while ! running; do
     if [ "$tried" -ge "$TRIES" ]; then
-        echo "collect.sh: eslogger's job system/$SENSOR did not start after $TRIES tries; launchctl kickstart last returned $code: $(printf '%s' "$said" | /usr/bin/tr '\n' ' '); the next start of the filter tries again; if this goes on, install the event level again" >&2
+        line=$(
+            echo "collect.sh: eslogger's job system/$SENSOR did not start after $TRIES tries; launchctl kickstart last returned $code: $(printf '%s' "$said" | /usr/bin/tr '\n' ' '); the next start of the filter tries again; if this goes on, install the event level again"
+        )
+        # launchd appends what this script prints to scripts.err in the log folder and starts it
+        # again every ThrottleInterval, so an eslogger that is refused at every start, as without
+        # Full Disk Access, would add this line every few seconds. It is left out when it is the
+        # last line there already and no log file was written since: the line already there says
+        # it, the core reads it the same, and eslogger.err holds what eslogger said at each start.
+        # A different line, or the same one after the collector ran, is written.
+        newest=$(/bin/ls -1t -- "$log/scripts.err" "$log"/exec-*.jsonl 2>/dev/null | /usr/bin/head -n 1)
+        last=$(/usr/bin/tail -n 1 -- "$log/scripts.err" 2>/dev/null)
+        if [ "$newest" != "$log/scripts.err" ] || [ "$last" != "$line" ]; then
+            echo "$line" >&2
+        fi
         exit 66
     fi
     said=$(/bin/launchctl kickstart "system/$SENSOR" 2>&1)

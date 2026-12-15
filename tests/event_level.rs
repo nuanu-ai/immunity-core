@@ -829,6 +829,61 @@ fn when_eslogger_never_starts_the_collector_gives_up_after_its_tries_a_second_ap
 }
 
 #[test]
+fn a_collector_refused_several_times_in_a_row_leaves_the_refusal_in_scripts_err_once() {
+    // Without Full Disk Access eslogger refuses at every start and says why in eslogger.err, and
+    // launchd starts the filter again every ten seconds, which gives up after its tries each time.
+    // The filter says so once while nothing was collected since; launchd appends what it prints
+    // to scripts.err. After the collector ran, the same refusal is said again, and a different
+    // failure is said as it comes.
+    let dir = Dir::new("pipe-refused-again");
+    let log = dir
+        .0
+        .join("collector")
+        .join(LIB.trim_start_matches('/'))
+        .join("log");
+    let start = |env: &[(&str, &str)], line: &str, reader: bool| {
+        let place = |f: &Path| {
+            if !f.exists() {
+                a_pipe(f)
+            }
+        };
+        let r = collect_where(&dir, "events.fifo", place, env, line, reader);
+        let mut said = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log.join("scripts.err"))
+            .unwrap();
+        said.write_all(r.said.as_bytes()).unwrap();
+        r.code
+    };
+    let lines = || {
+        let text = std::fs::read_to_string(log.join("scripts.err")).unwrap();
+        text.lines().map(str::to_string).collect::<Vec<_>>()
+    };
+    let refused = [("REFUSED", "1")];
+    for _ in 0..3 {
+        assert_eq!(start(&refused, "", false), Some(66));
+    }
+    let once = lines();
+    assert_eq!(once.len(), 1, "{once:?}");
+    let eslogger = std::fs::read_to_string(log.join("eslogger.err")).unwrap();
+    assert_eq!(eslogger.lines().count(), 9, "{eslogger}");
+    let sent = full(1, &["ls"], token(402)).to_string();
+    assert_eq!(start(&[], &sent, true), Some(0));
+    for _ in 0..2 {
+        assert_eq!(start(&refused, "", false), Some(66));
+    }
+    assert_eq!(lines(), [once[0].clone(), once[0].clone()]);
+    assert_eq!(
+        start(&[("NEVER", "1"), ("RETURNS", "5")], "", false),
+        Some(66)
+    );
+    let after = lines();
+    assert_eq!(after.len(), 3, "{after:?}");
+    assert_ne!(after[2], once[0]);
+}
+
+#[test]
 fn when_the_job_reads_as_running_and_nothing_writes_the_pipe_the_filter_ends_by_itself_and_writes_nothing()
  {
     // An eslogger can end between the collector's look at its job and the collector's read. The
