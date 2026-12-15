@@ -1367,11 +1367,31 @@ fn every_message_of_one_store_carries_its_id_another_store_has_another_and_a_run
     // The same Mac, read the same way, into a store made again: another id.
     let other = a_task_run_on_opening("store-id-other");
     assert_ne!(store_ids(&other)[0], ids[0]);
-    // A finding's id, which is not random, can be the same in both.
-    assert_eq!(
-        id_of(&other, "autorun.folder-open"),
-        id_of(&e, "autorun.folder-open")
-    );
+}
+
+#[test]
+fn an_id_from_a_store_made_before_names_no_finding_in_the_store_made_again_and_closes_none() {
+    // No silent calm: a person who kept an id from a store deleted and made again answers it,
+    // and the answer must not close the later finding of the same rule about the same thing.
+    let (e, profile, old) = a_profile_changed("store-made-again");
+    for name in ["store.db", "store.db-wal", "store.db-shm"] {
+        let path = e.0.join(name);
+        if path.exists() {
+            std::fs::rename(&path, e.0.join(format!("{name}.aside"))).unwrap();
+        }
+    }
+    e.run();
+    step_back(&e.store());
+    e.put(&profile, "export A=3\n");
+    e.run();
+    let new = id_of(&e, "watched.shell-profile");
+    assert_ne!(new, old);
+
+    let out = e.immunity(&["finding", &old, "seen", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["errors"][0]["code"], "unknown_finding");
+    assert_eq!(e.finding(&new)["finding"]["state"], "open");
 }
 
 #[test]

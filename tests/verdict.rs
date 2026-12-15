@@ -622,11 +622,22 @@ fn core(mac: &Mac) -> String {
             ));
         }
     }
+    // A finding's id is made with its store's id, so the twins' findings are named by their rule,
+    // thing and occurrence, and the lines are compared whatever order their ids gave them.
+    let named = rows("SELECT id, rule || ' ' || about || ' #' || occurrence FROM finding WHERE ?1");
     let mut text = out.join("\n");
+    for row in &named {
+        let (id, name) = row.split_once('|').unwrap();
+        text = text.replace(id, &format!("<{name}>"));
+    }
     for (n, run) in runs.iter().enumerate() {
         text = text.replace(run, &format!("run#{n}"));
     }
-    text.replace(&mac.0.display().to_string(), "<mac>")
+    let mut lines: Vec<_> = text.lines().map(str::to_string).collect();
+    lines.sort();
+    lines
+        .join("\n")
+        .replace(&mac.0.display().to_string(), "<mac>")
 }
 
 /// Plays `steps` on two Macs alike, sending verdicts and answering the response layer's

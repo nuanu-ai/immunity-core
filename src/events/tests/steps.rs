@@ -125,7 +125,8 @@ fn rows(conn: &Connection, sql: &str) -> Vec<String> {
 
 /// What a store concludes of the log: the places, the sums of the counts, the matches by rule,
 /// the findings with their evidence and lines, the numbering, the markers, what arrives, the
-/// level's row and the coverage.
+/// level's row and the coverage. A finding is named by its rule, thing and occurrence: its id is
+/// made with its store's own id, so two stores never share one.
 fn concluded(conn: &Connection) -> Vec<String> {
     [
         "SELECT name, inode, offset FROM event_file ORDER BY name",
@@ -134,11 +135,14 @@ fn concluded(conn: &Connection) -> Vec<String> {
         "SELECT SUM(files), SUM(files_lost), SUM(files_unknown_gaps), SUM(files_unreadable)
          FROM event_count",
         "SELECT rule, SUM(matches) FROM rule_match GROUP BY rule ORDER BY rule",
-        "SELECT finding, matches FROM rule_finding ORDER BY finding",
-        "SELECT finding, args FROM rule_evidence ORDER BY finding, rowid",
-        "SELECT f.name, f.inode, r.offset, r.rule, r.finding
-         FROM rule_line r JOIN event_file f ON f.id = r.file ORDER BY r.seq",
-        "SELECT id, state FROM finding ORDER BY id",
+        "SELECT g.rule, g.about, g.occurrence, r.matches
+         FROM rule_finding r JOIN finding g ON g.id = r.finding ORDER BY 1, 2, 3",
+        "SELECT g.rule, g.about, g.occurrence, e.args
+         FROM rule_evidence e JOIN finding g ON g.id = e.finding ORDER BY 1, 2, 3, e.rowid",
+        "SELECT f.name, f.inode, r.offset, r.rule, g.rule, g.about, g.occurrence
+         FROM rule_line r JOIN event_file f ON f.id = r.file
+         LEFT JOIN finding g ON g.id = r.finding ORDER BY r.seq",
+        "SELECT rule, about, occurrence, state FROM finding ORDER BY 1, 2, 3",
         "SELECT state, written, last_seq, version, said, counted FROM event_level",
         "SELECT kind, last_seq FROM event_files ORDER BY kind",
         "SELECT pending FROM event_marks",
