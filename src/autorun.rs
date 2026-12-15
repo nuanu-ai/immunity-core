@@ -1522,7 +1522,7 @@ pub const EQUAL_KEYS: &str = "two equal keys that tools read differently";
 pub const BOM: &str = "starts with a byte order mark, which the tools read differently";
 
 /// Takes the parts at `keys` from a file in its tool's format, or says why it must be read
-/// whole. A value that is `null` is no part: no tool runs it.
+/// whole. A value that is `null`, an empty list or an empty object is no part: no tool runs it.
 pub fn select(bytes: &[u8], format: Format, keys: &[&str]) -> Selected {
     if bytes.starts_with(b"\xEF\xBB\xBF") {
         return Selected::Whole(BOM.to_string());
@@ -1572,7 +1572,14 @@ fn pick(
         let Some(at) = v.pointer(&pointer) else {
             continue;
         };
-        if at.is_null() {
+        // An empty list or object at a selected key holds nothing to run. Where a tool lets it
+        // replace a wider scope's value instead of merging with it, it takes away a command or
+        // an approval and adds none. A `null` or an empty value inside one is a part: VS Code's
+        // terminal approvals take `{"<pattern>": null}` to unset a default denial.
+        if at.is_null()
+            || at.as_array().is_some_and(Vec::is_empty)
+            || at.as_object().is_some_and(serde_json::Map::is_empty)
+        {
             continue;
         }
         let canonical = serde_json::to_vec(at).unwrap_or_default();
@@ -2096,12 +2103,32 @@ mod tests {
                 Selected::Values(vec![("/scripts/install".to_string(), hash(value), list)])
             );
         }
-        // Absent, null, a parent that is not an object, a top that is not one, an empty file
-        // and one that is not JSON at all.
+        // Absent, null, an empty list or object, a parent that is not an object, a top that is
+        // not one, an empty file and one that is not JSON at all.
+        for nothing in ["null", "[]", "{}"] {
+            let file = format!(r#"{{"scripts": {{"prepare": {nothing}}}}}"#);
+            assert_eq!(
+                select(file.as_bytes(), Strict, keys),
+                Selected::Values(vec![])
+            );
+        }
         assert_eq!(
-            select(br#"{"scripts": {"prepare": null}}"#, Strict, keys),
+            select(br#"{"permissions": {"allow": []}}"#, Strict, CLAUDE),
             Selected::Values(vec![])
         );
+        // A null or an empty value inside a selected key is a part: VS Code reads a pattern
+        // set to either as unsetting a default denial of its terminal approvals.
+        for inside in [r#"{"/^find\\b/":null}"#, r#"{"/^find\\b/":{}}"#] {
+            let file = format!(r#"{{"chat.tools.terminal.autoApprove": {inside}}}"#);
+            assert_eq!(
+                select(file.as_bytes(), CommentsAndCommas, VSCODE_SETTINGS),
+                Selected::Values(vec![(
+                    "/chat.tools.terminal.autoApprove".to_string(),
+                    hash(inside),
+                    false
+                )])
+            );
+        }
         assert_eq!(
             select(br#"{"scripts": "prepare"}"#, Strict, keys),
             Selected::Values(vec![])
@@ -2213,10 +2240,14 @@ mod tests {
             Selected::Whole(EQUAL_KEYS.to_string())
         );
         // Equal keys elsewhere change nothing.
-        let elsewhere = b"{\"theme\": 1, \"theme\": 2, \"servers\": {\"a\": {}}}";
+        let elsewhere = b"{\"theme\": 1, \"theme\": 2, \"servers\": {\"a\": {\"url\": \"u\"}}}";
         assert_eq!(
             select(elsewhere, CommentsAndCommas, keys),
-            Selected::Values(vec![("/servers/a".to_string(), hash("{}"), false)])
+            Selected::Values(vec![(
+                "/servers/a".to_string(),
+                hash(r#"{"url":"u"}"#),
+                false
+            )])
         );
     }
 
