@@ -171,9 +171,12 @@ fn intercepted(path: &Path) -> String {
 /// `HOLD` names a file it keeps the pipe open until that file is there. Without `EMIT` the test
 /// writes into the pipe itself. `LOSE` is how many kickstarts are lost first, as a start that
 /// failed; with `NEVER` none starts anything, and each prints two lines and returns what
-/// `RETURNS` gives. With `LIVE` the job runs already at the first `print`; with `GONE` it reads
-/// as running on the first `print` and nothing writes the pipe, as an eslogger that ended after
-/// the look. `print` of any other job, or any job with `UNREADABLE`, says on stderr that it cannot
+/// `RETURNS` gives. With `REFUSED` each start is an eslogger without Full Disk Access: it adds
+/// its refusal as a line to `eslogger.err` in the log folder, as launchd appends its stderr
+/// there, and ends at once, so the job never reads as running; kickstart returns 0. With `LIVE`
+/// the job runs already at the first `print`; with `GONE` it reads as running on the first
+/// `print` and nothing writes the pipe, as an eslogger that ended after the look. `print` of any
+/// other job, or any job with `UNREADABLE`, says on stderr that it cannot
 /// and fails, as launchctl does for a job it does not have; when `RECORD_PRINTS` is set it also
 /// adds its arguments as a line to `lib/launchctl`. `kill` adds its arguments as a line to
 /// `lib/launchctl`; when the job does not run or the target is another job it prints an error on
@@ -237,6 +240,10 @@ launchctl_() {{
         if [ -n "${{NEVER:-}}" ]; then
             printf 'an invented note\non two lines\n' >&2
             return "${{RETURNS:-0}}"
+        fi
+        if [ -n "${{REFUSED:-}}" ]; then
+            echo 'ERROR: es_new_client: ES_NEW_CLIENT_RESULT_ERR_NOT_PERMITTED' >>'{refused}'
+            return 0
         fi
         [ "$(/usr/bin/grep -c kickstart '{calls}')" -gt "${{LOSE:-0}}" ] || return 0
         [ ! -e '{state}' ] || return 0
@@ -347,6 +354,7 @@ mkfifo_() {{
         live_done = lib.join("live-done").display(),
         gone_seen = lib.join("gone-seen").display(),
         started = lib.join(SENSORS_STARTED).display(),
+        refused = lib.join("log/eslogger.err").display(),
     );
     std::fs::write(&path, script.replacen("umask 077\n", &stand_ins, 1)).unwrap();
 }

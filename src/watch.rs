@@ -138,10 +138,7 @@ const ALIVE: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(30);
 /// How often the watcher looks whether the process that started it is still there.
 const PARENT: Duration = Duration::from_secs(1);
-/// How often the watcher's evaluator concludes on the event level, see `--events-every`: the
-/// level's state, whether the collector fell silent, the coverage. What reads those, the
-/// freshness of the reading among them, goes by this period.
-pub const EVENTS_EVERY: Duration = Duration::from_secs(10);
+pub use crate::watcher::EVENTS_EVERY;
 
 // The tables are defined in `store/schema.rs` (`WATCH`).
 

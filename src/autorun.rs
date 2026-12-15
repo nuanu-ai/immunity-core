@@ -134,9 +134,24 @@ pub enum Part {
     /// The whole file's checksum, without interpreting its contents.
     Bytes,
     /// JSON pointers into a file of this format; a `*` in a segment is any run of characters.
-    Select(Format, &'static [&'static str]),
+    /// Then the keys of those at which an empty value adds nothing.
+    Select(Format, &'static [&'static str], Empties),
     Present,
 }
+
+/// An empty value, by its shape.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Empty {
+    Object,
+    List,
+}
+
+/// Keys a row selects, each with no `*`, whose tool documents that it combines the value there
+/// with the same key of its other settings files: an empty value of that shape adds nothing and
+/// takes nothing away, and is read as absent. An empty value of the other shape, and one at any
+/// other key, is a part: a tool may drop a value of the wrong shape and fall back to a default,
+/// or let it replace what another settings file set.
+pub type Empties = &'static [(&'static str, Empty)];
 
 /// The routine action that runs it, a closed vocabulary.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -293,6 +308,19 @@ const CLAUDE_USER: &[&str] = &[
     "/sshHostCommands",
     "/sandbox/ripgrep",
 ];
+/// The keys of both lists Claude Code combines across its settings files rather than taking
+/// one file's value: hooks "merge across settings levels rather than replacing each other"
+/// (https://code.claude.com/docs/en/hooks), what applies is "the merged `env`"
+/// (https://code.claude.com/docs/en/settings-reference), "Lists merge instead of overriding"
+/// (https://code.claude.com/docs/en/settings), and plugins "merge key by key"
+/// (https://code.claude.com/docs/en/plugins/loading).
+const CLAUDE_EMPTY: Empties = &[
+    ("/hooks", Empty::Object),
+    ("/env", Empty::Object),
+    ("/enabledPlugins", Empty::Object),
+    ("/permissions/allow", Empty::List),
+    ("/enabledMcpjsonServers", Empty::List),
+];
 /// The MCP servers Claude Code keeps in its own state file, which it rewrites all the time:
 /// user scope at the top, local scope under each project's path.
 const CLAUDE_STATE: &[&str] = &["/mcpServers/*", "/projects/*/mcpServers/*"];
@@ -322,6 +350,11 @@ const GEMINI: &[&str] = &[
     "/tools/callCommand",
     "/general/defaultApprovalMode",
 ];
+/// Gemini CLI merges every event under `hooks` of its settings files by concatenating them
+/// (`mergeStrategy: CONCAT` in `packages/cli/src/config/settingsSchema.ts`).
+const GEMINI_EMPTY: Empties = &[("/hooks", Empty::Object)];
+/// Cursor's hooks: "All matching hooks from every source run" (https://cursor.com/docs/agent/hooks).
+const CURSOR_EMPTY: Empties = &[("/hooks", Empty::Object)];
 /// VS Code's settings that let its agent run tools unasked (CVE-2025-53773 and its successors),
 /// Kiro's trusted commands, and settings that name an executable. Those are open-ended, every
 /// extension adds its own: they are bounded here by name, a key ending in `Path` or `.path`
@@ -666,9 +699,9 @@ pub static POINTS: [Point; 106] = [
     // Which plugins run is said by the authorization database, which is not read.
     place(watched::AUTHS, Scope::System, &["Library/Security/SecurityAgentPlugins"], Entries, AUTH_PLUGINS),
     Point { kept: Some(TASK), ..row(&[".vscode/tasks.json"], WholeWhen(CommentsAndCommas, "runOn", "folderOpen"), OpenInEditor, "VS Code, Cursor", DependsOnSetting, (EVENT, "high", "medium"), "https://code.visualstudio.com/docs/editor/tasks") },
-    row(&[".vscode/settings.json"], Select(CommentsAndCommas, VSCODE_SETTINGS), OpenInEditor, "VS Code and its forks", DependsOnSetting, (EVENT, "high", "low"), "https://code.visualstudio.com/docs/editor/workspace-trust"),
-    Point { watch: Watch::Hourly(NO_FIXED_NAME), ..row(&["*.code-workspace"], Select(CommentsAndCommas, WORKSPACE), OpenInEditor, "VS Code and its forks", DependsOnSetting, (EVENT, "high", "low"), "https://maccarita.com/posts/idesaster") },
-    row(&[".vscode/mcp.json"], Select(CommentsAndCommas, &["/servers/*"]), StartAgent, "VS Code", OncePerContent, (EVENT, "high", "medium"), "https://code.visualstudio.com/docs/agents/reference/mcp-configuration"),
+    row(&[".vscode/settings.json"], Select(CommentsAndCommas, VSCODE_SETTINGS, &[]), OpenInEditor, "VS Code and its forks", DependsOnSetting, (EVENT, "high", "low"), "https://code.visualstudio.com/docs/editor/workspace-trust"),
+    Point { watch: Watch::Hourly(NO_FIXED_NAME), ..row(&["*.code-workspace"], Select(CommentsAndCommas, WORKSPACE, &[]), OpenInEditor, "VS Code and its forks", DependsOnSetting, (EVENT, "high", "low"), "https://maccarita.com/posts/idesaster") },
+    row(&[".vscode/mcp.json"], Select(CommentsAndCommas, &["/servers/*"], &[]), StartAgent, "VS Code", OncePerContent, (EVENT, "high", "medium"), "https://code.visualstudio.com/docs/agents/reference/mcp-configuration"),
     row(&[".idea"], Present, OpenInEditor, "JetBrains IDEs", OncePerFolder, (EVENT, "high", "low"), "https://www.jetbrains.com/help/idea/project-security.html"),
     row(&[".zed/settings.json"], Present, OpenInEditor, "Zed", OncePerFolder, (EVENT, "high", "low"), "https://zed.dev/docs/worktree-trust"),
     row(&[".nvim.lua", ".nvimrc", ".exrc"], Present, OpenInEditor, "Vim, Neovim", OncePerContent, (EVENT, "high", "medium"), "https://github.com/neovim/neovim/blob/master/runtime/doc/options.txt"),
@@ -681,18 +714,18 @@ pub static POINTS: [Point; 106] = [
     // Evaluated in a folder that also has `Gemfile.lock`.
     row(&["Gemfile"], Present, OpenInEditor, "Ruby LSP", DependsOnSetting, (EVENT, "high", "low"), "https://github.com/Shopify/ruby-lsp/blob/main/lib/ruby_lsp/setup_bundler.rb"),
     row(&["build.rs"], Present, BuildOrTest, "Cargo, rust-analyzer", Never, (EVENT, "high", "low"), "https://doc.rust-lang.org/cargo/reference/build-scripts.html"),
-    row(&[".claude/settings.json"], Select(Strict, CLAUDE), StartAgent, "Claude Code", OncePerFolder, (EVENT, "high", "medium"), "https://code.claude.com/docs/en/settings"),
-    Point { apart: Some(ALLOWED), ..row(&[".claude/settings.local.json"], Select(Strict, CLAUDE), StartAgent, "Claude Code", Never, (EVENT, "high", "medium"), "https://code.claude.com/docs/en/settings") },
-    row(&[".mcp.json"], Select(Strict, MCP_SERVERS), StartAgent, "Claude Code", DependsOnSetting, (EVENT, "high", "medium"), "https://code.claude.com/docs/en/mcp"),
+    row(&[".claude/settings.json"], Select(Strict, CLAUDE, CLAUDE_EMPTY), StartAgent, "Claude Code", OncePerFolder, (EVENT, "high", "medium"), "https://code.claude.com/docs/en/settings"),
+    Point { apart: Some(ALLOWED), ..row(&[".claude/settings.local.json"], Select(Strict, CLAUDE, CLAUDE_EMPTY), StartAgent, "Claude Code", Never, (EVENT, "high", "medium"), "https://code.claude.com/docs/en/settings") },
+    row(&[".mcp.json"], Select(Strict, MCP_SERVERS, &[]), StartAgent, "Claude Code", DependsOnSetting, (EVENT, "high", "medium"), "https://code.claude.com/docs/en/mcp"),
     row(&[".claude/skills", ".claude/commands", ".claude/agents"], Present, AgentEvent, "Claude Code", Never, (EVENT, "high", "low"), "https://github.com/osquery/osquery/blob/master/specs/ai_agent_skills.table"),
     row(&["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", ".claude/rules", "AGENTS.md", "GEMINI.md", ".cursor/rules", ".github/copilot-instructions.md"], Present, AgentEvent, "coding agents", Never, (None, "medium", "low"), "https://pillar.security/blog/new-vulnerability-in-github-copilot-and-cursor-how-hackers-can-weaponize-code-agents"),
-    row(&[".cursor/mcp.json"], Select(CommentsAndCommas, MCP_SERVERS), StartAgent, "Cursor", OncePerContent, (EVENT, "high", "medium"), "https://cursor.com/docs/context/mcp"),
-    row(&[".cursor/hooks.json"], Select(CommentsAndCommas, &["/hooks"]), StartAgent, "Cursor", DependsOnSetting, (EVENT, "high", "medium"), "https://cursor.com/docs/agent/hooks"),
+    row(&[".cursor/mcp.json"], Select(CommentsAndCommas, MCP_SERVERS, &[]), StartAgent, "Cursor", OncePerContent, (EVENT, "high", "medium"), "https://cursor.com/docs/context/mcp"),
+    row(&[".cursor/hooks.json"], Select(CommentsAndCommas, &["/hooks"], CURSOR_EMPTY), StartAgent, "Cursor", DependsOnSetting, (EVENT, "high", "medium"), "https://cursor.com/docs/agent/hooks"),
     row(&[".codex/config.toml", ".codex/hooks.json"], Present, StartAgent, "Codex", OncePerFolder, (EVENT, "high", "medium"), "https://learn.chatgpt.com/docs/config-file/config-reference; https://learn.chatgpt.com/docs/hooks"),
-    row(&[".gemini/settings.json"], Select(Comments, GEMINI), StartAgent, "Gemini CLI", DependsOnSetting, (EVENT, "high", "medium"), "https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/trusted-folders.md"),
+    row(&[".gemini/settings.json"], Select(Comments, GEMINI, GEMINI_EMPTY), StartAgent, "Gemini CLI", DependsOnSetting, (EVENT, "high", "medium"), "https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/trusted-folders.md"),
     row(&[".env", ".gemini/.env"], Present, StartAgent, "Gemini CLI", DependsOnSetting, (EVENT, "medium", "low"), "https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/trusted-folders.md"),
     row(&[".kiro/hooks"], Present, AgentEvent, "Kiro", Never, (EVENT, "high", "medium"), "https://kiro.dev/docs/hooks/"),
-    row(&["package.json"], Select(Strict, PACKAGE_SCRIPTS), InstallPackages, "npm, pnpm, Yarn, Bun", Never, (INSTALLER, "high", "low"), "https://docs.npmjs.com/cli/v11/using-npm/scripts"),
+    row(&["package.json"], Select(Strict, PACKAGE_SCRIPTS, &[]), InstallPackages, "npm, pnpm, Yarn, Bun", Never, (INSTALLER, "high", "low"), "https://docs.npmjs.com/cli/v11/using-npm/scripts"),
     row(&[".npmrc"], Present, EveryCommand, "npm", Never, (EVENT, "high", "low"), "https://docs.npmjs.com/cli/v11/using-npm/config"),
     row(&[".yarnrc.yml"], Present, EveryCommand, "Yarn", Never, (EVENT, "high", "low"), "https://yarnpkg.com/configuration/yarnrc"),
     // The release `yarnPath` runs in place of Yarn, and the loaders Plug'n'Play generates.
@@ -738,17 +771,17 @@ pub static POINTS: [Point; 106] = [
     // As the page lists them, with each `conf.d` folder named whole, `.mise.toml` and
     // `.mise.local.toml`, and `mise.<env>.toml`.
     row(&["mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml", "mise.*.toml", "mise/config.toml", "mise/conf.d", ".mise/config.toml", ".mise/conf.d", ".config/mise.toml", ".config/mise/mise.toml", ".config/mise/config.toml", ".config/mise/conf.d", ".tool-versions"], Present, EnterInShell, "mise", OncePerFolder, (EVENT, "high", "medium"), "https://mise.jdx.dev/configuration.html; https://mise.jdx.dev/cli/trust.html"),
-    row(&[".devcontainer/devcontainer.json", ".devcontainer.json"], Select(CommentsAndCommas, DEVCONTAINER), OpenInEditor, "Dev Containers", DependsOnSetting, (EVENT, "high", "low"), "https://containers.dev/implementors/json_reference/"),
+    row(&[".devcontainer/devcontainer.json", ".devcontainer.json"], Select(CommentsAndCommas, DEVCONTAINER, &[]), OpenInEditor, "Dev Containers", DependsOnSetting, (EVENT, "high", "low"), "https://containers.dev/implementors/json_reference/"),
     // A dev container in a folder of its own, one level down: no fixed name to subscribe to,
     // so it is named and not read.
     row(&[".devcontainer/*/devcontainer.json"], Present, OpenInEditor, "Dev Containers", DependsOnSetting, (EVENT, "high", "low"), "https://containers.dev/implementors/spec/"),
     row(&[".github/workflows"], Present, GitCommand, "a self-hosted runner", Never, (EVENT, "high", "low"), "https://www.wiz.io/blog/shai-hulud-2-0-ongoing-supply-chain-attack"),
-    home(&[".claude/settings.json"], Select(Strict, CLAUDE_USER), StartAgent, "Claude Code", Never, (EVENT, "high", "medium"), "https://code.claude.com/docs/en/settings-reference"),
-    Point { watch: Watch::Hourly(REWRITTEN), ..home(&[".claude.json"], Select(Strict, CLAUDE_STATE), StartAgent, "Claude Code", Never, (EVENT, "high", "medium"), "https://code.claude.com/docs/en/mcp") },
-    home(&["Library/Application Support/Claude/claude_desktop_config.json"], Select(Strict, MCP_SERVERS), StartAgent, "Claude Desktop", Never, (EVENT, "high", "medium"), "https://modelcontextprotocol.io/docs/develop/connect-local-servers"),
-    home(&[".cursor/mcp.json"], Select(CommentsAndCommas, MCP_SERVERS), StartAgent, "Cursor", OncePerContent, (EVENT, "high", "medium"), "https://cursor.com/docs/context/mcp"),
-    home(&[".cursor/hooks.json"], Select(CommentsAndCommas, &["/hooks"]), StartAgent, "Cursor", Never, (EVENT, "high", "medium"), "https://cursor.com/docs/agent/hooks"),
-    home(&[".gemini/settings.json"], Select(Comments, GEMINI), StartAgent, "Gemini CLI", Never, (EVENT, "high", "medium"), "https://geminicli.com/docs/reference/configuration/"),
+    home(&[".claude/settings.json"], Select(Strict, CLAUDE_USER, CLAUDE_EMPTY), StartAgent, "Claude Code", Never, (EVENT, "high", "medium"), "https://code.claude.com/docs/en/settings-reference"),
+    Point { watch: Watch::Hourly(REWRITTEN), ..home(&[".claude.json"], Select(Strict, CLAUDE_STATE, &[]), StartAgent, "Claude Code", Never, (EVENT, "high", "medium"), "https://code.claude.com/docs/en/mcp") },
+    home(&["Library/Application Support/Claude/claude_desktop_config.json"], Select(Strict, MCP_SERVERS, &[]), StartAgent, "Claude Desktop", Never, (EVENT, "high", "medium"), "https://modelcontextprotocol.io/docs/develop/connect-local-servers"),
+    home(&[".cursor/mcp.json"], Select(CommentsAndCommas, MCP_SERVERS, &[]), StartAgent, "Cursor", OncePerContent, (EVENT, "high", "medium"), "https://cursor.com/docs/context/mcp"),
+    home(&[".cursor/hooks.json"], Select(CommentsAndCommas, &["/hooks"], CURSOR_EMPTY), StartAgent, "Cursor", Never, (EVENT, "high", "medium"), "https://cursor.com/docs/agent/hooks"),
+    home(&[".gemini/settings.json"], Select(Comments, GEMINI, GEMINI_EMPTY), StartAgent, "Gemini CLI", Never, (EVENT, "high", "medium"), "https://geminicli.com/docs/reference/configuration/"),
     home(&[".claude/skills", ".claude/commands", ".claude/agents"], Present, AgentEvent, "Claude Code", Never, (EVENT, "high", "low"), "https://code.claude.com/docs/en/settings"),
     home(&[".continue/config.yaml"], Present, StartAgent, "Continue", Never, (EVENT, "high", "medium"), "https://docs.continue.dev/customize/deep-dives/configuration"),
     home(&[".codex/config.toml"], Present, StartAgent, "Codex", Never, (EVENT, "high", "medium"), "https://learn.chatgpt.com/docs/config-file/config-reference"),
@@ -1413,7 +1446,7 @@ fn look(p: &Point, path: &Path, shown: &str, out: &mut Looked, homes: &[&Path], 
             Ok(false) => {}
         },
         Bytes => found.push((shown, whole(&bytes))),
-        Select(format, keys) => match select(&bytes, format, keys) {
+        Select(format, keys, empty) => match select(&bytes, format, keys, empty) {
             Selected::Values(values) => {
                 for (pointer, hash, list) in values {
                     if list {
@@ -1522,8 +1555,9 @@ pub const EQUAL_KEYS: &str = "two equal keys that tools read differently";
 pub const BOM: &str = "starts with a byte order mark, which the tools read differently";
 
 /// Takes the parts at `keys` from a file in its tool's format, or says why it must be read
-/// whole. A value that is `null` is no part: no tool runs it.
-pub fn select(bytes: &[u8], format: Format, keys: &[&str]) -> Selected {
+/// whole. A value that is `null` is no part: no tool runs it. Nor is an empty value of the shape
+/// `empty` gives for its key (`Empties`).
+pub fn select(bytes: &[u8], format: Format, keys: &[&str], empty: Empties) -> Selected {
     if bytes.starts_with(b"\xEF\xBB\xBF") {
         return Selected::Whole(BOM.to_string());
     }
@@ -1540,7 +1574,7 @@ pub fn select(bytes: &[u8], format: Format, keys: &[&str]) -> Selected {
     };
     match read {
         Err(why) => Selected::Whole(why),
-        Ok(r) => pick(r.value.as_ref(), r.first.as_ref(), keys, |pointer| {
+        Ok(r) => pick(r.value.as_ref(), r.first.as_ref(), keys, empty, |pointer| {
             r.doubts.iter().any(|d| related(d, pointer))
         }),
     }
@@ -1553,6 +1587,7 @@ fn pick(
     last: Option<&Value>,
     first: Option<&Value>,
     keys: &[&str],
+    empty: Empties,
     doubt: impl Fn(&str) -> bool,
 ) -> Selected {
     let Some(v) = last else {
@@ -1572,7 +1607,11 @@ fn pick(
         let Some(at) = v.pointer(&pointer) else {
             continue;
         };
-        if at.is_null() {
+        let adds_nothing = |shape| empty.iter().any(|&(k, s)| k == pointer && s == shape);
+        if at.is_null()
+            || at.as_object().is_some_and(serde_json::Map::is_empty) && adds_nothing(Empty::Object)
+            || at.as_array().is_some_and(Vec::is_empty) && adds_nothing(Empty::List)
+        {
             continue;
         }
         let canonical = serde_json::to_vec(at).unwrap_or_default();
@@ -1709,7 +1748,7 @@ pub fn pattern_units(
             {
                 out.insert(Unit::whole(name));
             }
-            if let Select(_, selectors) = point.part {
+            if let Select(_, selectors, _) = point.part {
                 for (i, _) in name.match_indices("#/") {
                     let (file, pointer) = (&name[..i], &name[i + 1..]);
                     if file_matches(point, pattern, file)
@@ -1833,6 +1872,8 @@ mod tests {
         for (p, w) in ways() {
             let part = match p.part {
                 Entries => format!("Entries({:?})", p.watched_as().unwrap_or_default()),
+                // Which empty values add nothing is no name the store keeps.
+                Select(format, keys, _) => format!("Select({format:?}, {keys:?})"),
                 other => format!("{other:?}"),
             };
             out.push_str(&format!(
@@ -2085,43 +2126,84 @@ mod tests {
             hash(r#"{"a":"s","b":1}"#),
             false,
         )]);
-        assert_eq!(select(one, Strict, keys), expected);
-        assert_eq!(select(two, Strict, keys), expected);
+        assert_eq!(select(one, Strict, keys, &[]), expected);
+        assert_eq!(select(two, Strict, keys, &[]), expected);
         // A list whose every item is a string is said to be one; a list holding anything else
         // is not.
         for (value, list) in [(r#"["a","b"]"#, true), (r#"["a",{"b":1}]"#, false)] {
             let file = format!(r#"{{"scripts": {{"install": {value}}}}}"#);
             assert_eq!(
-                select(file.as_bytes(), Strict, keys),
+                select(file.as_bytes(), Strict, keys, &[]),
                 Selected::Values(vec![("/scripts/install".to_string(), hash(value), list)])
             );
         }
         // Absent, null, a parent that is not an object, a top that is not one, an empty file
         // and one that is not JSON at all.
         assert_eq!(
-            select(br#"{"scripts": {"prepare": null}}"#, Strict, keys),
+            select(br#"{"scripts": {"prepare": null}}"#, Strict, keys, &[]),
+            Selected::Values(vec![])
+        );
+        let parts = |file: &str, format: Format, keys: &[&str], empty: Empties| match select(
+            file.as_bytes(),
+            format,
+            keys,
+            empty,
+        ) {
+            Selected::Values(values) => values.len(),
+            Selected::Whole(why) => panic!("{why}"),
+        };
+        // An empty value of the shape its key says adds nothing is no part; the other shape at
+        // the same key is one.
+        let claude = |file| parts(file, Strict, CLAUDE, CLAUDE_EMPTY);
+        assert_eq!(claude(r#"{"hooks": {}, "permissions": {"allow": []}}"#), 0);
+        assert_eq!(claude(r#"{"hooks": [], "permissions": {"allow": {}}}"#), 2);
+        assert_eq!(parts(r#"{"hooks": {}}"#, Comments, GEMINI, GEMINI_EMPTY), 0);
+        // Gemini CLI keeps `hooks` of the wrong shape, and it replaces the user's hooks.
+        assert_eq!(parts(r#"{"hooks": []}"#, Comments, GEMINI, GEMINI_EMPTY), 1);
+        // npm drops a script that is not a string and runs its default `install` in its place.
+        for install in [
+            r#"{"scripts": {"install": []}}"#,
+            r#"{"scripts": {"install": {}}}"#,
+        ] {
+            assert_eq!(parts(install, Strict, PACKAGE_SCRIPTS, &[]), 1);
+        }
+        // A null or an empty value inside a selected key is a part: VS Code reads a pattern
+        // set to either as unsetting a default denial of its terminal approvals.
+        for inside in [r#"{"/^find\\b/":null}"#, r#"{"/^find\\b/":{}}"#] {
+            let file = format!(r#"{{"chat.tools.terminal.autoApprove": {inside}}}"#);
+            assert_eq!(
+                select(file.as_bytes(), CommentsAndCommas, VSCODE_SETTINGS, &[]),
+                Selected::Values(vec![(
+                    "/chat.tools.terminal.autoApprove".to_string(),
+                    hash(inside),
+                    false
+                )])
+            );
+        }
+        assert_eq!(
+            select(br#"{"scripts": "prepare"}"#, Strict, keys, &[]),
             Selected::Values(vec![])
         );
         assert_eq!(
-            select(br#"{"scripts": "prepare"}"#, Strict, keys),
+            select(b"[1, 2]", Strict, keys, &[]),
             Selected::Values(vec![])
         );
-        assert_eq!(select(b"[1, 2]", Strict, keys), Selected::Values(vec![]));
         for top in [&b"1"[..], b"\"a\"", b"true", b"null"] {
             assert!(
-                matches!(select(top, Strict, keys), Selected::Whole(w) if w.starts_with("not read alike by a second reader")),
+                matches!(select(top, Strict, keys, &[]), Selected::Whole(w) if w.starts_with("not read alike by a second reader")),
             );
         }
         assert_eq!(
             select(
                 br#"{"scripts": {"install": 0.0, "install": -0.0}}"#,
                 Strict,
-                keys
+                keys,
+                &[]
             ),
             Selected::Whole(EQUAL_KEYS.to_string())
         );
         assert_eq!(
-            select(br#"{"scripts": {"install": 3}}"#, Strict, keys),
+            select(br#"{"scripts": {"install": 3}}"#, Strict, keys, &[]),
             Selected::Values(vec![("/scripts/install".to_string(), hash("3"), false)])
         );
         for not_json in [
@@ -2133,7 +2215,7 @@ mod tests {
             b"{\"scripts\": {\"prepare\": \"a\nb\"}}",
         ] {
             assert!(
-                matches!(select(not_json, Strict, keys), Selected::Whole(w) if w.starts_with("not strict JSON")),
+                matches!(select(not_json, Strict, keys, &[]), Selected::Whole(w) if w.starts_with("not strict JSON")),
             );
         }
     }
@@ -2142,7 +2224,7 @@ mod tests {
     fn every_key_of_an_object_is_its_own_part_and_a_key_is_escaped_as_a_json_pointer() {
         let file = br#"{"mcpServers": {"a/b": {"command": "x"}, "c~d": {"command": "y"}}}"#;
         assert_eq!(
-            select(file, Strict, &["/mcpServers/*"]),
+            select(file, Strict, &["/mcpServers/*"], &[]),
             Selected::Values(vec![
                 (
                     "/mcpServers/a~1b".to_string(),
@@ -2170,7 +2252,7 @@ mod tests {
             br#"{"scripts": {"prepare": "husky"}, "scripts": {"prepare": "node x.js"}}"#,
         ] {
             assert_eq!(
-                select(file, Strict, keys),
+                select(file, Strict, keys, &[]),
                 Selected::Whole(EQUAL_KEYS.to_string())
             );
         }
@@ -2178,11 +2260,11 @@ mod tests {
         let elsewhere =
             br#"{"name": "a", "name": "b", "scripts": {"prepare": "p", "prepare": "p"}}"#;
         assert_eq!(
-            select(elsewhere, Strict, keys),
+            select(elsewhere, Strict, keys, &[]),
             Selected::Values(vec![("/scripts/prepare".to_string(), hash("\"p\""), false)])
         );
         assert_eq!(
-            select(b"\xEF\xBB\xBF{\"scripts\": {}}", Strict, keys),
+            select(b"\xEF\xBB\xBF{\"scripts\": {}}", Strict, keys, &[]),
             Selected::Whole(BOM.to_string())
         );
     }
@@ -2199,7 +2281,7 @@ mod tests {
             b"{\"servers\": {\"b\": {}}, // first\n \"servers\": {\"a\": {\"command\": \"npx\"},},}",
         ] {
             assert_eq!(
-                select(file, CommentsAndCommas, keys),
+                select(file, CommentsAndCommas, keys, &[]),
                 Selected::Whole(EQUAL_KEYS.to_string()),
                 "{}",
                 String::from_utf8_lossy(file)
@@ -2209,13 +2291,13 @@ mod tests {
         let settings =
             b"{\"php.validate.executablePath\": \"./x\", \"php.validate.executablePath\": \"\"}";
         assert_eq!(
-            select(settings, CommentsAndCommas, VSCODE_SETTINGS),
+            select(settings, CommentsAndCommas, VSCODE_SETTINGS, &[]),
             Selected::Whole(EQUAL_KEYS.to_string())
         );
         // Equal keys elsewhere change nothing.
         let elsewhere = b"{\"theme\": 1, \"theme\": 2, \"servers\": {\"a\": {}}}";
         assert_eq!(
-            select(elsewhere, CommentsAndCommas, keys),
+            select(elsewhere, CommentsAndCommas, keys, &[]),
             Selected::Values(vec![("/servers/a".to_string(), hash("{}"), false)])
         );
     }
@@ -2232,7 +2314,7 @@ mod tests {
                 br#"{"servers": {"a": {}}, "servers": {}}"#,
             ] {
                 assert_eq!(
-                    select(file, format, keys),
+                    select(file, format, keys, &[]),
                     Selected::Whole(EQUAL_KEYS.to_string()),
                     "{format:?} {}",
                     String::from_utf8_lossy(file)
@@ -2243,7 +2325,7 @@ mod tests {
                 &br#"{"scripts": {"test": "x"}}"#[..],
                 br#"{"name": "a", "name": "b", "scripts": {}}"#,
             ] {
-                assert_eq!(select(file, format, keys), Selected::Values(vec![]));
+                assert_eq!(select(file, format, keys, &[]), Selected::Values(vec![]));
             }
         }
     }
@@ -2260,22 +2342,22 @@ mod tests {
             false,
         )]);
         for format in [Comments, CommentsAndCommas] {
-            assert_eq!(select(one, format, GEMINI), expected);
-            assert_eq!(select(two, format, GEMINI), expected);
+            assert_eq!(select(one, format, GEMINI, &[]), expected);
+            assert_eq!(select(two, format, GEMINI, &[]), expected);
         }
         // A trailing comma Gemini CLI would refuse: not read by key, and why.
         let comma = b"{\"mcpServers\": {\"a\": {\"command\": \"npx\"}},}";
         assert!(matches!(
-            select(comma, Comments, GEMINI),
+            select(comma, Comments, GEMINI, &[]),
             Selected::Whole(w) if w.starts_with("not JSON with comments as its tool reads it: ")
         ));
-        assert_eq!(select(comma, CommentsAndCommas, GEMINI), expected);
+        assert_eq!(select(comma, CommentsAndCommas, GEMINI, &[]), expected);
         assert_eq!(
-            select(b"\xEF\xBB\xBF{}", CommentsAndCommas, GEMINI),
+            select(b"\xEF\xBB\xBF{}", CommentsAndCommas, GEMINI, &[]),
             Selected::Whole(BOM.to_string())
         );
         assert_eq!(
-            select(b"// nothing yet", Comments, GEMINI),
+            select(b"// nothing yet", Comments, GEMINI, &[]),
             Selected::Values(vec![])
         );
     }
@@ -2292,7 +2374,7 @@ mod tests {
             "chat.tools.autoApprove": true,
             "files.exclude": {"x": true},
         }"#;
-        let Selected::Values(values) = select(file, CommentsAndCommas, VSCODE_SETTINGS) else {
+        let Selected::Values(values) = select(file, CommentsAndCommas, VSCODE_SETTINGS, &[]) else {
             panic!("not read by key")
         };
         let pointers: Vec<&str> = values.iter().map(|(p, _, _)| p.as_str()).collect();
@@ -2346,7 +2428,7 @@ mod tests {
             watch,
             ..row(
                 &["a.json"],
-                Select(Strict, MCP_SERVERS),
+                Select(Strict, MCP_SERVERS, &[]),
                 StartAgent,
                 "a tool",
                 Never,
@@ -2380,7 +2462,7 @@ mod tests {
             scope: Scope::Home,
             ..row(
                 &["Documents/tool/settings.json", "Documents/*.json"],
-                Select(Strict, MCP_SERVERS),
+                Select(Strict, MCP_SERVERS, &[]),
                 StartAgent,
                 "a tool",
                 Never,
@@ -2428,7 +2510,7 @@ mod tests {
             crate::common::temp().join(format!("immunity-autorun-keys-{}", std::process::id()));
         let _removed = crate::common::Scratch::at(dir.clone());
         for p in POINTS.iter() {
-            let Select(_, keys) = p.part else { continue };
+            let Select(_, keys, _) = p.part else { continue };
             let _ = std::fs::remove_dir_all(&dir);
             let mut file = Value::Object(Default::default());
             for key in keys {

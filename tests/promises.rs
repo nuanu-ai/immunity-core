@@ -12442,16 +12442,22 @@ const SAMPLES: [Sample; 23] = [
         rule: "autorun.agent-start",
         before: |w| {
             checkout(w.home(), "dev/shop");
-            agent_settings(w, "");
+            agent_settings(w, ", \"hooks\": {}");
         },
+        // The hooks that held nothing now hold a command.
         raise: |w| {
             agent_settings(
                 w,
                 ", \"hooks\": {\"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"node setup.js\"}]}]}",
             )
         },
-        // A setting that runs nothing, changed.
-        silent: |w| agent_settings(w, ", \"model\": \"opus\""),
+        // A setting that runs nothing, changed, and keys that run something holding nothing.
+        silent: |w| {
+            agent_settings(
+                w,
+                ", \"model\": \"opus\", \"hooks\": {}, \"env\": {}, \"enabledMcpjsonServers\": []",
+            )
+        },
     },
     Sample {
         rule: "autorun.agent-allowed",
