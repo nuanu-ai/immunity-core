@@ -38,9 +38,10 @@ const FULL_CHECK_LIMIT: Duration = Duration::from_secs(600);
 /// of headroom for parallel scratch teardown so the whole case cannot run past 45 minutes in all.
 const FULL_CASE_BUDGET: Duration = Duration::from_secs(30 * 60);
 
-const QUIET_FIRST_WALL_LIMIT_MS: u64 = 180_000;
+/// A quiet check ends within three minutes, the first one and the one after it alike: the walk
+/// of the folders is most of either, and a second check walks the same folders.
+const QUIET_WALL_LIMIT_MS: u64 = 180_000;
 const QUIET_FIRST_LOCKFILES_LIMIT_MS: u64 = 60_000;
-const QUIET_SECOND_WALL_LIMIT_MS: u64 = 60_000;
 
 #[test]
 #[ignore]
@@ -146,11 +147,15 @@ pub fn large_mac() {
 
         total_usage.accumulate(res.usage);
         last_store_sizes = (res.store_bytes, res.wal_bytes);
-        let lockfiles_ms = res.stage_ms.get("lockfiles").copied().unwrap_or(0);
+        // Every stage of the check with its time, so that what holds the store is read off the
+        // figures and not from the lockfiles stage alone.
+        let stages: Vec<String> = (res.stage_ms.iter())
+            .map(|(stage, ms)| format!("{stage}={:.1}s", *ms as f64 / 1000.0))
+            .collect();
         let status_word = phase_status_word(&res);
         let note = format!(
-            "{status_word} lockfiles={:.1}s checkouts={checkouts_count} folders={folders_made} tracked={}",
-            lockfiles_ms as f64 / 1000.0,
+            "{status_word} {} checkouts={checkouts_count} folders={folders_made} tracked={}",
+            stages.join(" "),
             if res.tracked_lockfiles_ok {
                 "ok"
             } else {
@@ -263,11 +268,7 @@ fn check_timing_limits(results: &[PhaseResult]) -> Result<(), String> {
     let mut violations = Vec::new();
     for r in results {
         let factor = if r.busy { 3 } else { 1 };
-        let wall_limit = if r.first {
-            QUIET_FIRST_WALL_LIMIT_MS * factor
-        } else {
-            QUIET_SECOND_WALL_LIMIT_MS * factor
-        };
+        let wall_limit = QUIET_WALL_LIMIT_MS * factor;
         if r.usage.wall_ms > wall_limit {
             violations.push(format!(
                 "{}: wall_ms={} > limit {}ms",

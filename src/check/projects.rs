@@ -514,6 +514,14 @@ pub(super) fn read_lockfiles(
             at: run.at,
             observed_at,
         };
+        // The lockfiles are opened, hashed and parsed while the store is held, and that is meant.
+        // What this reading does not find is retracted and its findings are cleared, so it is
+        // decided by a look made as late as the write. A look made before the store can meet a
+        // passing state, as a checkout switching branches removes and rewrites its files, and
+        // making it safe to write needs a second look here anyway. The walk, which is most of
+        // the time, is made before the store (`gather_lockfiles`). The stand's case `large_mac`
+        // prints the time of this stage and holds it to a limit.
+        //
         // A checkout opened with no lockfile in it is read in full with a note, so that it is
         // told from one never opened, and what an earlier reading found in it goes.
         let Some(found) = lockfiles::take_walk(checkout, walk) else {
