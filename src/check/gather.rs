@@ -2,7 +2,7 @@
 
 use super::Args;
 use crate::figures::now_secs;
-use crate::{agent_folders, brew, checkouts, covered, guarded, lockfiles, store};
+use crate::{agent_folders, brew, checkouts, covered, guarded, integrity, lockfiles, store};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,16 @@ pub(super) struct Gathered {
     pub(super) brew: GatheredValue<brew::Found>,
     pub(super) session_cursors: BTreeMap<PathBuf, agent_folders::Held>,
     pub(super) lockfiles: GatheredValue<BTreeMap<String, lockfiles::Walk>>,
+    /// `None` when the store could not be read to gather it: software is then read under the
+    /// lock (`software::read_integrity`).
+    pub(super) software: GatheredValue<Option<Software>>,
+}
+
+/// Installed software as `integrity::read` read it, with the id of this Mac its subjects and
+/// readings name.
+pub(super) struct Software {
+    pub(super) machine: String,
+    pub(super) kinds: Vec<integrity::Kind>,
 }
 
 /// Maximum entries the lockfile gather keeps in memory across all walked checkouts (about
@@ -60,11 +70,38 @@ pub(super) fn gather(args: &Args) -> Result<Gathered, Box<dyn Error>> {
         &session_folders,
         GATHER_LOCKFILE_ENTRIES_LIMIT,
     )?;
+    let software = GatheredValue::take(|| gather_software(args));
     Ok(Gathered {
         brew,
         session_cursors,
         lockfiles,
+        software,
     })
+}
+
+/// Reads installed software (`integrity::read`) over a short read-only connection, closed before
+/// returning, for what the store held before: each bundle's last digest and seal, and the folders
+/// of code it holds or held. The store is there: `run` writes the check's start before the
+/// gather. A store that cannot be opened or read here gives `None`, and software is read under
+/// the lock as it was before it was gathered: reading it as holding nothing would verify every
+/// seal again and leave a folder of code it held unopened.
+fn gather_software(args: &Args) -> Option<Software> {
+    let conn = store::open_read_only(&args.store).ok()?;
+    // As `store::this_mac` names this Mac under the lock, without writing its name.
+    let machine = store::this_machine(&conn)
+        .ok()?
+        .unwrap_or_else(|| format!("machine:{}", args.machine));
+    #[cfg(debug_assertions)]
+    if let Some(gate) = &args.test_gate {
+        gate.note_gather(integrity::READER);
+    }
+    let roots = integrity::Roots {
+        home: &args.home,
+        system: &args.system_root,
+        store: &args.store,
+    };
+    let kinds = integrity::read(&conn, &roots, &machine).ok()?;
+    Some(Software { machine, kinds })
 }
 
 /// Reads this machine's live `agent_folders` checkouts and session cursors over a short read-only

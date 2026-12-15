@@ -230,7 +230,7 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     }
     read_other_autoruns(&mut run, &args.home, &found, walk_failure)?;
     check.stage(CheckStage::Software, now_secs());
-    let mut changed = read_integrity(&mut run, args)?;
+    let mut changed = read_integrity(&mut run, args, gathered.software)?;
     changed.extend(read_indicators(
         &mut run,
         args,

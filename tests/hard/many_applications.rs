@@ -24,7 +24,7 @@
 //! Three checks run on one store: the first, the second with nothing changed, and a third after
 //! one application was replaced by a newer version and another removed. Each gives its figures,
 //! the time of each stage, and how long the run lock was held, in all and at its longest; the
-//! summary gives the software stage's time per application and per file.
+//! summary gives the time software is read in, per application and per file.
 //!
 //! Full sizes are a heavy but believable developer's Mac, not one measured: `IMMUNITY_STAND_APPS`
 //! applications (400, helpers and utilities counted), `IMMUNITY_STAND_APPS_LARGE` of them past the
@@ -147,7 +147,7 @@ pub fn many_applications() {
 
     let mut figs = Figures::create("many_applications");
     let mut phases: Vec<(PhaseResult, Software)> = Vec::new();
-    // The software stage's time per application and per file, in each check.
+    // The time software is read in, per application and per file, in each check.
     let mut per: Vec<(f64, f64)> = Vec::new();
     for (name, first) in [("first", true), ("second", false), ("after_update", false)] {
         if name == "after_update" {
@@ -180,7 +180,10 @@ pub fn many_applications() {
         );
         let (held_ms, longest_ms) = probe.finish();
         let seen = Software::read(&mac);
-        let software_ms = res.stage_ms.get("software").copied().unwrap_or(0);
+        // Software is read in the stage before the store is taken, which on this Mac of few
+        // projects is little else; what is left of it under the lock is the software stage.
+        let stage = |name: &str| res.stage_ms.get(name).copied().unwrap_or(0);
+        let software_ms = stage("packages") + stage("software");
         let per_app = software_ms as f64 / apps.len() as f64;
         let per_file = software_ms as f64 * 1000.0 / files as f64;
         figs.write(&json!({
