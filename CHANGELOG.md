@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+## 0.4.8 (2026-12-15)
+
+`main` at `8662c373`. Contract 1.61.1, store format 14.
+
 ### Fixed
 
 - A full check holds the store for a shorter time on a Mac with many applications. It reads installed applications and their signers, Homebrew kegs, global npm packages and applications' code under Application Support before it takes the store, so the watcher and the commands that write to the store wait less behind it. On the test stand with 400 applications, a first check holds the store for 0.1 s where it held it for 12.9 s, and the next check for 0.1 s where it held it for 5.9 s. The check itself takes as long as before.
