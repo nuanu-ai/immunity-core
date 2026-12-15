@@ -413,15 +413,13 @@ fn evaluate_snapshots(snaps: &[ProjectSnapshot]) -> (bool, Vec<String>, Vec<Stri
 
         let cov_names_unopened = snap.lockfiles_coverage.as_ref().is_some_and(|c| {
             c.completeness == "partial"
-                && (c.lacks.iter().any(|(what, _)| {
-                    matches!(
-                        what.as_str(),
-                        "lockfile below the folders read" | "lockfile in a folder set aside"
-                    )
-                }) || c
-                    .reason_text
-                    .as_deref()
-                    .is_some_and(|r| r.contains("not opened:")))
+                && (c
+                    .lacks
+                    .iter()
+                    .any(|(what, _)| what == "lockfile that is a link")
+                    || c.reason_text
+                        .as_deref()
+                        .is_some_and(|r| r.contains("not opened:")))
         });
 
         for &tracked in &TRACKED_LOCKFILES {
