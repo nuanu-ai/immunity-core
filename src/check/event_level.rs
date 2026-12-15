@@ -13,7 +13,7 @@ use std::error::Error;
 pub(super) fn read_events(run: &mut Run, args: &Args) -> Result<usize, Box<dyn Error>> {
     let root = &args.system_root;
     let outcome = events::read(run.tx, run.run_id, run.machine, root, now_secs())?;
-    if outcome.state != events::NOT_INSTALLED {
+    if ![events::NOT_INSTALLED, events::PAUSED].contains(&outcome.state) {
         run.readers += 1;
     }
     Ok(outcome.opened)

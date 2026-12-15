@@ -1427,7 +1427,7 @@ fn a_kept_log_folder_that_cannot_be_listed_fails_the_reading_and_keeps_recorded_
     assert_eq!(record(&conn), before_record);
 
     let recovered = reading(&mut conn, &root, NOW + 10);
-    assert_eq!(recovered.state, NOT_INSTALLED);
+    assert_eq!(recovered.state, PAUSED);
     assert_eq!(record(&conn), before_record);
 }
 
@@ -1459,12 +1459,12 @@ fn a_deletion_note_written_before_a_stop_is_counted_the_same_after_one_reading_a
     pause(&root);
 
     let first = reading(&mut conn, &root, NOW - 100);
-    assert_eq!(first.state, NOT_INSTALLED);
+    assert_eq!(first.state, PAUSED);
     let t1 = level(&conn, NOW - 100).unwrap().unwrap().last_day;
     assert_eq!((t1.removed_cap, t1.removed_unread), (2, 1));
 
     let second = reading(&mut conn, &root, NOW);
-    assert_eq!(second.state, NOT_INSTALLED);
+    assert_eq!(second.state, PAUSED);
     let t2 = level(&conn, NOW).unwrap().unwrap().last_day;
     assert_eq!((t2.removed_cap, t2.removed_unread), (2, 1));
 }
@@ -1530,7 +1530,7 @@ fn a_matching_line_appended_before_stop_is_read_while_stopped_and_evaluator_is_n
     let waiting = ask(NOW);
     assert_eq!(
         waiting.collector.as_ref().unwrap().state,
-        v1::CollectorState::NotInstalled as i32
+        v1::CollectorState::Paused as i32
     );
     assert_eq!(
         eval_state(&waiting),
@@ -1550,12 +1550,12 @@ fn a_matching_line_appended_before_stop_is_read_while_stopped_and_evaluator_is_n
 
     // Reading the rest to the end: now caught up (`Current`) and every match is present.
     let out = step(&mut conn, &mut reader, NOW, u64::MAX);
-    assert_eq!(out.state, NOT_INSTALLED);
+    assert_eq!(out.state, PAUSED);
     assert!(out.caught_up);
     let done = ask(NOW);
     assert_eq!(
         done.collector.as_ref().unwrap().state,
-        v1::CollectorState::NotInstalled as i32
+        v1::CollectorState::Paused as i32
     );
     assert_eq!(
         eval_state(&done),
@@ -1564,15 +1564,20 @@ fn a_matching_line_appended_before_stop_is_read_while_stopped_and_evaluator_is_n
     assert!(!done.evaluated.as_ref().unwrap().gone);
     assert!(done.matches.len() > mid.matches.len());
     assert!(done.matches.iter().all(|m| m.event.is_some()));
-    // The level's reading names the cause as it is, not installed, and never a silent collector.
-    let reason: String = conn
+    // The level's reading is paused and its coverage none for a cause given, never a silent
+    // collector or a failed reading.
+    assert_eq!(level(&conn, NOW).unwrap().unwrap().state, PAUSED);
+    let coverage: (String, Option<String>) = conn
         .query_row(
-            "SELECT reason FROM coverage WHERE reader = 'events' AND kind = 'program starts on this Mac, from Apple''s eslogger'",
+            "SELECT completeness, cause FROM coverage WHERE reader = 'events' AND kind = 'program starts on this Mac, from Apple''s eslogger'",
             [],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(reason, "the event level is not installed");
+    assert_eq!(
+        coverage,
+        ("none".to_string(), Some("not_given".to_string()))
+    );
 }
 
 #[test]
@@ -1591,7 +1596,7 @@ fn a_removal_emptying_the_log_folder_after_the_plists_go_lets_go_uncharged_at_ev
     write_at(&root, &named(2), &plain(20), NOW - 150);
     pause(&root);
     let paused = reading(&mut conn, &root, NOW - 100);
-    assert_eq!((paused.state, paused.failed), (NOT_INSTALLED, None));
+    assert_eq!((paused.state, paused.failed), (PAUSED, None));
     assert_eq!(rows(&conn, "SELECT name FROM event_file").len(), 3);
     assert_eq!(removed_unread(&conn, NOW - 100), 0);
     assert!(!record(&conn).is_empty());
@@ -1604,10 +1609,7 @@ fn a_removal_emptying_the_log_folder_after_the_plists_go_lets_go_uncharged_at_ev
     let log_dir = root.join(LOG);
     let check_step = |conn: &mut Connection, label: &str| {
         assert!(
-            matches!(
-                source_now(conn, &root, NOW).unwrap(),
-                Source::NotInstalled { waiting: false }
-            ),
+            matches!(source_now(conn, &root, NOW).unwrap(), Source::NotInstalled),
             "{label}: source_now"
         );
         let tx = conn.transaction().unwrap();

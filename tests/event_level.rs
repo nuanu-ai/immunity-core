@@ -117,11 +117,39 @@ impl Dir {
         std::fs::remove_dir_all(self.log().parent().unwrap()).unwrap();
     }
 
-    /// Stops recording while keeping the cleanup job's property list and the folder, as
-    /// `uninstall --keep-log` leaves it.
+    /// Stops recording as `uninstall --keep-log` does, by running it over this system root with
+    /// stand-ins for `launchctl`, which finds no job loaded, and `id`: `eslogger`'s property list
+    /// goes, and the cleanup job's and the folder stay.
     fn pause(&self) {
-        assert!(self.root().join(TIDY).is_file());
-        std::fs::remove_file(self.root().join(PLIST)).unwrap();
+        let root = self.root();
+        assert!(root.join(TIDY).is_file());
+        let lib = root.join(LIB.trim_start_matches('/'));
+        let loaded = self.0.join("loaded");
+        std::fs::create_dir_all(&loaded).unwrap();
+        let script = self.0.join("uninstall");
+        let daemons = root.join(PLIST).parent().unwrap().to_path_buf();
+        let calls = self.0.join("launchctl");
+        uninstall_script(
+            &lib,
+            lib.parent().unwrap(),
+            &daemons,
+            &calls,
+            &loaded,
+            &script,
+        );
+        let out = Command::new("/bin/sh")
+            .arg(&script)
+            .arg("--keep-log")
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!root.join(PLIST).exists() && root.join(TIDY).exists());
     }
 
     /// Appends to one log file.
@@ -8899,6 +8927,56 @@ fn installing_or_updating_the_collector_with_install_steps_raises_no_autostart_f
     );
 }
 
+/// The uninstall script as shipped, written to `at` with the system's places replaced by `lib`,
+/// `top` and `daemons`, `id -u` by a stand-in that says `TEST_UID` (0 by default), and
+/// `launchctl` by one that appends each call to `calls`, finds a job loaded while a file of its
+/// label is in `loaded`, and boots one out by deleting that file, failing for the label in
+/// `FAIL_BOOTOUT`.
+fn uninstall_script(
+    lib: &Path,
+    top: &Path,
+    daemons: &Path,
+    calls: &Path,
+    loaded: &Path,
+    at: &Path,
+) {
+    let mut script = std::fs::read_to_string(Path::new(SCRIPTS).join("uninstall")).unwrap();
+    let stand_ins = format!(
+        "export PATH\n\
+id_() {{ echo \"${{TEST_UID:-0}}\"; }}\n\
+launchctl_() {{\n\
+    echo \"$*\" >>'{calls}'\n\
+    case $1 in\n\
+    print) [ -e '{state}/'\"${{2#system/}}\" ] ;;\n\
+    bootout)\n\
+        if [ \"${{FAIL_BOOTOUT:-}}\" = \"${{2#system/}}\" ]; then return 1; fi\n\
+        /bin/rm -f '{state}/'\"${{2#system/}}\"\n\
+        ;;\n\
+    esac\n\
+}}\n",
+        calls = calls.display(),
+        state = loaded.display(),
+    );
+    for (from, to) in [
+        (format!("LIB='{LIB}'"), format!("LIB='{}'", lib.display())),
+        (
+            "TOP='/Library/Application Support/ai.nuanu.immunity.core'".to_string(),
+            format!("TOP='{}'", top.display()),
+        ),
+        (
+            "DAEMONS=/Library/LaunchDaemons".to_string(),
+            format!("DAEMONS='{}'", daemons.display()),
+        ),
+        ("/bin/launchctl".to_string(), "launchctl_".to_string()),
+        ("/usr/bin/id -u".to_string(), "id_".to_string()),
+        ("export PATH\n".to_string(), stand_ins),
+    ] {
+        assert!(script.contains(&from), "{from}");
+        script = script.replace(&from, &to);
+    }
+    std::fs::write(at, script).unwrap();
+}
+
 /// Every file under `dir`, sorted by relative path, with its byte length and full contents.
 fn tree_snapshot(dir: &Path) -> Vec<(String, u64, Vec<u8>)> {
     fn walk(base: &Path, cur: &Path, out: &mut Vec<(String, u64, Vec<u8>)>) {
@@ -8974,42 +9052,8 @@ fn uninstall_keep_log_stops_and_removes_the_daemons_keeps_every_file_in_the_fold
     with_cap(&tidy_plist, custom_cap);
     let tidy_bytes = std::fs::read(&tidy_plist).unwrap();
 
-    let mut script = std::fs::read_to_string(Path::new(SCRIPTS).join("uninstall")).unwrap();
-    let stand_ins = format!(
-        "export PATH\n\
-id_() {{ echo \"${{TEST_UID:-0}}\"; }}\n\
-launchctl_() {{\n\
-    echo \"$*\" >>'{calls}'\n\
-    case $1 in\n\
-    print) [ -e '{state}/'\"${{2#system/}}\" ] ;;\n\
-    bootout)\n\
-        if [ \"${{FAIL_BOOTOUT:-}}\" = \"${{2#system/}}\" ]; then return 1; fi\n\
-        /bin/rm -f '{state}/'\"${{2#system/}}\"\n\
-        ;;\n\
-    esac\n\
-}}\n",
-        calls = calls.display(),
-        state = state.display(),
-    );
-    for (from, to) in [
-        (format!("LIB='{LIB}'"), format!("LIB='{}'", lib.display())),
-        (
-            "TOP='/Library/Application Support/ai.nuanu.immunity.core'".to_string(),
-            format!("TOP='{}'", top.display()),
-        ),
-        (
-            "DAEMONS=/Library/LaunchDaemons".to_string(),
-            format!("DAEMONS='{}'", daemons.display()),
-        ),
-        ("/bin/launchctl".to_string(), "launchctl_".to_string()),
-        ("/usr/bin/id -u".to_string(), "id_".to_string()),
-        ("export PATH\n".to_string(), stand_ins),
-    ] {
-        assert!(script.contains(&from), "{from}");
-        script = script.replace(&from, &to);
-    }
     let script_path = lib.join("uninstall");
-    std::fs::write(&script_path, script).unwrap();
+    uninstall_script(&lib, &top, &daemons, &calls, &state, &script_path);
 
     let before_lib = tree_snapshot(&lib);
     let before_daemons = tree_snapshot(&daemons);
@@ -9163,6 +9207,92 @@ launchctl_() {{\n\
 }
 
 #[test]
+fn uninstall_keep_log_stops_nothing_and_fails_on_a_collector_without_its_cleanup_job() {
+    // A pause keeps the cleanup job's property list, which is how Immunity Core tells it from a
+    // removal. When that list is already gone, as after a removal cut short, `--keep-log` would
+    // leave neither list and the core would let the log's findings go: it stops nothing, says so
+    // on stderr and exits non-zero, whether the rest is still on disk or only loaded. With nothing
+    // of the event level here it has nothing to stop and says so.
+    let dir = Dir::new("uninstall-keep-log-not-whole");
+    let system = dir.0.join("system");
+    let lib = system.join("top/event-level");
+    let daemons = system.join("daemons");
+    let loaded = system.join("loaded");
+    let calls = system.join("launchctl");
+    let script = system.join("uninstall");
+    std::fs::create_dir_all(&daemons).unwrap();
+    std::fs::create_dir_all(&loaded).unwrap();
+    uninstall_script(
+        &lib,
+        lib.parent().unwrap(),
+        &daemons,
+        &calls,
+        &loaded,
+        &script,
+    );
+    let keep_log = || {
+        let _ = std::fs::remove_file(&calls);
+        Command::new("/bin/sh")
+            .arg(&script)
+            .arg("--keep-log")
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap()
+    };
+    let recording = [
+        "ai.nuanu.immunity.core.event-filter",
+        "ai.nuanu.immunity.core.eslogger",
+    ];
+
+    // The folder and the two recording jobs, loaded with their lists, and no cleanup job's list:
+    // a folder under its name is no list.
+    std::fs::create_dir_all(lib.join("log")).unwrap();
+    std::fs::write(
+        lib.join("log/exec-20260101T000000-20260101T000000.jsonl"),
+        "{\"schema_version\":1,\"seq_num\":1}\n",
+    )
+    .unwrap();
+    for label in recording {
+        std::fs::write(daemons.join(format!("{label}.plist")), "<plist/>").unwrap();
+        std::fs::write(loaded.join(label), "").unwrap();
+    }
+    let tidy = daemons.join("ai.nuanu.immunity.core.event-tidy.plist");
+    std::fs::create_dir(&tidy).unwrap();
+    let (before_lib, before_daemons) = (tree_snapshot(&lib), tree_snapshot(&daemons));
+    let out = keep_log();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty() && !out.stderr.is_empty());
+    assert!(
+        !std::fs::read_to_string(&calls)
+            .unwrap_or_default()
+            .contains("bootout")
+    );
+    assert_eq!(tree_snapshot(&lib), before_lib);
+    assert_eq!(tree_snapshot(&daemons), before_daemons);
+    assert!(recording.iter().all(|l| loaded.join(l).exists()));
+    std::fs::remove_dir(&tidy).unwrap();
+
+    // Only a job still loaded, with nothing on disk: refused the same way.
+    std::fs::remove_dir_all(lib.parent().unwrap()).unwrap();
+    for label in recording {
+        std::fs::remove_file(daemons.join(format!("{label}.plist"))).unwrap();
+    }
+    std::fs::remove_file(loaded.join(recording[0])).unwrap();
+    let out = keep_log();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty() && !out.stderr.is_empty());
+    assert!(!std::fs::read_to_string(&calls).unwrap().contains("bootout"));
+    assert!(loaded.join(recording[1]).exists());
+
+    // Nothing of the event level at all: nothing to stop, and that is no failure.
+    std::fs::remove_file(loaded.join(recording[1])).unwrap();
+    let out = keep_log();
+    assert!(out.status.success() && out.stderr.is_empty());
+    assert!(!std::fs::read_to_string(&calls).unwrap().contains("bootout"));
+}
+
+#[test]
 fn install_over_a_folder_left_by_uninstall_keep_log_keeps_every_existing_log_file_and_records_again()
  {
     // Re-running `install` over the folder left by `uninstall --keep-log` (existing folders, pipe,
@@ -9276,8 +9406,9 @@ printf '["/usr/bin/eslogger","exec","create","rename"]' >"$LIB/collects"
 fn stopping_with_keep_log_keeps_every_recorded_match_and_reinstalling_appends_new_ones() {
     // Stopping the collector while keeping its log (`uninstall --keep-log`) leaves every earlier
     // match in `immunity matches --json` under the same numbers with its event intact, even after
-    // full checks while stopped; reinstalling and recording new matching lines gives both earlier
-    // and new matches in order, none doubled, and counts the pause as one new run of the collector.
+    // full checks while stopped, and the collector is `paused`; reinstalling and recording new
+    // matching lines gives both earlier and new matches in order, none doubled, and counts the
+    // pause as one new run of the collector.
     let dir = Dir::new("keep-log-matches");
     let f0 = "exec-20261004T000013-20261004T000000.jsonl";
     let f1 = "exec-20261004T010013-20261004T010000.jsonl";
@@ -9310,9 +9441,9 @@ fn stopping_with_keep_log_keeps_every_recorded_match_and_reinstalling_appends_ne
     );
     let place = before["continue_after"].as_str().unwrap().to_string();
 
-    // Append a matching line just before the stop without reading it yet, then stop as
-    // `uninstall --keep-log` does: remove `eslogger.plist` (leaving `event-tidy.plist` and
-    // `event-level/` whole).
+    // Append a matching line just before the stop without reading it yet, then stop with
+    // `uninstall --keep-log`: it removes `eslogger.plist` and leaves `event-tidy.plist` and
+    // `event-level/` whole.
     dir.append(
         f0,
         &started(3, "/bin/sh", "/usr/bin/base64", &["base64", "-d", "in.txt"]),
@@ -9322,7 +9453,7 @@ fn stopping_with_keep_log_keeps_every_recorded_match_and_reinstalling_appends_ne
 
     let stopped_status = dir.status();
     let l = &stopped_status["event_level"];
-    assert_eq!(l["state"], "not_installed", "{l:#}");
+    assert_eq!(l["state"], "paused", "{l:#}");
     assert!(
         l["log_cap_bytes"].is_null() && l["log_cap_reason_text"].is_null(),
         "{l:#}"
@@ -9338,7 +9469,7 @@ fn stopping_with_keep_log_keeps_every_recorded_match_and_reinstalling_appends_ne
     );
 
     let stopped = matches_json(&[]);
-    assert_eq!(stopped["collector"]["state"], "not_installed");
+    assert_eq!(stopped["collector"]["state"], "paused");
     assert_eq!(stopped["evaluated"]["gone"], false);
     let stopped_matches = stopped["matches"].as_array().unwrap().clone();
     assert!(stopped_matches.len() > before_matches.len(), "{stopped:#}");

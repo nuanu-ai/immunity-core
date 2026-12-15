@@ -355,6 +355,10 @@ fn collector_said(
             PLAIN,
         ),
         Ok(S::NotInstalled) => ("not installed, so nothing is recorded".to_string(), YELLOW),
+        Ok(S::Paused) => (
+            "paused with its log kept, so nothing new is recorded".to_string(),
+            YELLOW,
+        ),
         Ok(S::Refused) => (
             "refused: macOS does not give eslogger Full Disk Access".to_string(),
             RED,

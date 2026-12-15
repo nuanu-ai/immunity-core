@@ -259,6 +259,8 @@ pub const BATCH_BUDGET: u64 = 4 << 20;
 const NOT_PERMITTED: &str = "ES_NEW_CLIENT_RESULT_ERR_NOT_PERMITTED";
 /// The states of the level, as `event_level.state` serves them.
 pub const NOT_INSTALLED: &str = "not_installed";
+/// Stopped with `uninstall --keep-log`: the cleanup job and the log are kept, nothing records.
+pub const PAUSED: &str = "paused";
 pub const RUNNING: &str = "running";
 pub const REFUSED: &str = "refused";
 pub const FAILING: &str = "failing";

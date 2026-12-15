@@ -11,7 +11,7 @@ use super::evaluate::{Into, Placing, read_file, unwritten};
 #[cfg(test)]
 use super::records::Judged;
 use super::records::{Hits, Matched, Write, insert_order, record, record_evidence, record_rules};
-use super::{BATCH_BUDGET, EVIDENCE, FAILED, NOT_INSTALLED};
+use super::{BATCH_BUDGET, EVIDENCE, FAILED, NOT_INSTALLED, PAUSED};
 use crate::event_log::FILE_KINDS;
 use crate::event_log::files::{
     FileCollects, HEAD, Key, LOG, LogFile, Note, PLIST, REMOVED, TIDY_PLIST, collects, list,
@@ -683,7 +683,8 @@ impl Reader {
                         let (state, said, kept) = judge(&dir, installed_at, &times, now, &awake);
                         (state, times.iter().copied().max(), said, kept)
                     }
-                    None => (NOT_INSTALLED, None, None, None),
+                    // Paused with `uninstall --keep-log`: the kept log is read, nothing records.
+                    None => (PAUSED, None, None, None),
                 };
                 out.state = state;
                 let seqs = (

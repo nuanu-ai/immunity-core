@@ -1250,7 +1250,8 @@ pub(crate) fn not_covered_at_with(
     // The event level as served, each state with its own words; a failed reading of it is above.
     if let Some(l) = level {
         let cause = match l.state.as_str() {
-            crate::events::NOT_INSTALLED => Some(&EVENTS_OFF),
+            // Paused offers what not installed does: turning it on is the same install.
+            crate::events::NOT_INSTALLED | crate::events::PAUSED => Some(&EVENTS_OFF),
             crate::events::REFUSED => Some(&EVENTS_REFUSED),
             crate::events::FAILING => Some(&EVENTS_FAILING),
             crate::events::SILENT => Some(&EVENTS_SILENT),

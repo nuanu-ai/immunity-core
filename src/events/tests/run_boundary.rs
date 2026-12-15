@@ -950,10 +950,7 @@ fn a_dropped_batch_leaves_the_held_run_where_the_store_has_it() {
 
         pause(&root);
         reading(&mut conn, &root, NOW - 200);
-        assert_eq!(
-            level(&conn, NOW - 200).unwrap().unwrap().state,
-            NOT_INSTALLED
-        );
+        assert_eq!(level(&conn, NOW - 200).unwrap().unwrap().state, PAUSED);
         assert_eq!(stored_run(&conn), Some(run0));
         let (t, f) = tallies(&conn, NOW - 200);
         assert_eq!(

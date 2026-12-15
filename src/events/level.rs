@@ -4,8 +4,8 @@ use super::arrivals::{Arrival, Arrivals, of};
 use super::counts::{COUNTS, FileTally, TOTAL_COLUMNS, Tally, arrivals, collected, tallies};
 use super::{
     CANNOT_SEE, DAY, EXTATTR_NOT_SEEN, FAILED, FAILING, FILES_NOT_SEEN, FileKinds,
-    GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES, KIND, LEVEL, NOT_INSTALLED, READER, REFUSED, RUNNING,
-    SILENT, SILENT_AFTER,
+    GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES, KIND, LEVEL, NOT_INSTALLED, PAUSED, READER, REFUSED,
+    RUNNING, SILENT, SILENT_AFTER,
 };
 use crate::event_log::files::{KIND_NOT_COLLECTED, missing_kind_why};
 use crate::event_log::{FILE_KINDS, Keeps};
@@ -573,6 +573,8 @@ pub fn message(l: &Level) -> crate::contract::v1::EventLevel {
                 } else {
                     let reason = if l.state == NOT_INSTALLED {
                         "the event level is not installed".to_string()
+                    } else if l.state == PAUSED {
+                        "the event level is paused and its log is kept".to_string()
                     } else {
                         l.files.kinds[i]
                             .why
@@ -795,6 +797,10 @@ fn state_words(l: &Level) -> Said {
         NOT_INSTALLED => not_seen(
             "not installed",
             "Events are not seen until it is installed.".to_string(),
+        ),
+        PAUSED => not_seen(
+            "paused",
+            "Recording was stopped and its log is kept. Events are not seen until it is installed again.".to_string(),
         ),
         REFUSED => not_seen(
             "refused by macOS",
