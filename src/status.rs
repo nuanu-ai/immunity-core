@@ -884,7 +884,7 @@ fn answered_of(found: &[findings::Found]) -> Vec<findings::Item> {
         .collect();
     items.sort_by(|a, b| {
         let at = |i: &findings::Item| i.answer.as_ref().map(|a| a.at);
-        at(b).cmp(&at(a)).then_with(|| a.id.cmp(&b.id))
+        at(b).cmp(&at(a)).then_with(|| findings::settled(a, b))
     });
     items
 }

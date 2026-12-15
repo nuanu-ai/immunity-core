@@ -1231,7 +1231,7 @@ pub(crate) fn all_with(
                            ORDER BY j.seq DESC LIMIT 1)
                 END,
                 {}
-         FROM finding f ORDER BY last_seen_at DESC, id",
+         FROM finding f ORDER BY last_seen_at DESC, rule, about, id",
         again()
     ))?
     .query_map([], |r| {
@@ -1739,7 +1739,7 @@ pub fn answered(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Item>> {
     let mut items: Vec<Item> = found.iter().filter(|f| f.in_force).map(item).collect();
     items.sort_by(|a, b| {
         let at = |i: &Item| i.answer.as_ref().map(|a| a.at);
-        at(b).cmp(&at(a)).then_with(|| a.id.cmp(&b.id))
+        at(b).cmp(&at(a)).then_with(|| settled(a, b))
     });
     Ok(items)
 }
@@ -2345,7 +2345,7 @@ pub fn needs(conn: &Connection, now: i64) -> rusqlite::Result<Needs> {
 }
 
 /// The order of everything that needs a look, and of findings: urgent first, then the most
-/// severe, then the newest, then by id. Every list that is cut is cut in this order, so a cut
+/// severe, then the newest, then as `settled` orders them. Every list that is cut is cut in this order, so a cut
 /// never drops an urgent finding while it keeps one that is not, and a severe finding is never
 /// under a mild one. A severity that is not known may be any, so it ranks as the most severe, as
 /// the contract reads an unspecified one.
@@ -2360,8 +2360,24 @@ pub fn order(items: &mut [Item]) {
             .cmp(&a.urgent())
             .then_with(|| rank(b).cmp(&rank(a)))
             .then_with(|| b.last_seen.cmp(&a.last_seen))
-            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| settled(a, b))
     });
+}
+
+/// The order of two findings that every list's own order leaves equal: the surer first, then
+/// by the rule and by what it is about. A finding's id is made with its store's id, so an order
+/// by id would show the same findings of the same moment in another order on another Mac and
+/// after `immunity reset`. The id comes last, for two occurrences of one rule about one thing.
+pub fn settled(a: &Item, b: &Item) -> std::cmp::Ordering {
+    let sure = |i: &Item| {
+        i.confidence
+            .and_then(|c| CONFIDENCES.iter().position(|x| *x == c))
+    };
+    sure(b)
+        .cmp(&sure(a))
+        .then_with(|| a.rule.cmp(&b.rule))
+        .then_with(|| a.about.cmp(&b.about))
+        .then_with(|| a.id.cmp(&b.id))
 }
 
 /// Whether an item is urgent, what the app tells the owner about at once: a finding both bad
@@ -2523,6 +2539,60 @@ mod tests {
         super::order(&mut items);
         let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["c-urgent", "b-kept", "a-high-unsure"]);
+    }
+
+    #[test]
+    fn findings_equal_in_urgency_severity_and_time_keep_one_order_whatever_their_ids() {
+        // An id is made with the store's id, so it differs from one store to the next. The same
+        // findings of the same moment are listed the surer first, then by rule and by what each
+        // is about, on every Mac and after a reset.
+        let found = |id: &str, rule: &str, about: &str| super::Found {
+            id: id.into(),
+            rule: rule.into(),
+            about: about.into(),
+            state: "open".into(),
+            change: None,
+            first_seen: (1, "1".into()),
+            last_seen: (1, "1".into()),
+            answered_at: None,
+            reason: None,
+            until: None,
+            via: None,
+            superseded: false,
+            in_force: false,
+            place: "invented".into(),
+            became: None,
+            thing: None,
+            sampled: None,
+            verdicts: None,
+            unread_at: None,
+            checkout: None,
+            project_gone_at: None,
+        };
+        // Both high: `indicator.match` is sure, `autorun.folder-open` less so.
+        let listed = |ids: [&str; 4]| {
+            let mut items = vec![
+                super::item(&found(ids[0], "autorun.folder-open", "file:b")),
+                super::item(&found(ids[1], "autorun.folder-open", "file:a")),
+                super::item(&found(ids[2], "indicator.match", "file:b")),
+                super::item(&found(ids[3], "indicator.match", "file:a")),
+            ];
+            super::order(&mut items);
+            (items.iter())
+                .map(|i| (i.rule.clone(), i.about.clone()))
+                .collect::<Vec<_>>()
+        };
+        let one = listed(["1", "2", "3", "4"]);
+        assert_eq!(
+            one,
+            [
+                ("indicator.match".to_string(), "file:a".to_string()),
+                ("indicator.match".to_string(), "file:b".to_string()),
+                ("autorun.folder-open".to_string(), "file:a".to_string()),
+                ("autorun.folder-open".to_string(), "file:b".to_string()),
+            ]
+        );
+        assert_eq!(listed(["4", "3", "2", "1"]), one);
     }
 
     #[test]

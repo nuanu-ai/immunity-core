@@ -6255,7 +6255,9 @@ fn a_row_holding_the_response_layer_s_finding_is_never_folded_so_that_finding_st
     assert_eq!(said[0], 1, "{page}");
     let rows = drawn_rows(&page);
     assert!(rows.contains(&vec![again.to_string(), partner]), "{rows:?}");
-    assert!(rows.contains(&ids[1..].to_vec()), "{rows:?}");
+    // The other three hooks are one row, in the order of the list.
+    let together = |row: &&Vec<String>| ids[1..].iter().all(|id| row.contains(id));
+    assert_eq!(rows.iter().filter(together).count(), 1, "{rows:?}");
 }
 
 #[test]

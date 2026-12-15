@@ -411,7 +411,7 @@ fn state_and_message_derive_needs_answered_and_evidence_from_one_findings_load()
         .collect();
     assert_eq!(open_ids, expected_open);
     let answered_ids: Vec<&str> = st.answered.iter().map(|i| i.id.as_str()).collect();
-    assert_eq!(answered_ids, ["f-ans-a", "f-ans-b"]);
+    assert_eq!(answered_ids, ["f-ans-b", "f-ans-a"]);
     let expected_answered: Vec<String> = findings::answered(&conn, now)
         .unwrap()
         .into_iter()
