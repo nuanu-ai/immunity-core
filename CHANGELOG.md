@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Fixed
+
+- An answer with a finding's id from a store that was deleted or set aside no longer closes another finding. A store made again gave a finding of the same rule about the same thing the id its predecessor had, so `immunity finding <id> seen` with the old id closed the new finding without a word. A new finding's id is now made with the store's own id, and an id of another store is refused with `unknown_finding`. Findings already in a store keep their ids.
+
 ## 0.4.8 (2026-12-15)
 
 `main` at `8662c373`. Contract 1.61.1, store format 14.
