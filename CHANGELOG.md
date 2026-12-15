@@ -9,6 +9,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 ### Fixed
 
 - `immunity status` and `immunity matches` no longer call a silent evaluator of the event log "catching up" (`catching_up`) without end. One whose last write left lines to read was called so however long it had been silent, about 90 minutes on a loaded Mac. Silent for more than 3 seconds, it is now `store_held` while a full check holds the store; with nobody holding the store it is `not_advancing` after 30 seconds, when the watcher itself takes it as stalled. A silent evaluator that waits while the watcher's own reading or a command holds the store is `catching_up`, passing and with no `turn_on` step, where it was `not_advancing` with `turn_on`; past 3 minutes, the longest a watcher's own pass may take, it is `not_advancing` whoever holds the store.
+- The heading of the text of `immunity matches` calls its count what it is. It said "in the last day" over the count of one page, at most 1,000, read from the oldest match kept. Without `--after` it now says the matches kept, as in "6 rule matches kept", and "The oldest 1,000 rule matches kept" when more follow. The JSON and binary forms are unchanged.
 
 ## 0.4.8 (2026-12-15)
 

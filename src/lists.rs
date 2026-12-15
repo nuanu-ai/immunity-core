@@ -440,10 +440,20 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
     let rank = |r: &v1::RuleMatch| screen::rule_level(r.rule.as_ref().map_or(0, |x| x.level)).0;
     let high = m.matches.iter().filter(|r| rank(r) >= 4).count() as u64;
     let critical = m.matches.iter().any(|r| rank(r) == 5);
-    let span = if m.after.is_some() {
-        "after the place given"
-    } else {
-        "in the last day"
+    // Without a place given the answer starts at the oldest match kept, and a match is kept as
+    // long as its log file is: the message carries no span of time, so the heading says none, and
+    // a page with more to come says it holds the oldest.
+    let what = count(n, "rule match", "rule matches");
+    let (none, held) = match (m.after.is_some(), m.more) {
+        (true, _) => (
+            "No rule matched after the place given",
+            format!("{what} after the place given"),
+        ),
+        (false, false) => ("No rule matches kept", format!("{what} kept")),
+        (false, true) => (
+            "No rule matches among the oldest kept",
+            format!("The oldest {what} kept"),
+        ),
     };
     let s = m.evaluated.clone().unwrap_or_default();
     let c = m.collector.clone().unwrap_or_default();
@@ -456,11 +466,10 @@ pub fn matches(m: &v1::Matches, single: bool, screen: &Screen) -> String {
         && c.file_events_collected
         && m.unevaluated.is_empty();
     let answer = match (n, high) {
-        (0, _) => format!("No rule matched {span}"),
-        (_, 0) => format!("{} {span}", count(n, "rule match", "rule matches")),
+        (0, _) => none.to_string(),
+        (_, 0) => held,
         (_, h) => format!(
-            "{} {span}, {} of them of a {} level",
-            count(n, "rule match", "rule matches"),
+            "{held}, {} of them of a {} level",
             grouped(h),
             if critical { "high or critical" } else { "high" }
         ),
@@ -2092,7 +2101,7 @@ mod tests {
         let text = matches(&m, false, &Screen::pipe());
         let first = text.lines().next().unwrap();
         assert!(
-            first.starts_with("6 rule matches in the last day, 1 of them of a high level"),
+            first.starts_with("The oldest 6 rule matches kept, 1 of them of a high level"),
             "{first}"
         );
         let counted: u64 = text
@@ -2116,6 +2125,29 @@ mod tests {
             ),
             "{first}"
         );
+    }
+
+    #[test]
+    fn a_page_from_the_oldest_kept_is_called_the_oldest_only_while_more_follow() {
+        // Without a place given a page starts at the oldest match kept: its count is the page's,
+        // called the oldest with the way to read on while more follow, and the matches kept when
+        // it holds them all.
+        let mut m = matches_of("odd");
+        let text = matches(&m, false, &Screen::pipe());
+        let first = text.lines().next().unwrap();
+        assert!(
+            first.starts_with("The oldest 6 rule matches kept"),
+            "{first}"
+        );
+        assert!(
+            text.contains("--json gives the place to read on from"),
+            "{text}"
+        );
+        m.more = false;
+        let text = matches(&m, false, &Screen::pipe());
+        let first = text.lines().next().unwrap();
+        assert!(first.starts_with("6 rule matches kept"), "{first}");
+        assert!(!text.contains("read on"), "{text}");
     }
 
     #[test]
@@ -2246,34 +2278,34 @@ mod tests {
             evaluated: Some(current()),
             ..Default::default()
         };
-        assert!(matches(&m, false, &Screen::pipe()).starts_with("✓ No rule matched"));
+        assert!(matches(&m, false, &Screen::pipe()).starts_with("✓ No rule matches"));
         m.unevaluated.push(v1::Unevaluated::default());
-        assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matched"));
+        assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matches"));
         m.unevaluated.clear();
         m.evaluated.as_mut().unwrap().gone = true;
-        assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matched"));
+        assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matches"));
         m.evaluated.as_mut().unwrap().gone = false;
         m.evaluated.as_mut().unwrap().files_removed_unread = 1;
-        assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matched"));
+        assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matches"));
         // An evaluator behind, failed, or in a state this version does not know is never calm.
         for state in [2, 3, 0, 9] {
             m.evaluated = Some(v1::Evaluated { state, ..current() });
             assert!(
-                matches(&m, false, &Screen::pipe()).starts_with("No rule matched"),
+                matches(&m, false, &Screen::pipe()).starts_with("No rule matches"),
                 "{state}"
             );
         }
         m.evaluated = Some(current());
         m.collector.as_mut().unwrap().file_events_collected = false;
-        assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matched"));
+        assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matches"));
         m.collector.as_mut().unwrap().file_events_collected = true;
         m.collector.as_mut().unwrap().state = v1::CollectorState::Silent as i32;
-        assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matched"));
+        assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matches"));
         // Events judged where a step of a sequence may not have been judged leave the sequence
         // rules' silence saying nothing, though nothing was lost.
         m.collector.as_mut().unwrap().state = v1::CollectorState::Running as i32;
         m.evaluated.as_mut().unwrap().sequence_shadowed = 1;
-        assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matched"));
+        assert!(matches(&m, false, &Screen::pipe()).starts_with("No rule matches"));
     }
 
     /// The value beside `label` in the text of `immunity matches`, the label taken off.
