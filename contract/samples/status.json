@@ -21,12 +21,12 @@
         "change": null,
         "finding": {
           "about_text": "file:machine:mac//opt/tools/bin/node",
-          "confidence": "medium",
+          "confidence": "low",
           "id": "fa6aa766b61",
           "rule": "processes.detached-inline-code",
           "severity": "high",
           "state": "expected",
-          "urgent": true
+          "urgent": false
         },
         "first_seen_at": 1795677858,
         "folder_text": null,

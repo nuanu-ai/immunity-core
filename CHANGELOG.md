@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Changed
+
+- The finding "Script running hidden in the background" (`processes.detached-inline-code`) no longer calls a person by itself: its confidence is `low` where it was `medium`, so it is not `urgent`. It stays in the list with severity `high`. On developers' Macs it was raised by what their own tools leave, such as a command a coding agent started in the background, and every one seen in the closed beta was that. An open finding of this rule reads so at once.
+
 ### Fixed
 
 - An answer with a finding's id from a store that was deleted or set aside no longer closes another finding. A store made again gave a finding of the same rule about the same thing the id its predecessor had, so `immunity finding <id> seen` with the old id closed the new finding without a word. A new finding's id is now made with the store's own id, and an id of another store is refused with `unknown_finding`. Findings already in a store keep their ids.

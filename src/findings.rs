@@ -604,11 +604,12 @@ fn detached_inline_code() -> Rule {
         // Command and Scripting Interpreter. The sub-technique depends on the interpreter
         // and is named for each in `processes::INTERPRETERS`; a rule carries one technique.
         technique: Some("T1059"),
-        // Not one such process was seen in twelve minutes of samples on a developer's Mac:
-        // high because it is how hidden code is kept running, medium because twelve minutes
-        // of samples are not a week.
+        // High because it is how hidden code is kept running. Low because on developers' Macs
+        // it is what their own tools leave: a coding agent starts a command in the background,
+        // its session ends, and the shell stays. Every such finding seen on the Macs of the
+        // closed beta was one of those, so by itself it does not call a person.
         severity: "high",
-        confidence: "medium",
+        confidence: "low",
         finds: "event",
         words: Words::fixed(
             "A program that runs scripts has been running code it was handed when it started, on its own in the background, for at least a minute.",

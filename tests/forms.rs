@@ -774,7 +774,7 @@ fn unknown_is_never_zero_or_false_in_any_form() {
 }
 
 /// Two readings of this user's processes a minute apart, as the watcher takes from launch: a
-/// detached `node` given code on its command line, which opens an urgent finding.
+/// detached `node` given code on its command line, which opens a finding.
 fn sampled(e: &Estate) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -816,6 +816,12 @@ fn the_text_of_a_status_renders_every_rule_its_message_counts_with_its_urgency()
     sampled(&only_sampled);
     let checked = Estate::new("text-checked");
     checked.put("dev/shop/.git/HEAD", "ref: refs/heads/main\n");
+    checked.run();
+    // An urgent finding too: a task that runs when the folder is opened, new since that check.
+    checked.put(
+        "dev/shop/.vscode/tasks.json",
+        r#"{"tasks": [{"label": "dev", "runOptions": {"runOn": "folderOpen"}}]}"#,
+    );
     checked.run();
     sampled(&checked);
     let mut urgent_seen = 0;
