@@ -759,7 +759,7 @@ pub fn hold(
             }
             latest => {
                 let n = latest.map_or(1, |(_, n, _, _, _)| n + 1);
-                let id = short_id('f', &[rule, about, &n.to_string()]);
+                let id = short_id('f', &[&crate::store::id(tx)?, rule, about, &n.to_string()]);
                 tx.execute(
                     "INSERT INTO finding (id, rule, about, occurrence, state, change, first_seen_at,
                                           first_seen_run, last_seen_at, last_seen_run)
@@ -868,7 +868,11 @@ fn rule(id: &str) -> Option<Rule> {
     rules().into_iter().find(|r| r.id == id)
 }
 
-/// A short id, the same for the same rule, thing and occurrence.
+/// A short id of its parts. A new finding's id is made of the store's own id, its rule, the thing
+/// it is about and its occurrence: a store deleted or set aside and made again holds another
+/// finding at the same rule, thing and occurrence, and an answer naming an id from the old store
+/// must find nothing here rather than close that one. An id is kept in its row and never made
+/// again to find one; rows made before keep the ids they have.
 fn short_id(prefix: char, parts: &[&str]) -> String {
     let hex = sha256::hex(parts.join("\n").as_bytes());
     format!("{prefix}{}", &hex[..10])
@@ -1047,7 +1051,7 @@ pub fn occur(
         // Never found, or the owner has seen the one before: a new finding.
         latest => {
             let n = latest.map_or(1, |(_, n, _, _)| n + 1);
-            let id = short_id('f', &[rule, about, &n.to_string()]);
+            let id = short_id('f', &[&crate::store::id(tx)?, rule, about, &n.to_string()]);
             tx.execute(
                 "INSERT INTO finding (id, rule, about, occurrence, state, change, first_seen_at,
                                       first_seen_run, last_seen_at, last_seen_run)

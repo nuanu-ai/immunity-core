@@ -989,9 +989,9 @@ fn writer(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 /// The store's own id, as every message of the contract carries it (`store_id`): a finding's id
-/// is unique only within one store, and a store deleted and made again can give it to another
-/// finding. Every store of this format holds one from when it is made; a store without it fails
-/// to read.
+/// is unique only within one store. A new finding's id is made with it (`findings::short_id`),
+/// but a store made before that holds ids another store can give again. Every store of this
+/// format holds one from when it is made; a store without it fails to read.
 pub fn id(conn: &Connection) -> rusqlite::Result<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| {
         r.get(0)
