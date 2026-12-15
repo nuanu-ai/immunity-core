@@ -372,10 +372,13 @@ pub(super) fn quiet_awake(
 /// The collector as its own files say at `now`, the way a reading judges it (`open`, `judge`),
 /// beside what the store says was read of the log. Nothing is evaluated and nothing is written.
 pub enum Source {
-    /// `eslogger`'s launch daemon is absent. `waiting` is true when the collector is paused (the
-    /// cleanup job's property list stayed on disk, as after `uninstall --keep-log`) and the kept
-    /// log holds a whole line past where the store says its file was read.
-    NotInstalled {
+    /// Neither `eslogger`'s launch daemon nor the cleanup job's is there: removed, or never
+    /// installed.
+    NotInstalled,
+    /// `eslogger`'s launch daemon is absent and the cleanup job's stayed on disk, as after
+    /// `uninstall --keep-log`. `waiting` is true when the kept log holds a whole line past where
+    /// the store says its file was read.
+    Paused {
         waiting: bool,
     },
     /// A property list, the log folder, or a file in it cannot be read (or `eslogger`'s or the
@@ -408,7 +411,7 @@ pub struct Looked {
 pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<Source> {
     let opened = match open(root, None) {
         Ok(opened) => opened,
-        Err(None) => return Ok(Source::NotInstalled { waiting: false }),
+        Err(None) => return Ok(Source::NotInstalled),
         Err(Some((why, _))) => return Ok(Source::Failed(why)),
     };
     let left = left(conn)?;
@@ -436,7 +439,7 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
         }
     }
     let Some(installed_at) = opened.installed_at else {
-        return Ok(Source::NotInstalled { waiting });
+        return Ok(Source::Paused { waiting });
     };
     let times: Vec<i64> = opened.files.iter().map(|f| f.mtime.0).collect();
     let (state, said, _) = judge(&opened.dir, installed_at, &times, now, &Awake::read(conn)?);

@@ -205,7 +205,7 @@ pub(super) const EVENTS: &str = "
 CREATE TABLE event_level (
     id        INTEGER PRIMARY KEY CHECK (id = 1),
     read_at   INTEGER NOT NULL,  -- the latest reading, UTC seconds
-    state     TEXT NOT NULL,     -- not_installed, running, refused, failing, silent, failed
+    state     TEXT NOT NULL,     -- not_installed, paused, running, refused, failing, silent, failed
     written   INTEGER,           -- when the log was last written to, UTC seconds
     said_by   TEXT,              -- eslogger or scripts, when refused or failing
     said      TEXT,              -- the last line it printed, text from a source

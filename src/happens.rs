@@ -114,6 +114,7 @@ pub(crate) fn num(n: u64) -> String {
 fn fixed(state: &str) -> &'static str {
     let states = [
         events::NOT_INSTALLED,
+        events::PAUSED,
         events::RUNNING,
         events::REFUSED,
         events::FAILING,

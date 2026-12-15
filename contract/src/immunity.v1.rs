@@ -1993,7 +1993,8 @@ impl Raised {
 pub enum CollectorState {
     #[serde(rename = "unspecified")]
     Unspecified = 0,
-    /// Its launch daemon is not installed. A limit the user can lift, not a failure.
+    /// Its launch daemon is not installed, and neither is its cleanup job. A limit the user can
+    /// lift, not a failure.
     #[serde(rename = "not_installed")]
     NotInstalled = 1,
     #[serde(rename = "running")]
@@ -2015,6 +2016,11 @@ pub enum CollectorState {
     /// counted after `after` is not whole, as `Matches.evaluated` says. Since 1.41.0.
     #[serde(rename = "behind")]
     Behind = 7,
+    /// Recording was stopped with `uninstall --keep-log`: the cleanup job and the log are kept, the
+    /// log's lines are still read, and nothing new is recorded. A limit the user can lift, as for
+    /// `COLLECTOR_STATE_NOT_INSTALLED`, by installing the event level again. Since 1.62.0.
+    #[serde(rename = "paused")]
+    Paused = 8,
 }
 impl CollectorState {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2031,6 +2037,7 @@ impl CollectorState {
             Self::Silent => "COLLECTOR_STATE_SILENT",
             Self::Failed => "COLLECTOR_STATE_FAILED",
             Self::Behind => "COLLECTOR_STATE_BEHIND",
+            Self::Paused => "COLLECTOR_STATE_PAUSED",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2044,6 +2051,7 @@ impl CollectorState {
             "COLLECTOR_STATE_SILENT" => Some(Self::Silent),
             "COLLECTOR_STATE_FAILED" => Some(Self::Failed),
             "COLLECTOR_STATE_BEHIND" => Some(Self::Behind),
+            "COLLECTOR_STATE_PAUSED" => Some(Self::Paused),
             _ => None,
         }
     }

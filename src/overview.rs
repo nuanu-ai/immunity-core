@@ -1612,10 +1612,14 @@ fn coverage_text(s: &v1::Status, screen: &Screen, out: &mut Vec<String>) {
         }
     }
     if let Some(l) = &s.event_level {
-        // A collector installed that does not run red, one that runs with a note yellow.
+        // A collector installed that does not run red, one that runs with a note yellow; one not
+        // installed or paused is a limit, not red.
         let running = l.state == v1::CollectorState::Running as i32;
         let noted = l.in_words.as_ref().is_some_and(|w| !w.notes.is_empty());
-        let style = match (running, l.state == v1::CollectorState::NotInstalled as i32) {
+        let off = [v1::CollectorState::NotInstalled, v1::CollectorState::Paused]
+            .iter()
+            .any(|s| l.state == *s as i32);
+        let style = match (running, off) {
             (false, false) => RED,
             _ if noted => YELLOW,
             _ => PLAIN,
@@ -4083,10 +4087,15 @@ pub(crate) mod tests {
                 r#"! Events are not seen: macOS refuses eslogger Full Disk Access: "eslogger: Not permitted" Open System Settings and turn on eslogger."#
             ]
         );
-        // Not installed is a limit and says nothing.
-        let mut s = calm_status();
-        s.event_level = Some(level(v1::CollectorState::NotInstalled, "not installed"));
-        assert!(faults_in(&s).is_empty());
+        // Not installed is a limit and says nothing, and so is a pause.
+        for (state, words) in [
+            (v1::CollectorState::NotInstalled, "not installed"),
+            (v1::CollectorState::Paused, "paused"),
+        ] {
+            let mut s = calm_status();
+            s.event_level = Some(level(state, words));
+            assert!(faults_in(&s).is_empty(), "{words}");
+        }
     }
 
     #[test]

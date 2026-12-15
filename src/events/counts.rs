@@ -7,7 +7,7 @@ use super::level::{KindCollected, Since, spared_from, tally_since};
 use super::reader::{FileAt, Found, Left};
 use super::{
     DAY, FAILED, FAILING, FileKinds, HOUR, KEEP, KEEP_MATCHES, KIND, KIND_FILES, NOT_INSTALLED,
-    READER, REFUSED, RUNNING, SILENT_AFTER,
+    PAUSED, READER, REFUSED, RUNNING, SILENT_AFTER,
 };
 use crate::event_log::FILE_KINDS;
 use crate::event_log::files::NotCollected;
@@ -447,6 +447,11 @@ pub(super) fn conclude_level(
         _ if state == NOT_INSTALLED => (
             "none",
             Some("the event level is not installed".to_string()),
+            Some(Cause::NotGiven),
+        ),
+        _ if state == PAUSED => (
+            "none",
+            Some("the event level is paused and its log is kept".to_string()),
             Some(Cause::NotGiven),
         ),
         _ => covered(&state, &tally_since(tx, Since::At(now - DAY))?.0),

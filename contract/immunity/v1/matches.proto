@@ -406,7 +406,8 @@ message Arriving {
 // The collector's states, as `immunity status` names them.
 enum CollectorState {
   COLLECTOR_STATE_UNSPECIFIED = 0;
-  // Its launch daemon is not installed. A limit the user can lift, not a failure.
+  // Its launch daemon is not installed, and neither is its cleanup job. A limit the user can
+  // lift, not a failure.
   COLLECTOR_STATE_NOT_INSTALLED = 1;
   COLLECTOR_STATE_RUNNING = 2;
   // macOS refuses eslogger Full Disk Access.
@@ -421,6 +422,10 @@ enum CollectorState {
   // Only in `Matches.collector.state`: the evaluator has not read the log up to now, or what it
   // counted after `after` is not whole, as `Matches.evaluated` says. Since 1.41.0.
   COLLECTOR_STATE_BEHIND = 7;
+  // Recording was stopped with `uninstall --keep-log`: the cleanup job and the log are kept, the
+  // log's lines are still read, and nothing new is recorded. A limit the user can lift, as for
+  // `COLLECTOR_STATE_NOT_INSTALLED`, by installing the event level again. Since 1.62.0.
+  COLLECTOR_STATE_PAUSED = 8;
 }
 
 // A shipped rule that is not evaluated over the events here, or only in part, or a rule of a

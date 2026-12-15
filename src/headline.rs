@@ -388,7 +388,8 @@ fn event_conditions<'a>(
     out: &mut Vec<Condition>,
 ) -> Option<&'a str> {
     match CollectorState::try_from(l.state) {
-        Ok(CollectorState::NotInstalled) => return None,
+        // A limit the person can lift, as is a pause they made: no condition.
+        Ok(CollectorState::NotInstalled | CollectorState::Paused) => return None,
         Ok(CollectorState::Running) => {}
         other => {
             let refused = other == Ok(CollectorState::Refused);
@@ -1902,6 +1903,10 @@ pub(crate) mod tests {
         );
         not_installed.event_level.as_mut().unwrap().state = CollectorState::NotInstalled as i32;
         assert_eq!(headline(&not_installed), (Headline::Calm, vec![]));
+        // A pause the person made is the same limit: calm, with no condition.
+        let mut paused = not_installed.clone();
+        paused.event_level.as_mut().unwrap().state = CollectorState::Paused as i32;
+        assert_eq!(headline(&paused), (Headline::Calm, vec![]));
         let mut failing = with(Some(State::Failed as i32), None, Some("invented"));
         failing.event_level.as_mut().unwrap().state = CollectorState::Failing as i32;
         assert_eq!(headline(&failing), (Headline::InPart, vec![B::EventLevel]));

@@ -757,14 +757,14 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
     let mut this_mac =
         crate::covered::this_mac_with(conn, &coverage, &lost, Some(&files), watcher.live(&failed))?;
     let event_level = crate::events::served(conn, crate::watcher::events_failed(&failed), now)?;
-    let evaluator = match event_level
-        .as_ref()
-        .filter(|l| l.state != crate::events::NOT_INSTALLED)
-    {
+    // No evaluator is said of a collector not installed or paused: nothing records.
+    let evaluator = match event_level.as_ref().filter(|l| {
+        ![crate::events::NOT_INSTALLED, crate::events::PAUSED].contains(&l.state.as_str())
+    }) {
         None => None,
         Some(l) => match watcher.system_root() {
             Some(root) => match crate::events::source_now(conn, root, now)? {
-                crate::events::Source::NotInstalled { .. } => None,
+                crate::events::Source::NotInstalled | crate::events::Source::Paused { .. } => None,
                 source => Some(crate::matches::evaluator(
                     conn,
                     home,
@@ -779,7 +779,7 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
                 home,
                 &watcher,
                 Some(l),
-                &crate::events::Source::NotInstalled { waiting: false },
+                &crate::events::Source::NotInstalled,
                 now,
             )?),
         },

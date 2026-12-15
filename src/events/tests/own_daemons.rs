@@ -364,8 +364,9 @@ fn collector_status_when_one_two_or_all_three_daemons_are_removed() {
     // launch daemons, then tests every non-empty subset of the three files being removed.
     // Whenever eslogger.plist remains ({event-filter}, {event-tidy}, {event-filter, event-tidy}),
     // status still reports event_level.state == Running and headline == Calm.
-    // Whenever eslogger.plist is gone, event_level.state becomes NotInstalled (not running), while
-    // headline still reports Calm because NotInstalled is a limit with fault == false.
+    // Whenever eslogger.plist is gone, event_level.state becomes Paused while event-tidy.plist
+    // stays and NotInstalled once it is gone too (not running either way), while headline still
+    // reports Calm because both are a limit with fault == false, the same one.
     let all_daemons = [
         (PLIST, ESLOGGER_TEMPLATE),
         (FILTER_PLIST, FILTER_TEMPLATE),
@@ -498,11 +499,11 @@ fn collector_status_when_one_two_or_all_three_daemons_are_removed() {
         );
         assert_eq!(msg.headline, Headline::Calm as i32, "mask {mask}");
         if eslogger_gone {
-            assert_eq!(
-                level.state,
-                CollectorState::NotInstalled as i32,
-                "mask {mask}"
-            );
+            let state = match tidy_gone {
+                true => CollectorState::NotInstalled,
+                false => CollectorState::Paused,
+            };
+            assert_eq!(level.state, state as i32, "mask {mask}");
             assert!(
                 msg.not_covered
                     .iter()
