@@ -15661,6 +15661,66 @@ fn a_full_check_reads_installed_software_before_the_store_and_applies_it_as_obse
 // The test gate is an argument of debug builds only.
 #[cfg(debug_assertions)]
 #[test]
+fn software_gathered_under_another_id_of_this_mac_is_read_again_under_the_lock() {
+    let w = Watch::new("gather-software-other-id");
+    let quick = script(&w.home().join("quick-curl"), "exit 6");
+    let absent = w.home().join("absent");
+    let brew = put(w.home(), "empty-brew.json", r#"{"formulae":[],"casks":[]}"#);
+    put(
+        &w.sys,
+        "opt/homebrew/Cellar/tool/1.0/bin/tool",
+        "#!/bin/sh\n",
+    );
+    let gate = w.home().join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let _open = OpenOnDrop(gate.clone());
+
+    let child = immunity_run_curl(w.home(), &w.store(), &quick)
+        .arg("--brew-input")
+        .arg(&brew)
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--tailscale")
+        .arg(&absent)
+        .arg("--system-root")
+        .arg(&w.sys)
+        .arg("--test-gate")
+        .arg(format!("after-gather={}", gate.display()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_gate(&gate, "after-gather");
+    // The store comes to hold another id for this Mac after the gather named it.
+    Connection::open(w.store())
+        .unwrap()
+        .execute(
+            "INSERT INTO meta (key, value) VALUES ('machine', 'machine:other'), ('machine_name', 'other')
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+    std::fs::write(gate.join("go"), "").unwrap();
+
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        rows(
+            &w.store(),
+            "SELECT subject FROM assertion
+             WHERE layer = 'live' AND reader = 'integrity' AND predicate = 'has_digest'"
+        ),
+        ["file:machine:other//opt/homebrew/Cellar/tool/1.0"]
+    );
+}
+
+// The test gate is an argument of debug builds only.
+#[cfg(debug_assertions)]
+#[test]
 fn a_check_whose_start_is_older_than_fresh_for_at_commit_is_not_fresh() {
     let w = Watch::new("stale-gather-commit");
     let quick = script(&w.home().join("quick-curl"), "exit 6");
