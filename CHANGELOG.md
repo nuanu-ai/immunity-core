@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Fixed
+
+- The heading of the text of `immunity matches` calls its count what it is. It said "in the last day" over the count of one page, at most 1,000, read from the oldest match kept. Without `--after` it now says the matches kept, as in "6 rule matches kept", and "The oldest 1,000 rule matches kept" when more follow. The JSON and binary forms are unchanged.
+
 ## 0.4.8 (2026-12-15)
 
 `main` at `8662c373`. Contract 1.61.1, store format 14.
