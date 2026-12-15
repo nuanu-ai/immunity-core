@@ -9,6 +9,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 ### Fixed
 
 - An answer with a finding's id from a store that was deleted or set aside no longer closes another finding. A store made again gave a finding of the same rule about the same thing the id its predecessor had, so `immunity finding <id> seen` with the old id closed the new finding without a word. A new finding's id is now made with the store's own id, and an id of another store is refused with `unknown_finding`. Findings already in a store keep their ids.
+- The heading of the text of `immunity matches` calls its count what it is. It said "in the last day" over the count of one page, at most 1,000, read from the oldest match kept. Without `--after` it now says the matches kept, as in "6 rule matches kept", and "The oldest 1,000 rule matches kept" when more follow. The JSON and binary forms are unchanged.
 
 ## 0.4.8 (2026-12-15)
 
