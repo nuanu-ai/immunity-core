@@ -9,6 +9,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 ### Fixed
 
 - A watched key of a settings file that holds an empty list or object, such as `"hooks": {}` or `"permissions": {"allow": []}`, no longer raises `autorun.agent-start` or another rule of a file read by key. It runs nothing, so it is read as absent, as `null` already was. Where a store holds such a key from an earlier check, the next check reads it as gone, which raises nothing. A key that goes from empty to holding a command raises as before. A `null` or an empty value inside a key is still read: VS Code takes `{"<pattern>": null}` under `chat.tools.terminal.autoApprove` to unset one of its default denials.
+- The heading of the text of `immunity matches` calls its count what it is. It said "in the last day" over the count of one page, at most 1,000, read from the oldest match kept. Without `--after` it now says the matches kept, as in "6 rule matches kept", and "The oldest 1,000 rule matches kept" when more follow. The JSON and binary forms are unchanged.
 
 ## 0.4.8 (2026-12-15)
 

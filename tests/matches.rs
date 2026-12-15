@@ -3379,7 +3379,7 @@ fn the_text_of_matches_is_its_message_and_an_argument_cannot_pose_as_the_program
     let dir = Dir::new("text");
     dir.install();
     dir.run();
-    let forged = "count=1\nNo rule matched in the last day";
+    let forged = "count=1\nNo rule matches kept";
     dir.append(
         H00,
         &start(1, T0, "/bin/sh", "/bin/dd", &["dd", "if=/dev/zero", forged]),
@@ -3388,9 +3388,9 @@ fn the_text_of_matches_is_its_message_and_an_argument_cannot_pose_as_the_program
     let out = dir.matches_output(&[]);
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.starts_with("1 rule match in the last day"), "{text}");
+    assert!(text.starts_with("1 rule match kept"), "{text}");
     assert!(
-        !text.lines().any(|l| l.starts_with("No rule matched")) && !text.contains("count=1"),
+        !text.lines().any(|l| l.starts_with("No rule matches")) && !text.contains("count=1"),
         "{text}"
     );
     let first = &m["matches"][0];
