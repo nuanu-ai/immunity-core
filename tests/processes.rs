@@ -186,7 +186,7 @@ fn a_detached_interpreter_given_code_is_a_finding_once_two_samples_a_minute_apar
     assert_eq!(f["technique_text"], "T1059");
     assert_eq!(
         (&f["finding"]["severity"], &f["finding"]["confidence"]),
-        (&json!("high"), &json!("medium"))
+        (&json!("high"), &json!("low"))
     );
     assert_eq!(f["finding"]["state"], "open");
     assert_eq!(f["where_text"], "/opt/tools/bin/node");

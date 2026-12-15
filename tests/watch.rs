@@ -4228,7 +4228,8 @@ fn a_sample_that_opens_a_finding_says_so_in_one_line_and_a_quiet_sample_says_not
     assert_eq!(items.as_array().unwrap().len(), 1);
     let found = &items[0];
     assert_eq!(found["rule"], "processes.detached-inline-code");
-    assert_eq!(found["urgent"], true);
+    // High and of low confidence: it is listed and does not call a person by itself.
+    assert_eq!(found["urgent"], false);
     let id = found["id"].as_str().unwrap();
     assert!(summary.contains(&format!("id=\"{id}\"")), "missing {id}");
     let sampled = r["this_mac"]["watched"]
