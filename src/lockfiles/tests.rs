@@ -1,7 +1,7 @@
 use super::{
-    CACHE_SIGNATURE, CAP, Checkout, DEEPER, FORMATS, HAS_LOCKFILE, LINKED, LOCKFILE_KIND,
-    NOT_LOOKED, NOT_TOLD, SET_ASIDE, ecosystem_of, has_reader, lockfile_kind, partial_for, read,
-    read_as_text, read_within,
+    CACHE_SIGNATURE, Checkout, DEEPER, FORMATS, HAS_LOCKFILE, LINKED, LOCKFILE_KIND, NOT_TOLD,
+    SET_ASIDE, ecosystem_of, has_reader, lockfile_kind, partial_for, read, read_as_text,
+    read_within,
 };
 
 fn file_name(path: &str) -> &str {
@@ -1151,35 +1151,6 @@ fn ordinary_projects_whose_lockfiles_are_all_opened_stay_read_in_full() {
 }
 
 #[test]
-fn folders_past_the_look_through_limit_leave_every_ecosystem_unknown() {
-    // The walk below the folders it opens is bounded; what it did not look through is not
-    // known to hold no lockfile, so it is a lack with no name, for every ecosystem.
-    // `vendor` and the folders in it, as many as the walk looks through.
-    let dir = Dir::new(
-        "look-limit",
-        &[
-            ("Cargo.lock", CARGO),
-            ("vendor/1/a", ""),
-            ("vendor/2/a", ""),
-        ],
-    );
-    let checkout = Checkout {
-        rel: "dev/shop".to_string(),
-        path: dir.0.clone(),
-    };
-    let within = |limit| read_within(&checkout, "checkout:machine:mac/dev/shop", limit, CAP);
-    let o = within(3).unwrap();
-    assert_eq!((o.completeness, o.reason), ("full", None));
-    let o = within(2).unwrap();
-    assert_eq!(lacks(&o), [format!("{NOT_LOOKED} -")]);
-    assert_eq!(o.gap.cause, Some(Cause::NoReader));
-    assert_eq!(unknown_for(&o), [true, true]);
-    // Without a lockfile where it opens them, such a project is still not one with none.
-    std::fs::remove_file(dir.0.join("Cargo.lock")).unwrap();
-    assert_eq!(within(2).unwrap().completeness, "partial");
-}
-
-#[test]
 fn a_folder_that_could_not_be_listed_is_named_with_what_the_system_said_and_leaves_every_ecosystem_unknown()
  {
     // The status tells a folder this user may not open from another failure by the
@@ -1196,6 +1167,8 @@ fn a_folder_that_could_not_be_listed_is_named_with_what_the_system_said_and_leav
         Some("1 folder could not be listed: dev/shop/web (Permission denied (os error 13))")
     );
     assert_eq!(o.gap.cause, Some(Cause::Failed));
+    // The project's own folder was listed, so the reading is one in part and not one of nothing.
+    assert_eq!(o.completeness, "partial");
     assert_eq!(unknown_for(&o), [true, true]);
     assert_eq!(
         texts.look.completeness_noted(None).1.as_deref(),
@@ -1264,7 +1237,7 @@ fn a_lockfile_over_the_cap_is_not_read_and_leaves_the_reading_partial_with_its_o
         path: dir.0.clone(),
     };
     let size = CARGO.len() as u64;
-    let within = |cap| read_within(&checkout, "checkout:machine:mac/dev/shop", 1, cap).unwrap();
+    let within = |cap| read_within(&checkout, "checkout:machine:mac/dev/shop", cap).unwrap();
     assert_eq!(within(size).completeness, "full");
     let o = within(size - 1);
     assert_eq!(o.reason.as_deref(), Some("could not be read: Cargo.lock"));

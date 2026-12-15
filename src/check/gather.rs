@@ -33,7 +33,10 @@ pub(super) struct Gathered {
 }
 
 /// Maximum entries the lockfile gather keeps in memory across all walked checkouts (about
-/// 200 MiB at 100 bytes an entry). Checkouts past this limit are walked under the lock.
+/// 200 MiB at 100 bytes an entry). A walk keeps what it found and what it did not read, not the
+/// folders it listed, so a Mac of ordinary projects is far under it; this guards memory against
+/// a tree of millions of links or unreadable folders. Checkouts past this limit are walked under
+/// the lock.
 const GATHER_LOCKFILE_ENTRIES_LIMIT: usize = 2_000_000;
 
 /// Reads the Mac before the run lock is taken: given `Args` alone, with no write connection,

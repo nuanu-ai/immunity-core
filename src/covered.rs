@@ -1883,9 +1883,6 @@ fn plain_lack(what: &str, name: Option<&str>) -> String {
             return format!("sessions of {}", name.unwrap_or("other coding agents"));
         }
         _ if name.is_some() => return name.unwrap_or_default().to_string(),
-        crate::lockfiles::NOT_LOOKED => {
-            "folders of very large projects not looked through for lockfiles"
-        }
         watched::HOOKS_ELSEWHERE => "git hooks of projects kept as separate working folders",
         watched::OVER_CAP => "files too large to read",
         ssh_config::MATCH => "Match blocks in your SSH settings",

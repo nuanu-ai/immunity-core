@@ -242,19 +242,17 @@ fn what_this_version_does_not_understand_is_named_as_the_owner_knows_it() {
     );
     // A lockfile not opened is a kind this version reads, so it is never named bare, as if
     // the kind were not understood.
-    use crate::lockfiles::{DEEPER, LINKED, NOT_LOOKED, NOT_TOLD, SET_ASIDE};
+    use crate::lockfiles::{DEEPER, LINKED, NOT_TOLD, SET_ASIDE};
     assert_eq!(
         [
             plain_lack(DEEPER, Some("Cargo.lock")),
             plain_lack(SET_ASIDE, Some("package-lock.json")),
-            plain_lack(NOT_LOOKED, None),
             plain_lack(LINKED, Some("pnpm-lock.yaml")),
             plain_lack(NOT_TOLD, Some("yarn.lock")),
         ],
         [
             "Cargo.lock deeper than four folders in a project",
             "package-lock.json in vendor or hidden folders",
-            "folders of very large projects not looked through for lockfiles",
             "pnpm-lock.yaml that is a link",
             "entries of yarn.lock whose package cannot be told",
         ]
