@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Fixed
+
+- While eslogger is refused at every start, as before Full Disk Access is granted, the event level's collector writes its line that eslogger did not start to `scripts.err` once. Before, it added the same line at every start of the collector, about every 10 seconds. It writes the line again after the collector has written to the log since, and writes any other line as before. `eslogger.err` still holds what eslogger said at each start, and `immunity status` says the same as before. The event level must be installed again (`scripts/event-level/install`) to get it.
+
 ## 0.4.8 (2026-12-15)
 
 `main` at `8662c373`. Contract 1.61.1, store format 14.
