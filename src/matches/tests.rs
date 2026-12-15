@@ -956,6 +956,47 @@ fn a_watcher_whose_evaluator_did_not_write_last_or_left_lines_to_read_is_catchin
 }
 
 #[test]
+fn a_behind_and_silent_evaluator_says_a_check_holds_the_store_and_stalls_when_the_watcher_would_start_another()
+ {
+    // An evaluator whose last write left lines to read and that is silent past `LATE` is held by
+    // a full check when one holds the store. With nobody holding it, it is catching up for as
+    // long as the watcher itself lets an evaluator go without advancing, and stalled after.
+    let (dir, root, _w) = scene("silent-with-lines-left");
+    let text = dd(1, "kept") + &sw_vers(2) + &git(3, "kept") + &created("kept");
+    log_file(&root, NAME, &(text + &sw_vers(4) + &sw_vers(5)), 0);
+    let mut conn = store::open(&dir.join("store.db")).unwrap();
+    let mut r = events::Reader::load(&conn, &root).unwrap();
+    r.by_evaluator(EVALUATOR);
+    r.relist(NOW, 1, |_, _| {});
+    let tx = conn.transaction().unwrap();
+    r.write(&tx, "events-1", "machine:mac", NOW, false)
+        .unwrap()
+        .unwrap();
+    tx.commit().unwrap();
+    let late = NOW + LATE + 1;
+    let bound = (crate::watcher::EVENTS_EVERY * crate::watcher::STALLED_AFTER).as_secs() as i64;
+    assert_eq!(
+        evaluator_of(&asked(&dir, &root, None, LIMIT, NOW + bound)),
+        (v1::EvaluatorState::Behind, v1::BehindReason::CatchingUp)
+    );
+    assert_eq!(
+        evaluator_of(&asked(&dir, &root, None, LIMIT, NOW + bound + 1)),
+        (v1::EvaluatorState::Behind, v1::BehindReason::NotAdvancing)
+    );
+    std::fs::create_dir_all(dir.join(crate::osv::FOLDER)).unwrap();
+    let mut check = crate::osv::lock_check(&dir, "run-1").unwrap();
+    store::journal_note(&conn, NOW, "run-1", "run_started", "").unwrap();
+    check.stage(v1::CheckStage::Downloading, NOW);
+    check.stage(v1::CheckStage::Packages, NOW);
+    check.hold_store();
+    assert_eq!(
+        evaluator_of(&asked(&dir, &root, None, LIMIT, late)),
+        (v1::EvaluatorState::Behind, v1::BehindReason::StoreHeld)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_installed_collector_whose_log_folder_is_gone_or_cannot_be_listed_is_failed_at_the_answer() {
     use std::os::unix::fs::PermissionsExt;
     // The answer looks at the source itself, never only at the last conclusion: the launch

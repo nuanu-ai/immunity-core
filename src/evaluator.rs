@@ -274,7 +274,9 @@ impl Evaluator {
         let s = &self.shared;
         match s.since(&s.waiting) {
             Some(waited) => waited >= crate::watcher::CHECK_LIMIT,
-            None => s.since(&s.advanced).is_some_and(|d| d > every * 3),
+            None => s
+                .since(&s.advanced)
+                .is_some_and(|d| d > every * crate::watcher::STALLED_AFTER),
         }
     }
 

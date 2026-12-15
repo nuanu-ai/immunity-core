@@ -1648,6 +1648,16 @@ pub fn held(path: &Path) -> std::io::Result<bool> {
     }
 }
 
+/// Whether a process holds the run lock on the store's folder `folder` now, asked without
+/// waiting: the lock held shared for a moment, as `held` holds a file's.
+pub fn run_held(folder: &Path) -> std::io::Result<bool> {
+    match File::open(folder)?.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
 // --- The watcher's lock, for `immunity watch` (src/watch.rs). ---
 
 /// The file in the store's folder that the watcher holds locked while it runs. The run lock is

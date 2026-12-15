@@ -17,6 +17,15 @@ use crate::{status, store};
 /// How long a full check may run, in awake time: a sleep while it runs does not end it. The lock
 /// state `Waiting` is a wait for the run lock past it.
 pub const CHECK_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// How often the watcher's evaluator concludes on the event level, see `--events-every`: the
+/// level's state, whether the collector fell silent, the coverage. What reads those, the
+/// freshness of the reading among them, goes by this period.
+pub const EVENTS_EVERY: Duration = Duration::from_secs(10);
+/// How many conclusions the watcher lets its evaluator go without advancing before it takes it
+/// as stalled and starts another (`evaluator::Evaluator::stalled`). What a command says of a
+/// silent evaluator goes by the same count, so that it calls none stalled that the watcher would
+/// let work.
+pub const STALLED_AFTER: u32 = 3;
 /// How long a watcher may go without making progress on its loop.
 pub const STALLED: Duration = Duration::from_secs(180);
 const HEARTBEAT: &str = "heartbeat";

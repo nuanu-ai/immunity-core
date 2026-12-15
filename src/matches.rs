@@ -45,11 +45,11 @@ pub const LIMIT: usize = 1000;
 pub const BYTES: usize = 4 << 20;
 /// The version of a place's encoding, its first number. This build writes it and reads only it.
 const PLACE_VERSION: u64 = 6;
-/// How long the evaluator may be silent while a whole line waits past where the store says it
-/// read, before it is taken as not advancing, in seconds. While it reads it writes at least once
-/// a second (`evaluator::IDLE`), and the time of its write is kept to the second, so a healthy
-/// evaluator is at most two seconds old by it; three leaves a second for a write that waits on
-/// SQLite's lock.
+/// How long the evaluator may be silent while it has lines left, its last write short of the end
+/// of the log or a whole line waiting past where the store says it read, before it is taken as
+/// not advancing, in seconds. While it reads it writes at least once a second (`evaluator::IDLE`),
+/// and the time of its write is kept to the second, so a healthy evaluator is at most two seconds
+/// old by it; three leaves a second for a write that waits on SQLite's lock.
 const LATE: i64 = 3;
 
 const AFTER: &str = "--after takes the place an answer of immunity matches printed in continue_after, whole and as printed; for a place this version cannot read, such as one an earlier version printed, run immunity matches without --after to start from the oldest match kept";
@@ -470,9 +470,12 @@ fn answered(
 /// Current only when a live watcher holds its lock, the evaluator that wrote last is the one its
 /// lock file names, it has read every whole line it listed since its start, and either no whole
 /// line waits past where the store says it read or it wrote within `LATE` seconds of now, either
-/// way. Else behind: no watcher; another evaluator wrote last, or this one has not caught up since
-/// its start; or it has been silent while a line waits, because a full check holds the store or
-/// because it stalled. Both `immunity matches` and `immunity status` judge the evaluator here.
+/// way. Else behind: no watcher; another evaluator wrote last, or this one has lines left and
+/// wrote within `LATE`, catching up; or it has been silent with lines left (it has not caught up,
+/// or a line waits), because a full check holds the store, because another writer holds the run
+/// lock, which is catching up for as long as a full check may take (`watcher::CHECK_LIMIT`), or
+/// because it stalled: at `LATE` when it had caught up, and when it had not, once the watcher
+/// itself would start another (`watcher::STALLED_AFTER` conclusions). Both `immunity matches` and `immunity status` judge the evaluator here.
 pub(crate) fn evaluator(
     tx: &Connection,
     home: &Path,
@@ -499,16 +502,37 @@ pub(crate) fn evaluator(
     let Some((id, caught_up, at)) = events::evaluator(tx)? else {
         return behind(Why::CatchingUp);
     };
-    if lock.evaluator() != Some(id) || !caught_up {
+    if lock.evaluator() != Some(id) {
         return behind(Why::CatchingUp);
     }
-    if waiting && (now - at).abs() > LATE {
-        return match crate::status::check_holds_store(tx, home)? {
-            true => behind(Why::StoreHeld),
-            false => behind(Why::NotAdvancing),
+    let silent = (now - at).abs();
+    if silent <= LATE || (caught_up && !waiting) {
+        return match caught_up {
+            true => Ok((State::Current, Why::Unspecified, None)),
+            false => behind(Why::CatchingUp),
         };
     }
-    Ok((State::Current, Why::Unspecified, None))
+    // Silent with lines left: the store is held, by a check or by another writer of Immunity
+    // Core, or it stalled. A wait for the run lock is the evaluator's own until it is longer than
+    // a full check may take (`evaluator::Evaluator::stalled`); past that it is a stall whoever
+    // holds the lock. A lock that cannot be looked at is not taken as held.
+    if crate::status::check_holds_store(tx, home)? {
+        return behind(Why::StoreHeld);
+    }
+    let within = u64::try_from(silent).is_ok_and(|s| s <= crate::watcher::CHECK_LIMIT.as_secs());
+    if within && crate::store::run_held(home).unwrap_or(false) {
+        return behind(Why::CatchingUp);
+    }
+    // Behind with nobody holding the store: it writes after each batch of the log, and a batch
+    // can take longer than `LATE` to judge on a loaded Mac. The watcher gives its evaluator
+    // `watcher::STALLED_AFTER` conclusions before it starts another, so until then it is catching
+    // up. One that had caught up and leaves a whole line waiting has a few lines to judge and is
+    // not advancing at `LATE`, as before.
+    let stalled = crate::watcher::EVENTS_EVERY * crate::watcher::STALLED_AFTER;
+    match !caught_up && u64::try_from(silent).is_ok_and(|s| s <= stalled.as_secs()) {
+        true => behind(Why::CatchingUp),
+        false => behind(Why::NotAdvancing),
+    }
 }
 
 /// What became of a match among the findings, and the findings it went to: what the evaluator
