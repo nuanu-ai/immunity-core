@@ -55,12 +55,6 @@ pub const NONE_FOUND_NOTE: &str = "no lockfile this version knows of was found i
 /// What this build has no reader for among lockfiles, in its own words: a kind, by name.
 pub const LOCKFILE_KIND: &str = "lockfile kind";
 
-/// What this build reads of a lockfile below the folders it opens: its kind, by name. The
-/// lockfile is there and was not opened.
-pub const DEEPER: &str = "lockfile below the folders read";
-/// What this build reads of a lockfile in a folder it sets aside, `vendor` or a hidden one: its
-/// kind, by name. The lockfile is there and was not opened.
-pub const SET_ASIDE: &str = "lockfile in a folder set aside";
 /// What this build reads of a lockfile with entries whose package cannot be told: its kind, by
 /// name. The lockfile was read, and those entries were left out.
 pub const NOT_TOLD: &str = "lockfile entries whose package cannot be told";
@@ -68,14 +62,14 @@ pub const NOT_TOLD: &str = "lockfile entries whose package cannot be told";
 /// followed, so it was not opened.
 pub const LINKED: &str = "lockfile that is a link";
 /// How a partial reading's reason begins a clause for what its lacks name (`Gap::lacks`): the
-/// kinds with no reader and the lockfiles not opened. The lacks decide what such a clause
-/// leaves unknown; the words are for a person.
+/// kinds with no reader and the lockfiles not opened, those that are links. The lacks decide
+/// what such a clause leaves unknown; the words are for a person.
 const NOT_SUPPORTED_SAID: &str = "not supported yet: ";
 const NOT_OPENED_SAID: &str = "not opened: ";
 
-/// Lockfiles are opened in the project's folder and in folders at most this deep below it.
-/// Below, the walk only looks for them by name, so that one it does not open is said and never
-/// taken as absent.
+/// The project's top folders are its own folder and those at most this deep below it, outside
+/// `vendor` and hidden folders. A lockfile is opened wherever the walk finds it, as OSV-Scanner
+/// and Trivy do; the top folders only bound where marks count (`ENVIRONMENT_MARK` and the rest).
 const MAX_DEPTH: usize = 4;
 /// A lockfile, or git's `packed-refs`, larger than this is not read: the cap this build has
 /// for a file read whole. A real one is far under it.
@@ -85,14 +79,14 @@ const CAP: u64 = crate::targets::CAP;
 /// packages, which the project's lockfile beside it declares, and a lockfile inside one is a
 /// published package's own, about how that package was built; `target` is build output, made
 /// from the project's own files. Every other hidden folder, and `vendor`, can hold code of the
-/// project's own with its own lockfile, a CI action or a vendored app: they are set aside,
-/// looked through for lockfiles that are then not opened (`SET_ASIDE`).
+/// project's own with its own lockfile, a CI action or a vendored app: they are entered, and
+/// lie outside the top folders (`MAX_DEPTH`).
 const NEVER_ENTERED: [&str; 3] = [".git", "node_modules", "target"];
-const SET_ASIDE_FOLDER: &str = "vendor";
-/// What marks a folder, or part of one, as holding nothing of the project's own. Marks only
-/// bound the look for names below `MAX_DEPTH` and in folders set aside: where lockfiles are
-/// opened, every one is opened whatever marks are there. What a marked folder holds is not the
-/// project's and is not looked at.
+const VENDOR_FOLDER: &str = "vendor";
+/// What marks a folder, or part of one, as holding nothing of the project's own. Marks count
+/// only outside the top folders, below `MAX_DEPTH` and in `vendor` and hidden folders: in the
+/// top folders every lockfile is opened whatever marks are there. Outside them, what a marked
+/// folder holds is not the project's and is not looked at.
 /// - `pyvenv.cfg` marks a Python virtual environment (PEP 405). People make one in place in a
 ///   project's folder, so only the subfolders of an environment's own layout, as `venv` makes
 ///   them on POSIX and on Windows, are not looked into; the folder's own files and its other
@@ -258,15 +252,11 @@ fn lockfile_kind(name: &str) -> Option<&'static str> {
         .or_else(|| PATTERNS.iter().find(in_pattern).map(|(.., kind)| *kind))
 }
 
-/// Where the walk found a lockfile.
+/// What the walk found a lockfile to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Where {
-    /// Where lockfiles are opened.
+    /// A file, opened wherever it is.
     Opened,
-    /// Below `MAX_DEPTH`.
-    Deeper,
-    /// In a folder set aside, at any depth.
-    SetAside,
     /// A symbolic link, anywhere: not followed, so not opened.
     Linked,
 }
@@ -373,10 +363,10 @@ fn cache_tag(name: &str, path: &Path) -> bool {
         && head == CACHE_SIGNATURE
 }
 
-/// Walks a checkout for lockfiles without opening them: those down to `MAX_DEPTH` are the ones
-/// opened, as they always were, and below it and in folders set aside they are looked for by
-/// name only, in every folder. Links are not followed. A folder a mark says is not the
-/// project's is not looked at by that look; where lockfiles are opened, marks change nothing.
+/// Walks a checkout for lockfiles without opening them, in every folder but those never
+/// entered: each one that is a file is opened later wherever it is. Links are not followed.
+/// Outside the top folders (`MAX_DEPTH`) a folder a mark says is not the project's is not
+/// looked at; in the top folders marks change nothing.
 pub fn walk(checkout: &Path) -> Walk {
     let mut out = Walk {
         lockfiles: Vec::new(),
@@ -385,15 +375,10 @@ pub fn walk(checkout: &Path) -> Walk {
         aside: Vec::new(),
         unread: Vec::new(),
     };
-    // Each folder with where it is and whether a mark above it says it is not the project's.
-    let mut stack = vec![(
-        String::new(),
-        checkout.to_path_buf(),
-        0,
-        Where::Opened,
-        false,
-    )];
-    while let Some((rel, dir, depth, at, not_own)) = stack.pop() {
+    // Each folder with whether it is one of the top folders and whether a mark above it says it
+    // is not the project's.
+    let mut stack = vec![(String::new(), checkout.to_path_buf(), 0, true, false)];
+    while let Some((rel, dir, depth, top, not_own)) = stack.pop() {
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) => {
@@ -429,18 +414,11 @@ pub fn walk(checkout: &Path) -> Walk {
             let (kind, link) = (lockfile_kind(&name), file_type.is_symlink());
             let no_reader = kind.is_some_and(|kind| reader_of(kind).is_none());
             if file_type.is_file() || no_reader {
-                files.extend(kind.map(|kind| {
-                    let stamp = if at == Where::Opened {
-                        entry.metadata().ok().map(|m| Stamp::of(&m))
-                    } else {
-                        None
-                    };
-                    Lockfile {
-                        rel: format!("{rel}{name}"),
-                        kind,
-                        at,
-                        stamp,
-                    }
+                files.extend(kind.map(|kind| Lockfile {
+                    rel: format!("{rel}{name}"),
+                    kind,
+                    at: Where::Opened,
+                    stamp: entry.metadata().ok().map(|m| Stamp::of(&m)),
                 }));
                 continue;
             }
@@ -478,8 +456,8 @@ pub fn walk(checkout: &Path) -> Walk {
                 out.listed.get_or_insert_with(|| rel.clone());
             }
         }
-        // The look for names does not look at what a mark says is not the project's.
-        if at != Where::Opened && whole {
+        // Outside the top folders, what a mark says is not the project's is not looked at.
+        if !top && whole {
             out.aside.push(rel);
             continue;
         }
@@ -490,13 +468,7 @@ pub fn walk(checkout: &Path) -> Walk {
         }
         out.lockfiles.extend(files);
         for (name, path) in folders {
-            let next = match at {
-                Where::Opened if name.starts_with('.') || name == SET_ASIDE_FOLDER => {
-                    Where::SetAside
-                }
-                Where::Opened if depth == MAX_DEPTH => Where::Deeper,
-                other => other,
-            };
+            let next = top && depth < MAX_DEPTH && !name.starts_with('.') && name != VENDOR_FOLDER;
             let not_own = whole || (environment && ENVIRONMENT_LAYOUT.contains(&name.as_str()));
             stack.push((format!("{rel}{name}/"), path, depth + 1, next, not_own));
         }
@@ -508,7 +480,7 @@ pub fn walk(checkout: &Path) -> Walk {
 
 /// What one walk of a checkout gives the indicators reader to look for strings in: the
 /// lockfiles of the kinds read here that are opened as text and those found and not opened,
-/// relative to the checkout, and what the walk did not read (`Walk`) in the words of that
+/// links, relative to the checkout, and what the walk did not read (`Walk`) in the words of that
 /// reader, each unit by its path relative to the home folder.
 pub struct Texts {
     pub opened: Vec<String>,
@@ -517,7 +489,7 @@ pub struct Texts {
 }
 
 /// Whether the file at `rel` in a checkout is one the walk of `read_as_text` looks for: a
-/// lockfile, by its name in any case. Where it lies decides only whether it is opened.
+/// lockfile, by its name in any case.
 pub fn looked_for_as_text(rel: &str) -> bool {
     lockfile_kind(rel.rsplit('/').next().unwrap_or(rel)).is_some()
 }
@@ -564,12 +536,11 @@ pub struct Opened {
     prefix: String,
     lockfiles: Vec<Lockfile>,
     look: Look,
-    /// Each lockfile the walk found, in the walk's order: `None` for one not opened where it
-    /// is.
+    /// Each lockfile the walk found, in the walk's order: `None` for one not opened, a link.
     taken: Vec<Option<Taken>>,
 }
 
-/// A lockfile where lockfiles are opened: its own size, and for a kind with a reader the text
+/// A lockfile that is opened: its own size, and for a kind with a reader the text
 /// it was read as with the SHA-256 of its bytes, or the error number and why it could not be
 /// read.
 struct Taken {
@@ -594,7 +565,7 @@ pub fn take_walk(checkout: &Checkout, walked: &Walk) -> Option<Opened> {
     take_within(checkout, walked, CAP)
 }
 
-/// Takes one lockfile where lockfiles are opened. Its size is as seen by the walk, 0 when
+/// Takes one lockfile that is opened. Its size is as seen by the walk, 0 when
 /// unavailable. A file that has changed since discovery is unread in this walk.
 fn take(path: &Path, readable: bool, stamp: Option<Stamp>, cap: u64) -> Taken {
     let size = stamp.map_or(0, |m| m.size);
@@ -651,7 +622,7 @@ fn take_within(checkout: &Checkout, walked: &Walk, cap: u64) -> Option<Opened> {
 }
 
 impl Opened {
-    /// Every lockfile found where lockfiles are opened, of any kind, with its size: the raw
+    /// Every lockfile found that is opened, of any kind, with its size: the raw
     /// input of the reading, which is the manifest of where they are.
     pub fn lockfiles(&self) -> Vec<(String, u64)> {
         (self.lockfiles.iter().zip(&self.taken))
@@ -664,7 +635,7 @@ impl Opened {
     /// The files a full reading of the checkout opens, each by its path as the reading names
     /// it, with the SHA-256 of the bytes its reader got. `None` when the reading cannot
     /// be full whatever those files hold: the walk did not read all it looked at, or a lockfile
-    /// it found is not opened where it is, has no reader, or could not be read as text.
+    /// it found is a link, has no reader, or could not be read as text.
     pub fn files(&self) -> Option<Vec<crate::unchanged::File>> {
         if self.look.cause().is_some() {
             return None;
@@ -698,9 +669,9 @@ fn read_taken(
     // Kinds and versions with no reader, with the lockfiles of each.
     let mut not_supported: BTreeMap<String, Vec<Unit>> = BTreeMap::new();
     let mut not_told_kinds: BTreeSet<&str> = BTreeSet::new();
-    // Lockfiles of a kind read here that were not opened, by where, and their kinds.
-    let mut not_opened: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
-    let mut lacks: BTreeSet<(&'static str, &str)> = BTreeSet::new();
+    // Lockfiles of a kind read here that are links, so not opened, and their kinds.
+    let mut linked: Vec<String> = Vec::new();
+    let mut linked_kinds: BTreeSet<&str> = BTreeSet::new();
     // (ecosystem, name with its source) -> where it was first read, and version -> where
     // that version was first read.
     let mut deps: BTreeMap<(&str, String), Found> = BTreeMap::new();
@@ -709,18 +680,12 @@ fn read_taken(
     for (file, taken) in lockfiles.iter().zip(taken) {
         let source = format!("{prefix}{}", file.rel);
         let (name, unit) = (file.kind, Unit::whole(&source));
-        // A kind with no reader is that wherever it is; one read here is not opened where the
-        // walk does not open lockfiles, or when it is a link, and is named as such.
-        let unopened = match file.at {
-            Where::Opened => None,
-            Where::Deeper => Some(DEEPER),
-            Where::SetAside => Some(SET_ASIDE),
-            Where::Linked => Some(LINKED),
-        };
-        if let Some(what) = unopened {
+        // A kind with no reader is that wherever it is; one read here is not opened when it is
+        // a link, and is named as such.
+        if file.at == Where::Linked {
             if reader_of(name).is_some() {
-                not_opened.entry(what).or_default().push(source);
-                lacks.insert((what, name));
+                linked.push(source);
+                linked_kinds.insert(name);
             } else {
                 no_reader(name.to_string(), unit);
             }
@@ -804,30 +769,29 @@ fn read_taken(
         }
     }
 
-    // Kinds with no reader and lockfiles not opened where they are are said together, each with
-    // its lack by name, so that what it leaves unknown is decided from the lacks (`partial_for`).
+    // Kinds with no reader and lockfiles that are links are said together, each with its lack
+    // by name, so that what it leaves unknown is decided from the lacks (`partial_for`).
     if !not_supported.is_empty() {
         let names: Vec<&str> = not_supported.keys().map(String::as_str).collect();
         let why = format!("{NOT_SUPPORTED_SAID}{}", names.join(", "));
         let units = not_supported.values().flatten().cloned();
         look.short_of(units, Cause::NoReader, why);
     }
-    for (what, paths) in &not_opened {
-        let place = match *what {
-            DEEPER => format!("deeper than {MAX_DEPTH} folders"),
-            LINKED if paths.len() == 1 => "that is a link".to_string(),
-            LINKED => "that are links".to_string(),
-            _ => "in vendor or hidden folders".to_string(),
+    if !linked.is_empty() {
+        let place = if linked.len() == 1 {
+            "that is a link"
+        } else {
+            "that are links"
         };
-        let n = counted(paths.len(), "lockfile", "lockfiles");
-        let why = format!("{NOT_OPENED_SAID}{n} {place}: {}", some_of(paths));
-        look.short_of(paths.iter().map(Unit::whole), Cause::NoReader, why);
+        let n = counted(linked.len(), "lockfile", "lockfiles");
+        let why = format!("{NOT_OPENED_SAID}{n} {place}: {}", some_of(&linked));
+        look.short_of(linked.iter().map(Unit::whole), Cause::NoReader, why);
     }
     for name in not_supported.keys() {
         look.lack(Lack::new(LOCKFILE_KIND, Some(name)));
     }
-    for (what, name) in lacks {
-        look.lack(Lack::new(what, Some(name)));
+    for name in linked_kinds {
+        look.lack(Lack::new(LINKED, Some(name)));
     }
     for name in not_told_kinds {
         look.lack(Lack::new(NOT_TOLD, Some(name)));

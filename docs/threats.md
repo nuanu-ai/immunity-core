@@ -120,7 +120,7 @@ A project's lockfile reading is partial when:
 - a package's name or version cannot be established, including every bundled dependency in `pnpm-lock.yaml` (which writes no version for one);
 - a lockfile has an unsupported version (treated as a kind with no reader and named as such);
 - a `Cargo.lock` is not valid TOML, or holds a crate whose name or version is missing or not a string (no crate from it is reported);
-- a lockfile is found and not opened: deeper than 4 folders, in `vendor` or a hidden folder, a symbolic link, or a lockfile kind with no reader (from a list taken from OSV-Scanner).
+- a lockfile is found and not opened: a symbolic link, or a lockfile kind with no reader (from a list taken from OSV-Scanner). A regular file of a kind with a reader is opened at any depth, in `vendor` and in hidden folders too, as OSV-Scanner and Trivy do.
 
 Each unopened lockfile writes a `coverage_lack` row naming its kind, so the affected ecosystem is decided from that row and never from reason text. It leaves only its own ecosystem unknown; a kind with no OSV ecosystem, such as `flake.lock`, leaves none. A lockfile whose filename is on no list is not found.
 

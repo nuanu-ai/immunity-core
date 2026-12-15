@@ -5694,26 +5694,14 @@ fn a_match_under_a_folder_that_became_a_link_stays_with_or_without_a_folder_besi
 }
 
 #[test]
-fn a_match_in_a_lockfile_below_the_folders_opened_stays_while_it_is_there() {
-    // A project read alone, five folders inside another; its `.git` goes, and the outer
-    // project's walk finds the lockfile by name below the folders it opens.
+fn a_match_is_found_in_a_lockfile_below_four_folders_and_the_matching_is_full() {
+    // Nothing held a match before: it is found by looking in the text of a lockfile five
+    // folders down, which is opened like any other.
     let e = Estate::new("match-deep");
-    e.checkout("dev/shop");
-    let inner = e.checkout("dev/shop/a/b/c/d/e");
-    put(
-        &inner.join("package-lock.json"),
+    shop_match(
+        &e,
+        "a/b/c/d/e/package-lock.json",
         &naming("a.sample.invalid"),
-    );
-    e.list(LIST_AB);
-    e.run_in(&inner);
-    std::fs::remove_dir_all(inner.join(".git")).unwrap();
-    e.full();
-    assert_eq!(
-        indicator_matches(&e),
-        [matched(
-            "dev/shop/a/b/c/d/e/package-lock.json",
-            "a.sample.invalid"
-        )]
     );
 }
 
