@@ -473,9 +473,10 @@ fn answered(
 /// way. Else behind: no watcher; another evaluator wrote last, or this one has lines left and
 /// wrote within `LATE`, catching up; or it has been silent with lines left (it has not caught up,
 /// or a line waits), because a full check holds the store, because another writer holds the run
-/// lock, which is catching up for as long as a full check may take (`watcher::CHECK_LIMIT`), or
+/// lock, which is catching up for as long as a watcher's own pass may take (`watcher::STALLED`), or
 /// because it stalled: at `LATE` when it had caught up, and when it had not, once the watcher
-/// itself would start another (`watcher::STALLED_AFTER` conclusions). Both `immunity matches` and `immunity status` judge the evaluator here.
+/// itself takes its evaluator as stalled (`watcher::STALLED_AFTER` conclusions). Both
+/// `immunity matches` and `immunity status` judge the evaluator here.
 pub(crate) fn evaluator(
     tx: &Connection,
     home: &Path,
@@ -513,19 +514,20 @@ pub(crate) fn evaluator(
         };
     }
     // Silent with lines left: the store is held, by a check or by another writer of Immunity
-    // Core, or it stalled. A wait for the run lock is the evaluator's own until it is longer than
-    // a full check may take (`evaluator::Evaluator::stalled`); past that it is a stall whoever
-    // holds the lock. A lock that cannot be looked at is not taken as held.
+    // Core, or it stalled. A check says that it holds the store; any other writer is the watcher's
+    // own reading or a command, and none of those holds the run lock longer than a watcher's pass
+    // may take (`watcher::STALLED`), so past that it is a stall whoever holds the lock. A lock
+    // that cannot be looked at is not taken as held.
     if crate::status::check_holds_store(tx, home)? {
         return behind(Why::StoreHeld);
     }
-    let within = u64::try_from(silent).is_ok_and(|s| s <= crate::watcher::CHECK_LIMIT.as_secs());
+    let within = u64::try_from(silent).is_ok_and(|s| s <= crate::watcher::STALLED.as_secs());
     if within && crate::store::run_held(home).unwrap_or(false) {
         return behind(Why::CatchingUp);
     }
     // Behind with nobody holding the store: it writes after each batch of the log, and a batch
     // can take longer than `LATE` to judge on a loaded Mac. The watcher gives its evaluator
-    // `watcher::STALLED_AFTER` conclusions before it starts another, so until then it is catching
+    // `watcher::STALLED_AFTER` conclusions before it takes it as stalled, so until then it is catching
     // up. One that had caught up and leaves a whole line waiting has a few lines to judge and is
     // not advancing at `LATE`, as before.
     let stalled = crate::watcher::EVENTS_EVERY * crate::watcher::STALLED_AFTER;

@@ -22,7 +22,7 @@ pub const CHECK_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// freshness of the reading among them, goes by this period.
 pub const EVENTS_EVERY: Duration = Duration::from_secs(10);
 /// How many conclusions the watcher lets its evaluator go without advancing before it takes it
-/// as stalled and starts another (`evaluator::Evaluator::stalled`). What a command says of a
+/// as stalled and records it (`evaluator::Evaluator::stalled`). What a command says of a
 /// silent evaluator goes by the same count, so that it calls none stalled that the watcher would
 /// let work.
 pub const STALLED_AFTER: u32 = 3;
