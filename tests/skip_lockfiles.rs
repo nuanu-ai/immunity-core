@@ -786,10 +786,10 @@ fn a_project_is_read_again_when_a_file_its_reading_opens_changes_appears_or_goes
             &["0.0.1", "1.3.0"],
         ),
         (
-            "a lockfile appeared below the folders opened",
+            "a lockfile appeared below four folders",
             "npm",
             |e| e.put("npm/a/b/c/d/e/package-lock.json", &npm_lock("1.3.0")),
-            &["0.0.1", "1.3.0"],
+            &["1.3.0"],
         ),
         (
             "a lockfile with no reader appeared",

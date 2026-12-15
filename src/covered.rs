@@ -1858,18 +1858,6 @@ fn plain_lack(what: &str, name: Option<&str>) -> String {
     let plain = match what {
         indicators::NO_MATCHER | indicators::NOT_AGAINST => "some kinds of indicator in your list",
         servers::PACKAGE_MANAGER => return format!("{} packages", name.unwrap_or("other")),
-        crate::lockfiles::DEEPER => {
-            return format!(
-                "{} deeper than four folders in a project",
-                name.unwrap_or("lockfiles")
-            );
-        }
-        crate::lockfiles::SET_ASIDE => {
-            return format!(
-                "{} in vendor or hidden folders",
-                name.unwrap_or("lockfiles")
-            );
-        }
         crate::lockfiles::LINKED => {
             return format!("{} that is a link", name.unwrap_or("a lockfile"));
         }

@@ -16281,12 +16281,13 @@ fn indicators_reuses_the_lockfile_walk_and_matches_an_ungated_run() {
         let w = Watch::new(tag);
         checkout(w.home(), "dev/shop");
         lock_from(&w, url);
-        // A deeper lockfile exercises the `not_opened` branch of `texts_from_walk`.
-        put(
+        // A lockfile that is a link exercises the `not_opened` branch of `texts_from_walk`.
+        let real = put(
             w.home(),
-            "dev/shop/a/b/c/d/e/package-lock.json",
+            "dev/shop/web/real.json",
             r#"{"lockfileVersion": 3, "packages": {}}"#,
         );
+        std::os::unix::fs::symlink(&real, real.with_file_name("package-lock.json")).unwrap();
         std::fs::write(w.store().with_file_name("indicators.json"), indicators).unwrap();
         let brew = put(w.home(), "empty-brew.json", r#"{"formulae":[],"casks":[]}"#);
         let curl = script(&w.home().join("quick-curl"), "exit 6");

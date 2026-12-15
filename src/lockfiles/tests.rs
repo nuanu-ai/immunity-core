@@ -1,7 +1,6 @@
 use super::{
-    CACHE_SIGNATURE, Checkout, DEEPER, FORMATS, HAS_LOCKFILE, LINKED, LOCKFILE_KIND, NOT_TOLD,
-    SET_ASIDE, ecosystem_of, has_reader, lockfile_kind, partial_for, read, read_as_text,
-    read_within,
+    CACHE_SIGNATURE, Checkout, FORMATS, HAS_LOCKFILE, LINKED, LOCKFILE_KIND, NOT_TOLD,
+    ecosystem_of, has_reader, lockfile_kind, partial_for, read, read_as_text, read_within,
 };
 
 fn file_name(path: &str) -> &str {
@@ -839,65 +838,82 @@ pub(super) fn unknown_for(o: &super::Outcome) -> [bool; 2] {
 }
 
 #[test]
-fn a_lockfile_the_walk_does_not_open_makes_the_reading_partial_for_its_ecosystem_by_its_kind() {
-    // No false calm. A lockfile below the folders the reader opens, or in `vendor` or a
-    // hidden folder, is named by its kind in a lack of its own, and leaves its ecosystem
-    // unknown: never a reading in full beside a `Cargo.lock` at the root.
-    for (tag, path, what, eco) in [
+fn a_lockfile_below_four_folders_in_vendor_or_in_a_hidden_folder_is_read_and_the_reading_is_full() {
+    // As OSV-Scanner and Trivy treat a folder: every lockfile under the project is opened,
+    // wherever it is. Its packages are said with its path, it is in the copy of what was read,
+    // and the reading is full, so it can say "not affected, known" and let go of what is gone.
+    for (tag, root, path, text) in [
         (
             "deep",
+            ("Cargo.lock", CARGO),
             "apps/web/client/ui/desk/package-lock.json",
-            DEEPER,
-            [true, false],
+            NPM,
         ),
         (
             "vendor",
+            ("Cargo.lock", CARGO),
             "vendor/app/package-lock.json",
-            SET_ASIDE,
-            [true, false],
+            NPM,
         ),
         (
             "hidden",
+            ("Cargo.lock", CARGO),
             ".github/actions/deploy/package-lock.json",
-            SET_ASIDE,
-            [true, false],
+            NPM,
         ),
         (
             "deep-cargo",
+            ("package-lock.json", NPM),
             "a/b/c/d/tool/Cargo.lock",
-            DEEPER,
-            [false, true],
+            CARGO,
         ),
         (
             "vendor-deep",
+            ("Cargo.lock", CARGO),
             "vendor/a/b/c/d/e/pnpm-lock.yaml",
-            SET_ASIDE,
-            [true, false],
+            PNPM_9,
         ),
     ] {
-        let dir = Dir::new(tag, &[("Cargo.lock", CARGO), (path, NPM)]);
+        let dir = Dir::new(tag, &[root, (path, text)]);
         let (o, said) = dir.read();
-        assert!(!said.iter().any(|s| s.contains("npm/")), "{tag}: {said:?}");
-        assert_eq!(o.completeness, "partial", "{tag}");
-        assert_eq!(o.gap.cause, Some(Cause::NoReader), "{tag}");
-        let kind = file_name(path);
-        assert_eq!(lacks(&o), [format!("{what} {kind}")], "{tag}");
-        assert!(
-            o.reason
-                .as_deref()
-                .unwrap()
-                .contains(&format!("dev/shop/{path}")),
-            "{tag}"
-        );
-        assert_eq!(unknown_for(&o), eco, "{tag}");
-        // Not opened, so neither in the copy of what was read nor read as text.
-        assert_eq!(listed(&dir.checkout()).len(), 1, "{tag}");
+        let at = format!("|dev/shop/{path}");
+        assert!(said.iter().any(|s| s.contains(&at)), "{tag}: {said:?}");
         assert_eq!(
-            read_as_text(&dir.checkout()).opened,
-            ["Cargo.lock"],
+            (o.completeness, o.reason.as_deref()),
+            ("full", None),
             "{tag}"
         );
+        assert!(o.gap.lacks.is_empty(), "{tag}");
+        let listed = listed(&dir.checkout());
+        let deep = format!("dev/shop/{path}");
+        assert!(listed.iter().any(|(p, _)| *p == deep), "{tag}: {listed:?}");
     }
+}
+
+#[test]
+fn the_indicators_reader_looks_in_the_text_of_a_lockfile_below_four_folders_in_vendor_or_hidden() {
+    // A string on the indicator list in a deep lockfile is looked for as in any other: the
+    // lockfile is given to the indicators reader to open, and none is found and not opened.
+    let dir = Dir::new(
+        "deep-text",
+        &[
+            ("Cargo.lock", CARGO),
+            ("apps/web/client/ui/desk/package-lock.json", NPM),
+            ("vendor/app/yarn.lock", YARN),
+            (".github/actions/deploy/package-lock.json", NPM),
+        ],
+    );
+    let texts = read_as_text(&dir.checkout());
+    assert_eq!(
+        texts.opened,
+        [
+            ".github/actions/deploy/package-lock.json",
+            "Cargo.lock",
+            "apps/web/client/ui/desk/package-lock.json",
+            "vendor/app/yarn.lock",
+        ]
+    );
+    assert!(texts.not_opened.is_empty(), "{:?}", texts.not_opened);
 }
 
 #[test]
@@ -989,10 +1005,10 @@ fn a_folder_of_installed_copies_build_output_an_environment_or_a_cache_holds_no_
             (".cache/x/package-lock.json", NPM),
         ],
     );
-    assert_eq!(
-        lacks(&dir.read().0),
-        [format!("{SET_ASIDE} package-lock.json")]
-    );
+    let (o, said) = dir.read();
+    assert_eq!((o.completeness, o.reason.as_deref()), ("full", None));
+    let at = "|dev/shop/.cache/x/package-lock.json#";
+    assert!(said.iter().any(|s| s.contains(at)), "{said:?}");
     // A project's own folder holding such a file is still the project's.
     let dir = Dir::new(
         "marked-root",
@@ -1041,9 +1057,11 @@ fn a_mark_never_changes_which_lockfiles_are_opened() {
 }
 
 #[test]
-fn a_lockfile_beside_an_environment_made_in_place_is_still_looked_for() {
-    // People make a Python environment in a project's own folder: only the environment's
-    // own folders are not looked into, so a lockfile deep beside them is told.
+fn a_lockfile_below_four_folders_in_an_environment_s_own_folders_is_not_read_and_one_beside_them_is()
+ {
+    // People make a Python environment in a project's own folder: only the environment's own
+    // folders below the top four are not looked into, so a lockfile deep in them is not the
+    // project's and leaves the reading full, and one deep beside them is read.
     let dir = Dir::new(
         "venv-in-place",
         &[
@@ -1058,12 +1076,15 @@ fn a_lockfile_beside_an_environment_made_in_place_is_still_looked_for() {
         ],
     );
     let (o, _) = dir.read();
-    assert_eq!(lacks(&o), [format!("{DEEPER} package-lock.json")]);
-    assert!(
-        o.reason
-            .as_deref()
-            .unwrap()
-            .ends_with(": dev/shop/svc/web/client/ui/desk/package-lock.json")
+    assert_eq!((o.completeness, o.reason.as_deref()), ("full", None));
+    let listed = listed(&dir.checkout());
+    let read: Vec<&str> = listed.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(
+        read,
+        [
+            "dev/shop/Cargo.lock",
+            "dev/shop/svc/web/client/ui/desk/package-lock.json"
+        ]
     );
 }
 
