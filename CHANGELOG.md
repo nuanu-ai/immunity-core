@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Changed
+
+- The program outside Immunity Core that gives verdicts is now called the responder: texts, pages and the contract's comments say "the responder" where they said "the response layer". The findings its `suspicious` verdicts raise have the kind title "Responder" where it was "Response layer", and the kind "verdict of the responder" where it was "verdict of the response layer". A program that matched on either value has to match the new one.
+
 ## 0.4.8 (2026-12-15)
 
 `main` at `8662c373`. Contract 1.61.1, store format 14.
@@ -17,10 +21,6 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 - A project is looked through for lockfiles in every folder, however many it has. Before, the look below 4 folders, in `vendor` and in hidden folders stopped after 5,000 folders of one project, and such a project was read in part: no record was "not affected, known for certain" for it, and what an earlier check had read in it stayed as it was, a fixed lockfile included. A check of a Mac with very large projects takes longer for it: on the test stand, 280 projects with 2.8 million folders, about 3 minutes where it took a minute and a half.
 - `immunity status` and `immunity run` answer faster on a large store, with the same answer as before: the latest reading of each project's lockfiles and of each machine is found in one step for each, where every reading of every check was gone through, and a check that stopped without finishing is read once where it was read twice. On an invented store of 1.1 GB a warm `immunity status` takes 0.2 s where it took 1.0 s.
 - A "not affected, known for certain" answer about a project holds only while the reading of its lockfiles is fresh when the answer is given, within 2 hours. Before, the age of that reading was judged only when a check compared, so when checks stopped the answer stayed known for as long as the vulnerability data was current. Once the reading is older, `immunity vulnerability`, `immunity vulnerabilities` and `immunity status` answer `unknown` for the project in place of `not_affected`, count it in `projects_not_read` and not in `not_affected_known` or `projects_compared`, and `immunity vulnerabilities` lists it under `unread` with the reading's time. An `affected` answer stays.
-
-### Changed
-
-- The program outside Immunity Core that gives verdicts is now called the responder: texts, pages and the contract's comments say "the responder" where they said "the response layer". The findings its `suspicious` verdicts raise have the kind title "Responder" where it was "Response layer", and the kind "verdict of the responder" where it was "verdict of the response layer". A program that matched on either value has to match the new one.
 
 ## 0.4.7 (2026-12-13)
 
