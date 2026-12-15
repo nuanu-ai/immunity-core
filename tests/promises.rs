@@ -15574,7 +15574,88 @@ fn a_gathered_homebrew_observation_keeps_its_gather_time_not_start_or_commit() {
         "store must not reflect an edit made after the gather"
     );
     let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
-    assert_eq!(counts, "agent-folders gather=3\nbrew gather=1\n");
+    assert_eq!(
+        counts,
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\n"
+    );
+}
+
+// The test gate is an argument of debug builds only.
+#[cfg(debug_assertions)]
+#[test]
+fn a_full_check_reads_installed_software_before_the_store_and_applies_it_as_observed_when_gathered()
+{
+    let w = Watch::new("gather-software");
+    // Sleep across a second boundary during feed download so `T_gather > T_start`.
+    let slow_curl = script(&w.home().join("slow-curl"), "sleep 1.2\nexit 6");
+    let absent = w.home().join("absent");
+    let brew = put(w.home(), "empty-brew.json", r#"{"formulae":[],"casks":[]}"#);
+    put(
+        &w.sys,
+        "opt/homebrew/Cellar/tool/1.0/bin/tool",
+        "#!/bin/sh\n",
+    );
+    let gate = w.home().join("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let _open = OpenOnDrop(gate.clone());
+
+    let child = immunity_run_curl(w.home(), &w.store(), &slow_curl)
+        .arg("--brew-input")
+        .arg(&brew)
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--tailscale")
+        .arg(&absent)
+        .arg("--system-root")
+        .arg(&w.sys)
+        .arg("--test-gate")
+        .arg(format!("after-gather={}", gate.display()))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_gate(&gate, "after-gather");
+    // A keg installed after the gather, in a later second: the check applies what it gathered,
+    // as observed when the gather began, and reads no software again under the lock.
+    common::next_second();
+    put(
+        &w.sys,
+        "opt/homebrew/Cellar/other/2.0/bin/other",
+        "#!/bin/sh\n",
+    );
+    std::fs::write(gate.join("go"), "").unwrap();
+
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let one = |sql: &str| -> i64 { rows(&w.store(), sql)[0].parse().unwrap() };
+    let started = one("SELECT MAX(at) FROM journal WHERE entry = 'run_started'");
+    let finished = one("SELECT MAX(at) FROM journal WHERE entry = 'run_finished'");
+    let observed = one("SELECT observed_at FROM coverage
+         WHERE reader = 'integrity' AND kind = 'Homebrew kegs' ORDER BY id DESC LIMIT 1");
+    assert!(
+        started < observed && observed < finished,
+        "expected started ({started}) < kegs observed_at ({observed}) < finished ({finished})"
+    );
+    assert_eq!(
+        rows(
+            &w.store(),
+            "SELECT subject, observed_at FROM assertion
+             WHERE layer = 'live' AND reader = 'integrity' AND kind = 'Homebrew kegs'
+               AND predicate = 'has_digest'"
+        ),
+        [format!(
+            "file:machine:mac//opt/homebrew/Cellar/tool/1.0|{observed}"
+        )]
+    );
+    let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
+    assert_eq!(
+        counts,
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\n"
+    );
 }
 
 // The test gate is an argument of debug builds only.
@@ -15751,7 +15832,7 @@ fn a_full_check_does_not_hold_the_store_while_walking_for_lockfiles_and_writes_t
     // Gathered once, with no walk under the lock.
     assert_eq!(
         counts,
-        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=1\n"
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\nlockfiles gather=1\n"
     );
 
     // Compare against an ungated check on the same project.
@@ -15858,7 +15939,7 @@ fn a_checkout_that_appears_after_the_gather_is_read_in_the_same_check() {
     // `dev/first` was gathered; `dev/second` appeared after the gather and walked once under lock.
     assert_eq!(
         counts,
-        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=1\nlockfiles under_lock=1\n"
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\nlockfiles gather=1\nlockfiles under_lock=1\n"
     );
 
     let deps = rows(
@@ -15941,7 +16022,7 @@ fn a_gathered_walk_for_a_checkout_removed_before_the_apply_writes_nothing_for_it
     let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
     assert_eq!(
         counts,
-        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=2\n"
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\nlockfiles gather=2\n"
     );
 
     assert!(
@@ -16021,7 +16102,7 @@ fn a_dependency_that_moves_after_lockfile_discovery_is_never_answered_as_fixed()
     assert_eq!(during["packages"][0]["answer"], "affected", "{during:#}");
     assert_eq!(
         std::fs::read_to_string(gate.join("counts")).unwrap(),
-        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=1\n"
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\nlockfiles gather=1\n"
     );
 
     w.run();
@@ -16110,7 +16191,7 @@ fn a_held_lockfile_absent_at_the_gather_and_back_before_the_apply_is_read_in_ful
     // Gathered walk missed the held lockfile, so `read_lockfiles` walked it once under the lock.
     assert_eq!(
         counts,
-        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=1\nlockfiles under_lock=1\n"
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\nlockfiles gather=1\nlockfiles under_lock=1\n"
     );
 
     // Compare against an ungated check on the same project (where the lockfile stayed in place).
@@ -16242,7 +16323,7 @@ fn a_held_lockfile_absent_at_the_gather_and_still_absent_is_retracted() {
     // the gathered walk did not list, so the reader drops the gathered walk and walks under lock.
     assert_eq!(
         counts,
-        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=1\nlockfiles under_lock=1\n"
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\nlockfiles gather=1\nlockfiles under_lock=1\n"
     );
 
     let latest_cov = rows(
@@ -16329,7 +16410,7 @@ fn indicators_reuses_the_lockfile_walk_and_matches_an_ungated_run() {
     let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
     assert_eq!(
         counts,
-        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=1\n"
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\nlockfiles gather=1\n"
     );
 
     let (u, u_brew, u_curl) = setup(
@@ -16419,7 +16500,7 @@ fn indicators_reuses_the_lockfile_walk_and_matches_an_ungated_run() {
     let counts2 = std::fs::read_to_string(gate2.join("counts")).unwrap();
     assert_eq!(
         counts2,
-        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=1\n"
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\nlockfiles gather=1\n"
     );
     assert!(
         ind_facts(&w2.store()).is_empty(),
@@ -16512,7 +16593,7 @@ fn a_gathered_lockfiles_reading_keeps_its_gather_time_not_start_or_commit() {
     // Gathered once, with no walk under the lock.
     assert_eq!(
         counts,
-        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=1\n"
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\nlockfiles gather=1\n"
     );
 }
 
@@ -16541,7 +16622,7 @@ fn a_held_agent_checkout_below_a_hidden_folder_is_walked_by_the_gather_and_not_u
         .arg(format!("never={}", gate.display())));
     assert_eq!(
         std::fs::read_to_string(gate.join("counts")).unwrap(),
-        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=1\n"
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\nlockfiles gather=1\n"
     );
     assert_eq!(
         rows(
@@ -16563,7 +16644,7 @@ fn a_held_agent_checkout_below_a_hidden_folder_is_walked_by_the_gather_and_not_u
         .arg(format!("never={}", gate_rel.display())));
     assert_eq!(
         std::fs::read_to_string(gate_rel.join("counts")).unwrap(),
-        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=1\n"
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\nlockfiles gather=1\n"
     );
     assert_eq!(
         rows(
@@ -16600,7 +16681,7 @@ fn a_first_check_walks_an_agent_checkout_below_a_hidden_folder_in_the_gather_and
         .arg(format!("never={}", gate.display())));
     assert_eq!(
         std::fs::read_to_string(gate.join("counts")).unwrap(),
-        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=1\n"
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\nlockfiles gather=1\n"
     );
 
     ok(&mut a.cmd_for(&ungated_store));
@@ -16734,7 +16815,7 @@ fn a_full_check_on_a_new_store_reads_agent_sessions_before_the_store_and_not_fro
     let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
     assert_eq!(
         counts,
-        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=2\n"
+        "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\nlockfiles gather=2\n"
     );
 
     let mut expected_cursors: Vec<String> = [&claude1, &claude2, &codex]
@@ -16865,7 +16946,7 @@ fn session_changes_after_the_gather_are_found_in_the_same_check_and_match_a_fres
     let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
     assert_eq!(
         counts,
-        "agent-folders gather=3\nagent-folders under_lock=2\nbrew gather=1\nlockfiles gather=3\nlockfiles under_lock=3\n"
+        "agent-folders gather=3\nagent-folders under_lock=2\nbrew gather=1\nintegrity gather=1\nlockfiles gather=3\nlockfiles under_lock=3\n"
     );
 
     let mut expected_checkouts = vec![
@@ -17016,11 +17097,12 @@ fn a_check_whose_gather_cannot_read_the_store_leaves_the_same_store_as_an_ordina
     );
     // The gather could not read the store, so it walked only the sessions' checkouts (`app1`,
     // `app2`) and read `s1` from no cursors; under the lock `s1` used the gathered cursor and
-    // `app-held` was recovered from the store and walked once.
+    // `app-held` was recovered from the store and walked once. Installed software, which the
+    // gather reads only with what the store held, was read under the lock.
     let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
     assert_eq!(
         counts,
-        "agent-folders gather=3\nbrew gather=1\nlockfiles gather=2\nlockfiles under_lock=1\n"
+        "agent-folders gather=3\nbrew gather=1\nintegrity under_lock=1\nlockfiles gather=2\nlockfiles under_lock=1\n"
     );
 
     ok(immunity_run(&a.home, &ungated_store)
@@ -17080,7 +17162,7 @@ fn only_confirmed_agent_checkouts_get_lockfile_coverage_and_a_narrowed_check_sti
         let counts = std::fs::read_to_string(gate.join("counts")).unwrap();
         assert_eq!(
             counts,
-            "agent-folders gather=3\nbrew gather=1\nlockfiles gather=2\n"
+            "agent-folders gather=3\nbrew gather=1\nintegrity gather=1\nlockfiles gather=2\n"
         );
         assert!(
             rows(

@@ -1,6 +1,6 @@
 //! Installed software (Homebrew, integrity and package managers) and indicators.
 
-use super::gather::GatheredValue;
+use super::gather::{GatheredValue, Software};
 use super::{
     Applied, Args, Run, Visited, carry_failed, not_looked_into_when_met,
     not_looked_into_when_met_at, not_read_note, tool_not_found,
@@ -84,9 +84,19 @@ pub(super) fn apply_brew(
 /// Application Support, one reading per kind scoped to this machine. A first reading of a kind
 /// is its baseline, which `immunity status` counts as nothing new. Returns what changed while its
 /// version stayed, for the rules.
+///
+/// The kinds were read before the store was taken (`gather::gather_software`), and each is
+/// applied as observed when that gather began. What the reading read of the store then, the last
+/// digest and seal of each bundle and the folders of code held, is what it holds now: only a full
+/// check writes this reader's readings, one full check runs at a time (`osv::lock_fetch`, held
+/// for the whole check), and the store changes otherwise only by a reset, which `same_store`
+/// refuses under the lock, or by a newer build's migration, whose format `store::open` refuses.
+/// A gather that could not read the store, or that named this Mac otherwise than the store does
+/// now, is read again here, under the lock.
 pub(super) fn read_integrity(
     run: &mut Run,
     args: &Args,
+    gathered: GatheredValue<Option<Software>>,
 ) -> Result<Vec<observed::Observed>, Box<dyn Error>> {
     let (run_id, machine) = (run.run_id.to_string(), run.machine.to_string());
     let roots = integrity::Roots {
@@ -94,7 +104,16 @@ pub(super) fn read_integrity(
         system: &args.system_root,
         store: &args.store,
     };
-    let mut kinds = integrity::read(run.tx, &roots, &machine)?;
+    let (mut kinds, observed_at) = match gathered.value {
+        Some(s) if s.machine == machine => (s.kinds, gathered.observed_at),
+        _ => {
+            #[cfg(debug_assertions)]
+            if let Some(gate) = &args.test_gate {
+                gate.note_under_lock(integrity::READER);
+            }
+            (integrity::read(run.tx, &roots, &machine)?, run.at)
+        }
+    };
     let (raw, lines) = integrity::raw(&kinds);
     let raw_file = run.keep_raw(integrity::READER, integrity::RAW, raw.as_bytes())?;
     let moved = keep_lists(
@@ -125,7 +144,7 @@ pub(super) fn read_integrity(
             kind: k.kind,
             run_id: &run_id,
             at: run.at,
-            observed_at: run.at,
+            observed_at,
         };
         let (completeness, reason, gap) = k.coverage();
         let statements = k.statements(&raw_file, lines);
