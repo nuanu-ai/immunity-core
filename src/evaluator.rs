@@ -1780,10 +1780,18 @@ mod tests {
         let (dir, root, store) = scene("evaluator-stop-stamp");
         let (mut e, _rx) = started_with_group(&store, &root, IDLE * 10);
         wait_turn(&e, 0);
-        let t1 = e.shared.turns.load(Ordering::SeqCst);
         append(&root, &with_seq(HIGH, 1));
-        wait_turn(&e, t1);
-        assert_eq!(match_rows(&store), 1);
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !done() {
+                assert!(t.elapsed() < Duration::from_secs(10), "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // Waited for by its row: a turn that a wake before the line began ends without it.
+        until("the first match was not written", &|| {
+            match_rows(&store) == 1
+        });
 
         let (locked_tx, locked_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel::<()>();
@@ -1797,13 +1805,6 @@ mod tests {
         let before = events::evaluator(&store::open_read_only(&store).unwrap()).unwrap();
         assert!(before.is_some());
         append(&root, &with_seq(HIGH, 2));
-        let until = |what: &str, done: &dyn Fn() -> bool| {
-            let t = Instant::now();
-            while !done() {
-                assert!(t.elapsed() < Duration::from_secs(10), "{what}");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
         until("the loop's write did not wait for the run lock", &|| {
             e.shared.waiting.load(Ordering::SeqCst) != 0
         });
