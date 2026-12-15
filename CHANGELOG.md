@@ -9,6 +9,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 ### Fixed
 
 - While eslogger is refused at every start, as before Full Disk Access is granted, the event level's collector writes its line that eslogger did not start to `scripts.err` once. Before, it added the same line at every start of the collector, about every 10 seconds. It writes the line again after the collector has written to the log since, and writes any other line as before. `eslogger.err` still holds what eslogger said at each start, and `immunity status` says the same as before. The event level must be installed again (`scripts/event-level/install`) to get it.
+- The heading of the text of `immunity matches` calls its count what it is. It said "in the last day" over the count of one page, at most 1,000, read from the oldest match kept. Without `--after` it now says the matches kept, as in "6 rule matches kept", and "The oldest 1,000 rule matches kept" when more follow. The JSON and binary forms are unchanged.
 
 ## 0.4.8 (2026-12-15)
 
