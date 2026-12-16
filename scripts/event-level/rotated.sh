@@ -2,7 +2,7 @@
 # The event level's hook at each new log file, run by Apple's rotatelogs as root (collect.sh
 # gives it with -p): rotated.sh <the file just started> [<the file before it>]. It runs tidy.sh
 # at once, so the log is brought under its cap each time a file is started, at the hour or at
-# 128 MiB, and not only by the tidy job every ten minutes.
+# 128 MiB, and not only by the tidy job every minute.
 #
 # The cap has one source, the tidy job's launch daemon, which belongs to root and which only
 # the installer writes: its fourth argument, read here with Apple's plutil. Both this script and

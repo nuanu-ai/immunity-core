@@ -33,6 +33,9 @@ pub(super) struct Gathered {
     /// `None` when the store could not be read to gather it: software is then read under the
     /// lock (`software::read_integrity`).
     pub(super) software: GatheredValue<Option<Software>>,
+    /// The event level's cleanup job, its cap of the log and the limit in force (`events::tidy_job`),
+    /// a file read kept out of the run lock.
+    pub(super) tidy_job: crate::events::TidyJob,
 }
 
 /// Installed software as `integrity::read` read it, with the id of this Mac its subjects and
@@ -76,6 +79,7 @@ pub(super) fn gather(args: &Args) -> Result<Gathered, Box<dyn Error>> {
         session_cursors,
         lockfiles,
         software,
+        tidy_job: crate::events::tidy_job(&args.system_root),
     })
 }
 

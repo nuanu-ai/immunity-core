@@ -1,10 +1,10 @@
-# The event level's ten-minute job, run by launchd as root (ai.nuanu.immunity.core.event-tidy)
-# through immunity-log-cleanup:
+# The event level's cleanup job, run by launchd as root every minute
+# (ai.nuanu.immunity.core.event-tidy) through immunity-log-cleanup:
 #   /bin/sh tidy-job.sh <log folder> <most bytes of log>
 #
 # First it checks whether eslogger's job (SENSOR) runs while the filter's job (FILTER) does not.
 # collect.sh asks launchd to stop eslogger whenever the filter ends, and this job asks again every
-# ten minutes when it finds eslogger running with the filter gone (for example after the filter
+# minute when it finds eslogger running with the filter gone (for example after the filter
 # was killed with SIGKILL or a stop request failed). An eslogger with nothing reading its pipe was
 # seen to keep its output in memory without bound.
 #

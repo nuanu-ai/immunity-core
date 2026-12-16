@@ -4342,7 +4342,7 @@ fn the_cleanup_job_uses_the_shipped_sensor_and_filter_labels_in_install_order() 
 
 #[test]
 fn no_literal_system_command_from_the_periodic_scripts_matches_a_shipped_rule() {
-    // The tidy job runs every ten minutes and at each new log file, and what its scripts start
+    // The tidy job runs every minute and at each new log file, and what its scripts start
     // is in the log like any other start: a rule that matched one would raise matches from the
     // core's own work, thousands a day. Every program the periodic scripts name by absolute
     // path, started with the arguments they give it as fixed text, matches no shipped rule.
@@ -4534,7 +4534,7 @@ fn each_job_that_runs_a_script_names_a_program_of_the_core_s_own_named_for_it_an
             if p["KeepAlive"] == true {
                 assert!(p["ThrottleInterval"].as_i64().unwrap() >= 10, "{label}");
             } else if label != "ai.nuanu.immunity.core.eslogger" {
-                assert_eq!(p["StartInterval"], 600, "{label}");
+                assert_eq!(p["StartInterval"], 60, "{label}");
             }
         }
     }
@@ -5192,6 +5192,50 @@ fn a_check_judges_the_collector_at_the_time_it_reads_the_log_not_the_time_it_beg
     dir.forget_awake();
     held_check(&dir, |_| {});
     assert_eq!(dir.status()["event_level"]["state"], "silent");
+}
+
+#[test]
+fn a_collector_whose_cleanup_job_runs_every_minute_is_silent_after_three_quiet_minutes_and_an_earlier_one_after_fifteen()
+ {
+    // The cleanup job's programs are lines in the log, so a collector that runs writes at least
+    // once a run while the Mac is awake. Three runs of the installed job with no line is silent;
+    // a collector installed before, whose job runs every ten minutes, is given the fifteen
+    // minutes it always was. The status says which limit holds.
+    let dir = Dir::new("silent-sooner");
+    dir.install();
+    dir.append("exec-20261004T00.jsonl", &exec(1));
+    let file = dir.log().join("exec-20261004T00.jsonl");
+    let told = |quiet: u64| {
+        std::fs::File::options()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(quiet))
+            .unwrap();
+        // Each reading counts from the line, by the calendar, as after a boot.
+        if dir.store().exists() {
+            dir.forget_awake();
+        }
+        dir.run();
+        let level = &dir.status()["event_level"];
+        (
+            level["state"].clone(),
+            level["silent_after_seconds"].clone(),
+        )
+    };
+    let tidy = dir.root().join(TIDY);
+    let shipped = std::fs::read_to_string(&tidy).unwrap();
+    let every = "<key>StartInterval</key>\n\t<integer>60</integer>";
+    assert!(shipped.contains(every));
+    // The job of a collector installed before, every ten minutes.
+    let earlier = shipped.replace(every, "<key>StartInterval</key>\n\t<integer>600</integer>");
+    std::fs::write(&tidy, earlier).unwrap();
+    assert_eq!(told(240), (json!("running"), json!(900)));
+    assert_eq!(told(960), (json!("silent"), json!(900)));
+    // The job this version installs, every minute.
+    std::fs::write(&tidy, shipped).unwrap();
+    assert_eq!(told(100), (json!("running"), json!(180)));
+    assert_eq!(told(240), (json!("silent"), json!(180)));
 }
 
 #[test]
@@ -7764,7 +7808,7 @@ fn the_log_s_cap_is_two_gib_by_default_and_the_install_says_what_that_holds() {
 }
 
 #[test]
-fn the_ten_minute_job_the_install_installs_runs_the_retention_with_the_cap_the_install_states() {
+fn the_cleanup_job_the_install_installs_runs_the_retention_with_the_cap_the_install_states() {
     // After the install's cap step the tidy job's launch daemon gives tidy.sh exactly its log
     // folder and the cap the install stated, and its command line, run as launchd runs it,
     // deletes over that cap with no usage error. An earlier install wrote the cap with

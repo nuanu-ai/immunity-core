@@ -1245,6 +1245,7 @@ fn a_start_not_judged_keeps_the_collector_from_running_for_a_reader_that_reads_o
     // is not quiet, so the collector is said to be behind.
     let looked = events::Looked {
         state: events::RUNNING,
+        silent_after: events::SILENT_AFTER,
         said: None,
         written: None,
         collects: true,
@@ -1894,7 +1895,15 @@ fn rare_file_kind_rules_are_unevaluated_with_their_kind_named_until_collected_an
         std::fs::set_permissions(&collects_path, std::fs::Permissions::from_mode(0o000)).unwrap();
         let mut conn = store::open(&dir.join("store.db")).unwrap();
         let tx = conn.transaction().unwrap();
-        events::read(&tx, "run-2", "machine:mac", &root, NOW + 5).unwrap();
+        events::read(
+            &tx,
+            "run-2",
+            "machine:mac",
+            &root,
+            NOW + 5,
+            events::tidy_job(&root),
+        )
+        .unwrap();
         tx.commit().unwrap();
         std::fs::set_permissions(&collects_path, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
