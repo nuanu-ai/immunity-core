@@ -2666,8 +2666,8 @@ pub struct FilesWritten {
     /// path was renamed back more than 16 times, the deepest a compared file can be.
     #[prost(uint64, tag = "4")]
     pub no_record: u64,
-    /// When the reading before began, as the journal records the start of its check: the start of
-    /// the time asked. Records before it name nobody.
+    /// When the reading before began, as its coverage records it, or the start of its check in the
+    /// journal when that is later: the start of the time asked. Records before it name nobody.
     #[prost(int64, tag = "5")]
     pub since_at: i64,
     /// When the earliest file event the pass read happened. Later than `since_at` when the log does

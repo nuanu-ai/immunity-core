@@ -128,9 +128,14 @@ impl Estate {
         );
     }
 
-    /// When the latest check began.
-    fn started(&self) -> i64 {
-        let sql = "SELECT at FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1";
+    /// When the latest check began to read Homebrew's kegs, as its coverage records it: where the
+    /// time asked of the log begins for a change the next check finds. It is later than the
+    /// check's start in the journal by as long as the check took before it read installed
+    /// software, which may cross a second.
+    fn read_kegs_at(&self) -> i64 {
+        let sql = "SELECT observed_at FROM coverage
+                    WHERE reader = 'integrity' AND kind = 'Homebrew kegs' AND completeness = 'full'
+                    ORDER BY id DESC LIMIT 1";
         rusqlite::Connection::open(self.store())
             .unwrap()
             .query_row(sql, [], |r| r.get(0))
@@ -262,7 +267,7 @@ fn the_same_findings_are_raised_with_the_same_levels_with_a_log_without_one_and_
     ] {
         let e = Estate::new("who-same", level);
         e.run();
-        let since = e.started();
+        let since = e.read_kegs_at();
         put(&e.keg().join("lib/new.js"), "steal();\n");
         append(&e.keg().join("bin/tool"), "b\n");
         if !matches!(level, Level::None) {
@@ -316,7 +321,7 @@ fn each_file_names_who_made_it_where_it_is_or_moved_it_in_and_only_for_the_chang
     let e = Estate::new("who-each", Level::Files);
     put(&e.keg().join("lib/kept.js"), "a\n");
     e.run();
-    let since = e.started();
+    let since = e.read_kegs_at();
     for rel in [
         "lib/a.js",
         "pkg/b.js",
