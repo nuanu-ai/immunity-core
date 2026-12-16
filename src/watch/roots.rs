@@ -1848,4 +1848,68 @@ mod tests {
             fsevents::refuses(&bad_root)
         );
     }
+
+    #[test]
+    fn a_name_that_is_a_step_to_one_place_and_a_place_itself_is_counted_as_a_place() {
+        let dir = crate::common::Scratch::new("watch-roots-step-and-place");
+        let root = std::fs::canonicalize(&*dir).unwrap();
+        let folder = root.join(".config");
+        let file = folder.join("settings");
+        let profiles = Arc::new(reading("machine:mac", watched::PROFILE_KIND));
+        // The folder is not there: its name is a step to the file, and it is a place of its own.
+        let step = |builder: &mut Builder| {
+            builder.add(Entry {
+                watched: file.clone(),
+                reading: Arc::clone(&profiles),
+                kind: EntryKind::Exact(vec![
+                    (root.clone(), folder.clone(), true),
+                    (folder.clone(), file.clone(), false),
+                ]),
+                root: root.clone(),
+            });
+        };
+        let place = |builder: &mut Builder| {
+            builder.add(Entry {
+                watched: folder.clone(),
+                reading: Arc::clone(&profiles),
+                kind: EntryKind::Exact(vec![(root.clone(), folder.clone(), true)]),
+                root: root.clone(),
+            });
+        };
+        for step_first in [true, false] {
+            let mut builder = Builder {
+                candidates: [root.clone()].into(),
+                ..Builder::default()
+            };
+            if step_first {
+                step(&mut builder);
+                place(&mut builder);
+            } else {
+                place(&mut builder);
+                step(&mut builder);
+            }
+            assert_eq!(builder.finish(LATER).places, 2, "step first: {step_first}");
+        }
+        // The same when a folder's entries arrive as one sorted list over those already there.
+        for place_there in [true, false] {
+            let mut builder = Builder::default();
+            let entry = |is_place| {
+                (
+                    folder.clone(),
+                    Watched {
+                        readings: Readings::One(Arc::clone(&profiles)),
+                        signature: Signature::Absent,
+                    },
+                    is_place,
+                )
+            };
+            builder.insert_sorted_folder(root.clone(), vec![entry(place_there)]);
+            builder.insert_sorted_folder(root.clone(), vec![entry(!place_there)]);
+            assert_eq!(
+                builder.finish(LATER).places,
+                1,
+                "place there: {place_there}"
+            );
+        }
+    }
 }
