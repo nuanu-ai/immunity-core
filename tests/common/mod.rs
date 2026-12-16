@@ -96,6 +96,14 @@ fn open(path: &Path) {
     }
 }
 
+/// Whether `args` read one finding whole (`immunity finding <id>`, in any form): such a command
+/// reads the event log for a detached process's ancestors, and a test gives it a system root of
+/// its own so that it never reads this Mac's.
+pub fn reads_one_finding(args: &[&str]) -> bool {
+    matches!(args, ["finding", _, rest @ ..]
+        if rest.iter().all(|a| ["--json", "--proto"].contains(a)))
+}
+
 /// Releases the flock this test holds on `lock`, at once. Dropping the file alone may leave it
 /// held for a moment: a child that another thread is starting, by `fork` or by `posix_spawn`,
 /// holds a copy of every descriptor of this process until it execs, and a flock belongs to the

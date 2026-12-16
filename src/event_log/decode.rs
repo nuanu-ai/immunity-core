@@ -31,6 +31,21 @@ pub enum Line {
     Marker,
 }
 
+/// The key every program start the collector's filter writes holds near its start, and no JSON
+/// text can hold unescaped (`scripts/event-level/filter.jq` writes it fourth); a file event has
+/// none.
+const KEY: &[u8] = b"\"global_seq_num\":";
+/// How far into a line the key is looked for: past the three numbers before it.
+const KEY_WITHIN: usize = 128;
+
+/// Whether `bytes` may be a program start, by the key it holds near its start: the cheap test
+/// that lets a reader parse only the lines that may be one.
+pub(crate) fn keyed(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(KEY_WITHIN)]
+        .windows(KEY.len())
+        .any(|w| w == KEY)
+}
+
 /// Reads one line. `Err` says the format changed: a message without a field this reader
 /// needs, or with a `schema_version` it does not know. That fails the reading.
 pub fn line(bytes: &[u8]) -> Result<Line, String> {
@@ -656,6 +671,14 @@ impl<'de> Deserialize<'de> for RawLine {
         }
         d.deserialize_map(V)
     }
+}
+
+/// A time as eslogger writes it, in nanoseconds since the epoch: how a process's start time is
+/// compared. `None` for a text that is no time.
+pub fn nanos(text: &str) -> Option<i64> {
+    let (secs, nanos) = instant(text)?;
+    secs.checked_mul(1_000_000_000)?
+        .checked_add(i64::from(nanos))
 }
 
 /// The time eslogger gives an event, RFC 3339 in UTC as it writes it

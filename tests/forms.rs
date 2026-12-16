@@ -45,6 +45,9 @@ impl Estate {
     fn command(&self, args: &[&str]) -> Command {
         let mut c = self.raw_command(args);
         c.arg("--store").arg(self.store());
+        if common::reads_one_finding(args) {
+            c.arg("--system-root").arg(self.0.join("system"));
+        }
         c
     }
 

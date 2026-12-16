@@ -395,13 +395,8 @@ fn key(fields: &[Field], schema: &Schema, subject: Subject, named: Option<i64>) 
     }
 }
 
-/// A time as eslogger writes it, in nanoseconds since the epoch: how a process's start time is
-/// compared. `None` for a text that is no time.
-pub(crate) fn nanos(text: &str) -> Option<i64> {
-    let (secs, nanos) = crate::events::instant(text)?;
-    secs.checked_mul(1_000_000_000)?
-        .checked_add(i64::from(nanos))
-}
+// How a process's start time is compared, shared with the ancestor chain (`ancestors`).
+pub(crate) use crate::event_log::decode::nanos;
 
 /// What a line's head says, read the same way by every reader whether it evaluates the line or
 /// only walks past it: its time and its number in eslogger's numbering.

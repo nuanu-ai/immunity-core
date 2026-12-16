@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Added
+
+- `immunity finding <id>` gives a finding of `processes.detached-inline-code` with the detached process's ancestor chain (`DetachedProcess.ancestors`, nearest first, each a `ProgramStart` with secrets cut from arguments) and why it ends (`DetachedProcess.ancestors_cause`, `AncestorsCause`). The chain is read from the event log at the time of the answer, after the store is let go, and is not stored; no other command reads it. An entry is the image that the earliest known image of the process below it names as its parent, found by exact `(pid, pid_version)` within one segment of the collector's log; images of one process are linked by the image each replaced. The process is found by its pid and its start time to the microsecond. The chain is at most 64 KiB. It ends with one of eight causes: `reached_launchd` (never called whole, because macOS also gives orphans to `launchd`), `parent_not_found`, `process_not_in_log`, `process_ambiguous`, `no_event_log`, `event_log_unreadable`, `chain_too_long` and `event_log_not_read_in_time`. `immunity finding <id>` accepts `--system-root <dir>`. The contract crate is `1.63.0`.
+
 ### Changed
 
 - The finding "Script running hidden in the background" (`processes.detached-inline-code`) no longer calls a person by itself: its confidence is `low` where it was `medium`, so it is not `urgent`. It stays in the list with severity `high`. On developers' Macs it was raised by what their own tools leave, such as a command a coding agent started in the background, and every one seen in the closed beta was that. An open finding of this rule reads so at once.

@@ -67,6 +67,7 @@ pub const COMMANDS: &[Command] = &[
             &[
                 "immunity finding <id>",
                 "[--store <path>]",
+                "[--system-root <dir>]",
                 "[--json | --proto]",
             ],
             &[

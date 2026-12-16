@@ -19,18 +19,25 @@ impl Dir {
     fn store(&self) -> PathBuf {
         self.0.join("store.db")
     }
+
+    /// Where the event level's launch daemon and log are, for the ancestors of a finding.
+    fn system_root(&self) -> PathBuf {
+        self.0.join("sys")
+    }
 }
 
 fn immunity(dir: &Dir, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_immunity"))
-        .env_clear()
+    let mut c = Command::new(env!("CARGO_BIN_EXE_immunity"));
+    c.env_clear()
         .env("HOME", &*dir.0)
         .current_dir(&*dir.0)
         .args(args)
         .arg("--store")
-        .arg(dir.store())
-        .output()
-        .unwrap()
+        .arg(dir.store());
+    if common::reads_one_finding(args) {
+        c.arg("--system-root").arg(dir.system_root());
+    }
+    c.output().unwrap()
 }
 
 /// Feeds one reading at time `at` and returns what `immunity sample --json` answered.
@@ -1117,4 +1124,138 @@ fn a_port_or_transport_a_reading_does_not_give_is_absent_and_never_made_up() {
     assert!(m["port"].is_null() && m["transport"].is_null(), "{m}");
     let text = String::from_utf8(printed(&dir, &["finding", &id])).unwrap();
     assert_eq!(lines_of(&text, "    Connection "), 0, "{text}");
+}
+
+/// When the invented processes of the ancestor tests started: `ANCESTOR_START` in microseconds.
+const ANCESTOR_START: i64 = 1_791_072_001_000_000;
+const ANCESTOR_START_TEXT: &str = "2026-10-04T00:00:01.000000Z";
+
+/// A program start of the collector's log: `pid` at `version` runs `image` with `args`, started
+/// by `parent`.
+fn start_line(
+    seq: u64,
+    pid: i64,
+    version: i64,
+    image: &str,
+    args: &[&str],
+    parent: (i64, i64),
+) -> String {
+    let args = serde_json::to_string(args).unwrap();
+    let (ppid, pversion) = parent;
+    format!(
+        r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"2026-10-04T00:00:02.000002Z","process":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{{"pid":{pid},"pidversion":{before},"euid":501}},"start_time":"{t}"}},"event":{{"exec":{{"args":{args},"cwd":{{"path":"/Users/example/dev"}},"script":null,"target":{{"executable":{{"path":"{image}"}},"audit_token":{{"pid":{pid},"euid":501,"pidversion":{version}}},"start_time":"{t}","parent_audit_token":{{"pid":{ppid},"pidversion":{pversion}}},"responsible_audit_token":null,"ppid":{ppid},"signing_id":"com.example.tool","team_id":null,"is_platform_binary":false,"codesigning_flags":570522304}}}}}}}}"#,
+        before = version - 1,
+        t = ANCESTOR_START_TEXT,
+    )
+}
+
+/// Lays out the event level under the system root with `lines` in one file of its log.
+fn ancestor_log(dir: &Dir, lines: &[String]) {
+    let sys = dir.system_root();
+    let plist = sys.join("Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist");
+    let log = sys.join("Library/Application Support/ai.nuanu.immunity.core/event-level/log");
+    std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+    std::fs::write(&plist, "<plist/>").unwrap();
+    std::fs::create_dir_all(&log).unwrap();
+    std::fs::write(
+        log.join("exec-20261004T000000-20261004T000000.jsonl"),
+        lines.join("\n") + "\n",
+    )
+    .unwrap();
+}
+
+/// A detached `node` given code, seen by two samples a minute apart: its finding's id.
+fn detached_finding(dir: &Dir) -> String {
+    let node = process(
+        4242,
+        ANCESTOR_START,
+        1,
+        "/opt/tools/bin/node",
+        &["node", "-e", "setInterval(()=>{},1e6)"],
+        false,
+    );
+    sample_with(dir, T, std::slice::from_ref(&node), &[]);
+    sample_with(dir, T + 60, &[node], &[]);
+    the_finding(dir)
+}
+
+#[test]
+fn a_detached_finding_read_whole_carries_its_ancestors_from_the_log_nearest_first() {
+    let dir = Dir::new("ancestors-chain");
+    let id = detached_finding(&dir);
+    let secret = ["invented", "-ancestor", "-secret"].concat();
+    let flag = format!("--password={secret}");
+    ancestor_log(
+        &dir,
+        &[
+            start_line(1, 400, 100, "/bin/zsh", &["-zsh"], (1, 1)),
+            start_line(
+                2,
+                401,
+                110,
+                "/bin/sh",
+                &["sh", "-c", "bg", &flag],
+                (400, 100),
+            ),
+            start_line(
+                3,
+                4242,
+                120,
+                "/opt/tools/bin/node",
+                &["node", "-e", "x"],
+                (401, 110),
+            ),
+        ],
+    );
+    for form in ["--json", "--proto"] {
+        let f = match form {
+            "--json" => contract(&dir, &["finding", &id]),
+            _ => {
+                use prost::Message;
+                let bytes = printed(&dir, &["finding", &id, "--proto"]);
+                let m = immunity_contract::v1::Finding::decode(bytes.as_slice()).unwrap();
+                serde_json::to_value(m).unwrap()
+            }
+        };
+        let dp = &f["evidence"]["detached_process"];
+        let chain: Vec<&str> = (dp["ancestors"].as_array().unwrap().iter())
+            .map(|a| a["process"]["executable_text"].as_str().unwrap())
+            .collect();
+        assert_eq!(chain, ["/bin/sh", "/bin/zsh"], "{form}");
+        assert_eq!(dp["ancestors_cause"], "reached_launchd", "{form}");
+        assert_eq!(dp["ancestors"][0]["cuts"][0]["kind"], "immunity:flag-value");
+        assert!(!f.to_string().contains(&secret), "{form}");
+    }
+}
+
+#[test]
+fn a_detached_finding_whose_log_is_missing_or_lacks_its_start_says_why_and_is_otherwise_whole() {
+    let dir = Dir::new("ancestors-none");
+    let id = detached_finding(&dir);
+    let without = |f: &Value| {
+        let mut f = f.clone();
+        f["answered_at"] = Value::Null;
+        let dp = &mut f["evidence"]["detached_process"];
+        dp["ancestors"] = json!([]);
+        dp["ancestors_cause"] = Value::Null;
+        f
+    };
+    // No event level installed.
+    let none = contract(&dir, &["finding", &id]);
+    let dp = &none["evidence"]["detached_process"];
+    assert_eq!(dp["ancestors"], json!([]));
+    assert_eq!(dp["ancestors_cause"], "no_event_log");
+    // A log that no longer holds the process's start: only a later process of another pid.
+    ancestor_log(
+        &dir,
+        &[start_line(1, 777, 300, "/usr/bin/true", &["true"], (1, 1))],
+    );
+    let gone = contract(&dir, &["finding", &id]);
+    let dp = &gone["evidence"]["detached_process"];
+    assert_eq!(dp["ancestors"], json!([]));
+    assert_eq!(dp["ancestors_cause"], "process_not_in_log");
+    // The rest of the answer is the same either way.
+    assert_eq!(without(&none), without(&gone));
+    assert_eq!(dp["pid"], 4242);
+    assert_eq!(dp["start_micros"], ANCESTOR_START);
 }

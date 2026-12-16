@@ -8,9 +8,10 @@
 // rule and never hold text from the Mac. What the Mac or a source said is beside them, in `_text`
 // fields.
 //
-// Values that will be added. A reader meets values of `Change`, `AnswerKind` and `Via`, and
-// cases of `Evidence`'s `body`, that it does not know: the core adds them within version 1. It
-// treats one it does not know as something it cannot judge.
+// Values that will be added. A reader meets values of `Change`, `AnswerKind`, `Via`,
+// `NoLongerFound` and `AncestorsCause`, and cases of `Evidence`'s `body`, that it does not know:
+// the core adds them within version 1. It treats one it does not know as something it cannot
+// judge.
 
 syntax = "proto3";
 
@@ -531,6 +532,53 @@ message DetachedProcess {
   // sample. Absent when the parent had ended, is launchd or another user's, and always for the
   // detached rule, whose parent is gone by its definition. Since 1.32.0.
   ProcessLeader parent = 8;
+  // The process's ancestors, nearest first. Given only by `immunity finding <id>`, read from the
+  // event log at the time of that answer: a later answer may hold less, and once the log no
+  // longer holds the process's start `ancestors_cause` says so. Each entry is the image (program
+  // start) that the earliest known image of the process below it names as its parent. The
+  // process below may be shown with a later program than the one that was started by it, and an
+  // ancestor may have ended before a later entry's program began. Each is a `ProgramStart` whose
+  // arguments are cut as in a published rule's evidence (`parent_seen`,
+  // `responsible_program_text` and `instance` are absent). Empty when none was found and
+  // wherever the chain is not read; `ancestors_cause` tells those apart. Since 1.63.0.
+  repeated ProgramStart ancestors = 9;
+  // Why the chain in `ancestors` ends where it ends, or why no chain is given. Set only by
+  // `immunity finding <id>`; absent in every other answer, and for `IndicatorMatched`: absent
+  // means not read here, never that the process has no ancestors.
+  // `ANCESTORS_CAUSE_REACHED_LAUNCHD` does not mean the chain is whole: macOS gives a process
+  // whose parent has exited to launchd, so its start line names launchd just like a job launchd
+  // started. Since 1.63.0.
+  optional AncestorsCause ancestors_cause = 10;
+}
+
+// Why the ancestor chain of a detached process ends where it ends, or why no chain is given.
+// Values are added within version 1; `UNSPECIFIED`, or a value the reader does not know, is read
+// as not known why the chain ended. Since 1.63.0.
+enum AncestorsCause {
+  ANCESTORS_CAUSE_UNSPECIFIED = 0;
+  // The parent token names pid 1 (launchd), whose own start is never in the log. A chain ending
+  // here is not known to be whole: macOS gives a process whose parent has exited to launchd, and
+  // its start line then names pid 1 like a job launchd started.
+  ANCESTORS_CAUSE_REACHED_LAUNCHD = 1;
+  // No start line that can be taken as the parent's: none in this segment of the log (one run of
+  // the collector with no restart), more than one, or one that does not come before the child.
+  ANCESTORS_CAUSE_PARENT_NOT_FOUND = 2;
+  // No start line in the event log is the process itself (same pid, same start time).
+  ANCESTORS_CAUSE_PROCESS_NOT_IN_LOG = 3;
+  // More than one start in the event log could be this process, so no chain is given.
+  ANCESTORS_CAUSE_PROCESS_AMBIGUOUS = 4;
+  // There is no event log: the event level is not installed, or its log folder is not there.
+  ANCESTORS_CAUSE_NO_EVENT_LOG = 5;
+  // The event log, or the event level's launch daemons, could not be read. The ancestors read
+  // before the failure are kept.
+  ANCESTORS_CAUSE_EVENT_LOG_UNREADABLE = 6;
+  // The next ancestor would take the chain past the bound one program start's text has
+  // (64 KiB, counted on the programs, folders and arguments as the log gives them): the nearest
+  // ancestors are kept.
+  ANCESTORS_CAUSE_CHAIN_TOO_LONG = 7;
+  // The event log was not read in the time the answer gives it. The chain is not known, and the
+  // rest of the answer is whole.
+  ANCESTORS_CAUSE_EVENT_LOG_NOT_READ_IN_TIME = 8;
 }
 
 // A process tied to another, as a sample saw it: the leader of its session or its process group,

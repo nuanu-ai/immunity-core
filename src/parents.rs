@@ -66,6 +66,9 @@
 //!   evaluator uses it only where a wrong value cannot silence a rule (`sigma::unknown`).
 
 pub use crate::event_log::parent::{Cause, Found, LinePlace, Parent};
+// Only a line holding the key of a program start is read into the table, whether the reading
+// evaluates the line or only reads it into the table (`scanned`), so both are taken by one test.
+use crate::event_log::decode::keyed;
 use crate::events::{Key, Line, LogFile, ProcessStart};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -175,20 +178,6 @@ pub struct Table {
     /// The highest pid version of a program start read in the segment.
     top: Option<i64>,
     mark: Mark,
-}
-
-/// The key every program start the collector's filter writes holds near its start, and no JSON
-/// text can hold unescaped (`scripts/event-level/filter.jq` writes it fourth); a file event has
-/// none. Only a line holding it is read into the table, whether the reading evaluates the line or
-/// only reads it into the table (`scanned`), so both are taken by one test.
-const KEY: &[u8] = b"\"global_seq_num\":";
-/// How far into a line the key is looked for: past the three numbers before it.
-const KEY_WITHIN: usize = 128;
-
-fn keyed(bytes: &[u8]) -> bool {
-    bytes[..bytes.len().min(KEY_WITHIN)]
-        .windows(KEY.len())
-        .any(|w| w == KEY)
 }
 
 impl Table {
@@ -381,7 +370,7 @@ impl Table {
 
     /// The parent and responsible process of the program start `s`, numbered `seq`, whose line
     /// `bytes` begins at `offset` in the file the table stands in; the line is then read into the
-    /// table. A line without the key the table reads by (`KEY`) is not read into it, however it is
+    /// table. A line without the key the table reads by (`keyed`) is not read into it, however it is
     /// read, and neither process is found. With them, when the table holds the process that drew
     /// the parent token's version, that process's start time (`Entry::started`), which a
     /// sequence's key names it by.

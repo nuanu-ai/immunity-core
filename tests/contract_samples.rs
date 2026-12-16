@@ -77,6 +77,9 @@ impl Mac {
             .args(args)
             .arg("--store")
             .arg(self.0.join("store.db"));
+        if common::reads_one_finding(args) {
+            c.arg("--system-root").arg(self.0.join("system"));
+        }
         c
     }
 
@@ -367,12 +370,34 @@ fn a_client_reads_real_answers_of_every_kind_of_evidence_with_values_of_real_siz
     mac.append(&log, &padding_with_a_secret(2));
     mac.append(&log, &created(&mac.0.join(added)));
     mac.run();
-    // Two samples a minute apart see a detached `node` given code.
+    // Two samples a minute apart see a detached `node` given code, whose ancestor is in the log
+    // that `immunity finding <id>` reads.
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let start = (now - 3600) * 1_000_000 + 123_456;
+    let start_sec = now - 3600;
+    let start = start_sec * 1_000_000 + 123_456;
+    let start_iso = {
+        let out = Command::new("/bin/date")
+            .args(["-u", "-r", &start_sec.to_string(), "+%Y-%m-%dT%H:%M:%S"])
+            .output()
+            .unwrap();
+        format!("{}.123456Z", String::from_utf8(out.stdout).unwrap().trim())
+    };
+    let ancestor_log = format!("system/{LOG}/exec-20261004T010000-20261004T010000.jsonl");
+    mac.put(
+        &ancestor_log,
+        &format!(
+            concat!(
+                r#"{{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":1,"time":"{t}","process":{{"executable":{{"path":"/Applications/Tool.app/Contents/MacOS/Tool"}},"audit_token":{{"pid":400,"pidversion":99,"euid":501}},"start_time":"{t}"}},"event":{{"exec":{{"args":["-zsh","-c","node"],"cwd":{{"path":"/Users/example/dev/tool"}},"script":null,"target":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{{"pid":400,"euid":501,"pidversion":100}},"start_time":"{t}","parent_audit_token":{{"pid":1,"pidversion":1}},"responsible_audit_token":null,"ppid":1,"signing_id":"com.apple.zsh","team_id":null,"is_platform_binary":true,"codesigning_flags":570522304}}}}}}}}"#,
+                "\n",
+                r#"{{"schema_version":1,"version":10,"seq_num":2,"global_seq_num":2,"time":"{t}","process":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{{"pid":4242,"pidversion":101,"euid":501}},"start_time":"{t}"}},"event":{{"exec":{{"args":["node","-e","console.log(1)"],"cwd":{{"path":"/Users/example/dev/tool"}},"script":null,"target":{{"executable":{{"path":"/opt/tools/bin/node"}},"audit_token":{{"pid":4242,"euid":501,"pidversion":102}},"start_time":"{t}","parent_audit_token":{{"pid":400,"pidversion":100}},"responsible_audit_token":null,"ppid":400,"signing_id":"com.example.node","team_id":null,"is_platform_binary":false,"codesigning_flags":570522304}}}}}}}}"#,
+                "\n"
+            ),
+            t = start_iso
+        ),
+    );
     for at in [now - 130, now - 60] {
         let input = mac.0.join(format!("reading-{at}.json"));
         std::fs::write(&input, processes(at, start).to_string()).unwrap();

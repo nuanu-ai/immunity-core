@@ -2812,6 +2812,29 @@ pub struct DetachedProcess {
     /// detached rule, whose parent is gone by its definition. Since 1.32.0.
     #[prost(message, optional, tag = "8")]
     pub parent: ::core::option::Option<ProcessLeader>,
+    /// The process's ancestors, nearest first. Given only by `immunity finding <id>`, read from the
+    /// event log at the time of that answer: a later answer may hold less, and once the log no
+    /// longer holds the process's start `ancestors_cause` says so. Each entry is the image (program
+    /// start) that the earliest known image of the process below it names as its parent. The
+    /// process below may be shown with a later program than the one that was started by it, and an
+    /// ancestor may have ended before a later entry's program began. Each is a `ProgramStart` whose
+    /// arguments are cut as in a published rule's evidence (`parent_seen`,
+    /// `responsible_program_text` and `instance` are absent). Empty when none was found and
+    /// wherever the chain is not read; `ancestors_cause` tells those apart. Since 1.63.0.
+    #[prost(message, repeated, tag = "9")]
+    pub ancestors: ::prost::alloc::vec::Vec<ProgramStart>,
+    /// Why the chain in `ancestors` ends where it ends, or why no chain is given. Set only by
+    /// `immunity finding <id>`; absent in every other answer, and for `IndicatorMatched`: absent
+    /// means not read here, never that the process has no ancestors.
+    /// `ANCESTORS_CAUSE_REACHED_LAUNCHD` does not mean the chain is whole: macOS gives a process
+    /// whose parent has exited to launchd, so its start line names launchd just like a job launchd
+    /// started. Since 1.63.0.
+    #[prost(enumeration = "AncestorsCause", optional, tag = "10")]
+    #[serde(
+        serialize_with = "crate::optional_enum_name::<AncestorsCause, _>",
+        deserialize_with = "crate::optional_enum_from_name::<AncestorsCause, _>"
+    )]
+    pub ancestors_cause: ::core::option::Option<i32>,
 }
 /// A process tied to another, as a sample saw it: the leader of its session or its process group,
 /// or its parent. Since 1.29.0.
@@ -3202,6 +3225,83 @@ impl Change {
             "CHANGE_GONE" => Some(Self::Gone),
             "CHANGE_FIRST_READ" => Some(Self::FirstRead),
             "CHANGE_NOT_READ" => Some(Self::NotRead),
+            _ => None,
+        }
+    }
+}
+/// Why the ancestor chain of a detached process ends where it ends, or why no chain is given.
+/// Values are added within version 1; `UNSPECIFIED`, or a value the reader does not know, is read
+/// as not known why the chain ended. Since 1.63.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AncestorsCause {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// The parent token names pid 1 (launchd), whose own start is never in the log. A chain ending
+    /// here is not known to be whole: macOS gives a process whose parent has exited to launchd, and
+    /// its start line then names pid 1 like a job launchd started.
+    #[serde(rename = "reached_launchd")]
+    ReachedLaunchd = 1,
+    /// No start line that can be taken as the parent's: none in this segment of the log (one run of
+    /// the collector with no restart), more than one, or one that does not come before the child.
+    #[serde(rename = "parent_not_found")]
+    ParentNotFound = 2,
+    /// No start line in the event log is the process itself (same pid, same start time).
+    #[serde(rename = "process_not_in_log")]
+    ProcessNotInLog = 3,
+    /// More than one start in the event log could be this process, so no chain is given.
+    #[serde(rename = "process_ambiguous")]
+    ProcessAmbiguous = 4,
+    /// There is no event log: the event level is not installed, or its log folder is not there.
+    #[serde(rename = "no_event_log")]
+    NoEventLog = 5,
+    /// The event log, or the event level's launch daemons, could not be read. The ancestors read
+    /// before the failure are kept.
+    #[serde(rename = "event_log_unreadable")]
+    EventLogUnreadable = 6,
+    /// The next ancestor would take the chain past the bound one program start's text has
+    /// (64 KiB, counted on the programs, folders and arguments as the log gives them): the nearest
+    /// ancestors are kept.
+    #[serde(rename = "chain_too_long")]
+    ChainTooLong = 7,
+    /// The event log was not read in the time the answer gives it. The chain is not known, and the
+    /// rest of the answer is whole.
+    #[serde(rename = "event_log_not_read_in_time")]
+    EventLogNotReadInTime = 8,
+}
+impl AncestorsCause {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ANCESTORS_CAUSE_UNSPECIFIED",
+            Self::ReachedLaunchd => "ANCESTORS_CAUSE_REACHED_LAUNCHD",
+            Self::ParentNotFound => "ANCESTORS_CAUSE_PARENT_NOT_FOUND",
+            Self::ProcessNotInLog => "ANCESTORS_CAUSE_PROCESS_NOT_IN_LOG",
+            Self::ProcessAmbiguous => "ANCESTORS_CAUSE_PROCESS_AMBIGUOUS",
+            Self::NoEventLog => "ANCESTORS_CAUSE_NO_EVENT_LOG",
+            Self::EventLogUnreadable => "ANCESTORS_CAUSE_EVENT_LOG_UNREADABLE",
+            Self::ChainTooLong => "ANCESTORS_CAUSE_CHAIN_TOO_LONG",
+            Self::EventLogNotReadInTime => "ANCESTORS_CAUSE_EVENT_LOG_NOT_READ_IN_TIME",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ANCESTORS_CAUSE_UNSPECIFIED" => Some(Self::Unspecified),
+            "ANCESTORS_CAUSE_REACHED_LAUNCHD" => Some(Self::ReachedLaunchd),
+            "ANCESTORS_CAUSE_PARENT_NOT_FOUND" => Some(Self::ParentNotFound),
+            "ANCESTORS_CAUSE_PROCESS_NOT_IN_LOG" => Some(Self::ProcessNotInLog),
+            "ANCESTORS_CAUSE_PROCESS_AMBIGUOUS" => Some(Self::ProcessAmbiguous),
+            "ANCESTORS_CAUSE_NO_EVENT_LOG" => Some(Self::NoEventLog),
+            "ANCESTORS_CAUSE_EVENT_LOG_UNREADABLE" => Some(Self::EventLogUnreadable),
+            "ANCESTORS_CAUSE_CHAIN_TOO_LONG" => Some(Self::ChainTooLong),
+            "ANCESTORS_CAUSE_EVENT_LOG_NOT_READ_IN_TIME" => {
+                Some(Self::EventLogNotReadInTime)
+            }
             _ => None,
         }
     }

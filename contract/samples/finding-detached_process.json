@@ -22,6 +22,63 @@
   "earlier": null,
   "evidence": {
     "detached_process": {
+      "ancestors": [
+        {
+          "args_text": [
+            "-zsh",
+            "-c",
+            "node"
+          ],
+          "cuts": [],
+          "happened_at": 1795674318,
+          "happened_nanos": 123456000,
+          "instigator": {
+            "codesigning_flags": null,
+            "executable_text": "/Applications/Tool.app/Contents/MacOS/Tool",
+            "group_id": null,
+            "instance": null,
+            "pid": 400,
+            "pid_version": 99,
+            "platform_binary": null,
+            "real_group_id": null,
+            "real_user_id": null,
+            "signing_id_text": null,
+            "started_at": 1795674318,
+            "started_nanos": 123456000,
+            "team_id_text": null,
+            "user_id": 501
+          },
+          "parent": {
+            "instance": null,
+            "pid": 1,
+            "pid_version": 1
+          },
+          "parent_pid": 1,
+          "parent_seen": null,
+          "process": {
+            "codesigning_flags": 570522304,
+            "executable_text": "/bin/zsh",
+            "group_id": null,
+            "instance": null,
+            "pid": 400,
+            "pid_version": 100,
+            "platform_binary": true,
+            "real_group_id": null,
+            "real_user_id": null,
+            "signing_id_text": "com.apple.zsh",
+            "started_at": 1795674318,
+            "started_nanos": 123456000,
+            "team_id_text": null,
+            "user_id": 501
+          },
+          "process_group_id": null,
+          "responsible": null,
+          "responsible_program_text": null,
+          "script_text": null,
+          "working_directory_text": "/Users/example/dev/tool"
+        }
+      ],
+      "ancestors_cause": "reached_launchd",
       "args_text": [
         "node",
         "-e",

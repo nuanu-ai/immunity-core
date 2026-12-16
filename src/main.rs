@@ -12,6 +12,7 @@
 mod account;
 mod after_run;
 mod agent_folders;
+mod ancestors;
 mod answer;
 mod answers_text;
 mod autorun;
@@ -197,6 +198,9 @@ struct FindingArgs {
     /// The words typed after `finding`, for the command a refusal gives a person to run next
     /// (`usage::finding_next`).
     typed: Vec<String>,
+    /// The system root whose event log a finding read whole takes an ancestor chain from
+    /// (`--system-root`, `/` by default).
+    system_root: PathBuf,
 }
 
 enum FindingVerb {
@@ -461,9 +465,10 @@ fn parse_args_with(
         "finding" => {
             let typed: Vec<String> = it.collect();
             let (mut reason, mut days, mut via, mut words) = (None, None, None, Vec::new());
-            let (mut with, mut seq) = (Vec::new(), None);
+            let (mut with, mut seq, mut system_root) = (Vec::new(), None, None);
             let parsed = options.read(typed.clone().into_iter(), |arg, it| {
                 match arg.as_str() {
+                    "--system-root" => system_root = Some(answer::value(it, &arg)?.into()),
                     "--reason" => reason = Some(answer::value(it, &arg)?),
                     "--days" => days = Some(answer::value(it, &arg)?),
                     // Each names one thing, so a second is a misuse: the last would win, and
@@ -587,7 +592,11 @@ fn parse_args_with(
                     return Err("reopen takes no reason and no days".to_string());
                 }
             };
+            if act.is_some() && system_root.is_some() {
+                return Err("--system-root is for immunity finding <id> read whole".to_string());
+            }
             Ok(Cmd::Finding(FindingArgs {
+                system_root: system_root.unwrap_or_else(|| PathBuf::from("/")),
                 store: options.store()?,
                 form: options.form(),
                 id: words[0].clone(),
@@ -1561,11 +1570,14 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
     let not_an_id = !findings::is_finding_id(&args.id);
     let read = || {
         let next = usage::finding_next(&args.typed, usage::FindingNext::List);
-        command_output::command_told(
+        command_output::command_told_then(
             "finding",
             &args.store,
             args.form,
             |conn, now| finding_answer::one(conn, &args.id, &[], false, now),
+            // With the store let go, the ancestor chain of a detached process, read from the
+            // event log for this one finding only.
+            |m| finding_answer::with_ancestors(m, &args.system_root),
             |m| finding_text::finding(m, &screen::Screen::of_stdout()),
             |f| text::refusal(f, &next, &screen::Screen::of_stderr()),
         )

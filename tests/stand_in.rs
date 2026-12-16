@@ -88,6 +88,9 @@ impl Env {
             .args(args)
             .arg("--store")
             .arg(self.store());
+        if common::reads_one_finding(args) {
+            c.arg("--system-root").arg(self.0.join("system"));
+        }
         c
     }
 

@@ -118,9 +118,27 @@ pub fn command_told<M: Message + serde::Serialize>(
     text: impl FnOnce(&M) -> String,
     refused: impl FnOnce(&v1::Failure) -> String,
 ) -> ExitCode {
+    command_told_then(op, store, form, ask, |_| {}, text, refused)
+}
+
+/// The same, with `then` completing the answer once the store is let go: for what is read apart
+/// from the store, with nothing of it held.
+pub fn command_told_then<M: Message + serde::Serialize>(
+    op: &str,
+    store: &Path,
+    form: Form,
+    ask: impl FnOnce(&Connection, i64) -> rusqlite::Result<Result<M, Refused>>,
+    then: impl FnOnce(&mut M),
+    text: impl FnOnce(&M) -> String,
+    refused: impl FnOnce(&v1::Failure) -> String,
+) -> ExitCode {
+    // `store::read` opens the store, asks, and closes it before it returns.
     let read = store::read(store, |conn| Ok(ask(conn, crate::figures::now_secs())?));
     match read {
-        Ok(Ok(m)) => print(op, form, &m, text),
+        Ok(Ok(mut m)) => {
+            then(&mut m);
+            print(op, form, &m, text)
+        }
         Ok(Err(r)) => fail_as(op, form, r.error(), crate::outcome::EXIT_USAGE, refused),
         Err(o) => {
             let error = o.error(op, "immunity status --json --store <file>");
