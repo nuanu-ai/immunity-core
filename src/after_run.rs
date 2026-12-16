@@ -1580,41 +1580,31 @@ mod tests {
     fn the_recording_line_is_ticked_only_when_the_switch_did_what_was_asked_and_marks_what_is_not_known()
      {
         use v1::Recording::*;
-        const YELLOW_ON: &str = "\u{1b}[33m";
-        const RED_ON: &str = "\u{1b}[31m";
-        let recording_line = |m: &v1::Service| {
-            service(m, &Screen::terminal(400, true))
-                .lines()
-                .find(|l| l.contains("Recording"))
-                .expect("expected a Recording step line")
-                .to_string()
-        };
         // One outcome of each kind for each verb, done, unchanged, not known and failed: whether
-        // its line is ticked, and its colour: none, yellow or red.
+        // its step is ticked, and its style.
         let off = v1::Service {
             installed: false,
             loaded: false,
             ..service_installed()
         };
         let on = service_installed();
-        for (base, code, ticked, colour) in [
-            (&off, Stopped, true, None),
-            (&off, NothingRecording, false, None),
-            (&off, NotKnown, false, Some(YELLOW_ON)),
-            (&off, Failed, false, Some(RED_ON)),
-            (&on, Started, true, None),
-            (&on, LeftPaused, false, None),
-            (&on, NotKnown, false, Some(YELLOW_ON)),
-            (&on, Failed, false, Some(RED_ON)),
+        for (base, code, ticked, style) in [
+            (&off, Stopped, true, PLAIN),
+            (&off, NothingRecording, false, PLAIN),
+            (&off, NotKnown, false, YELLOW),
+            (&off, Failed, false, RED),
+            (&on, Started, true, PLAIN),
+            (&on, AlreadyRecording, true, PLAIN),
+            (&on, LeftPaused, false, PLAIN),
+            (&on, NotKnown, false, YELLOW),
+            (&on, Failed, false, RED),
         ] {
-            let line = recording_line(&v1::Service {
+            let step = recording_step(&v1::Service {
                 recording: Some(code as i32),
                 ..base.clone()
-            });
-            assert_eq!(line.contains('✓'), ticked, "{code:?}: {line:?}");
-            for c in [YELLOW_ON, RED_ON] {
-                assert_eq!(line.contains(c), colour == Some(c), "{code:?}: {line:?}");
-            }
+            })
+            .expect("an answer with the switch's word has its step");
+            assert_eq!((step.0, step.3), (ticked, style), "{code:?}");
         }
     }
 
