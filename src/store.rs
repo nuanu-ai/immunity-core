@@ -1290,8 +1290,10 @@ pub const DAMAGED_FIX: &str = "It was left unchanged. Run `immunity reset --refu
 
 /// What every command tells a person about a store a newer build made, in one wording.
 pub const NEWER_FORMAT: &str = "this store was made by a newer build of Immunity Core";
-pub const NEWER_FORMAT_FIX: &str =
-    "It was left unchanged. Use a newer build of Immunity Core, or pass another --store.";
+pub const NEWER_FORMAT_FIX: &str = "It was left unchanged. A newer build of Immunity Core reads \
+                                    it, or `immunity reset --refused newer_format` sets it aside \
+                                    and starts a new store with no history; it deletes nothing. \
+                                    Or pass another --store.";
 
 /// What every refusal of a store whose recovery is `review_replacement` ends with: what was done
 /// to it and the exact `immunity reset --refused <outcome>` command.
@@ -1337,7 +1339,8 @@ fn check(conn: &Connection, path: &Path, plan: &migrate::Plan) -> Res<Option<u32
                 format!(
                     "the store at {at} is from a newer format ({found}) than this version knows \
                      ({ours}). Nothing was changed. Use the version of Immunity Core that made it, \
-                     or pass another --store."
+                     or run immunity reset --refused newer_format to set the store aside and start \
+                     a new one with no history; it deletes nothing. Or pass another --store."
                 ),
             ));
         }

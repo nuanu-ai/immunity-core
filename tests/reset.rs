@@ -75,6 +75,18 @@ impl Scene {
             String::from_utf8_lossy(&out.stdout)
         );
     }
+
+    /// Makes a store as `make_store` does, then marks it as of a format newer than any build's.
+    fn make_newer_store(&self) {
+        self.make_store();
+        Connection::open(self.store())
+            .unwrap()
+            .execute(
+                "UPDATE meta SET value = '99' WHERE key = 'format_version'",
+                [],
+            )
+            .unwrap();
+    }
 }
 
 fn sidecar(path: &Path, end: &str) -> PathBuf {
@@ -216,18 +228,12 @@ fn mismatched_refused_and_non_replaceable_outcomes_change_nothing() {
     assert_eq!(common::store_bytes(&s.store()), before);
     assert!(aside_files(s.store().parent().unwrap()).is_empty());
 
-    // Non-review_replacement outcome: newer_format (recovery = use_compatible_build).
-    let newer = Scene::new("reset-newer");
-    newer.make_store();
-    Connection::open(newer.store())
-        .unwrap()
-        .execute(
-            "UPDATE meta SET value = '99' WHERE key = 'format_version'",
-            [],
-        )
-        .unwrap();
+    // Mismatched --refused over a store of a newer format: it still names a build that reads it
+    // as the way that loses nothing, and its own reset as the other.
+    let newer = Scene::new("reset-newer-mismatch");
+    newer.make_newer_store();
     let before = common::store_bytes(&newer.store());
-    let out = newer.run_cmd(&["reset", "--refused", "newer_format", "--json"]);
+    let out = newer.run_cmd(&["reset", "--refused", "older_format", "--json"]);
     assert_eq!(out.status.code(), Some(3));
     let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(f.errors[0].outcome.as_deref(), Some("newer_format"));
@@ -237,7 +243,7 @@ fn mismatched_refused_and_non_replaceable_outcomes_change_nothing() {
     );
     assert_eq!(
         f.errors[0].example.as_deref(),
-        Some("immunity status --json")
+        Some("immunity reset --refused <outcome> --json")
     );
     assert_eq!(common::store_bytes(&newer.store()), before);
     assert!(aside_files(newer.store().parent().unwrap()).is_empty());
@@ -296,6 +302,86 @@ fn mismatched_refused_and_non_replaceable_outcomes_change_nothing() {
     ]);
     assert_eq!(agent_no_reason.status.code(), Some(2));
     assert!(aside_files(s.store().parent().unwrap()).is_empty());
+}
+
+#[test]
+fn a_store_refused_as_newer_format_is_set_aside_whole_and_a_new_store_starts() {
+    let s = Scene::new("reset-newer");
+    s.make_newer_store();
+    let before = common::store_bytes(&s.store());
+    let refused = s.run_cmd(&["status", "--json"]);
+    assert_eq!(refused.status.code(), Some(3));
+    let f: v1::Failure = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(f.errors[0].outcome.as_deref(), Some("newer_format"));
+
+    let out = s.run_cmd(&["reset", "--refused", "newer_format", "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let done: v1::Reset = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(done.outcome, "newer_format");
+    let aside = s.store().parent().unwrap().join(&done.set_aside_text);
+    assert_eq!(std::fs::read(&aside).unwrap(), before);
+    let kept: String = Connection::open_with_flags(&aside, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'format_version'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, "99");
+
+    let st = s.run_cmd(&["status", "--json"]);
+    assert!(
+        st.status.success(),
+        "{}",
+        String::from_utf8_lossy(&st.stdout)
+    );
+    let st: v1::Status = serde_json::from_slice(&st.stdout).unwrap();
+    assert_eq!(st.store_id, done.store_id);
+    let reset = st.history.unwrap().reset.unwrap();
+    assert_eq!(reset.set_aside_text, done.set_aside_text);
+}
+
+#[test]
+fn reset_named_for_newer_format_changes_nothing_over_a_readable_store_or_another_refusal() {
+    // A readable store: refused as readable, nothing moved.
+    let s = Scene::new("reset-newer-readable");
+    s.make_store();
+    let before = common::store_bytes(&s.store());
+    let out = s.run_cmd(&["reset", "--refused", "newer_format", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(f.errors[0].code, "store_readable");
+    assert_eq!(common::store_bytes(&s.store()), before);
+    assert!(aside_files(s.store().parent().unwrap()).is_empty());
+
+    // A store refused for another reason: answered with its own outcome, nothing moved.
+    for (tag, damage, outcome) in [
+        (
+            "reset-newer-older",
+            "UPDATE meta SET value = '5' WHERE key = 'format_version'",
+            "older_format",
+        ),
+        ("reset-newer-damaged", "DROP TABLE coverage_lack", "damaged"),
+    ] {
+        let s = Scene::new(tag);
+        s.make_store();
+        Connection::open(s.store())
+            .unwrap()
+            .execute_batch(damage)
+            .unwrap();
+        let before = common::store_bytes(&s.store());
+        let out = s.run_cmd(&["reset", "--refused", "newer_format", "--json"]);
+        assert_eq!(out.status.code(), Some(3), "{tag}");
+        let f: v1::Failure = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(f.errors[0].outcome.as_deref(), Some(outcome), "{tag}");
+        assert_eq!(common::store_bytes(&s.store()), before, "{tag}");
+        assert!(aside_files(s.store().parent().unwrap()).is_empty(), "{tag}");
+    }
 }
 
 #[test]

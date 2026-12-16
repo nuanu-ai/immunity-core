@@ -2,9 +2,10 @@
 //! a new empty store at the path, recording who decided and why in the new store's `meta` table.
 //!
 //! Nothing is deleted and nothing is carried over. A store that opens, including one migrated
-//! from a published format, is never moved. Each file is moved by linking it to the set-aside
-//! name and then removing the old name, so nothing is overwritten and a folder at the store's
-//! path is never moved. A stop between the link and the removal leaves the refused store whole at
+//! from a published format, is never moved. A store of a newer format is taken too, for a person
+//! who has no build that reads it; such a build still reads it under its new name. Each file is
+//! moved by linking it to the set-aside name and then removing the old name, so nothing is
+//! overwritten and a folder at the store's path is never moved. A stop between the link and the removal leaves the refused store whole at
 //! its path with one more name for the same file.
 
 use super::Via;
@@ -175,23 +176,32 @@ fn execute(
     })
 }
 
-/// Whether `word` names an outcome whose recovery is `review_replacement`.
+/// The refusals `reset` takes: every one whose recovery is `review_replacement`, and
+/// `newer_format`. That one's recovery is a build that reads the store; reset is for a person who
+/// has no such build.
+const TAKEN: [Code; 5] = [
+    Code::NotAStore,
+    Code::OlderFormat,
+    Code::NewerFormat,
+    Code::UnknownFormat,
+    Code::Damaged,
+];
+
+/// Whether `reset` takes a store refused with `code`.
+pub fn takes(code: Code) -> bool {
+    TAKEN.contains(&code)
+}
+
+/// Whether `word` names an outcome `reset` takes.
 fn is_replaceable(word: &str) -> bool {
-    [
-        Code::NotAStore,
-        Code::OlderFormat,
-        Code::UnknownFormat,
-        Code::Damaged,
-    ]
-    .into_iter()
-    .any(|code| code.literal() == word)
+    TAKEN.iter().any(|code| code.literal() == word)
 }
 
 /// Step 1 (with `held = false`) and the re-check in step 2 (with `held = true`, under the folder
 /// lock). A readable store (including one migrated from a published older format) ends with
 /// `StoreReadable`. An absent main file with orphan `-wal`, `-shm` or `-journal` files beside it
-/// is accepted for any `review_replacement` outcome so an interrupted reset finishes when
-/// run again with the same command.
+/// is accepted for any outcome `reset` takes, so an interrupted reset finishes when run again
+/// with the same command.
 fn inspect(path: &Path, refused: &str, held: bool) -> Result<Outcome, Error> {
     let read = if held {
         super::read_held(path, &super::migrate::this())
@@ -215,8 +225,7 @@ fn inspect(path: &Path, refused: &str, held: bool) -> Result<Outcome, Error> {
             }
         }
         Err(o) => {
-            if o.code.recovery() == Some(Recovery::ReviewReplacement) && o.code.literal() == refused
-            {
+            if takes(o.code) && o.code.literal() == refused {
                 Ok(o)
             } else {
                 Err(Error::Outcome(o))

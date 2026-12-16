@@ -585,7 +585,7 @@ fn an_argument_made_to_look_like_immunity_s_own_words_cannot_forge_a_line() {
 }
 
 #[test]
-fn a_newer_store_requires_a_compatible_build_and_is_left_unchanged() {
+fn a_newer_store_is_left_unchanged_and_names_a_compatible_build_and_reset() {
     let e = Estate::new("newer");
     let newer = e.dir().join("newer.db");
     rusqlite::Connection::open(&newer)
@@ -611,11 +611,7 @@ fn a_newer_store_requires_a_compatible_build_and_is_left_unchanged() {
         assert_mentions(reason, &["newer build"]);
         assert_mentions(advice, &["newer build", "--store"]);
         assert_mentions(detail, &["newer.db", "newer format"]);
-        let recovery = rest.to_ascii_lowercase();
-        assert!(
-            !recovery.contains("immunity reset") && !recovery.contains("aside"),
-            "{said}"
-        );
+        assert_mentions(advice, &["immunity reset --refused newer_format"]);
     }
     let status = failure_in_both_forms(&e, &newer, &["status"], 3);
     assert_failure_class(
@@ -635,10 +631,7 @@ fn a_newer_store_requires_a_compatible_build_and_is_left_unchanged() {
             "--store",
         ],
     );
-    assert!(
-        !detail.contains("immunity reset") && !detail.contains("aside"),
-        "{detail}"
-    );
+    assert_mentions(detail, &["immunity reset --refused newer_format"]);
     assert!(
         std::fs::read(&newer).unwrap() == before,
         "the newer store changed"
