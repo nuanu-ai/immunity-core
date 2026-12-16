@@ -123,7 +123,9 @@ pub struct Error {
     /// interrupted the store passes. `free_space` (`disk_full`): free space on the volume holding
     /// the store. `restore_storage_access` (`not_writable`, `folder`): restore read or write access
     /// to the store and its folder. `use_compatible_build` (`newer_format`): use a build of
-    /// Immunity Core that reads this store's format. `review_replacement` (`not_a_store`,
+    /// Immunity Core that reads this store's format, which loses nothing; without one, the person
+    /// may run `immunity reset --refused newer_format`, which sets the store aside for that build
+    /// and starts a new store with no history (since 1.63.1). `review_replacement` (`not_a_store`,
     /// `older_format`, `unknown_format`, `damaged`): a client may show the person the choice to set
     /// this store aside and start a new one; only the person makes it. Absent for `watch_running`,
     /// `no_store`, `failed` and failures that are no access to the store. A reader takes a word it
