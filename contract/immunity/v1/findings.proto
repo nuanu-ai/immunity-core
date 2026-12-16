@@ -418,8 +418,8 @@ message FilesWritten {
   // thing's folder in the time asked. A file changed in place has none, and so has a file whose
   // path was renamed back more than 16 times, the deepest a compared file can be.
   uint64 no_record = 4;
-  // When the reading before began, as the journal records the start of its check: the start of
-  // the time asked. Records before it name nobody.
+  // When the reading before began, as its coverage records it, or the start of its check in the
+  // journal when that is later: the start of the time asked. Records before it name nobody.
   int64 since_at = 5;
   // When the earliest file event the pass read happened. Later than `since_at` when the log does
   // not reach back that far, as when its older files were deleted, and then a file with no record

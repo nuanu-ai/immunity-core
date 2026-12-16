@@ -386,8 +386,8 @@ pub const COMMANDS: &[Command] = &[
         ]],
         about: "Sets a refused store aside under another name in its folder and makes a new \
                 empty store at its path. Nothing is deleted and no history is carried over. Only \
-                a store refused with recovery review_replacement is moved, and only when \
-                --refused matches that outcome. A readable store, including one migrated from a \
+                a store refused with recovery review_replacement or as newer_format is moved, \
+                and only when --refused matches that outcome. A readable store, including one migrated from a \
                 published format, is never moved. --via says who decided; without it, the \
                 command line. An agent asks for this only after the person agreed in the \
                 conversation, with --via agent and their reason.",
