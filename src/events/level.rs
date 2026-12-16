@@ -49,6 +49,10 @@ pub struct Level {
     /// The cap of the log in bytes, or why it could not be read, as the latest reading of an
     /// installed collector found it; `None` before any such reading, or while none is installed.
     pub cap: Option<Result<u64, String>>,
+    /// After how many seconds of awake time with no line the level is silent: the limit in force
+    /// as a look at the collector's files took it (`events::tidy_job`), and `SILENT_AFTER`
+    /// with no such look, or one that found no collector to judge.
+    pub silent_after: i64,
 }
 
 /// Whether one kind of file event is counted as collected, and why not.
@@ -320,6 +324,7 @@ pub fn level(conn: &Connection, now: i64) -> rusqlite::Result<Option<Level>> {
         files,
         arrivals: arrivals(conn)?,
         cap: cap(conn)?,
+        silent_after: SILENT_AFTER,
         stored: (state.clone(), read_at),
         state,
         read_at,
@@ -359,7 +364,8 @@ pub fn served(
 /// - Otherwise the level as stored; with no look, too, and none before any reading of it.
 ///
 /// Then a level served running whose latest reading by the watcher failed is served failed, with
-/// when and what that failure said (`failed`). Counts and history are always kept.
+/// when and what that failure said (`failed`). Counts and history are always kept. A look that
+/// read the collector gives the limit in force it judged by (`Level::silent_after`).
 pub fn serve(
     level: Option<Level>,
     failed: Option<(i64, &str)>,
@@ -367,6 +373,9 @@ pub fn serve(
     now: i64,
 ) -> Option<Level> {
     let mut level = level?;
+    if let Some(super::Source::Read(l)) = live {
+        level.silent_after = l.silent_after;
+    }
     let stopped_stored = [PAUSED, NOT_INSTALLED].contains(&level.stored.0.as_str());
     match live {
         Some(super::Source::Paused { .. }) => return Some(stopped(level, PAUSED, now)),
@@ -635,7 +644,7 @@ pub fn message(l: &Level) -> crate::contract::v1::EventLevel {
         said_text: l.said.as_ref().map(crate::secrets::Text::said),
         // Why the reading failed, which can repeat what the system said: cut, as `said_text`.
         reason_text: l.reason.as_deref().map(crate::secrets::said),
-        silent_after_seconds: n(SILENT_AFTER),
+        silent_after_seconds: n(l.silent_after),
         cannot_see: cannot_see(l).into_iter().map(str::to_string).collect(),
         not_kept: l.arrivals.named(Arrival::NotKept),
         kept_never_filled: l.arrivals.named(Arrival::Kept(None)),

@@ -61,7 +61,7 @@ pub const TICK: Duration = Duration::from_secs(1);
 /// from `TICK` (1 s, 2 s, 4 s, 8 s, 16 s, 32 s) up to one minute. Once a minute keeps a full or
 /// broken Mac quiet instead of retrying on every arriving event, matches the watcher's own minute
 /// cadence (`watch::ALIVE`), and recovers within a minute once space or write access returns. The
-/// event log is trimmed by size as well as age (by a job that runs every 600 seconds), so a line
+/// event log is trimmed by size as well as age (by a job that runs every minute), so a line
 /// can be trimmed before a waiting evaluator reads it; the core counts that as a loss.
 const RETRY_MAX: Duration = Duration::from_secs(60);
 /// How long matches that keep coming are gathered before they are written. The first match of a
@@ -918,14 +918,8 @@ mod tests {
         let mut conn = store::open(&store).unwrap();
         let tx = conn.transaction().unwrap();
         store::put_entity(&tx, "machine:mac").unwrap();
-        events::read(
-            &tx,
-            "events-1",
-            "machine:mac",
-            &root,
-            crate::figures::now_secs(),
-        )
-        .unwrap();
+        let (now, tidy) = (crate::figures::now_secs(), events::tidy_job(&root));
+        events::read(&tx, "events-1", "machine:mac", &root, now, tidy).unwrap();
         tx.commit().unwrap();
         let line = HIGH.replace("password", "nothing");
         let n = events::BATCH_BUDGET as usize / line.len() + 100;

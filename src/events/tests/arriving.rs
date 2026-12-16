@@ -440,6 +440,94 @@ fn a_mac_that_slept_the_night_is_not_silent_on_waking_and_is_after_fifteen_awake
 }
 
 #[test]
+fn a_mac_whose_cleanup_job_runs_every_minute_is_silent_after_three_awake_minutes_without_a_line() {
+    // A line 10 seconds before a reading, the lid closed for an hour, and a watcher that reads
+    // every ten seconds once the Mac wakes.
+    let mut mac = Mac(Awake::default(), 180);
+    assert_eq!(mac.read(&[T0 - 10], up(U0), T0), RUNNING);
+    let woke = T0 + 3600;
+    let first_silent = (1..360)
+        .map(|k| woke + 10 * k)
+        .find(|t| mac.read(&[T0 - 10], up(U0 + t - woke), *t) == SILENT);
+    // 10 seconds before the sleep and 170 after it are not more than three minutes.
+    assert_eq!(first_silent, Some(woke + 180));
+    // A line within the three minutes keeps it running.
+    let mut mac = Mac(Awake::default(), 180);
+    assert_eq!(mac.read(&[T0 - 170], up(U0), T0), RUNNING);
+}
+
+#[test]
+fn the_limit_is_three_runs_of_the_cleanup_job_and_never_more_than_fifteen_minutes() {
+    let dir = installed("tidy-interval");
+    let shipped = std::str::from_utf8(TIDY_TEMPLATE).unwrap();
+    let every = "<key>StartInterval</key>\n\t<integer>60</integer>";
+    assert!(shipped.contains(every));
+    let limit = |list: Option<Vec<u8>>| {
+        let path = dir.join(TIDY_PLIST);
+        let _ = std::fs::remove_file(&path);
+        if let Some(bytes) = list {
+            std::fs::write(&path, bytes).unwrap();
+        }
+        tidy_job(&dir).silent_after
+    };
+    let with = |value: &str| {
+        let line = format!("<key>StartInterval</key>\n\t{value}");
+        Some(shipped.replace(every, &line).into_bytes())
+    };
+    // The job as shipped, every minute, in XML and in binary form.
+    let binary = crate::plist::binary_of(TIDY_TEMPLATE);
+    assert_eq!(limit(with("<integer>60</integer>")), 180);
+    assert_eq!(limit(Some(binary)), 180);
+    // A collector installed before, whose job runs every ten minutes, is given fifteen, not thirty.
+    // Three runs up to fifteen minutes, and fifteen minutes past it.
+    assert_eq!(limit(with("<integer>120</integer>")), 360);
+    assert_eq!(limit(with("<integer>300</integer>")), SILENT_AFTER);
+    assert_eq!(limit(with("<integer>301</integer>")), SILENT_AFTER);
+    assert_eq!(limit(with("<integer>600</integer>")), SILENT_AFTER);
+    // No list, one that is not a property list, and no interval of whole seconds above zero.
+    let lists = [
+        None,
+        Some(b"not a property list".to_vec()),
+        Some(shipped.replace(every, "").into_bytes()),
+        with("<integer>0</integer>"),
+        with("<integer>-60</integer>"),
+        with("<real>60</real>"),
+        with("<string>60</string>"),
+    ];
+    for list in lists {
+        let shown = list
+            .as_deref()
+            .map(String::from_utf8_lossy)
+            .map(|s| s.into_owned());
+        assert_eq!(limit(list), SILENT_AFTER, "{shown:?}");
+    }
+}
+
+#[test]
+fn a_full_check_stores_silent_after_three_quiet_runs_of_a_cleanup_job_that_runs_every_minute() {
+    // What a full check stores is what an answer with no live look of its own serves, so the
+    // reading itself judges by the installed job's limit, 180 seconds, and not by fifteen minutes.
+    let dir = installed("stored-silent");
+    let now = crate::figures::now_secs();
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let daemon = std::fs::File::options().append(true).open(dir.join(PLIST));
+    daemon.unwrap().set_modified(hour_ago).unwrap();
+    std::fs::write(dir.join(TIDY_PLIST), TIDY_TEMPLATE).unwrap();
+    write_at(
+        &dir,
+        "exec-20261004T00.jsonl",
+        &(exec(1, OBJECT) + "\n"),
+        now - 240,
+    );
+    let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
+    reading(&mut conn, &dir, now);
+    let stored: String = conn
+        .query_row("SELECT state FROM event_level", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, SILENT);
+}
+
+#[test]
 fn an_awake_mac_whose_collector_writes_nothing_is_told_silent_as_soon_as_the_calendar_says() {
     // A line just before the first reading and one a little later, then none.
     let line = |t: i64| [if t < T0 + 100 { T0 - 5 } else { T0 + 100 }];
@@ -460,14 +548,17 @@ fn an_awake_mac_whose_collector_writes_nothing_is_told_silent_as_soon_as_the_cal
 fn a_new_line_starts_the_count_of_awake_time_again() {
     // Awake 890 seconds with no line at the reading before; a line 5 seconds after it,
     // then an hour asleep, and 30 seconds awake by the next reading.
-    let mut mac = Mac(Awake {
-        before: Some(Before {
-            clocks: up(U0).unwrap(),
-            written: Some(T0 - 890),
-            quiet: 890,
-        }),
-        clocks: None,
-    });
+    let mut mac = Mac(
+        Awake {
+            before: Some(Before {
+                clocks: up(U0).unwrap(),
+                written: Some(T0 - 890),
+                quiet: 890,
+            }),
+            clocks: None,
+        },
+        SILENT_AFTER,
+    );
     assert_eq!(mac.read(&[T0 + 5], up(U0 + 30), T0 + 3630), RUNNING);
     assert_eq!(mac.quiet(), Some(30));
 }
@@ -645,7 +736,7 @@ fn a_reading_keeps_its_record_in_meta_and_the_store_still_opens_and_a_bad_record
         let mut conn = crate::store::open_or_make(&path).unwrap();
         let tx = conn.transaction().unwrap();
         crate::store::put_entity(&tx, "machine:mac").unwrap();
-        let state = read(&tx, "events-1", "machine:mac", root, now)
+        let state = read(&tx, "events-1", "machine:mac", root, now, tidy_job(root))
             .unwrap()
             .state;
         tx.commit().unwrap();
