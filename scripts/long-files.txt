@@ -9,7 +9,6 @@ src/secrets.rs
 src/sigma.rs
 src/store.rs
 src/vulnerabilities.rs
-src/watch.rs
 tests/event_level.rs
 tests/matches.rs
 tests/program_and_machine.rs

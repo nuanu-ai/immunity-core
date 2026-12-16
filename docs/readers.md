@@ -7,7 +7,7 @@ What Immunity Core reads on this Mac and from server sweeps, when each reader ru
 | Trigger | When it runs |
 |---|---|
 | Full check | `immunity run` on request; `immunity watch --background` at startup, hourly, once after sleep for an overdue check, and brought forward after a loss of events while the collector runs (at most once in 15 minutes), 30-minute awake cap ([core-service.md](core-service.md)) |
-| Live | `immunity watch`, about 1 second after FSEvents reports a change in subscribed places (see [Watched places](#watched-places)) |
+| Live | `immunity watch`, within about 2 seconds of a change in a watched folder (1-second FSEvents latency plus a 1-second quiet period; see [Watched places](#watched-places)) |
 | Sample | `immunity watch` every 30 seconds (`--sample-every`), or `immunity sample` |
 | Events | `immunity watch` on its evaluator thread (`src/evaluator.rs`), woken by `kqueue` (`EVFILT_VNODE`) on the log folder and active log file with a 1-second recovery tick, concluding every 10 seconds (`--events-every`); also at every full check |
 
@@ -121,7 +121,7 @@ Every full check refreshes CISA's KEV catalogue and OSV's archives for crates.io
 
 Watched places live in `POINTS` (`src/autorun.rs`), the same table as developer-tool autorun rows. Each kind is one reading.
 
-While `immunity watch` runs, FSEvents triggers reads of only the affected readings within seconds (one place kind on this Mac, one checkout's hooks, or one autorun row across checkouts). The watcher reads every place on startup, after any failure, when new places or paths appear, after dropped or coalesced FSEvents, on an event outside watched places, and once a minute after partial readings or path retargets. Watcher readings wait for the run lock; `watcher` records when every place was last read. A place kind introduced on an existing store baselines once via `watched.first-read`.
+While `immunity watch` runs, FSEvents watches a few existing root folders with folder-level events and a 1-second latency, and an in-process filter drops unwatched folders and unchanged names in exact-matched folders (checked by in-memory `lstat` signatures) and triggers reads of only the affected readings within about two seconds (one place kind on this Mac, one checkout's hooks, or one autorun row across checkouts). The watcher reads every place on startup, after any failure, when new places or paths appear, after dropped, coalesced, or unnamed FSEvents, and once a minute after partial readings or path retargets. Once a minute it also takes the `lstat` signature of every watched name and the listing of every entry-watched folder again, and reads at once the readings of each that differs from the one kept, whatever FSEvents reported, so such a change is read in about a minute. Watcher readings wait for the run lock; `watcher` records when every place was last read. A place kind introduced on an existing store baselines once via `watched.first-read`.
 
 | Kind | Places |
 |---|---|
