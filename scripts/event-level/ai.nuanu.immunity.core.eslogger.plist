@@ -16,7 +16,7 @@
      there and collect.sh holds it open, and tries again until the job's state says it runs.
      An eslogger with no reader was seen to keep its output in memory without bound, so whenever
      collect.sh ends it asks launchd to stop this job with `launchctl kill SIGTERM`, and the
-     ten-minute tidy job asks again when it finds this job running with the filter gone. launchd
+     cleanup job asks again each minute when it finds this job running with the filter gone. launchd
      makes an ordinary file at StandardOutPath where nothing is there, and
      eslogger started by itself after the FIFO was gone wrote its whole messages into such a
      file, with no cap. When eslogger stops, the filter's reader ends, launchd starts the

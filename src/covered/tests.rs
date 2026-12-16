@@ -732,6 +732,7 @@ fn missing_optional_file_event_kinds_while_recording_are_a_non_fault_limit_with_
         },
         arrivals: Arrivals::default(),
         cap: None,
+        silent_after: crate::events::SILENT_AFTER,
     };
 
     let find = |l: &Level| {

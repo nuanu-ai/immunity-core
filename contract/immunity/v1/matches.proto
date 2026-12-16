@@ -414,8 +414,9 @@ enum CollectorState {
   COLLECTOR_STATE_REFUSED = 3;
   // Its scripts print errors.
   COLLECTOR_STATE_FAILING = 4;
-  // Nothing was written while the Mac was awake for 15 minutes. Time the Mac was asleep or off
-  // is not counted.
+  // Nothing was written while the Mac was awake for longer than `EventLevel.silent_after_seconds`
+  // in the status: 3 minutes for a collector whose cleanup job runs every minute, and at most 15.
+  // Time the Mac was asleep or off is not counted.
   COLLECTOR_STATE_SILENT = 5;
   // The core's reading failed.
   COLLECTOR_STATE_FAILED = 6;
