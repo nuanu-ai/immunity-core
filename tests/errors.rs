@@ -59,8 +59,14 @@ impl Estate {
     }
 
     /// `immunity <args> --store <store>`.
+    /// The same on `store`, over a system root of its own for a command that looks at one. A
+    /// misuse, which `immunity` runs as typed, is refused before anything is looked at.
     fn on(&self, store: &Path, args: &[&str]) -> Output {
+        let root = self.dir().join("no-system");
         let mut all = args.to_vec();
+        if common::wants_a_root(args) {
+            all.splice(1..1, ["--system-root", root.to_str().unwrap()]);
+        }
         all.extend(["--store", store.to_str().unwrap()]);
         self.immunity(&all)
     }

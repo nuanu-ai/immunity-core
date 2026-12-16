@@ -6,13 +6,17 @@
 // `immunity on` registers the core with launchd as a login job. A core only root can replace,
 // such as one a signed package put in a folder owned by root, is run where it is and nothing is
 // copied; any other, such as a build in a checkout, is copied to a place of its own and the job
-// runs the copy. `immunity off` stops the job and removes it, with the copy when there is one;
-// it never removes a core run where it is and takes no path from the job's property list.
-// `immunity off` records that it turned Immunity Core off in the journal of the job's store, the default
-// one, when a store of this build's format is there, with the time alone. `immunity on` writes
-// nothing: the job's watcher records that Immunity Core is on, at its first reading. Neither makes a
-// store, fails for want of one or changes anything else in it, so this answer carries no
-// `store_id`.
+// runs the copy. Once the login job is loaded, `immunity on` asks the event collector's root
+// recording switch to resume recording if `immunity off` stopped it; a recording paused by the
+// person (`uninstall --keep-log`) is left paused. `immunity off` stops the job and removes it,
+// with the copy when there is one; it never removes a core run where it is and takes no path from
+// the job's property list. Once the job is stopped and its property list is gone, `immunity off`
+// asks the recording switch to stop recording without a password, leaving the log and cleanup job
+// in place. `immunity off` then records that it turned Immunity Core off in the journal of the
+// job's store, the default one, when a store of this build's format is there, with the time alone.
+// `immunity on` writes nothing: the job's watcher records that Immunity Core is on, at its first
+// reading. Neither makes a store, fails for want of one or changes anything else in it, so this
+// answer carries no `store_id`.
 
 syntax = "proto3";
 
@@ -68,6 +72,10 @@ message Service {
   // when it was recorded, when `immunity off` found no job and no property list to turn off, and
   // always after `immunity on`. The command succeeded all the same. Since 1.20.0.
   optional NotRecorded not_recorded = 13;
+  // What became of the event collector's recording, asked of its root switch after the login job
+  // was loaded (`immunity on`) or stopped (`immunity off`). Never inferred from the watcher.
+  // Absent only on answers from builds before 1.64.0. Since 1.64.0.
+  optional Recording recording = 14;
 }
 
 // Why turning Immunity Core off was not recorded in the store's journal. A value a reader does not
@@ -81,4 +89,49 @@ enum NotRecorded {
   NOT_RECORDED_STORE_REFUSED = 2;
   // A check held the store and did not let it go within a few seconds.
   NOT_RECORDED_BUSY = 3;
+}
+
+// What became of the event collector's recording during `immunity on` or `immunity off`, as its
+// root switch answered: what launchd confirmed of the collector's two recording jobs, never
+// whether events arrive, which `immunity status` says. A value a reader does not know, and
+// `unspecified`, is read as not known whether recording stopped or started. A caller reads this
+// field: an answered `Service` exits 0 whatever it holds, so the exit status does not carry it.
+// Since 1.64.0.
+enum Recording {
+  RECORDING_UNSPECIFIED = 0;
+  // `immunity off` stopped recording: launchd confirmed it has neither recording job.
+  RECORDING_STOPPED = 1;
+  // `immunity on` started recording: launchd confirmed both recording jobs loaded.
+  RECORDING_STARTED = 2;
+  // `immunity on` found the collector paused by the person (`uninstall --keep-log`) and left it
+  // paused.
+  RECORDING_LEFT_PAUSED = 3;
+  // `immunity off` found nothing recording (already stopped by `immunity off`, or paused by the
+  // person, with a collector of this version or an older one) and changed nothing.
+  RECORDING_NOTHING_RECORDING = 4;
+  // `immunity on` found both recording jobs already loaded and changed nothing.
+  RECORDING_ALREADY_RECORDING = 5;
+  // No event collector is installed on this Mac.
+  RECORDING_NO_COLLECTOR = 6;
+  // A collector installed before this change has no recording switch socket, and its recording
+  // was not paused by the person: `immunity off` does not stop it, and `immunity on` leaves it
+  // as it is. Reinstalling the event level adds the switch.
+  RECORDING_OLDER_COLLECTOR = 7;
+  // This user may not ask the recording switch: another account is the collector's reader. The
+  // recording was not changed.
+  RECORDING_NOT_PERMITTED = 8;
+  // Another install, uninstall, or switch request held the collector lock past the switch's wait
+  // for it, and the switch changed nothing. The recording may still be running after
+  // `immunity off`, or may not be running after `immunity on`.
+  RECORDING_BUSY = 9;
+  // The recording switch said it failed: launchd did not confirm what was asked, or a property
+  // list or folder was not as it should be. A stop may have stopped the filter already, so after
+  // `immunity off` it is not known whether program starts are still recorded; after
+  // `immunity on` the recording may not be running. `scripts.err` in the event level's log folder
+  // says why.
+  RECORDING_FAILED = 10;
+  // The recording switch gave no answer that says: it did not answer in time, the connection
+  // did not carry the request and its reply, or the reply was empty or not a word of its own. What
+  // became of the recording is not known.
+  RECORDING_NOT_KNOWN = 11;
 }

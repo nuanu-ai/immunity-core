@@ -1,0 +1,3 @@
+#!/bin/sh
+# The program the switch job (ai.nuanu.immunity.core.event-switch) names, so macOS lists the job by this name.
+exec /bin/zsh -f "$@"

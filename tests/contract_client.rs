@@ -108,6 +108,12 @@ impl Mac {
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::copy(
             Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("scripts/event-level/ai.nuanu.immunity.core.event-filter.plist"),
+            plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        )
+        .unwrap();
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("scripts/event-level/ai.nuanu.immunity.core.eslogger.plist"),
             &plist,
         )
@@ -137,12 +143,12 @@ impl Mac {
     }
 
     fn immunity(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_immunity"))
-            .env_clear()
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_immunity"));
+        cmd.env_clear()
             .env("HOME", self.path("home"))
             .env("PATH", "/usr/bin:/bin")
             .current_dir(&*self.0)
-            .args(args)
+            .args(common::rooted(args, &self.path("system")))
             .arg("--store")
             .arg(self.path("store.db"))
             .output()

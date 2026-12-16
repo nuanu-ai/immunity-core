@@ -427,3 +427,29 @@ fn count_not_taken(path: &Path) -> (usize, BTreeMap<String, usize>) {
     }
     (total, by_reason)
 }
+
+/// The commands that look at a system root when they answer: `/` unless one is given.
+const LOOK_AT_A_ROOT: [&str; 4] = ["status", "view", "rules", "matches"];
+
+/// `args`, with `--system-root <root>` right after the command when it looks at a system root
+/// and was given none, so that no test reads the Mac's own `/Library`. Right after the command,
+/// so that an option a test leaves without its value at the end stays without it.
+pub fn rooted(args: &[&str], root: &Path) -> Vec<std::ffi::OsString> {
+    let mut out: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+    if wants_a_root(args) {
+        out.splice(
+            1..1,
+            ["--system-root".into(), root.as_os_str().to_os_string()],
+        );
+    }
+    out
+}
+
+/// Whether `args` run a command that looks at a system root without giving it one.
+pub fn wants_a_root(args: &[&str]) -> bool {
+    args.first().is_some_and(|a| LOOK_AT_A_ROOT.contains(a)) && !args.contains(&"--system-root")
+}
+
+/// A system root that is nowhere, for a test whose own runs read no event level: what it looks
+/// at there is what it would find on a Mac with no collector, and it never reads this one's.
+pub const NO_SYSTEM_ROOT: &str = "/nonexistent/immunity-test-system-root";

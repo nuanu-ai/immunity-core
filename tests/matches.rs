@@ -67,6 +67,11 @@ impl Dir {
         let plist = self.root().join(PLIST);
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::copy(
+            Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-filter.plist"),
+            plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        )
+        .unwrap();
+        std::fs::copy(
             Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"),
             plist,
         )
@@ -76,6 +81,11 @@ impl Dir {
     /// As the uninstall leaves it: the launch daemon and the whole log deleted.
     fn uninstall(&self) {
         std::fs::remove_file(self.root().join(PLIST)).unwrap();
+        let _ = std::fs::remove_file(
+            self.root()
+                .join(PLIST)
+                .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        );
         std::fs::remove_dir_all(self.log().parent().unwrap()).unwrap();
     }
 
@@ -147,7 +157,7 @@ impl Dir {
             .env("HOME", self.0.join("home"))
             .env("PATH", "/usr/bin:/bin")
             .current_dir(&*self.0)
-            .args(args)
+            .args(common::rooted(args, &self.root()))
             .args(more)
             .arg("--store")
             .arg(self.store());

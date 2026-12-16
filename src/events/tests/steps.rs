@@ -384,8 +384,8 @@ fn a_full_check_reads_every_file_in_its_one_reading_and_keeps_nothing_of_it_when
 /// Mac's state, and the level's state, the time of its reading and its coverage rows.
 type Concluded = (i32, Vec<i32>, i32, String, i64, Vec<String>);
 
-fn concluded_at(conn: &Connection, dir: &Path, now: i64) -> Concluded {
-    let st = crate::status::state(conn, dir, now).unwrap();
+fn concluded_at(conn: &Connection, dir: &Path, root: &Path, now: i64) -> Concluded {
+    let st = crate::status::state(conn, dir, root, now).unwrap();
     let store = dir.join("store.db");
     let m = crate::status::message(Some(conn), Some(&st), false, &store, now).unwrap();
     let l = level(conn, now).unwrap().unwrap();
@@ -426,18 +426,18 @@ fn a_step_with_log_left_leaves_the_conclusion_of_the_last_whole_reading_standing
             NOW - 500 + 100 * i64::from(hour),
         );
     }
-    let before = concluded_at(&conn, &dir, NOW);
+    let before = concluded_at(&conn, &dir, &root, NOW);
     assert_eq!(before.3, SILENT);
     let level_said = crate::contract::v1::HeadlineBecause::EventLevel as i32;
     assert!(before.1.contains(&level_said), "{before:?}");
     let mut r = Reader::load(&conn, &root).unwrap();
     for _ in 0..2 {
         assert!(!step(&mut conn, &mut r, NOW, LINE).caught_up);
-        assert_eq!(concluded_at(&conn, &dir, NOW), before);
+        assert_eq!(concluded_at(&conn, &dir, &root, NOW), before);
     }
     // The third file's match is a finding at once: louder, never calmer.
     step(&mut conn, &mut r, NOW, LINE);
-    let third = concluded_at(&conn, &dir, NOW);
+    let third = concluded_at(&conn, &dir, &root, NOW);
     let needs = crate::contract::v1::Headline::NeedsALook as i32;
     assert_eq!(third.0, needs);
     assert_eq!(
@@ -446,7 +446,7 @@ fn a_step_with_log_left_leaves_the_conclusion_of_the_last_whole_reading_standing
     );
     step(&mut conn, &mut r, NOW, LINE);
     assert!(step(&mut conn, &mut r, NOW, LINE).caught_up);
-    let after = concluded_at(&conn, &dir, NOW);
+    let after = concluded_at(&conn, &dir, &root, NOW);
     assert_eq!((after.3.as_str(), after.4), (RUNNING, NOW));
 }
 
@@ -474,13 +474,13 @@ fn between_two_steps_the_status_says_no_more_than_the_last_whole_reading() {
     write_at(&root, &named(0), &plain(1), NOW - 3600);
     let (dir, mut conn) = store("steps-between-store");
     reading(&mut conn, &root, NOW - 3590);
-    let before = concluded_at(&conn, &dir, NOW);
+    let before = concluded_at(&conn, &dir, &root, NOW);
     let told_before = told(&arrivals(&conn).unwrap());
     write_at(&root, &named(1), &plain(5), NOW - 200);
     write_at(&root, &named(2), &plain(6), NOW - 100);
     let mut r = Reader::load(&conn, &root).unwrap();
     assert!(!step(&mut conn, &mut r, NOW, LINE).caught_up);
-    let between = concluded_at(&conn, &dir, NOW);
+    let between = concluded_at(&conn, &dir, &root, NOW);
     assert_eq!(
         (&between.3, between.4, &between.5),
         (&before.3, before.4, &before.5)
@@ -494,7 +494,7 @@ fn between_two_steps_the_status_says_no_more_than_the_last_whole_reading() {
     let l = level(&conn, NOW).unwrap().unwrap();
     assert!(l.lost_since_check() && l.last_day.lost == 3);
     step(&mut conn, &mut r, NOW, LINE);
-    let after = concluded_at(&conn, &dir, NOW);
+    let after = concluded_at(&conn, &dir, &root, NOW);
     assert_eq!(after.4, NOW);
     assert!(after.5.iter().any(|r| r.contains("partial")), "{after:?}");
 }
@@ -609,7 +609,7 @@ fn whether_file_events_are_collected_stays_as_the_last_conclusion_said_until_the
             let l = level(conn, NOW).unwrap().unwrap();
             let rules = crate::status::rules_now(Some(&l));
             let partly = rules.judged == crate::contract::v1::Judged::Part as i32;
-            let status = concluded_at(conn, &dir, NOW);
+            let status = concluded_at(conn, &dir, &root, NOW);
             let files = format!("{:?}", message(&l).file_events);
             (
                 l.lost_since_check(),
@@ -1041,6 +1041,10 @@ fn a_loss_in_a_row_of_counts_stays_in_the_last_day_until_a_day_after_it_was_read
 /// Takes the collector away from `root`, its launch daemon and its log, as an uninstall does.
 fn uninstall(root: &Path) {
     std::fs::remove_file(root.join(PLIST)).unwrap();
+    let _ = std::fs::remove_file(
+        root.join(PLIST)
+            .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+    );
     std::fs::remove_dir_all(root.join(LOG)).unwrap();
 }
 
@@ -1070,6 +1074,12 @@ fn a_line_left_unread_when_the_collector_was_removed_tells_an_older_place_gone_a
         assert_eq!(level(&conn, NOW).unwrap().unwrap().state, NOT_INSTALLED);
         std::fs::create_dir_all(root.join(LOG)).unwrap();
         std::fs::write(root.join(PLIST), "<plist/>").unwrap();
+        std::fs::write(
+            root.join(PLIST)
+                .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+            "<plist/>",
+        )
+        .unwrap();
         write_at(&root, &named(1), &plain(1), NOW - 100);
         read(&mut conn, NOW);
         assert!(marks(&conn).unwrap().1 > place, "{watcher}");
@@ -1667,6 +1677,7 @@ fn install_replacing_the_cleanup_plist_mid_look_does_not_drop_a_paused_log() {
                 && !fired_hook.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
                 std::fs::write(root_hook.join(PLIST), ESLOGGER_TEMPLATE).unwrap();
+                std::fs::write(root_hook.join(FILTER_PLIST), FILTER_TEMPLATE).unwrap();
                 std::fs::remove_file(root_hook.join(TIDY_PLIST)).unwrap();
             }
         },
@@ -1700,6 +1711,10 @@ fn install_replacing_the_cleanup_plist_mid_look_does_not_drop_a_paused_log() {
         || reading(&mut conn, &root, NOW - 25),
     );
     std::fs::remove_file(root.join(PLIST)).unwrap();
+    let _ = std::fs::remove_file(
+        root.join(PLIST)
+            .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+    );
     assert_eq!(failed.state, FAILED);
     assert_eq!(record(&conn), before_record);
 }
@@ -1739,6 +1754,11 @@ fn a_removal_starting_mid_look_lets_go_uncharged_whether_listing_misses_files_or
                         fired_hook.store(true, std::sync::atomic::Ordering::SeqCst);
                         let _ = std::fs::remove_file(root_hook.join(TIDY_PLIST));
                         let _ = std::fs::remove_file(root_hook.join(PLIST));
+                        let _ = std::fs::remove_file(
+                            root_hook
+                                .join(PLIST)
+                                .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+                        );
                         if partial {
                             std::fs::remove_file(root_hook.join(LOG).join(named(1))).unwrap();
                         } else {

@@ -57,6 +57,11 @@ impl Env {
         let plist = self.root().join(PLIST);
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::copy(
+            Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-filter.plist"),
+            plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        )
+        .unwrap();
+        std::fs::copy(
             Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"),
             &plist,
         )
@@ -85,7 +90,7 @@ impl Env {
         c.env_clear()
             .env("HOME", self.0.join("home"))
             .env("PATH", "/usr/bin:/bin")
-            .args(args)
+            .args(common::rooted(args, &self.root()))
             .arg("--store")
             .arg(self.store());
         if common::reads_one_finding(args) {

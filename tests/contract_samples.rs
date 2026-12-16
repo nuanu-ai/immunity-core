@@ -74,7 +74,7 @@ impl Mac {
         c.env("HOME", self.0.join("home"))
             .env("PATH", "/usr/bin:/bin")
             .current_dir(&self.0)
-            .args(args)
+            .args(common::rooted(args, &self.0.join("system")))
             .arg("--store")
             .arg(self.0.join("store.db"));
         if common::reads_one_finding(args) {
@@ -289,6 +289,13 @@ fn prepare(mac: &Mac) -> String {
     let system = mac.0.join("system");
     std::fs::create_dir_all(system.join(LOG)).unwrap();
     std::fs::create_dir_all(system.join(PLIST).parent().unwrap()).unwrap();
+    std::fs::copy(
+        Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-filter.plist"),
+        system
+            .join(PLIST)
+            .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+    )
+    .unwrap();
     std::fs::copy(
         Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"),
         system.join(PLIST),

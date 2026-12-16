@@ -57,7 +57,7 @@ impl Estate {
             .env("HOME", self.home())
             .env("PATH", "/usr/bin:/bin")
             .current_dir(&*self.0)
-            .args(args);
+            .args(common::rooted(args, &self.0.join("system")));
         c
     }
 

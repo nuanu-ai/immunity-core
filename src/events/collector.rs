@@ -6,7 +6,8 @@ use super::counts::left;
 use super::reader::open;
 use super::{
     AWAKE, ESLOGGER_TEMPLATE, FAILING, FILTER_PLIST, FILTER_TEMPLATE, NO_TIDY, NOT_PERMITTED,
-    REFUSED, RUNNING, SILENT, SILENT_AFTER, TIDY_PLIST, TIDY_TEMPLATE,
+    REFUSED, RUNNING, SILENT, SILENT_AFTER, SWITCH_PLIST, SWITCH_TEMPLATE, TIDY_PLIST,
+    TIDY_TEMPLATE,
 };
 use crate::event_log::FILE_KINDS;
 use crate::event_log::files::{ESLOGGER_SAID, PLIST, SCRIPTS_SAID, head_of, tail, whole_line_from};
@@ -59,7 +60,7 @@ const OPTIONAL_EVENTS: [&str; 2] = [FILE_KINDS[2], FILE_KINDS[3]];
 /// `ai.nuanu.immunity.core.event-tidy.plist`: 1,048,576 GiB (1 PiB).
 const CAP_CEILING: u64 = 1_048_576 * (1 << 30);
 
-/// Whether `entry` is one of this build's three event-level launch daemons in
+/// Whether `entry` is one of this build's four event-level launch daemons in
 /// `/Library/LaunchDaemons`, read as a regular file (never a link) whose parsed property list
 /// equals what this build's `scripts/event-level/install` writes. Judged on the bytes the run
 /// already read and hashed (`entry.bytes`), never on a second read.
@@ -82,6 +83,7 @@ pub fn own_collector_daemon(entry: &crate::watched::Entry) -> bool {
 fn own_collector_bytes(rel: &str, bytes: &[u8]) -> bool {
     match rel {
         FILTER_PLIST => same_plist(bytes, FILTER_TEMPLATE, None),
+        SWITCH_PLIST => same_plist(bytes, SWITCH_TEMPLATE, None),
         PLIST => {
             same_plist(bytes, ESLOGGER_TEMPLATE, Some("ProgramArguments"))
                 && program_arguments(bytes).is_some_and(|args| valid_eslogger_args(&args))
@@ -372,12 +374,12 @@ pub(super) fn quiet_awake(
 /// The collector as its own files say at `now`, the way a reading judges it (`open`, `judge`),
 /// beside what the store says was read of the log. Nothing is evaluated and nothing is written.
 pub enum Source {
-    /// Neither `eslogger`'s launch daemon nor the cleanup job's is there: removed, or never
+    /// Neither recording launch daemon nor the cleanup job's is there: removed, or never
     /// installed.
     NotInstalled,
-    /// `eslogger`'s launch daemon is absent and the cleanup job's stayed on disk, as after
-    /// `uninstall --keep-log`. `waiting` is true when the kept log holds a whole line past where
-    /// the store says its file was read.
+    /// Both recording launch daemons are absent and the cleanup job's stayed on disk, as after
+    /// `immunity off` or `uninstall --keep-log`. `waiting` is true when the kept log holds a whole
+    /// line past where the store says its file was read.
     Paused {
         waiting: bool,
     },

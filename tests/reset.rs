@@ -51,7 +51,7 @@ impl Scene {
             .env("HOME", self.home())
             .env("PATH", "/usr/bin:/bin")
             .current_dir(self.home())
-            .args(args)
+            .args(common::rooted(args, &self.sys()))
             .arg("--store")
             .arg(self.store());
         c

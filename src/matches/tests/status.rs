@@ -69,7 +69,7 @@ fn a_status_is_not_calm_while_lines_of_the_event_log_wait_unread() {
         evaluator_of(&asked(&dir, &root, None, LIMIT, NOW)).0,
         v1::EvaluatorState::Current
     );
-    let before = crate::status_answer(&store, NOW).unwrap();
+    let before = crate::status_answer(&store, &root, NOW).unwrap();
     assert_eq!(
         (before.headline, before.headline_because.clone()),
         (v1::Headline::Calm as i32, vec![]),
@@ -103,8 +103,8 @@ fn a_status_is_not_calm_while_lines_of_the_event_log_wait_unread() {
         (v1::EvaluatorState::Behind, v1::BehindReason::StoreHeld)
     );
 
-    // `immunity status` judges over the watcher's root and reports `catching_up` for `evaluator`.
-    let status = crate::status_answer(&store, late).unwrap();
+    // `immunity status` judges over the root it is given and reports `catching_up` for `evaluator`.
+    let status = crate::status_answer(&store, &root, late).unwrap();
     assert!(status.running);
     assert_eq!(
         (status.headline, status.headline_because.clone()),
@@ -140,7 +140,7 @@ fn a_running_check_with_no_waiting_line_stays_calm() {
     let _tx = writer.transaction().unwrap();
     // An incomplete line without a newline is not a whole line waiting.
     log_file(&root, NAME, &(quiet_log + "{\"schema"), 0);
-    let status = crate::status_answer(&store, NOW + LATE + 1).unwrap();
+    let status = crate::status_answer(&store, &root, NOW + LATE + 1).unwrap();
     assert!(status.running);
     assert_eq!(
         (status.headline, status.headline_because.clone()),
@@ -160,7 +160,7 @@ fn status_and_matches_agree_on_every_evaluator_state_and_reason() {
     let same = |dir: &Path, root: &Path, now: i64| {
         let m = asked(dir, root, None, LIMIT, now).evaluated.unwrap();
         let m_behind = (m.state == v1::EvaluatorState::Behind as i32).then_some(m.behind);
-        let s = crate::status_answer(&dir.join("store.db"), now).unwrap();
+        let s = crate::status_answer(&dir.join("store.db"), root, now).unwrap();
         let got = status_evaluator(&s);
         assert_eq!(got, (Some(m.state), m_behind, m.reason_text), "{s:?}");
         got
@@ -277,7 +277,7 @@ fn during_downloading_a_silent_evaluator_with_a_line_waiting_is_not_advancing_in
             (v1::EvaluatorState::Behind, v1::BehindReason::NotAdvancing),
             "{noted}"
         );
-        let status = crate::status_answer(&store, late).unwrap();
+        let status = crate::status_answer(&store, &root, late).unwrap();
         assert!(status.running, "{noted}");
         assert_eq!(
             (status.headline, status.headline_because.clone()),
@@ -326,7 +326,7 @@ fn between_a_checks_commit_and_the_end_of_tidying_a_waiting_line_keeps_status_ou
     }
     let run_lock = store::lock_run(&store).unwrap().unwrap();
     log_file(&root, NAME, &(quiet_log + &dd(2, "kept")), 0);
-    let status = crate::status_answer(&store, NOW + LATE + 1).unwrap();
+    let status = crate::status_answer(&store, &root, NOW + LATE + 1).unwrap();
     assert!(!status.running);
     assert_eq!(
         (status.headline, status.headline_because.clone()),
@@ -347,7 +347,7 @@ fn between_a_checks_commit_and_the_end_of_tidying_a_waiting_line_keeps_status_ou
     // evaluator is no longer `store_held`: it is `not_advancing`.
     run_lock.unlock().unwrap();
     check.release_for_test();
-    let after = crate::status_answer(&store, NOW + LATE + 1).unwrap();
+    let after = crate::status_answer(&store, &root, NOW + LATE + 1).unwrap();
     assert_eq!(
         status_evaluator(&after),
         (
@@ -368,7 +368,7 @@ fn a_silent_evaluator_while_another_writer_holds_the_run_lock_asks_for_no_turn_o
     log_file(&root, NAME, &(quiet_log + &dd(2, "kept")), 0);
     let _run_lock = store::lock_run(&store).unwrap().unwrap();
     let evaluator = |now: i64| {
-        let s = crate::status_answer(&store, now).unwrap();
+        let s = crate::status_answer(&store, &root, now).unwrap();
         let c = s
             .conditions
             .iter()
@@ -398,13 +398,13 @@ fn a_silent_evaluator_while_another_writer_holds_the_run_lock_asks_for_no_turn_o
 #[test]
 fn without_an_installed_event_level_status_omits_evaluator_fields_and_keeps_its_headline() {
     let (dir, root, store, w, _) = calm_scene("status-not-installed");
-    // Collector not installed under the watcher's root (even though the store recorded `running`
-    // from another root).
+    // Collector not installed under the root status looks at (even though the store recorded
+    // `running` from another root).
     let empty_root = dir.join("empty-root");
     std::fs::create_dir_all(&empty_root).unwrap();
     drop(w);
     let w = watching(&dir, &empty_root);
-    let absent = crate::status_answer(&store, NOW + LATE + 1).unwrap();
+    let absent = crate::status_answer(&store, &empty_root, NOW + LATE + 1).unwrap();
     assert_eq!(
         (absent.headline, absent.headline_because.clone()),
         (v1::Headline::Calm as i32, vec![])
@@ -414,8 +414,12 @@ fn without_an_installed_event_level_status_omits_evaluator_fields_and_keeps_its_
     drop(w);
     let _w = watching(&dir, &root);
     std::fs::remove_file(root.join(events::PLIST)).unwrap();
+    let _ = std::fs::remove_file(
+        root.join(events::PLIST)
+            .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+    );
     core_reads_at(&store, &root, NOW + 1);
-    let not_installed = crate::status_answer(&store, NOW + 1).unwrap();
+    let not_installed = crate::status_answer(&store, &root, NOW + 1).unwrap();
     assert_eq!(
         not_installed.event_level.as_ref().unwrap().state,
         v1::CollectorState::NotInstalled as i32
@@ -442,16 +446,26 @@ fn an_unreadable_or_missing_log_folder_keeps_status_in_part_with_the_reason_and_
                 std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o000)).unwrap()
             }
         }
-        let status = crate::status_answer(&store, NOW).unwrap();
+        let status = crate::status_answer(&store, &root, NOW).unwrap();
         if !gone {
             std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
+        // The look that cannot read the log serves the level failed, with its reason.
         assert_eq!(
             (status.headline, status.headline_because.clone()),
             (
                 v1::Headline::InPart as i32,
-                vec![v1::HeadlineBecause::Evaluator as i32]
+                vec![
+                    v1::HeadlineBecause::NotCovered as i32,
+                    v1::HeadlineBecause::EventLevel as i32
+                ]
             ),
+            "{gone}"
+        );
+        let level = status.event_level.as_ref().unwrap();
+        assert_eq!(level.state, v1::CollectorState::Failed as i32, "{gone}");
+        assert!(
+            level.reason_text.as_deref().is_some_and(|r| !r.is_empty()),
             "{gone}"
         );
         let (st, behind, reason) = status_evaluator(&status);
@@ -462,67 +476,4 @@ fn an_unreadable_or_missing_log_folder_keeps_status_in_part_with_the_reason_and_
         );
         assert!(reason.is_some_and(|r| !r.is_empty()), "{gone}");
     }
-}
-
-#[test]
-fn a_status_with_no_live_watcher_says_no_watcher_and_reads_no_system_root() {
-    use std::os::unix::fs::PermissionsExt;
-    let (_dir, root, store, w, quiet_log) = calm_scene("status-no-watcher-reads-nothing");
-    drop(w);
-    let log = root.join(events::LOG);
-    let want = (
-        Some(v1::EvaluatorState::Behind as i32),
-        Some(v1::BehindReason::NoWatcher as i32),
-        None,
-    );
-    let check = || {
-        let s = crate::status_answer(&store, NOW + LATE + 1).unwrap();
-        assert_eq!(status_evaluator(&s), want);
-    };
-    log_file(&root, NAME, &(quiet_log + &dd(2, "kept")), 0);
-    check();
-    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o000)).unwrap();
-    check();
-    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o700)).unwrap();
-    std::fs::remove_dir_all(&log).unwrap();
-    check();
-    std::fs::remove_file(root.join(events::PLIST)).unwrap();
-    check();
-}
-
-#[test]
-fn a_status_judges_the_evaluator_over_the_root_its_watcher_s_lock_file_names() {
-    let (dir, root_a, store, w, quiet_log) = calm_scene("status-watchers-root");
-    let (_dir_b, root_b) = installed_root("status-watchers-root-b");
-    log_file(&root_b, NAME, &(quiet_log.clone() + &dd(2, "kept")), 0);
-    let late = NOW + LATE + 1;
-    let current = (Some(v1::EvaluatorState::Current as i32), None, None);
-    let stalled = (
-        Some(v1::EvaluatorState::Behind as i32),
-        Some(v1::BehindReason::NotAdvancing as i32),
-        None,
-    );
-    assert_eq!(
-        status_evaluator(&crate::status_answer(&store, late).unwrap()),
-        current
-    );
-    drop(w);
-    let w = watching(&dir, &root_b);
-    assert_eq!(
-        status_evaluator(&crate::status_answer(&store, late).unwrap()),
-        stalled
-    );
-    // Flip: root_a gets a waiting line and root_b has none; status still follows the watcher.
-    log_file(&root_a, NAME, &(quiet_log + &dd(2, "kept")), 0);
-    std::fs::remove_file(root_b.join(events::LOG).join(NAME)).unwrap();
-    assert_eq!(
-        status_evaluator(&crate::status_answer(&store, late).unwrap()),
-        current
-    );
-    drop(w);
-    let _w = watching(&dir, &root_a);
-    assert_eq!(
-        status_evaluator(&crate::status_answer(&store, late).unwrap()),
-        stalled
-    );
 }

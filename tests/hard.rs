@@ -537,7 +537,13 @@ fn event_storm() {
                     let out = std::process::Command::new(env!("CARGO_BIN_EXE_immunity"))
                         .env("HOME", &home)
                         .current_dir(&home)
-                        .args(["status", "--json", "--store"])
+                        .args([
+                            "status",
+                            "--system-root",
+                            common::NO_SYSTEM_ROOT,
+                            "--json",
+                            "--store",
+                        ])
                         .arg(&store)
                         .output()
                         .unwrap();
@@ -1099,7 +1105,13 @@ fn spawn_status_poller(
             let out = std::process::Command::new(env!("CARGO_BIN_EXE_immunity"))
                 .env("HOME", &home)
                 .current_dir(&home)
-                .args(["status", "--json", "--store"])
+                .args([
+                    "status",
+                    "--system-root",
+                    common::NO_SYSTEM_ROOT,
+                    "--json",
+                    "--store",
+                ])
                 .arg(&store)
                 .output()
                 .unwrap();
@@ -1373,7 +1385,13 @@ fn lock_under_check() {
                 let out = std::process::Command::new(env!("CARGO_BIN_EXE_immunity"))
                     .env("HOME", &stage_home)
                     .current_dir(&stage_home)
-                    .args(["status", "--json", "--store"])
+                    .args([
+                        "status",
+                        "--system-root",
+                        common::NO_SYSTEM_ROOT,
+                        "--json",
+                        "--store",
+                    ])
                     .arg(&stage_store)
                     .output()
                     .unwrap();

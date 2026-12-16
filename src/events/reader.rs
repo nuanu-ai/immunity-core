@@ -1173,9 +1173,10 @@ pub(super) struct Opened {
 
 /// Looks at the source without reading a line, taking in the root side's notes of deletions into
 /// `taken`, a reader's frontier and batch, when given (`removed`). `Err(None)` is a collector
-/// removed or being removed (neither `eslogger`'s nor the cleanup job's property list is on
-/// disk); `Err` with a reason is a source that is installed or paused and cannot be read
-/// (including a missing or unreadable `log` folder, or a property list that cannot be looked at).
+/// removed or being removed (neither recording property list nor the cleanup job's is on disk);
+/// `Err` with a reason is a source that is installed or paused and cannot be read (including a
+/// missing or unreadable `log` folder, a property list that cannot be looked at, or one of the
+/// two recording lists without the other, `files::PARTWAY`).
 pub(super) fn open(
     root: &Path,
     taken: Option<(&mut Left, &mut Batch)>,
@@ -1213,10 +1214,33 @@ pub(super) fn open(
             list(&dir).map_err(|e| (format!("the event level's log: {e}"), e.raw_os_error()))?;
         Ok((read_notes, files, foreign))
     })();
-    match presence(root) {
-        Ok(Presence::Removed) => return Err(None),
-        Ok(_) => {}
-        Err(e) => return Err(Some(e)),
+    // The second look: a removal that began meanwhile lets everything go uncharged. A look that
+    // found the collector otherwise than the first did is taken once more; one that still does
+    // fails the reading, since what was listed may be of either.
+    let kind = |p: &Presence| match p {
+        Presence::Installed(_) => "installed",
+        Presence::Paused => "paused",
+        Presence::Removed => "removed",
+    };
+    let first = if daemon.is_some() {
+        "installed"
+    } else {
+        "paused"
+    };
+    for again in [false, true] {
+        match presence(root) {
+            Ok(Presence::Removed) => return Err(None),
+            Ok(p) if kind(&p) == first => break,
+            Ok(p) if again => {
+                let why = format!(
+                    "the event level's launch daemons changed while its log was opened: {first}, then {}",
+                    kind(&p)
+                );
+                return Err(Some((why, None)));
+            }
+            Ok(_) => {}
+            Err(e) => return Err(Some(e)),
+        }
     }
     let (read_notes, files, foreign) = read.map_err(Some)?;
     if let (Some((left, batch)), Some(read_notes)) = (taken, read_notes) {
