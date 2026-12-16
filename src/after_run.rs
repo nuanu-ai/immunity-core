@@ -232,14 +232,14 @@ fn recording_step(m: &v1::Service) -> Option<Step<'static>> {
             // no Full Disk Access for eslogger they are loaded and nothing is recorded.
             Some(Started) => (
                 true,
-                "Collector",
-                "started (immunity status says whether it records)",
+                "Recording",
+                "collector started (immunity status says whether it records)",
                 PLAIN,
             ),
             Some(AlreadyRecording) => (
                 true,
-                "Collector",
-                "already started (immunity status says whether it records)",
+                "Recording",
+                "collector already started (immunity status says whether it records)",
                 PLAIN,
             ),
             Some(LeftPaused) => (
