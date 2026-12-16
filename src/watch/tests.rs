@@ -1958,3 +1958,32 @@ fn watcher_writes_do_nothing_inside_their_transaction_when_the_store_id_changed(
         assert!(ran.is_some());
     }
 }
+
+#[test]
+fn a_difference_a_reading_already_covered_is_not_left_due_for_a_second_reading() {
+    let dir = crate::common::Scratch::new("watch-covered-found");
+    let (args, folder) = watched_for_a_while(&dir);
+    let lock = store::lock_watch(&folder).unwrap().unwrap();
+    let mut w = ready(&args, &lock);
+    let hooks = reading("checkout:machine:mac/dev/api", watched::HOOK_KIND);
+    let profiles = reading("machine:mac", watched::PROFILE_KIND);
+    std::fs::write(
+        args.home.join("dev/api/.git/hooks/pre-commit"),
+        "#!/bin/sh\necho 2\n",
+    )
+    .unwrap();
+    std::fs::write(args.home.join(".zshrc"), "export A=2\n").unwrap();
+    w.read(&Changed::Readings([hooks.clone()].into()))
+        .unwrap()
+        .unwrap();
+    match &w.found {
+        Changed::Readings(left) => {
+            assert!(!left.contains(&hooks), "{left:?}");
+            assert!(left.contains(&profiles), "{left:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    std::fs::write(args.home.join(".zshrc"), "export A=3\n").unwrap();
+    w.read(&Changed::EveryPlace).unwrap().unwrap();
+    assert_eq!(w.found, Changed::None);
+}

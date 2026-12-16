@@ -12,16 +12,20 @@
 //!   every minute a new table takes them all again, and those that differ from the ones kept
 //!   are read (`Table::compare`), whatever the events said.
 
+mod derive;
+
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::checkouts;
 use crate::fsevents::{self, Batch};
 use crate::look::Absent;
 use crate::watched::Reading;
-use crate::{autorun, checkouts, watched};
+#[cfg(test)]
+use crate::{autorun, watched};
 
 /// What watched readings have pending file-system changes: none yet, a set of readings
 /// attributed from `Table` (never more entries than there are watched readings), or every place
@@ -93,21 +97,29 @@ pub(super) fn settled_before(now: std::time::SystemTime) -> i64 {
 
 impl Signature {
     pub(super) fn of(path: &Path, settled_before: i64) -> Signature {
+        Self::from_result(std::fs::symlink_metadata(path), settled_before)
+    }
+
+    fn from_meta(m: &std::fs::Metadata, settled_before: i64) -> Signature {
         use std::os::unix::fs::MetadataExt;
-        match std::fs::symlink_metadata(path) {
-            Ok(m) => Signature::Present {
-                dev: m.dev(),
-                ino: m.ino(),
-                ctime: m.ctime(),
-                ctime_nsec: m.ctime_nsec(),
-                size: m.size(),
-                mode: m.mode(),
-                settled: m
-                    .ctime()
-                    .saturating_mul(1_000_000_000)
-                    .saturating_add(m.ctime_nsec())
-                    < settled_before,
-            },
+        Signature::Present {
+            dev: m.dev(),
+            ino: m.ino(),
+            ctime: m.ctime(),
+            ctime_nsec: m.ctime_nsec(),
+            size: m.size(),
+            mode: m.mode(),
+            settled: m
+                .ctime()
+                .saturating_mul(1_000_000_000)
+                .saturating_add(m.ctime_nsec())
+                < settled_before,
+        }
+    }
+
+    fn from_result(res: std::io::Result<std::fs::Metadata>, settled_before: i64) -> Signature {
+        match res {
+            Ok(m) => Self::from_meta(&m, settled_before),
             Err(e) if Absent::of(&e).is_some() => Signature::Absent,
             Err(e) => Signature::Failed(e.raw_os_error().unwrap_or(0)),
         }
@@ -138,6 +150,11 @@ impl Listing {
     /// it is a folder, so a link in its place is never followed.
     pub(super) fn of(dir: &Path, settled_before: i64) -> Listing {
         let folder = Signature::of(dir, settled_before);
+        Self::of_dir(dir, folder, settled_before)
+    }
+
+    /// Like `of`, using a `folder` signature already taken from `lstat(dir)`.
+    fn of_dir(dir: &Path, folder: Signature, settled_before: i64) -> Listing {
         let mut entries = BTreeMap::new();
         if folder.is(libc::S_IFDIR) {
             let failed =
@@ -218,28 +235,28 @@ impl Readings {
         }
     }
 
-    /// Appends `reading` during table construction; the caller restores sorted uniqueness with
-    /// `finish` once every entry for the same name has been merged.
-    fn push_unsorted(&mut self, reading: Arc<Reading>) {
-        match self {
-            Readings::One(existing) => {
-                if !Arc::ptr_eq(existing, &reading) && *existing != reading {
-                    *self = Readings::Many(vec![Arc::clone(existing), reading]);
-                }
-            }
-            Readings::Many(v) => {
-                if !v.last().is_some_and(|last| Arc::ptr_eq(last, &reading)) {
-                    v.push(reading);
-                }
-            }
+    fn from_vec(mut v: Vec<Arc<Reading>>) -> Option<Self> {
+        if v.is_empty() {
+            return None;
+        }
+        v.sort();
+        v.dedup();
+        if v.len() == 1 {
+            Some(Readings::One(v.pop().unwrap()))
+        } else {
+            v.shrink_to_fit();
+            Some(Readings::Many(v))
         }
     }
 
-    fn finish(&mut self) {
-        if let Readings::Many(v) = self {
-            v.sort();
-            v.dedup();
-            v.shrink_to_fit();
+    fn merge(&mut self, other: Readings) {
+        match other {
+            Readings::One(r) => self.insert(r),
+            Readings::Many(v) => {
+                for r in v {
+                    self.insert(r);
+                }
+            }
         }
     }
 
@@ -468,7 +485,12 @@ impl Table {
             while i < fresh_entries.len() && j < kept_entries.len() {
                 let (fp, fresh) = &fresh_entries[i];
                 let (kp, kept) = &kept_entries[j];
-                match fp.cmp(kp) {
+                let ord = if fp.as_os_str() == kp.as_os_str() {
+                    Ordering::Equal
+                } else {
+                    fp.cmp(kp)
+                };
+                match ord {
                     Ordering::Equal => {
                         if fresh.readings != kept.readings {
                             same = false;
@@ -625,6 +647,7 @@ pub(super) struct Derived {
 
 /// One watched place: its path, whether it is a folder whose entries are watched, and the
 /// reading it belongs to.
+#[cfg(test)]
 pub(super) struct Place {
     pub path: PathBuf,
     pub folder: bool,
@@ -635,6 +658,7 @@ pub(super) struct Place {
 /// configuration of each checkout, the files of each checkout through which something runs by
 /// itself (`autorun::files`), and the places of the home folder through which a tool's own
 /// settings do (`autorun::home_places`). Each distinct reading is allocated once and shared.
+#[cfg(test)]
 fn for_each_place(
     home: &Path,
     system: &Path,
@@ -759,6 +783,7 @@ pub(super) fn places(
 
 /// Derives the watched roots and folder filter table in one pass over the watched places, its
 /// signatures settled when their change time is before `settled_before` (`settled_before`).
+#[cfg(test)]
 pub(super) fn derive(
     home: &Path,
     system: &Path,
@@ -768,86 +793,332 @@ pub(super) fn derive(
     parsed: &mut crate::git_hooks::Parsed,
     settled_before: i64,
 ) -> Derived {
-    let mut builder = Builder::default();
-    // Always include the home folder and each checkout folder as root candidates so checkouts
-    // coming or going under the home folder never change the roots, and an external checkout
-    // gets one root instead of one per subfolder.
-    if let Some(root) = existing_folder(home, homes) {
-        builder.candidates.insert(root);
-    }
-    for c in found {
-        if let Some(root) = existing_folder(&c.path, homes) {
-            builder.candidates.insert(root);
-        }
-    }
-
-    let mut links = Vec::new();
-    for_each_place(home, system, machine, found, homes, parsed, |place| {
-        let mut emit = |e| builder.add(e);
-        if let Err(why) = entries_for(&place, homes, settled_before, &mut links, &mut emit) {
-            builder.left.insert(place.path, why);
-        }
-    });
-
-    let mut derived = builder.finish(settled_before);
-    links.sort_unstable();
-    links.dedup();
-    derived.table.links = links;
-    derived.table.homes = homes.iter().map(|h| h.to_path_buf()).collect();
-    derived
+    derive::derive(
+        home,
+        system,
+        machine,
+        found,
+        homes,
+        parsed,
+        settled_before,
+        false,
+    )
 }
 
-/// One exact-matched entry collected before its folder's entries are sorted, merged and probed.
-struct PendingExact {
+/// Like `derive`, skipping checkouts in `found` whose path leads into a guarded folder (checked
+/// once per checkout during the pass rather than in a separate pre-pass).
+pub(super) fn derive_unguarded(
+    home: &Path,
+    system: &Path,
+    machine: &str,
+    found: &[checkouts::Checkout],
+    homes: &[&Path],
+    parsed: &mut crate::git_hooks::Parsed,
+    settled_before: i64,
+) -> Derived {
+    derive::derive(
+        home,
+        system,
+        machine,
+        found,
+        homes,
+        parsed,
+        settled_before,
+        true,
+    )
+}
+
+/// Tracks which entries in one exact-matched folder are watched places (`is_place`), inline for
+/// up to 64 entries and spilling to a `Vec<bool>` only for larger folders.
+enum PlaceFlags {
+    Small(u64),
+    Large(Vec<bool>),
+}
+
+impl PlaceFlags {
+    fn new(len: usize) -> Self {
+        if len <= 64 {
+            PlaceFlags::Small(0)
+        } else {
+            PlaceFlags::Large(vec![false; len])
+        }
+    }
+
+    fn get(&self, idx: usize) -> bool {
+        match self {
+            PlaceFlags::Small(mask) => idx < 64 && (*mask & (1u64 << idx)) != 0,
+            PlaceFlags::Large(v) => v.get(idx).copied().unwrap_or(false),
+        }
+    }
+
+    fn set(&mut self, idx: usize, val: bool, current_len: usize) {
+        if idx >= 64
+            && let PlaceFlags::Small(mask) = *self
+        {
+            let mut v = Vec::with_capacity(current_len.max(idx + 1));
+            for i in 0..current_len {
+                v.push(i < 64 && (mask & (1u64 << i)) != 0);
+            }
+            *self = PlaceFlags::Large(v);
+        }
+        match self {
+            PlaceFlags::Small(mask) => {
+                if val {
+                    *mask |= 1u64 << idx;
+                } else {
+                    *mask &= !(1u64 << idx);
+                }
+            }
+            PlaceFlags::Large(v) => {
+                if idx >= v.len() {
+                    v.resize(idx + 1, false);
+                }
+                v[idx] = val;
+            }
+        }
+    }
+
+    fn insert(&mut self, idx: usize, val: bool, old_len: usize) {
+        if old_len >= 64
+            && let PlaceFlags::Small(mask) = *self
+        {
+            let mut v = Vec::with_capacity(old_len + 1);
+            for i in 0..old_len {
+                v.push(i < 64 && (mask & (1u64 << i)) != 0);
+            }
+            *self = PlaceFlags::Large(v);
+        }
+        match self {
+            PlaceFlags::Small(mask) => {
+                let low_mask = if idx == 0 { 0 } else { (1u64 << idx) - 1 };
+                let low = *mask & low_mask;
+                let high = (*mask & !low_mask) << 1;
+                *mask = low | high | ((val as u64) << idx);
+            }
+            PlaceFlags::Large(v) => {
+                if v.len() < old_len {
+                    v.resize(old_len, false);
+                }
+                v.insert(idx, val);
+            }
+        }
+    }
+}
+
+/// An entry whose own root FSEvents refuses (or whose signatures wait for `finish`), deferred
+/// until candidate roots are collapsed.
+struct Deferred {
     watched: PathBuf,
-    reading: Arc<Reading>,
-    existing: bool,
-    is_place: bool,
+    readings: Readings,
+    kind: EntryKind,
+    root: PathBuf,
 }
 
-/// Accumulates resolved places directly into the table's folders and subtrees without holding
-/// the full `Vec<Place>` or `Vec<Entry>`, deferring only entries whose own root FSEvents
-/// refuses until all candidate roots are collapsed.
+/// Accumulates resolved places directly into sorted, deduplicated per-folder entries without a
+/// second copy of the table, deferring only entries whose own root FSEvents refuses until all
+/// candidate roots are collapsed.
 #[derive(Default)]
 struct Builder {
     candidates: BTreeSet<PathBuf>,
-    exact: HashMap<PathBuf, Vec<PendingExact>>,
+    exact: HashMap<PathBuf, (Vec<(PathBuf, Watched)>, PlaceFlags)>,
     subtrees: HashMap<PathBuf, Subtree>,
-    deferred: Vec<Entry>,
+    deferred: Vec<Deferred>,
     left: BTreeMap<PathBuf, String>,
 }
 
+fn fast_path_cmp(a: &Path, b: &Path) -> Ordering {
+    if a.as_os_str() == b.as_os_str() {
+        Ordering::Equal
+    } else {
+        a.cmp(b)
+    }
+}
+
 impl Builder {
-    fn add(&mut self, entry: Entry) {
-        // `fsevents::refuses` rejects a path only when it is not UTF-8 or longer than `LONGEST`.
-        // Every candidate root is canonical, so an ancestor of an accepted `entry.root` is
-        // shorter and valid UTF-8 too, and can never be refused. Only entries whose own root
-        // fails `refuses` can end up under a refused root (or be saved by an accepted ancestor
-        // root seen later), so only those wait for `collapse_roots`.
-        if fsevents::refuses(&entry.root).is_some() {
-            if !self.candidates.contains(&entry.root) {
-                self.candidates.insert(entry.root.clone());
-            }
-            self.deferred.push(entry);
-            return;
+    fn add_candidate(&mut self, root: &Path) {
+        if !self.candidates.contains(root) {
+            self.candidates.insert(root.to_path_buf());
         }
-        if !self.candidates.contains(&entry.root) {
-            self.candidates.insert(entry.root);
-        }
-        self.accept(entry.watched, entry.reading, entry.kind);
     }
 
-    fn accept(&mut self, watched: PathBuf, reading: Arc<Reading>, kind: EntryKind) {
+    /// Inserts one already-probed exact entry into `folder`, keeping its entries sorted and
+    /// unique in place.
+    fn insert_exact(
+        &mut self,
+        folder: &Path,
+        watched: PathBuf,
+        readings: Readings,
+        signature: Signature,
+        is_place: bool,
+    ) {
+        if let Some((entries, flags)) = self.exact.get_mut(folder) {
+            match entries.binary_search_by(|(p, _)| fast_path_cmp(p, &watched)) {
+                Ok(i) => {
+                    entries[i].1.readings.merge(readings);
+                    if is_place {
+                        flags.set(i, true, entries.len());
+                    }
+                }
+                Err(i) => {
+                    let old_len = entries.len();
+                    entries.insert(
+                        i,
+                        (
+                            watched,
+                            Watched {
+                                readings,
+                                signature,
+                            },
+                        ),
+                    );
+                    flags.insert(i, is_place, old_len);
+                }
+            }
+        } else {
+            let flags = PlaceFlags::Small(is_place as u64);
+            self.exact.insert(
+                folder.to_path_buf(),
+                (
+                    vec![(
+                        watched,
+                        Watched {
+                            readings,
+                            signature,
+                        },
+                    )],
+                    flags,
+                ),
+            );
+        }
+    }
+
+    /// Inserts a pre-sorted, unique batch of exact entries for `folder`, moving it directly when
+    /// `folder` is new and merging in sorted order on the rare collision.
+    fn insert_sorted_folder(
+        &mut self,
+        folder: PathBuf,
+        mut incoming: Vec<(PathBuf, Watched)>,
+        in_flags: PlaceFlags,
+    ) {
+        if incoming.is_empty() {
+            return;
+        }
+        incoming.shrink_to_fit();
+        match self.exact.entry(folder) {
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert((incoming, in_flags));
+            }
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                let (existing, ex_flags) = e.get_mut();
+                let old = std::mem::take(existing);
+                let old_flags = std::mem::replace(ex_flags, PlaceFlags::Small(0));
+                let mut merged = Vec::with_capacity(old.len() + incoming.len());
+                let mut m_flags = PlaceFlags::new(old.len() + incoming.len());
+                let mut a_iter = old.into_iter().enumerate().peekable();
+                let mut b_iter = incoming.into_iter().enumerate().peekable();
+                while let (Some((ai, (ap, _))), Some((bi, (bp, _)))) =
+                    (a_iter.peek(), b_iter.peek())
+                {
+                    let idx = merged.len();
+                    match fast_path_cmp(ap, bp) {
+                        Ordering::Less => {
+                            let is_p = old_flags.get(*ai);
+                            let (_, item) = a_iter.next().unwrap();
+                            merged.push(item);
+                            m_flags.set(idx, is_p, idx + 1);
+                        }
+                        Ordering::Greater => {
+                            let is_p = in_flags.get(*bi);
+                            let (_, item) = b_iter.next().unwrap();
+                            merged.push(item);
+                            m_flags.set(idx, is_p, idx + 1);
+                        }
+                        Ordering::Equal => {
+                            let is_p = old_flags.get(*ai) || in_flags.get(*bi);
+                            let (_, (p, mut w)) = a_iter.next().unwrap();
+                            let (_, (_, bw)) = b_iter.next().unwrap();
+                            w.readings.merge(bw.readings);
+                            merged.push((p, w));
+                            m_flags.set(idx, is_p, idx + 1);
+                        }
+                    }
+                }
+                for (ai, item) in a_iter {
+                    let idx = merged.len();
+                    merged.push(item);
+                    m_flags.set(idx, old_flags.get(ai), idx + 1);
+                }
+                for (bi, item) in b_iter {
+                    let idx = merged.len();
+                    merged.push(item);
+                    m_flags.set(idx, in_flags.get(bi), idx + 1);
+                }
+                merged.shrink_to_fit();
+                *existing = merged;
+                *ex_flags = m_flags;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn add(&mut self, entry: Entry) {
+        self.add_candidate(&entry.root);
+        self.deferred.push(Deferred {
+            watched: entry.watched,
+            readings: Readings::One(entry.reading),
+            kind: entry.kind,
+            root: entry.root,
+        });
+    }
+
+    fn add_readings(
+        &mut self,
+        watched: PathBuf,
+        readings: Readings,
+        kind: EntryKind,
+        root: PathBuf,
+        settled_before: i64,
+    ) {
+        // `fsevents::refuses` rejects a path only when it is not UTF-8 or longer than `LONGEST`.
+        // Every candidate root is canonical, so an ancestor of an accepted `root` is shorter and
+        // valid UTF-8 too, and can never be refused. Only entries whose own root fails `refuses`
+        // can end up under a refused root (or be saved by an accepted ancestor root seen later),
+        // so only those wait for `collapse_roots`.
+        if fsevents::refuses(&root).is_some() {
+            if !self.candidates.contains(&root) {
+                self.candidates.insert(root.clone());
+            }
+            self.deferred.push(Deferred {
+                watched,
+                readings,
+                kind,
+                root,
+            });
+            return;
+        }
+        if !self.candidates.contains(&root) {
+            self.candidates.insert(root);
+        }
+        self.accept(watched, readings, kind, settled_before);
+    }
+
+    fn accept(
+        &mut self,
+        watched: PathBuf,
+        readings: Readings,
+        kind: EntryKind,
+        settled_before: i64,
+    ) {
         match kind {
             EntryKind::Exact(steps) => {
-                self.add_exact(steps, reading, true);
+                self.add_exact(steps, readings, true, settled_before);
             }
             EntryKind::Subtree(listing) => {
-                self.add_subtree(watched, reading, listing);
+                self.add_subtree(watched, readings, listing);
             }
             EntryKind::Both(steps, listing) => {
-                self.add_exact(steps, Arc::clone(&reading), false);
-                self.add_subtree(watched, reading, listing);
+                self.add_exact(steps, readings.clone(), false, settled_before);
+                self.add_subtree(watched, readings, listing);
             }
         }
     }
@@ -855,44 +1126,42 @@ impl Builder {
     fn add_exact(
         &mut self,
         steps: Vec<(PathBuf, PathBuf, bool)>,
-        reading: Arc<Reading>,
+        readings: Readings,
         mark_place: bool,
+        settled_before: i64,
     ) {
         let last = steps.len().saturating_sub(1);
-        let mut reading = Some(reading);
+        let mut readings = Some(readings);
         for (i, (folder, watched, existing)) in steps.into_iter().enumerate() {
             let is_place = mark_place && i == last;
             let r = if i == last {
-                reading.take().unwrap()
+                readings.take().unwrap()
             } else {
-                Arc::clone(reading.as_ref().unwrap())
+                readings.as_ref().unwrap().clone()
             };
-            self.exact.entry(folder).or_default().push(PendingExact {
-                watched,
-                reading: r,
-                existing,
-                is_place,
-            });
+            let signature = if existing {
+                Signature::of(&watched, settled_before)
+            } else {
+                Signature::Absent
+            };
+            self.insert_exact(&folder, watched, r, signature, is_place);
         }
     }
 
-    fn add_subtree(&mut self, folder: PathBuf, reading: Arc<Reading>, listing: Listing) {
+    fn add_subtree(&mut self, folder: PathBuf, readings: Readings, listing: Listing) {
         match self.subtrees.entry(folder) {
             std::collections::hash_map::Entry::Occupied(mut e) => {
-                e.get_mut().readings.insert(reading);
+                e.get_mut().readings.merge(readings);
             }
             std::collections::hash_map::Entry::Vacant(e) => {
-                e.insert(Subtree {
-                    readings: Readings::One(reading),
-                    listing,
-                });
+                e.insert(Subtree { readings, listing });
             }
         }
     }
 
     /// Collapses candidate roots, drops any root FSEvents refuses (moving deferred entries under
-    /// it to `left` and accepting the rest), sorts and merges each folder's exact names once
-    /// with initial `lstat` signatures, and counts distinct covered paths without an extra set.
+    /// it to `left` and accepting the rest), moves each folder's sorted exact entries into the
+    /// table without re-sorting, and counts distinct covered paths without an extra set.
     fn finish(mut self, settled_before: i64) -> Derived {
         let collapsed = collapse_roots(std::mem::take(&mut self.candidates));
         let mut roots = Vec::new();
@@ -910,7 +1179,7 @@ impl Builder {
                 self.left.insert(entry.watched, (*why).to_string());
                 continue;
             }
-            self.accept(entry.watched, entry.reading, entry.kind);
+            self.accept(entry.watched, entry.readings, entry.kind, settled_before);
         }
 
         for sub in self.subtrees.values_mut() {
@@ -923,42 +1192,15 @@ impl Builder {
         // distinct watched path count with no separate set.
         let mut places = self.subtrees.len();
         let mut exact = HashMap::with_capacity(self.exact.len());
-        for (folder, mut raw) in self.exact {
-            raw.sort_by(|a, b| a.watched.cmp(&b.watched));
-            let unique = raw.len().min(1)
-                + raw
-                    .windows(2)
-                    .filter(|w| w[0].watched != w[1].watched)
-                    .count();
-            let mut merged = Vec::with_capacity(unique);
-            let mut iter = raw.into_iter().peekable();
-            while let Some(first) = iter.next() {
-                let watched = first.watched;
-                let existing = first.existing;
-                let mut is_place = first.is_place;
-                let mut readings = Readings::One(first.reading);
-                while let Some(next) = iter.next_if(|item| item.watched == watched) {
-                    is_place |= next.is_place;
-                    readings.push_unsorted(next.reading);
-                }
-                readings.finish();
-                let signature = if existing {
-                    Signature::of(&watched, settled_before)
-                } else {
-                    Signature::Absent
-                };
-                if is_place && !self.subtrees.contains_key(&watched) {
+        for (folder, (mut entries, flags)) in self.exact {
+            entries.shrink_to_fit();
+            for (i, (watched, w)) in entries.iter_mut().enumerate() {
+                w.readings.shrink_to_fit();
+                if flags.get(i) && !self.subtrees.contains_key(watched) {
                     places += 1;
                 }
-                merged.push((
-                    watched,
-                    Watched {
-                        readings,
-                        signature,
-                    },
-                ));
             }
-            exact.insert(folder, merged);
+            exact.insert(folder, entries);
         }
 
         Derived {
@@ -999,6 +1241,7 @@ enum EntryKind {
 
 /// One resolved watched path (a place itself or a link target it reaches) with what it puts in
 /// `Table` and the existing real-path folder that must be covered by a root.
+#[cfg(test)]
 struct Entry {
     watched: PathBuf,
     reading: Arc<Reading>,
@@ -1006,253 +1249,8 @@ struct Entry {
     root: PathBuf,
 }
 
-/// The real path of `dir` when it exists as a directory and is not guarded.
-fn existing_folder(dir: &Path, homes: &[&Path]) -> Option<PathBuf> {
-    match crate::guarded::real(dir, homes) {
-        crate::guarded::Real::At(real)
-            if std::fs::symlink_metadata(&real).is_ok_and(|m| m.is_dir()) =>
-        {
-            Some(real)
-        }
-        _ => None,
-    }
-}
-
-/// Resolves one `Place` and any symbolic links among it (the place itself and, for an entries
-/// place, each symlink inside it), handing each resolved `Entry` to `emit` without entering a
-/// guarded folder, and adding each link it resolved to `links`.
-fn entries_for(
-    place: &Place,
-    homes: &[&Path],
-    settled: i64,
-    links: &mut Vec<Link>,
-    emit: &mut impl FnMut(Entry),
-) -> Result<(), String> {
-    let Some(res) = resolve(&place.path, homes)? else {
-        return Ok(());
-    };
-    let own = if res.missing.is_empty() {
-        let Ok(own) = symlink_target(&res.path, homes, links) else {
-            return Ok(());
-        };
-        own
-    } else {
-        None
-    };
-    if place.folder
-        && res.missing.is_empty()
-        && own.is_none()
-        && std::fs::symlink_metadata(&res.path).is_ok_and(|m| m.is_dir())
-    {
-        let listing = Listing::of(&res.path, settled);
-        add_dir_links(
-            &res.path,
-            &listing,
-            &place.reading,
-            homes,
-            settled,
-            links,
-            emit,
-        );
-        emit(Entry {
-            watched: res.path.clone(),
-            reading: Arc::clone(&place.reading),
-            kind: EntryKind::Subtree(listing),
-            root: res.path,
-        });
-        return Ok(());
-    }
-    let exact = exact_steps(&res);
-    let kind = if place.folder {
-        EntryKind::Both(exact, Listing::of(&res.path, settled))
-    } else {
-        EntryKind::Exact(exact)
-    };
-    emit(Entry {
-        watched: res.path,
-        reading: Arc::clone(&place.reading),
-        kind,
-        root: res.existing_folder,
-    });
-    if let Some(target) = own
-        && let Some(entry) = entry_for_target(target, Arc::clone(&place.reading), settled)
-    {
-        if place.folder
-            && let EntryKind::Subtree(listing) = &entry.kind
-        {
-            add_dir_links(
-                &entry.watched,
-                listing,
-                &place.reading,
-                homes,
-                settled,
-                links,
-                emit,
-            );
-        }
-        emit(entry);
-    }
-    Ok(())
-}
-
-/// Emits entries for every symbolic link directly inside `dir`, as `listing` lists it, that leads
-/// to an unguarded target, adding each link it resolved to `links`.
-fn add_dir_links(
-    dir: &Path,
-    listing: &Listing,
-    reading: &Arc<Reading>,
-    homes: &[&Path],
-    settled: i64,
-    links: &mut Vec<Link>,
-    emit: &mut impl FnMut(Entry),
-) {
-    for (name, signature) in &listing.entries {
-        if signature.is(libc::S_IFLNK)
-            && let Ok(Some(target)) = symlink_target(&dir.join(name), homes, links)
-            && let Some(item) = entry_for_target(target, Arc::clone(reading), settled)
-        {
-            emit(item);
-        }
-    }
-}
-
-/// If `link` is a symbolic link, resolves its target without entering a guarded folder, and
-/// adds the link with where it led to `links`. `Err(())` means it leads into a guarded folder.
-fn symlink_target(
-    link: &Path,
-    homes: &[&Path],
-    links: &mut Vec<Link>,
-) -> Result<Option<PathBuf>, ()> {
-    if !std::fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Ok(None);
-    }
-    let led = match crate::guarded::real(link, homes) {
-        crate::guarded::Real::At(target) => Ok(Some(target)),
-        crate::guarded::Real::Guarded(_) => Err(()),
-        crate::guarded::Real::Failed(_) => Ok(None),
-    };
-    links.push((link.to_path_buf(), led.clone().ok().flatten()));
-    led
-}
-
-/// Turns a resolved, existing, unguarded symlink target into an `Entry`.
-fn entry_for_target(target: PathBuf, reading: Arc<Reading>, settled: i64) -> Option<Entry> {
-    if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
-        let listing = Listing::of(&target, settled);
-        return Some(Entry {
-            watched: target.clone(),
-            reading,
-            kind: EntryKind::Subtree(listing),
-            root: target,
-        });
-    }
-    let parent = target.parent()?.to_path_buf();
-    Some(Entry {
-        watched: target.clone(),
-        reading,
-        kind: EntryKind::Exact(vec![(parent.clone(), target, true)]),
-        root: parent,
-    })
-}
-
-/// A resolved place path together with the nearest existing real folder on or above its parent
-/// and any missing intermediate folder names between them.
-struct Resolved {
-    existing_folder: PathBuf,
-    missing: Vec<OsString>,
-    path: PathBuf,
-}
-
-/// Every `(folder, watched_path, folder_exists)` step for an exact-matched place:
-/// - when `res.missing` is empty: `[(res.existing_folder, res.path, true)]`;
-/// - when folders are missing: `(res.existing_folder, existing_folder/missing[0], true)`,
-///   followed by each subsequent missing folder up to `(parent_of_place, res.path, false)`.
-///
-/// The first step watches the first missing name in the nearest existing folder, so making it
-/// is a difference; later steps cover creating the remaining folders and the file itself before
-/// the next periodic rebuild.
-fn exact_steps(res: &Resolved) -> Vec<(PathBuf, PathBuf, bool)> {
-    let mut out = Vec::with_capacity(1 + res.missing.len());
-    let mut cur = res.existing_folder.clone();
-    for (i, part) in res.missing.iter().enumerate() {
-        let next = cur.join(part);
-        out.push((cur, next.clone(), i == 0));
-        cur = next;
-    }
-    out.push((cur, res.path.clone(), res.missing.is_empty()));
-    out
-}
-
-/// Resolves `path` as FSEvents names its folders: the real path of the nearest existing folder
-/// on or above its parent, any missing intermediate folder names, and its own name. FSEvents
-/// reports real paths, and `/etc` is a link to `/private/etc`. `None` when its folder leads into
-/// a folder macOS asks permission for, which is not entered, or cannot be there now. `Err` only
-/// when it could not be looked at.
-fn resolve(path: &Path, homes: &[&Path]) -> Result<Option<Resolved>, String> {
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return Ok(Some(Resolved {
-            existing_folder: path.to_path_buf(),
-            missing: Vec::new(),
-            path: path.to_path_buf(),
-        }));
-    };
-    // Nothing can be there now: no entry, and no failure. Such a place is looked at again at
-    // every look, so it enters the table at the first one after it can be, and the full check
-    // reads it. What is not there is told as the reader tells it (`look::Absent`), so a place
-    // the reader could not look at (a link in a loop, or a name longer than a file's can be) is
-    // never taken for one where nothing is.
-    let mut missing = Vec::new();
-    let mut existing = parent.to_path_buf();
-    let existing_folder = loop {
-        match crate::guarded::real(&existing, homes) {
-            crate::guarded::Real::At(real) => {
-                if !std::fs::symlink_metadata(&real).is_ok_and(|m| m.is_dir()) {
-                    return Ok(None);
-                }
-                break real;
-            }
-            crate::guarded::Real::Guarded(_) => return Ok(None),
-            // Could not look, such as a folder that cannot be searched, a link in a loop, a
-            // path longer than the system takes that may be there, or an i/o error.
-            crate::guarded::Real::Failed(e) if Absent::on_the_way(&e).is_none() => {
-                return Err(e.to_string());
-            }
-            // A folder that is not there yet: walk up to its parent.
-            crate::guarded::Real::Failed(e)
-                if Absent::of(&e).is_some()
-                    && matches!(std::fs::symlink_metadata(&existing),
-                                Err(e) if Absent::of(&e).is_some()) =>
-            {
-                // A walk that cannot stand on a name, as after a `..`, is nothing there.
-                let Some(last) = existing.file_name() else {
-                    return Ok(None);
-                };
-                missing.push(last.to_os_string());
-                existing.pop();
-            }
-            // A link that leads nowhere, or a file on the way.
-            crate::guarded::Real::Failed(_) => return Ok(None),
-        }
-    };
-    // Its own name in a folder that is there is looked at as the reader looks at it: one the
-    // system cannot take fails there too.
-    let place = existing_folder.join(name);
-    if missing.is_empty()
-        && let Err(e) = std::fs::symlink_metadata(&place)
-        && e.raw_os_error() == Some(libc::ENAMETOOLONG)
-    {
-        return Err(e.to_string());
-    }
-    missing.reverse();
-    let mut full = existing_folder.clone();
-    full.extend(&missing);
-    full.push(name);
-    Ok(Some(Resolved {
-        existing_folder,
-        missing,
-        path: full,
-    }))
-}
+#[cfg(test)]
+use derive::{entries_for, exact_steps, resolve};
 
 #[cfg(test)]
 mod tests {

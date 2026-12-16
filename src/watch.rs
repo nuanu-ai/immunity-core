@@ -914,10 +914,10 @@ impl Watcher<'_> {
     /// The roots and folder filter table now, from the table of places and the checkouts the
     /// store holds, and each place that cannot be watched with why.
     fn derive(&mut self) -> Result<Derived, Box<dyn Error>> {
-        let (machine, found) = holds(self.args)?;
+        let (machine, found) = holds_raw(self.args)?;
         let homes = watched::homes(&self.args.home);
         let homes = [homes[0].as_path(), homes[1].as_path()];
-        Ok(roots::derive(
+        Ok(roots::derive_unguarded(
             &self.args.home,
             &self.args.system_root,
             &machine,
@@ -1195,12 +1195,14 @@ impl Watcher<'_> {
         // so a write between re-reading the config and hashing the hooks is seen too.
         // The startup read uses the subscriptions just opened by `subscribe`. Checkouts
         // a concurrent full run discovers are then picked up by the next scheduled look.
+        let mut looked = false;
         if self.read_everything
             && only
                 .as_ref()
                 .is_none_or(|readings| readings.iter().any(|(_, kind)| kind == watched::HOOK_KIND))
         {
             let (moved, problems) = self.again()?;
+            looked = true;
             for p in problems {
                 if !emit(&p) {
                     return Ok(None);
@@ -1214,8 +1216,12 @@ impl Watcher<'_> {
                 return Ok(None);
             }
         }
-        self.table
-            .refresh(only.as_ref(), roots::settled_before(SystemTime::now()));
+        // `again` just took fresh signatures and listings for every watched place under this
+        // lock, so only a reading that did not look needs to refresh what it reads.
+        if !looked {
+            self.table
+                .refresh(only.as_ref(), roots::settled_before(SystemTime::now()));
+        }
         let read = read_held(
             self.args,
             &self.store_id,
@@ -1226,6 +1232,18 @@ impl Watcher<'_> {
         if matches!(read, Ok(None)) {
             self.leave_for_new_store();
             return Ok(None);
+        }
+        // Any difference that `again` found above for a reading this call just covered does not
+        // need a second reading; differences in readings not covered stay due.
+        if read.is_ok() {
+            self.found = match (&only, std::mem::take(&mut self.found)) {
+                (None, _) => Changed::None,
+                (Some(done), Changed::Readings(mut found)) => {
+                    found.retain(|r| !done.contains(r));
+                    Changed::of(found)
+                }
+                (Some(_), other) => other,
+            };
         }
         // The first reading is of every place (`to_read`), and one that failed is tried again as
         // one of every place (`run`): after any reading, every place was read or is read next,
@@ -1714,14 +1732,35 @@ fn read_held(
     })))
 }
 
-/// This machine's id and the checkouts the store holds on it.
-fn holds(args: &WatchArgs) -> Result<(String, Vec<checkouts::Checkout>), Box<dyn Error>> {
+/// This machine's id and the checkouts the store holds on it, before checking whether any path
+/// leads into a guarded folder (`roots::derive_unguarded` checks each checkout once as it walks).
+fn holds_raw(args: &WatchArgs) -> Result<(String, Vec<checkouts::Checkout>), Box<dyn Error>> {
     if !store::exists(&args.store)? {
         return Ok((this_machine(None)?, Vec::new()));
     }
     let conn = store::open_read_only(&args.store)?;
     let machine = this_machine(Some(&conn))?;
-    let found = held_checkouts(&conn, &machine, &args.home)?;
+    let found = held_checkouts_raw(&conn, &machine, &args.home)?;
+    Ok((machine, found))
+}
+
+/// This machine's id and the checkouts the store holds on it.
+fn holds(args: &WatchArgs) -> Result<(String, Vec<checkouts::Checkout>), Box<dyn Error>> {
+    let (machine, raw) = holds_raw(args)?;
+    let homes = watched::homes(&args.home);
+    let homes = [homes[0].as_path(), homes[1].as_path()];
+    // A watcher started by the app never looks into a folder macOS asks permission for,
+    // whatever name leads there: a checkout may have been moved there and linked back
+    // since the run that found it. What is held about it is kept as it was.
+    let found = raw
+        .into_iter()
+        .filter(|c| {
+            !matches!(
+                crate::guarded::real(&c.path, &homes),
+                crate::guarded::Real::Guarded(_)
+            )
+        })
+        .collect();
     Ok((machine, found))
 }
 
@@ -1762,7 +1801,7 @@ fn this_machine(conn: Option<&Connection>) -> rusqlite::Result<String> {
 
 /// The checkouts the store holds live on this machine, with their paths: relative to the home
 /// folder unless the id gives a full path.
-fn held_checkouts(
+fn held_checkouts_raw(
     conn: &Connection,
     machine: &str,
     home: &Path,
@@ -1777,8 +1816,6 @@ fn held_checkouts(
     let ids: Vec<String> = stmt
         .query_map([&prefix], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let homes = watched::homes(home);
-    let homes = [homes[0].as_path(), homes[1].as_path()];
     Ok(ids
         .into_iter()
         .map(|id| {
@@ -1789,15 +1826,6 @@ fn held_checkouts(
                 home.join(&rel)
             };
             checkouts::Checkout { rel, path }
-        })
-        // A watcher started by the app never looks into a folder macOS asks permission for,
-        // whatever name leads there: a checkout may have been moved there and linked back
-        // since the run that found it. What is held about it is kept as it was.
-        .filter(|c| {
-            !matches!(
-                crate::guarded::real(&c.path, &homes),
-                crate::guarded::Real::Guarded(_)
-            )
         })
         .collect())
 }
