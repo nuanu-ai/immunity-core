@@ -228,8 +228,20 @@ fn recording_step(m: &v1::Service) -> Option<Step<'static>> {
     let code = v1::Recording::try_from(m.recording?).ok();
     Some(if m.installed {
         match code {
-            Some(Started) => (true, "Recording", "turned on", PLAIN),
-            Some(AlreadyRecording) => (true, "Recording", "already on", PLAIN),
+            // The switch confirms the collector's jobs are loaded, which is all it knows: with
+            // no Full Disk Access for eslogger they are loaded and nothing is recorded.
+            Some(Started) => (
+                true,
+                "Collector",
+                "started (immunity status says whether it records)",
+                PLAIN,
+            ),
+            Some(AlreadyRecording) => (
+                true,
+                "Collector",
+                "already started (immunity status says whether it records)",
+                PLAIN,
+            ),
             Some(LeftPaused) => (
                 false,
                 "Recording",
