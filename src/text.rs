@@ -513,7 +513,10 @@ mod tests {
             newer.contains("newer build") && newer.contains("--store"),
             "{newer}"
         );
-        assert!(!newer.contains("immunity reset"), "{newer}");
+        assert!(
+            newer.contains("immunity reset --refused newer_format"),
+            "{newer}"
+        );
         assert!(newer.contains("/x/store.db"), "{newer}");
 
         let cause = "the store could not be read";

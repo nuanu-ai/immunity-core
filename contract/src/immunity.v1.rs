@@ -123,7 +123,9 @@ pub struct Error {
     /// interrupted the store passes. `free_space` (`disk_full`): free space on the volume holding
     /// the store. `restore_storage_access` (`not_writable`, `folder`): restore read or write access
     /// to the store and its folder. `use_compatible_build` (`newer_format`): use a build of
-    /// Immunity Core that reads this store's format. `review_replacement` (`not_a_store`,
+    /// Immunity Core that reads this store's format, which loses nothing; without one, the person
+    /// may run `immunity reset --refused newer_format`, which sets the store aside for that build
+    /// and starts a new store with no history (since 1.63.1). `review_replacement` (`not_a_store`,
     /// `older_format`, `unknown_format`, `damaged`): a client may show the person the choice to set
     /// this store aside and start a new one; only the person makes it. Absent for `watch_running`,
     /// `no_store`, `failed` and failures that are no access to the store. A reader takes a word it
@@ -2664,8 +2666,8 @@ pub struct FilesWritten {
     /// path was renamed back more than 16 times, the deepest a compared file can be.
     #[prost(uint64, tag = "4")]
     pub no_record: u64,
-    /// When the reading before began, as the journal records the start of its check: the start of
-    /// the time asked. Records before it name nobody.
+    /// When the reading before began, as its coverage records it, or the start of its check in the
+    /// journal when that is later: the start of the time asked. Records before it name nobody.
     #[prost(int64, tag = "5")]
     pub since_at: i64,
     /// When the earliest file event the pass read happened. Later than `since_at` when the log does
@@ -4707,7 +4709,15 @@ pub struct EventLevel {
     #[prost(string, optional, tag = "31")]
     pub evaluator_reason_text: ::core::option::Option<::prost::alloc::string::String>,
     /// Events read (program starts plus file events) in each hour of the last day, oldest first.
-    /// Equal to `program_starts_by_hour` where no file event was recorded in that time. Since 1.56.0.
+    /// Equal to `program_starts_by_hour` where no file event was recorded in that time. An event is
+    /// counted in the hour the core read it, so the counts add up to what was read in the day before
+    /// `ends_at`. They are not the number of lines in the event log: the log is kept by size and age
+    /// a whole file at a time, a file holding up to an hour, it holds lines that are no event of
+    /// these kinds (`other_messages`, `unreadable_lines`), and it may hold lines written after the
+    /// latest reading (`read_at`). Whether events were lost is said by `lost` and `unknown_losses`,
+    /// here and in `file_events`, from the gaps in the collector's numbering, and by the log files
+    /// deleted before they were read; comparing this count with the log says nothing of it.
+    /// Since 1.56.0.
     #[prost(message, optional, tag = "32")]
     pub events_by_hour: ::core::option::Option<Series>,
     /// Events read (program starts plus file events) in each minute of the last hour, oldest first.

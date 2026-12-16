@@ -1,6 +1,6 @@
 # immunity-contract
 
-`immunity-contract` (version `1.63.0`, MIT licence) holds the Rust types for Immunity Core's contract, package `immunity.v1`: the messages contract commands print in binary protobuf and in Immunity Core's own JSON.
+`immunity-contract` (version `1.63.3`, MIT licence) holds the Rust types for Immunity Core's contract, package `immunity.v1`: the messages contract commands print in binary protobuf and in Immunity Core's own JSON.
 
 The protobuf schema in [`immunity/v1/`](immunity/v1/) is the source of truth. Every message, field, and enum value is documented in those `.proto` comments, and the generated Rust types in [`src/immunity.v1.rs`](src/immunity.v1.rs) carry the same comments. Because `src/immunity.v1.rs` is committed, builds need no `protoc`. [`samples/`](samples/) holds real answers made on an invented Mac (a status and one finding for each kind of evidence) to test client decoding; [`tests/contract_samples.rs`](../tests/contract_samples.rs) regenerates them and fails if they drift.
 
@@ -83,7 +83,7 @@ On a non-zero exit, stdout holds a `Failure` message in the requested form (`--p
 
 `Failure` has no `format` field and numbers its fields from `1000`. Every answer reserves `1000 to 1099`, so parsing a `Failure` as an answer reads `format == 0` and stops.
 
-Branch on `Error.code`, never on `Error.message`. Store failures also populate `outcome`, optional `cause`, and optional `recovery` (see [`common.proto`](immunity/v1/common.proto) and [Commands](../docs/reference.md#commands)). Treat an unknown `outcome` as a store failure, and treat an unknown `cause` or `recovery` word as absent. When `recovery` is `review_replacement`, a client may offer the person the choice to run `immunity reset --refused <outcome>` to set the refused store aside and start an empty one; only the person makes that decision. When a query fits several programs or machines (`several_programs`, `several_machines`), `errors[0].ids_text` lists every matching id whole so you can re-ask by id.
+Branch on `Error.code`, never on `Error.message`. Store failures also populate `outcome`, optional `cause`, and optional `recovery` (see [`common.proto`](immunity/v1/common.proto) and [Commands](../docs/reference.md#commands)). Treat an unknown `outcome` as a store failure, and treat an unknown `cause` or `recovery` word as absent. When `recovery` is `review_replacement`, a client may offer the person the choice to run `immunity reset --refused <outcome>` to set the refused store aside and start an empty one; only the person makes that decision. When it is `use_compatible_build` (`newer_format`), the way that loses nothing is a build that reads the store; a person who has none may make the same choice with `immunity reset --refused newer_format`. When a query fits several programs or machines (`several_programs`, `several_machines`), `errors[0].ids_text` lists every matching id whole so you can re-ask by id.
 
 ## The loop of a program that runs the core
 
@@ -126,7 +126,7 @@ It exits without `--store` so it never writes to the default store. Arguments af
 
 ## Versions
 
-The crate version in [`Cargo.toml`](Cargo.toml) (`1.63.0`) follows the contract:
+The crate version in [`Cargo.toml`](Cargo.toml) (`1.63.3`) follows the contract:
 
 - Major version equals `format` (`1` for `immunity.v1`). Renaming, removing, or changing a field's meaning creates package `immunity.v2`, `format` `2`, and major version `2`.
 - Minor version rises on every additive schema change and whenever a field or enum value is retired to `reserved` by number and name.
