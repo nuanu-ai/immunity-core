@@ -82,6 +82,7 @@ fn running(arrivals: Arrivals) -> Level {
         files: Files::with_collected(true),
         arrivals,
         cap: None,
+        silent_after: crate::events::SILENT_AFTER,
     }
 }
 

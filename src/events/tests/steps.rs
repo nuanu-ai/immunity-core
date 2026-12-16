@@ -1641,7 +1641,7 @@ fn a_removal_emptying_the_log_folder_after_the_plists_go_lets_go_uncharged_at_ev
         );
         let tx = conn.transaction().unwrap();
         crate::store::put_entity(&tx, "machine:mac").unwrap();
-        let out = read(&tx, "events-1", "machine:mac", &root, NOW).unwrap();
+        let out = read(&tx, "events-1", "machine:mac", &root, NOW, tidy_job(&root)).unwrap();
         assert_eq!(
             (out.state, out.failed),
             (NOT_INSTALLED, None),

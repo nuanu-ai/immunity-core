@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- The event level's ten-minute job: immunity-log-cleanup, named so that macOS lists the
+<!-- The event level's one-minute job: immunity-log-cleanup, named so that macOS lists the
      job by that name, runs tidy-job.sh with /bin/sh. tidy-job.sh first checks whether
      eslogger's job runs while the filter's job does not, asks launchd to stop eslogger's job
      with `launchctl kill SIGTERM` and notes that on stderr if so, and then hands over to
@@ -9,7 +9,10 @@
      last argument, in bytes: 2 GiB (2147483648) unless the installer was given another with
      --log-gib, or kept the one of a collector installed before. rotated.sh reads the cap from
      here when it runs tidy.sh at each new log file. The installer copies this into a folder
-     only root can write and writes the cap there; nothing else sets it. -->
+     only root can write and writes the cap there; nothing else sets it. The programs each run
+     starts are program starts eslogger records, so a collector that runs writes a line at least
+     every minute while the Mac is awake. Immunity Core reads StartInterval from this file and
+     calls the collector silent after three runs with no line, and after 15 minutes at most. -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
@@ -28,7 +31,7 @@
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StartInterval</key>
-	<integer>600</integer>
+	<integer>60</integer>
 	<key>Umask</key>
 	<integer>63</integer>
 </dict>

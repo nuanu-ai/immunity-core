@@ -2007,8 +2007,9 @@ pub enum CollectorState {
     /// Its scripts print errors.
     #[serde(rename = "failing")]
     Failing = 4,
-    /// Nothing was written while the Mac was awake for 15 minutes. Time the Mac was asleep or off
-    /// is not counted.
+    /// Nothing was written while the Mac was awake for longer than `EventLevel.silent_after_seconds`
+    /// in the status: 3 minutes for a collector whose cleanup job runs every minute, and at most 15.
+    /// Time the Mac was asleep or off is not counted.
     #[serde(rename = "silent")]
     Silent = 5,
     /// The core's reading failed.
@@ -4645,7 +4646,10 @@ pub struct EventLevel {
     #[prost(string, optional, tag = "15")]
     pub reason_text: ::core::option::Option<::prost::alloc::string::String>,
     /// After how many seconds of time the Mac was awake without a line the level is `silent`. Time
-    /// the Mac was asleep or off is not counted.
+    /// the Mac was asleep or off is not counted. Three runs of the collector's cleanup job, by the
+    /// `StartInterval` of its installed launch daemon, so 180 for one that runs every minute, and
+    /// never more than 900: 900 for a collector installed before, whose job runs every 600 seconds,
+    /// and when the launch daemon cannot be read or gives no interval.
     #[prost(uint64, tag = "16")]
     pub silent_after_seconds: u64,
     /// What the level cannot see on this Mac, in the core's words.
