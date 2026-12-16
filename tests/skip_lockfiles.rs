@@ -350,7 +350,10 @@ impl Estate {
             .env("HOME", self.home())
             .env("PATH", "/usr/bin:/bin")
             .current_dir(self.home())
-            .args(args)
+            .args(common::rooted(
+                args,
+                std::path::Path::new(common::NO_SYSTEM_ROOT),
+            ))
             .arg("--json")
             .arg("--store")
             .arg(store.db())

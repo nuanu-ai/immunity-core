@@ -29,7 +29,7 @@ The rules for anyone who changes this code, a person or an AI coding agent. Read
 
 ## What the core is
 
-This repository is the detection core: collection, the store, rules from published sources, findings with their confidence and coverage, the user's answers and the commands. The core sends nothing about the Mac out, takes no command from the network, listens on no socket and holds no model. Its only network requests are the public threat data described in `docs/threats.md`, and they never depend on what is on the Mac.
+This repository is the detection core: collection, the store, rules from published sources, findings with their confidence and coverage, the user's answers and the commands. The core sends nothing about the Mac out, takes no command from the network and holds no model; the collector's root job takes two requests, stop and start the recording, on a local socket only the reader's account can reach. Its only network requests are the public threat data described in `docs/threats.md`, and they never depend on what is on the Mac.
 
 What is done about a finding (triage by a model, response, handing work to an agent) belongs to a separate layer outside this repository. That layer runs the core's binary unchanged and talks to it only by running its commands. It shares no code with the core except the types generated from the schema, the crate `immunity-contract` in `contract/`.
 
@@ -43,7 +43,7 @@ One question decides: does it widen what published detection rules can be evalua
 
 - The first user of the program is the user's AI agent, and the commands are its interface, so they are a product. Every command has a machine-readable form with stable names. An answer carries what it rests on and its coverage. Nothing asks an interactive question.
 - Text taken from a source is returned as data in a field whose name ends in `_text`, and never mixed into prose an agent could read as an instruction. A file on the Mac may have been written by an attacker for an agent to read.
-- A client for a person calls the same operations as the commands, so nothing a person can do lives outside the commands. The core owns findings, matches, severity, confidence, coverage and periodic checks. Closing a client never stops the core.
+- A client for a person calls the same operations as the commands, so nothing a person can do lives outside the commands. The core owns findings, matches, severity, confidence, coverage and periodic checks. Closing a client window never stops the core; a client that quits may turn the core off with `immunity off`, as a person can.
 - An agent may read, and may add to what is watched. It may answer a finding or make a statement about a server (retired, not the user's) only after the person has agreed in the conversation, having been told what it is and what the options are. Such an answer records that it came through an agent and why, and a client shows it, so the person can take it back. An agent may run `immunity reset` only after the person has agreed in the conversation, having been told what is set aside and that the new store starts with no history; the new store records that it came through an agent and why, and `immunity status` shows it. Anything that acts on a server stays a request that the person turns into a decision.
 - Answers are not signed. A program that targets Immunity Core directly can rewrite the store without tricking an agent, and guarding against that is not built. The promise is that nothing is quieted silently, not that it cannot be done.
 
@@ -61,6 +61,6 @@ One question decides: does it widen what published detection rules can be evalua
 - One command runs all checks: `./check`.
 - Commit messages follow Conventional Commits and are written in English.
 - `Cargo.lock` is committed.
-- A new file is at most 2,000 lines, the most one read of a file shows an agent. A file on the list in `scripts/lint.sh` is longer already and is split when it is next reworked; the list only shrinks.
+- A new file is at most 2,000 lines, the most one read of a file shows an agent. A file on the list in `scripts/long-files.txt` is longer already and is split when it is next reworked; the list only shrinks.
 - A change that a person, their agent or a program built on the commands would notice gets a line in `CHANGELOG.md` under Unreleased, in the pull request that makes it. Two changes that each add a line there merge with both lines kept (`.gitattributes`). Two changes that reword the same line both keep their wording, so the diff of a merge is read for a doubled entry.
 - Never put anything real from your own Mac into the repository: paths, host names, addresses, command lines. Examples and fixtures are invented.

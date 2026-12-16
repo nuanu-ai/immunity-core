@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The event level's recording switch: launchd holds a Unix socket and runs switch.zsh as root
+     through immunity-event-switch (the name macOS lists the job by) for each connection, passing
+     the connection as standard input and output; nothing stays in memory between requests.
+     launchd.plist(5) prefers launch_activate_socket for new projects, which needs a program of
+     our own that serves the socket as root; the switch is a shell script that macOS's own
+     programs run, so the inetd form (Wait false) is kept here, as macOS uses it for sshd.
+     Access is restricted by the socket's parent folder, owned by root with mode 700 and a search
+     access-control entry for the collector's reading account alone. The socket itself has mode
+     0666 so whoever can search that folder can connect; SockPathMode takes a decimal integer
+     (438 is 0666, 384 is 0600). -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>ai.nuanu.immunity.core.event-switch</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Library/Application Support/ai.nuanu.immunity.core/event-level/immunity-event-switch</string>
+		<string>/Library/Application Support/ai.nuanu.immunity.core/event-level/switch.zsh</string>
+	</array>
+	<key>Sockets</key>
+	<dict>
+		<key>Listeners</key>
+		<dict>
+			<key>SockPathName</key>
+			<string>/Library/Application Support/ai.nuanu.immunity.core/event-level/switch/sock</string>
+			<!-- 438 is octal 0666 (384 is 0600); launchd.plist(5) requires decimal. -->
+			<key>SockPathMode</key>
+			<integer>438</integer>
+		</dict>
+	</dict>
+	<key>inetdCompatibility</key>
+	<dict>
+		<key>Wait</key>
+		<false/>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/Library/Application Support/ai.nuanu.immunity.core/event-level/log/scripts.err</string>
+	<key>Umask</key>
+	<integer>63</integer>
+</dict>
+</plist>

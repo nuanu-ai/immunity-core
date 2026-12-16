@@ -51,6 +51,10 @@ impl Estate {
         std::fs::create_dir_all(root.join(PLIST).parent().unwrap()).unwrap();
         for (from, to) in [
             ("ai.nuanu.immunity.core.eslogger.plist", PLIST),
+            (
+                "ai.nuanu.immunity.core.event-filter.plist",
+                "Library/LaunchDaemons/ai.nuanu.immunity.core.event-filter.plist",
+            ),
             ("ai.nuanu.immunity.core.event-tidy.plist", TIDY),
         ] {
             std::fs::copy(Path::new(SCRIPTS).join(from), root.join(to)).unwrap();
@@ -145,7 +149,7 @@ impl Estate {
     /// `immunity <args> --json`.
     fn json(&self, args: &[&str]) -> Value {
         let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
-            .args(args)
+            .args(common::rooted(args, &self.system()))
             .args(["--json", "--store"])
             .arg(self.store())
             .output()
@@ -415,6 +419,11 @@ fn each_file_names_who_made_it_where_it_is_or_moved_it_in_and_only_for_the_chang
     // A further change with no log to ask: the finding says nothing of writers, and what was
     // read of the change before is not told of this one.
     std::fs::remove_file(e.system().join(PLIST)).unwrap();
+    let _ = std::fs::remove_file(
+        e.system()
+            .join(PLIST)
+            .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+    );
     append(&e.keg().join("lib/a.js"), "y\n");
     e.run();
     let (evidence, text) = e.changed();

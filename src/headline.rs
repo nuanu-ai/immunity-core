@@ -1791,7 +1791,7 @@ pub(crate) mod tests {
         let conn = crate::store::open_or_make(&store).unwrap();
         let at = 1_800_000_000;
         let said = |now: i64| {
-            let st = crate::status::state(&conn, &dir, now).unwrap();
+            let st = crate::status::state(&conn, &dir, &dir, now).unwrap();
             crate::status::message(Some(&conn), Some(&st), true, &store, now).unwrap()
         };
         crate::store::journal_note(&conn, at, "run-1", "run_started", "").unwrap();

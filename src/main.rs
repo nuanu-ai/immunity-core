@@ -150,11 +150,13 @@ struct ResetArgs {
 }
 
 /// `immunity rules`: the shipped rules with what the store says they did, or with `over_log` a
-/// replay of the event log under that system root.
+/// replay of the event log under the system root.
 struct RulesArgs {
     store: PathBuf,
     form: answer::Form,
-    over_log: Option<PathBuf>,
+    over_log: bool,
+    /// The folder `/Library` is resolved under (`--system-root`): `/` unless a test gives another.
+    system_root: PathBuf,
     /// Every rule one per line in the text for a person, in place of the summary.
     all: bool,
 }
@@ -218,6 +220,8 @@ struct StatusArgs {
     form: answer::Form,
     /// For a person, what was read and what was not, whole; a message is the same with it.
     coverage: bool,
+    /// The folder `/Library` is resolved under (`--system-root`): `/` unless a test gives another.
+    system_root: PathBuf,
 }
 
 struct ServersArgs {
@@ -247,6 +251,8 @@ struct ViewArgs {
     open: bool,
     /// Write only when the pages are not current (`--if-stale`).
     if_stale: bool,
+    /// The folder `/Library` is resolved under (`--system-root`): `/` unless a test gives another.
+    system_root: PathBuf,
 }
 
 fn parse_args(
@@ -335,10 +341,14 @@ fn parse_args_with(
             })))
         }
         "status" => {
-            let mut coverage = false;
-            options.read(it, |arg, _| match arg.as_str() {
+            let (mut coverage, mut system_root) = (false, None);
+            options.read(it, |arg, it| match arg.as_str() {
                 "--coverage" => {
                     coverage = true;
+                    Ok(())
+                }
+                "--system-root" => {
+                    system_root = Some(answer::value(it, &arg)?.into());
                     Ok(())
                 }
                 _ => Err(format!("unexpected argument: {arg}")),
@@ -347,6 +357,7 @@ fn parse_args_with(
                 store: options.store()?,
                 form: options.form(),
                 coverage,
+                system_root: system_root.unwrap_or_else(|| PathBuf::from("/")),
             }))
         }
         "servers" => {
@@ -365,12 +376,13 @@ fn parse_args_with(
             }))
         }
         "view" => {
-            let (mut open, mut if_stale) = (true, false);
+            let (mut open, mut if_stale, mut system_root) = (true, false, None);
             while let Some(arg) = it.next() {
                 match arg.as_str() {
                     "--store" => store = Some(answer::value(&mut it, &arg)?.into()),
                     "--no-open" => open = false,
                     "--if-stale" => if_stale = true,
+                    "--system-root" => system_root = Some(answer::value(&mut it, &arg)?.into()),
                     _ => return Err(format!("unexpected argument: {arg}")),
                 }
             }
@@ -379,6 +391,7 @@ fn parse_args_with(
                 store,
                 open,
                 if_stale,
+                system_root: system_root.unwrap_or_else(|| PathBuf::from("/")),
             }))
         }
         "owner" => {
@@ -660,9 +673,6 @@ fn parse_args_with(
                 }
                 Ok(())
             })?;
-            if system_root.is_some() && !over_log {
-                return Err("--system-root is for immunity rules --over-log".to_string());
-            }
             if all && over_log {
                 return Err(
                     "--all lists the shipped rules and does not go with --over-log".to_string(),
@@ -671,7 +681,8 @@ fn parse_args_with(
             Ok(Cmd::Rules(RulesArgs {
                 store: options.store()?,
                 form: options.form(),
-                over_log: over_log.then(|| system_root.unwrap_or_else(|| PathBuf::from("/"))),
+                over_log,
+                system_root: system_root.unwrap_or_else(|| PathBuf::from("/")),
                 all,
             }))
         }
@@ -1195,8 +1206,8 @@ fn reset_cmd(args: &ResetArgs) -> ExitCode {
 /// causes of what is not covered, with their words. A store that is not there, or holds no
 /// reading of the event level, gives no counts and says why in `not_computed`.
 fn rules_cmd(args: &RulesArgs) -> ExitCode {
-    if let Some(root) = &args.over_log {
-        return replay_cmd(root, args.form);
+    if args.over_log {
+        return replay_cmd(&args.system_root, args.form);
     }
     let now = now_secs();
     let present = match store::exists(&args.store) {
@@ -1208,8 +1219,25 @@ fn rules_cmd(args: &RulesArgs) -> ExitCode {
     };
     let read = match present {
         false => Ok((None, None)),
+        // The level as `immunity status` serves it, by a look at the collector's files and the
+        // watcher's latest reading of it.
         true => store::read(&args.store, |c| {
-            Ok((events::level(c, now)?, Some(store::id(c)?)))
+            let watcher = crate::watcher::Lock::read(&store::home(&args.store));
+            let failed = crate::watcher::failures(c, &watcher)?;
+            let level = events::level(c, now)?;
+            let look = match &level {
+                Some(_) => Some(events::source_now(c, &args.system_root, now)?),
+                None => None,
+            };
+            Ok((
+                events::serve(
+                    level,
+                    crate::watcher::events_failed(&failed),
+                    look.as_ref(),
+                    now,
+                ),
+                Some(store::id(c)?),
+            ))
         }),
     };
     let (level, store_id) = match read {
@@ -1319,14 +1347,14 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
 /// number is of one state of the store: a run that commits meanwhile waits for it, and it never
 /// sees half a run. Without a store it is the answer that there is none; a store that cannot be
 /// read, or that a newer build wrote, is a failure.
-fn status_answer(store: &Path, now: i64) -> Result<contract::v1::Status, Outcome> {
+fn status_answer(store: &Path, root: &Path, now: i64) -> Result<contract::v1::Status, Outcome> {
     if !store::exists(store)? {
         // No journal holds a start, so no check of this store is said to be running.
         let path = std::path::absolute(store).unwrap_or_else(|_| store.to_path_buf());
         return Ok(status::message(None, None, false, &path, now)?);
     }
     let home = home(store);
-    status_answer_with(store, now, |id| osv::check_in_progress(&home, id))
+    status_answer_with(store, root, now, |id| osv::check_in_progress(&home, id))
 }
 
 /// `status_answer` on a store that exists, with `in_progress` looking at a run's lock. A check
@@ -1338,6 +1366,7 @@ fn status_answer(store: &Path, now: i64) -> Result<contract::v1::Status, Outcome
 /// read fails, the read before it stands, as it would have alone.
 fn status_answer_with(
     store: &Path,
+    root: &Path,
     now: i64,
     mut in_progress: impl FnMut(&str) -> std::io::Result<bool>,
 ) -> Result<contract::v1::Status, Outcome> {
@@ -1345,7 +1374,7 @@ fn status_answer_with(
     let mut before = None;
     loop {
         let read = store::read(store, |tx| {
-            status_read_with(tx, store, now, &mut in_progress, free.as_deref())
+            status_read_with(tx, store, root, now, &mut in_progress, free.as_deref())
         });
         let m = match (read, before.take()) {
             (Ok((_, m)), _) => m,
@@ -1370,12 +1399,14 @@ fn status_answer_with(
 fn status_read(
     tx: &rusqlite::Connection,
     store: &Path,
+    root: &Path,
     now: i64,
 ) -> Result<(status::State, contract::v1::Status), Box<dyn Error>> {
     let home = home(store);
     status_read_with(
         tx,
         store,
+        root,
         now,
         &mut |id| osv::check_in_progress(&home, id),
         None,
@@ -1385,12 +1416,13 @@ fn status_read(
 fn status_read_with(
     tx: &rusqlite::Connection,
     store: &Path,
+    root: &Path,
     now: i64,
     in_progress: &mut dyn FnMut(&str) -> std::io::Result<bool>,
     free: Option<&str>,
 ) -> Result<(status::State, contract::v1::Status), Box<dyn Error>> {
     let path = std::path::absolute(store).unwrap_or_else(|_| store.to_path_buf());
-    let st = status::state(tx, &home(store), now)?;
+    let st = status::state(tx, &home(store), root, now)?;
     // Running is said only of the latest start this state of the store holds, by its own lock.
     let running = match &st.last {
         Some(l) => in_progress(&l.id)?,
@@ -1417,7 +1449,7 @@ fn status_read_with(
 
 /// `immunity status`: the contract's `Status` in the form asked.
 fn status_cmd(args: &StatusArgs) -> ExitCode {
-    match status_answer(&args.store, now_secs()) {
+    match status_answer(&args.store, &args.system_root, now_secs()) {
         Ok(m) => command_output::print("status", args.form, &m, |m| {
             overview::status(m, &screen::Screen::of_stdout(), args.coverage)
         }),
@@ -1437,7 +1469,7 @@ fn run_cmd(args: &check::Args) -> ExitCode {
     let done = check::run(args);
     drop(running);
     match done {
-        Ok(()) => match status_answer(&args.store, now_secs()) {
+        Ok(()) => match status_answer(&args.store, &args.system_root, now_secs()) {
             Ok(m) => command_output::print("run", args.form, &m, |m| {
                 after_run::run(m, &screen::Screen::of_stdout())
             }),
@@ -1728,7 +1760,7 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
 }
 
 fn view(args: &ViewArgs) -> Result<(), Box<dyn Error>> {
-    let written = write_view(&args.store, args.if_stale)?;
+    let written = write_view(&args.store, &args.system_root, args.if_stale)?;
     for path in &written {
         println!("{}", path.display());
     }
@@ -1888,9 +1920,10 @@ fn open_failed(status: std::process::ExitStatus, stderr: &[u8]) -> String {
 /// link of the summary leads to a page written here. The pages and what tells whether they are
 /// current are read in one read of the store, so a page set is of one state of it. Each page is
 /// written to a new file in its folder and renamed into place, with the manifest written last.
-fn write_view(store: &Path, if_stale: bool) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+fn write_view(store: &Path, root: &Path, if_stale: bool) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     write_view_with(
         store,
+        root,
         if_stale,
         #[cfg(test)]
         &mut |_| true,
@@ -1899,6 +1932,7 @@ fn write_view(store: &Path, if_stale: bool) -> Result<Vec<PathBuf>, Box<dyn Erro
 
 fn write_view_with(
     store: &Path,
+    root: &Path,
     if_stale: bool,
     #[cfg(test)] hook: &mut dyn FnMut(ViewStop) -> bool,
 ) -> Result<Vec<PathBuf>, Box<dyn Error>> {
@@ -1923,7 +1957,7 @@ fn write_view_with(
         // The pages are drawn from what the commands answer, built here from this one read:
         // `immunity status`, `immunity findings` with each finding a page opens as `immunity
         // finding` gives it, and `immunity rules` of the event level the status rests on.
-        let (state, result) = status_read(tx, store, now)?;
+        let (state, result) = status_read(tx, store, root, now)?;
         let prepared = finding_answer::Prepared::with_affecting(
             tx,
             &state.found,
@@ -2904,6 +2938,11 @@ mod tests {
         let plist = dir.join(events::PLIST);
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::write(&plist, "<plist/>").unwrap();
+        std::fs::write(
+            plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+            "<plist/>",
+        )
+        .unwrap();
         let log = dir.join(events::LOG);
         std::fs::create_dir_all(&log).unwrap();
         std::fs::write(
@@ -3130,7 +3169,9 @@ mod tests {
         let dir = crate::common::Scratch::new("view-one-read");
         let path = dir.join("store.db");
         drop(store::open_or_make(&path).unwrap());
-        let made = |if_stale| store::steps::opened_by(|| write_view(&path, if_stale).unwrap());
+        let made = |if_stale| {
+            store::steps::opened_by(|| write_view(&path, path.parent().unwrap(), if_stale).unwrap())
+        };
         // When the summary and a page that does not show the event level were written.
         let times = |all: &[PathBuf]| {
             let mtime = |p: &PathBuf| std::fs::metadata(p).unwrap().modified().unwrap();
@@ -3169,7 +3210,7 @@ mod tests {
         store::journal_note(&conn, started, "run-1", "run_started", "").unwrap();
         store::journal_note(&conn, checked, "run-1", "run_finished", "").unwrap();
         drop(conn);
-        write_view(&path, false).unwrap();
+        write_view(&path, path.parent().unwrap(), false).unwrap();
         let current = |at: i64| {
             let current = store::read(&path, |tx| current_view(tx, &path, at));
             matches!(current.unwrap(), Current::Yes(_))
@@ -3184,7 +3225,7 @@ mod tests {
         store::journal_note(&conn, stale_start, "run-2", "run_started", "").unwrap();
         store::journal_note(&conn, now_secs() - 1, "run-2", "run_finished", "").unwrap();
         drop(conn);
-        write_view(&path, false).unwrap();
+        write_view(&path, path.parent().unwrap(), false).unwrap();
         assert!(current(now_secs() + 60));
         // An `until` that is not a time is not what this build wrote: the pages are not current.
         let made = dir.join(view::MADE);
@@ -3218,7 +3259,11 @@ mod tests {
         store::journal_note(&conn, now_secs() - 60, "run-1", "run_started", "").unwrap();
         store::journal_note(&conn, now_secs() - 50, "run-1", "run_finished", "").unwrap();
         drop(conn);
-        assert!(write_view_with(&path, false, &mut |stop| stop != ViewStop::AfterPage(0)).is_err());
+        assert!(
+            write_view_with(&path, path.parent().unwrap(), false, &mut |stop| stop
+                != ViewStop::AfterPage(0))
+            .is_err()
+        );
         assert_eq!(
             std::fs::read_to_string(dir.join(happens::SCRIPT_FILE)).unwrap(),
             happens::SCRIPT
@@ -3253,7 +3298,7 @@ mod tests {
             out
         };
 
-        let first = write_view(&path, false).unwrap();
+        let first = write_view(&path, path.parent().unwrap(), false).unwrap();
         assert!(first.len() >= 2);
         assert!(strays(&dir).is_empty());
         let old_pages: Vec<Vec<u8>> = first.iter().map(|p| std::fs::read(p).unwrap()).collect();
@@ -3272,7 +3317,9 @@ mod tests {
         // page 0 is whole new, page 1 and later are still whole old, manifest is still old,
         // and a stray temporary file was left behind.
         assert!(
-            write_view_with(&path, false, &mut |stop| stop != ViewStop::BeforeRename(1)).is_err()
+            write_view_with(&path, path.parent().unwrap(), false, &mut |stop| stop
+                != ViewStop::BeforeRename(1))
+            .is_err()
         );
         let after_first_kill_page0 = std::fs::read(&first[0]).unwrap();
         assert!(is_whole_html(&after_first_kill_page0));
@@ -3285,7 +3332,7 @@ mod tests {
 
         // Next `view --if-stale` sees the manifest is still stale, writes every page whole,
         // and cleans up the stray temporary file.
-        let second = write_view(&path, true).unwrap();
+        let second = write_view(&path, path.parent().unwrap(), true).unwrap();
         assert_eq!(second, first);
         assert!(strays(&dir).is_empty());
         let new_pages: Vec<Vec<u8>> = first.iter().map(|p| std::fs::read(p).unwrap()).collect();
@@ -3301,7 +3348,11 @@ mod tests {
         store::journal_note(&conn, now_secs() - 5, "run-3", "run_started", "").unwrap();
         store::journal_note(&conn, now_secs() - 1, "run-3", "run_finished", "").unwrap();
         drop(conn);
-        assert!(write_view_with(&path, false, &mut |stop| stop != ViewStop::AfterPage(0)).is_err());
+        assert!(
+            write_view_with(&path, path.parent().unwrap(), false, &mut |stop| stop
+                != ViewStop::AfterPage(0))
+            .is_err()
+        );
         let page0_v3 = std::fs::read(&first[0]).unwrap();
         assert!(is_whole_html(&page0_v3));
         assert_ne!(page0_v3, new_pages[0]);
@@ -3310,7 +3361,7 @@ mod tests {
         }
         assert_eq!(std::fs::read(dir.join(view::MADE)).unwrap(), mid_made);
         assert!(strays(&dir).is_empty());
-        write_view(&path, true).unwrap();
+        write_view(&path, path.parent().unwrap(), true).unwrap();
         assert!(strays(&dir).is_empty());
         for (i, p) in first.iter().enumerate() {
             assert!(
@@ -3326,10 +3377,10 @@ mod tests {
         let blocked = &first[1];
         std::fs::remove_file(blocked).unwrap();
         std::fs::create_dir(blocked).unwrap();
-        assert!(write_view(&path, false).is_err());
+        assert!(write_view(&path, path.parent().unwrap(), false).is_err());
         assert!(strays(&dir).is_empty());
         std::fs::remove_dir(blocked).unwrap();
-        write_view(&path, false).unwrap();
+        write_view(&path, path.parent().unwrap(), false).unwrap();
         assert!(strays(&dir).is_empty());
 
         // Stray cleanup removes files of dead processes, keeps files of live processes, and

@@ -705,7 +705,9 @@ pub struct State {
     pub(crate) affecting: Vec<crate::vulnerabilities::Affecting>,
 }
 
-pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
+/// What the store holds for `immunity status` at `now`, with the event level served from a look
+/// at the collector's files under `root` (`/` but in tests), never from the watcher's.
+pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State> {
     let latest_done = store::latest_finished(conn)?;
     let coverage = crate::covered::latest_coverage(conn)?;
     let problems = problems(conn, &coverage)?;
@@ -756,33 +758,36 @@ pub fn state(conn: &Connection, home: &Path, now: i64) -> Res<State> {
     let full_check_failed = failed.iter().any(|f| f.what == crate::watcher::FULL_CHECK);
     let mut this_mac =
         crate::covered::this_mac_with(conn, &coverage, &lost, Some(&files), watcher.live(&failed))?;
-    let event_level = crate::events::served(conn, crate::watcher::events_failed(&failed), now)?;
-    // No evaluator is said of a collector not installed or paused: nothing records.
-    let evaluator = match event_level.as_ref().filter(|l| {
+    // Nothing records while the collector is not installed or paused.
+    let recording = |l: &&crate::events::Level| {
         ![crate::events::NOT_INSTALLED, crate::events::PAUSED].contains(&l.state.as_str())
-    }) {
+    };
+    // One look at the collector's files under `root` once a reading of it is stored: whether it
+    // is there is served from the look, never from the store (`events::serve`), as right after
+    // `immunity off`, which stops the watcher first; and the evaluator below is judged by it.
+    let stored = crate::events::level(conn, now)?;
+    let look = match &stored {
+        Some(_) => Some(crate::events::source_now(conn, root, now)?),
         None => None,
-        Some(l) => match watcher.system_root() {
-            Some(root) => match crate::events::source_now(conn, root, now)? {
-                crate::events::Source::NotInstalled | crate::events::Source::Paused { .. } => None,
-                source => Some(crate::matches::evaluator(
-                    conn,
-                    home,
-                    &watcher,
-                    Some(l),
-                    &source,
-                    now,
-                )?),
-            },
-            None => Some(crate::matches::evaluator(
-                conn,
-                home,
-                &watcher,
-                Some(l),
-                &crate::events::Source::NotInstalled,
-                now,
-            )?),
-        },
+    };
+    let event_level = crate::events::serve(
+        stored,
+        crate::watcher::events_failed(&failed),
+        look.as_ref(),
+        now,
+    );
+    // No evaluator is said of a collector not installed or paused: nothing records.
+    let evaluator = match event_level.as_ref().filter(recording) {
+        None => None,
+        Some(l) => Some(crate::matches::evaluator(
+            conn,
+            home,
+            &watcher,
+            Some(l),
+            look.as_ref()
+                .unwrap_or(&crate::events::Source::NotInstalled),
+            now,
+        )?),
     };
     // A collector that is installed and records nothing (refused, failing or silent), or that
     // runs and lost part of what it was to record (a gap in its numbering, a restart it cannot

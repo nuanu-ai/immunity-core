@@ -1,36 +1,41 @@
 #!/bin/sh
 # Installs the event level of Immunity Core. The owner runs it once, with his administrator
-# password:
+# password, from a checkout where `cargo build --release` has built the filter:
 #   sudo /bin/sh scripts/event-level/install [--log-gib <n>]
 # or an installer package runs it as root for the person at the Mac's screen, naming that
-# person's account by its uid:
-#   /bin/sh install --reader <uid> [--log-gib <n>]
+# person's account by its uid and the filter it carries:
+#   /bin/sh install --reader <uid> --filter <path> [--log-gib <n>]
 # It copies the removal script beside what it installs, and that removes everything it
 # installs, logs included:
 #   sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall"
 #
 # Apple's eslogger, run by launchd as root when the filter asks for it, records every program
 # start on this Mac, every file created or renamed, every extended attribute removed from a
-# file, and every Gatekeeper user override that this macOS names. Apple's jq keeps of each only
-# what the reader uses, so a program's environment and file descriptors, and a file's contents,
-# are never written, and
-# Apple's rotatelogs appends that to the log, a new file at each hour and at 128 MiB. After the
-# daemons are in place it records what the collector records, `collects`: the eslogger
-# arguments of the launch daemon it installed, as Apple's plutil reads them, so the reader can
+# file, and every Gatekeeper user override that this macOS names. The core's own filter,
+# immunity-filter, keeps of each only what the reader uses, so a program's environment and file
+# descriptors, and a file's contents, are never written, and Apple's rotatelogs appends that to
+# the log, a new file at each hour and at 128 MiB. After the daemons are in place it records
+# what the collector records, `collects`: the eslogger arguments of the launch daemon it
+# installed, as Apple's plutil reads them, so the reader can
 # tell a collector that records file events from one installed before it did, whose log holds
 # none. What the filter keeps needs no record: each line says it. Each time rotatelogs starts a
-# file, and every ten minutes, tidy.sh deletes what is older than a day, and the oldest files
+# file, and every minute, tidy.sh deletes what is older than a day, and the oldest files
 # while the log is larger than its cap: --log-gib whole GiB, at least 1; without it, the cap of
-# the collector already installed, or 2 GiB when there is none. Only programs macOS ships run as
-# root, and only from files this script copies into a folder only root can write; nothing of
-# ours is executed from a place the owner's account can change once it is installed. This
+# the collector already installed, or 2 GiB when there is none. Only programs macOS ships and
+# immunity-filter run as root, and only from files this script copies into a folder only root can
+# write; nothing of ours is executed from a place the owner's account can change once it is
+# installed. The filter is copied from the path --filter gives, or else from where
+# `cargo build --release` puts it in the checkout this script lies in. This
 # script itself runs as root what the checkout it is in holds, so it is run from a checkout the
 # owner trusts. It collects, and acts on no process, file or connection but its own pipe and
 # its sensor's job: collect.sh makes the pipe when it is gone and starts and asks launchd to
-# stop eslogger, and tidy-job.sh asks launchd to stop eslogger if it runs without the filter. The log is
-# readable by root and by one account, the one --reader names or else the one that ran this
+# stop eslogger, and tidy-job.sh asks launchd to stop eslogger if it runs without the filter. The
+# log is readable by root and by one account, the one --reader names or else the one that ran this
 # through sudo, and by no other account: an access-control entry for that one account, narrower
-# than a group. Each install also asks Time Machine to skip the log folder.
+# than a group. The same account can reach the recording switch's Unix socket in switch/sock
+# through a search-only access-control entry on switch/, so `immunity off` and `immunity on` stop
+# and start the recording without a password. Each install also asks Time Machine to skip the log
+# folder.
 #
 # It is idempotent: run again, it stops what it started before, puts every file back and
 # starts it again, keeping the logs. Run over an earlier installation, it is the upgrade: the
@@ -48,17 +53,21 @@ LIB='/Library/Application Support/ai.nuanu.immunity.core/event-level'
 TOP='/Library/Application Support/ai.nuanu.immunity.core'
 RUN="$LIB/run"
 LOG="$LIB/log"
+OFF="$LIB/off"
+SWITCH_DIR="$LIB/switch"
+LOCK="$RUN/switch.lock"
 FIFO="$RUN/events.fifo"
 DAEMONS=/Library/LaunchDaemons
 # In the order they are loaded. eslogger's job has no RunAtLoad and is only loaded; the filter,
 # loaded next, makes its reader wait on the pipe and then starts eslogger, so eslogger's job
 # must be loaded before it.
-LABELS='ai.nuanu.immunity.core.eslogger ai.nuanu.immunity.core.event-filter ai.nuanu.immunity.core.event-tidy'
-# Run by /bin/sh, so read, not executed.
-SCRIPTS='collect.sh filter.jq tidy.sh tidy-job.sh'
-# Executed, so executable: rotated.sh by rotatelogs at each new file, and the two others by
-# launchd as the filter's and the tidy job's program, so that macOS lists each job by its name.
-EXECUTED='rotated.sh immunity-event-filter immunity-log-cleanup'
+LABELS='ai.nuanu.immunity.core.eslogger ai.nuanu.immunity.core.event-filter ai.nuanu.immunity.core.event-tidy ai.nuanu.immunity.core.event-switch'
+# Run by /bin/sh or /bin/zsh, so read, not executed.
+SCRIPTS='collect.sh recording.sh switch.zsh tidy.sh tidy-job.sh'
+# Executed, so executable: rotated.sh by rotatelogs at each new file, and the three others by
+# launchd as the filter's, tidy job's and switch's program, so that macOS lists each job by its
+# name.
+EXECUTED='rotated.sh immunity-event-filter immunity-log-cleanup immunity-event-switch'
 
 here=$(
     # CDPATH would turn a relative folder of this script into another one.
@@ -67,12 +76,16 @@ here=$(
 ) || exit 1
 
 # What this install has done to the collector, for a failure to say what it left: empty before
-# it stopped the one that ran before; `stopped` from then on; `partly` once it started one of the
-# launch daemons again; empty again once all are started.
+# it began to stop the one that ran before; `stopping` until launchd confirmed every launch
+# daemon gone; `stopped` from then on, when one of them was loaded before; `partly` once launchd
+# confirmed one of them loaded again; empty again once all are.
 left=
 fail() {
     echo "install: $*" >&2
     case $left in
+    stopping)
+        echo "install: the recording may still be running: this install began to stop the collector, and launchd did not confirm that its launch daemons stopped. Run this script again; it stops and starts the collector whole." >&2
+        ;;
     stopped)
         echo "install: the collector is stopped, so nothing is recorded until this script runs again and succeeds. Immunity Core goes on showing the level as running for up to 15 minutes after the last line was written, and then says it is silent." >&2
         ;;
@@ -81,6 +94,22 @@ fail() {
         ;;
     esac
     exit 1
+}
+# The lock shared with uninstall and the recording switch (switch.lock), held from before this
+# script reads what it keeps of the installation until every launch daemon is loaded again. It
+# waits as long as a switch request can hold the lock (HOLDS_WITHIN in recording.sh), and takes
+# it once.
+locked=
+take_lock() {
+    [ -z "$locked" ] || return 0
+    (
+        umask 077
+        : >>"$LOCK"
+    ) || fail "could not open the lock $LOCK"
+    exec 9>>"$LOCK" || fail "could not open the lock $LOCK"
+    /usr/bin/lockf -s -t "$HOLDS_WITHIN" 9 ||
+        fail "the recording switch, or another install or uninstall, held the lock $LOCK for more than $HOLDS_WITHIN seconds, so the collector was not touched. Run this script again."
+    locked=1
 }
 
 # BEGIN the arguments
@@ -94,11 +123,13 @@ fail() {
 GIB=1073741824
 CEILING_GIB=1048576
 usage() {
-    echo "usage: sudo /bin/sh $here/install [--log-gib <n>] [--reader <uid>]"
-    echo "  --log-gib <n>  the most the log holds, in whole GiB from 1 to $CEILING_GIB;"
-    echo "                 without it, the cap of the collector installed here, or 2 GiB"
-    echo "  --reader <uid> the account that may read the log, by its uid, from $FIRST_UID to"
-    echo "                 $LAST_UID; without it, the account that ran sudo"
+    echo "usage: sudo /bin/sh $here/install [--log-gib <n>] [--reader <uid>] [--filter <path>]"
+    echo "  --log-gib <n>    the most the log holds, in whole GiB from 1 to $CEILING_GIB;"
+    echo "                   without it, the cap of the collector installed here, or 2 GiB"
+    echo "  --reader <uid>   the account that may read the log, by its uid, from $FIRST_UID to"
+    echo "                   $LAST_UID; without it, the account that ran sudo"
+    echo "  --filter <path>  the built immunity-filter to install; without it, the one"
+    echo "                   \`cargo build --release\` built in this checkout"
 }
 # A number of GiB as --log-gib takes it: digits only, no leading zero, at most the ceiling.
 gib_ok() {
@@ -136,7 +167,7 @@ cap_of() {
 # three it holds and the cap, four strings, which tidy.sh takes and nothing more. The whole list
 # is written at once, because what plutil does to one index of a list differs: on macOS 26
 # `-replace ProgramArguments.3` inserts a fifth string before the old cap and keeps it, and
-# tidy.sh then stops on its usage every ten minutes. What was written is read back
+# tidy.sh then stops on its usage at every run. What was written is read back
 # (`cap_written`), and anything but those four strings fails the step with the reason.
 write_cap() {
     set -- "$1" "$2" "$(/usr/bin/plutil -extract ProgramArguments.0 raw -o - "$2")" \
@@ -214,11 +245,12 @@ uid_ok() {
     esac
     [ "${#1}" -le 10 ] && [ "$1" -ge "$FIRST_UID" ] && [ "$1" -le "$LAST_UID" ]
 }
-# The arguments: sets `given` to the GiB given and `reader` to the uid given, or refuses them
-# with the usage.
+# The arguments: sets `given` to the GiB given, `reader` to the uid given and `filter` to the
+# path given, or refuses them with the usage.
 parse_args() {
     given=
     reader=
+    filter=
     while [ "$#" -gt 0 ]; do
         case $1 in
         --log-gib)
@@ -231,6 +263,11 @@ parse_args() {
             [ "$#" -ge 2 ] || refuse "--reader needs the uid of the account that will read the log"
             uid_ok "$2" || refuse "--reader takes the uid of a person's own account, from $FIRST_UID to $LAST_UID, and $2 is not"
             reader=$2
+            shift 2
+            ;;
+        --filter)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || refuse "--filter needs the path of a built immunity-filter"
+            filter=$2
             shift 2
             ;;
         *) refuse "$1 is not an argument this script takes" ;;
@@ -352,13 +389,34 @@ fi
 for f in $SCRIPTS $EXECUTED uninstall; do
     [ -f "$here/$f" ] || fail "$here/$f is missing"
 done
+# The filter is a program, built from the core's source and not kept in this folder: the one
+# --filter names, or the one `cargo build --release` puts in the checkout this script lies in.
+[ -n "$filter" ] || filter="$here/../../target/release/immunity-filter"
+# A relative path is taken from the folder install runs in, with ./ in front, so a name that
+# begins with a dash is never read as an option and a bare name is never looked up elsewhere.
+case $filter in
+/*) ;;
+*) filter="./$filter" ;;
+esac
+[ -f "$filter" ] && [ -x "$filter" ] ||
+    fail "$filter is not a built immunity-filter, so nothing was changed. In a checkout, run \`cargo build --release\` first; or give the path of a built one with --filter <path>"
+# /usr/bin/install refuses to copy a file onto itself, which it would find only after recording
+# was stopped.
+[ ! "$filter" -ef "$LIB/immunity-filter" ] ||
+    fail "$filter is the filter installed now, so nothing was changed. Give the path of a built immunity-filter with --filter <path>"
 for l in $LABELS; do
     [ -f "$here/$l.plist" ] || fail "$here/$l.plist is missing"
     /usr/bin/plutil -lint -s "$here/$l.plist" || fail "$here/$l.plist is not a valid property list"
 done
+# Asking launchd about a job, stopping and loading one, and the numbers of the shared lock.
+RECORDING_LIB=1
+# shellcheck source=scripts/event-level/recording.sh
+. "$here/recording.sh"
 [ -x /usr/bin/eslogger ] || fail "/usr/bin/eslogger is not on this Mac; it ships with macOS 13 and later"
-[ -x /usr/bin/jq ] || fail "/usr/bin/jq is not on this Mac; it ships with macOS 15 and later"
 [ -x /usr/sbin/rotatelogs ] || fail "/usr/sbin/rotatelogs is not on this Mac"
+[ -x /usr/bin/lockf ] || fail "/usr/bin/lockf is not on this Mac"
+[ -x /bin/zsh ] && /bin/zsh -f -c 'zmodload zsh/system' >/dev/null 2>&1 ||
+    fail "/bin/zsh with zsh/system is not on this Mac"
 listed=$(/usr/bin/eslogger --list-events 2>/dev/null) || listed=
 events=$(printf '%s\n' "$listed" | choose_events)
 
@@ -378,6 +436,14 @@ for d in / /Library '/Library/Application Support' "$DAEMONS"; do
 done
 if [ -e "$TOP" ] || [ -L "$TOP" ]; then
     root_only "$TOP" || fail "$TOP exists and can be changed by an account other than root"
+fi
+
+# Two installs, or an install and an uninstall or the recording switch, never act at once: the
+# lock is taken before what is kept of the installation is read, so that a second install never
+# writes back a cap the first replaced. With no run folder there is no installation to take it
+# in; it is then taken once the folder is made, before anything is stopped.
+if [ -d "$RUN" ] && [ ! -L "$RUN" ]; then
+    take_lock
 fi
 
 # The cap: given, or the one the collector installed here holds, or the default; installing
@@ -406,11 +472,18 @@ fi
 cat <<EOF
 This installs the event level, and changes nothing else on this Mac:
   $LIB
-      root, 755: collect.sh, filter.jq, tidy.sh, tidy-job.sh (root, 644); rotated.sh,
-      immunity-event-filter and immunity-log-cleanup (root, 755); collects, the arguments
+      root, 755: collect.sh, recording.sh, switch.zsh, tidy.sh, tidy-job.sh (root, 644);
+      immunity-filter, from $filter, and rotated.sh, immunity-event-filter,
+      immunity-log-cleanup and immunity-event-switch (root, 755); collects, the arguments
       eslogger is started with (root, 644); uninstall, which removes all of this (root, 755)
   $RUN
-      root, 700: events.fifo, the pipe from eslogger to the filter (root, 600)
+      root, 700: events.fifo, the pipe from eslogger to the filter (root, 600); switch.lock,
+      the lock held while stopping, starting or replacing the collector
+  $OFF
+      root, 700: holds the two recording property lists while stopped by \`immunity off\`
+  $SWITCH_DIR
+      root, 700, searchable by $user alone through an access-control entry: sock, the Unix
+      socket launchd holds for stopping and starting the recording
   $LOG
       root, 700, readable by $user alone through an access-control entry, asked to be excluded
       from Time Machine backups:
@@ -421,13 +494,18 @@ This installs the event level, and changes nothing else on this Mac:
       runs /usr/bin/eslogger $events as root, when the filter starts it
   $DAEMONS/ai.nuanu.immunity.core.event-filter.plist
       runs collect.sh as root through immunity-event-filter, the name macOS lists it by: it
-      starts eslogger once its reader waits on the pipe; jq keeps what the reader uses,
-      rotatelogs writes the log and runs rotated.sh, and so tidy.sh, at each new file
+      starts eslogger once its reader waits on the pipe; immunity-filter keeps what the
+      reader uses, rotatelogs writes the log and runs rotated.sh, and so tidy.sh, at each
+      new file
   $DAEMONS/ai.nuanu.immunity.core.event-tidy.plist
-      runs tidy-job.sh as root every ten minutes through immunity-log-cleanup, the name macOS
+      runs tidy-job.sh as root every minute through immunity-log-cleanup, the name macOS
       lists it by; it holds the log's cap, $capw ($cap bytes),
       $from. tidy-job.sh stops eslogger if it runs without the filter, then runs tidy.sh,
       which deletes logs older than a day, and the oldest while the log is larger than its cap
+  $DAEMONS/ai.nuanu.immunity.core.event-switch.plist
+      holds $SWITCH_DIR/sock and runs switch.zsh as root through immunity-event-switch, the
+      name macOS lists it by, to stop and start the recording on request
+$user can stop and start the recording without a password.
 It records every program start on this Mac, of every account, with its arguments, every file
 created or renamed, every extended attribute removed from a file and every Gatekeeper user
 override that this macOS names, each with its path and the program that did it, and who each
@@ -453,7 +531,7 @@ EOF
 # What can fail without touching the collector that runs now is done first: the folders, the
 # pipe and who may read the log. None of it stops or changes a collector that runs.
 # A symbolic link where a folder belongs makes mkdir fail, and the install stops there.
-for d in "$TOP:755" "$LIB:755" "$RUN:700" "$LOG:700"; do
+for d in "$TOP:755" "$LIB:755" "$RUN:700" "$LOG:700" "$OFF:700" "$SWITCH_DIR:700"; do
     path=${d%:*}
     { [ -d "$path" ] && [ ! -L "$path" ]; } || step /bin/mkdir "$path"
     step /usr/sbin/chown root:wheel "$path"
@@ -471,6 +549,8 @@ step /bin/chmod 600 "$FIFO"
 # made later inherit the second entry from the folder.
 step /bin/chmod +a "user:$user allow list,search,readattr,readextattr,readsecurity" "$LOG"
 step /bin/chmod +a "user:$user allow read,readattr,readextattr,readsecurity,file_inherit,only_inherit" "$LOG"
+# The switch socket's folder: searchable by this one account alone so only it can connect.
+step /bin/chmod +a "user:$user allow search" "$SWITCH_DIR"
 # Files an earlier install left, perhaps for another account, get the same entry anew.
 step /usr/bin/find "$LOG" -type f -exec /bin/chmod -N {} +
 step /usr/bin/find "$LOG" -type f -exec /usr/sbin/chown root:wheel {} +
@@ -499,19 +579,39 @@ if [ -z "$tm_excluded" ]; then
     echo "install: $LOG could not be kept out of Time Machine backups; /usr/bin/tmutil $tm_cmd returned $tm_code${tm_said:+: $tm_said}" >&2
 fi
 
-# What an earlier install started is stopped, so that it is replaced whole.
-for l in $LABELS; do
-    if /bin/launchctl print "system/$l" >/dev/null 2>&1; then
-        left=stopped
-        step /bin/launchctl bootout "system/$l"
-        n=0
-        while /bin/launchctl print "system/$l" >/dev/null 2>&1; do
-            n=$((n + 1))
-            [ "$n" -le 20 ] || fail "$l did not stop within ten seconds"
-            /bin/sleep 0.5
-        done
-    fi
-done
+# The lock, when there was no run folder to take it in before.
+take_lock
+
+# A step of recording.sh: its status 0 (done) or 10 (already so) goes on, and anything else
+# fails the install with `what`, after the line recording.sh wrote. `changed` is set when a step
+# did something.
+changed=
+shared() {
+    what=$1
+    shift
+    "$@"
+    case $? in
+    0) changed=1 ;;
+    10) ;;
+    *) fail "$what, and the install stopped here" ;;
+    esac
+}
+
+# What an earlier install started is stopped, so that it is replaced whole: the switch and
+# cleanup jobs first, then the recording, the filter before eslogger, each until launchd
+# confirms it gone. Until then a failure says the recording may still be running.
+left=stopping
+shared "launchd did not confirm that $SWITCH_LABEL stopped" stop_job "$SWITCH_LABEL"
+shared "launchd did not confirm that $TIDY_LABEL stopped" stop_job "$TIDY_LABEL"
+shared "launchd did not confirm that $FILTER_LABEL and $SENSOR_LABEL stopped" stop_recording
+if [ -n "$changed" ]; then left=stopped; else left=; fi
+shared "could not empty $OFF" empty_off
+# A socket left at the switch's path goes before its job is loaded again: launchd makes the
+# socket when it loads the job, and whether it removes one already there is not verified. Only a
+# socket is removed, never a link or another file.
+if [ -S "$SWITCH_DIR/sock" ] && [ ! -L "$SWITCH_DIR/sock" ]; then
+    step /bin/rm -f "$SWITCH_DIR/sock"
+fi
 
 for f in $SCRIPTS; do
     step /usr/bin/install -o root -g wheel -m 644 "$here/$f" "$LIB/$f"
@@ -519,6 +619,9 @@ done
 for f in $EXECUTED; do
     step /usr/bin/install -o root -g wheel -m 755 "$here/$f" "$LIB/$f"
 done
+step /usr/bin/install -o root -g wheel -m 755 "$filter" "$LIB/immunity-filter"
+# What an earlier collector ran in jq before immunity-filter took its place.
+step /bin/rm -f "$LIB/filter.jq"
 # The removal script, so that removing the collector needs no checkout.
 step /usr/bin/install -o root -g wheel -m 755 "$here/uninstall" "$LIB/uninstall"
 
@@ -543,11 +646,15 @@ step /bin/chmod 644 "$LIB/collects"
 step /bin/rm -f "$LIB/keeps"
 # How much eslogger had said before this install starts it: only what it says after counts.
 errsize=$(/usr/bin/stat -f %z "$LOG/eslogger.err" 2>/dev/null) || errsize=0
-for l in $LABELS; do
-    step /bin/launchctl bootstrap system "$DAEMONS/$l.plist"
-    left=partly
+# eslogger's job first: the filter, loaded next, starts eslogger once its reader waits on the
+# pipe. Each is loaded only when launchd confirms it.
+shared "launchd did not confirm that it loaded $SENSOR_LABEL" load_job "$SENSOR_LABEL" "$ESLOGGER"
+left=partly
+for l in "$FILTER_LABEL" "$TIDY_LABEL" "$SWITCH_LABEL"; do
+    shared "launchd did not confirm that it loaded $l" load_job "$l" "$DAEMONS/$l.plist"
 done
 left=
+exec 9>&- 2>/dev/null || true
 
 # The verdict, in one line the owner can read at a glance: whether program starts and file
 # events are being written. The programs this script starts are program starts themselves,

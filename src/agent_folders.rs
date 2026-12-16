@@ -192,7 +192,7 @@ pub fn unread_here(home: &Path, homes: &[&Path]) -> Vec<&'static str> {
 // The table is defined in `store/schema.rs` (`AGENT_FOLDERS`).
 
 /// How long after a file's last change its stat starts to stand for its content.
-const SETTLE_NS: i64 = 1_000_000_000;
+pub(crate) const SETTLE_NS: i64 = 1_000_000_000;
 /// What the store keeps of the folders of one file and of all files. A file whose folders
 /// would go past either is not kept, and is read from its first byte the next time.
 /// 1024 bytes is `PATH_MAX` on macOS.

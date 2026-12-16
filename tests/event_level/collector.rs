@@ -11,6 +11,8 @@ use std::process::Command;
 use std::time::Duration;
 
 pub const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/event-level");
+/// The collector's filter as this build made it.
+pub const FILTER: &str = env!("CARGO_BIN_EXE_immunity-filter");
 /// Where the install puts everything the daemons run or read: a folder only root can write.
 pub const LIB: &str = "/Library/Application Support/ai.nuanu.immunity.core/event-level";
 /// The most bytes of log the tidy job keeps, as its plist gives it by default: 2 GiB.
@@ -85,29 +87,31 @@ pub fn full(seq: u64, args: &[&str], target_token: Value) -> Value {
 }
 
 /// The scripts the install copies into the folder the daemons run them from, each with the mode
-/// it gives it.
-pub const INSTALLED: [(&str, u32); 7] = [
+/// it gives it. The filter, a program this build makes, is put beside them (`put_filter`).
+pub const INSTALLED: [(&str, u32); 9] = [
     ("collect.sh", 0o644),
-    ("filter.jq", 0o644),
+    ("recording.sh", 0o644),
+    ("switch.zsh", 0o644),
     ("tidy.sh", 0o644),
     ("tidy-job.sh", 0o644),
     ("rotated.sh", 0o755),
     ("immunity-event-filter", 0o755),
     ("immunity-log-cleanup", 0o755),
+    ("immunity-event-switch", 0o755),
 ];
 
 /// Lays out a system root under `top` as the install lays out the collector's side: its scripts
 /// in their folder, the tidy job's launch daemon with `cap`, and the log folder. Returns the
 /// scripts' folder and the log folder.
 pub fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-    let lib = top.join(LIB.trim_start_matches('/'));
+    let scripts = Scripts::under(top, top);
+    let lib = scripts.lib();
     let log = lib.join("log");
     std::fs::create_dir_all(&log).unwrap();
     for (name, mode) in INSTALLED {
-        std::fs::copy(Path::new(SCRIPTS).join(name), lib.join(name)).unwrap();
-        std::fs::set_permissions(lib.join(name), std::fs::Permissions::from_mode(mode)).unwrap();
+        scripts.copy(name, &lib, mode, &[]);
     }
+    put_filter(&lib);
     let tidy = top.join(TIDY);
     std::fs::create_dir_all(tidy.parent().unwrap()).unwrap();
     std::fs::copy(
@@ -129,11 +133,21 @@ pub fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
     }
     stand_in(&lib);
     stand_in_tidy(&lib);
-    (lib, log)
+    (scripts.ready(&lib), log)
 }
 
-/// Intercept launchctl before any script runs. A direct signal would bypass the
-/// stand and could reach a real process, so refuse to run such a fixture.
+/// Copies the filter this build made into the folder of scripts `lib`, with the mode the install
+/// gives it. A copy and not a link, so that a test that replaces it never touches the build's.
+pub fn put_filter(lib: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let at = lib.join("immunity-filter");
+    std::fs::copy(FILTER, &at).unwrap();
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The script at `path`, which `Scripts` prepared, so that launchctl is already the stand-in's
+/// `launchctl_`. A direct signal would bypass the stand and could reach a real process, and so
+/// would launchctl named any other way, so such a fixture is refused.
 fn intercepted(path: &Path) -> String {
     let script = std::fs::read_to_string(path).unwrap();
     for line in script
@@ -142,17 +156,20 @@ fn intercepted(path: &Path) -> String {
         .filter(|l| !l.starts_with('#'))
     {
         assert!(
-            !line.replace("launchctl kill", "").contains("kill"),
+            !line
+                .replace("launchctl_ kill", "")
+                .replace("launchctl kill", "")
+                .contains("kill"),
             "{path:?}: {line}"
         );
         if !line.starts_with("echo ") {
             assert!(
-                !line.replace("/bin/launchctl", "").contains("launchctl"),
+                !line.replace("launchctl_", "").contains("launchctl"),
                 "{path:?}: {line}"
             );
         }
     }
-    script.replace("/bin/launchctl", "launchctl_")
+    script
 }
 
 /// Makes collect.sh in `lib` call stand-ins in place of /bin/launchctl, /usr/bin/mkfifo and
@@ -455,8 +472,8 @@ pub fn with_args(path: &Path, args: &[String]) {
 
 /// Waits for collect.sh, started by `alone`, and returns what it printed and its exit code. The
 /// group is killed and the test fails if the script has not ended within the bound, so a script
-/// that waits for good fails in seconds, and the test fails if jq, rotatelogs or a shell of its
-/// own is still there at the bound after the script ended.
+/// that waits for good fails in seconds, and the test fails if the filter, rotatelogs or a shell
+/// of its own is still there at the bound after the script ended.
 pub fn ended(mut child: std::process::Child) -> std::process::Output {
     let group = child.id() as libc::pid_t;
     let end = std::time::Instant::now() + Duration::from_secs(20);
@@ -472,7 +489,7 @@ pub fn ended(mut child: std::process::Child) -> std::process::Output {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    // The shell has waited for jq and rotatelogs. What rotatelogs starts at a new file it does
+    // The shell has waited for the filter and rotatelogs. What rotatelogs starts at a new file it does
     // not wait for, on main as here: a fork of rotatelogs that carries its command line until it
     // runs rotated.sh, and rotated.sh with what it runs. They may outlive the script by a moment,
     // longer on a slower Mac, so the group is looked at until it is clear or the bound passes.
@@ -486,7 +503,7 @@ pub fn ended(mut child: std::process::Child) -> std::process::Output {
             .lines()
             .filter(|l| {
                 l.contains("collect.sh")
-                    || l.starts_with("/usr/bin/jq")
+                    || l.contains("/immunity-filter ")
                     || l.starts_with("/usr/sbin/rotatelogs")
             })
             .map(str::to_string)
@@ -521,4 +538,237 @@ pub fn tidy_args(path: &Path) -> Vec<String> {
         .unwrap();
     assert!(out.status.success());
     serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// The real places a shipped script names: launchctl, the collector's top folder (its scripts,
+/// log and the recording switch's socket are under it) and the launch daemons' folder.
+const REAL_LAUNCHCTL: &str = "/bin/launchctl";
+const REAL_TOP: &str = "/Library/Application Support/ai.nuanu.immunity.core";
+const REAL_DAEMONS: &str = "/Library/LaunchDaemons";
+
+/// Prepares every script a test runs or sources, so that none can reach the real launchd or the
+/// real collector. A script is copied or written into the fixture's tree with `/bin/launchctl`
+/// turned into a call of `launchctl_`, which the test defines, and the collector's top folder and
+/// the launch daemons' folder turned into the fixture's. A path or a script's text is handed out
+/// only when no script in the tree names the real launchctl or one of those folders, and none
+/// sources a file outside the tree. Copies kept to compare against are never put here and never
+/// run.
+pub struct Scripts {
+    tree: PathBuf,
+    top: PathBuf,
+    daemons: PathBuf,
+}
+
+impl Scripts {
+    /// The places as they lie under a system root `root` inside `tree`.
+    pub fn under(tree: &Path, root: &Path) -> Self {
+        Self::new(
+            tree,
+            &root.join(REAL_TOP.trim_start_matches('/')),
+            &root.join(REAL_DAEMONS.trim_start_matches('/')),
+        )
+    }
+
+    /// The collector's top folder at `top` and the launch daemons' folder at `daemons`, both
+    /// inside `tree`.
+    pub fn new(tree: &Path, top: &Path, daemons: &Path) -> Self {
+        for place in [top, daemons] {
+            assert!(place.starts_with(tree), "{place:?} is outside {tree:?}");
+        }
+        Self {
+            tree: tree.to_path_buf(),
+            top: top.to_path_buf(),
+            daemons: daemons.to_path_buf(),
+        }
+    }
+
+    /// The collector's folder of scripts, as the fixture has it.
+    pub fn lib(&self) -> PathBuf {
+        self.top.join("event-level")
+    }
+
+    /// `text` with each of `also` replaced (each must be there), then launchctl and the system's
+    /// places replaced by the fixture's.
+    pub fn text(&self, text: &str, also: &[(&str, &str)]) -> String {
+        let mut text = text.to_string();
+        for (from, to) in also {
+            assert!(text.contains(from), "{from}");
+            text = text.replace(from, to);
+        }
+        let text = text.replace(REAL_LAUNCHCTL, "launchctl_");
+        let text = relocated(&text, REAL_TOP, &self.top.display().to_string());
+        relocated(&text, REAL_DAEMONS, &self.daemons.display().to_string())
+    }
+
+    /// Writes `text`, prepared as `text` does, at `at` inside the tree.
+    pub fn write(&self, at: &Path, text: &str, also: &[(&str, &str)]) {
+        assert!(
+            at.starts_with(&self.tree),
+            "{at:?} is outside {:?}",
+            self.tree
+        );
+        std::fs::write(at, self.text(text, also)).unwrap();
+    }
+
+    /// Copies the shipped script `name` into `dir`, prepared as `text` does, with `mode`.
+    pub fn copy(&self, name: &str, dir: &Path, mode: u32, also: &[(&str, &str)]) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let at = dir.join(name);
+        let shipped = std::fs::read_to_string(Path::new(SCRIPTS).join(name)).unwrap();
+        self.write(&at, &shipped, also);
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+        at
+    }
+
+    /// `path`, once every script in the tree is checked: refused if any names the real
+    /// launchctl or folders, or sources a file outside the tree.
+    pub fn ready(&self, path: &Path) -> PathBuf {
+        assert!(
+            path.starts_with(&self.tree),
+            "{path:?} is outside {:?}",
+            self.tree
+        );
+        self.check_tree();
+        path.to_path_buf()
+    }
+
+    /// `text`, a script a test hands to a shell, once it and every script in the tree are
+    /// checked as `ready` checks them. A file it sources is named by a literal path in the tree.
+    pub fn ready_text(&self, text: &str) -> String {
+        self.check(text, None, "a script's text");
+        self.check_tree();
+        text.to_string()
+    }
+
+    fn check_tree(&self) {
+        fn walk(scripts: &Scripts, dir: &Path) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    walk(scripts, &path);
+                } else if meta.is_file()
+                    && let Some(text) = script_text(&path, &meta)
+                {
+                    scripts.check(&text, path.parent(), &path.display().to_string());
+                }
+            }
+        }
+        walk(self, &self.tree);
+    }
+
+    fn check(&self, text: &str, own: Option<&Path>, what: &str) {
+        for line in text.lines().map(str::trim_start) {
+            if line.starts_with('#') {
+                continue;
+            }
+            assert!(
+                !line.contains(REAL_LAUNCHCTL),
+                "{what} runs the real launchctl: {line}"
+            );
+            for real in [REAL_TOP, REAL_DAEMONS] {
+                assert!(
+                    real_places(line, real).next().is_none(),
+                    "{what} names the real {real}: {line}"
+                );
+            }
+            let sourced = line
+                .strip_prefix(". ")
+                .or_else(|| line.strip_prefix("source "));
+            if let Some(arg) = sourced {
+                let arg = arg
+                    .split([';', ' '])
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches(['"', '\'']);
+                let file = match (arg.strip_prefix("$here/"), own) {
+                    (Some(rest), Some(own)) => own.join(rest),
+                    _ => PathBuf::from(arg),
+                };
+                assert!(
+                    file.is_absolute() && file.starts_with(&self.tree),
+                    "{what} sources a file outside the tree: {line}"
+                );
+            }
+        }
+    }
+}
+
+/// The text of a file a shell may run or source: executable, named as a shell script or the
+/// install's, or starting with `#!`. Anything else (logs, plists, records) is not read.
+fn script_text(path: &Path, meta: &std::fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let name = path.file_name()?.to_str()?;
+    let named =
+        name.ends_with(".sh") || name.ends_with(".zsh") || ["install", "uninstall"].contains(&name);
+    let bytes = std::fs::read(path).ok()?;
+    if named || meta.permissions().mode() & 0o111 != 0 || bytes.starts_with(b"#!") {
+        String::from_utf8(bytes).ok()
+    } else {
+        None
+    }
+}
+
+/// Where `real` stands in `text` as a path of its own: at the start of a word, after `=` or
+/// `(`, or right after a quote that is not a pattern's `*'`. rotated.sh matches its own folder
+/// against the real one by its end (`*'/Library/...'`, `${lib%/Library/...}`), which names no
+/// real place.
+fn real_places<'a>(text: &'a str, real: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(real).map(|(i, _)| i).filter(move |&i| {
+        let before = &text.as_bytes()[..i];
+        match before.last() {
+            None => true,
+            Some(b' ' | b'\t' | b'\n' | b'=' | b'(') => true,
+            Some(b'\'' | b'"') => before.len() < 2 || before[before.len() - 2] != b'*',
+            Some(_) => false,
+        }
+    })
+}
+
+/// `text` with every place `real_places` finds replaced by `to`.
+fn relocated(text: &str, real: &str, to: &str) -> String {
+    let at: Vec<usize> = real_places(text, real).collect();
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for i in at {
+        out.push_str(&text[from..i]);
+        out.push_str(to);
+        from = i + real.len();
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// The script `name` in the folder of scripts `lib` that `collector_at` laid out, handed out as
+/// `Scripts::ready` hands out a path: the system root it lies under is the tree checked.
+pub fn installed(lib: &Path, name: &str) -> PathBuf {
+    let root = lib
+        .to_str()
+        .and_then(|l| l.strip_suffix(LIB))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("{lib:?} is not a folder of scripts under a system root"));
+    Scripts::under(&root, &root).ready(&lib.join(name))
+}
+
+/// The shipped script `name` copied through `Scripts` into `dir`, inside `tree`, and handed out
+/// ready to run, for a test that runs it outside the layout the install gives it.
+pub fn shipped(tree: &Path, dir: &Path, name: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let scripts = Scripts::under(tree, tree);
+    let at = scripts.copy(name, dir, 0o755, &[]);
+    scripts.ready(&at)
+}
+
+/// `text`, a script a test hands to a shell with no tree of scripts around it, once it is checked
+/// as `Scripts::ready_text` checks one: it names neither the real launchctl nor the real folders
+/// and sources nothing.
+pub fn checked_text(text: &str) -> String {
+    let nowhere = Path::new("/nonexistent/tree");
+    Scripts::new(nowhere, nowhere, nowhere).check(text, None, "a script's text");
+    text.to_string()
 }

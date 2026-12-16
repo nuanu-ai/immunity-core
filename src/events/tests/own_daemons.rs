@@ -5,6 +5,7 @@ use super::*;
 use crate::contract::v1::{CollectorState, Headline};
 use crate::unit::Unit;
 use crate::watched::{Content, Entry};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 fn entry(path: &str, bytes: &[u8]) -> Entry {
@@ -118,6 +119,24 @@ fn own_collector_daemons_match_exact_installed_content_for_all_three_files_and_v
         let bin = crate::plist::binary_of(&xml);
         assert!(own_collector_daemon(&entry(&tidy_path, &bin)), "{cap}");
     }
+
+    // event-switch: shipped XML, binary form, and reordered keys.
+    let switch_path = daemon_path(SWITCH_PLIST);
+    assert!(own_collector_daemon(&entry(&switch_path, SWITCH_TEMPLATE)));
+    assert!(own_collector_daemon(&entry(
+        &switch_path,
+        &crate::plist::binary_of(SWITCH_TEMPLATE)
+    )));
+    let switch_reordered = std::str::from_utf8(SWITCH_TEMPLATE)
+        .unwrap()
+        .replace(
+            "<key>StandardErrorPath</key>\n\t<string>/Library/Application Support/ai.nuanu.immunity.core/event-level/log/scripts.err</string>\n\t<key>Umask</key>\n\t<integer>63</integer>",
+            "<key>Umask</key><integer>63</integer><key>StandardErrorPath</key><string>/Library/Application Support/ai.nuanu.immunity.core/event-level/log/scripts.err</string>",
+        );
+    assert!(own_collector_daemon(&entry(
+        &switch_path,
+        switch_reordered.as_bytes()
+    )));
 }
 
 #[test]
@@ -250,7 +269,7 @@ fn own_collector_daemons_reject_any_single_defect_across_all_three_files() {
             .into_bytes(),
         // Missing key.
         tidy_text
-            .replace("<key>StartInterval</key>\n\t<integer>600</integer>", "")
+            .replace("<key>StartInterval</key>\n\t<integer>60</integer>", "")
             .into_bytes(),
         // Changed program (arg 0).
         replace_args(
@@ -311,6 +330,40 @@ fn own_collector_daemons_reject_any_single_defect_across_all_three_files() {
     for bad in tidy_cases {
         assert!(!own_collector_daemon(&entry(&tidy_path, &bad)));
     }
+
+    let switch_path = daemon_path(SWITCH_PLIST);
+    let switch_text = std::str::from_utf8(SWITCH_TEMPLATE).unwrap();
+    for bad in [
+        // Extra key.
+        switch_text
+            .replace(
+                "</dict>\n</plist>",
+                "<key>RunAtLoad</key><true/></dict>\n</plist>",
+            )
+            .into_bytes(),
+        // Missing key.
+        switch_text
+            .replace("<key>Umask</key>\n\t<integer>63</integer>", "")
+            .into_bytes(),
+        // Changed SockPathMode.
+        switch_text
+            .replace("<integer>438</integer>", "<integer>384</integer>")
+            .into_bytes(),
+        // Changed SockPathName.
+        switch_text
+            .replace("switch/sock", "switch/other")
+            .into_bytes(),
+        // Changed inetdCompatibility Wait to true.
+        switch_text.replace("<false/>", "<true/>").into_bytes(),
+        // Changed program.
+        switch_text
+            .replace("immunity-event-switch", "other-switch")
+            .into_bytes(),
+        // Unparsable bytes.
+        b"not a plist".to_vec(),
+    ] {
+        assert!(!own_collector_daemon(&entry(&switch_path, &bad)));
+    }
 }
 
 #[test]
@@ -320,6 +373,7 @@ fn own_collector_daemons_reject_other_paths_links_parts_and_non_regular_files() 
         ("ai.nuanu.immunity.core.eslogger.plist", ESLOGGER_TEMPLATE),
         ("ai.nuanu.immunity.core.event-filter.plist", FILTER_TEMPLATE),
         ("ai.nuanu.immunity.core.event-tidy.plist", TIDY_TEMPLATE),
+        ("ai.nuanu.immunity.core.event-switch.plist", SWITCH_TEMPLATE),
     ] {
         assert!(!own_collector_daemon(&entry(
             &format!("Library/LaunchAgents/{name}"),
@@ -358,32 +412,34 @@ fn own_collector_daemons_reject_other_paths_links_parts_and_non_regular_files() 
     assert!(!own_collector_daemon(&part));
 }
 
-#[test]
-fn collector_status_when_one_two_or_all_three_daemons_are_removed() {
-    // Sets up a Mac with a fresh full check, a live watcher and a running collector with all three
-    // launch daemons, then tests every non-empty subset of the three files being removed.
-    // Whenever eslogger.plist remains ({event-filter}, {event-tidy}, {event-filter, event-tidy}),
-    // status still reports event_level.state == Running and headline == Calm.
-    // Whenever eslogger.plist is gone, event_level.state becomes Paused while event-tidy.plist
-    // stays and NotInstalled once it is gone too (not running either way), while headline still
-    // reports Calm because both are a limit with fault == false, the same one.
-    let all_daemons = [
-        (PLIST, ESLOGGER_TEMPLATE),
-        (FILTER_PLIST, FILTER_TEMPLATE),
-        (TIDY_PLIST, TIDY_TEMPLATE),
-    ];
-    let mac = "machine:example-mac";
-    let now = crate::figures::now_secs();
+/// The three launch daemons of the collector, with bytes as installed.
+const DAEMONS: [(&str, &[u8]); 3] = [
+    (PLIST, ESLOGGER_TEMPLATE),
+    (FILTER_PLIST, FILTER_TEMPLATE),
+    (TIDY_PLIST, TIDY_TEMPLATE),
+];
 
-    let status_after = |remove_mask: u8| {
-        let tag = format!("own-daemons-rm-{remove_mask}");
-        let dir = crate::common::Scratch::new(&tag);
+/// A Mac with a fresh full check, a live watcher and a running collector with all three launch
+/// daemons, read once: its status is calm with the level running.
+struct Mac {
+    dir: crate::common::Scratch,
+    root: PathBuf,
+    conn: Connection,
+    watcher: Option<std::fs::File>,
+    now: i64,
+}
+
+impl Mac {
+    fn running(tag: &str) -> Mac {
+        let mac = MAC;
+        let now = crate::figures::now_secs();
+        let dir = crate::common::Scratch::new(tag);
         let root = dir.join("sys");
         let log = root.join(LOG);
         let daemons = root.join("Library/LaunchDaemons");
         std::fs::create_dir_all(&log).unwrap();
         std::fs::create_dir_all(&daemons).unwrap();
-        for (rel, bytes) in all_daemons {
+        for (rel, bytes) in DAEMONS {
             std::fs::write(root.join(rel), bytes).unwrap();
         }
         std::fs::write(
@@ -439,7 +495,7 @@ fn collector_status_when_one_two_or_all_three_daemons_are_removed() {
                 )
                 .unwrap();
             }
-            read(&tx, "run-1", mac, &root, now - 5).unwrap();
+            read(&tx, "run-1", mac, &root, now - 5, tidy_job(&root)).unwrap();
             // Mark the evaluator current so the live watcher's evaluator is not behind.
             tx.execute(
                 "UPDATE event_level SET evaluator = 1, evaluator_at_end = 1, evaluator_at = ?1",
@@ -449,81 +505,198 @@ fn collector_status_when_one_two_or_all_three_daemons_are_removed() {
             crate::store::journal_note(&tx, now - 5, "run-1", "run_finished", "").unwrap();
             tx.commit().unwrap();
         }
+
         // A live watcher heartbeat so watcher_off is not a condition.
         use std::os::unix::fs::FileExt;
         let lock = crate::store::lock_watch(&dir).unwrap().unwrap();
         let lock_body = format!("{}\nheartbeat 1 {}\nready\n", now - 5, root.display());
         lock.write_all_at(lock_body.as_bytes(), 0).unwrap();
-
-        // Verify running + calm before removal.
-        let before_state = crate::status::state(&conn, &dir, now).unwrap();
-        let before =
-            crate::status::message(Some(&conn), Some(&before_state), false, &store_path, now)
-                .unwrap();
+        let m = Mac {
+            dir,
+            root,
+            conn,
+            watcher: Some(lock),
+            now,
+        };
+        let before = m.status();
         assert_eq!(
             before.event_level.as_ref().unwrap().state,
             CollectorState::Running as i32
         );
         assert!(before.conditions.is_empty(), "{:?}", before.conditions);
         assert_eq!(before.headline, Headline::Calm as i32);
+        m
+    }
 
-        // Remove the chosen subset of the three launch daemons and run the next event reading.
-        for (bit, (rel, _)) in all_daemons.iter().enumerate() {
-            if remove_mask & (1 << bit) != 0 {
-                std::fs::remove_file(root.join(rel)).unwrap();
+    /// Removes the daemons in `mask`: bit 0 eslogger's, bit 1 the filter's, bit 2 the cleanup
+    /// job's.
+    fn remove(&self, mask: u8) {
+        for (bit, (rel, _)) in DAEMONS.iter().enumerate() {
+            if mask & (1 << bit) != 0 {
+                std::fs::remove_file(self.root.join(rel)).unwrap();
             }
         }
-        {
-            let tx = conn.transaction().unwrap();
-            read(&tx, "run-2", mac, &root, now).unwrap();
-            tx.commit().unwrap();
-        }
-        let after_state = crate::status::state(&conn, &dir, now).unwrap();
-        let after =
-            crate::status::message(Some(&conn), Some(&after_state), false, &store_path, now)
-                .unwrap();
-        drop(lock);
-        after
-    };
+    }
 
-    // Bit 0 = eslogger, bit 1 = event-filter, bit 2 = event-tidy.
-    for mask in 1u8..=7u8 {
-        let eslogger_gone = mask & 1 != 0;
-        let tidy_gone = mask & 4 != 0;
-        let msg = status_after(mask);
+    /// The watcher's next reading of the level.
+    fn read(&mut self) {
+        let tx = self.conn.transaction().unwrap();
+        read(
+            &tx,
+            "run-2",
+            MAC,
+            &self.root,
+            self.now,
+            tidy_job(&self.root),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    /// The status, as `immunity status` gives it over this Mac's root.
+    fn status(&self) -> crate::contract::v1::Status {
+        let st = crate::status::state(&self.conn, &self.dir, &self.root, self.now).unwrap();
+        let store = self.dir.join("store.db");
+        crate::status::message(Some(&self.conn), Some(&st), false, &store, self.now).unwrap()
+    }
+}
+
+const MAC: &str = "machine:example-mac";
+
+#[test]
+fn collector_status_when_its_daemons_are_removed_follows_both_recording_lists() {
+    // With the next reading: while both recording lists remain, the level runs, with no cap
+    // known once the cleanup job's list is gone. One recording list without the other is a
+    // failed reading that says the recording is partway, never running or paused. Both gone is
+    // paused while the cleanup job's list stays and not installed once it goes too: a limit,
+    // not a fault, and calm.
+    for (mask, state) in [
+        (0b100, CollectorState::Running),
+        (0b001, CollectorState::Failed),
+        (0b010, CollectorState::Failed),
+        (0b011, CollectorState::Paused),
+        (0b111, CollectorState::NotInstalled),
+    ] {
+        let mut mac = Mac::running(&format!("own-daemons-rm-{mask}"));
+        mac.remove(mask);
+        mac.read();
+        let msg = mac.status();
         let level = msg.event_level.as_ref().unwrap();
+        assert_eq!(level.state, state as i32, "mask {mask}");
+        match state {
+            CollectorState::Failed => {
+                assert_eq!(
+                    level.reason_text.as_deref(),
+                    Some(crate::event_log::files::PARTWAY),
+                    "mask {mask}"
+                );
+                continue;
+            }
+            CollectorState::Running => {
+                assert_eq!(level.log_cap_bytes, None, "mask {mask}");
+                assert_eq!(level.log_cap_reason_text.as_deref(), Some(NO_TIDY));
+            }
+            _ => assert!(
+                msg.not_covered
+                    .iter()
+                    .any(|u| u.id == crate::covered::EVENTS_OFF.id && !u.fault),
+                "mask {mask}: {:?}",
+                msg.not_covered
+            ),
+        }
         assert!(
             msg.conditions.is_empty(),
             "mask {mask}: {:?}",
             msg.conditions
         );
         assert_eq!(msg.headline, Headline::Calm as i32, "mask {mask}");
-        if eslogger_gone {
-            let state = match tidy_gone {
-                true => CollectorState::NotInstalled,
-                false => CollectorState::Paused,
-            };
-            assert_eq!(level.state, state as i32, "mask {mask}");
-            assert!(
-                msg.not_covered
-                    .iter()
-                    .any(|u| u.id == crate::covered::EVENTS_OFF.id && !u.fault),
-                "mask {mask}: {:?}",
-                msg.not_covered
-            );
-        } else {
-            assert_eq!(level.state, CollectorState::Running as i32, "mask {mask}");
-            if tidy_gone {
-                assert_eq!(level.log_cap_bytes, None, "mask {mask}");
-                assert_eq!(
-                    level.log_cap_reason_text.as_deref(),
-                    Some(NO_TIDY),
-                    "mask {mask}"
-                );
-            } else {
-                assert_eq!(level.log_cap_bytes, Some(2 << 30), "mask {mask}");
-                assert_eq!(level.log_cap_reason_text, None, "mask {mask}");
-            }
-        }
     }
+}
+
+#[test]
+fn a_status_after_off_with_no_watcher_and_no_reading_says_paused() {
+    // `immunity off` stops the watcher, then takes both recording lists away. The status that
+    // follows, with no watcher and no reading since, says paused from its own look at the
+    // collector's files, as a reading that concluded it would have said it.
+    let mut mac = Mac::running("own-daemons-off");
+    drop(mac.watcher.take());
+    mac.remove(0b011);
+    let looked = mac.status();
+    mac.read();
+    let read = mac.status();
+    let level = |m: &crate::contract::v1::Status| {
+        let mut l = m.event_level.clone().unwrap();
+        l.read_at = 0;
+        l
+    };
+    assert_eq!(
+        looked.event_level.as_ref().unwrap().state,
+        CollectorState::Paused as i32
+    );
+    assert_eq!(level(&looked), level(&read));
+}
+
+#[test]
+fn a_level_stored_paused_over_a_collector_installed_again_is_served_as_not_yet_read() {
+    // The store holds a reading of the paused collector; its lists are back, as after
+    // `immunity on`, and no reading of the collector installed again exists yet.
+    let mut mac = Mac::running("own-daemons-on");
+    mac.remove(0b011);
+    mac.read();
+    for (rel, bytes) in &DAEMONS[..2] {
+        std::fs::write(mac.root.join(rel), bytes).unwrap();
+    }
+    assert_eq!(mac.status().event_level, None);
+}
+
+#[test]
+fn a_look_that_failed_serves_failed_and_not_the_stored_running() {
+    // The store's latest reading says the collector runs; one recording list is gone since, with
+    // no reading after it and no watcher to record one. The look that cannot read the collector
+    // serves the level failed with its reason, never the stored running.
+    let mut mac = Mac::running("own-daemons-look-failed");
+    drop(mac.watcher.take());
+    mac.remove(0b001);
+    let msg = mac.status();
+    let level = msg.event_level.as_ref().unwrap();
+    assert_eq!(level.state, CollectorState::Failed as i32);
+    assert_eq!(
+        level.reason_text.as_deref(),
+        Some(crate::event_log::files::PARTWAY)
+    );
+}
+
+#[test]
+fn a_look_that_found_the_collector_refused_serves_refused_over_a_stored_running() {
+    // The store's latest reading says the collector runs; since, eslogger printed that it is
+    // not permitted, after the log was last written. The look serves the level refused.
+    let mut mac = Mac::running("own-daemons-look-refused");
+    drop(mac.watcher.take());
+    let said = mac.root.join(LOG).join(ESLOGGER_SAID);
+    std::fs::write(&said, format!("{}\n", crate::events::NOT_PERMITTED)).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(&said)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    let msg = mac.status();
+    let level = msg.event_level.as_ref().unwrap();
+    assert_eq!(level.state, CollectorState::Refused as i32);
+    assert_eq!(level.said_by.as_deref(), Some("eslogger"));
+}
+
+#[test]
+fn a_look_that_finds_the_collector_running_leaves_the_level_as_old_as_its_reading() {
+    // A look can take a claim away and never gives one: a minute after the latest reading the
+    // collector's files still say it records, and the level served is still that reading's,
+    // no newer.
+    let mut mac = Mac::running("own-daemons-look-running");
+    drop(mac.watcher.take());
+    let before = mac.status().event_level.unwrap();
+    mac.now += 60;
+    let after = mac.status().event_level.unwrap();
+    assert_eq!(after.state, CollectorState::Running as i32);
+    assert_eq!(after.read_at, before.read_at);
 }

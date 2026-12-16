@@ -251,7 +251,15 @@ fn answered(
     let home = store::home(&args.store);
     let lock = crate::watcher::Lock::read(&home);
     let failed = crate::watcher::failures(tx, &lock)?;
-    let level = events::served(tx, crate::watcher::events_failed(&failed), now)?;
+    // The source as its own files say now, never as the last conclusion left it: it serves the
+    // level when it found the collector stopped since that conclusion (`events::serve`).
+    let source = events::source_now(tx, &args.system_root, now)?;
+    let level = events::serve(
+        events::level(tx, now)?,
+        crate::watcher::events_failed(&failed),
+        Some(&source),
+        now,
+    );
     let refs = finding_refs(tx, now)?;
     let mut answer = v1::Matches {
         format: FORMAT,
@@ -379,8 +387,6 @@ fn answered(
         lacked,
         parents,
     } = events::counted_between(&from, &totals);
-    // The source as its own files say now, never as the last conclusion left it.
-    let source = events::source_now(tx, &args.system_root, now)?;
     let state = evaluator(tx, &home, &lock, level.as_ref(), &source, now)?;
     let n = |v: i64| v.max(0) as u64;
     let not_judged = events::not_judged_after(tx, seq)?;

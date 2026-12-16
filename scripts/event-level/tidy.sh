@@ -1,4 +1,4 @@
-# The event level's retention, run as root by launchd every ten minutes
+# The event level's retention, run as root by launchd every minute
 # (ai.nuanu.immunity.core.event-tidy) and by rotated.sh each time rotatelogs starts a new log file:
 #   /bin/sh tidy.sh <log folder> <most bytes of log>
 # A log file holds at most an hour, or 128 MiB. One not written to for a day holds only lines
@@ -14,8 +14,8 @@
 # eslogger and these scripts print, and `removed` itself, are kept small: a file of it over
 # 64 KiB is replaced by its last 16 KiB, through a new file and a rename. Only files of these
 # names in the log folder are touched. The programs this starts are themselves program starts
-# eslogger records, so a level that runs writes a line at least every ten minutes on a Mac
-# that is awake.
+# eslogger records, so a level that runs writes a line at least every minute on a Mac that is
+# awake.
 #
 # Since each start is a line in the log, a pass asks about all the log files at once: one `ls`
 # for the order they were last written in, and one `stat` for when each was last written and

@@ -120,8 +120,10 @@ fi
 # lists the pair with the number of places it stands at, as the uses that existed when the rule
 # was made are. A listed pair at more places than its number is refused, and one at fewer, or no
 # longer in the code, is refused until its line says so: the list and its numbers only shrink.
-# A module in no layer and a layer naming no module are refused too.
-if upward=$(printf '%s\n' "$sources" | /usr/bin/grep -vE '^src/.*/tests(\.rs|/.*)$' |
+# A module in no layer and a layer naming no module are refused too. The programs under src/bin,
+# the collector's filter, are programs of their own that share no module with the core, so they
+# are in no layer.
+if upward=$(printf '%s\n' "$sources" | /usr/bin/grep -vE '^src/(.*/tests(\.rs|/.*)|bin/.*)$' |
   /usr/bin/tr '\n' '\0' | /usr/bin/xargs -0 /usr/bin/awk -v map=scripts/layers.txt '
   function use(what) { uses++; user[uses] = from; used[uses] = what; at[uses] = FILENAME ":" FNR }
   # The names a `crate::{...}` group starts its paths with; it may run over several lines.
@@ -256,28 +258,7 @@ fi
 # under a folder holding a NOTICE, which is copied from another project. The files longer than that today are
 # listed; the list only shrinks, and a file on it is split when it is next reworked.
 ceiling=2000
-longer_today='
-src/answers_text.rs
-src/autorun.rs
-src/finding_text.rs
-src/findings.rs
-src/lists.rs
-src/main.rs
-src/overview.rs
-src/secrets.rs
-src/sigma.rs
-src/store.rs
-src/vulnerabilities.rs
-src/watch.rs
-tests/event_level.rs
-tests/matches.rs
-tests/program_and_machine.rs
-tests/promises.rs
-tests/runs_by_itself.rs
-tests/verdict.rs
-tests/vulnerability_data.rs
-tests/watch.rs
-'
+longer_today=$(/bin/cat scripts/long-files.txt 2>/dev/null) || fail "could not read scripts/long-files.txt"
 if held=$(git -c core.quotePath=false ls-files --eol); then
   counted=$(printf '%s\n' "$held" | /usr/bin/awk -F '\t' '
     $1 !~ /^i\/-text/ { file[++n] = $2 }
@@ -298,7 +279,7 @@ $counted
 EOF
   while IFS= read -r f; do
     [ -z "$f" ] || printf '%s' "$over" | /usr/bin/grep -qxF -e "$f" || fail "$f is on the list" \
-      "of files longer than $ceiling lines in scripts/lint.sh but is not, or is gone: take it off"
+      "of files longer than $ceiling lines in scripts/long-files.txt but is not, or is gone: take it off"
   done <<EOF
 $longer_today
 EOF

@@ -7,7 +7,7 @@ use super::level::{KindCollected, Since, spared_from, tally_since};
 use super::reader::{FileAt, Found, Left};
 use super::{
     DAY, FAILED, FAILING, FileKinds, HOUR, KEEP, KEEP_MATCHES, KIND, KIND_FILES, NOT_INSTALLED,
-    PAUSED, READER, REFUSED, RUNNING, SILENT_AFTER,
+    PAUSED, READER, REFUSED, RUNNING,
 };
 use crate::event_log::FILE_KINDS;
 use crate::event_log::files::NotCollected;
@@ -415,7 +415,8 @@ impl Parents {
 }
 
 /// The conclusion of a reading: old counts deleted, and the coverage of program starts and of
-/// file events, one row each in place of the one before, as samples keep theirs.
+/// file events, one row each in place of the one before, as samples keep theirs. `silent_after`
+/// is the limit the reading judged by (`events::silent_after`).
 pub(super) fn conclude_level(
     tx: &Transaction,
     machine: &str,
@@ -423,6 +424,7 @@ pub(super) fn conclude_level(
     now: i64,
     found: &Found,
     collects: Result<(), &NotCollected>,
+    silent_after: i64,
 ) -> rusqlite::Result<()> {
     // A count since the latest finished full check, or since the start of a check that has not
     // finished, stays, so a clock stepped forward never takes a loss out of `lost_since_check`;
@@ -454,7 +456,11 @@ pub(super) fn conclude_level(
             Some("the event level is paused and its log is kept".to_string()),
             Some(Cause::NotGiven),
         ),
-        _ => covered(&state, &tally_since(tx, Since::At(now - DAY))?.0),
+        _ => covered(
+            &state,
+            &tally_since(tx, Since::At(now - DAY))?.0,
+            silent_after,
+        ),
     };
     let gap = match found {
         Found::Failed(_, errno) => Gap::failed(*errno),
@@ -601,13 +607,18 @@ fn over_the_day(gaps: Vec<String>) -> (&'static str, Option<String>, Option<Caus
 /// The coverage of a log that was read. Running, it is full unless something was lost,
 /// could not be read or was deleted before it was read over the last day `t`, the span the
 /// log keeps, which makes it partial with the counts; refused, failing or silent, no program
-/// start is being recorded, and the state says why.
+/// start is being recorded, and the state says why: silent, after `silent_after` seconds of
+/// awake time.
 ///
 /// A partial day names the cause `not_given`, a line that could not be read too: the log was
 /// read, and what it holds there is no message. Never `failed`, which would hold this Mac in
 /// part for the whole day the row speaks of; a loss of any kind holds it from when it was read
 /// until a full check that began after it finishes (`Level::lost_since_check`).
-fn covered(state: &str, t: &Tally) -> (&'static str, Option<String>, Option<Cause>) {
+fn covered(
+    state: &str,
+    t: &Tally,
+    silent_after: i64,
+) -> (&'static str, Option<String>, Option<Cause>) {
     match state {
         RUNNING => over_the_day(t.gaps()),
         REFUSED => (
@@ -626,8 +637,11 @@ fn covered(state: &str, t: &Tally) -> (&'static str, Option<String>, Option<Caus
         _ => (
             "none",
             Some(format!(
-                "nothing has been written to the event level's log while the Mac was awake for more than {} minutes",
-                SILENT_AFTER / 60
+                "nothing has been written to the event level's log while the Mac was awake for more than {}",
+                match silent_after % 60 {
+                    0 => crate::figures::counted(silent_after / 60, "minute", "minutes"),
+                    _ => crate::figures::counted(silent_after, "second", "seconds"),
+                }
             )),
             Some(Cause::NotGiven),
         ),

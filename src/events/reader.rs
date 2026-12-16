@@ -2,7 +2,7 @@
 //! it is written in.
 
 use super::arrivals::{Arrivals, Lacked};
-use super::collector::{Awake, judge, log_cap, put_awake};
+use super::collector::{Awake, TidyJob, judge, put_awake, tidy_job};
 use super::counts::{
     FileTally, Parents, Tally, conclude_level, give_gone, left, put_arrivals, put_cap, put_counts,
     put_failed, put_files, put_level, state,
@@ -187,6 +187,10 @@ pub struct Reader {
     installed_at: Option<i64>,
     collects: FileCollects,
     times: BTreeMap<String, i64>,
+    /// The cleanup job's cap of the log and the limit in force (`tidy_job`), read before the store
+    /// is taken: at each look of the evaluator (`relist`), and by a full check before its run lock
+    /// (`read`).
+    tidy: TidyJob,
     /// The file the collector writes now, as the latest look told it (`writing`).
     writing: Option<(Key, String)>,
     /// Whole lines were left that the budget of the latest read did not take.
@@ -248,6 +252,7 @@ impl Reader {
             installed_at: None,
             collects: FileCollects::default(),
             times: BTreeMap::new(),
+            tidy: TidyJob::default(),
             writing: None,
             more: false,
             waiting: false,
@@ -280,11 +285,12 @@ impl Reader {
         let root = std::mem::take(&mut self.root);
         let writing = self.writing.take();
         let (evaluator, rules) = (self.evaluator, self.rules);
+        let tidy = std::mem::take(&mut self.tidy);
         let parents = std::mem::take(&mut self.parents);
         let sequences = std::mem::take(&mut self.sequences);
         *self = Reader::load(conn, &root)?;
         (self.writing, self.evaluator, self.parents) = (writing, evaluator, parents);
-        (self.sequences, self.rules) = (sequences, rules);
+        (self.sequences, self.rules, self.tidy) = (sequences, rules, tidy);
         Ok(())
     }
 
@@ -437,8 +443,10 @@ impl Reader {
     }
 
     /// A look at the source (`look`) followed by one batch read from what it listed
-    /// (`read_listed`), as the evaluator reads on each wake (`evaluator.rs`).
+    /// (`read_listed`), as the evaluator reads on each wake (`evaluator.rs`), outside any
+    /// transaction, so the cleanup job's launch daemon is read here too (`tidy_job`).
     pub fn relist(&mut self, now: i64, budget: u64, watch: impl FnOnce(&Path, Option<&str>)) {
+        self.tidy = tidy_job(&self.root);
         self.look(watch);
         self.read_listed(now, budget);
     }
@@ -673,7 +681,7 @@ impl Reader {
                         ],
                     )?;
                 }
-                put_cap(tx, &log_cap(&self.root))?;
+                put_cap(tx, &self.tidy.cap)?;
             }
             Found::Read => {
                 let l = &self.left;
@@ -684,7 +692,14 @@ impl Reader {
                 };
                 let (state, written, said, kept) = match self.installed_at {
                     Some(installed_at) => {
-                        let (state, said, kept) = judge(&dir, installed_at, &times, now, &awake);
+                        let (state, said, kept) = judge(
+                            &dir,
+                            installed_at,
+                            &times,
+                            now,
+                            &awake,
+                            self.tidy.silent_after,
+                        );
                         (state, times.iter().copied().max(), said, kept)
                     }
                     // Paused with `uninstall --keep-log`: the kept log is read, nothing records.
@@ -741,7 +756,7 @@ impl Reader {
                         put_arrivals(tx, &l.arrivals)?;
                     }
                     if conclude {
-                        put_cap(tx, &log_cap(&self.root))?;
+                        put_cap(tx, &self.tidy.cap)?;
                     }
                 } else if conclude {
                     tx.execute("DELETE FROM event_arrival", [])?;
@@ -837,6 +852,7 @@ impl Reader {
                 now,
                 &self.found,
                 self.collects.create_rename(),
+                self.tidy.silent_after,
             )?;
         }
         Ok(Some(out))
@@ -1054,24 +1070,19 @@ impl Drain {
 
 /// One reading of the event level under `root`, at `now`, recorded in `tx`, as a full check
 /// reads it: everything from the store's frontier to the end of the log, drained in batches of
-/// `BATCH_BUDGET` inside the open transaction, and the conclusion.
+/// `BATCH_BUDGET` inside the open transaction, and the conclusion, with `tidy`, the cleanup job
+/// the check read before it took the store (`tidy_job`).
 pub fn read(
     tx: &Transaction,
     run_id: &str,
     machine: &str,
     root: &Path,
     now: i64,
+    tidy: TidyJob,
 ) -> rusqlite::Result<Outcome> {
-    read_with_budget(
-        tx,
-        run_id,
-        machine,
-        root,
-        now,
-        Rules::shipped(),
-        BATCH_BUDGET,
-        |_| {},
-    )
+    let mut r = Reader::load(tx, root)?;
+    r.tidy = tidy;
+    read_whole(tx, run_id, machine, r, now, BATCH_BUDGET, |_| {})
 }
 
 /// The error returned when a full check's frontier in the store moved between pieces, which should
@@ -1082,7 +1093,8 @@ fn frontier_moved() -> rusqlite::Error {
 
 /// `read` with explicit rules, batch allowance and a callback given each batch's charge before it
 /// is flushed. Tests pass a smaller allowance to exercise multi-piece draining or `u64::MAX` for
-/// one piece through the same code.
+/// one piece through the same code, with the cleanup job read as a check reads it.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn read_with_budget(
     tx: &Transaction,
@@ -1092,10 +1104,25 @@ pub(super) fn read_with_budget(
     now: i64,
     rules: &'static Rules,
     budget: u64,
-    mut observe: impl FnMut(u64),
+    observe: impl FnMut(u64),
 ) -> rusqlite::Result<Outcome> {
     let mut r = Reader::load(tx, root)?;
     r.rules = rules;
+    r.tidy = tidy_job(root);
+    read_whole(tx, run_id, machine, r, now, budget, observe)
+}
+
+/// Reads with `r` everything from the store's frontier to the end of the log and concludes, as
+/// `read` describes.
+fn read_whole(
+    tx: &Transaction,
+    run_id: &str,
+    machine: &str,
+    mut r: Reader,
+    now: i64,
+    budget: u64,
+    mut observe: impl FnMut(u64),
+) -> rusqlite::Result<Outcome> {
     r.look(|_, _| {});
     let mut drain: Option<Drain> = None;
     loop {
@@ -1173,9 +1200,10 @@ pub(super) struct Opened {
 
 /// Looks at the source without reading a line, taking in the root side's notes of deletions into
 /// `taken`, a reader's frontier and batch, when given (`removed`). `Err(None)` is a collector
-/// removed or being removed (neither `eslogger`'s nor the cleanup job's property list is on
-/// disk); `Err` with a reason is a source that is installed or paused and cannot be read
-/// (including a missing or unreadable `log` folder, or a property list that cannot be looked at).
+/// removed or being removed (neither recording property list nor the cleanup job's is on disk);
+/// `Err` with a reason is a source that is installed or paused and cannot be read (including a
+/// missing or unreadable `log` folder, a property list that cannot be looked at, or one of the
+/// two recording lists without the other, `files::PARTWAY`).
 pub(super) fn open(
     root: &Path,
     taken: Option<(&mut Left, &mut Batch)>,
@@ -1213,10 +1241,33 @@ pub(super) fn open(
             list(&dir).map_err(|e| (format!("the event level's log: {e}"), e.raw_os_error()))?;
         Ok((read_notes, files, foreign))
     })();
-    match presence(root) {
-        Ok(Presence::Removed) => return Err(None),
-        Ok(_) => {}
-        Err(e) => return Err(Some(e)),
+    // The second look: a removal that began meanwhile lets everything go uncharged. A look that
+    // found the collector otherwise than the first did is taken once more; one that still does
+    // fails the reading, since what was listed may be of either.
+    let kind = |p: &Presence| match p {
+        Presence::Installed(_) => "installed",
+        Presence::Paused => "paused",
+        Presence::Removed => "removed",
+    };
+    let first = if daemon.is_some() {
+        "installed"
+    } else {
+        "paused"
+    };
+    for again in [false, true] {
+        match presence(root) {
+            Ok(Presence::Removed) => return Err(None),
+            Ok(p) if kind(&p) == first => break,
+            Ok(p) if again => {
+                let why = format!(
+                    "the event level's launch daemons changed while its log was opened: {first}, then {}",
+                    kind(&p)
+                );
+                return Err(Some((why, None)));
+            }
+            Ok(_) => {}
+            Err(e) => return Err(Some(e)),
+        }
     }
     let (read_notes, files, foreign) = read.map_err(Some)?;
     if let (Some((left, batch)), Some(read_notes)) = (taken, read_notes) {

@@ -2,18 +2,17 @@
 //! removed from a file and every Gatekeeper user override (where macOS gives them) on this Mac, as
 //! Apple's `eslogger` records them. This is the level of access "Apple's `eslogger` as
 //! administrator" in `docs/how-it-works.md`. The collecting side runs as root and is data in
-//! `scripts/event-level/`: launchd runs `/usr/bin/eslogger exec create rename` (plus
-//! `deleteextattr` and `gatekeeper_user_override` when `eslogger --list-events` names them) into a
-//! FIFO,
-//! Apple's `jq` keeps of each message only what this reader uses, under `eslogger`'s own
-//! names, and Apple's `rotatelogs` writes that into a new file at each hour and at 128 MiB, in a
-//! folder only root and the installing account can read; the root side deletes files older
-//! than a day, and the oldest while the log is over its size cap, each time a file is started
-//! and every ten minutes, and notes each deletion in `removed`. This
-//! reader runs as the owner, without rights, on the collection path: no model and no network.
-//! It reads the log honestly and counts, and evaluates every program start and file event it
-//! reads against SigmaHQ's published rules for macOS (`src/sigma.rs`), loaded once per
-//! process. The store keeps no event: only where each log file was read up to, the last
+//! `scripts/event-level/` and the core's own `immunity-filter`: launchd runs
+//! `/usr/bin/eslogger exec create rename` (plus `deleteextattr` and `gatekeeper_user_override`
+//! when `eslogger --list-events` names them) into a FIFO, `immunity-filter` keeps of each message
+//! only what this reader uses, under `eslogger`'s own names, and Apple's `rotatelogs` writes that
+//! into a new file at each hour and at 128 MiB, in a folder only root and the installing account
+//! can read; the root side deletes files older than a day, and the oldest while the log is over
+//! its size cap, each time a file is started and at each run of the cleanup job, every minute,
+//! and notes each deletion in `removed`. This reader runs as the owner, without rights, on the collection path: no model
+//! and no network. It reads the log honestly and counts, and evaluates every program start and
+//! file event it reads against SigmaHQ's published rules for macOS (`src/sigma.rs`), loaded once
+//! per process. The store keeps no event: only where each log file was read up to, the last
 //! sequence numbers, counts per reading, the state, coverage, how many starts or file events
 //! matched each rule, and for a rule that raises a finding the latest few it matched, as the
 //! finding's evidence.
@@ -31,7 +30,7 @@
 //! again and one with the same name and another inode is read from its start. A line that is
 //! not a JSON object, such as an unfinished end of a file with no next file of the same run or
 //! a joined pair that is not one object, is counted and skipped, and so is the marker the
-//! filter writes for a message `jq` could not read, which is counted as such and not as a loss. A
+//! filter writes for a message it could not read, which is counted as such and not as a loss. A
 //! message of a kind other than `exec`, `create`, `rename`, `deleteextattr` and
 //! `gatekeeper_user_override` is counted and ignored. A message without a field this reader needs,
 //! or
@@ -121,7 +120,7 @@ pub(crate) use crate::event_log::files::list;
 pub use crate::event_log::files::{
     COLLECTS, ESLOGGER_SAID, KIND_NOT_COLLECTED, LOG, PLIST, REPLACED, STARTS_ONLY,
 };
-pub use crate::event_log::files::{Held, TIDY_PLIST, line_at};
+pub use crate::event_log::files::{FILTER_PLIST, Held, SWITCH_PLIST, TIDY_PLIST, line_at};
 pub(crate) use crate::event_log::files::{Key, LogFile};
 #[cfg(test)]
 pub use crate::event_log::types::Who;
@@ -132,7 +131,7 @@ pub use crate::event_log::{SCRIPT, SIGNATURE};
 pub use arrivals::{Arrival, Arrivals, Lacked, names};
 #[cfg(test)]
 pub use collector::Looked;
-pub use collector::{Source, own_collector_daemon, source_now};
+pub use collector::{Source, TidyJob, own_collector_daemon, source_now, tidy_job};
 pub use counts::{Counted, FileTally, TOTALS, Tally, basis, counted_between, totals};
 pub(crate) use evaluate::{Walk, scan};
 pub use fields::{
@@ -142,7 +141,8 @@ pub use fields::{
 #[cfg(test)]
 pub use level::{Files, HOURS, KindCollected, MINUTES};
 pub use level::{
-    Level, Series, Watching, in_words, level, message, minutes, served, served_readings, words,
+    Level, Series, Watching, in_words, level, message, minutes, serve, served, served_readings,
+    words,
 };
 #[cfg(test)]
 pub(crate) use reader::replay_rows;
@@ -160,8 +160,6 @@ pub const READER: &str = "events";
 pub const KIND: &str = "program starts on this Mac, from Apple's eslogger";
 /// The coverage kind of a reading's file events, written while the level runs.
 pub const KIND_FILES: &str = "file events on this Mac, from Apple's eslogger";
-/// The filter's launch daemon, under the system root.
-pub const FILTER_PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-filter.plist";
 /// Journal note for a change to one of the collector's own launch daemons that leaves it equal to
 /// what this build's `scripts/event-level/install` writes.
 pub const OWN_DAEMON_NOTE: &str = "the collector's own launch daemon as this build installs it";
@@ -225,10 +223,11 @@ pub const NOT_IN_LINES: &str = "some lines this answer read do not give it: they
 pub const LEVEL: &str = "Apple's eslogger as administrator";
 /// How the run id of a watcher's reading begins.
 pub const RUN_PREFIX: &str = "events-";
-/// No line written while the Mac was awake for this long means the level does not record. The
-/// root side's tidy job runs every ten minutes, and the programs it starts are themselves
-/// program starts `eslogger` records, so a level that runs on a Mac that is awake writes at
-/// least that often. A Mac that is asleep or off writes nothing, so that time is not counted
+/// No line written while the Mac was awake for this long means the level does not record: the
+/// most the limit in force ever is, and the limit when the cleanup job's launch daemon gives none
+/// (`collector::tidy_job`). The programs the cleanup job starts are themselves program starts
+/// `eslogger` records, so a level that runs on a Mac that is awake writes at least as often as
+/// the job runs. A Mac that is asleep or off writes nothing, so that time is not counted
 /// (`quiet_awake`).
 pub const SILENT_AFTER: i64 = 15 * 60;
 /// The key in `meta` under which a reading keeps what the next one counts from (`Before`). It is
@@ -295,6 +294,25 @@ const ESLOGGER_TEMPLATE: &[u8] =
     include_bytes!("../scripts/event-level/ai.nuanu.immunity.core.eslogger.plist");
 const TIDY_TEMPLATE: &[u8] =
     include_bytes!("../scripts/event-level/ai.nuanu.immunity.core.event-tidy.plist");
+const SWITCH_TEMPLATE: &[u8] =
+    include_bytes!("../scripts/event-level/ai.nuanu.immunity.core.event-switch.plist");
+
+/// Lays out under `root` the launch daemons' lists and the log folder of a collector installed
+/// at `now`, which a look at `now` judges running, so that a test of a level stored as running
+/// is served that level and not one a look at an empty root would say.
+#[cfg(test)]
+pub(crate) fn installed_lists(root: &std::path::Path, now: i64) {
+    for list in [PLIST, FILTER_PLIST, TIDY_PLIST] {
+        let at = root.join(list);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, "").unwrap();
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now as u64);
+        let file = std::fs::File::options().write(true).open(&at).unwrap();
+        file.set_modified(when).unwrap();
+    }
+    std::fs::create_dir_all(root.join(LOG)).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,14 +398,14 @@ mod tests {
         let dir = crate::common::Scratch::new("events-cap");
         let plist = dir.join(TIDY_PLIST);
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
-        assert_eq!(log_cap(&dir), Err(NO_TIDY.to_string()));
+        assert_eq!(tidy_job(&dir).cap, Err(NO_TIDY.to_string()));
         let shipped =
             include_str!("../scripts/event-level/ai.nuanu.immunity.core.event-tidy.plist");
         std::fs::write(&plist, shipped).unwrap();
-        assert_eq!(log_cap(&dir), Ok(2147483648));
+        assert_eq!(tidy_job(&dir).cap, Ok(2147483648));
         let other = shipped.replace("2147483648", "5368709120");
         std::fs::write(&plist, crate::plist::binary_of(other.as_bytes())).unwrap();
-        assert_eq!(log_cap(&dir), Ok(5368709120));
+        assert_eq!(tidy_job(&dir).cap, Ok(5368709120));
         let failed = "the cap of the event level's log could not be read: ";
         let fourth = format!(
             "{failed}its fourth argument is not a cap tidy.sh takes, a whole number of bytes of at least 1 GiB"
@@ -408,7 +426,7 @@ mod tests {
             (shipped.replace("2147483648", "53687091x0"), fourth),
         ] {
             std::fs::write(&plist, &text).unwrap();
-            assert_eq!(log_cap(&dir), Err(why), "{text}");
+            assert_eq!(tidy_job(&dir).cap, Err(why), "{text}");
         }
     }
 
@@ -523,6 +541,11 @@ mod tests {
         let plist = dir.join(PLIST);
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::write(&plist, "<plist/>").unwrap();
+        std::fs::write(
+            plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+            "<plist/>",
+        )
+        .unwrap();
         dir
     }
 
@@ -533,6 +556,10 @@ mod tests {
         std::fs::create_dir_all(tidy.parent().unwrap()).unwrap();
         std::fs::write(&tidy, TIDY_TEMPLATE).unwrap();
         std::fs::remove_file(root.join(PLIST)).unwrap();
+        let _ = std::fs::remove_file(
+            root.join(PLIST)
+                .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        );
     }
 
     /// One reading of every whole line of the log under `root` at `now`, committed, as a full
@@ -546,7 +573,8 @@ mod tests {
     fn read_in(conn: &mut Connection, root: &Path, now: i64, commit: bool) -> Outcome {
         let tx = conn.transaction().unwrap();
         crate::store::put_entity(&tx, "machine:mac").unwrap();
-        let out = read(&tx, "events-1", "machine:mac", root, now).unwrap();
+        // As a full check reads the cleanup job before it takes the store.
+        let out = read(&tx, "events-1", "machine:mac", root, now, tidy_job(root)).unwrap();
         if commit {
             tx.commit().unwrap();
         }
@@ -650,15 +678,21 @@ mod tests {
     }
 
     /// A Mac read again and again, which keeps its record from one reading to the next as
-    /// `read` keeps it.
-    #[derive(Default)]
-    struct Mac(Awake);
+    /// `read` keeps it, judged by a limit in force.
+    struct Mac(Awake, i64);
+
+    impl Default for Mac {
+        fn default() -> Mac {
+            Mac(Awake::default(), SILENT_AFTER)
+        }
+    }
 
     impl Mac {
         /// The state a reading at `now` tells of log files last written at `written`.
         fn read(&mut self, written: &[i64], clocks: Option<Clocks>, now: i64) -> &'static str {
             self.0.clocks = clocks;
-            let (state, _, kept) = judge(Path::new("/invented"), INSTALLED, written, now, &self.0);
+            let dir = Path::new("/invented");
+            let (state, _, kept) = judge(dir, INSTALLED, written, now, &self.0, self.1);
             self.0.before = kept;
             state
         }

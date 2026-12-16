@@ -140,7 +140,7 @@ impl Estate {
     fn contract(&self, args: &[&str]) -> serde_json::Value {
         let out = self
             .immunity()
-            .args(args)
+            .args(common::rooted(args, &self.system()))
             .args(["--json", "--store"])
             .arg(self.store())
             .output()
@@ -196,7 +196,13 @@ impl Estate {
     fn status(&self) -> serde_json::Value {
         let out = self
             .immunity()
-            .args(["status", "--json", "--store"])
+            .args([
+                "status",
+                "--system-root",
+                common::NO_SYSTEM_ROOT,
+                "--json",
+                "--store",
+            ])
             .arg(self.store())
             .output()
             .unwrap();
@@ -1148,7 +1154,13 @@ fn a_place_of_apps_or_a_packages_file_linked_into_documents_is_not_looked_into_a
     // The words say what was not looked into.
     let out = e
         .immunity()
-        .args(["status", "--json", "--store"])
+        .args([
+            "status",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--json",
+            "--store",
+        ])
         .arg(e.store())
         .output()
         .unwrap();
@@ -1224,7 +1236,13 @@ fn package_managers_this_version_does_not_read_are_named_by_kind_as_a_limit_and_
     let not_covered = || -> Vec<serde_json::Value> {
         let out = e
             .immunity()
-            .args(["status", "--json", "--store"])
+            .args([
+                "status",
+                "--system-root",
+                common::NO_SYSTEM_ROOT,
+                "--json",
+                "--store",
+            ])
             .arg(e.store())
             .output()
             .unwrap();
@@ -1271,7 +1289,13 @@ fn package_managers_this_version_does_not_read_are_named_by_kind_as_a_limit_and_
     // what was not judged on this Mac.
     let said = e
         .immunity()
-        .args(["status", "--coverage", "--store"])
+        .args([
+            "status",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--coverage",
+            "--store",
+        ])
         .arg(e.store())
         .output()
         .unwrap();
@@ -1301,7 +1325,7 @@ fn package_managers_this_version_does_not_read_are_named_by_kind_as_a_limit_and_
     // A limit of this version: the status itself leaves them out.
     let status = e
         .immunity()
-        .args(["status", "--store"])
+        .args(["status", "--system-root", common::NO_SYSTEM_ROOT, "--store"])
         .arg(e.store())
         .output()
         .unwrap();
@@ -1310,7 +1334,13 @@ fn package_managers_this_version_does_not_read_are_named_by_kind_as_a_limit_and_
     // An agent finds each one by name among what this build has no reader for.
     let out = e
         .immunity()
-        .args(["status", "--json", "--store"])
+        .args([
+            "status",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--json",
+            "--store",
+        ])
         .arg(e.store())
         .output()
         .unwrap();
@@ -1885,7 +1915,13 @@ fn names_that_went_from_a_things_own_folder_are_told_one_by_one_as_data_in_the_m
     assert!(!text.contains("\"./\""), "{text}");
     let out = e
         .immunity()
-        .args(["view", "--no-open", "--store"])
+        .args([
+            "view",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--no-open",
+            "--store",
+        ])
         .arg(e.store())
         .output()
         .unwrap();

@@ -3913,6 +3913,11 @@ mod tests {
         let plist = root.join(crate::events::PLIST);
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::write(&plist, "<plist/>").unwrap();
+        std::fs::write(
+            plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+            "<plist/>",
+        )
+        .unwrap();
         let mut at = BTreeMap::new();
         let mut text = String::new();
         for (i, l) in lines.iter().enumerate() {
@@ -7372,6 +7377,7 @@ mod tests {
             files: crate::events::Files::with_collected(true),
             arrivals: crate::events::Arrivals::from([crate::events::Arrival::Kept(Some(1)); 5]),
             cap: None,
+            silent_after: crate::events::SILENT_AFTER,
         };
         let level = running_all();
         let ev_of = |action: &'static str| crate::events::FileEvent {

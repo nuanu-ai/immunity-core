@@ -31,7 +31,7 @@ fn immunity(dir: &Dir, args: &[&str]) -> Output {
     c.env_clear()
         .env("HOME", &*dir.0)
         .current_dir(&*dir.0)
-        .args(args)
+        .args(common::rooted(args, &dir.system_root()))
         .arg("--store")
         .arg(dir.store());
     if common::reads_one_finding(args) {
@@ -1156,6 +1156,11 @@ fn ancestor_log(dir: &Dir, lines: &[String]) {
     let log = sys.join("Library/Application Support/ai.nuanu.immunity.core/event-level/log");
     std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
     std::fs::write(&plist, "<plist/>").unwrap();
+    std::fs::write(
+        plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        "<plist/>",
+    )
+    .unwrap();
     std::fs::create_dir_all(&log).unwrap();
     std::fs::write(
         log.join("exec-20261004T000000-20261004T000000.jsonl"),

@@ -216,7 +216,7 @@ impl Estate {
     fn contract(&self, args: &[&str]) -> serde_json::Value {
         let out = self
             .immunity()
-            .args(args)
+            .args(common::rooted(args, &self.0.join("system")))
             .args(["--json", "--store"])
             .arg(self.store())
             .output()
@@ -233,7 +233,13 @@ impl Estate {
     fn status(&self) -> serde_json::Value {
         let out = self
             .immunity()
-            .args(["status", "--json", "--store"])
+            .args([
+                "status",
+                "--system-root",
+                common::NO_SYSTEM_ROOT,
+                "--json",
+                "--store",
+            ])
             .arg(self.store())
             .output()
             .unwrap();
@@ -251,7 +257,13 @@ impl Estate {
     fn page(&self, name: &str) -> String {
         let out = self
             .immunity()
-            .args(["view", "--no-open", "--store"])
+            .args([
+                "view",
+                "--system-root",
+                common::NO_SYSTEM_ROOT,
+                "--no-open",
+                "--store",
+            ])
             .arg(self.store())
             .output()
             .unwrap();
@@ -544,7 +556,7 @@ fn a_way_not_read_with_two_names_is_named_as_two_names_in_the_report_and_the_sta
     let text = |args: &[&str]| {
         let out = e
             .immunity()
-            .args(args)
+            .args(common::rooted(args, &e.0.join("system")))
             .arg("--store")
             .arg(e.store())
             .output()
@@ -6790,7 +6802,7 @@ fn each_check_with_first_readings_raises_its_own_item_whatever_was_answered_abou
     let said = |args: &[&str]| {
         let out = e
             .immunity()
-            .args(args)
+            .args(common::rooted(args, &e.0.join("system")))
             .arg("--store")
             .arg(e.store())
             .output()
@@ -7273,7 +7285,13 @@ fn rows_naming(pages: &[String], name: &str) -> Vec<String> {
 fn all_pages(e: &Estate) -> Vec<String> {
     let out = e
         .immunity()
-        .args(["view", "--no-open", "--store"])
+        .args([
+            "view",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--no-open",
+            "--store",
+        ])
         .arg(e.store())
         .output()
         .unwrap();
@@ -7713,7 +7731,7 @@ fn a_plugin_watched_only_for_presence_is_said_so_in_status_and_in_its_finding() 
     let text = |args: &[&str]| {
         let out = e
             .immunity()
-            .args(args)
+            .args(common::rooted(args, &e.0.join("system")))
             .arg("--store")
             .arg(e.store())
             .output()
@@ -8881,7 +8899,8 @@ fn said(e: &Estate) -> (String, serde_json::Value) {
     let out = |form: &[&str]| {
         let out = e
             .immunity()
-            .arg("status")
+            .args(["status", "--system-root"])
+            .arg(e.0.join("system"))
             .args(form)
             .arg("--store")
             .arg(e.store())

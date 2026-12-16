@@ -61,7 +61,7 @@ pub const TICK: Duration = Duration::from_secs(1);
 /// from `TICK` (1 s, 2 s, 4 s, 8 s, 16 s, 32 s) up to one minute. Once a minute keeps a full or
 /// broken Mac quiet instead of retrying on every arriving event, matches the watcher's own minute
 /// cadence (`watch::ALIVE`), and recovers within a minute once space or write access returns. The
-/// event log is trimmed by size as well as age (by a job that runs every 600 seconds), so a line
+/// event log is trimmed by size as well as age (by a job that runs every minute), so a line
 /// can be trimmed before a waiting evaluator reads it; the core counts that as a loss.
 const RETRY_MAX: Duration = Duration::from_secs(60);
 /// How long matches that keep coming are gathered before they are written. The first match of a
@@ -808,15 +808,15 @@ mod tests {
     const NOT_JUDGED: &str = r#"{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":1,"time":"2026-10-04T00:00:02.000002Z","process":{"executable":{"path":"/bin/zsh"},"audit_token":{"pid":402,"euid":501,"pidversion":9402},"start_time":"2026-10-04T00:00:01.900000Z"},"event":{"exec":{"args":["true"],"cwd":{"path":"/Users/example"},"target":{"executable":{"path":"/usr/bin/true"},"audit_token":{"pid":402,"euid":501,"pidversion":9403},"start_time":"2026-10-04T00:00:01.900000Z","parent_audit_token":{"pid":300,"euid":501,"pidversion":9000},"ppid":300,"signing_id":"com.apple.true","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385}}}}"#;
     const NAME: &str = "exec-20261004T000013-20261004T000000.jsonl";
 
-    /// A store that knows its Mac, and a system root with the collector installed and an empty
-    /// log file.
+    /// A store that knows its Mac, and a system root with the collector and an empty log file.
     fn scene(tag: &str) -> (crate::common::Scratch, PathBuf, PathBuf) {
         let dir = crate::common::Scratch::new(tag);
         let root = dir.join("root");
         std::fs::create_dir_all(root.join(events::LOG)).unwrap();
-        let plist = root.join(events::PLIST);
-        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
-        std::fs::write(&plist, "<plist/>").unwrap();
+        std::fs::create_dir_all(root.join(events::PLIST).parent().unwrap()).unwrap();
+        for list in [events::PLIST, events::FILTER_PLIST] {
+            std::fs::write(root.join(list), "<plist/>").unwrap();
+        }
         std::fs::write(root.join(events::LOG).join(NAME), "").unwrap();
         let store = dir.join("store.db");
         let conn = store::open_or_make(&store).unwrap();
@@ -918,14 +918,8 @@ mod tests {
         let mut conn = store::open(&store).unwrap();
         let tx = conn.transaction().unwrap();
         store::put_entity(&tx, "machine:mac").unwrap();
-        events::read(
-            &tx,
-            "events-1",
-            "machine:mac",
-            &root,
-            crate::figures::now_secs(),
-        )
-        .unwrap();
+        let (now, tidy) = (crate::figures::now_secs(), events::tidy_job(&root));
+        events::read(&tx, "events-1", "machine:mac", &root, now, tidy).unwrap();
         tx.commit().unwrap();
         let line = HIGH.replace("password", "nothing");
         let n = events::BATCH_BUDGET as usize / line.len() + 100;
@@ -1393,7 +1387,7 @@ mod tests {
         // While it waits on the backoff delay with unread lines, both `immunity status` and
         // `immunity matches` report the evaluator as behind (`not_advancing`), never current.
         let late = crate::figures::now_secs() + 10;
-        let status = crate::status_answer(&store, late).unwrap();
+        let status = crate::status_answer(&store, &root, late).unwrap();
         let level = status.event_level.as_ref().unwrap();
         assert_eq!(
             (level.evaluator_state, level.evaluator_behind),

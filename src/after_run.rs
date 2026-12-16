@@ -219,6 +219,111 @@ fn not_recorded(m: &v1::Service) -> Option<String> {
     ))
 }
 
+/// What became of the event collector's recording, as its own step line; `None` when absent
+/// (an answer from a build before 1.64.0). Ticked only when the switch did what was asked or found
+/// it done; a line says no more than the switch's answer: whether events arrive is the status's
+/// to say.
+fn recording_step(m: &v1::Service) -> Option<Step<'static>> {
+    use v1::Recording::*;
+    let code = v1::Recording::try_from(m.recording?).ok();
+    Some(if m.installed {
+        match code {
+            // The switch confirms the collector's jobs are loaded, which is all it knows: with
+            // no Full Disk Access for eslogger they are loaded and nothing is recorded.
+            Some(Started) => (
+                true,
+                "Recording",
+                "collector started (immunity status says whether it records)",
+                PLAIN,
+            ),
+            Some(AlreadyRecording) => (
+                true,
+                "Recording",
+                "collector already started (immunity status says whether it records)",
+                PLAIN,
+            ),
+            Some(LeftPaused) => (
+                false,
+                "Recording",
+                "left paused (paused with uninstall --keep-log)",
+                PLAIN,
+            ),
+            Some(NoCollector) => (false, "Recording", "no event collector installed", PLAIN),
+            Some(OlderCollector) => (
+                false,
+                "Recording",
+                "untouched (collector installed before this version; reinstall to switch it)",
+                YELLOW,
+            ),
+            Some(NotPermitted) => (
+                false,
+                "Recording",
+                "untouched (another user of this Mac is the collector's reader)",
+                YELLOW,
+            ),
+            Some(Busy) => (
+                false,
+                "Recording",
+                "may not be running: the collector switch was busy (run immunity on again)",
+                YELLOW,
+            ),
+            Some(Failed) => (
+                false,
+                "Recording",
+                "may not be running: the collector switch failed (see scripts.err in the event log folder)",
+                RED,
+            ),
+            _ => (
+                false,
+                "Recording",
+                "not known whether it was turned on: the collector switch gave no answer that says (run immunity on again)",
+                YELLOW,
+            ),
+        }
+    } else {
+        match code {
+            Some(Stopped) => (
+                true,
+                "Recording",
+                "stopped; the log is kept and old files are still cleaned up",
+                PLAIN,
+            ),
+            Some(NothingRecording) => (false, "Recording", "nothing was recording", PLAIN),
+            Some(NoCollector) => (false, "Recording", "no event collector installed", PLAIN),
+            Some(OlderCollector) => (
+                false,
+                "Recording",
+                "not stopped: the collector installed before this version has no switch (reinstall to add it, or pause with sudo /bin/sh scripts/event-level/uninstall --keep-log)",
+                YELLOW,
+            ),
+            Some(NotPermitted) => (
+                false,
+                "Recording",
+                "not stopped: this user of this Mac may not ask the collector (another user is its reader)",
+                YELLOW,
+            ),
+            Some(Busy) => (
+                false,
+                "Recording",
+                "may still be running: the collector switch was busy (run immunity off again)",
+                YELLOW,
+            ),
+            Some(Failed) => (
+                false,
+                "Recording",
+                "not known whether program starts are still recorded: the collector switch failed (see scripts.err in the event log folder; run immunity off again)",
+                RED,
+            ),
+            _ => (
+                false,
+                "Recording",
+                "not known whether it stopped: the collector switch gave no answer that says (run immunity off again)",
+                YELLOW,
+            ),
+        }
+    })
+}
+
 /// `immunity on` and `immunity off` for a person: what the command left, as steps,
 /// each only as the message says it.
 pub fn service(m: &v1::Service, screen: &Screen) -> String {
@@ -285,6 +390,9 @@ pub fn service(m: &v1::Service, screen: &Screen) -> String {
         } else {
             list.push((false, "Not loaded", &m.label, YELLOW));
         }
+        if let Some(rec) = recording_step(m) {
+            list.push(rec);
+        }
         steps(screen, &mut out, &list);
         out.push(String::new());
         let mut said = Vec::new();
@@ -321,7 +429,7 @@ pub fn service(m: &v1::Service, screen: &Screen) -> String {
         }
     } else if m.replaced {
         out.extend(screen.headline(
-            "✓ Immunity Core is off for this account",
+            "✓ Immunity Core is off for this user of this Mac",
             GREEN.bold(),
             None,
         ));
@@ -337,13 +445,13 @@ pub fn service(m: &v1::Service, screen: &Screen) -> String {
         } else {
             (true, "No installed core", &program, PLAIN)
         };
-        steps(
-            screen,
-            &mut out,
-            &[loaded, (true, "No property list", &plist, PLAIN), core],
-        );
+        let mut list = vec![loaded, (true, "No property list", &plist, PLAIN), core];
+        if let Some(rec) = recording_step(m) {
+            list.push(rec);
+        }
+        steps(screen, &mut out, &list);
         out.push(String::new());
-        let kept = "The store and the optional event collector were kept.";
+        let kept = "The store was kept.";
         let said: Vec<String> = std::iter::once(kept.to_string())
             .chain(not_recorded(m))
             .collect();
@@ -351,21 +459,35 @@ pub fn service(m: &v1::Service, screen: &Screen) -> String {
         out.push(String::new());
         out.push(screen.next("immunity on", "turns it on again"));
     } else {
-        out.extend(screen.headline(
-            "Immunity Core was not on, so nothing was turned off",
-            BOLD,
-            None,
-        ));
+        // No login job was there to turn off. "Nothing was turned off" is said only when the
+        // recording is known unchanged too; when it was stopped, that is said, and when what
+        // became of it is not known, the headline speaks of the login job alone.
+        use v1::Recording::*;
+        let recording = m.recording.map(v1::Recording::try_from);
+        let (headline, style) = match recording {
+            Some(Ok(Stopped)) => (
+                "✓ Immunity Core was not on; the event collector's recording was stopped",
+                GREEN.bold(),
+            ),
+            None | Some(Ok(NothingRecording | NoCollector | OlderCollector | NotPermitted)) => {
+                ("Immunity Core was not on, so nothing was turned off", BOLD)
+            }
+            _ => (
+                "Immunity Core was not on: there was no login job to turn off",
+                BOLD,
+            ),
+        };
+        out.extend(screen.headline(headline, style, None));
         out.push(String::new());
-        steps(
-            screen,
-            &mut out,
-            &[
-                (false, "No login job", &m.label, PLAIN),
-                (false, "No property list", &plist, PLAIN),
-                (false, "No installed core", &program, PLAIN),
-            ],
-        );
+        let mut list: Vec<Step<'_>> = vec![
+            (false, "No login job", &m.label, PLAIN),
+            (false, "No property list", &plist, PLAIN),
+            (false, "No installed core", &program, PLAIN),
+        ];
+        if let Some(rec) = recording_step(m) {
+            list.push(rec);
+        }
+        steps(screen, &mut out, &list);
         out.push(String::new());
         out.push(screen.next("immunity on", "turns it on"));
     }
@@ -1299,9 +1421,8 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.lines().any(|line| line.contains("store")
-                && line.contains("collector")
-                && line.contains("kept")),
+            text.lines()
+                .any(|line| line.contains("store") && line.contains("kept")),
             "{text}"
         );
         let still = service(
@@ -1453,5 +1574,72 @@ mod tests {
             assert!(text.contains("rollback_journal_present"), "{text}");
             assert!(text.contains(r"\u{1b}[31m"), "{text}");
         }
+    }
+
+    #[test]
+    fn the_recording_line_is_ticked_only_when_the_switch_did_what_was_asked_and_marks_what_is_not_known()
+     {
+        use v1::Recording::*;
+        // One outcome of each kind for each verb, done, unchanged, not known and failed: whether
+        // its step is ticked, and its style.
+        let off = v1::Service {
+            installed: false,
+            loaded: false,
+            ..service_installed()
+        };
+        let on = service_installed();
+        for (base, code, ticked, style) in [
+            (&off, Stopped, true, PLAIN),
+            (&off, NothingRecording, false, PLAIN),
+            (&off, NotKnown, false, YELLOW),
+            (&off, Failed, false, RED),
+            (&on, Started, true, PLAIN),
+            (&on, AlreadyRecording, true, PLAIN),
+            (&on, LeftPaused, false, PLAIN),
+            (&on, NotKnown, false, YELLOW),
+            (&on, Failed, false, RED),
+        ] {
+            let step = recording_step(&v1::Service {
+                recording: Some(code as i32),
+                ..base.clone()
+            })
+            .expect("an answer with the switch's word has its step");
+            assert_eq!((step.0, step.3), (ticked, style), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn off_with_no_login_job_says_nothing_was_turned_off_only_when_the_recording_is_known_unchanged()
+     {
+        let not_on = v1::Service {
+            installed: false,
+            loaded: false,
+            replaced: false,
+            ..service_installed()
+        };
+        let headline = |r: v1::Recording| {
+            service(
+                &v1::Service {
+                    recording: Some(r as i32),
+                    ..not_on.clone()
+                },
+                &Screen::pipe(),
+            )
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+        };
+        use v1::Recording::*;
+        let stopped = headline(Stopped);
+        assert!(stopped.starts_with('✓'), "{stopped}");
+        let unchanged = headline(NothingRecording);
+        assert_eq!(unchanged, headline(NoCollector));
+        // Failed, busy or not known: the headline is of the login job alone, one for all three,
+        // and neither the stopped one nor the unchanged one.
+        let unsure = headline(NotKnown);
+        assert_eq!(unsure, headline(Failed));
+        assert_eq!(unsure, headline(Busy));
+        assert!(unsure != stopped && unsure != unchanged, "{unsure}");
     }
 }

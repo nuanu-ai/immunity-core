@@ -323,7 +323,6 @@ struct Heard {
     since: Option<i64>,
     state: LockState,
     evaluator: Option<i64>,
-    system_root: Option<PathBuf>,
 }
 
 enum Held {
@@ -380,16 +379,6 @@ impl Lock {
         }
     }
 
-    /// The system root the live watcher that holds the store reads, as its file says it (`/`
-    /// when its file carries none, as an earlier build wrote it). `None` while no live watcher
-    /// holds the store or its file has not been written as a heartbeat lock yet.
-    pub fn system_root(&self) -> Option<&Path> {
-        match &self.0 {
-            Held::Yes(Some(h)) => h.system_root.as_deref(),
-            _ => None,
-        }
-    }
-
     /// Whether a watcher watches live with these failures standing: it is ready, and a failed
     /// reading of program starts or full check does not stop it, any other failure does.
     pub fn live(&self, failed: &[Failure]) -> bool {
@@ -422,7 +411,6 @@ fn heard(path: &Path) -> Option<Heard> {
             since: None,
             state: LockState::Starting,
             evaluator: None,
-            system_root: None,
         })
     };
     let Ok((mut file, meta)) =
@@ -446,7 +434,6 @@ fn heard(path: &Path) -> Option<Heard> {
             since: Some(f.since),
             state: f.state,
             evaluator: f.evaluator,
-            system_root: Some(f.system_root),
         }),
         None => starting(),
     }
@@ -716,7 +703,7 @@ mod tests {
         put_lock(&lock, &format!("{since}\nheartbeat\nready"));
         // Counted through `READS`: the answer's state reads the file once and its message none.
         READS.with(|n| n.set(0));
-        let st = status::state(&conn, &dir, now).unwrap();
+        let st = status::state(&conn, &dir, &dir, now).unwrap();
         assert_eq!(READS.with(|n| n.get()), 1);
         // The watcher says the store did not take a failure, then leaves for a new core.
         put_lock(
@@ -744,7 +731,7 @@ mod tests {
     fn turned_on_latest_is_the_journal_s_order_and_said_with_either_entry() {
         let (dir, _lock, conn) = watcher_of("watch-turned-on-latest");
         let latest = |conn: &Connection| {
-            let st = status::state(conn, &dir, 100).unwrap();
+            let st = status::state(conn, &dir, &dir, 100).unwrap();
             let m = status::message(Some(conn), Some(&st), false, &dir.join("store.db"), 100);
             m.unwrap().turned_on_latest
         };
@@ -788,7 +775,7 @@ mod tests {
         let now = crate::figures::now_secs();
         store::journal_note(&conn, now - 60, crate::status::JOURNAL_RUN, "turned_on", "").unwrap();
         put_lock(&lock, "");
-        let st = status::state(&conn, &dir, now).unwrap();
+        let st = status::state(&conn, &dir, &dir, now).unwrap();
         let m = status::message(Some(&conn), Some(&st), false, &dir.join("store.db"), now);
         let m = m.unwrap();
         assert_eq!(m.watching.as_ref().map(|w| w.since_at), Some(None));

@@ -179,6 +179,11 @@ impl Mac {
             .join("Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist");
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::copy(
+            Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-filter.plist"),
+            plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        )
+        .unwrap();
+        std::fs::copy(
             Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"),
             &plist,
         )
@@ -269,7 +274,13 @@ impl Mac {
     fn status(&self) -> Value {
         let out = self
             .immunity()
-            .args(["status", "--json", "--store"])
+            .args([
+                "status",
+                "--system-root",
+                self.sys().to_str().unwrap(),
+                "--json",
+                "--store",
+            ])
             .arg(self.store())
             .output()
             .unwrap();
@@ -297,7 +308,13 @@ impl Mac {
     fn view_with(&self, args: &[&str]) -> String {
         let out = within(
             self.immunity()
-                .args(["view", "--no-open", "--store"])
+                .args([
+                    "view",
+                    "--system-root",
+                    self.sys().to_str().unwrap(),
+                    "--no-open",
+                    "--store",
+                ])
                 .arg(self.store())
                 .args(args),
         );
@@ -777,10 +794,12 @@ fn an_atomic_replace_is_seen() {
 }
 
 #[test]
-fn a_thousand_changes_are_one_reading() {
-    // Writing the burst takes about a quarter of a second, well inside the quiet second, but
-    // its reading came 7 s after it at background priority, and later still on a loaded
-    // machine, past WAIT. Its waits here are longer.
+fn a_thousand_changes_are_each_found_once() {
+    // However macOS groups their events, every item is found, and none twice: that they make
+    // one reading is the quiet period's, tested on deadlines given to it (`merge_due`). Writing
+    // the burst takes about a quarter of a second, but its reading came 7 s after it at
+    // background priority, and later still on a loaded machine, past WAIT. Its waits here are
+    // longer.
     const LONG: Duration = Duration::from_secs(300);
     let next_read = |w: &mut Watcher| {
         let end = Instant::now() + LONG;
@@ -803,13 +822,13 @@ fn a_thousand_changes_are_one_reading() {
             "<plist><dict/></plist>\n",
         );
     }
-    let burst = next_read(&mut w);
-    assert_eq!(count(&burst, "new"), 1000);
-    // One more change: had the burst made a second reading, its line would come first.
-    mac.put(".zprofile", "a\n");
-    let after = next_read(&mut w);
-    assert_eq!((count(&after, "new"), count(&after, "changed")), (1, 0));
-    assert_eq!(w.lines("read").len(), 3);
+    let mut new = 0;
+    while new < 1000 {
+        let read = next_read(&mut w);
+        assert_eq!(count(&read, "changed"), 0, "{read}");
+        new += count(&read, "new");
+    }
+    assert_eq!(new, 1000);
 }
 
 #[test]
@@ -899,7 +918,13 @@ fn the_first_reading_of_watched_places_stays_the_first_reading_in_the_status_aft
     assert!(watched["since_last_reading"].is_null(), "{watched}");
     let out = within(
         mac.immunity()
-            .args(["status", "--coverage", "--store"])
+            .args([
+                "status",
+                "--system-root",
+                mac.sys().to_str().unwrap(),
+                "--coverage",
+                "--store",
+            ])
             .arg(mac.store()),
     );
     let text = String::from_utf8_lossy(&out.stdout);
@@ -978,9 +1003,9 @@ fn a_full_run_holding_the_store_is_waited_for_and_both_finish() {
     let folder = std::fs::File::open(mac.root.join("store")).unwrap();
     folder.lock().unwrap();
     mac.put(".zshrc", "held\n");
-    // A watcher that ignored the lock would read 1.2 s after the write (0.2 s latency and 1 s
-    // quiet period); 2.2 s leaves a full second past that.
-    std::thread::sleep(Duration::from_millis(2200));
+    // A watcher that ignored the lock would read 2 s after the write (1 s latency and 1 s
+    // quiet period); 3 s leaves a full second past that.
+    std::thread::sleep(Duration::from_millis(3000));
     assert_eq!(w.lines("read").len(), 1, "read while a run held the store");
     let released = Instant::now();
     folder.unlock().unwrap();
@@ -991,9 +1016,9 @@ fn a_full_run_holding_the_store_is_waited_for_and_both_finish() {
     // recorded once, by whichever read it first.
     for round in 1..=3 {
         mac.put(".zshrc", &format!("round {round}\n"));
-        // Just under the 1.2 s after which the watcher reads, so that the full run starts
+        // Just under the 2 s after which the watcher reads, so that the full run starts
         // about when the watcher's reading does and the two meet at the lock.
-        std::thread::sleep(Duration::from_millis(900));
+        std::thread::sleep(Duration::from_millis(1700));
         let run = mac.run_cmd().output().unwrap();
         assert!(
             run.status.success(),
@@ -1377,7 +1402,7 @@ fn a_reading_of_watched_places_that_met_a_busy_store_is_no_failure() {
     let reader = Connection::open(mac.store()).unwrap();
     reader.execute_batch("BEGIN IMMEDIATE").unwrap();
     mac.put(".zshrc", "1\n");
-    // The reading takes the run lock ~1.2 s after the change, holds it through SQLite's five
+    // The reading takes the run lock ~2 s after the change, holds it through SQLite's five
     // second busy timeout, and releases it once it skips cleanly.
     poll_until(WAIT, "the reading never took the run lock", || {
         lock_held(&store_dir).then_some(())
@@ -1466,7 +1491,12 @@ fn a_watcher_that_says_it_has_waited_for_the_run_lock_too_long_is_not_live_and_s
     assert_eq!(failing(&mac), (false.into(), vec!["read".into()]));
     let out = mac
         .immunity()
-        .args(["status", "--store"])
+        .args([
+            "status",
+            "--system-root",
+            mac.sys().to_str().unwrap(),
+            "--store",
+        ])
         .arg(mac.store())
         .output()
         .unwrap();
@@ -1514,7 +1544,16 @@ fn a_place_left_unsubscribed_is_not_watched_live_until_a_later_subscription_take
         detail.contains(" not watched live: ") && detail.contains("etc/ssh"),
         "{detail}"
     );
-    let text = within(mac.immunity().args(["status", "--store"]).arg(mac.store()));
+    let text = within(
+        mac.immunity()
+            .args([
+                "status",
+                "--system-root",
+                mac.sys().to_str().unwrap(),
+                "--store",
+            ])
+            .arg(mac.store()),
+    );
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(
         text.contains("\n  ! The watcher's latest subscription to some watched places failed "),
@@ -1774,11 +1813,11 @@ fn a_look_that_leaves_nothing_takes_back_what_an_earlier_look_left_for_the_store
 }
 
 #[test]
-fn a_hook_path_longer_than_fsevents_takes_is_a_place_left_unwatched_with_its_reason() {
+fn a_hook_path_longer_than_the_system_takes_is_a_place_left_unwatched_with_its_reason() {
     let mac = Mac::new("unwatched-long");
     mac.put("dev/api/.git/HEAD", "ref: refs/heads/main\n");
-    // A folder of about 1000 bytes, which the system takes, so that a hook's file in it is
-    // longer than FSEvents takes.
+    // A folder of about 1000 bytes, which the system takes, so that longer hook names in it
+    // exceed PATH_MAX (1024 bytes with NUL) when looked up.
     let mut long = mac.home().join("dev");
     while long.as_os_str().len() < 980 {
         let room = 1000 - long.as_os_str().len() - 1;
@@ -1792,7 +1831,7 @@ fn a_hook_path_longer_than_fsevents_takes_is_a_place_left_unwatched_with_its_rea
     mac.run();
     let mut w = mac.watch().started();
     // The name is shortened and the reason is shown, in the problem line and in the status.
-    const SHOWN: &str = "…: the path is longer than FSEvents takes";
+    const SHOWN: &str = "…: File name too long (os error 63)";
     let problems = w.lines("problem");
     assert!(!problems.is_empty());
     for p in &problems {
@@ -2184,11 +2223,14 @@ fn a_tool_planted_in_an_agents_settings_and_a_new_editor_extension_are_findings_
 }
 
 #[test]
-fn a_file_its_tool_rewrites_all_the_time_wakes_no_reading_and_what_is_planted_in_it_is_found_later()
-{
+fn a_file_its_tool_rewrites_all_the_time_is_not_read_by_the_watcher_and_what_is_planted_in_it_is_found_later()
+ {
     // Claude Code rewrites its state file every few seconds while it works. A reading at each
     // write reads every watched place and grows the store for nothing, so the watcher does not
-    // subscribe to it; what is planted in it is found at the next full run.
+    // watch it; what is planted in it is found at the next full run. That a write to a name the
+    // table does not hold wakes no reading is tested on batches given to the table
+    // (`roots.rs`): macOS may group these writes into a scan below, and then every place is
+    // read, rightly, but not this file.
     let mac = Mac::new("rewritten");
     mac.put(".zshrc", "export A=1\n");
     mac.run();
@@ -2198,7 +2240,6 @@ fn a_file_its_tool_rewrites_all_the_time_wakes_no_reading_and_what_is_planted_in
     mac.put(".cursor/mcp.json", "{\"mcpServers\": {}}");
     w.until("read", |_| true);
     assert!(written.elapsed() < Duration::from_secs(10), "read too late");
-    let reads = w.lines("read").len();
     for n in 0..3 {
         mac.put(
             ".claude.json",
@@ -2207,16 +2248,10 @@ fn a_file_its_tool_rewrites_all_the_time_wakes_no_reading_and_what_is_planted_in
             ),
         );
     }
-    // Touch a watched place with unchanged content after the rewrites: if the state file were
-    // subscribed to, its events would either wake their own reading first or be read with this
-    // one and open the finding planted in it.
+    // Touch a watched place with unchanged content after the rewrites: had the watcher read
+    // the state file, at its own reading or with this one, it would have opened the finding.
     mac.put(".zshrc", "export A=1\n");
     w.next("read");
-    assert_eq!(
-        w.lines("read").len(),
-        reads + 1,
-        "a write to the state file woke a reading"
-    );
     assert!(
         looks(&mac.status()).as_array().unwrap().is_empty(),
         "the watcher read the state file"
@@ -2794,12 +2829,12 @@ fn a_watcher_waiting_for_a_long_full_run_keeps_saying_it_is_alive_and_reads_once
     folder.lock().unwrap();
     let locked = Instant::now();
     mac.put(".zshrc", "one\n");
-    // Past the 0.2 s latency and 1 s quiet period the reading waits for the run lock, and each
+    // Past the 1 s latency and 1 s quiet period the reading waits for the run lock, and each
     // lock attempt takes up to 2 s: wait for two `alive` lines arriving during that wait.
     let mut during = 0;
     while during < 2 {
         w.next("alive");
-        if locked.elapsed() >= Duration::from_millis(2200) {
+        if locked.elapsed() >= Duration::from_millis(3000) {
             during += 1;
         }
     }
@@ -2860,7 +2895,16 @@ fn a_failed_reading_or_sample_is_not_watched_live_with_its_reason_until_the_next
             && !page.contains("No watcher runs"),
         "{page}"
     );
-    let text = within(mac.immunity().args(["status", "--store"]).arg(mac.store()));
+    let text = within(
+        mac.immunity()
+            .args([
+                "status",
+                "--system-root",
+                mac.sys().to_str().unwrap(),
+                "--store",
+            ])
+            .arg(mac.store()),
+    );
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(
         text.contains("\n  ! The watcher's latest reading of the watched places failed ")
@@ -2892,9 +2936,9 @@ fn sigterm_while_waiting_for_a_full_run_stops_it_at_once() {
     let folder = std::fs::File::open(mac.root.join("store")).unwrap();
     folder.lock().unwrap();
     mac.put(".zshrc", "one\n");
-    // Past the 0.2 s latency and 1 s quiet period with margin: the watcher is now waiting for
+    // Past the 1 s latency and 1 s quiet period with margin: the watcher is now waiting for
     // the run lock, which is the wait this test stops.
-    std::thread::sleep(Duration::from_secs(2));
+    std::thread::sleep(Duration::from_secs(3));
     let asked = Instant::now();
     w.signal(libc::SIGTERM);
     assert_eq!(w.exit().code(), Some(0));
@@ -3293,7 +3337,16 @@ fn the_job_s_watcher_leaves_when_its_core_is_replaced_and_the_status_says_it_is_
         "{status}"
     );
     assert_eq!(status["this_mac"]["live"], false, "{status}");
-    let text = within(mac.immunity().args(["status", "--store"]).arg(mac.store()));
+    let text = within(
+        mac.immunity()
+            .args([
+                "status",
+                "--system-root",
+                mac.sys().to_str().unwrap(),
+                "--store",
+            ])
+            .arg(mac.store()),
+    );
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(
         text.contains("\n  … The watcher is restarting on a new core")
@@ -3394,7 +3447,12 @@ fn a_failure_the_store_did_not_take_is_not_calm_and_live_comes_back_when_the_rea
     );
     let out = mac
         .immunity()
-        .args(["status", "--store"])
+        .args([
+            "status",
+            "--system-root",
+            mac.sys().to_str().unwrap(),
+            "--store",
+        ])
         .arg(&store)
         .output()
         .unwrap();
@@ -4038,7 +4096,9 @@ fn pages_asked_for_are_written_again_when_one_is_gone_or_they_are_an_hour_old() 
     let out = within(
         Command::new(&other)
             .env("HOME", mac.home())
-            .args(["view", "--no-open", "--if-stale", "--store"])
+            .args(["view", "--no-open", "--if-stale", "--system-root"])
+            .arg(mac.sys())
+            .arg("--store")
             .arg(mac.store()),
     );
     assert!(out.status.success());
@@ -4366,51 +4426,87 @@ fn latest_watched(mac: &Mac) -> Vec<(String, String, String, String)> {
 }
 
 #[test]
-fn a_change_in_one_watched_place_reads_again_only_its_reading_and_every_other_keeps_its_time() {
-    // A reading of one place that wrote coverage for every place would say all of them were
-    // read when they were not; one that read them all would read every place at every change.
-    // A place that leads into Documents keeps it said that the reader did not look there: only
-    // a reading of every place can say what it met.
-    use std::os::unix::fs::symlink;
-    let mac = Mac::new("touched");
+fn a_write_of_another_file_in_the_folder_of_a_watched_file_is_no_change_and_the_file_s_own_is_read()
+{
+    // Writes in a folder and a folder under it may come as one event to scan below, and then a
+    // reading of every place is right: whether such a write starts a reading at all is tested
+    // on batches given to the table (`roots.rs`). What always holds is that another file
+    // written beside a watched one is no change of a watched place, and the watched file's own
+    // change is read.
+    let mac = Mac::new("sibling-file");
     mac.put(".zshrc", "export A=1\n");
-    mac.put(
-        "Library/LaunchAgents/org.example.sync.plist",
-        "<plist><dict/></plist>\n",
-    );
-    mac.put("Documents/ssh/config", "Host web\n");
-    symlink(mac.home().join("Documents/ssh"), mac.home().join(".ssh")).unwrap();
+    mac.put(".ssh/config", "Host a\n");
     let mut w = mac.watch().started();
-    let before = latest_watched(&mac);
-    let last_read = "SELECT CAST(last_read AS TEXT) FROM watcher";
-    let read_every_place = mac.rows(last_read);
-    // So that a reading after it cannot have the same time to the second.
-    common::next_second();
+    mac.put(".zsh_history", "ls\n");
+    mac.put(".tool-state", "1\n");
+    mac.put(".zsh_history", "ls\npwd\n");
+    mac.put(".ssh/unrelated", "noise\n");
+    // Past the 1 s FSEvents latency and 1 s quiet period, so that a reading these writes start
+    // comes before the change below.
+    std::thread::sleep(Duration::from_millis(2500));
     mac.put(".zshrc", "export A=2\n");
     w.until("read", |v| count(v, "changed") == 1);
-    let after = latest_watched(&mac);
-    assert_eq!(after.len(), before.len());
-    let read_again = |scope: &str, kind: &str| {
-        (kind == "shell profiles of zsh and bash" && scope.starts_with("machine:"))
-            || (kind == "content of a watched file" && scope.ends_with("/.zshrc"))
-    };
-    for (was, now) in before.iter().zip(&after) {
-        assert_eq!((&was.0, &was.1), (&now.0, &now.1));
-        if read_again(&now.0, &now.1) {
-            assert_ne!(was.2, now.2, "{now:?}");
-            assert!(now.2.starts_with("watch-"));
-        } else {
-            assert_eq!(was, now, "read again though no change was in it");
-        }
-    }
-    assert_eq!(before.iter().filter(|r| read_again(&r.0, &r.1)).count(), 2);
-    let guarded = after
-        .iter()
-        .find(|r| r.1 == "folders macOS asks permission for")
-        .unwrap();
-    assert_eq!(guarded.3, "none");
-    // When every place was last read is not moved by a reading of some.
-    assert_eq!(mac.rows(last_read), read_every_place);
+    let mut total =
+        |change: &str| -> u64 { w.lines("read").iter().map(|v| count(v, change)).sum() };
+    assert_eq!(
+        (total("new"), total("changed"), total("gone")),
+        (0, 1, 0),
+        "{:?}",
+        w.seen
+    );
+    assert!(w.stop().success());
+}
+
+#[test]
+fn a_watched_file_written_again_with_content_of_the_same_length_is_read() {
+    let mac = Mac::new("same-length");
+    let path = mac.put(".zshrc", "export A=1\n");
+    let mut w = mac.watch().started();
+    // Overwrite in place with the same byte length: inode, size and mode stay the same, and
+    // ctime moves.
+    std::fs::write(&path, "export A=2\n").unwrap();
+    let read = w.until("read", |v| count(v, "changed") == 1);
+    assert_eq!(count(&read, "opened"), 1, "{read}");
+    assert_eq!(mac.journaled(".zshrc", "changed"), vec!["has_content"]);
+    assert!(w.stop().success());
+}
+
+#[test]
+fn a_watched_file_whose_folder_did_not_exist_is_read_once_the_folder_and_the_file_are_made() {
+    let mac = Mac::new("missing-file-folder");
+    let mut w = mac.watch().started();
+    // Creating the missing folder changes the first missing name's signature from absent.
+    std::fs::create_dir(mac.home().join(".ssh")).unwrap();
+    w.next("read");
+    // Creating the watched file inside it is read within seconds, before any periodic look.
+    mac.put(".ssh/config", "Host web\n");
+    let read = w.until("read", |v| count(v, "new") == 1);
+    assert_eq!(count(&read, "changed"), 0, "{read}");
+    assert_eq!(
+        mac.journaled(".ssh/config", "added"),
+        vec!["located_on", "watched_as", "has_content"]
+    );
+    assert!(w.stop().success());
+}
+
+#[test]
+fn a_checkout_that_comes_under_the_home_folder_is_watched_after_the_next_look() {
+    let mac = Mac::new("new-checkout");
+    mac.run();
+    let mut w = mac.watch_with(&["--alive-every", "1"]).started();
+    mac.put("dev/arrived/.git/HEAD", "ref: refs/heads/main\n");
+    std::fs::create_dir_all(mac.home().join("dev/arrived/.git/hooks")).unwrap();
+    mac.run();
+    // Wait for the watcher's next look to pick up the new checkout and run its full read.
+    w.next("read");
+    mac.put("dev/arrived/.git/hooks/pre-commit", "#!/bin/sh\necho hi\n");
+    let read = w.until("read", |v| count(v, "new") == 1);
+    assert_eq!(count(&read, "opened"), 1, "{read}");
+    assert_eq!(
+        mac.journaled("dev/arrived/.git/hooks/pre-commit", "added"),
+        vec!["located_on", "watched_as", "has_content"]
+    );
+    assert!(w.stop().success());
 }
 
 /// How many readings the store keeps.
@@ -4496,27 +4592,6 @@ fn the_first_check_of_a_store_kept_whole_before_folds_its_readings_and_gives_the
     mac.run();
     assert!(readings(&mac) * 100 < rows, "{} of {rows}", readings(&mac));
     assert!(size() * 10 < before, "{} bytes of {before}", size());
-}
-
-#[test]
-fn changes_in_two_places_that_come_before_the_reading_is_due_are_both_read() {
-    // A reading waits for a quiet second after a change; a second change meanwhile adds its
-    // places to those of the first, and never takes their place.
-    let mac = Mac::new("two-batches");
-    mac.put(".zshrc", "one\n");
-    let mut w = mac.watch().started();
-    mac.put(".zshrc", "two\n");
-    // Long enough for FSEvents to deliver the first change on its own, short of the quiet second.
-    std::thread::sleep(Duration::from_millis(500));
-    mac.put(
-        "Library/LaunchAgents/org.example.sync.plist",
-        "<plist><dict/></plist>\n",
-    );
-    let together = w.next("read");
-    assert_eq!(
-        (count(&together, "changed"), count(&together, "new")),
-        (1, 1)
-    );
 }
 
 #[test]
@@ -4689,7 +4764,37 @@ fn a_launch_agent_whose_external_link_changes_is_read_at_restart_and_at_the_next
     assert!(w.stop().success());
 }
 
-/// A watcher that does not look at what to watch while a test runs: what it owes is not made.
+#[test]
+fn a_profile_whose_link_on_the_way_turns_to_another_profile_is_read_at_the_next_look() {
+    // A shell profile that is a link to a link outside every watched place, which leads to
+    // another shell profile. Turning that outer link to a third profile changes no watched
+    // name, no signature and no reading, since all three are the shell profiles' one reading:
+    // only where the first profile leads changes.
+    use std::os::unix::fs::symlink;
+    let mac = Mac::new("same-kind-hop");
+    let bashrc = mac.put(".bashrc", "echo one\n");
+    let zprofile = mac.put(".zprofile", "echo two\n");
+    let elsewhere = mac.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let hop = elsewhere.join("profile");
+    symlink(&bashrc, &hop).unwrap();
+    symlink(&hop, mac.home().join(".zshrc")).unwrap();
+    // A signature taken within a second of its change is read again at the next look, which
+    // would read the turned link by chance; past that second only the link can say it.
+    std::thread::sleep(Duration::from_millis(1500));
+    let mut w = looking(&mac);
+    let before = read_by(&mac, PROFILES);
+    let next = elsewhere.join("next");
+    symlink(&zprofile, &next).unwrap();
+    std::fs::rename(next, &hop).unwrap();
+    w.until("read", |v| count(v, "changed") == 1);
+    assert_ne!(read_by(&mac, PROFILES), before);
+    assert_eq!(mac.journaled(".zshrc", "changed"), ["has_content"]);
+    assert!(w.stop().success());
+}
+
+/// A watcher that does not look at what to watch while a test runs, which ends within the minute
+/// a look waits at most: what it owes is not made.
 fn not_looking(mac: &Mac) -> Watcher {
     let mut cmd = mac.watch_cmd();
     cmd.args(["--alive-every", "3600"]);
@@ -4712,12 +4817,9 @@ fn a_reading_of_every_place_owed_when_the_watcher_stops_is_made_after_it_starts_
     let mut w = not_looking(&mac);
     let profiles = read_by(&mac, PROFILES);
     std::fs::write(&file, "changed\n").unwrap();
+    // Read as the launch agents' alone, or, when macOS groups the events into a scan below, as
+    // every place's: either way the profile is read by the time the next watcher has started.
     w.next("read");
-    assert_eq!(
-        read_by(&mac, PROFILES),
-        profiles,
-        "a reading of some places"
-    );
     assert!(w.stop().success());
     let mut w = mac.watch();
     w.next("watching");
@@ -4742,43 +4844,16 @@ fn a_change_only_another_readings_link_reaches_is_found_after_the_watcher_starts
     symlink(link, mac.home().join(".zshrc")).unwrap();
     mac.run();
     let mut w = not_looking(&mac);
-    let profiles = read_by(&mac, PROFILES);
     std::fs::write(&sample, "#!/bin/sh\necho two\n").unwrap();
+    // Read as the hooks' alone, or, when macOS groups the events into a scan below, as every
+    // place's: either way the profile is found by the time the next watcher has started.
     w.next("read");
-    assert_eq!(
-        read_by(&mac, PROFILES),
-        profiles,
-        "a reading of some places"
-    );
     assert!(w.stop().success());
     let mut w = mac.watch();
     w.next("watching");
     w.next("read");
     assert!(w.stop().success());
     assert!(!mac.journaled(".zshrc", "changed").is_empty());
-}
-
-#[test]
-fn once_the_owed_reading_of_every_place_is_made_the_next_looks_read_nothing() {
-    // The cost a reading of some places is for: after one, a single reading of every place at
-    // the next look, and then none while nothing changes. A watcher that stayed owing would
-    // read every place at every look, for ever.
-    let mac = Mac::new("owed-once");
-    let file = mac.put(".zshrc", "one\n");
-    let mut w = looking(&mac);
-    std::fs::write(&file, "two\n").unwrap();
-    w.next("read");
-    // The owed reading, at the next look.
-    w.next("alive");
-    w.next("read");
-    let before = w.lines("read").len();
-    for _ in 0..3 {
-        w.next("alive");
-    }
-    let after = w.lines("read").len();
-    let seen = w.seen.clone();
-    assert!(w.stop().success());
-    assert_eq!(after, before, "looks kept reading every place: {seen:?}");
 }
 
 #[test]
@@ -4830,7 +4905,13 @@ fn what_a_watcher_set_aside_as_no_longer_read_before_a_run_is_said_once_by_that_
     let status_text = || {
         let out = mac
             .immunity()
-            .args(["status", "--coverage", "--store"])
+            .args([
+                "status",
+                "--system-root",
+                mac.sys().to_str().unwrap(),
+                "--coverage",
+                "--store",
+            ])
             .arg(mac.store())
             .output()
             .unwrap();

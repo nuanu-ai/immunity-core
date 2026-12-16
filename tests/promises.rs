@@ -236,10 +236,17 @@ fn ok(cmd: &mut Command) -> String {
 
 /// Runs `immunity view` without opening a browser and returns the pages it wrote, joined.
 fn view(store: &Path) -> String {
+    view_at(store, Path::new(common::NO_SYSTEM_ROOT))
+}
+
+/// The same over the system root `root`.
+fn view_at(store: &Path, root: &Path) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
         .env_clear()
         .env("HOME", store.parent().unwrap())
-        .args(["view", "--no-open", "--store"])
+        .args(["view", "--no-open", "--system-root"])
+        .arg(root)
+        .arg("--store")
         .arg(store)
         .output()
         .unwrap();
@@ -540,7 +547,13 @@ fn view_does_not_change_or_create_the_store() {
     let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
         .env_clear()
         .env("HOME", &*dir.0)
-        .args(["view", "--no-open", "--store"])
+        .args([
+            "view",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--no-open",
+            "--store",
+        ])
         .arg(&missing)
         .output()
         .unwrap();
@@ -1377,7 +1390,8 @@ fn by_default_nothing_is_written_to_the_working_folder_and_the_store_is_in_the_u
     let brew = dir.input("brew.txt", SAMPLE);
     let immunity = |args: &[&str]| {
         let mut cmd = immunity_cmd(&home);
-        cmd.current_dir(&cwd).args(args);
+        cmd.current_dir(&cwd)
+            .args(common::rooted(args, Path::new(common::NO_SYSTEM_ROOT)));
         cmd
     };
     let run = || {
@@ -3546,7 +3560,7 @@ fn a_reason_from_a_source_is_printed_escaped() {
     let run = h.run(&h.dir.0.join("absent"), &tailscale);
     let report = common::journal_report(&h.store());
     let status = ok(immunity_cmd(&h.home)
-        .args(["status", "--store"])
+        .args(["status", "--system-root", common::NO_SYSTEM_ROOT, "--store"])
         .arg(h.store()));
 
     let escaped = "Need\\u{202e}Login";
@@ -3598,7 +3612,13 @@ fn each_tailscale_state_is_told_as_what_it_is_with_the_date_the_tailnet_was_last
     };
     let status = || -> serde_json::Value {
         let v: serde_json::Value = serde_json::from_str(&ok(immunity_cmd(&h.home)
-            .args(["status", "--json", "--store"])
+            .args([
+                "status",
+                "--system-root",
+                common::NO_SYSTEM_ROOT,
+                "--json",
+                "--store",
+            ])
             .arg(h.store())))
         .unwrap();
         v.clone()
@@ -3830,7 +3850,7 @@ fn text_from_the_mac_reaches_the_contracts_json_only_in_fields_named_for_it() {
     let (_dir, home, store) = canary_mac("canary-json");
     let contract = |args: &[&str]| -> serde_json::Value {
         let out = ok(immunity_cmd(&home)
-            .args(args)
+            .args(common::rooted(args, &home.join("no-system")))
             .args(["--json", "--store"])
             .arg(&store));
         serde_json::from_str(&out).unwrap()
@@ -3902,7 +3922,7 @@ fn text_from_the_mac_in_the_text_of_every_command_is_quoted_or_a_value_of_its_ow
     let no_system = home.join("no-system");
     let text = |args: &[&str]| -> String {
         let out = immunity_cmd(&home)
-            .args(args)
+            .args(common::rooted(args, &no_system))
             .arg("--store")
             .arg(&store)
             .output()
@@ -3984,7 +4004,13 @@ fn text_from_the_mac_on_every_page_stands_only_in_an_element_of_its_own_or_an_at
     // they are.
     let (_dir, home, store) = canary_mac("canary-view");
     let out = ok(immunity_cmd(&home)
-        .args(["view", "--no-open", "--store"])
+        .args([
+            "view",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--no-open",
+            "--store",
+        ])
         .arg(&store));
     let mut found = Vec::new();
     let mut marked = 0;
@@ -4085,7 +4111,13 @@ fn a_tool_read_before_and_not_found_now_is_lost_sight_of_and_never_told_as_not_i
         ["0"]
     );
     let v: serde_json::Value = serde_json::from_str(&ok(immunity_cmd(&h.home)
-        .args(["status", "--json", "--store"])
+        .args([
+            "status",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--json",
+            "--store",
+        ])
         .arg(h.store())))
     .unwrap();
     let items: Vec<&serde_json::Value> = v["not_covered"]
@@ -4136,10 +4168,21 @@ fn an_error_is_printed_escaped() {
     let dir = Dir::new("hidden-error");
     let errors = [
         immunity_cmd(&dir.0)
-            .args(["view", "--no\u{202E}pen"])
+            .args([
+                "view",
+                "--system-root",
+                common::NO_SYSTEM_ROOT,
+                "--no\u{202E}pen",
+            ])
             .output(),
         immunity_cmd(&dir.0)
-            .args(["view", "--no-open", "--store"])
+            .args([
+                "view",
+                "--system-root",
+                common::NO_SYSTEM_ROOT,
+                "--no-open",
+                "--store",
+            ])
             .arg(dir.0.join("a\u{202E}b").join("store.db"))
             .output(),
     ];
@@ -5388,7 +5431,13 @@ fn a_folder_macos_asks_permission_for_is_never_entered_through_a_link_and_what_w
     );
     assert_eq!(machines, ["machine:web"]);
     let status: serde_json::Value = serde_json::from_str(&ok(immunity_cmd(&a.home)
-        .args(["status", "--json", "--store"])
+        .args([
+            "status",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--json",
+            "--store",
+        ])
         .arg(&store)))
     .unwrap();
     assert!(
@@ -5572,7 +5621,13 @@ fn projects_kept_in_desktop_or_documents_are_said_not_looked_into_and_the_list_n
     assert!(projects.contains("dev/shop") && !projects.contains("notes-app"));
 
     let status: serde_json::Value = serde_json::from_str(&ok(immunity_cmd(&home)
-        .args(["status", "--json", "--store"])
+        .args([
+            "status",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--json",
+            "--store",
+        ])
         .arg(dir.store())))
     .unwrap();
     let items = status["not_covered"].as_array().unwrap();
@@ -5973,7 +6028,13 @@ fn a_watched_place_moved_into_documents_and_linked_back_is_not_looked_into_and_r
         ]
     );
     let status: serde_json::Value = serde_json::from_str(&ok(immunity_cmd(&home)
-        .args(["status", "--json", "--store"])
+        .args([
+            "status",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--json",
+            "--store",
+        ])
         .arg(&store)))
     .unwrap();
     let item = status["not_covered"]
@@ -7331,7 +7392,13 @@ fn what_a_server_said_takes_no_word_of_the_core_s_with_it_and_no_secret_or_mark_
         "{page}"
     );
     let status = ok(immunity_cmd(&h.home)
-        .args(["status", "--json", "--store"])
+        .args([
+            "status",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--json",
+            "--store",
+        ])
         .arg(h.store()));
     assert!(status.contains("Host key verification failed for ?t=\\\\cut{gitleaks:github-pat 40}"));
     for (name, out) in [
@@ -9137,7 +9204,7 @@ fn a_changed_watched_file_is_one_changed_event_and_new_changed_and_gone_files_ar
 
     // The page of this Mac shows each file with when it was first seen and when its content
     // changed, a link retargeted among them.
-    let page = view(&w.store());
+    let page = view_at(&w.store(), &w.sys);
     let (startup, shell) = (
         section(&page, "startup-items"),
         section(&page, "shell-startup-files"),
@@ -9237,8 +9304,8 @@ fn a_watched_folder_that_cannot_be_listed_retracts_nothing_and_reports_no_change
     );
     // Each place not read is named with why where a fault is said: on a fault line of the
     // status, which the run prints too, and among the faults of the full account.
-    let (_, text, _) = status_out(&w.store(), &[]);
-    let (_, whole, _) = status_out(&w.store(), &["--coverage"]);
+    let (_, text, _) = status_out_at(&w.store(), &w.sys, &[]);
+    let (_, whole, _) = status_out_at(&w.store(), &w.sys, &["--coverage"]);
     let faults = &whole[whole.find("\n  Faults\n").expect(&whole)..];
     for place in [
         "Library/LaunchAgents/com.example.a.plist",
@@ -9336,7 +9403,7 @@ fn a_watched_file_that_cannot_be_read_is_never_unchanged_and_never_gone() {
         ]
     );
     assert_eq!(
-        status_json(&w.store())["no_reader_for"]["items"],
+        status_json_at(&w.store(), &w.sys)["no_reader_for"]["items"],
         serde_json::json!([
             {"what": "watched file over the size cap", "what_text": null, "where_count": 1}
         ])
@@ -9356,7 +9423,9 @@ fn a_watched_file_that_cannot_be_read_is_never_unchanged_and_never_gone() {
         raw.contains("shell profile\t.bashrc\tnot read: over the size cap of 8 MiB\t\n"),
         "{raw}"
     );
-    assert!(section(&view(&w.store()), "coverage").contains("over the size cap of 8 MiB"));
+    assert!(
+        section(&view_at(&w.store(), &w.sys), "coverage").contains("over the size cap of 8 MiB")
+    );
 
     // Still not read: nothing is named as read for the first time.
     w.run();
@@ -9438,7 +9507,7 @@ fn nothing_but_a_regular_file_is_read_and_a_named_pipe_or_a_link_loop_never_hold
         ]
     );
     // The page of this Mac shows why a file's content was not read.
-    let page = view(&w.store());
+    let page = view_at(&w.store(), &w.sys);
     let startup = section(&page, "startup-items");
     let start = startup
         .find("~/Library/LaunchAgents/loop-a</bdi></td>")
@@ -9511,7 +9580,7 @@ fn a_checkout_that_is_gone_takes_its_hooks_with_it() {
     );
     // A checkout's hooks read in full, here with none to read, are not listed among what was not
     // read; those that could not be read are.
-    let page = view(&w.store());
+    let page = view_at(&w.store(), &w.sys);
     assert!(!section(&page, "coverage").contains("dev/plain"));
     assert!(section(&page, "coverage").contains("dev/tree"));
 
@@ -9717,7 +9786,7 @@ fn what_a_run_prints_for_a_person_is_told_from_the_status_it_left_with_every_fai
     let out = w.cmd().output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    let r = status_json(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
     let n = &r["needs_a_look"];
     assert_eq!(n["total"], 1, "{r}");
     let head = text.lines().next().unwrap();
@@ -9874,7 +9943,9 @@ fn a_second_run_on_unchanged_watched_places_reports_no_changes() {
         let link = if link == "NULL" { "" } else { link };
         assert!(line.ends_with(&format!("\t{link}")), "{line}");
     }
-    assert!(!section(&view(&w.store()), "coverage").contains("content of a watched file"));
+    assert!(
+        !section(&view_at(&w.store(), &w.sys), "coverage").contains("content of a watched file")
+    );
 }
 
 #[test]
@@ -9897,7 +9968,7 @@ fn content_of_a_watched_file_never_enters_the_store_the_raw_copy_the_report_or_t
 }
 
 fn assert_private_on_disk(w: &Watch, marker: &str) {
-    let pages = view(&w.store());
+    let pages = view_at(&w.store(), &w.sys);
     assert!(!pages.trim().is_empty() && !pages.contains(marker));
     let mut stack = vec![w.home().join("raw")];
     let mut saw_reading = false;
@@ -10127,7 +10198,7 @@ fn only_a_hook_counts_in_the_login_windows_preferences_and_its_script_is_kept_on
     w.run_without(&[marker, "example.sh"]);
     assert_eq!(w.content(id), content);
     assert!(needs_findings(&w.store()).is_empty());
-    let status = status_json(&w.store());
+    let status = status_json_at(&w.store(), &w.sys);
     assert_eq!(
         status["watched"]["since_last_reading"],
         serde_json::json!({"new": 0, "changed": 0, "gone": 0})
@@ -10336,8 +10407,14 @@ fn a_watched_place_that_could_not_be_read_still_counts_its_reader() {
 
 /// `immunity status` on this store, with these arguments, as its exit code, stdout and stderr.
 fn status_out(store: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    status_out_at(store, Path::new(common::NO_SYSTEM_ROOT), args)
+}
+
+/// The same over the system root `root`.
+fn status_out_at(store: &Path, root: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let out = immunity_cmd(store.parent().unwrap())
-        .arg("status")
+        .args(["status", "--system-root"])
+        .arg(root)
         .args(args)
         .arg("--store")
         .arg(store)
@@ -10353,7 +10430,12 @@ fn status_out(store: &Path, args: &[&str]) -> (Option<i32>, String, String) {
 /// The contract's `Status` that `immunity status --json` gives, which must answer. Every store a
 /// test reads this way is also held to the promise of `holds_on`.
 fn status_json(store: &Path) -> serde_json::Value {
-    let (code, stdout, stderr) = status_out(store, &["--json"]);
+    status_json_at(store, Path::new(common::NO_SYSTEM_ROOT))
+}
+
+/// The same over the system root `root`.
+fn status_json_at(store: &Path, root: &Path) -> serde_json::Value {
+    let (code, stdout, stderr) = status_out_at(store, root, &["--json"]);
     assert_eq!(code, Some(0), "{stderr}");
     let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(v["format"], 1);
@@ -10595,7 +10677,7 @@ fn the_report_line_and_status_json_say_the_same_numbers_and_run_json_is_that_ans
     let report = common::journal_report(&w.store());
     let line = report.lines().next().unwrap();
     assert_agrees(line, &w.store());
-    let r = status_json(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
     assert_eq!(
         r["watched"]["since_last_reading"],
         serde_json::json!({"new": 2, "changed": 2, "gone": 1}),
@@ -10616,7 +10698,7 @@ fn the_report_line_and_status_json_say_the_same_numbers_and_run_json_is_that_ans
     let mut ran: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(ran["format"], 1);
     assert!(ran.get("ok").is_none(), "{ran}");
-    let mut after = status_json(&w.store());
+    let mut after = status_json_at(&w.store(), &w.sys);
     for v in [&mut ran, &mut after] {
         let generated_at = v.as_object_mut().unwrap().remove("answered_at").unwrap();
         // Each answer ends its event histograms at its own generation time.
@@ -10821,7 +10903,14 @@ fn a_read_only_command_answers_after_a_writer_was_killed_inside_a_transaction_wi
 
     // Named as `--store store.db` from its own folder: a path with no folder in it.
     let out = immunity_cmd(w.home())
-        .args(["status", "--json", "--store", "store.db"])
+        .args([
+            "status",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--json",
+            "--store",
+            "store.db",
+        ])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -10864,7 +10953,13 @@ fn a_read_only_command_in_a_folder_it_cannot_write_answers_after_a_writer_was_ki
     let out = Command::new("/usr/bin/sandbox-exec")
         .args(["-p", "(version 1) (allow default) (deny file-write*)"])
         .arg(env!("CARGO_BIN_EXE_immunity"))
-        .args(["status", "--json", "--store"])
+        .args([
+            "status",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--json",
+            "--store",
+        ])
         .arg(&store)
         .env("HOME", w.home())
         .output()
@@ -11016,7 +11111,7 @@ fn status_answers_while_a_run_is_in_progress_and_never_makes_it_fail() {
     });
     ok(&mut run(&quick));
     release.join().unwrap();
-    let finished = status_json(&w.store())["last_run"]["id"].clone();
+    let finished = status_json_at(&w.store(), &w.sys)["last_run"]["id"].clone();
 
     // Every formula changes, so the run's transaction outgrows the page cache.
     put(w.home(), "many.json", &many_formulae(6000, "2.0"));
@@ -11079,7 +11174,7 @@ fn status_answers_while_a_run_is_in_progress_and_never_makes_it_fail() {
         assert_eq!(r["last_finished_run"]["check"]["id"], finished);
         assert_eq!(r["estate"]["components"], 6000);
     }
-    let after = status_json(&w.store());
+    let after = status_json_at(&w.store(), &w.sys);
     assert_eq!(after["running"], false);
     assert!(after["last_run"]["finished_at"].is_i64(), "{after}");
     // The journal keeps when the run finished, not only when it started.
@@ -11107,11 +11202,11 @@ fn status_answers_while_a_run_is_in_progress_and_never_makes_it_fail() {
             [],
         )
         .unwrap();
-    let died = status_json(&w.store());
+    let died = status_json_at(&w.store(), &w.sys);
     assert_eq!(died["running"], false);
     assert!(died["last_run"]["finished_at"].is_null(), "{died}");
     assert_ne!(died["last_finished_run"]["check"]["id"], "died");
-    let (_, text, _) = status_out(&w.store(), &[]);
+    let (_, text, _) = status_out_at(&w.store(), &w.sys, &[]);
     assert!(
         text.contains(
             "\n  ! The check started 1970-01-01 00:00 UTC did not finish   immunity run\n"
@@ -11119,7 +11214,7 @@ fn status_answers_while_a_run_is_in_progress_and_never_makes_it_fail() {
         "{text}"
     );
     // What is counted is said to come from the run that finished.
-    let (_, text, _) = status_out(&w.store(), &["--coverage"]);
+    let (_, text, _) = status_out_at(&w.store(), &w.sys, &["--coverage"]);
     assert!(text.contains("has not finished: it stopped"), "{text}");
     assert!(
         text.lines().any(
@@ -11135,7 +11230,7 @@ fn a_status_whose_last_check_is_old_is_not_fresh_says_why_and_is_never_calm() {
     // holds is old, however quiet. The core says so; the app only reads it.
     let w = Watch::new("json-stale");
     w.run();
-    let r = status_json(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
     assert_eq!(
         (&r["this_mac"]["fresh"], &r["this_mac"]["stale_reason"]),
         (&true.into(), &serde_json::Value::Null),
@@ -11146,14 +11241,14 @@ fn a_status_whose_last_check_is_old_is_not_fresh_says_why_and_is_never_calm() {
         &w.store(),
         "UPDATE journal SET at = at - 3 * 3600 WHERE entry IN ('run_started', 'run_finished')",
     );
-    let r = status_json(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
     assert_eq!(r["this_mac"]["fresh"], false, "{r:#}");
     let why = r["this_mac"]["stale_reason"].as_str().unwrap();
     assert!(
         why.contains("more than 2 hours before this answer"),
         "{why}"
     );
-    let (_, text, _) = status_out(&w.store(), &[]);
+    let (_, text, _) = status_out_at(&w.store(), &w.sys, &[]);
     // Since when, and why under it: here no watcher runs, so changes wait for a check.
     assert!(
         text.starts_with("? Not checked since ")
@@ -11170,7 +11265,7 @@ fn a_status_whose_last_check_is_old_is_not_fresh_says_why_and_is_never_calm() {
         "UPDATE journal SET at = at + 3 * 3600 + 86400
          WHERE entry IN ('run_started', 'run_finished')",
     );
-    let r = status_json(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
     assert_eq!(r["this_mac"]["fresh"], false, "{r:#}");
     let why = r["this_mac"]["stale_reason"].as_str().unwrap();
     assert!(why.contains("ahead of this Mac's clock"), "{why}");
@@ -11186,7 +11281,7 @@ fn unknown_is_never_given_as_zero_or_full() {
     // Promise 4: what the program could not compute is left out with its reason, never a
     // zero or a "full", and a reading that failed is told from one with nothing to read.
     let w = Watch::new("json-unknown");
-    let none = status_json(&w.store());
+    let none = status_json_at(&w.store(), &w.sys);
     assert_eq!(none["store"]["exists"], false);
     assert_eq!(none["running"], false);
     for section in [
@@ -11244,7 +11339,7 @@ fn unknown_is_never_given_as_zero_or_full() {
     let fail_brew = w.home().join("no-brew-answer");
     let mut cmd = w.cmd();
     ok(cmd.arg("--brew-input").arg(&fail_brew));
-    let r = status_json(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
     let t = &r["threats"];
     assert_eq!(t["outcome"], "failed");
     assert!(t["entries"].is_null() && t["read_at"].is_null(), "{t}");
@@ -11354,7 +11449,7 @@ fn unknown_is_never_given_as_zero_or_full() {
              DELETE FROM feed_reading;",
         )
         .unwrap();
-    let r = status_json(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
     assert!(r["watched"].is_null());
     assert_eq!(r["threats"]["outcome"], "never_read");
     assert!(r["threats"]["entries"].is_null());
@@ -11680,12 +11775,12 @@ fn an_incomplete_reading_without_a_cause_is_read_as_failed_everywhere_the_status
         ["failed", "no_reader", "not_given"].map(|k| c[k].as_i64().unwrap())
     };
     // Not given: this Mac's program starts, the event level not being installed here.
-    assert_eq!(classes(&status_json(&w.store())), [0, 1, 1]);
+    assert_eq!(classes(&status_json_at(&w.store(), &w.sys)), [0, 1, 1]);
 
     let conn = Connection::open(w.store()).unwrap();
     conn.execute_batch("UPDATE coverage SET cause = NULL")
         .unwrap();
-    let r = status_json(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
     assert_eq!(classes(&r), [2, 0, 0]);
     // The same where the status sorts them: failed readings of whole sources, faults, which
     // hold this Mac in part until the next run reads them again and says why.
@@ -11737,7 +11832,7 @@ fn text_from_a_source_is_only_in_text_fields_shown_escaped_and_whole() {
         assert!(!text.contains(['\u{1b}', '\u{7}', '\u{202e}']), "{text:?}");
     }
 
-    let (code, stdout, _) = status_out(&w.store(), &["--json"]);
+    let (code, stdout, _) = status_out_at(&w.store(), &w.sys, &["--json"]);
     assert_eq!(code, Some(0));
     for raw in ['\u{1b}', '\u{7}', '\u{202e}'] {
         assert!(!stdout.contains(raw), "{raw:?} reached the output raw");
@@ -11771,7 +11866,7 @@ fn text_from_a_source_is_only_in_text_fields_shown_escaped_and_whole() {
         "{examples}"
     );
     // The person's summary shows it escaped too.
-    let (_, text, _) = status_out(&w.store(), &[]);
+    let (_, text, _) = status_out_at(&w.store(), &w.sys, &[]);
     assert!(
         !text.contains('\u{1b}') && !text.contains('\u{7}'),
         "{text}"
@@ -11827,7 +11922,7 @@ fn lists_are_capped_with_their_totals_and_names_and_times_are_stable() {
             .unwrap();
         }
     }
-    let (_, stdout, _) = status_out(&w.store(), &["--json"]);
+    let (_, stdout, _) = status_out_at(&w.store(), &w.sys, &["--json"]);
     // An agent reads the status whole, so it stays bounded whatever the store holds. The bound
     // is the capped lists plus the fixed sections, with room: it was 64 KiB until the event
     // level and the published rules got sections of their own, and 80 KiB until the places not
@@ -12011,7 +12106,10 @@ fn finding_json(store: &Path, id: &str) -> serde_json::Value {
 /// `immunity <command> <args> --json`, a command of the contract, which must answer.
 fn contract_json(store: &Path, command: &str, args: &[&str]) -> serde_json::Value {
     let out = immunity_cmd(store.parent().unwrap())
-        .arg(command)
+        .args(common::rooted(
+            &[command],
+            Path::new(common::NO_SYSTEM_ROOT),
+        ))
         .args(args)
         .arg("--json")
         .arg("--store")
@@ -12032,7 +12130,13 @@ fn contract_json(store: &Path, command: &str, args: &[&str]) -> serde_json::Valu
 /// is not covered, with its words.
 fn catalogue(store: &Path) -> serde_json::Value {
     let out = immunity_cmd(store.parent().unwrap())
-        .args(["rules", "--json", "--store"])
+        .args([
+            "rules",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--json",
+            "--store",
+        ])
         .arg(store)
         .output()
         .unwrap();
@@ -12708,7 +12812,10 @@ fn sample_findings(s: &Sample, change: fn(&Watch), tag: &str) -> (usize, usize) 
     let open = open_findings(&w.store(), &[]);
     let n = (open.iter().filter(|f| f.1 == s.rule).count(), open.len());
     // Each item the app is given says whether it is urgent, as its levels say.
-    for item in looks(&status_json(&w.store())).as_array().unwrap() {
+    for item in looks(&status_json_at(&w.store(), &w.sys))
+        .as_array()
+        .unwrap()
+    {
         let bad = ["high", "critical"].contains(&item["severity"].as_str().unwrap());
         let sure = ["medium", "high"].contains(&item["confidence"].as_str().unwrap_or(""));
         assert_eq!(item["urgent"], bad && sure, "{item}");
@@ -12951,7 +13058,7 @@ fn a_change_in_a_watched_place_stays_open_through_quiet_runs_and_is_the_number_t
     common::step_back(&w.store(), 10);
     put(w.home(), ".zshrc", "export EDITOR=nano\n");
     w.run();
-    let order: Vec<String> = looks(&status_json(&w.store()))
+    let order: Vec<String> = looks(&status_json_at(&w.store(), &w.sys))
         .as_array()
         .unwrap()
         .iter()
@@ -12985,7 +13092,7 @@ fn a_change_in_a_watched_place_stays_open_through_quiet_runs_and_is_the_number_t
                      1, 'open', 1, 'r', 1, 'r')",
         )
         .unwrap();
-    let r = status_json(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
     let looked = looks(&r);
     let remote = looked
         .as_array()
@@ -13025,13 +13132,13 @@ fn an_urgent_finding_is_never_cut_from_what_needs_a_look_while_one_that_is_not_i
     // their count says so.
     let w = Watch::new("urgent-cut");
     w.run();
-    let before = status_json(&w.store())["needs_a_look"]["total"]
+    let before = status_json_at(&w.store(), &w.sys)["needs_a_look"]["total"]
         .as_u64()
         .unwrap();
     // integrity.app-signer: high and low, not urgent. integrity.app-seal: high and medium, urgent.
     put_findings(&w.store(), "integrity.app-seal", 0, 1, 1);
     put_findings(&w.store(), "integrity.app-signer", 1, 50, 2_000_000_000);
-    let r = status_json(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
     let n = &r["needs_a_look"];
     assert_eq!(n["total"], before + 51, "{n:#}");
     assert_eq!(n["urgent_total"], 1, "{n:#}");
@@ -13064,7 +13171,7 @@ fn an_urgent_finding_is_never_cut_from_what_needs_a_look_while_one_that_is_not_i
     );
     assert!(listed.len() < 51, "{n:#}");
     // The text counts the urgent one in its headline and gives its rule first, marked urgent.
-    let (_, text, _) = status_out(&w.store(), &[]);
+    let (_, text, _) = status_out_at(&w.store(), &w.sys, &[]);
     assert!(
         text.starts_with(&format!("● {} things need a look · 1 urgent", before + 51)),
         "{text}"
@@ -13085,7 +13192,7 @@ fn an_urgent_finding_is_never_cut_from_what_needs_a_look_while_one_that_is_not_i
     // More urgent findings than the list holds: only urgent ones are listed, and the count of
     // them is more than the list, so a reader knows some are not listed.
     put_findings(&w.store(), "integrity.app-seal", 100, 51, 1_000);
-    let r = status_json(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
     let n = &r["needs_a_look"];
     assert_eq!(n["urgent_total"], 52, "{n:#}");
     let listed = looks(&r);
@@ -13096,10 +13203,10 @@ fn an_urgent_finding_is_never_cut_from_what_needs_a_look_while_one_that_is_not_i
         "{n:#}"
     );
     // The page shows a hundred, urgent first, and says how many urgent ones it left out.
-    let pages = view(&w.store());
+    let pages = view_at(&w.store(), &w.sys);
     assert!(pages.contains(" more, the mildest; "), "the mildest");
     put_findings(&w.store(), "integrity.app-seal", 200, 50, 1_000);
-    let pages = view(&w.store());
+    let pages = view_at(&w.store(), &w.sys);
     assert!(pages.contains(" more, 2 of them urgent; "), "two urgent");
 }
 
@@ -13559,7 +13666,7 @@ fn a_secret_in_why_a_reading_failed_is_cut_wherever_the_status_gives_the_reason(
     let fail_brew = w.home().join(token).join("brew-answer");
     let mut cmd = w.cmd();
     ok(cmd.arg("--brew-input").arg(&fail_brew));
-    let r = status_json(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
     let failed = r["not_covered"]
         .as_array()
         .unwrap()
@@ -13581,10 +13688,10 @@ fn a_secret_in_why_a_reading_failed_is_cut_wherever_the_status_gives_the_reason(
             "{said}"
         );
     }
-    let (_, printed, _) = status_out(&w.store(), &[]);
+    let (_, printed, _) = status_out_at(&w.store(), &w.sys, &[]);
     assert!(!printed.contains(token), "{printed}");
     // The page says it among what could not be read on this Mac, next to the name, cut.
-    let page = view(&w.store());
+    let page = view_at(&w.store(), &w.sys);
     let not_read = section(&page, "not-read");
     assert!(
         not_read.contains("<li><bdi class=\"src\">mac</bdi>: <bdi class=\"src\">cannot read ")
@@ -13679,7 +13786,7 @@ fn an_answer_is_the_owners_and_a_wrong_id_says_how_to_find_the_right_one() {
     // listing.
     let note = "Answer a finding only after the owner has agreed in this conversation, having been told what it is and what the options are. Pass --via agent and the reason the owner agreed to. The app shows every answer given this way.";
     assert_eq!(findings_json(&w.store(), &[])["answers_note"], note);
-    assert_eq!(status_json(&w.store())["answers_note"], note);
+    assert_eq!(status_json_at(&w.store(), &w.sys)["answers_note"], note);
     let usage = immunity_cmd(w.home())
         .args(["help", "finding"])
         .output()
@@ -13883,7 +13990,7 @@ fn nothing_is_quieted_silently() {
     ];
     want.sort();
     assert_eq!(items, want);
-    let r = status_json(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
     assert_eq!(r["needs_a_look"]["total"], 0);
     let item = r["answered_outside_app"]["items"]
         .as_array()
@@ -13896,7 +14003,7 @@ fn nothing_is_quieted_silently() {
     assert_eq!(item["answer"]["until_at"], serde_json::Value::Null);
     assert!(item["title"].as_str().unwrap().starts_with("An SSH file"));
     // The page lists every answer in force, whoever gave it.
-    let page = view(&w.store());
+    let page = view_at(&w.store(), &w.sys);
     for (id, by) in [
         (&profile, "in the app"),
         (&ssh, "through your agent"),
@@ -13951,7 +14058,7 @@ fn an_answer_whose_giver_this_build_does_not_know_is_not_shown_as_given_outside_
     assert_eq!(f["answer"]["via"], "unknown");
     let (_, text, _) = finding_out(&w.store(), &[&profile]);
     assert!(text.contains(", how it came is not recorded\n"), "{text}");
-    let page = view(&w.store());
+    let page = view_at(&w.store(), &w.sys);
     let row = answered_row(&page, &profile);
     assert!(row.contains(" how it came is not recorded</span>"), "{row}");
     // A run leaves the word as it is, and the answer stays unknown.
@@ -13969,7 +14076,7 @@ fn taking_an_answer_back_restores_the_finding_as_it_was() {
     w.run();
     tasks(&w, "folderOpen");
     w.run();
-    let status = status_json(&w.store());
+    let status = status_json_at(&w.store(), &w.sys);
     let item = looks(&status)[0].clone();
     assert_eq!(item["rule"], "autorun.folder-open");
     assert_eq!(item["urgent"], true);
@@ -13991,7 +14098,7 @@ fn taking_an_answer_back_restores_the_finding_as_it_was() {
     assert!(needs_findings(&w.store()).is_empty());
     let (code, stdout, _) = finding_out(&w.store(), &[id, "reopen", "--json"]);
     assert_eq!(code, Some(0), "{stdout}");
-    let back = looks(&status_json(&w.store()))[0].clone();
+    let back = looks(&status_json_at(&w.store(), &w.sys))[0].clone();
     assert_eq!(back["id"], id);
     assert_eq!(back["state"], "open");
     assert_eq!(back["urgent"], true);
@@ -14040,11 +14147,11 @@ fn what_needs_a_look_is_listed_up_to_fifty_with_its_total() {
     assert!(
         common::journal_report(&w.store()).contains(" 51 things need a look, 51 new in this run.")
     );
-    let r = status_json(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
     assert_eq!(looks(&r).as_array().unwrap().len(), 50);
     assert_eq!(r["needs_a_look"]["total"], 51);
     // A person reads the total and how many are urgent, the findings counted by rule.
-    let (_, printed, _) = status_out(&w.store(), &[]);
+    let (_, printed, _) = status_out_at(&w.store(), &w.sys, &[]);
     assert!(
         printed.starts_with("● 51 things need a look   ")
             && printed
@@ -14061,10 +14168,17 @@ fn what_needs_a_look_is_listed_up_to_fifty_with_its_total() {
 
 /// The pages `immunity view --no-open` wrote, as path and content, the summary first.
 fn view_pages(store: &Path) -> Vec<(PathBuf, String)> {
+    view_pages_at(store, Path::new(common::NO_SYSTEM_ROOT))
+}
+
+/// The same over the system root `root`.
+fn view_pages_at(store: &Path, root: &Path) -> Vec<(PathBuf, String)> {
     let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
         .env_clear()
         .env("HOME", store.parent().unwrap())
-        .args(["view", "--no-open", "--store"])
+        .args(["view", "--no-open", "--system-root"])
+        .arg(root)
+        .arg("--store")
         .arg(store)
         .output()
         .unwrap();
@@ -14091,7 +14205,13 @@ fn the_summary_shows_times_in_the_macs_time_zone_with_the_time_in_utc_as_its_too
             .env_clear()
             .env("HOME", w.home())
             .env("TZ", zone)
-            .args(["view", "--no-open", "--store"])
+            .args([
+                "view",
+                "--system-root",
+                common::NO_SYSTEM_ROOT,
+                "--no-open",
+                "--store",
+            ])
             .arg(w.store())
             .output()
             .unwrap();
@@ -14136,8 +14256,8 @@ fn the_summary_page_says_what_status_says_with_each_item_in_full_and_no_markup_f
         "<plist><dict/></plist>\n",
     );
     w.run();
-    let r = status_json(&w.store());
-    let pages = view_pages(&w.store());
+    let r = status_json_at(&w.store(), &w.sys);
+    let pages = view_pages_at(&w.store(), &w.sys);
     let (path, page) = &pages[0];
     assert_eq!(path.file_name().unwrap(), "view.html");
     assert!(page.contains("<h1>1 to look at</h1>"), "{page}");
@@ -14289,7 +14409,7 @@ fn the_summary_page_says_what_status_says_with_each_item_in_full_and_no_markup_f
         "<plist>2</plist>\n",
     );
     w.run();
-    let pages = view_pages(&w.store());
+    let pages = view_pages_at(&w.store(), &w.sys);
     assert!(pages[0].1.contains("<span>First seen <time datetime=\""));
     // The startup item's own row says when it last changed.
     let this_mac = &pages
@@ -14311,7 +14431,7 @@ fn the_summary_page_says_what_status_says_with_each_item_in_full_and_no_markup_f
         &w.store(),
         &[&finding, "expected", "--reason", "my <b>own</b> agent"],
     );
-    let page = &view_pages(&w.store())[0].1;
+    let page = &view_pages_at(&w.store(), &w.sys)[0].1;
     assert!(page.contains("<h1>No finding is open in what was read</h1>"));
     assert!(
         page.contains(
@@ -14474,7 +14594,7 @@ fn each_link_on_the_summary_shows_what_its_label_says_first_thing_on_arrival() {
         "{\"name\": \"left-pad\", \"version\": \"1.3.0\"}\n",
     );
     w.run();
-    let pages = view_pages(&w.store());
+    let pages = view_pages_at(&w.store(), &w.sys);
     let (main, page) = &pages[0];
     let folder = main.parent().unwrap();
     assert!(page.contains(" id=\"not-read\""), "{page}");
@@ -14594,7 +14714,7 @@ fn each_link_on_the_summary_shows_what_its_label_says_first_thing_on_arrival() {
         reached.push(technical.parent().unwrap().join(href));
     }
     // A section's own page is reached from outside: the status names it for the app.
-    for s in status_json(&w.store())["store"]["view_sections"]
+    for s in status_json_at(&w.store(), &w.sys)["store"]["view_sections"]
         .as_array()
         .unwrap()
     {
@@ -14625,16 +14745,22 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     );
     let w = Watch::new("rules-and-happens");
     w.run();
-    let r = status_json(&w.store())["rules"].clone();
+    let r = status_json_at(&w.store(), &w.sys)["rules"].clone();
     assert_eq!(r["watching"], false, "{r}");
     let out = immunity_cmd(w.home())
-        .args(["rules", "--json", "--store"])
+        .args([
+            "rules",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--json",
+            "--store",
+        ])
         .arg(w.store())
         .output()
         .unwrap();
     let rules: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let rules = &rules;
-    let pages = view_pages(&w.store());
+    let pages = view_pages_at(&w.store(), &w.sys);
     let page = &pages
         .iter()
         .find(|(p, _)| p.ends_with("view/rules.html"))
@@ -14700,11 +14826,13 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     // The event level runs, installed before file events were collected, with 4 program starts:
     // one high match (dd), two medium matches (sw_vers), and one quiet start (git). Rules that
     // read a parent or file events are named as not watching with why, and the matched rules say so.
-    put(
-        &w.sys,
-        "Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist",
-        "<plist><dict/></plist>",
-    );
+    for list in ["eslogger", "event-filter"] {
+        put(
+            &w.sys,
+            &format!("Library/LaunchDaemons/ai.nuanu.immunity.core.{list}.plist"),
+            "<plist><dict/></plist>",
+        );
+    }
     let exec = |seq: u32, image: &str, args: &str| {
         format!(
             r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"2026-10-04T00:00:02.000002Z","process":{{"executable":{{"path":"/bin/sh"}}}},"event":{{"exec":{{"args":{args},"cwd":{{"path":"/tmp"}},"target":{{"executable":{{"path":"{image}"}},"audit_token":{{"pid":402,"euid":501}},"ppid":401,"signing_id":"com.apple.example","team_id":null,"is_platform_binary":true}}}}}}}}"#
@@ -14723,7 +14851,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         .join("Library/Application Support/ai.nuanu.immunity.core/event-level/log");
     put(&log_dir, "exec-20261004T00.jsonl", &format!("{log}\n"));
     w.run();
-    let status = status_json(&w.store());
+    let status = status_json_at(&w.store(), &w.sys);
     let r = &status["rules"];
     let e = &status["event_level"];
     // Beside the rules for files, the rules that read a program start's parent, or key a
@@ -14798,7 +14926,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         "/bin/dd"
     );
 
-    let pages = view_pages(&w.store());
+    let pages = view_pages_at(&w.store(), &w.sys);
     let page = &pages
         .iter()
         .find(|(p, _)| p.ends_with("view/rules.html"))
@@ -14916,7 +15044,7 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         &format!("{log}\n{again}\n"),
     );
     w.run();
-    let pages = view_pages(&w.store());
+    let pages = view_pages_at(&w.store(), &w.sys);
     let second = section(&pages[0].1, "as-it-happens").to_string();
     let top = section(&pages[0].1, "this-mac").to_string();
     assert!(
@@ -14945,14 +15073,14 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
         &format!("{log}\n{again}\n{kept}\n{created}\n"),
     );
     w.run();
-    let r = status_json(&w.store())["rules"].clone();
+    let r = status_json_at(&w.store(), &w.sys)["rules"].clone();
     assert_eq!(
         (&r["watching_rules"], &r["file_events_collected"]),
         (&r["evaluated"], &serde_json::json!(true)),
         "{r}"
     );
     assert_eq!(r["not_watching"], serde_json::json!([]));
-    let pages = view_pages(&w.store());
+    let pages = view_pages_at(&w.store(), &w.sys);
     let page = &pages
         .iter()
         .find(|(p, _)| p.ends_with("view/rules.html"))
@@ -14985,7 +15113,7 @@ fn on_a_mac_where_nothing_was_found_and_no_watcher_ran_every_rule_is_on_the_page
     // sample is there; the summary says "none here" of it, among the kinds folded into one line.
     let w = Watch::new("view-rules-empty");
     w.run();
-    let pages = view_pages(&w.store());
+    let pages = view_pages_at(&w.store(), &w.sys);
     let this_mac = page_named(&pages, "this-mac.html");
     let rules = catalogue(&w.store());
     let rules = rules["rules"].as_array().unwrap();
@@ -15020,7 +15148,7 @@ fn on_a_mac_where_nothing_was_found_and_no_watcher_ran_every_rule_is_on_the_page
     let pages = {
         let _lock = common::Mode::set(&agents, 0o000);
         w.run();
-        view_pages(&w.store())
+        view_pages_at(&w.store(), &w.sys)
     };
     let told = section(&pages[0].1, "watched-here");
     let folded_after = folded(told);
@@ -15065,8 +15193,8 @@ fn a_section_of_the_summary_can_be_opened_from_outside_as_a_file() {
     // summary that was written, at an anchor that is there.
     let w = Watch::new("view-sections");
     w.run();
-    let sections = status_json(&w.store())["store"]["view_sections"].clone();
-    let pages = view_pages(&w.store());
+    let sections = status_json_at(&w.store(), &w.sys)["store"]["view_sections"].clone();
+    let pages = view_pages_at(&w.store(), &w.sys);
     let (main, summary) = &pages[0];
     let named: Vec<&str> = sections
         .as_array()
@@ -15140,7 +15268,7 @@ fn the_summary_page_stays_small_on_a_large_store() {
         );
     }
     run();
-    let pages = view_pages(&w.store());
+    let pages = view_pages_at(&w.store(), &w.sys);
     let sizes: Vec<(String, usize)> = pages
         .iter()
         .map(|(p, html)| {
@@ -15154,7 +15282,7 @@ fn the_summary_page_stays_small_on_a_large_store() {
     // such a row can be. Half of that tells a page that holds them from one that does not.
     assert!(sizes[0].1 < 20_000 * 50 / 2, "{sizes:?}");
     let page = &pages[0].1;
-    let components = status_json(&w.store())["estate"]["components"]
+    let components = status_json_at(&w.store(), &w.sys)["estate"]["components"]
         .as_i64()
         .unwrap();
     assert!(components >= 20_000);
@@ -15178,8 +15306,14 @@ fn status_reports_the_same_limits_when_it_cannot_start_a_program_to_ask_for_the_
     use std::os::unix::process::CommandExt;
     let dir = common::Scratch::new("macos-version");
     let mut cmd = immunity_cmd(&dir);
-    cmd.args(["status", "--json", "--store"])
-        .arg(dir.join("store.db"));
+    cmd.args([
+        "status",
+        "--system-root",
+        common::NO_SYSTEM_ROOT,
+        "--json",
+        "--store",
+    ])
+    .arg(dir.join("store.db"));
     let normal: serde_json::Value = serde_json::from_str(&ok(&mut cmd)).unwrap();
     let expected = normal["cannot_judge"].as_array().unwrap();
     assert!(!expected.is_empty());
@@ -15230,6 +15364,11 @@ fn a_full_check_does_not_hold_the_store_while_reading_homebrew_and_holds_it_once
         .join("Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist");
     std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
     std::fs::write(&plist, "<plist/>").unwrap();
+    std::fs::write(
+        plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        "<plist/>",
+    )
+    .unwrap();
     std::fs::write(
         events_dir.join("collects"),
         r#"["/usr/bin/eslogger","exec","create","rename"]"#,
@@ -15342,7 +15481,7 @@ fn a_full_check_does_not_hold_the_store_while_reading_homebrew_and_holds_it_once
     assert_eq!(sample_msg["at"], 1_800_000_000, "{sample_msg}");
 
     // 2. `immunity status --json` shows the check in progress at `packages`, store not held.
-    let during_status = status_json(&w.store());
+    let during_status = status_json_at(&w.store(), &w.sys);
     assert_eq!(during_status["running"], true, "{during_status}");
     assert_eq!(during_status["check_stage"], "packages", "{during_status}");
     assert_eq!(
@@ -15389,7 +15528,7 @@ fn a_full_check_does_not_hold_the_store_while_reading_homebrew_and_holds_it_once
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let after = status_json(&w.store());
+    let after = status_json_at(&w.store(), &w.sys);
     assert_eq!(after["running"], false, "{after}");
     assert!(after["last_run"]["finished_at"].is_i64(), "{after}");
     // What `immunity sample` wrote while `brew` was gated is still in the store.
@@ -15469,7 +15608,7 @@ fn a_full_check_does_not_hold_the_store_while_reading_homebrew_and_holds_it_once
         waited += 1;
     }
 
-    let held_status = status_json(&w.store());
+    let held_status = status_json_at(&w.store(), &w.sys);
     assert_eq!(held_status["running"], true, "{held_status}");
     assert_eq!(
         held_status["event_level"]["evaluator_state"], "behind",
@@ -15515,7 +15654,7 @@ fn a_check_killed_while_reading_homebrew_leaves_the_store_as_it_was() {
         .arg("--system-root")
         .arg(&w.sys));
 
-    let before = status_json(&w.store());
+    let before = status_json_at(&w.store(), &w.sys);
     let finished_id = before["last_finished_run"]["check"]["id"].clone();
     let snap = |sql: &str| rows(&w.store(), sql);
     let assertions_before = snap(
@@ -15559,7 +15698,7 @@ fn a_check_killed_while_reading_homebrew_leaves_the_store_as_it_was() {
     let _ = std::fs::write(gate.join("go"), "");
     child.wait().unwrap();
 
-    let after = status_json(&w.store());
+    let after = status_json_at(&w.store(), &w.sys);
     assert_eq!(after["running"], false, "{after}");
     assert!(after["last_run"]["finished_at"].is_null(), "{after}");
     assert_eq!(after["last_run"]["stopped_in"], "packages", "{after}");
@@ -15896,7 +16035,7 @@ fn a_check_whose_start_is_older_than_fresh_for_at_commit_is_not_fresh() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let status = status_json(&w.store());
+    let status = status_json_at(&w.store(), &w.sys);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
