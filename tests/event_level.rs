@@ -7798,6 +7798,13 @@ fn an_install_that_fails_after_it_stopped_the_collector_says_what_it_left_and_on
             true,
             Some(PARTLY),
         ),
+        // The recording runs without the switch: nothing is said to be partly started.
+        (
+            "bootstrap system $T/daemons/ai.nuanu.immunity.core.event-switch.plist",
+            true,
+            true,
+            None,
+        ),
     ] {
         let step = step.replace("$T", &t);
         let (code, err, log) = install_steps(&dir, &step, running, SOMEONE);
@@ -7816,6 +7823,15 @@ fn an_install_that_fails_after_it_stopped_the_collector_says_what_it_left_and_on
         }
         assert!(!log.contains("left=["), "{step}: {log}");
     }
+    // A switch launchd did not confirm leaves no property list of the switch, so what is installed
+    // is a collector without a switch and not one that looks whole.
+    let switch = format!("{t}/daemons/ai.nuanu.immunity.core.event-switch.plist");
+    let (_, _, log) = install_steps(&dir, &format!("bootstrap system {switch}"), true, SOMEONE);
+    assert_eq!(
+        log.lines().last(),
+        Some(format!("/bin/rm -f {switch}").as_str()),
+        "{log}"
+    );
     for running in [true, false] {
         let (code, err, log) = install_steps(&dir, "nothing fails", running, SOMEONE);
         assert_eq!((code, err.as_str()), (0, ""), "{log}");
