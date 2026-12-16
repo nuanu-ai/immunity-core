@@ -134,6 +134,38 @@ pub fn real(path: &Path, homes: &[&Path]) -> Real {
     real_in(path, homes, &[])
 }
 
+/// Guard state captured for one resolved directory, used only while stepping directly into its
+/// non-symlink children (never kept across checkouts or across looks).
+pub(crate) struct Guard {
+    is_volumes: bool,
+}
+
+impl Guard {
+    /// Whether the resolved directory itself is `/Volumes`, whose direct children are guarded
+    /// mount points and must never be looked at directly.
+    pub(crate) fn is_volumes_parent(&self) -> bool {
+        self.is_volumes
+    }
+}
+
+/// Like `real`, returning a `Guard` when `path` resolves to an existing directory.
+pub(crate) fn real_checked(path: &Path, homes: &[&Path]) -> (Real, Option<Guard>) {
+    let res = real(path, homes);
+    let guard = match &res {
+        Real::At(at) => std::fs::symlink_metadata(at)
+            .ok()
+            .filter(|m| m.is_dir())
+            .map(|m| {
+                let volumes = std::fs::symlink_metadata(VOLUMES).ok().map(|v| id(&v));
+                Guard {
+                    is_volumes: volumes == Some(id(&m)),
+                }
+            }),
+        _ => None,
+    };
+    (res, guard)
+}
+
 /// Where a walk stopped, for `closed::By::stopped` to tell what refused.
 #[derive(Debug, Default)]
 pub struct Stopped {
@@ -485,5 +517,41 @@ mod tests {
         std::fs::create_dir_all(home.join("Documents")).unwrap();
         let homes = [home.as_path(), home.as_path()];
         assert_eq!(identities(&homes).1.len(), 1);
+    }
+
+    #[test]
+    fn real_checked_returns_guard_only_for_existing_directories_and_flags_volumes() {
+        let dir = crate::common::Scratch::new("guarded-real-checked");
+        let home = std::fs::canonicalize(&*dir).unwrap();
+        let subdir = home.join("dev/app");
+        let file = home.join("regular");
+        std::fs::create_dir_all(&subdir).unwrap();
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        std::fs::write(&file, "x\n").unwrap();
+        let homes = [home.as_path()];
+
+        let (res, guard) = real_checked(&subdir, &homes);
+        assert!(matches!(res, Real::At(p) if p == subdir));
+        assert!(
+            !guard
+                .expect("directory should yield guard")
+                .is_volumes_parent()
+        );
+
+        let (res, guard) = real_checked(&file, &homes);
+        assert!(matches!(res, Real::At(p) if p == file));
+        assert!(guard.is_none());
+
+        let (res, guard) = real_checked(&home.join("Documents"), &homes);
+        assert!(matches!(res, Real::Guarded(_)));
+        assert!(guard.is_none());
+
+        let (res, guard) = real_checked(Path::new(VOLUMES), &homes);
+        assert!(matches!(res, Real::At(p) if p == Path::new(VOLUMES)));
+        assert!(
+            guard
+                .expect("/Volumes should yield guard")
+                .is_volumes_parent()
+        );
     }
 }
