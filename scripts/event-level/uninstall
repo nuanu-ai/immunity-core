@@ -5,32 +5,35 @@
 # or, from a checkout:
 #   sudo /bin/sh scripts/event-level/uninstall
 # With --keep-log it stops and unloads the two recording launch daemons
-# (ai.nuanu.immunity.core.event-filter and ai.nuanu.immunity.core.eslogger) and deletes their
-# property lists, leaving ai.nuanu.immunity.core.event-tidy loaded with its property list and
-# cap and leaving the event level's folder whole, logs, notes and scripts included, so retention
-# continues and `install` can start recording again over the same log with the same cap. It
-# refuses a collector without the cleanup job's property list, stopping nothing: Immunity Core
-# reads a collector without either property list as removed. Run
-# `scripts/event-level/uninstall` of this version (a copy installed or shipped before this
-# version ignores --keep-log and removes the log):
+# (ai.nuanu.immunity.core.event-filter and ai.nuanu.immunity.core.eslogger), deletes their
+# property lists from /Library/LaunchDaemons and empties the off folder (so `immunity on` will
+# not start a recording the person paused), leaving ai.nuanu.immunity.core.event-tidy and
+# ai.nuanu.immunity.core.event-switch loaded with their property lists and cap and leaving the
+# event level's folder whole, logs, notes and scripts included, so retention continues and
+# `install` can start recording again over the same log with the same cap. It refuses a collector
+# without the cleanup job's property list, stopping nothing: Immunity Core reads a collector
+# without either property list as removed. Run `scripts/event-level/uninstall` of this version (a
+# copy installed or shipped before this version ignores --keep-log and removes the log):
 #   sudo /bin/sh scripts/event-level/uninstall --keep-log
-# Without arguments it stops and unloads all three launch daemons, deletes their property lists
-# and the event level's folder, and the folder above it when nothing else is in it. Run again,
-# it finds nothing to stop or remove and says so. It stops with a reason and a non-zero exit
-# when a step fails.
+# Without arguments it stops and unloads all four launch daemons, deletes their property lists
+# and the event level's folder (the switch's job, socket and off folder with it), and the folder
+# above it when nothing else is in it. Run again, it finds nothing to stop or remove and says so.
+# It stops with a reason and a non-zero exit when a step fails.
 
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 
 LIB='/Library/Application Support/ai.nuanu.immunity.core/event-level'
 TOP='/Library/Application Support/ai.nuanu.immunity.core'
+RUN="$LIB/run"
+OFF="$LIB/off"
+LOCK="$RUN/switch.lock"
 DAEMONS=/Library/LaunchDaemons
 TIDY_PLIST="$DAEMONS/ai.nuanu.immunity.core.event-tidy.plist"
-# The reverse of the order install loads them in: the filter, which starts and asks launchd to
-# stop eslogger, is stopped before eslogger's job. Stopping the filter asks launchd to stop
-# eslogger while leaving its job loaded; launchctl print shows a job that is loaded and not
-# running, so eslogger's job is still found and unloaded.
-LABELS='ai.nuanu.immunity.core.event-tidy ai.nuanu.immunity.core.event-filter ai.nuanu.immunity.core.eslogger'
+# Stopping order: the switch and cleanup jobs first, then the filter and eslogger's job.
+# Stopping the filter asks launchd to stop eslogger while leaving its job loaded; launchctl print
+# shows a job that is loaded and not running, so eslogger's job is still found and unloaded.
+LABELS='ai.nuanu.immunity.core.event-switch ai.nuanu.immunity.core.event-tidy ai.nuanu.immunity.core.event-filter ai.nuanu.immunity.core.eslogger'
 RECORDING_LABELS='ai.nuanu.immunity.core.event-filter ai.nuanu.immunity.core.eslogger'
 
 here=$(
@@ -79,6 +82,38 @@ if [ "$(/usr/bin/id -u)" -ne 0 ]; then
     exit 1
 fi
 
+[ -f "$here/recording.sh" ] || fail "$here/recording.sh is missing"
+RECORDING_LIB=1
+# shellcheck source=scripts/event-level/recording.sh
+. "$here/recording.sh"
+
+# Hold the shared lock while checking state, stopping jobs, moving or removing files, so
+# uninstall never races with install or the recording switch. It waits as long as a switch
+# request can hold the lock (HOLDS_WITHIN in recording.sh).
+if [ -d "$RUN" ] && [ ! -L "$RUN" ]; then
+    (
+        umask 077
+        : >>"$LOCK"
+    ) || fail "could not open the lock $LOCK"
+    exec 9>>"$LOCK" || fail "could not open the lock $LOCK"
+    /usr/bin/lockf -s -t "$HOLDS_WITHIN" 9 ||
+        fail "the recording switch, or an install or another uninstall, held the lock $LOCK for more than $HOLDS_WITHIN seconds, so nothing was stopped or removed. Run this script again."
+fi
+
+# A step of recording.sh: its status 0 (done) sets `found`, 10 (already so) goes on, and anything
+# else stops the removal with `what`, after the line recording.sh wrote.
+found=0
+shared() {
+    what=$1
+    shift
+    "$@"
+    case $? in
+    0) found=1 ;;
+    10) ;;
+    *) fail "$what" ;;
+    esac
+}
+
 # A pause keeps the cleanup job. Without its property list the collector is not whole, and
 # stopping recording would leave neither property list, which Immunity Core reads as a removal:
 # it would let the log's findings go. Nothing is stopped then.
@@ -87,7 +122,8 @@ if [ "$keep_log" -eq 1 ] && [ ! -f "$TIDY_PLIST" ]; then
     [ -e "$LIB" ] && left=1
     for l in $LABELS; do
         if [ "$left" -eq 0 ]; then
-            if [ -e "$DAEMONS/$l.plist" ] || /bin/launchctl print "system/$l" >/dev/null 2>&1; then
+            # A job launchd has, or one it did not say it lacks, is something left.
+            if [ -e "$DAEMONS/$l.plist" ] || { job_state "$l"; [ "$?" -ne 1 ]; }; then
                 left=1
             fi
         fi
@@ -104,37 +140,49 @@ if [ "$keep_log" -eq 1 ]; then
     cat <<EOF
 This stops the event level from recording and keeps its log:
   stops and removes the launch daemons ai.nuanu.immunity.core.event-filter and
-  ai.nuanu.immunity.core.eslogger, and deletes their property lists in $DAEMONS
-  leaves ai.nuanu.immunity.core.event-tidy loaded with its property list and cap in $DAEMONS
+  ai.nuanu.immunity.core.eslogger, deletes their property lists in $DAEMONS and empties $OFF
+  leaves ai.nuanu.immunity.core.event-tidy and ai.nuanu.immunity.core.event-switch loaded with
+  their property lists and cap in $DAEMONS
   leaves $LIB whole, with its log, notes and scripts
 EOF
-    stop_labels=$RECORDING_LABELS
 else
     cat <<EOF
 This removes the event level:
-  the launch daemons ai.nuanu.immunity.core.eslogger, ai.nuanu.immunity.core.event-filter and
-  ai.nuanu.immunity.core.event-tidy, and their property lists in $DAEMONS
-  $LIB, with every log of program starts and file events in it
+  the launch daemons ai.nuanu.immunity.core.eslogger, ai.nuanu.immunity.core.event-filter,
+  ai.nuanu.immunity.core.event-tidy and ai.nuanu.immunity.core.event-switch, and their property
+  lists in $DAEMONS
+  $LIB, with every log of program starts and file events, the switch socket and $OFF
   $TOP, if nothing else is in it
 EOF
-    stop_labels=$LABELS
 fi
 
-found=0
-for l in $stop_labels; do
-    if /bin/launchctl print "system/$l" >/dev/null 2>&1; then
-        found=1
-        step /bin/launchctl bootout "system/$l"
-    fi
-    if [ -e "$DAEMONS/$l.plist" ]; then
-        found=1
-        step /bin/rm -f "$DAEMONS/$l.plist"
-    fi
-done
+if [ "$keep_log" -eq 1 ]; then
+    shared "launchd did not confirm that $FILTER_LABEL and $SENSOR_LABEL stopped, so the recording may still be running; their property lists were left in place. Run this script again." stop_recording
+    for l in $RECORDING_LABELS; do
+        if [ -e "$DAEMONS/$l.plist" ] || [ -L "$DAEMONS/$l.plist" ]; then
+            found=1
+            step /bin/rm -f "$DAEMONS/$l.plist"
+        fi
+    done
+    # The lists `immunity off` set aside go too, so `immunity on` never starts what the person
+    # paused; removing them is a change this script reports.
+    shared "could not empty $OFF; the recording is stopped, and \`immunity on\` may start it again. Run this script again." empty_off
+else
+    for l in "$SWITCH_LABEL" "$TIDY_LABEL"; do
+        shared "launchd did not confirm that $l stopped; nothing was removed. Run this script again." stop_job "$l"
+    done
+    shared "launchd did not confirm that $FILTER_LABEL and $SENSOR_LABEL stopped, so the recording may still be running; nothing was removed. Run this script again." stop_recording
+    for l in $LABELS; do
+        if [ -e "$DAEMONS/$l.plist" ] || [ -L "$DAEMONS/$l.plist" ]; then
+            found=1
+            step /bin/rm -f "$DAEMONS/$l.plist"
+        fi
+    done
+fi
 
 if [ "$keep_log" -eq 1 ]; then
     if [ "$found" -eq 1 ]; then
-        echo "Stopped recording. The cleanup job, $LIB and its log were kept."
+        echo "Recording is paused: it stays stopped, \`immunity on\` included, until \`install\` runs again. The cleanup job, $LIB and its log were kept."
         echo "Run \`install\` to start recording again, or \`sudo /bin/sh \"$LIB/uninstall\"\` to remove the cleanup job and the log too."
         echo "\`immunity status\` says the event level is paused after its next reading."
     elif [ -e "$LIB" ]; then

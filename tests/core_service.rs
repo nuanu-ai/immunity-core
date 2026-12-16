@@ -130,6 +130,8 @@ impl Login {
     fn status(&self, args: &[&str]) -> Output {
         Command::new(CORE)
             .arg("status")
+            .arg("--system-root")
+            .arg(self.scratch.join("system"))
             .args(args)
             .current_dir(&*self.scratch)
             .env_clear()
@@ -170,7 +172,7 @@ case "$1:${{2-}}" in
                 rm "$TEST_LOGIN/leaving" "$TEST_LOGIN/loaded"
             fi
         fi
-        [ -f "$TEST_LOGIN/loaded" ] ;;
+        [ -f "$TEST_LOGIN/loaded" ] || exit 113 ;;
     bootout:{job})
         [ -f "$TEST_LOGIN/loaded" ] || exit 1
         if [ -n "${{JOB_LEAVES_AFTER-}}" ]; then
@@ -819,7 +821,7 @@ fn a_failed_stop_keeps_everything_and_a_failure_after_the_stop_says_how_to_recov
     );
     assert_eq!(login.snapshot(), before);
 
-    const RECOVER: &str = "the core job may be stopped. The store was kept. The core and its property list are in place. Run immunity on again to recover";
+    const RECOVER: &str = "the core job may be stopped. The store was kept. The core and its property list are in place. Recording was not changed. Run immunity on again to recover";
     let (code, message) = failure(&login.run("on", &[("FAIL_LAUNCHCTL", "bootstrap")]), "on");
     assert_eq!(code, "not_loaded");
     assert!(message.contains(RECOVER), "{message}");

@@ -82,6 +82,7 @@ fn running(arrivals: Arrivals) -> Level {
         files: Files::with_collected(true),
         arrivals,
         cap: None,
+        silent_after: crate::events::SILENT_AFTER,
     }
 }
 
@@ -401,7 +402,7 @@ fn state_and_message_derive_needs_answered_and_evidence_from_one_findings_load()
     store::journal_note(&tx, now, "run-1", "run_finished", "").unwrap();
     tx.commit().unwrap();
 
-    let st = state(&conn, &dir, now).unwrap();
+    let st = state(&conn, &dir, &dir, now).unwrap();
     let open_ids: Vec<&str> = st.needs.items.iter().map(|i| i.id.as_str()).collect();
     let expected_open: Vec<String> = findings::needs(&conn, now)
         .unwrap()
@@ -454,7 +455,7 @@ fn an_unfinished_check_takes_stopped_in_only_from_its_own_unlocked_and_readable_
     std::fs::create_dir_all(&feeds).unwrap();
 
     let status_last = || {
-        let st = state(&conn, &dir, now).unwrap();
+        let st = state(&conn, &dir, &dir, now).unwrap();
         let mut m = message(Some(&conn), Some(&st), false, &store, now).unwrap();
         stopped_in(&mut m, &dir);
         m.last_run.unwrap()
@@ -517,7 +518,7 @@ fn a_finished_check_a_running_check_and_last_finished_run_never_carry_stopped_in
     )
     .unwrap();
     let read = |running: bool| {
-        let st = state(&conn, &dir, now).unwrap();
+        let st = state(&conn, &dir, &dir, now).unwrap();
         let mut m = message(Some(&conn), Some(&st), running, &store, now).unwrap();
         stopped_in(&mut m, &dir);
         m
@@ -572,7 +573,7 @@ fn a_check_that_committed_its_end_between_the_store_read_and_the_lock_look_is_an
     std::fs::create_dir_all(dir.join(crate::osv::FOLDER)).unwrap();
 
     // Before any run starts, `status_answer` sees no run and is not running.
-    let empty = crate::status_answer(&store, now).unwrap();
+    let empty = crate::status_answer(&store, store.parent().unwrap(), now).unwrap();
     assert!(!empty.running);
     assert!(empty.last_run.is_none());
 
@@ -597,7 +598,7 @@ fn a_check_that_committed_its_end_between_the_store_read_and_the_lock_look_is_an
     // lock. The first read sees it unfinished with a free lock; the second read in a fresh
     // transaction sees the finish.
     let mut calls = 0;
-    let raced = crate::status_answer_with(&store, now, |id| {
+    let raced = crate::status_answer_with(&store, store.parent().unwrap(), now, |id| {
         calls += 1;
         if calls == 2 {
             store::journal_note(&conn, now - 1, "run-1", "run_finished", "").unwrap();
@@ -619,7 +620,7 @@ fn a_check_that_committed_its_end_between_the_store_read_and_the_lock_look_is_an
 
     // A check already finished takes one read.
     let mut calls = 0;
-    let finished = crate::status_answer_with(&store, now, |id| {
+    let finished = crate::status_answer_with(&store, store.parent().unwrap(), now, |id| {
         calls += 1;
         crate::osv::check_in_progress(&dir, id)
     })
@@ -637,7 +638,7 @@ fn a_check_that_committed_its_end_between_the_store_read_and_the_lock_look_is_an
     let mut held2 = crate::osv::lock_check(&dir, "run-2").unwrap();
     held2.stage(S::Downloading, now);
     let mut calls = 0;
-    let running = crate::status_answer_with(&store, now, |id| {
+    let running = crate::status_answer_with(&store, store.parent().unwrap(), now, |id| {
         calls += 1;
         crate::osv::check_in_progress(&dir, id)
     })
@@ -654,7 +655,7 @@ fn a_check_that_committed_its_end_between_the_store_read_and_the_lock_look_is_an
 
     // Once its lock is gone without a finish, `status_answer` sees it unfinished with `stopped_in`.
     held2.release_for_test();
-    let stopped = crate::status_answer(&store, now).unwrap();
+    let stopped = crate::status_answer(&store, store.parent().unwrap(), now).unwrap();
     assert!(!stopped.running);
     let last = stopped.last_run.as_ref().unwrap();
     assert_eq!(last.finished_at, None);
@@ -683,7 +684,7 @@ fn a_check_that_started_and_finished_while_a_dead_one_was_looked_at_is_answered_
     // say where it stopped, and that read sees it finished.
     let mut held = None;
     let mut calls = 0;
-    let answer = crate::status_answer_with(&store, now, |id| {
+    let answer = crate::status_answer_with(&store, store.parent().unwrap(), now, |id| {
         calls += 1;
         match calls {
             1 => {
@@ -728,7 +729,7 @@ fn a_further_look_that_fails_leaves_the_answer_of_the_read_before_it() {
     // `run-1` runs at the look before the first read and dies before the look in it, so a
     // further read is made, and its look fails.
     let mut calls = 0;
-    let answer = crate::status_answer_with(&store, now, |id| {
+    let answer = crate::status_answer_with(&store, store.parent().unwrap(), now, |id| {
         calls += 1;
         match calls {
             1 => crate::osv::check_in_progress(&dir, id),
@@ -747,7 +748,9 @@ fn a_further_look_that_fails_leaves_the_answer_of_the_read_before_it() {
     assert_eq!((last.stopped_in, last.stopped_in_since), (None, None));
 
     // A first look that fails is the failure it was.
-    let failed = crate::status_answer_with(&store, now, |_| Err(std::io::Error::other("no")));
+    let failed = crate::status_answer_with(&store, store.parent().unwrap(), now, |_| {
+        Err(std::io::Error::other("no"))
+    });
     assert!(failed.is_err());
 }
 
@@ -809,7 +812,7 @@ fn no_reader_for_and_lacks_count_each_latest_lack_once_excluding_gone_entities()
     store::journal_note(&tx, now + 1, "run-1", "run_finished", "").unwrap();
     tx.commit().unwrap();
 
-    let st = super::state(&conn, &dir, now + 2).unwrap();
+    let st = super::state(&conn, &dir, &dir, now + 2).unwrap();
     let items: Vec<(&str, Option<&str>, i64)> = st
         .summary
         .as_ref()
@@ -983,7 +986,9 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
     store::journal_note(&tx, now - 2, "run-1", "run_finished", "").unwrap();
     tx.commit().unwrap();
 
-    let st = state(&conn, &dir, now).unwrap();
+    let root = dir.join("root");
+    crate::events::installed_lists(&root, now);
+    let st = state(&conn, &dir, &root, now).unwrap();
     let msg = message(Some(&conn), Some(&st), false, &store, now).unwrap();
     assert_eq!(
         msg.this_mac.as_ref().unwrap().state,
@@ -1245,7 +1250,7 @@ fn a_check_whose_start_is_older_than_fresh_for_at_commit_is_not_fresh() {
     store::journal_note(&conn, started, "run-1", "run_started", "").unwrap();
     store::journal_note(&conn, finished, "run-1", "run_finished", "").unwrap();
 
-    let st = state(&conn, &dir, now).unwrap();
+    let st = state(&conn, &dir, &dir, now).unwrap();
     let msg = message(Some(&conn), Some(&st), false, &store, now).unwrap();
     let mac = msg.this_mac.as_ref().unwrap();
     assert_eq!(mac.checked_at, Some(finished));
@@ -1285,7 +1290,7 @@ fn a_check_whose_start_is_older_than_fresh_for_at_commit_is_not_fresh() {
     let same_conn = store::open_or_make(&same_store).unwrap();
     store::journal_note(&same_conn, same, "run-1", "run_started", "").unwrap();
     store::journal_note(&same_conn, same, "run-1", "run_finished", "").unwrap();
-    let same_st = state(&same_conn, &same_dir, now).unwrap();
+    let same_st = state(&same_conn, &same_dir, &same_dir, now).unwrap();
     let same_msg = message(Some(&same_conn), Some(&same_st), false, &same_store, now).unwrap();
     let same_reason = same_msg
         .this_mac
@@ -1313,7 +1318,7 @@ fn a_clock_set_back_during_a_check_does_not_make_it_look_fresh() {
     store::journal_note(&conn, started, "run-1", "run_started", "").unwrap();
     store::journal_note(&conn, finished, "run-1", "run_finished", "").unwrap();
 
-    let st = state(&conn, &dir, asked).unwrap();
+    let st = state(&conn, &dir, &dir, asked).unwrap();
     let msg = message(Some(&conn), Some(&st), false, &store, asked).unwrap();
     let mac = msg.this_mac.as_ref().unwrap();
     assert!(!mac.fresh);

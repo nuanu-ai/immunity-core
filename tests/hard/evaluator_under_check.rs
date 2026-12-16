@@ -472,7 +472,13 @@ fn run_part1() -> Part1Result {
             let out = std::process::Command::new(env!("CARGO_BIN_EXE_immunity"))
                 .env("HOME", &st_home)
                 .current_dir(&st_home)
-                .args(["status", "--json", "--store"])
+                .args([
+                    "status",
+                    "--system-root",
+                    crate::common::NO_SYSTEM_ROOT,
+                    "--json",
+                    "--store",
+                ])
                 .arg(&st_store)
                 .output()
                 .unwrap();

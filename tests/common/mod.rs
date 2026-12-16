@@ -265,21 +265,13 @@ pub fn assert_one_match(
 /// far behind, and the shipped bound would end the run after two looks.
 pub const UNBOUNDED: &str = "315360000";
 
-/// Apple's jq running the collector's filter at `filter` (`filter.jq`) as collect.sh runs it, with
-/// the bound on the log's delay `UNBOUNDED`, so it reads every line: one jq over the whole
-/// stream, every line through `inputs`.
-pub fn filter_jq(filter: &Path) -> std::process::Command {
-    let mut jq = std::process::Command::new("/usr/bin/jq");
-    jq.env_clear()
-        .args([
-            "--null-input",
-            "--raw-input",
-            "--compact-output",
-            "--unbuffered",
-        ])
-        .args(["--argjson", "bound", UNBOUNDED, "-f"])
-        .arg(filter);
-    jq
+/// The collector's filter at `program`, `immunity-filter` as this build made it (cargo names it
+/// to the tests of tests/ alone, as `CARGO_BIN_EXE_immunity-filter`), run as collect.sh runs it
+/// but with the bound on the log's delay `UNBOUNDED`, so it reads every line.
+pub fn filter(program: &str) -> std::process::Command {
+    let mut filter = std::process::Command::new(program);
+    filter.env_clear().args(["--bound", UNBOUNDED]);
+    filter
 }
 
 /// Formats UTC seconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SS` via `libc::gmtime_r`.
@@ -427,3 +419,29 @@ fn count_not_taken(path: &Path) -> (usize, BTreeMap<String, usize>) {
     }
     (total, by_reason)
 }
+
+/// The commands that look at a system root when they answer: `/` unless one is given.
+const LOOK_AT_A_ROOT: [&str; 4] = ["status", "view", "rules", "matches"];
+
+/// `args`, with `--system-root <root>` right after the command when it looks at a system root
+/// and was given none, so that no test reads the Mac's own `/Library`. Right after the command,
+/// so that an option a test leaves without its value at the end stays without it.
+pub fn rooted(args: &[&str], root: &Path) -> Vec<std::ffi::OsString> {
+    let mut out: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+    if wants_a_root(args) {
+        out.splice(
+            1..1,
+            ["--system-root".into(), root.as_os_str().to_os_string()],
+        );
+    }
+    out
+}
+
+/// Whether `args` run a command that looks at a system root without giving it one.
+pub fn wants_a_root(args: &[&str]) -> bool {
+    args.first().is_some_and(|a| LOOK_AT_A_ROOT.contains(a)) && !args.contains(&"--system-root")
+}
+
+/// A system root that is nowhere, for a test whose own runs read no event level: what it looks
+/// at there is what it would find on a Mac with no collector, and it never reads this one's.
+pub const NO_SYSTEM_ROOT: &str = "/nonexistent/immunity-test-system-root";

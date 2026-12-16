@@ -930,6 +930,11 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
     std::fs::create_dir_all(&log_dir).unwrap();
     std::fs::write(&plist, b"<plist/>").unwrap();
     std::fs::write(
+        plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        b"<plist/>",
+    )
+    .unwrap();
+    std::fs::write(
             &collects_path,
             br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
         )
@@ -1047,7 +1052,7 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
     let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
     let tx = conn.transaction().unwrap();
     crate::store::put_entity(&tx, "machine:mac").unwrap();
-    read(&tx, "run-1", "machine:mac", &root, now).unwrap();
+    read(&tx, "run-1", "machine:mac", &root, now, tidy_job(&root)).unwrap();
     tx.commit().unwrap();
 
     let lvl = level(&conn, now).unwrap().unwrap();
@@ -1165,6 +1170,11 @@ fn collects_reports_each_file_kind_from_every_state_of_the_record() {
     std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
     std::fs::create_dir_all(rec.parent().unwrap()).unwrap();
     std::fs::write(&plist, b"<plist/>").unwrap();
+    std::fs::write(
+        plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        b"<plist/>",
+    )
+    .unwrap();
     let daemon = std::fs::metadata(&plist).unwrap();
 
     let whys = |c: &FileCollects| -> [Option<&'static str>; 4] {
@@ -1267,6 +1277,11 @@ fn gatekeeper_override_line_raises_a_high_finding_in_the_store() {
     std::fs::create_dir_all(rec.parent().unwrap()).unwrap();
     std::fs::write(&plist, b"<plist/>").unwrap();
     std::fs::write(
+        plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        b"<plist/>",
+    )
+    .unwrap();
+    std::fs::write(
             &rec,
             br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
         )
@@ -1284,7 +1299,7 @@ fn gatekeeper_override_line_raises_a_high_finding_in_the_store() {
     let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
     let tx = conn.transaction().unwrap();
     crate::store::put_entity(&tx, "machine:mac").unwrap();
-    read(&tx, "run-1", "machine:mac", &root, now).unwrap();
+    read(&tx, "run-1", "machine:mac", &root, now, tidy_job(&root)).unwrap();
     tx.commit().unwrap();
 
     let found: Vec<(String, Option<&'static str>)> = crate::findings::needs(&conn, now)

@@ -54,6 +54,7 @@ fn the_pages_basis_moves_with_a_start_read_or_a_new_state_and_not_with_a_reading
     let collecting = read(&mut conn, now + 25);
     assert_ne!(collecting, started);
     std::fs::remove_file(&plist).unwrap();
+    std::fs::remove_file(dir.join(FILTER_PLIST)).unwrap();
     let removed = read(&mut conn, now + 30);
     let _ = std::fs::remove_dir_all(&dir);
     assert_ne!(removed, collecting);
@@ -468,6 +469,7 @@ fn each_loss_has_a_named_count_and_a_note_and_a_clean_day_has_neither() {
         files: Files::default(),
         arrivals: Default::default(),
         cap: None,
+        silent_after: crate::events::SILENT_AFTER,
     };
     let clean = words(&l);
     assert_eq!(clean.state, "on");
@@ -573,6 +575,7 @@ fn the_status_serves_the_series_ending_when_asked_and_the_words_a_surface_shows(
         files: Files::default(),
         arrivals: Default::default(),
         cap: None,
+        silent_after: crate::events::SILENT_AFTER,
     };
     let v = serde_json::to_value(message(&l)).unwrap();
     assert_eq!(

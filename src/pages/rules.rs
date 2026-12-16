@@ -381,6 +381,7 @@ mod tests {
             files: Files::with_collected(collected),
             arrivals,
             cap: None,
+            silent_after: crate::events::SILENT_AFTER,
         };
         let level = |arrivals| level_as(RUNNING, true, arrivals);
         let drawn = |rules: &Rules, l: &Level| {

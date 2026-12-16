@@ -37,8 +37,8 @@ Run `immunity --help` for the grouped summary and `immunity help <command>` (or 
 | `immunity matches` | Queue of published rule matches with their events | None |
 | `immunity verdict` | Record a `Verdict` read from standard input | Updates store |
 | `immunity watch` | Watch live and print one JSON line per event | Creates/updates store and lock |
-| `immunity on` | Register and start `ai.nuanu.immunity.core.watch` | Writes plist and copy if needed |
-| `immunity off` | Stop and remove the login job, keeping store and collector | Removes plist/copy; logs `turned_off` |
+| `immunity on` | Register and start `ai.nuanu.immunity.core.watch`; resume recording if `immunity off` stopped it | Writes plist and copy if needed; asks recording switch |
+| `immunity off` | Stop and remove the login job and stop recording, keeping store and log | Removes plist/copy; asks recording switch; logs `turned_off` |
 | `immunity run` | Run one full check now and print `Status` | Creates/updates store, raw copies, feeds |
 | `immunity sample` | Sample this user's processes and connections once | Creates/updates store |
 | `immunity view` | Write HTML report pages and open the summary | Writes `view.html` and `view/` |
@@ -56,7 +56,7 @@ Details that `immunity help <command>` does not print:
 - `immunity project`, `immunity program`, and `immunity machine`: paths and `file:` or `checkout:` IDs are normalized textually (`..`, `.`, repeated and trailing slashes) without following symbolic links, keeping a slash after `~/` inside the home folder. An argument whose prefix before the first colon is a known entity type (`checkout`, `file`, `component`, `machine`) is treated as an ID; any other word, including `x:y`, is a path. Lookups match exact text first, then case- and Unicode-folded keys (adding a rule-generated coverage note on folded-only match). `immunity project` follows symbolic links only outside macOS-protected folders and never lists inside the project directory; `immunity program` never touches disk. Ambiguous names fail with `several_programs` or `several_machines` (exit 2) and list every matching ID in `ids_text`.
 - `immunity owner`: `retired` and `not-mine` require a non-blank `--reason`; `withdraw` takes no reason. For `sweep/sweep.sh` locking behavior, see [readers.md](readers.md#readers-about-servers).
 - `immunity view`: builds all pages in one read transaction from contract answers (`status`, `findings`, `finding`, `rules`, `machine`, `vulnerabilities`, `owner`). Writes each HTML page, `view/happens.js`, and `view/made.json` (last) to temporary files in the same folder and renames them into place, preserving replaced permissions and removing stray temporary files on the next run. After a full write, removes any `view/<name>.html` listed in the previous `view/made.json` that this write omitted (plain file names only, never following links). Prints written paths before calling `open`, so paths still print if `open` fails. `--if-stale` also rewrites when the underlying full check is stale.
-- `immunity on` and `immunity off`: refuse `--store`. For Login Items (`AssociatedBundleIdentifiers`), `immunity on` takes `CFBundleIdentifier` from the outermost enclosing `.app` if it is 1 to 155 ASCII letters, digits, dots, or hyphens, falling back to `ai.nuanu.immunity.core`. See [core-service.md](core-service.md).
+- `immunity on` and `immunity off`: refuse `--store`. A `Service` answer exits 0 whatever its `recording` holds, so a caller reads `recording` (`busy`, `failed` and `not_known` mean the recording is not as asked or not known). For Login Items (`AssociatedBundleIdentifiers`), `immunity on` takes `CFBundleIdentifier` from the outermost enclosing `.app` if it is 1 to 155 ASCII letters, digits, dots, or hyphens, falling back to `ai.nuanu.immunity.core`. See [core-service.md](core-service.md).
 - `immunity reset`: takes a store refused as `not_a_store`, `older_format`, `newer_format`, `unknown_format` or `damaged`, when `--refused` names that outcome. It moves the store file first, then `-wal`, `-shm`, and `-journal` if present, by hard-linking each to `<name>.aside-<YYYYMMDDTHHMMSSZ>` in the same folder and unlinking the old name. Refuses if any target name exists, never moves a directory, and handles orphan `-wal`, `-shm`, or `-journal` files when no store file is present.
 
 ### Store locking and exit codes
@@ -98,12 +98,12 @@ In text mode, errors print to standard error with nothing on standard output: `e
 - `--brew-input <file>` (`immunity run`): saved `brew info --json=v2 --installed` JSON read instead of running `brew`.
 - `--servers-input <dir>` (`immunity run`): server sweep directory in place of `sweep/` next to the store.
 - `--sessions-root <dir>` (`immunity run`): Claude Code sessions directory in place of `~/.claude/projects`.
-- `--system-root <dir>` (`immunity run`, `immunity matches`, `immunity verdict`, `immunity rules --over-log`, `immunity watch`): system root and collector log base in place of `/`.
+- `--system-root <dir>` (`immunity run`, `immunity status`, `immunity matches`, `immunity rules`, `immunity view`, `immunity verdict`, `immunity watch`): system root and collector log base in place of `/`. `status`, `matches`, `rules` and `view` look at the collector there to serve the event level; they never take the root from a running watcher. Ask a store made under another root with that root again, or its collector is judged against `/`.
 - `--sample-input <file>` (`immunity sample`, `immunity watch`): saved JSON snapshot of processes and connections in place of live sampling.
 
 ## The contract
 
-Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.63.3`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
+Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.64.1`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
 
 Every contract command answers with one message in one of three forms: binary protobuf (`--proto`), one line of Immunity Core's serde JSON (`--json`), or human text rendered from that message alone (neither flag). Programs should always pass `--proto` or `--json`; passing both fails with JSON `Failure`, and `immunity verdict` refuses calls without either.
 
@@ -267,9 +267,9 @@ To update a source build, run `git pull` and `./build`; if using the login job, 
 
 To remove Immunity Core:
 
-1. Run `immunity off` to stop and remove the login job ([core-service.md](core-service.md#turn-off)).
+1. Run `immunity off` to stop and remove the login job and stop event recording without a password ([core-service.md](core-service.md#turn-off)).
 2. Delete the checkout and, to remove recorded data, `~/Library/Application Support/ai.nuanu.immunity.core`.
-3. If the collector is installed, run `sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall"` to remove it and its log. To stop recording while keeping the cleanup job, log and earlier matches, run `sudo /bin/sh scripts/event-level/uninstall --keep-log` of this version ([event-level.md](event-level.md#install-and-remove)). A copy installed or shipped before this version ignores `--keep-log` and removes the log.
+3. If the collector is installed, run `sudo /bin/sh "/Library/Application Support/ai.nuanu.immunity.core/event-level/uninstall"` to remove it and its log. To pause recording so `immunity on` will not start it again while keeping the cleanup job, log and earlier matches, run `sudo /bin/sh scripts/event-level/uninstall --keep-log` of this version ([event-level.md](event-level.md#install-and-remove)). A copy installed or shipped before this version ignores `--keep-log` and removes the log.
 
 ## What this version does not see
 
