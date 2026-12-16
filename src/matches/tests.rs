@@ -158,6 +158,11 @@ fn installed_root(tag: &str) -> (crate::common::Scratch, std::path::PathBuf) {
     let plist = root.join(events::PLIST);
     std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
     std::fs::write(&plist, "<plist/>").unwrap();
+    std::fs::write(
+        plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        "<plist/>",
+    )
+    .unwrap();
     let collects = r#"["/usr/bin/eslogger","exec","create","rename"]"#;
     std::fs::write(root.join(events::COLLECTS), collects).unwrap();
     (dir, root)
@@ -550,6 +555,8 @@ fn the_queue_hands_over_a_rule_that_reads_what_its_lines_do_not_give_as_judging_
     // With no collector the state says nothing is judged, and no rule about program
     // starts is put down to what a collector that is not there keeps.
     std::fs::remove_file(&plist).unwrap();
+    std::fs::remove_file(plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"))
+        .unwrap();
     core();
     let answer = read_with(&rules, &args, NOW).ok().unwrap();
     assert_eq!(
@@ -587,7 +594,7 @@ fn a_failed_reading_of_program_starts_by_the_watcher_is_named_and_matches_gives_
         let state = read_with(Rules::shipped(), &args, now);
         let state = state.ok().unwrap().collector.unwrap().status_state;
         let status = store::read(&args.store, |tx| {
-            let st = crate::status::state(tx, &dir, now)?;
+            let st = crate::status::state(tx, &dir, &args.system_root, now)?;
             crate::status::message(Some(tx), Some(&st), false, &args.store, now)
         });
         let status = status.unwrap();
@@ -1034,6 +1041,10 @@ fn a_collector_uninstalled_since_the_last_conclusion_is_not_installed_at_the_nex
     // judge nothing, whatever the last conclusion said.
     let (dir, root, _w) = scene("uninstalled-since");
     std::fs::remove_file(root.join(events::PLIST)).unwrap();
+    let _ = std::fs::remove_file(
+        root.join(events::PLIST)
+            .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+    );
     let a = asked(&dir, &root, None, LIMIT, NOW);
     assert_eq!(
         a.collector.as_ref().unwrap().state,

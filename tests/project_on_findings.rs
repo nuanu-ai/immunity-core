@@ -76,7 +76,7 @@ impl Estate {
             .env("PATH", "/usr/bin:/bin")
             .env("TZ", "UTC")
             .current_dir(&*self.0)
-            .args(args)
+            .args(common::rooted(args, &self.system()))
             .arg("--store")
             .arg(self.store())
             .output()

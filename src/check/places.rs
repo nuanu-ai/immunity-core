@@ -1209,7 +1209,7 @@ mod tests {
                 "{rel}: {notes:?}"
             );
         }
-        let st = status::state(&conn, &dir, 20).unwrap();
+        let st = status::state(&conn, &dir, &sys, 20).unwrap();
         let summary = st.summary.as_ref().unwrap();
         for rel in [events::FILTER_PLIST, events::PLIST, events::TIDY_PLIST] {
             let path = format!("/{rel}");

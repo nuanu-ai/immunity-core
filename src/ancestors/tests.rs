@@ -109,6 +109,11 @@ impl Log {
         let plist = root.join(files::PLIST);
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::write(&plist, "<plist/>").unwrap();
+        std::fs::write(
+            plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+            "<plist/>",
+        )
+        .unwrap();
         Self { _dir: dir, root }
     }
 
@@ -441,17 +446,25 @@ fn a_log_that_is_not_there_or_cannot_be_read_is_the_cause_and_a_paused_log_is_re
     // Installed, its log folder not there.
     let no_folder = dir.join("no-folder");
     put(&no_folder, files::PLIST);
+    put(&no_folder, files::FILTER_PLIST);
     assert_eq!(chain_of(&no_folder, 500).cause, Cause::NoEventLog);
 
     // Installed, its log not a folder that can be listed.
     let unreadable = dir.join("unreadable");
     put(&unreadable, files::PLIST);
+    put(&unreadable, files::FILTER_PLIST);
     put(&unreadable, files::LOG);
     assert_eq!(chain_of(&unreadable, 500).cause, Cause::EventLogUnreadable);
 
     // Paused: the log kept is read.
     let paused = Log::new("paused");
     std::fs::remove_file(paused.root.join(files::PLIST)).unwrap();
+    let _ = std::fs::remove_file(
+        paused
+            .root
+            .join(files::PLIST)
+            .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+    );
     put(&paused.root, files::TIDY_PLIST);
     paused.write(
         F1,

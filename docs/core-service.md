@@ -1,6 +1,6 @@
 # Background service
 
-The core runs as a launch agent in your macOS login session. The menu-bar app can open or quit independently.
+The core runs as a launch agent in your macOS login session. Closing a menu-bar app window leaves the core running; quitting the app may turn the core off with `immunity off`, as a person can.
 
 ## Turn on
 
@@ -29,7 +29,7 @@ Only one `immunity on` or `immunity off` runs at a time; a second fails with `bu
 
 `immunity on` writes the new copy in `bin` and the new property list in the store's folder under temporary names, then renames them into place, copy first, while the old job keeps running. Staging the property list outside `LaunchAgents` keeps the watcher from seeing a temporary startup item. The installed binary is never overwritten in place: the running process keeps its opened binary and launchd keeps its loaded configuration, while later full checks and restarts use the new copy.
 
-Next, `immunity on` stops the old job, waits until launchd unloads it, and loads the new job. It reports the job as loaded only after `launchctl print` finds it. The store is kept on every failure, and each failure reports what was touched and what launchd answered:
+Next, `immunity on` stops the old job, waits until launchd unloads it, and loads the new job. It reports the job as loaded only after `launchctl print` finds it. Once the job is loaded, `immunity on` asks the event collector's root recording switch to resume recording if `immunity off` stopped it, leaving a recording paused by `uninstall --keep-log` paused. If loading the login job fails, `immunity on` does not contact the switch so a failure never leaves recording running without a watcher. The store is kept on every failure, and each failure reports what was touched, what is known of the recording, and what launchd answered:
 
 | Failure | State left behind | What to do |
 |---|---|---|
@@ -48,7 +48,7 @@ After loading the job, `immunity on` waits up to 5 seconds and reports one of fo
 | Not started | launchd loaded the job and no watcher took the store; includes status and job inspection details | Red |
 | Cannot tell | `immunity on` could not determine the watcher's state | No `✓` |
 
-`immunity on` and `immunity off` return the contract's `Service` message (see [the contract](reference.md#the-contract)). Pass `--json` or `--proto` for an agent or a program. In text form, `immunity on` prints the outcome first, then each step with its path or label, whether an earlier job was replaced, and the command to run next.
+`immunity on` and `immunity off` return the contract's `Service` message (see [the contract](reference.md#the-contract)), including `recording`, which reports what the event collector's recording switch answered (`stopped`, `started`, `left_paused`, `nothing_recording`, `already_recording`, `no_collector`, `older_collector`, `not_permitted`, `busy`, `failed`, or `not_known`). `stopped` and `started` say what launchd confirmed of the two recording jobs, not that events arrive, which `immunity status` says. The answer exits 0 whatever `recording` holds, so a caller reads the field. Pass `--json` or `--proto` for an agent or a program. In text form, `immunity on` prints the outcome first, then each step with its path or label, the recording outcome on its own line, whether an earlier job was replaced, and the command to run next.
 
 While running, the login job:
 
@@ -78,7 +78,7 @@ The new copy replaces the old one by rename, and launchd restarts the job on it.
 "$HOME/Library/Application Support/ai.nuanu.immunity.core/bin/immunity" off
 ```
 
-Run `immunity off` from an Immunity Core build or from the installed copy. It stops `ai.nuanu.immunity.core.watch`, removes its property list and the installed copy, and removes `bin` when empty. The store and event collector are kept, and the text output lists what was removed and confirms both were kept.
+Run `immunity off` from an Immunity Core build or from the installed copy. It stops `ai.nuanu.immunity.core.watch`, removes its property list, asks the event collector's root recording switch to stop recording without a password, removes the installed copy (and `bin` when empty), and then writes `turned_off` to the store's journal. The store, event log, and cleanup job are kept, so old log files keep expiring by age and cap while off. The text output lists what was removed, reports the recording's outcome on its own line (a warning without a green tick, and why, when the recording was not stopped, may still be running, or is not known to have stopped), and confirms the store was kept. Right after `immunity off`, `immunity status` says the event level is paused from its own look at the collector, without waiting for a reading.
 
 If only root can replace the binary running `immunity off` (checked on the running executable and its parent directories, as for `immunity on`), the answer reports that path in `program_path_text` and sets `in_place` to true. `immunity off` never reads the property list for a path, because any program of the account can write it, and prints no command to remove a file.
 

@@ -6759,6 +6759,15 @@ pub struct Service {
         deserialize_with = "crate::optional_enum_from_name::<NotRecorded, _>"
     )]
     pub not_recorded: ::core::option::Option<i32>,
+    /// What became of the event collector's recording, asked of its root switch after the login job
+    /// was loaded (`immunity on`) or stopped (`immunity off`). Never inferred from the watcher.
+    /// Absent only on answers from builds before 1.64.0. Since 1.64.0.
+    #[prost(enumeration = "Recording", optional, tag = "14")]
+    #[serde(
+        serialize_with = "crate::optional_enum_name::<Recording, _>",
+        deserialize_with = "crate::optional_enum_from_name::<Recording, _>"
+    )]
+    pub recording: ::core::option::Option<i32>,
 }
 /// Why turning Immunity Core off was not recorded in the store's journal. A value a reader does not
 /// know, and `unspecified`, is read as not recorded for a reason not named.
@@ -6799,6 +6808,105 @@ impl NotRecorded {
             "NOT_RECORDED_NO_STORE" => Some(Self::NoStore),
             "NOT_RECORDED_STORE_REFUSED" => Some(Self::StoreRefused),
             "NOT_RECORDED_BUSY" => Some(Self::Busy),
+            _ => None,
+        }
+    }
+}
+/// What became of the event collector's recording during `immunity on` or `immunity off`, as its
+/// root switch answered: what launchd confirmed of the collector's two recording jobs, never
+/// whether events arrive, which `immunity status` says. A value a reader does not know, and
+/// `unspecified`, is read as not known whether recording stopped or started. A caller reads this
+/// field: an answered `Service` exits 0 whatever it holds, so the exit status does not carry it.
+/// Since 1.64.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum Recording {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// `immunity off` stopped recording: launchd confirmed it has neither recording job.
+    #[serde(rename = "stopped")]
+    Stopped = 1,
+    /// `immunity on` started recording: launchd confirmed both recording jobs loaded.
+    #[serde(rename = "started")]
+    Started = 2,
+    /// `immunity on` found the collector paused by the person (`uninstall --keep-log`) and left it
+    /// paused.
+    #[serde(rename = "left_paused")]
+    LeftPaused = 3,
+    /// `immunity off` found nothing recording (already stopped by `immunity off`, or paused by the
+    /// person, with a collector of this version or an older one) and changed nothing.
+    #[serde(rename = "nothing_recording")]
+    NothingRecording = 4,
+    /// `immunity on` found both recording jobs already loaded and changed nothing.
+    #[serde(rename = "already_recording")]
+    AlreadyRecording = 5,
+    /// No event collector is installed on this Mac.
+    #[serde(rename = "no_collector")]
+    NoCollector = 6,
+    /// A collector installed before this change has no recording switch socket, and its recording
+    /// was not paused by the person: `immunity off` does not stop it, and `immunity on` leaves it
+    /// as it is. Reinstalling the event level adds the switch.
+    #[serde(rename = "older_collector")]
+    OlderCollector = 7,
+    /// This user may not ask the recording switch: another account is the collector's reader. The
+    /// recording was not changed.
+    #[serde(rename = "not_permitted")]
+    NotPermitted = 8,
+    /// Another install, uninstall, or switch request held the collector lock past the switch's wait
+    /// for it, and the switch changed nothing. The recording may still be running after
+    /// `immunity off`, or may not be running after `immunity on`.
+    #[serde(rename = "busy")]
+    Busy = 9,
+    /// The recording switch said it failed: launchd did not confirm what was asked, or a property
+    /// list or folder was not as it should be. A stop may have stopped the filter already, so after
+    /// `immunity off` it is not known whether program starts are still recorded; after
+    /// `immunity on` the recording may not be running. `scripts.err` in the event level's log folder
+    /// says why.
+    #[serde(rename = "failed")]
+    Failed = 10,
+    /// The recording switch gave no answer that says: it did not answer in time, the connection
+    /// did not carry the request and its reply, or the reply was empty or not a word of its own. What
+    /// became of the recording is not known.
+    #[serde(rename = "not_known")]
+    NotKnown = 11,
+}
+impl Recording {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "RECORDING_UNSPECIFIED",
+            Self::Stopped => "RECORDING_STOPPED",
+            Self::Started => "RECORDING_STARTED",
+            Self::LeftPaused => "RECORDING_LEFT_PAUSED",
+            Self::NothingRecording => "RECORDING_NOTHING_RECORDING",
+            Self::AlreadyRecording => "RECORDING_ALREADY_RECORDING",
+            Self::NoCollector => "RECORDING_NO_COLLECTOR",
+            Self::OlderCollector => "RECORDING_OLDER_COLLECTOR",
+            Self::NotPermitted => "RECORDING_NOT_PERMITTED",
+            Self::Busy => "RECORDING_BUSY",
+            Self::Failed => "RECORDING_FAILED",
+            Self::NotKnown => "RECORDING_NOT_KNOWN",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "RECORDING_UNSPECIFIED" => Some(Self::Unspecified),
+            "RECORDING_STOPPED" => Some(Self::Stopped),
+            "RECORDING_STARTED" => Some(Self::Started),
+            "RECORDING_LEFT_PAUSED" => Some(Self::LeftPaused),
+            "RECORDING_NOTHING_RECORDING" => Some(Self::NothingRecording),
+            "RECORDING_ALREADY_RECORDING" => Some(Self::AlreadyRecording),
+            "RECORDING_NO_COLLECTOR" => Some(Self::NoCollector),
+            "RECORDING_OLDER_COLLECTOR" => Some(Self::OlderCollector),
+            "RECORDING_NOT_PERMITTED" => Some(Self::NotPermitted),
+            "RECORDING_BUSY" => Some(Self::Busy),
+            "RECORDING_FAILED" => Some(Self::Failed),
+            "RECORDING_NOT_KNOWN" => Some(Self::NotKnown),
             _ => None,
         }
     }

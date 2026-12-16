@@ -36,6 +36,7 @@ pub const COMMANDS: &[Command] = &[
             "immunity status",
             "[--coverage]",
             "[--store <path>]",
+            "[--system-root <dir>]",
             "[--json | --proto]",
         ]],
         about: "What the last finished check left, read without writing. --coverage shows \
@@ -155,6 +156,7 @@ pub const COMMANDS: &[Command] = &[
                 "immunity rules",
                 "[--all]",
                 "[--store <path>]",
+                "[--system-root <dir>]",
                 "[--json | --proto]",
             ],
             &[
@@ -293,12 +295,14 @@ pub const COMMANDS: &[Command] = &[
             "[--launchctl <path> --home <dir>]",
             "[--json | --proto]",
         ]],
-        about: "Turn Immunity Core on for your account: the background check starts and keeps \
-                running. Registers the core as your login job ai.nuanu.immunity.core.watch, which runs immunity \
-                watch --background, and says whether it started. A core only root can replace \
-                is run where it is; any other, such as a build, is copied to \
-                ~/Library/Application Support/ai.nuanu.immunity.core/bin/immunity and the job runs the \
-                copy. Run it again from a new build to update. Run it as the user being \
+        about: "Turn Immunity Core on for this user of this Mac: the background check starts and \
+                keeps running. Registers the core as your login job ai.nuanu.immunity.core.watch, \
+                which runs immunity watch --background, and says whether it started. If the event \
+                collector's recording was stopped by immunity off, starts recording again without \
+                a password (a recording paused with uninstall --keep-log stays paused). A core \
+                only root can replace is run where it is; any other, such as a build, is copied to \
+                ~/Library/Application Support/ai.nuanu.immunity.core/bin/immunity and the job runs \
+                the copy. Run it again from a new build to update. Run it as the user being \
                 watched, without sudo. --launchctl and --home are for tests and go together.",
         note: "",
     },
@@ -310,9 +314,10 @@ pub const COMMANDS: &[Command] = &[
             "[--launchctl <path> --home <dir>]",
             "[--json | --proto]",
         ]],
-        about: "Turn Immunity Core off for your account. The store, findings and answers are kept. \
-                Stops the login job and removes it with the copy of the core; a core run where \
-                it is stays. The event collector is kept too.",
+        about: "Turn Immunity Core off for this user of this Mac. The store, findings and answers \
+                are kept. Stops the login job and removes it with the copy of the core; a core run \
+                where it is stays. Stops the event collector's recording too without a password, \
+                keeping its log and cleanup job.",
         note: "",
     },
     Command {
@@ -362,6 +367,7 @@ pub const COMMANDS: &[Command] = &[
             "[--store <path>]",
             "[--no-open]",
             "[--if-stale]",
+            "[--system-root <dir>]",
         ]],
         about: "Writes every page and prints their paths, the summary first. With --if-stale \
                 it writes only when something they show changed, or they are an hour old.",
@@ -1146,8 +1152,6 @@ fn right_form(op: &str, args: &[String], said: &str) -> (String, Pasted) {
         }
     } else if said.starts_with("--after takes") {
         typed.remove("--after", 0);
-    } else if said == "--system-root is for immunity rules --over-log" {
-        typed.0.insert(0, Word::Typed("--over-log".to_string()));
     } else if said.ends_with("takes no --store: the job runs with the store in its usual place") {
         typed.remove("--store", 0);
     } else if said == "--home and --launchctl are for tests and go only together" {
@@ -1236,12 +1240,6 @@ mod tests {
                 ],
                 "--journal-seq is given once",
                 "immunity finding f0123456789 seen --journal-seq 1",
-            ),
-            (
-                "rules",
-                &["--system-root", "/x"],
-                "--system-root is for immunity rules --over-log",
-                "immunity rules --over-log --system-root /x",
             ),
             (
                 "finding",
@@ -1639,7 +1637,6 @@ mod tests {
                     ("vulnerability", _) => vec!["CVE-2026-12345"],
                     ("owner", "--reason") => vec!["example", "retired"],
                     ("owner", "--via") => vec!["example", "withdraw"],
-                    ("rules", "--system-root") => vec!["--over-log"],
                     ("verdict", f) if !matches!(f, "--json" | "--proto") => vec!["--json"],
                     ("on" | "off", "--home") => vec!["--launchctl", "/invented/launchctl"],
                     ("on" | "off", "--launchctl") => vec!["--home", "/invented/home"],
@@ -1675,7 +1672,7 @@ mod tests {
                     ("--journal-seq", crate::Cmd::Finding(a)) => {
                         assert_eq!(a.journal_seq, Some(17))
                     }
-                    ("--over-log", crate::Cmd::Rules(a)) => assert!(a.over_log.is_some()),
+                    ("--over-log", crate::Cmd::Rules(a)) => assert!(a.over_log),
                     _ => {}
                 }
             }

@@ -176,6 +176,11 @@ impl Mac {
         let plist = self.root().join(PLIST);
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::copy(
+            Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-filter.plist"),
+            plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        )
+        .unwrap();
+        std::fs::copy(
             Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"),
             &plist,
         )
@@ -235,10 +240,12 @@ impl Mac {
         c.env("HOME", self.home())
             .env("PATH", "/usr/bin:/bin")
             .current_dir(&self.0)
-            .arg(args[0])
-            .arg("--store")
-            .arg(self.store())
-            .args(&args[1..]);
+            .arg(args[0]);
+        // A root a caller gives comes after these arguments.
+        if common::wants_a_root(args) {
+            c.arg("--system-root").arg(self.root());
+        }
+        c.arg("--store").arg(self.store()).args(&args[1..]);
         // A statement rewrites the sweep, which reads the tailnet: from a path that is not
         // there, never this Mac's own `tailscale`.
         if args[0] == "owner" {
@@ -3284,7 +3291,13 @@ fn two_first_commands_at_once_and_one_killed_part_way_leave_no_store_or_a_whole_
     let store_id = || {
         let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
             .env("HOME", r.mac.home())
-            .args(["status", "--json", "--store"])
+            .args([
+                "status",
+                "--system-root",
+                r.mac.root().to_str().unwrap(),
+                "--json",
+                "--store",
+            ])
             .arg(&store)
             .output()
             .unwrap();

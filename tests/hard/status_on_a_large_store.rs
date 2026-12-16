@@ -192,7 +192,13 @@ fn same_second(mac: &StandMac, builds: [&Path; 2], store: &Path, form: &str) -> 
             let form = form.to_string();
             std::thread::spawn(move || {
                 let out = Command::new(binary)
-                    .args(["status", &form, "--store"])
+                    .args([
+                        "status",
+                        "--system-root",
+                        crate::common::NO_SYSTEM_ROOT,
+                        &form,
+                        "--store",
+                    ])
                     .arg(store)
                     .env("HOME", &home)
                     .current_dir(&home)
@@ -488,7 +494,13 @@ struct Run {
 
 fn status(mac: &StandMac, binary: &Path, store: &Path, form: &str) -> Run {
     let mut child = Command::new(binary)
-        .args(["status", form, "--store"])
+        .args([
+            "status",
+            "--system-root",
+            crate::common::NO_SYSTEM_ROOT,
+            form,
+            "--store",
+        ])
         .arg(store)
         .env("HOME", mac.home())
         .current_dir(mac.home())

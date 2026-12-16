@@ -703,6 +703,10 @@ fn a_reading_keeps_its_record_in_meta_and_the_store_still_opens_and_a_bad_record
     assert_eq!(read_at(&dir), RUNNING);
     // A reading that finds no level keeps nothing to count from.
     std::fs::remove_file(dir.join(PLIST)).unwrap();
+    let _ = std::fs::remove_file(
+        dir.join(PLIST)
+            .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+    );
     read_at(&dir);
     let left = before(&crate::store::open(&path).unwrap()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);

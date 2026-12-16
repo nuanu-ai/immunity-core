@@ -17,6 +17,11 @@ fn a_finding_about_a_file_keeps_who_signed_the_program_that_wrote_it_as_the_line
     let plist = dir.join("root").join(PLIST);
     std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
     std::fs::write(&plist, "<plist/>").unwrap();
+    std::fs::write(
+        plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        "<plist/>",
+    )
+    .unwrap();
     let by = |seq: u64, program: &str, signer: &str| {
         created(seq, "/Users/example/.helper").replace(
             r#"{"executable":{"path":"/usr/bin/curl"}}"#,

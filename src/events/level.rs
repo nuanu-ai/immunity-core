@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 pub struct Level {
     pub state: String,
     pub read_at: i64,
-    /// The state and the time of the latest reading as the store holds them, which `served`
-    /// leaves as they are when it says the level failed.
+    /// The state and the time of the latest reading as the store holds them, or of the look that
+    /// took its claim away (`serve`). A failure the watcher recorded leaves them as they are.
     pub stored: (String, i64),
     pub written: Option<i64>,
     pub said_by: Option<String>,
@@ -339,24 +339,101 @@ pub fn level(conn: &Connection, now: i64) -> rusqlite::Result<Option<Level>> {
     }))
 }
 
-/// The level as `immunity status` serves it at `now`: as its latest reading left it, and failed
-/// while the store says it runs and the watcher's latest reading of it failed. `failed` is the
-/// time that reading failed and what the failure said, `None` when it has not failed. `None`
-/// before any reading of the level.
+/// The level as served at `now` with no live look at the collector (`serve`).
 pub fn served(
     conn: &Connection,
     failed: Option<(i64, &str)>,
     now: i64,
 ) -> rusqlite::Result<Option<Level>> {
-    let mut level = level(conn, now)?;
-    if let Some((at, detail)) = failed
-        && let Some(l) = level.as_mut().filter(|l| l.state == RUNNING)
-    {
-        l.state = FAILED.into();
-        l.read_at = at;
-        l.reason = Some(detail.to_string());
+    Ok(serve(level(conn, now)?, failed, None, now))
+}
+
+/// The level as served at `now`, from `level` as its latest reading left it and `live`, a look
+/// at the collector's files taken now (`source_now`). The look can take a claim away and never
+/// gives one; a reading gives it.
+/// - The look found the collector paused or not installed: that state (`stopped`).
+/// - The look failed: `failed` at `now` with the look's reason (`failed_look`).
+/// - The look read the collector over a level stored paused or not installed: no level.
+/// - The look judged it anything but running over a level stored running: the look's state at
+///   `now` with what the collector said (`judged`).
+/// - Otherwise the level as stored; with no look, too, and none before any reading of it.
+///
+/// Then a level served running whose latest reading by the watcher failed is served failed, with
+/// when and what that failure said (`failed`). Counts and history are always kept.
+pub fn serve(
+    level: Option<Level>,
+    failed: Option<(i64, &str)>,
+    live: Option<&super::Source>,
+    now: i64,
+) -> Option<Level> {
+    let mut level = level?;
+    let stopped_stored = [PAUSED, NOT_INSTALLED].contains(&level.stored.0.as_str());
+    match live {
+        Some(super::Source::Paused { .. }) => return Some(stopped(level, PAUSED, now)),
+        Some(super::Source::NotInstalled) => return Some(stopped(level, NOT_INSTALLED, now)),
+        Some(super::Source::Failed(why)) => level = failed_look(level, why, now),
+        Some(super::Source::Read(_)) if stopped_stored => return None,
+        Some(super::Source::Read(l)) if l.state != RUNNING && level.state == RUNNING => {
+            level = judged(level, l, now)
+        }
+        _ => {}
     }
-    Ok(level)
+    if let Some((at, detail)) = failed
+        && level.state == RUNNING
+    {
+        level.state = FAILED.into();
+        level.read_at = at;
+        level.reason = Some(detail.to_string());
+    }
+    Some(level)
+}
+
+/// `level` as a reading at `at` that failed with `why` leaves it (`counts::put_failed`), its
+/// counts and history as they were.
+fn failed_look(mut level: Level, why: &str, at: i64) -> Level {
+    level.state = FAILED.into();
+    level.stored = (FAILED.into(), at);
+    level.read_at = at;
+    level.said_by = None;
+    level.said = None;
+    level.reason = Some(why.to_string());
+    level
+}
+
+/// `level` as a reading at `at` that judged the collector as `look` did, other than running,
+/// leaves it (`counts::put_level`): its state, when the log was last written and what the
+/// collector said, its counts and history as they were.
+fn judged(mut level: Level, look: &super::collector::Looked, at: i64) -> Level {
+    level.state = look.state.into();
+    level.stored = (look.state.into(), at);
+    level.read_at = at;
+    level.written = look.written;
+    level.said_by = look.said.as_ref().map(|(by, _)| by.to_string());
+    level.said = look.said.as_ref().map(|(_, said)| said.clone());
+    level.reason = None;
+    level
+}
+
+/// `level` as a reading at `at` that found the collector `state` (paused or not installed) leaves
+/// it: nothing said of a collector that records, its kinds, marks and cap not known, and its
+/// counts and history as they were. A level stored in that state already is left as stored.
+fn stopped(mut level: Level, state: &str, at: i64) -> Level {
+    if level.stored.0 == state {
+        return level;
+    }
+    level.state = state.into();
+    level.stored = (state.into(), at);
+    level.read_at = at;
+    level.written = None;
+    level.said_by = None;
+    level.said = None;
+    level.reason = None;
+    level.files.collected = false;
+    level.files.why = None;
+    level.files.kinds = Default::default();
+    level.arrivals = Default::default();
+    level.cap = None;
+    level
 }
 
 /// The latest readings as `served` says them: while the level is served failed, that failed
@@ -800,7 +877,7 @@ fn state_words(l: &Level) -> Said {
         ),
         PAUSED => not_seen(
             "paused",
-            "Recording was stopped and its log is kept. Events are not seen until it is installed again.".to_string(),
+            "Recording was stopped and its log is kept, so events are not seen. immunity on starts it again when immunity off stopped it; the event level's install command does when it was paused with uninstall --keep-log.".to_string(),
         ),
         REFUSED => not_seen(
             "refused by macOS",

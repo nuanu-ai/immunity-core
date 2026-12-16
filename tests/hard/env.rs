@@ -100,6 +100,11 @@ impl StandMac {
         let plist = self.sys().join(ES_PLIST);
         fs::create_dir_all(plist.parent().unwrap()).unwrap();
         fs::copy(
+            Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-filter.plist"),
+            plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        )
+        .unwrap();
+        fs::copy(
             Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"),
             &plist,
         )
@@ -278,7 +283,13 @@ impl StandMac {
         let t0 = Instant::now();
         let out = self
             .immunity_cmd(false)
-            .args(["status", "--json", "--store"])
+            .args([
+                "status",
+                "--system-root",
+                self.sys().to_str().unwrap(),
+                "--json",
+                "--store",
+            ])
             .arg(store)
             .output()
             .unwrap();

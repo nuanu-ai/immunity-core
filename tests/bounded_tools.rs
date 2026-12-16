@@ -336,7 +336,9 @@ fn run_with_tools(dir: &Scratch, brew: &Path, tailscale: &Path) -> Output {
 
 fn status_json(dir: &Scratch) -> Value {
     let mut cmd = immunity_cmd(&dir.0);
-    cmd.args(["status", "--json", "--store"])
+    cmd.args(["status", "--json", "--system-root"])
+        .arg(dir.join("no-system"))
+        .arg("--store")
         .arg(dir.join("store.db"));
     let out = run_bounded(&mut cmd, TEST_WAIT);
     assert!(

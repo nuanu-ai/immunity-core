@@ -29,12 +29,26 @@ pub(crate) fn missing_kind_why(k: usize) -> &'static str {
 pub(crate) const UNREAD_RECORD: &str = "what the collector records could not be read";
 pub(crate) const NOT_A_LIST: &str =
     "what the collector records could not be read: it is not a JSON list";
-/// The launch daemon's property list, under the system root: there when the level is installed.
+/// The sensor's launch daemon's property list, under the system root: there, with the filter's
+/// (`FILTER_PLIST`), when the level is installed and recording.
 pub const PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist";
+/// The filter's launch daemon, under the system root. `immunity off` moves it and `PLIST` out of
+/// `/Library/LaunchDaemons`, and `immunity on` moves them back.
+pub const FILTER_PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-filter.plist";
+/// Why a reading of the level fails while one of the two recording property lists is in place
+/// and the other is not.
+pub const PARTWAY: &str = "only one of the two property lists of the recording (eslogger's and the filter's) is in /Library/LaunchDaemons: the recording is partway between on and off, as after a switch cut short by a restart, or while the collector is installed or removed; immunity on or immunity off finishes a switch";
 /// The cleanup job's launch daemon, under the system root. Its fourth argument is the cap of the
 /// log in bytes, which only the installer writes there; `uninstall --keep-log` leaves this
 /// property list in place when it removes `PLIST`.
 pub const TIDY_PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-tidy.plist";
+/// The recording switch's launch daemon, under the system root: holds `SWITCH_SOCKET` and stops
+/// or starts recording on request from the collector's reading account.
+pub const SWITCH_PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-switch.plist";
+/// The recording switch's Unix socket, under the system root (75 bytes with leading `/`, within
+/// the 104-byte Unix socket address limit).
+pub const SWITCH_SOCKET: &str =
+    "Library/Application Support/ai.nuanu.immunity.core/event-level/switch/sock";
 /// The log folder, under the system root.
 pub const LOG: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/log";
 /// What `eslogger` prints, and what the root side's own scripts print, in the log folder.
@@ -751,24 +765,25 @@ pub(crate) fn whole_line_from(file: &std::fs::File, from: u64) -> std::io::Resul
 /// Whether the event-level collector is installed, paused or removed, from its launch daemons'
 /// property lists alone.
 pub(crate) enum Presence {
-    /// `eslogger`'s property list is on disk: the collector is installed.
+    /// Both recording property lists, `eslogger`'s and the filter's, are on disk: the collector is
+    /// installed and recording. The metadata is `eslogger`'s.
     Installed(std::fs::Metadata),
-    /// `eslogger`'s property list is absent and the cleanup job's (`TIDY_PLIST`) is on disk:
-    /// paused with `uninstall --keep-log`.
+    /// Neither recording property list is on disk and the cleanup job's (`TIDY_PLIST`) is:
+    /// paused with `uninstall --keep-log`, or stopped by `immunity off`.
     Paused,
-    /// Neither property list is on disk: removed or being removed.
+    /// No property list of the three is on disk: removed or being removed.
     Removed,
 }
 
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OpenStep {
-    /// Inside `presence`, after `PLIST` was not found and before `TIDY_PLIST` is looked at.
+    /// Inside `presence`, after both recording lists were not found and before `TIDY_PLIST` is
+    /// looked at.
     AfterPlistAbsent,
     /// Inside `open`, after the first `presence` look and before notes and the log are read.
     BeforeList,
 }
-
 #[cfg(test)]
 type OpenHook = Box<dyn FnMut(OpenStep)>;
 
@@ -801,30 +816,43 @@ pub(crate) fn open_hook(step: OpenStep) {
 }
 
 /// Tells installed, paused and removed apart from the collector's property lists under `root`.
+/// Installed needs both recording lists, `eslogger`'s and the filter's: one of them alone is a
+/// failed reading (`PARTWAY`), never installed, since nothing records without the filter, and never
+/// paused. `immunity off` moves the filter's list out of `/Library/LaunchDaemons` first and
+/// `eslogger`'s last, and `immunity on` moves `eslogger`'s back first and the filter's last, so a
+/// look in the middle of a switch, or after one cut short by a crash or a restart, reads that
+/// failure until the switch finishes, and reads paused only once both lists are out.
 /// `uninstall --keep-log` stops and deletes `event-filter` and `eslogger`, leaving `event-tidy`
 /// and the log folder in place; full `uninstall` deletes `event-tidy`, `event-filter` and
 /// `eslogger` in that order (`LABELS` in `scripts/event-level/uninstall`) before touching the
-/// event-level folder, so no look during a full removal sees the paused form. `install` over a
-/// paused collector writes `eslogger` first and replaces `event-tidy` last (`/usr/bin/install`
-/// unlinks before creating), so `Removed` is concluded only after a second confirmed not-found of
-/// `eslogger` following `event-tidy`'s not-found. Any error other than not-found is a failed
-/// reading, never absence.
+/// event-level folder, so no look during a full removal sees the paused form, and a look between
+/// the filter's and `eslogger`'s deletion reads the failure. `install` writes `eslogger`, then the
+/// filter, and replaces `event-tidy` after them (`/usr/bin/install` unlinks before creating), so a
+/// look between two of its writes may read the failure, and `Removed` is concluded only after a
+/// second confirmed not-found of both recording lists following `event-tidy`'s not-found. Any
+/// error other than not-found is a failed reading, never absence.
 pub(crate) fn presence(root: &Path) -> Result<Presence, (String, Option<i32>)> {
     let probe = |rel: &str, what: &str| match std::fs::metadata(root.join(rel)) {
         Ok(m) => Ok(Some(m)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err((format!("{what}: {e}"), e.raw_os_error())),
     };
-    if let Some(m) = probe(PLIST, "the event level's launch daemon")? {
-        return Ok(Presence::Installed(m));
+    let recording = || -> Result<Option<Presence>, (String, Option<i32>)> {
+        let sensor = probe(PLIST, "the event level's launch daemon")?;
+        let filter = probe(FILTER_PLIST, "the event level's filter's launch daemon")?;
+        match (sensor, filter) {
+            (Some(m), Some(_)) => Ok(Some(Presence::Installed(m))),
+            (None, None) => Ok(None),
+            _ => Err((PARTWAY.to_string(), None)),
+        }
+    };
+    if let Some(installed) = recording()? {
+        return Ok(installed);
     }
     #[cfg(test)]
     open_hook(OpenStep::AfterPlistAbsent);
     if probe(TIDY_PLIST, "the tidy job's launch daemon")?.is_some() {
         return Ok(Presence::Paused);
     }
-    match probe(PLIST, "the event level's launch daemon")? {
-        Some(m) => Ok(Presence::Installed(m)),
-        None => Ok(Presence::Removed),
-    }
+    Ok(recording()?.unwrap_or(Presence::Removed))
 }

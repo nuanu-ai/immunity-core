@@ -121,7 +121,7 @@ pub(crate) use crate::event_log::files::list;
 pub use crate::event_log::files::{
     COLLECTS, ESLOGGER_SAID, KIND_NOT_COLLECTED, LOG, PLIST, REPLACED, STARTS_ONLY,
 };
-pub use crate::event_log::files::{Held, TIDY_PLIST, line_at};
+pub use crate::event_log::files::{FILTER_PLIST, Held, SWITCH_PLIST, TIDY_PLIST, line_at};
 pub(crate) use crate::event_log::files::{Key, LogFile};
 #[cfg(test)]
 pub use crate::event_log::types::Who;
@@ -142,7 +142,8 @@ pub use fields::{
 #[cfg(test)]
 pub use level::{Files, HOURS, KindCollected, MINUTES};
 pub use level::{
-    Level, Series, Watching, in_words, level, message, minutes, served, served_readings, words,
+    Level, Series, Watching, in_words, level, message, minutes, serve, served, served_readings,
+    words,
 };
 #[cfg(test)]
 pub(crate) use reader::replay_rows;
@@ -160,8 +161,6 @@ pub const READER: &str = "events";
 pub const KIND: &str = "program starts on this Mac, from Apple's eslogger";
 /// The coverage kind of a reading's file events, written while the level runs.
 pub const KIND_FILES: &str = "file events on this Mac, from Apple's eslogger";
-/// The filter's launch daemon, under the system root.
-pub const FILTER_PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-filter.plist";
 /// Journal note for a change to one of the collector's own launch daemons that leaves it equal to
 /// what this build's `scripts/event-level/install` writes.
 pub const OWN_DAEMON_NOTE: &str = "the collector's own launch daemon as this build installs it";
@@ -295,6 +294,25 @@ const ESLOGGER_TEMPLATE: &[u8] =
     include_bytes!("../scripts/event-level/ai.nuanu.immunity.core.eslogger.plist");
 const TIDY_TEMPLATE: &[u8] =
     include_bytes!("../scripts/event-level/ai.nuanu.immunity.core.event-tidy.plist");
+const SWITCH_TEMPLATE: &[u8] =
+    include_bytes!("../scripts/event-level/ai.nuanu.immunity.core.event-switch.plist");
+
+/// Lays out under `root` the launch daemons' lists and the log folder of a collector installed
+/// at `now`, which a look at `now` judges running, so that a test of a level stored as running
+/// is served that level and not one a look at an empty root would say.
+#[cfg(test)]
+pub(crate) fn installed_lists(root: &std::path::Path, now: i64) {
+    for list in [PLIST, FILTER_PLIST, TIDY_PLIST] {
+        let at = root.join(list);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, "").unwrap();
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now as u64);
+        let file = std::fs::File::options().write(true).open(&at).unwrap();
+        file.set_modified(when).unwrap();
+    }
+    std::fs::create_dir_all(root.join(LOG)).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,6 +541,11 @@ mod tests {
         let plist = dir.join(PLIST);
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::write(&plist, "<plist/>").unwrap();
+        std::fs::write(
+            plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+            "<plist/>",
+        )
+        .unwrap();
         dir
     }
 
@@ -533,6 +556,10 @@ mod tests {
         std::fs::create_dir_all(tidy.parent().unwrap()).unwrap();
         std::fs::write(&tidy, TIDY_TEMPLATE).unwrap();
         std::fs::remove_file(root.join(PLIST)).unwrap();
+        let _ = std::fs::remove_file(
+            root.join(PLIST)
+                .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        );
     }
 
     /// One reading of every whole line of the log under `root` at `now`, committed, as a full
