@@ -198,6 +198,7 @@ pub(crate) fn level(last_day: Tally) -> Level {
         files: crate::events::Files::default(),
         arrivals: Default::default(),
         cap: None,
+        silent_after: crate::events::SILENT_AFTER,
     }
 }
 

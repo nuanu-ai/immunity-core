@@ -1052,7 +1052,7 @@ fn rare_file_event_kinds_are_read_counted_and_unreadable_shapes_are_counted_neve
     let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
     let tx = conn.transaction().unwrap();
     crate::store::put_entity(&tx, "machine:mac").unwrap();
-    read(&tx, "run-1", "machine:mac", &root, now).unwrap();
+    read(&tx, "run-1", "machine:mac", &root, now, tidy_job(&root)).unwrap();
     tx.commit().unwrap();
 
     let lvl = level(&conn, now).unwrap().unwrap();
@@ -1299,7 +1299,7 @@ fn gatekeeper_override_line_raises_a_high_finding_in_the_store() {
     let mut conn = crate::store::open_or_make(&dir.join("store.db")).unwrap();
     let tx = conn.transaction().unwrap();
     crate::store::put_entity(&tx, "machine:mac").unwrap();
-    read(&tx, "run-1", "machine:mac", &root, now).unwrap();
+    read(&tx, "run-1", "machine:mac", &root, now, tidy_job(&root)).unwrap();
     tx.commit().unwrap();
 
     let found: Vec<(String, Option<&'static str>)> = crate::findings::needs(&conn, now)

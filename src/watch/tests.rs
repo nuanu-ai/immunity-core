@@ -464,6 +464,7 @@ fn a_conclusion_with_a_loss_since_the_latest_check_asks_for_a_full_check_only_wh
         files: Default::default(),
         arrivals: Default::default(),
         cap: None,
+        silent_after: crate::events::SILENT_AFTER,
     };
     let concluded = |level: Option<crate::events::Level>| {
         crate::evaluator::Said::Concluded(Box::new(crate::evaluator::Read {
