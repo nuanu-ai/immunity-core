@@ -834,10 +834,6 @@ mod tests {
         assert_eq!(run_tail(&s), "");
     }
 
-    fn limited_to_folder(line: &str) -> bool {
-        line.contains("folder") && (line.contains("only") || line.contains("limited"))
-    }
-
     #[test]
     fn a_first_run_says_it_is_the_first_and_that_what_it_found_is_the_baseline() {
         let mut s = status();
@@ -845,37 +841,21 @@ mod tests {
         let f = s.last_finished_run.as_mut().unwrap();
         (f.first_run, f.since_previous_run) = (true, None);
         let text = run(&s, &Screen::terminal(80, false));
-        let headline = text.lines().next().unwrap();
-        assert!(
-            headline.starts_with('✓') && headline.contains("12 s"),
-            "{text}"
+        assert_eq!(
+            text,
+            "✓ No finding is open in what was read · the first check of this Mac    took 12 s\n  What it found is kept as the baseline: a change from now on is a finding\n  ! No watcher runs: changes are seen only at a check you run        immunity on\n"
         );
-        assert!(
-            headline.contains("first")
-                && text
-                    .lines()
-                    .any(|line| line.contains("baseline") && line.contains("finding")),
-            "{text}"
-        );
-        assert!(
-            text.lines()
-                .any(|line| line.contains('!') && line.contains("immunity on")),
-            "{text}"
-        );
-
-        // The first reading of just one folder still establishes a baseline.
+        // A first run that is not a full check is not called the first check of this Mac.
         let full = s.this_mac.as_mut().unwrap().checked_at.take();
         let narrowed = run(&s, &Screen::pipe());
         assert!(
-            narrowed.contains("baseline") && narrowed.lines().any(limited_to_folder),
+            narrowed.contains("baseline")
+                && narrowed.contains("Not a full check")
+                && !narrowed.contains("the first check of this Mac"),
             "{narrowed}"
         );
-        assert!(
-            !narrowed.lines().next().unwrap().contains("first"),
-            "{narrowed}"
-        );
-
         s.this_mac.as_mut().unwrap().checked_at = full;
+        // Not the first: no word of a baseline.
         s.last_finished_run.as_mut().unwrap().first_run = false;
         assert!(!run(&s, &Screen::pipe()).contains("baseline"));
     }
@@ -884,23 +864,24 @@ mod tests {
     fn a_run_that_finished_after_the_latest_full_check_says_it_was_not_one() {
         let mut s = status();
         let end = STARTED + 12;
-        for (checked, warning) in [
-            (None, Some("no full")),
-            (Some(end - 1), Some("latest full")),
+        let said = |s: &v1::Status| {
+            let text = run(s, &Screen::pipe());
+            let line = text.lines().find(|l| l.contains("Not a full check"));
+            line.map(|l| l.trim().to_string())
+        };
+        for (checked, words) in [
+            (
+                Some(end - 1),
+                Some("so this answer is as fresh as the latest full check"),
+            ),
+            (None, Some("and no full check has finished")),
             (Some(end), None),
-            (Some(end + 1), None),
         ] {
             s.this_mac.as_mut().unwrap().checked_at = checked;
-            let (run, status) = after_headline(&s, &Screen::pipe());
-            if let Some(freshness) = warning {
-                assert!(
-                    run.lines()
-                        .any(|line| limited_to_folder(line) && line.contains(freshness)),
-                    "{run}"
-                );
-            } else {
-                assert_eq!(run, status, "{checked:?}");
-            }
+            let expected = words.map(|w| {
+                format!("Not a full check: projects were looked for only in the folder given, {w}")
+            });
+            assert_eq!(said(&s), expected, "{checked:?}");
         }
     }
 

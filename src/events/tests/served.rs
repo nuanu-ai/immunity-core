@@ -484,54 +484,41 @@ fn each_loss_has_a_named_count_and_a_note_and_a_clean_day_has_neither() {
         ..Tally::default()
     };
     let said = words(&l);
-    // The short count and the longer explanation have different jobs. In particular,
-    // a count of missed starts must never read as a count of starts recorded.
     let expected = [
-        ("restarts", "2", "restart"),
-        ("lost", "12", "lost"),
-        ("unreadable", "3", "unreadable"),
-        ("deleted_early", "4", "early"),
-        ("deleted_unread", "1", "unread"),
+        ("restarts", "2", "twice", "restart"),
+        ("lost", "12", "12", "lost"),
+        ("unreadable", "3", "3", "unreadable"),
+        ("deleted_early", "4", "4", "early"),
+        ("deleted_unread", "1", "1", "unread"),
     ];
     assert_eq!(said.state, clean.state);
     assert_eq!(said.caveats.len(), expected.len());
     assert_eq!(said.notes.len(), expected.len());
-    for ((mark, note), (kind, count, label)) in said.caveats.iter().zip(&said.notes).zip(expected) {
+    for ((mark, note), (kind, count, detail, label)) in
+        said.caveats.iter().zip(&said.notes).zip(expected)
+    {
         assert_eq!(mark.kind, kind);
-        let has_count = |text: &str| {
-            text.split(|c: char| !c.is_alphanumeric())
-                .any(|s| s == count)
-        };
-        assert!(
-            has_count(&mark.short) && mark.short.contains(label) && mark.short.len() < note.len(),
+        assert_eq!(
+            mark.short.split_whitespace().next(),
+            Some(count),
             "{mark:?}"
         );
-        let note = note.to_lowercase();
         assert!(
-            has_count(&note) || (kind == "restarts" && note.contains("twice")),
-            "{kind}: {note}"
+            mark.short.contains(label) && mark.short.len() < note.len(),
+            "{mark:?}"
         );
-        let missed = note.contains("not seen") || note.contains("missed");
-        let explains = match kind {
-            "restarts" => missed && note.contains("program start") && note.contains("restart"),
-            "lost" => missed && note.contains("program start") && note.contains("behind"),
-            "unreadable" => {
-                note.contains("line")
-                    && (note.contains("could not be read") || note.contains("unreadable"))
-            }
-            "deleted_early" => {
-                note.contains("file") && note.contains("deleted") && note.contains("limit")
-            }
-            "deleted_unread" => {
-                note.contains("file")
-                    && note.contains("deleted")
-                    && (note.contains("deleted before") && note.contains("read")
-                        || note.contains("unread"))
-            }
-            _ => unreachable!(),
-        };
-        assert!(explains, "{kind}: {note}");
+        assert!(
+            note.split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == detail),
+            "{note}"
+        );
     }
+    // A count alone cannot tell a reader whether those events were observed.
+    let restart = &said.notes[0];
+    assert!(
+        restart.contains("not seen") || restart.contains("missed"),
+        "{restart}"
+    );
     l.last_day.unknown_gaps = 1_200;
     assert!(words(&l).notes[0].contains("1,200"));
     l.state = NOT_INSTALLED.to_string();

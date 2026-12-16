@@ -782,19 +782,20 @@ fn a_line_longer_than_the_bound_is_counted_as_not_judged_and_the_lines_after_it_
     for (seq, bytes) in [(1, limit), (2, limit + 1)] {
         let event = high(seq);
         let padding = " ".repeat(bytes.checked_sub(event.len()).unwrap());
-        write_at(&root, &name, &(padding + &event), NOW - 300);
+        let json = event.strip_suffix('\n').unwrap();
+        write_at(&root, &name, &format!("{json}{padding}\n"), NOW - 300);
     }
     write_at(&root, &name, &high(3), NOW - 300);
     let (_dir, mut conn) = store("steps-long-line-store");
     reading(&mut conn, &root, NOW);
     let t = level(&conn, NOW).unwrap().unwrap().last_day;
     assert_eq!((t.unreadable, t.starts), (1, 2));
-    let offsets: Vec<_> = recorded_after(&conn, 0, 10)
+    let offsets: std::collections::BTreeSet<_> = recorded_after(&conn, 0, usize::MAX)
         .unwrap()
         .into_iter()
         .map(|row| row.at.offset)
         .collect();
-    assert_eq!(offsets, [0, (2 * limit + 1) as u64]);
+    assert_eq!(offsets, [0, (2 * limit + 1) as u64].into());
 }
 
 #[test]

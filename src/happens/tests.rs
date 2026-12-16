@@ -389,23 +389,11 @@ fn charted(hours: Option<Vec<u64>>, minutes: Option<Vec<u64>>, t: Tally) -> v1::
     }
 }
 
-/// The range classes select the chart when the script is off. Their order is immaterial.
-pub(crate) fn plot_of<'a>(page: &'a str, range: &str) -> Option<&'a str> {
-    page.split("<div ").skip(1).find_map(|div| {
-        let (tag, body) = div.split_once('>')?;
-        let classes = tag.split_once("class=\"")?.1.split_once('"')?.0;
-        let has = |name| classes.split_ascii_whitespace().any(|c| c == name);
-        if has("plot") && has(range) {
-            return Some(body.split_once("</div>")?.0);
-        }
-        None
-    })
-}
-
 /// The points of the line of the range with `class`, as the page writes them, or `None`
 /// when it draws no line.
 fn line_of(page: &str, class: &str) -> Option<Vec<(f64, f64)>> {
-    let plot = plot_of(page, class)?;
+    let plot = &page[page.find(&format!("<div class=\"plot {class}\">"))?..];
+    let plot = &plot[..plot.find("</div>").unwrap()];
     let tag = "<polyline class=\"line\" points=\"";
     let at = plot.find(tag)? + tag.len();
     let points = &plot[at..at + plot[at..].find('"').unwrap()];
@@ -505,10 +493,9 @@ fn a_range_with_no_counts_or_with_losses_is_said_so_and_never_drawn_as_none() {
             line_of(&page, "r24").is_some() && line_of(&page, "r60").is_none(),
             "{page}"
         );
-        let hour = plot_of(&page, "r60").expect("hour chart");
         assert!(
-            hour.contains("No counts") && hour.contains("60 minutes"),
-            "{hour}"
+            page.contains("<p class=\"none\">No counts of events for the last 60 minutes.</p>"),
+            "{page}"
         );
     }
     let whole = drawn(&charted(hours.clone(), hours.clone(), Tally::default()));
