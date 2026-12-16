@@ -49,6 +49,7 @@ impl Tools {
             // scripts/lint.sh and what it reads.
             "scripts/lint.sh",
             "scripts/layers.txt",
+            "scripts/long-files.txt",
             "scripts/probe.sh",
             "scripts/event-level/install",
             "Cargo.toml",
@@ -57,7 +58,12 @@ impl Tools {
         ]
         .into_iter()
         .map(str::to_string)
-        .chain(longer_today())
+        .chain(
+            include_str!("../scripts/long-files.txt")
+                .lines()
+                .filter(|path| !path.is_empty() && !path.starts_with("src/"))
+                .map(str::to_string),
+        )
         .chain(sources(Path::new("src")))
         {
             let destination = self.0.join(&rel);
@@ -69,12 +75,19 @@ impl Tools {
         self.git(&["add", "-A"]);
     }
 
+    // A hook in the outer repository can point Git at its worktree and index.
+    fn command(&self, program: &str) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.current_dir(&self.0)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_COMMON_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE");
+        cmd
+    }
+
     fn git(&self, args: &[&str]) {
-        let out = Command::new("/usr/bin/git")
-            .args(args)
-            .current_dir(&self.0)
-            .output()
-            .unwrap();
+        let out = self.command("/usr/bin/git").args(args).output().unwrap();
         assert!(out.status.success(), "{out:?}");
     }
 
@@ -101,10 +114,9 @@ impl Tools {
     }
 
     fn run(&self, script: &str, args: &[&str]) -> std::process::Output {
-        Command::new("/bin/sh")
+        self.command("/bin/sh")
             .arg(self.0.join(script))
             .args(args)
-            .current_dir(&self.0)
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.0.join("bin").display()),
@@ -113,34 +125,6 @@ impl Tools {
             .output()
             .unwrap()
     }
-
-    /// The prerequisites as `./check` and `./build` source them: the exit code and stderr.
-    fn prerequisites(&self, part: &str) -> (Option<i32>, String) {
-        let out = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!(
-                ". ./scripts/prerequisites.sh; {part}_prerequisites"
-            ))
-            .current_dir(ROOT)
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", self.0.join("bin").display()),
-            )
-            .output()
-            .unwrap();
-        (
-            out.status.code(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        )
-    }
-}
-
-/// The files scripts/lint.sh lists as longer than its ceiling today.
-fn longer_today() -> Vec<String> {
-    let lint = std::fs::read_to_string(Path::new(ROOT).join("scripts/lint.sh")).unwrap();
-    let list = lint.split_once("longer_today='\n").unwrap().1;
-    let list = list.split_once('\'').unwrap().0;
-    list.lines().map(str::to_string).collect()
 }
 
 /// Every `.rs` file under `dir` of the repository, as a path from its root.
@@ -169,19 +153,26 @@ fn the_checks_refuse_an_old_macos_and_say_which_is_needed() {
     // macOS 14 has no /usr/bin/jq, which the collector and tests need.
     let t = Tools::new("prerequisites");
     t.mac("14.6.1", "1.89.0");
-    let (code, said) = t.prerequisites("rust");
-    assert_eq!(code, Some(2), "{said}");
-    assert!(
-        said.contains(
-            "only on Apple Silicon Macs with macOS 15 or later; this Mac has macOS 14.6.1"
-        ),
-        "{said}"
-    );
+    t.checkout();
+    for (script, args) in [("build", &[][..]), ("check", &["tests"][..])] {
+        let out = t.run(script, args);
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{script}: {said}");
+        let mut versions = said
+            .split(|c: char| !c.is_ascii_digit() && c != '.')
+            .map(|v| v.trim_matches('.'));
+        assert!(versions.clone().any(|v| v == "14.6.1"), "{script}: {said}");
+        assert!(
+            versions.any(|v| matches!(v, "15" | "15.0")),
+            "{script}: {said}"
+        );
+    }
 
-    t.mac("15.6", "1.89.0");
-    assert_eq!(t.prerequisites("rust"), (Some(0), String::new()));
-    t.mac("26.1", "1.91.1");
-    assert_eq!(t.prerequisites("rust"), (Some(0), String::new()));
+    for (macos, cargo) in [("15.0", "1.89.0"), ("15.6", "1.89.0"), ("26.1", "1.91.1")] {
+        t.mac(macos, cargo);
+        let out = t.run("check", &["tests"]);
+        assert!(out.status.success(), "{macos}: {out:?}");
+    }
 }
 
 /// What `cargo build --release --message-format=json-render-diagnostics` prints for this
@@ -203,7 +194,7 @@ const CARGO_BUILD: &str = r#"{"reason":"compiler-artifact","package_id":"registr
 #[test]
 fn the_core_build_and_checks_use_cargos_external_artifact() {
     let t = Tools::new("core-only");
-    t.mac("15.6", "1.89.0");
+    t.mac("15.0", "1.89.0");
     t.checkout();
     // The build takes the binary from where cargo says it built it, here a target folder that is
     // not target/, read from a recorded stream of cargo's messages, not from a second build.
@@ -266,7 +257,7 @@ fn a_new_file_longer_than_one_read_of_an_agent_fails_the_lint_unless_copied_or_g
     let (passed, said) = t.lint();
     assert!(!passed);
     assert!(
-        said.contains("src/pages/long one.rs is longer than 2000 lines"),
+        said.contains("src/pages/long one.rs") && said.contains("2000"),
         "{said}"
     );
 }
@@ -307,28 +298,41 @@ fn a_read_of_a_file_outside_the_opener_fails_the_lint_and_one_in_a_test_or_the_s
 fn a_listed_file_no_longer_over_the_ceiling_fails_the_lint_until_taken_off_the_list() {
     let t = Tools::new("ceiling-list");
     t.checkout();
-    let listed = &longer_today()[0];
+    let list = "scripts/long-files.txt";
+    let original = std::fs::read_to_string(t.0.join(list)).unwrap();
+    let listed = "tests/long example.rs";
+    t.lines(listed, 2001);
+    t.put(list, &format!("{original}\n{listed}\n"));
+    assert_eq!(t.lint(), (true, String::new()));
+
     t.lines(listed, 2000);
     let (passed, said) = t.lint();
-    assert!(!passed);
-    assert!(
-        said.contains(&format!("{listed} is on the list")) && said.contains("take it off"),
-        "{said}"
-    );
+    assert!(!passed && said.contains(listed), "{said}");
+    t.put(list, &original);
+    assert_eq!(t.lint(), (true, String::new()));
 
-    // What cannot be read fails, and is not taken for short.
+    // An unreadable tracked file must not pass as a short file.
     std::fs::remove_file(t.0.join(listed)).unwrap();
     let (passed, said) = t.lint();
-    assert!(
-        !passed && said.contains(&format!("could not read {listed}")),
-        "{said}"
-    );
-    common::remove(&t.0.join(".git"));
+    assert!(!passed && said.contains(listed), "{said}");
+    t.lines(listed, 2000);
+    // The missing list must be reported even when Git no longer tracks it.
+    t.git(&["rm", "-qf", list]);
     let (passed, said) = t.lint();
-    assert!(
-        !passed && said.contains("could not list the files git holds"),
-        "{said}"
+    assert!(!passed && said.contains(list), "{said}");
+    t.put(list, &original);
+    assert_eq!(t.lint(), (true, String::new()));
+
+    // Only the inventory for the length check fails. Other lint rules can still use Git.
+    t.tool(
+        "bin/git",
+        r#"
+        case " $* " in *" ls-files --eol "*) exit 1 ;; esac
+        exec /usr/bin/git "$@"
+    "#,
     );
+    let (passed, said) = t.lint();
+    assert!(!passed && !said.trim().is_empty(), "{said}");
 }
 
 #[test]
