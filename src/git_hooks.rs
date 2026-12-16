@@ -267,16 +267,7 @@ impl Config {
             git: &git,
         };
         for source in &sources {
-            apply(
-                source,
-                home,
-                homes,
-                &[],
-                &mut inherited,
-                0,
-                false,
-                &mut budget,
-            );
+            apply(source, home, homes, &[], &mut inherited, 0, &mut budget);
         }
         Self {
             sources,
@@ -313,22 +304,6 @@ impl Config {
             Real::Failed(e) if Absent::of(&e).is_some() => return Folder::Default,
             Real::Failed(_) => return failed("could not reach .git"),
         };
-        self.folder_in_git_dir(checkout, git_dir, home, homes, given, false)
-    }
-
-    /// Like `folder`, when `.git` has already been verified as a real, unguarded directory
-    /// `git_dir` during the same pass. `real_parent` is true only when the caller also verified
-    /// that `git_dir` is not `/Volumes`.
-    pub(crate) fn folder_in_git_dir(
-        &self,
-        checkout: &Path,
-        git_dir: PathBuf,
-        home: &Path,
-        homes: &[&Path],
-        given: &[&Path],
-        real_parent: bool,
-    ) -> Folder {
-        let failed = |why: &str| Folder::Unknown(Unread::Failed(why.to_string()));
         // A separate common directory holds the configuration and the default hooks Git uses.
         match std::fs::symlink_metadata(git_dir.join("commondir")) {
             Ok(_) => return failed("Git uses a separate common directory"),
@@ -341,16 +316,7 @@ impl Config {
             git: &self.git,
         };
         let mut apply = |path: &Path, setting: &mut Setting| {
-            apply(
-                path,
-                home,
-                homes,
-                given,
-                setting,
-                0,
-                real_parent,
-                &mut budget,
-            )
+            apply(path, home, homes, given, setting, 0, &mut budget)
         };
         let local = apply(&git_dir.join("config"), &mut setting);
         // Git takes `extensions.worktreeConfig`, as `git sparse-checkout` sets it, only beside
@@ -411,7 +377,6 @@ struct Budget<'a> {
 /// A file that cannot be read or parsed blocks the whole reading, even when another file
 /// names a hook folder, and so does reading more than `BUDGET` files for one resolution.
 /// Returns the file's own records.
-#[allow(clippy::too_many_arguments)]
 fn apply(
     path: &Path,
     home: &Path,
@@ -419,7 +384,6 @@ fn apply(
     given: &[&Path],
     setting: &mut Setting,
     depth: usize,
-    real_parent: bool,
     budget: &mut Budget,
 ) -> Vec<u8> {
     let refused = |why: String| Setting::Unavailable(Unread::Failed(why));
@@ -430,7 +394,7 @@ fn apply(
         return Vec::new();
     };
     budget.left = left;
-    let keys = match config_at(path, home, homes, given, real_parent, budget.git) {
+    let keys = match config(path, home, homes, given, budget.git) {
         Ok(Some(keys)) => keys,
         Ok(None) => return Vec::new(),
         Err(why) => {
@@ -470,29 +434,11 @@ fn apply(
                 }
             };
             if include {
-                apply(
-                    &included,
-                    home,
-                    homes,
-                    given,
-                    setting,
-                    depth + 1,
-                    false,
-                    budget,
-                );
+                apply(&included, home, homes, given, setting, depth + 1, budget);
                 continue;
             }
             let mut probe = Setting::Unset;
-            apply(
-                &included,
-                home,
-                homes,
-                given,
-                &mut probe,
-                depth + 1,
-                false,
-                budget,
-            );
+            apply(&included, home, homes, given, &mut probe, depth + 1, budget);
             match probe {
                 Setting::Unset => {}
                 Setting::Path(_) => {
@@ -534,7 +480,6 @@ fn boolean(value: Option<&[u8]>) -> Option<bool> {
     }
 }
 
-#[cfg(test)]
 fn config(
     path: &Path,
     home: &Path,
@@ -542,43 +487,16 @@ fn config(
     given: &[&Path],
     git: &Git,
 ) -> Result<Option<Vec<u8>>, Unread> {
-    config_at(path, home, homes, given, false, git)
-}
-
-fn config_at(
-    path: &Path,
-    home: &Path,
-    homes: &[&Path],
-    given: &[&Path],
-    real_parent: bool,
-    git: &Git,
-) -> Result<Option<Vec<u8>>, Unread> {
     let failed = |why: String| Unread::Failed(why);
-    let direct = if real_parent
-        && given.is_empty()
-        && !homes.is_empty()
-        && homes.iter().all(|h| guarded::folder_of(path, h).is_none())
-    {
-        match std::fs::symlink_metadata(path) {
-            Ok(m) if m.is_file() => Some(path.to_path_buf()),
-            Err(e) if Absent::on_the_way(&e).is_some() => return Ok(None),
-            _ => None,
+    let at = match guarded::real_in(path, homes, given) {
+        Real::At(at) => at,
+        Real::Guarded(g) => return Err(Unread::Guarded(g)),
+        Real::Failed(e) if Absent::on_the_way(&e).is_some() => return Ok(None),
+        Real::Failed(e) => {
+            return Err(failed(format!(
+                "a Git configuration file could not be reached: {e}"
+            )));
         }
-    } else {
-        None
-    };
-    let at = match direct {
-        Some(at) => at,
-        None => match guarded::real_in(path, homes, given) {
-            Real::At(at) => at,
-            Real::Guarded(g) => return Err(Unread::Guarded(g)),
-            Real::Failed(e) if Absent::on_the_way(&e).is_some() => return Ok(None),
-            Real::Failed(e) => {
-                return Err(failed(format!(
-                    "a Git configuration file could not be reached: {e}"
-                )));
-            }
-        },
     };
     use crate::open::Refused;
     let bytes = crate::open::read(&at, crate::open::Reach::Place, CAP).map_err(|e| match e {

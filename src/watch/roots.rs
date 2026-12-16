@@ -485,12 +485,7 @@ impl Table {
             while i < fresh_entries.len() && j < kept_entries.len() {
                 let (fp, fresh) = &fresh_entries[i];
                 let (kp, kept) = &kept_entries[j];
-                let ord = if fp.as_os_str() == kp.as_os_str() {
-                    Ordering::Equal
-                } else {
-                    fp.cmp(kp)
-                };
-                match ord {
+                match fp.cmp(kp) {
                     Ordering::Equal => {
                         if fresh.readings != kept.readings {
                             same = false;
@@ -828,83 +823,6 @@ pub(super) fn derive_unguarded(
     )
 }
 
-/// Tracks which entries in one exact-matched folder are watched places (`is_place`), inline for
-/// up to 64 entries and spilling to a `Vec<bool>` only for larger folders.
-enum PlaceFlags {
-    Small(u64),
-    Large(Vec<bool>),
-}
-
-impl PlaceFlags {
-    fn new(len: usize) -> Self {
-        if len <= 64 {
-            PlaceFlags::Small(0)
-        } else {
-            PlaceFlags::Large(vec![false; len])
-        }
-    }
-
-    fn get(&self, idx: usize) -> bool {
-        match self {
-            PlaceFlags::Small(mask) => idx < 64 && (*mask & (1u64 << idx)) != 0,
-            PlaceFlags::Large(v) => v.get(idx).copied().unwrap_or(false),
-        }
-    }
-
-    fn set(&mut self, idx: usize, val: bool, current_len: usize) {
-        if idx >= 64
-            && let PlaceFlags::Small(mask) = *self
-        {
-            let mut v = Vec::with_capacity(current_len.max(idx + 1));
-            for i in 0..current_len {
-                v.push(i < 64 && (mask & (1u64 << i)) != 0);
-            }
-            *self = PlaceFlags::Large(v);
-        }
-        match self {
-            PlaceFlags::Small(mask) => {
-                if val {
-                    *mask |= 1u64 << idx;
-                } else {
-                    *mask &= !(1u64 << idx);
-                }
-            }
-            PlaceFlags::Large(v) => {
-                if idx >= v.len() {
-                    v.resize(idx + 1, false);
-                }
-                v[idx] = val;
-            }
-        }
-    }
-
-    fn insert(&mut self, idx: usize, val: bool, old_len: usize) {
-        if old_len >= 64
-            && let PlaceFlags::Small(mask) = *self
-        {
-            let mut v = Vec::with_capacity(old_len + 1);
-            for i in 0..old_len {
-                v.push(i < 64 && (mask & (1u64 << i)) != 0);
-            }
-            *self = PlaceFlags::Large(v);
-        }
-        match self {
-            PlaceFlags::Small(mask) => {
-                let low_mask = if idx == 0 { 0 } else { (1u64 << idx) - 1 };
-                let low = *mask & low_mask;
-                let high = (*mask & !low_mask) << 1;
-                *mask = low | high | ((val as u64) << idx);
-            }
-            PlaceFlags::Large(v) => {
-                if v.len() < old_len {
-                    v.resize(old_len, false);
-                }
-                v.insert(idx, val);
-            }
-        }
-    }
-}
-
 /// An entry whose own root FSEvents refuses (or whose signatures wait for `finish`), deferred
 /// until candidate roots are collapsed.
 struct Deferred {
@@ -916,22 +834,15 @@ struct Deferred {
 
 /// Accumulates resolved places directly into sorted, deduplicated per-folder entries without a
 /// second copy of the table, deferring only entries whose own root FSEvents refuses until all
-/// candidate roots are collapsed.
+/// candidate roots are collapsed. Each exact entry carries whether it is itself a watched place
+/// (`bool`) as opposed to a missing intermediate folder.
 #[derive(Default)]
 struct Builder {
     candidates: BTreeSet<PathBuf>,
-    exact: HashMap<PathBuf, (Vec<(PathBuf, Watched)>, PlaceFlags)>,
+    exact: HashMap<PathBuf, Vec<(PathBuf, Watched, bool)>>,
     subtrees: HashMap<PathBuf, Subtree>,
     deferred: Vec<Deferred>,
     left: BTreeMap<PathBuf, String>,
-}
-
-fn fast_path_cmp(a: &Path, b: &Path) -> Ordering {
-    if a.as_os_str() == b.as_os_str() {
-        Ordering::Equal
-    } else {
-        a.cmp(b)
-    }
 }
 
 impl Builder {
@@ -951,16 +862,13 @@ impl Builder {
         signature: Signature,
         is_place: bool,
     ) {
-        if let Some((entries, flags)) = self.exact.get_mut(folder) {
-            match entries.binary_search_by(|(p, _)| fast_path_cmp(p, &watched)) {
+        if let Some(entries) = self.exact.get_mut(folder) {
+            match entries.binary_search_by(|(p, _, _)| p.as_path().cmp(&watched)) {
                 Ok(i) => {
                     entries[i].1.readings.merge(readings);
-                    if is_place {
-                        flags.set(i, true, entries.len());
-                    }
+                    entries[i].2 |= is_place;
                 }
                 Err(i) => {
-                    let old_len = entries.len();
                     entries.insert(
                         i,
                         (
@@ -969,93 +877,57 @@ impl Builder {
                                 readings,
                                 signature,
                             },
+                            is_place,
                         ),
                     );
-                    flags.insert(i, is_place, old_len);
                 }
             }
         } else {
-            let flags = PlaceFlags::Small(is_place as u64);
             self.exact.insert(
                 folder.to_path_buf(),
-                (
-                    vec![(
-                        watched,
-                        Watched {
-                            readings,
-                            signature,
-                        },
-                    )],
-                    flags,
-                ),
+                vec![(
+                    watched,
+                    Watched {
+                        readings,
+                        signature,
+                    },
+                    is_place,
+                )],
             );
         }
     }
 
     /// Inserts a pre-sorted, unique batch of exact entries for `folder`, moving it directly when
     /// `folder` is new and merging in sorted order on the rare collision.
-    fn insert_sorted_folder(
-        &mut self,
-        folder: PathBuf,
-        mut incoming: Vec<(PathBuf, Watched)>,
-        in_flags: PlaceFlags,
-    ) {
+    fn insert_sorted_folder(&mut self, folder: PathBuf, incoming: Vec<(PathBuf, Watched, bool)>) {
         if incoming.is_empty() {
             return;
         }
-        incoming.shrink_to_fit();
         match self.exact.entry(folder) {
             std::collections::hash_map::Entry::Vacant(e) => {
-                e.insert((incoming, in_flags));
+                e.insert(incoming);
             }
             std::collections::hash_map::Entry::Occupied(mut e) => {
-                let (existing, ex_flags) = e.get_mut();
+                let existing = e.get_mut();
                 let old = std::mem::take(existing);
-                let old_flags = std::mem::replace(ex_flags, PlaceFlags::Small(0));
-                let mut merged = Vec::with_capacity(old.len() + incoming.len());
-                let mut m_flags = PlaceFlags::new(old.len() + incoming.len());
-                let mut a_iter = old.into_iter().enumerate().peekable();
-                let mut b_iter = incoming.into_iter().enumerate().peekable();
-                while let (Some((ai, (ap, _))), Some((bi, (bp, _)))) =
-                    (a_iter.peek(), b_iter.peek())
-                {
-                    let idx = merged.len();
-                    match fast_path_cmp(ap, bp) {
-                        Ordering::Less => {
-                            let is_p = old_flags.get(*ai);
-                            let (_, item) = a_iter.next().unwrap();
-                            merged.push(item);
-                            m_flags.set(idx, is_p, idx + 1);
-                        }
-                        Ordering::Greater => {
-                            let is_p = in_flags.get(*bi);
-                            let (_, item) = b_iter.next().unwrap();
-                            merged.push(item);
-                            m_flags.set(idx, is_p, idx + 1);
-                        }
+                let mut merged = Vec::new();
+                let mut a_iter = old.into_iter().peekable();
+                let mut b_iter = incoming.into_iter().peekable();
+                while let (Some((ap, _, _)), Some((bp, _, _))) = (a_iter.peek(), b_iter.peek()) {
+                    match ap.cmp(bp) {
+                        Ordering::Less => merged.push(a_iter.next().unwrap()),
+                        Ordering::Greater => merged.push(b_iter.next().unwrap()),
                         Ordering::Equal => {
-                            let is_p = old_flags.get(*ai) || in_flags.get(*bi);
-                            let (_, (p, mut w)) = a_iter.next().unwrap();
-                            let (_, (_, bw)) = b_iter.next().unwrap();
+                            let (p, mut w, a_place) = a_iter.next().unwrap();
+                            let (_, bw, b_place) = b_iter.next().unwrap();
                             w.readings.merge(bw.readings);
-                            merged.push((p, w));
-                            m_flags.set(idx, is_p, idx + 1);
+                            merged.push((p, w, a_place || b_place));
                         }
                     }
                 }
-                for (ai, item) in a_iter {
-                    let idx = merged.len();
-                    merged.push(item);
-                    m_flags.set(idx, old_flags.get(ai), idx + 1);
-                }
-                for (bi, item) in b_iter {
-                    let idx = merged.len();
-                    merged.push(item);
-                    m_flags.set(idx, in_flags.get(bi), idx + 1);
-                }
-                merged.shrink_to_fit();
+                merged.extend(a_iter);
+                merged.extend(b_iter);
                 *existing = merged;
-                *ex_flags = m_flags;
             }
         }
     }
@@ -1085,9 +957,7 @@ impl Builder {
         // can end up under a refused root (or be saved by an accepted ancestor root seen later),
         // so only those wait for `collapse_roots`.
         if fsevents::refuses(&root).is_some() {
-            if !self.candidates.contains(&root) {
-                self.candidates.insert(root.clone());
-            }
+            self.candidates.insert(root.clone());
             self.deferred.push(Deferred {
                 watched,
                 readings,
@@ -1096,9 +966,7 @@ impl Builder {
             });
             return;
         }
-        if !self.candidates.contains(&root) {
-            self.candidates.insert(root);
-        }
+        self.candidates.insert(root);
         self.accept(watched, readings, kind, settled_before);
     }
 
@@ -1192,15 +1060,16 @@ impl Builder {
         // distinct watched path count with no separate set.
         let mut places = self.subtrees.len();
         let mut exact = HashMap::with_capacity(self.exact.len());
-        for (folder, (mut entries, flags)) in self.exact {
-            entries.shrink_to_fit();
-            for (i, (watched, w)) in entries.iter_mut().enumerate() {
+        for (folder, entries) in self.exact {
+            let mut out = Vec::with_capacity(entries.len());
+            for (watched, mut w, is_place) in entries {
                 w.readings.shrink_to_fit();
-                if flags.get(i) && !self.subtrees.contains_key(watched) {
+                if is_place && !self.subtrees.contains_key(&watched) {
                     places += 1;
                 }
+                out.push((watched, w));
             }
-            exact.insert(folder, entries);
+            exact.insert(folder, out);
         }
 
         Derived {
@@ -1250,7 +1119,7 @@ struct Entry {
 }
 
 #[cfg(test)]
-use derive::{entries_for, exact_steps, resolve};
+use derive::{exact_steps, resolve};
 
 #[cfg(test)]
 mod tests {
@@ -1785,14 +1654,20 @@ mod tests {
         let profiles: BTreeSet<Reading> = [reading("machine:mac", watched::PROFILE_KIND)].into();
         let now = || settled_before(std::time::SystemTime::now());
         let mut table = Table::default();
-        // Taken within the second of the change: on a volume that keeps times to the second,
-        // another change in that second would leave the same signature.
+        // Taken at the exact change time: still not before it, so unsettled and a difference.
+        let exact_ctime = {
+            use std::os::unix::fs::MetadataExt;
+            let m = std::fs::symlink_metadata(&zshrc).unwrap();
+            m.ctime()
+                .saturating_mul(1_000_000_000)
+                .saturating_add(m.ctime_nsec())
+        };
         table.insert_exact(
             home.clone(),
             zshrc,
             true,
             Arc::new(profiles.first().unwrap().clone()),
-            now(),
+            exact_ctime,
         );
         let folders: BTreeSet<PathBuf> = [home].into();
         assert_eq!(table.probe(&folders, now()), profiles);
@@ -1867,27 +1742,57 @@ mod tests {
     fn git_hooks_subscription_excludes_aliases_of_guarded_folders() {
         let dir = crate::common::Scratch::new("hook-watch-guarded");
         let home = dir.0.join("invented-home");
+        let sys = dir.0.join("sys");
+        let app = home.join("dev/app");
         let target = home.join("Documents/pre-commit");
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(app.join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(sys.join("etc")).unwrap();
         std::fs::write(&target, "# fixture\n").unwrap();
         let homes = watched::homes(&home);
+        let homes_ref: &[&Path] = &[&homes[0], &homes[1]];
+        let found = [checkouts::Checkout {
+            rel: "dev/app".into(),
+            path: app.clone(),
+        }];
         let aliases = [
-            home.with_file_name("INVENTED-HOME")
-                .join("Documents/pre-commit"),
+            home.with_file_name("INVENTED-HOME").join("Documents"),
             Path::new("/System/Volumes/Data")
                 .join(homes[1].strip_prefix("/").unwrap())
-                .join("Documents/pre-commit"),
+                .join("Documents"),
         ];
-        for path in aliases {
-            let place = Place {
-                path,
-                folder: false,
-                reading: Arc::new(reading("checkout:machine:mac/dev/app", watched::HOOK_KIND)),
+        for hooks_path in aliases {
+            std::fs::write(
+                app.join(".git/config"),
+                format!("[core]\n\thooksPath = {}\n", hooks_path.display()),
+            )
+            .unwrap();
+            let derived = derive_unguarded(
+                &home,
+                &sys,
+                "machine:mac",
+                &found,
+                homes_ref,
+                &mut Default::default(),
+                LATER,
+            );
+            let is_guarded = |p: &Path| {
+                homes_ref
+                    .iter()
+                    .any(|h| crate::guarded::folder_of(p, h).is_some())
             };
-            let mut got = Vec::new();
-            let homes: &[&Path] = &[&homes[0], &homes[1]];
-            entries_for(&place, homes, LATER, &mut Vec::new(), &mut |e| got.push(e)).unwrap();
-            assert!(got.is_empty());
+            for root in &derived.roots {
+                assert!(!is_guarded(root), "guarded root: {}", root.display());
+            }
+            for (folder, entries) in &derived.table.exact {
+                assert!(!is_guarded(folder), "guarded folder: {}", folder.display());
+                for (name, _) in entries {
+                    assert!(!is_guarded(name), "guarded entry: {}", name.display());
+                }
+            }
+            for folder in derived.table.subtrees.keys() {
+                assert!(!is_guarded(folder), "guarded subtree: {}", folder.display());
+            }
         }
     }
 
@@ -1898,7 +1803,10 @@ mod tests {
         let bad_root = PathBuf::from(OsStr::from_bytes(b"/opt/bad\xff"));
         let bad_file = bad_root.join("hooks/pre-commit");
         let ok_file = ok_root.join(".zshrc");
+        let missing_dir = ok_root.join(".ssh");
+        let missing_file = missing_dir.join("config");
         let profiles = reading("machine:mac", watched::PROFILE_KIND);
+        let ssh = reading("machine:mac", watched::SSH_KIND);
         let hooks = reading("checkout:machine:mac/ext", watched::HOOK_KIND);
         let mut builder = Builder {
             candidates: [ok_root.clone(), bad_root.clone()].into(),
@@ -1911,6 +1819,15 @@ mod tests {
             root: ok_root.clone(),
         });
         builder.add(Entry {
+            watched: missing_file.clone(),
+            reading: Arc::new(ssh),
+            kind: EntryKind::Exact(vec![
+                (ok_root.clone(), missing_dir.clone(), true),
+                (missing_dir, missing_file, false),
+            ]),
+            root: ok_root.clone(),
+        });
+        builder.add(Entry {
             watched: bad_file.clone(),
             reading: Arc::new(hooks.clone()),
             kind: EntryKind::Exact(vec![(bad_root.join("hooks"), bad_file.clone(), true)]),
@@ -1918,7 +1835,7 @@ mod tests {
         });
         let derived = builder.finish(LATER);
         assert_eq!(derived.roots, vec![ok_root.clone()]);
-        assert_eq!(derived.places, 1);
+        assert_eq!(derived.places, 2);
         assert!(has_exact(&derived.table, &ok_root, &ok_file, &profiles));
         assert!(!has_exact(
             &derived.table,

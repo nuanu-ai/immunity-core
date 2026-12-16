@@ -18,7 +18,8 @@
 
 use crate::store::{Cause, Gap, NotRead};
 use crate::unit::Unit;
-use std::ffi::{OsStr, OsString};
+use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::path::{Component, Components, Path, PathBuf};
 
 /// The coverage kind of what the readers did not look into.
@@ -62,11 +63,7 @@ pub const IN_HOME: [&str; 7] = [
 pub const VOLUMES: &str = "/Volumes";
 
 // The writable side of the macOS startup volume is also reachable by this name.
-const DATA: [&str; 3] = ["System", "Volumes", "Data"];
-
-fn eq_ascii(a: &OsStr, b: &str) -> bool {
-    a.as_encoded_bytes().eq_ignore_ascii_case(b.as_bytes())
-}
+const DATA: &str = "/System/Volumes/Data";
 
 fn after_prefix<'a>(
     mut path: Components<'a>,
@@ -84,40 +81,31 @@ fn after_prefix<'a>(
 }
 
 fn data_path(path: &Path) -> Components<'_> {
-    let mut parts = path.components();
-    if parts.next() == Some(Component::RootDir) {
-        let after_root = parts.clone();
-        if matches!(parts.next(), Some(Component::Normal(s)) if eq_ascii(s, DATA[0]))
-            && matches!(parts.next(), Some(Component::Normal(v)) if eq_ascii(v, DATA[1]))
-            && matches!(parts.next(), Some(Component::Normal(d)) if eq_ascii(d, DATA[2]))
-        {
-            return parts;
-        }
-        return after_root;
-    }
-    path.components()
+    after_prefix(path.components(), Path::new(DATA).components())
+        .or_else(|| after_prefix(path.components(), Path::new("/").components()))
+        .unwrap_or_else(|| path.components())
 }
 
 /// The guarded folder `path` is in, or `None`. `path` is taken as written: making it real
 /// would look inside the folder, and `real` is how a path from data is made real. The names
 /// are compared without regard to case, as the Mac's volumes compare them by default.
 pub fn folder_of(path: &Path, home: &Path) -> Option<PathBuf> {
-    let path_parts = data_path(path);
-    let mut parts = path_parts.clone();
+    let same = |a: &std::ffi::OsStr, b: &str| a.to_string_lossy().eq_ignore_ascii_case(b);
+    let mut parts = data_path(path);
     if let (Some(Component::Normal(v)), Some(Component::Normal(volume))) =
         (parts.next(), parts.next())
         && path.is_absolute()
-        && eq_ascii(v, "Volumes")
+        && same(v, "Volumes")
     {
         return Some(Path::new(VOLUMES).join(volume));
     }
-    let rest = after_prefix(path_parts, data_path(home))?;
+    let rest = after_prefix(data_path(path), data_path(home))?;
     IN_HOME
         .iter()
         .find(|g| {
             let mut names = rest.clone();
             g.split('/').all(
-                |want| matches!(names.next(), Some(Component::Normal(name)) if eq_ascii(name, want)),
+                |want| matches!(names.next(), Some(Component::Normal(name)) if same(name, want)),
             )
         })
         .map(|g| home.join(g))
@@ -146,38 +134,35 @@ pub fn real(path: &Path, homes: &[&Path]) -> Real {
     real_in(path, homes, &[])
 }
 
-/// Guarded folder identities captured during one `real_checked` walk, used only while
-/// descending directly into non-symlink children of the directory that walk just resolved
-/// (never kept across checkouts or across looks).
+/// Guard state captured for one resolved directory, used only while stepping directly into its
+/// non-symlink children (never kept across checkouts or across looks).
 pub(crate) struct Guard {
-    volumes: Option<Id>,
-    in_home: Vec<Id>,
-    dir_id: Option<Id>,
+    is_volumes: bool,
 }
 
 impl Guard {
-    pub(crate) fn is_dir(&self) -> bool {
-        self.dir_id.is_some()
-    }
-
+    /// Whether the resolved directory itself is `/Volumes`, whose direct children are guarded
+    /// mount points and must never be looked at directly.
     pub(crate) fn is_volumes_parent(&self) -> bool {
-        self.dir_id.is_some() && self.dir_id == self.volumes
-    }
-
-    pub(crate) fn is_guarded_dir(&self, meta: &std::fs::Metadata) -> bool {
-        self.in_home.contains(&id(meta))
-    }
-
-    pub(crate) fn is_volumes_dir(&self, meta: &std::fs::Metadata) -> bool {
-        self.volumes == Some(id(meta))
+        self.is_volumes
     }
 }
 
-/// Like `real`, returning the guarded identities observed by this walk when `path` resolves to
-/// a real path.
+/// Like `real`, returning a `Guard` when `path` resolves to an existing directory.
 pub(crate) fn real_checked(path: &Path, homes: &[&Path]) -> (Real, Option<Guard>) {
-    let mut guard = None;
-    let res = walk(path, homes, &[], None, Some(&mut guard));
+    let res = real(path, homes);
+    let guard = match &res {
+        Real::At(at) => std::fs::symlink_metadata(at)
+            .ok()
+            .filter(|m| m.is_dir())
+            .map(|m| {
+                let volumes = std::fs::symlink_metadata(VOLUMES).ok().map(|v| id(&v));
+                Guard {
+                    is_volumes: volumes == Some(id(&m)),
+                }
+            }),
+        _ => None,
+    };
     (res, guard)
 }
 
@@ -197,7 +182,7 @@ pub struct Stopped {
 /// walk it made, never by another one.
 pub fn real_to(path: &Path, homes: &[&Path]) -> (Real, Stopped) {
     let mut stopped = Stopped::default();
-    (walk(path, homes, &[], Some(&mut stopped), None), stopped)
+    (walk(path, homes, &[], &mut stopped), stopped)
 }
 
 /// A folder's device and inode: what every spelling of it shares.
@@ -208,26 +193,22 @@ fn id(meta: &std::fs::Metadata) -> Id {
     (meta.dev(), meta.ino())
 }
 
-/// The guarded folders by identity, each with the index of the home it was found in and its
-/// relative name in `IN_HOME`, the last of `homes` first; and `/Volumes`. The volume folds
+/// The guarded folders by identity, each with its name under the first of `homes` and its path
+/// under the home it was found in, the last of `homes` first; and `/Volumes`. The volume folds
 /// names that a comparison of ASCII case does not (`Deſktop` is `~/Desktop`), so another
 /// spelling is told by identity. Looking at a folder is not entering it.
-fn identities(homes: &[&Path]) -> (Option<Id>, Vec<(Id, usize, &'static str)>) {
+fn identities(homes: &[&Path]) -> (Option<Id>, Vec<(Id, PathBuf, PathBuf)>) {
     let meta = |p: &Path| std::fs::symlink_metadata(p).ok().filter(|m| m.is_dir());
-    let mut in_home = Vec::with_capacity(IN_HOME.len());
-    let mut seen: Vec<&Path> = Vec::with_capacity(homes.len());
-    let mut buf = PathBuf::new();
-    for (hi, &h) in homes.iter().enumerate().rev() {
+    let mut in_home = Vec::new();
+    let mut seen: Vec<&Path> = Vec::new();
+    for &h in homes.iter().rev() {
         if seen.contains(&h) {
             continue;
         }
         seen.push(h);
         for g in IN_HOME {
-            buf.clear();
-            buf.push(h);
-            buf.push(g);
-            if let Some(m) = meta(&buf) {
-                in_home.push((id(&m), hi, g));
+            if let Some(m) = meta(&h.join(g)) {
+                in_home.push((id(&m), homes[0].join(g), h.join(g)));
             }
         }
     }
@@ -237,21 +218,10 @@ fn identities(homes: &[&Path]) -> (Option<Id>, Vec<(Id, usize, &'static str)>) {
 /// Like `real`, with the given checkout allowed under both its supplied and resolved names.
 /// Its guarded ancestors may be traversed to reach it.
 pub fn real_in(path: &Path, homes: &[&Path], given: &[&Path]) -> Real {
-    walk(path, homes, given, None, None)
+    walk(path, homes, given, &mut Stopped::default())
 }
 
-fn walk(
-    path: &Path,
-    homes: &[&Path],
-    given: &[&Path],
-    mut stopped: Option<&mut Stopped>,
-    guard_out: Option<&mut Option<Guard>>,
-) -> Real {
-    let homes = if homes.len() == 2 && homes[0] == homes[1] {
-        &homes[..1]
-    } else {
-        homes
-    };
+fn walk(path: &Path, homes: &[&Path], given: &[&Path], stopped: &mut Stopped) -> Real {
     let exempt = |p: &Path, on_the_way: bool| {
         given
             .iter()
@@ -276,26 +246,19 @@ fn walk(
     if let Some(g) = guarded(path, false) {
         return Real::Guarded(g);
     }
-    let mut stack: Vec<OsString> = Vec::new();
-    let mut pending = path.components().skip(1).peekable();
-    let mut done = PathBuf::with_capacity(path.as_os_str().len());
-    done.push("/");
+    let mut todo: VecDeque<OsString> = path
+        .components()
+        .skip(1)
+        .map(|c| c.as_os_str().to_os_string())
+        .collect();
+    let mut done = PathBuf::from("/");
     // The identity of `done`, while it is known; and the guarded folders', asked once.
     let mut done_id: Option<Id> = None;
     let mut ids = None;
     let mut links = 0;
     // SAFETY: geteuid has no preconditions and cannot fail.
-    let us = stopped.is_some().then(|| unsafe { libc::geteuid() });
-    loop {
-        let owned;
-        let part: &OsStr = if let Some(s) = stack.pop() {
-            owned = s;
-            owned.as_os_str()
-        } else if let Some(c) = pending.next() {
-            c.as_os_str()
-        } else {
-            break;
-        };
+    let us = unsafe { libc::geteuid() };
+    while let Some(part) = todo.pop_front() {
         if part == "." {
             continue;
         }
@@ -304,37 +267,31 @@ fn walk(
             done_id = None;
             continue;
         }
-        let more = !stack.is_empty() || pending.peek().is_some();
-        // A folder directly under /Volumes is told by its parent before it is looked at:
-        // looking at a mount point can wait on a server.
-        let parent_id = done_id;
-        done.push(part);
-        if let Some(g) = guarded(&done, more) {
+        let next = done.join(&part);
+        let more = !todo.is_empty();
+        if let Some(g) = guarded(&next, more) {
             return Real::Guarded(g);
         }
+        // A folder directly under /Volumes is told by its parent before it is looked at:
+        // looking at a mount point can wait on a server.
         let (volumes, in_home) = ids.get_or_insert_with(|| identities(homes));
-        let parent = parent_id.or_else(|| {
-            let p = done.parent().unwrap_or(Path::new("/"));
-            std::fs::symlink_metadata(p).ok().map(|m| id(&m))
-        });
+        let parent = done_id.or_else(|| std::fs::symlink_metadata(&done).ok().map(|m| id(&m)));
         let volume =
-            (parent.is_some() && parent == *volumes).then(|| Path::new(VOLUMES).join(part));
+            (parent.is_some() && parent == *volumes).then(|| Path::new(VOLUMES).join(&part));
         if let Some(name) = &volume
             && !exempt(name, more)
-            && !exempt(&done, more)
+            && !exempt(&next, more)
         {
             return Real::Guarded(name.clone());
         }
-        let found = std::fs::symlink_metadata(&done);
-        if let (Some(stopped), Some(us), Ok(m)) = (stopped.as_deref_mut(), us, &found) {
+        let found = std::fs::symlink_metadata(&next);
+        if let Ok(m) = &found {
             use std::os::unix::fs::MetadataExt;
             stopped.own_on_the_way |= m.uid() == us;
         }
         match found {
             Err(e) => {
-                if let Some(stopped) = stopped {
-                    stopped.part = Some(done);
-                }
+                stopped.part = Some(next);
                 return Real::Failed(e);
             }
             Ok(m) if m.file_type().is_symlink() => {
@@ -342,20 +299,17 @@ fn walk(
                 if links > MAX_LINKS {
                     return Real::Failed(std::io::Error::from_raw_os_error(libc::ELOOP));
                 }
-                let target = match std::fs::read_link(&done) {
+                let target = match std::fs::read_link(&next) {
                     Ok(t) => t,
                     Err(e) => return Real::Failed(e),
                 };
                 if target.is_absolute() {
-                    done.clear();
-                    done.push("/");
+                    done = PathBuf::from("/");
                     done_id = None;
-                } else {
-                    done.pop();
                 }
                 for c in target.components().rev() {
                     if c != Component::RootDir {
-                        stack.push(c.as_os_str().to_os_string());
+                        todo.push_front(c.as_os_str().to_os_string());
                     }
                 }
             }
@@ -363,36 +317,20 @@ fn walk(
                 return Real::Failed(std::io::Error::from_raw_os_error(libc::ENOTDIR));
             }
             Ok(m) if m.is_dir() => {
-                if let Some((_, hi, g)) = in_home.iter().find(|(i, ..)| *i == id(&m)) {
-                    let name = homes[0].join(g);
-                    let at = homes[*hi].join(g);
-                    if !exempt(&name, more) && !exempt(&at, more) {
-                        return Real::Guarded(name);
+                done = match in_home.iter().find(|(i, ..)| *i == id(&m)) {
+                    Some((_, name, at)) if !exempt(name, more) && !exempt(at, more) => {
+                        return Real::Guarded(name.clone());
                     }
                     // Exempt: on under the folder's own name, so what follows is told by it.
-                    done = at;
-                }
+                    Some((_, _, at)) => at.clone(),
+                    None => next,
+                };
                 done_id = Some(id(&m));
             }
-            Ok(_) => {
-                done_id = None;
-            }
+            Ok(_) => done = next,
         }
     }
-    if let Some(g) = guarded(&done, false) {
-        return Real::Guarded(g);
-    }
-    if let Some(out) = guard_out
-        && let Some((volumes, in_home)) = ids
-    {
-        *out = Some(Guard {
-            volumes,
-            in_home: in_home.into_iter().map(|(i, ..)| i).collect(),
-            dir_id: done_id,
-        });
-    }
-    done.shrink_to_fit();
-    Real::At(done)
+    guarded(&done, false).map_or(Real::At(done), Real::Guarded)
 }
 
 /// `path` with its last part made real by `real` when that part is a symbolic link, and as
@@ -582,22 +520,38 @@ mod tests {
     }
 
     #[test]
-    fn resolved_path_keeps_no_spare_capacity_after_a_shorter_absolute_link() {
-        use std::os::unix::fs::symlink;
-        let dir = crate::common::Scratch::new("guarded-cap");
+    fn real_checked_returns_guard_only_for_existing_directories_and_flags_volumes() {
+        let dir = crate::common::Scratch::new("guarded-real-checked");
         let home = std::fs::canonicalize(&*dir).unwrap();
-        let short = home.join("t");
-        std::fs::create_dir_all(&short).unwrap();
-        let deep = home.join("a-very-long-directory-name-one/a-very-long-directory-name-two");
-        std::fs::create_dir_all(&deep).unwrap();
-        let link = deep.join("link-to-short");
-        symlink(&short, &link).unwrap();
-        match real(&link, &[&home]) {
-            Real::At(p) => {
-                assert_eq!(p, short);
-                assert_eq!(p.capacity(), p.as_os_str().len());
-            }
-            other => panic!("{other:?}"),
-        }
+        let subdir = home.join("dev/app");
+        let file = home.join("regular");
+        std::fs::create_dir_all(&subdir).unwrap();
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        std::fs::write(&file, "x\n").unwrap();
+        let homes = [home.as_path()];
+
+        let (res, guard) = real_checked(&subdir, &homes);
+        assert!(matches!(res, Real::At(p) if p == subdir));
+        assert!(
+            !guard
+                .expect("directory should yield guard")
+                .is_volumes_parent()
+        );
+
+        let (res, guard) = real_checked(&file, &homes);
+        assert!(matches!(res, Real::At(p) if p == file));
+        assert!(guard.is_none());
+
+        let (res, guard) = real_checked(&home.join("Documents"), &homes);
+        assert!(matches!(res, Real::Guarded(_)));
+        assert!(guard.is_none());
+
+        let (res, guard) = real_checked(Path::new(VOLUMES), &homes);
+        assert!(matches!(res, Real::At(p) if p == Path::new(VOLUMES)));
+        assert!(
+            guard
+                .expect("/Volumes should yield guard")
+                .is_volumes_parent()
+        );
     }
 }
