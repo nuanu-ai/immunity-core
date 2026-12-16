@@ -678,3 +678,17 @@ fn a_look_that_found_the_collector_refused_serves_refused_over_a_stored_running(
     assert_eq!(level.state, CollectorState::Refused as i32);
     assert_eq!(level.said_by.as_deref(), Some("eslogger"));
 }
+
+#[test]
+fn a_look_that_finds_the_collector_running_leaves_the_level_as_old_as_its_reading() {
+    // A look can take a claim away and never gives one: a minute after the latest reading the
+    // collector's files still say it records, and the level served is still that reading's,
+    // no newer.
+    let mut mac = Mac::running("own-daemons-look-running");
+    drop(mac.watcher.take());
+    let before = mac.status().event_level.unwrap();
+    mac.now += 60;
+    let after = mac.status().event_level.unwrap();
+    assert_eq!(after.state, CollectorState::Running as i32);
+    assert_eq!(after.read_at, before.read_at);
+}
