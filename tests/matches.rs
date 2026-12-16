@@ -15,6 +15,8 @@ use std::process::{Command, Output};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/event-level");
+/// The collector's filter as this build made it.
+const FILTER: &str = env!("CARGO_BIN_EXE_immunity-filter");
 const PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist";
 const LOG: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/log";
 const COLLECTS: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/collects";
@@ -334,20 +336,20 @@ fn file_event(seq: u64, kind: &str, program: &str, path: &str) -> String {
     ) + "\n"
 }
 
-/// Lines as the root side's filter writes them from whole eslogger messages: Apple's jq run
-/// with `filter.jq` as collect.sh runs it, reading every line (`common::filter_jq`).
+/// Lines as the root side's filter writes them from whole eslogger messages: immunity-filter run
+/// as collect.sh runs it, reading every line (`common::filter`).
 fn filtered(messages: &[Value]) -> String {
-    let mut jq = common::filter_jq(&Path::new(SCRIPTS).join("filter.jq"))
+    let mut filter = common::filter(FILTER)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let mut input = jq.stdin.take().unwrap();
+    let mut input = filter.stdin.take().unwrap();
     for m in messages {
         writeln!(input, "{m}").unwrap();
     }
     drop(input);
-    let out = jq.wait_with_output().unwrap();
+    let out = filter.wait_with_output().unwrap();
     assert!(out.status.success());
     String::from_utf8(out.stdout).unwrap()
 }
@@ -3473,7 +3475,7 @@ const R1_H0: &str = "exec-20261004T000013-20261004T000000.jsonl";
 const R1_H1: &str = "exec-20261004T000013-20261004T010000.jsonl";
 const R2_H1: &str = "exec-20261004T010000-20261004T010000.jsonl";
 
-/// An eslogger `exec` event with explicit target and parent tokens, passed through `filter.jq`.
+/// An eslogger `exec` event with explicit target and parent tokens, passed through the filter.
 fn exec_with_parent(
     seq: u64,
     executable: &str,

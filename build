@@ -1,6 +1,8 @@
 #!/bin/sh
-# Builds only the core. Prints its absolute path on stdout; diagnostics go to stderr.
-# Installs and starts nothing.
+# Builds only the core: `immunity`, and beside it the event collector's filter `immunity-filter`,
+# which scripts/event-level/install copies from target/release unless --filter names another.
+# Prints the absolute path of `immunity` on stdout; diagnostics go to stderr. Installs and starts
+# nothing.
 set -eu
 cd "$(dirname "$0")"
 . ./scripts/rust-path.sh

@@ -2,18 +2,17 @@
 //! removed from a file and every Gatekeeper user override (where macOS gives them) on this Mac, as
 //! Apple's `eslogger` records them. This is the level of access "Apple's `eslogger` as
 //! administrator" in `docs/how-it-works.md`. The collecting side runs as root and is data in
-//! `scripts/event-level/`: launchd runs `/usr/bin/eslogger exec create rename` (plus
-//! `deleteextattr` and `gatekeeper_user_override` when `eslogger --list-events` names them) into a
-//! FIFO,
-//! Apple's `jq` keeps of each message only what this reader uses, under `eslogger`'s own
-//! names, and Apple's `rotatelogs` writes that into a new file at each hour and at 128 MiB, in a
-//! folder only root and the installing account can read; the root side deletes files older
-//! than a day, and the oldest while the log is over its size cap, each time a file is started
-//! and every ten minutes, and notes each deletion in `removed`. This
-//! reader runs as the owner, without rights, on the collection path: no model and no network.
-//! It reads the log honestly and counts, and evaluates every program start and file event it
-//! reads against SigmaHQ's published rules for macOS (`src/sigma.rs`), loaded once per
-//! process. The store keeps no event: only where each log file was read up to, the last
+//! `scripts/event-level/` and the core's own `immunity-filter`: launchd runs
+//! `/usr/bin/eslogger exec create rename` (plus `deleteextattr` and `gatekeeper_user_override`
+//! when `eslogger --list-events` names them) into a FIFO, `immunity-filter` keeps of each message
+//! only what this reader uses, under `eslogger`'s own names, and Apple's `rotatelogs` writes that
+//! into a new file at each hour and at 128 MiB, in a folder only root and the installing account
+//! can read; the root side deletes files older than a day, and the oldest while the log is over
+//! its size cap, each time a file is started and every ten minutes, and notes each deletion in
+//! `removed`. This reader runs as the owner, without rights, on the collection path: no model
+//! and no network. It reads the log honestly and counts, and evaluates every program start and
+//! file event it reads against SigmaHQ's published rules for macOS (`src/sigma.rs`), loaded once
+//! per process. The store keeps no event: only where each log file was read up to, the last
 //! sequence numbers, counts per reading, the state, coverage, how many starts or file events
 //! matched each rule, and for a rule that raises a finding the latest few it matched, as the
 //! finding's evidence.
@@ -31,7 +30,7 @@
 //! again and one with the same name and another inode is read from its start. A line that is
 //! not a JSON object, such as an unfinished end of a file with no next file of the same run or
 //! a joined pair that is not one object, is counted and skipped, and so is the marker the
-//! filter writes for a message `jq` could not read, which is counted as such and not as a loss. A
+//! filter writes for a message it could not read, which is counted as such and not as a loss. A
 //! message of a kind other than `exec`, `create`, `rename`, `deleteextattr` and
 //! `gatekeeper_user_override` is counted and ignored. A message without a field this reader needs,
 //! or

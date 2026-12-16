@@ -15,6 +15,13 @@ members = ["contract"]
 name = "immunity"
 path = "src/main.rs"
 
+# The event collector's filter, run as root between eslogger and rotatelogs
+# (`scripts/event-level/collect.sh`). It shares no module with `immunity` and uses `serde` and
+# `serde_json` alone: it reads text an attacker can shape, so it stays small.
+[[bin]]
+name = "immunity-filter"
+path = "src/bin/immunity-filter.rs"
+
 [dependencies]
 # The contract's types, generated from the schema, are a crate of this workspace: the core prints
 # its messages with them and the response layer reads them with the same crate.

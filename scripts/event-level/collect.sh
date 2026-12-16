@@ -1,11 +1,11 @@
 # The event level's filter, run by launchd as root (ai.nuanu.immunity.core.event-filter):
 #   /bin/sh collect.sh <folder of the installed scripts> <events FIFO> <log folder>
 # eslogger writes every program start, and every file created or renamed, into the FIFO
-# (ai.nuanu.immunity.core.eslogger). Apple's jq keeps of each line only what the reader uses
-# (filter.jq), so a program's environment and file descriptors never reach a disk, and Apple's
-# rotatelogs appends that to the log. rotatelogs starts a new file at the hour and when the
-# file reaches SEGMENT_MIB, and each time it starts one it runs rotated.sh, which runs tidy.sh:
-# the log is brought under its cap at every new file, not only every ten minutes.
+# (ai.nuanu.immunity.core.eslogger). The core's own program immunity-filter keeps of each line
+# only what the reader uses, so a program's environment and file descriptors never reach a disk,
+# and Apple's rotatelogs appends that to the log. rotatelogs starts a new file at the hour and
+# when the file reaches SEGMENT_MIB, and each time it starts one it runs rotated.sh, which runs
+# tidy.sh: the log is brought under its cap at every new file, not only every ten minutes.
 #
 # A file is named by when this run of the filter began and when the file was started, both in
 # UTC to the second: exec-<run>-<start>.jsonl. rotatelogs names the first file of a run, and
@@ -21,10 +21,10 @@
 # (-n) is not used: it empties a file and reuses its name and inode, and a reader holding a
 # position in that file could not tell. Old files are deleted by tidy.sh.
 #
-# Only programs macOS ships run here, by absolute path, from files the installer copied into
-# a folder only root can write. It collects, and acts on two things of its own and nothing
-# else: its pipe, at the path it is given, and the sensor's job, SENSOR, which it starts and
-# stops.
+# Only programs macOS ships and the core's own immunity-filter run here, by absolute path, from
+# files the installer copied into a folder only root can write. It collects, and acts on two
+# things of its own and nothing else: its pipe, at the path it is given, and the sensor's job,
+# SENSOR, which it starts and stops.
 #
 # launchd does not start eslogger by itself: its job has neither RunAtLoad nor KeepAlive. This
 # script starts it, once its pipe is there and the script holds it open, and asks launchd to
@@ -51,16 +51,17 @@
 # When the job has not started after TRIES, the script says so and exits, unless it said the
 # same last and no log file was written since; launchd starts it again no sooner than its
 # ThrottleInterval. Once the job runs, the script opens a reading end of its own, which
-# returns at once while its first end is open, and closes that first end, so
-# that the end of eslogger is the end of the pipe. jq into rotatelogs then reads that end in the
+# returns at once while its first end is open, and closes that first end, so that the end of
+# eslogger is the end of the pipe. immunity-filter into rotatelogs then reads that end in the
 # background while the script waits for it, so a stop signal wakes wait at once. Every end of this
 # script (a stop signal, the pipeline ending, or a refusal at the start) asks launchd to stop
 # SENSOR with `launchctl kill SIGTERM`. If SENSOR still runs after GRACE seconds, it asks launchd
 # again with `launchctl kill SIGKILL` and writes one line on stderr (`scripts.err`) with what both
 # requests returned. It then waits for the pipeline to end by itself, sending no signal to a pid.
-# If the second request is refused too, the script stays in wait with jq reading until launchd
-# ends the job at its exit timeout. The script never writes into the pipe. An eslogger that ended
-# between the look and the read leaves no writer, jq reads the end at once, and the script ends.
+# If the second request is refused too, the script stays in wait with immunity-filter reading
+# until launchd ends the job at its exit timeout. The script never writes into the pipe. An
+# eslogger that ended between the look and the read leaves no writer, immunity-filter reads the
+# end at once, and the script ends.
 # When eslogger stops, the pipe ends and so does this script, with the exit status of rotatelogs;
 # launchd starts it again, no sooner than its ThrottleInterval, and it starts eslogger again.
 # Apple's launchd.plist(5) prefers starting a job on demand to watching the file system; this is
@@ -83,19 +84,19 @@ GRACE=5
 # The most a log file holds before rotatelogs starts the next one, in MiB: 128 MiB, about ten
 # minutes of a building Mac's writing. The log can pass its cap by about this much.
 SEGMENT_MIB=128
-# How far behind the events the log may fall, in seconds (filter.jq), while the times the filter
-# looks at are ones it can read. eslogger holds what the filter has not taken in its own memory,
-# so this bounds that too. When two looks in a row (every fiftieth line) are more than half of
-# BEHIND seconds behind the clock — like the two looks in a row that end the run — jq lets
-# create and rename lines go: it reads each line and writes only its kind and numbers as an
-# unreadable file event, while still writing program starts, deleteextattr and
-# gatekeeper_user_override whole, until a look is at or under half of BEHIND. When two looks
-# in a row are more than BEHIND seconds behind the clock, jq writes the second looked-at line
-# and ends in silence, since this is no failure. The pipeline then ends as it does when jq fails,
-# so this script asks launchd to stop eslogger, what eslogger held goes with it, and launchd
-# starts the filter again after its ThrottleInterval with a new eslogger. What eslogger held and
-# what happened before the new eslogger started are not seen, and the reader counts the new run
-# as one loss of unknown size for program starts and for file events.
+# How far behind the events the log may fall, in seconds (immunity-filter's --bound), while the
+# times the filter looks at are ones it can read. eslogger holds what the filter has not taken in
+# its own memory, so this bounds that too. When two looks in a row (every fiftieth line) are more
+# than half of BEHIND seconds behind the clock — like the two looks in a row that end the run —
+# immunity-filter lets create and rename lines go: it reads each line and writes only its kind and
+# numbers as an unreadable file event, while still writing program starts, deleteextattr and
+# gatekeeper_user_override whole, until a look is at or under half of BEHIND. When two looks in a
+# row are more than BEHIND seconds behind the clock, immunity-filter writes the second looked-at
+# line and ends in silence, since this is no failure. The pipeline then ends as it does when
+# immunity-filter fails, so this script asks launchd to stop eslogger, what eslogger held goes
+# with it, and launchd starts the filter again after its ThrottleInterval with a new eslogger.
+# What eslogger held and what happened before the new eslogger started are not seen, and the
+# reader counts the new run as one loss of unknown size for program starts and for file events.
 BEHIND=30
 # Whether the sensor's job runs, by the line `state = running` in what `launchctl print` says
 # of it, as install and uninstall ask launchctl print about a job. That is launchd's own text:
@@ -109,8 +110,8 @@ running() {
 # as it does not run. If it still runs after five seconds, stop() asks launchd for SIGKILL,
 # writes one line on stderr (scripts.err) with what both requests returned, and then waits for
 # the pipeline to end on EOF, sending no signal to a pid. If the second request is refused too,
-# the script stays in wait with jq reading until launchd ends the job at its exit timeout, which
-# is the limit of what this script can do.
+# the script stays in wait with immunity-filter reading until launchd ends the job at its exit
+# timeout, which is the limit of what this script can do.
 stop() {
     trap '' HUP INT TERM
     first_said=$(/bin/launchctl kill SIGTERM "system/$SENSOR" 2>&1)
@@ -192,7 +193,6 @@ done
 # the first end is closed, so that eslogger's end is the pipe's. The pipeline runs in the
 # background so a stop signal wakes wait at once and runs the trap.
 exec 4<"$fifo" 3>&-
-/usr/bin/jq --null-input --raw-input --compact-output --unbuffered --argjson bound "$BEHIND" \
-    -f "$lib/filter.jq" <&4 |
+"$lib/immunity-filter" --bound "$BEHIND" <&4 |
     /usr/sbin/rotatelogs -p "$lib/rotated.sh" "$log/exec-$run-%Y%m%dT%H%M%S.jsonl" 3600 "${SEGMENT_MIB}M" &
 wait "$!"

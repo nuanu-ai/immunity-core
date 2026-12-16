@@ -1600,7 +1600,7 @@ fn lock_under_check() {
 /// what eslogger holds for it stay bounded, is the log level again once the load is gone, and
 /// is every line counted?
 ///
-/// The path is the collector's own: collect.sh, filter.jq, Apple's jq and rotatelogs, fed by a
+/// The path is the collector's own: collect.sh, immunity-filter and rotatelogs, fed by a
 /// stand-in for eslogger (`tests/hard/sensor.rs`) that never waits for its reader, and a
 /// stand-in for launchd that stops it when collect.sh asks and starts collect.sh again when it
 /// ends. Three phases: calm, load (busy processes, many for each core) and relief. The case ends
@@ -1752,7 +1752,8 @@ fn sensor_under_load() {
     let figures = format!(
         "the sensor held up to {} bytes against a bound of {held_bound} ({bound_secs} s of lines \
          at {} lines a second of {line_bytes} bytes), the log's delay reached {} ms against \
-         {bound_ms} ms, and relief was {relief_words}; jq had {:.1} % of a processor under load; \
+         {bound_ms} ms, and relief was {relief_words}; the filter had {:.1} % of a processor under \
+         load; \
          collect.sh was started again {restarts} times (last-line delays {ended_delays_ms:?} ms \
          against > {} ms); lines made {made}: written {written}, past the last line a run that \
          ended wrote {covered_by_restarts} (of them dropped by the sensor at a restart \
@@ -1762,7 +1763,7 @@ fn sensor_under_load() {
         held_peak.map_or_else(none, |h| h.to_string()),
         p.rate,
         delay_peak.map_or_else(none, |d| d.to_string()),
-        phase("load").map_or(0.0, |ph| ph.jq_share() * 100.0),
+        phase("load").map_or(0.0, |ph| ph.filter_share() * 100.0),
         behind * 1000,
         sensor_end.lines_dropped,
         reader_starts.map_or_else(none, |n| n.to_string()),
@@ -1817,7 +1818,7 @@ fn sensor_under_load() {
         "held_bound_bytes": held_bound,
         "held_peak_bytes": peaks(|ph| json!(ph.held_peak)),
         "delay_peak_ms": peaks(|ph| json!(ph.delay_peak_ms)),
-        "jq_share": peaks(|ph| json!(sensor::round3(ph.jq_share()))),
+        "filter_share": peaks(|ph| json!(sensor::round3(ph.filter_share()))),
         "restarts_by_phase": peaks(|ph| json!(ph.restarts())),
         "ended_by": peaks(|ph| json!(ph.ended_by)),
         "load_held_growth_bytes_per_sec": phase("load").map(|ph| ph.held_growth().round() as i64),
@@ -1826,14 +1827,14 @@ fn sensor_under_load() {
         "passed": passed,
         "note": format!(
             "{} held {} (bound {}) load {}/s delay {} (bound {bound_secs}s) relief {relief_words} \
-             jq {:.0}% restarts {restarts} written {written} past last {covered_by_restarts} \
+             filter {:.0}% restarts {restarts} written {written} past last {covered_by_restarts} \
              unseen {unseen}",
             if passed { "PASS" } else { "FAIL" },
             held_peak.map_or_else(none, |h| mib(h as f64)),
             mib(held_bound as f64),
             phase("load").map_or_else(none, |ph| mib(ph.held_growth())),
             secs(delay_peak),
-            phase("load").map_or(0.0, |ph| ph.jq_share() * 100.0),
+            phase("load").map_or(0.0, |ph| ph.filter_share() * 100.0),
         ),
     });
     summary

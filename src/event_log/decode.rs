@@ -26,13 +26,13 @@ pub enum Line {
     /// Not a JSON object.
     Unreadable,
     /// The filter's marker, `{"unreadable":true}`: a message of eslogger it could not read or
-    /// shape (`scripts/event-level/filter.jq`). Counted as a line that could not be read, and
+    /// shape (`src/bin/immunity-filter.rs`). Counted as a line that could not be read, and
     /// the number it took in eslogger's numbering is not counted as lost by the kernel.
     Marker,
 }
 
 /// The key every program start the collector's filter writes holds near its start, and no JSON
-/// text can hold unescaped (`scripts/event-level/filter.jq` writes it fourth); a file event has
+/// text can hold unescaped (`src/bin/immunity-filter.rs` writes it fourth); a file event has
 /// none.
 const KEY: &[u8] = b"\"global_seq_num\":";
 /// How far into a line the key is looked for: past the three numbers before it.
