@@ -775,16 +775,27 @@ fn a_write_whose_commit_landed_before_the_process_died_is_not_written_again() {
 
 #[test]
 fn a_line_longer_than_the_bound_is_counted_as_not_judged_and_the_lines_after_it_are_read() {
-    // No line the filter writes is longer than `LINE`: a longer one is counted as a line that
-    // could not be read, so it is never taken for judged, and the reader goes on after it.
     let root = installed("steps-long-line");
-    let long = format!("{}\n", "x".repeat(crate::events::LINE + 1));
-    write_at(&root, &named(0), &(long + &high(1)), NOW - 300);
+    let name = named(0);
+    // Both records are valid JSON. Only the size, including the newline, can reject one.
+    let limit = crate::events::LINE;
+    for (seq, bytes) in [(1, limit), (2, limit + 1)] {
+        let event = high(seq);
+        let padding = " ".repeat(bytes.checked_sub(event.len()).unwrap());
+        let json = event.strip_suffix('\n').unwrap();
+        write_at(&root, &name, &format!("{json}{padding}\n"), NOW - 300);
+    }
+    write_at(&root, &name, &high(3), NOW - 300);
     let (_dir, mut conn) = store("steps-long-line-store");
     reading(&mut conn, &root, NOW);
     let t = level(&conn, NOW).unwrap().unwrap().last_day;
-    assert_eq!((t.unreadable, t.starts), (1, 1));
-    assert_eq!(record(&conn).len(), 1);
+    assert_eq!((t.unreadable, t.starts), (1, 2));
+    let offsets: std::collections::BTreeSet<_> = recorded_after(&conn, 0, usize::MAX)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.at.offset)
+        .collect();
+    assert_eq!(offsets, [0, (2 * limit + 1) as u64].into());
 }
 
 #[test]
@@ -1240,14 +1251,20 @@ fn a_note_of_the_same_second_as_the_last_counted_or_stamped_by_a_clock_set_back_
 
 #[test]
 fn a_note_still_being_written_is_counted_once_it_is_whole_and_only_then() {
-    // tidy.sh appends a note while a reader may read the file: a line without its newline yet is
-    // not a note, and taking it would count it once as it was cut and again once whole.
     let root = installed("steps-note-part");
     let (_dir, mut conn) = store("steps-note-part-store");
     let notes = root.join(LOG).join(REMOVED);
     let note = format!("{NOW} exec-20261003T000013-20261003T010000.jsonl 9 cap\n");
-    std::fs::write(&notes, &note[..note.len() - 3]).unwrap();
-    reading(&mut conn, &root, NOW);
+    // Even when all fields are readable, the writer has not finished until the newline.
+    for partial in [
+        note.strip_suffix("ap\n").unwrap(),
+        note.strip_suffix('\n').unwrap(),
+    ] {
+        std::fs::write(&notes, partial).unwrap();
+        assert!(reading(&mut conn, &root, NOW).caught_up);
+        let t = level(&conn, NOW).unwrap().unwrap().last_day;
+        assert_eq!((t.removed_cap, t.removed_unread), (0, 0));
+    }
     std::fs::write(&notes, &note).unwrap();
     reading(&mut conn, &root, NOW);
     let t = level(&conn, NOW).unwrap().unwrap().last_day;
