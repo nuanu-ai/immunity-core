@@ -1275,6 +1275,8 @@
             "indicators_text": "[ipv4-addr:value = '203.0.113.7']",
             "port": 443,
             "process": {
+              "ancestors": [],
+              "ancestors_cause": null,
               "args_text": [
                 "node",
                 "server.js"

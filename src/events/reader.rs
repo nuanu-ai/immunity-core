@@ -13,10 +13,14 @@ use super::records::Judged;
 use super::records::{Hits, Matched, Write, insert_order, record, record_evidence, record_rules};
 use super::{BATCH_BUDGET, EVIDENCE, FAILED, NOT_INSTALLED, PAUSED};
 use crate::event_log::FILE_KINDS;
+#[cfg(test)]
+use crate::event_log::files::open_hook;
 use crate::event_log::files::{
-    FileCollects, HEAD, Key, LOG, LogFile, Note, PLIST, REMOVED, TIDY_PLIST, collects, list,
-    listed_len, next_of, notes, unread, writing,
+    FileCollects, HEAD, Key, LOG, LogFile, Note, Presence, REMOVED, collects, list, listed_len,
+    next_of, notes, presence, unread, writing,
 };
+#[cfg(test)]
+pub(super) use crate::event_log::files::{OpenStep, with_open_hook};
 use crate::sigma::{Meta, Rules};
 use rusqlite::{Connection, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1152,87 +1156,6 @@ fn removed(notes: &[Note], left: &mut Left, batch: &mut Batch) {
     }
     if let Some((hash, _)) = notes.last() {
         left.counted = Some(hash.clone());
-    }
-}
-
-/// Whether the event-level collector is installed, paused or removed, from its launch daemons'
-/// property lists alone.
-enum Presence {
-    /// `eslogger`'s property list is on disk: the collector is installed.
-    Installed(std::fs::Metadata),
-    /// `eslogger`'s property list is absent and the cleanup job's (`TIDY_PLIST`) is on disk:
-    /// paused with `uninstall --keep-log`.
-    Paused,
-    /// Neither property list is on disk: removed or being removed.
-    Removed,
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum OpenStep {
-    /// Inside `presence`, after `PLIST` was not found and before `TIDY_PLIST` is looked at.
-    AfterPlistAbsent,
-    /// Inside `open`, after the first `presence` look and before notes and the log are read.
-    BeforeList,
-}
-
-#[cfg(test)]
-type OpenHook = Box<dyn FnMut(OpenStep)>;
-
-#[cfg(test)]
-std::thread_local! {
-    static OPEN_HOOK: std::cell::RefCell<Option<OpenHook>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-pub(super) fn with_open_hook<T>(hook: impl FnMut(OpenStep) + 'static, f: impl FnOnce() -> T) -> T {
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            OPEN_HOOK.with(|h| *h.borrow_mut() = None);
-        }
-    }
-    OPEN_HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
-    let _reset = Reset;
-    f()
-}
-
-#[cfg(test)]
-fn open_hook(step: OpenStep) {
-    OPEN_HOOK.with(|h| {
-        if let Some(f) = h.borrow_mut().as_mut() {
-            f(step);
-        }
-    });
-}
-
-/// Tells installed, paused and removed apart from the collector's property lists under `root`.
-/// `uninstall --keep-log` stops and deletes `event-filter` and `eslogger`, leaving `event-tidy`
-/// and the log folder in place; full `uninstall` deletes `event-tidy`, `event-filter` and
-/// `eslogger` in that order (`LABELS` in `scripts/event-level/uninstall`) before touching the
-/// event-level folder, so no look during a full removal sees the paused form. `install` over a
-/// paused collector writes `eslogger` first and replaces `event-tidy` last (`/usr/bin/install`
-/// unlinks before creating), so `Removed` is concluded only after a second confirmed not-found of
-/// `eslogger` following `event-tidy`'s not-found. Any error other than not-found is a failed
-/// reading, never absence.
-fn presence(root: &Path) -> Result<Presence, (String, Option<i32>)> {
-    let probe = |rel: &str, what: &str| match std::fs::metadata(root.join(rel)) {
-        Ok(m) => Ok(Some(m)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err((format!("{what}: {e}"), e.raw_os_error())),
-    };
-    if let Some(m) = probe(PLIST, "the event level's launch daemon")? {
-        return Ok(Presence::Installed(m));
-    }
-    #[cfg(test)]
-    open_hook(OpenStep::AfterPlistAbsent);
-    if probe(TIDY_PLIST, "the tidy job's launch daemon")?.is_some() {
-        return Ok(Presence::Paused);
-    }
-    match probe(PLIST, "the event level's launch daemon")? {
-        Some(m) => Ok(Presence::Installed(m)),
-        None => Ok(Presence::Removed),
     }
 }
 

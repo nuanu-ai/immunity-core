@@ -872,8 +872,33 @@ fn published_lines(s: &Screen, f: &v1::Finding, p: &v1::PublishedRuleMatched) ->
     out
 }
 
+/// Why the ancestor chain of a detached process ends where it ends, in plain words for a person,
+/// after the ancestors shown (`shown`) or in place of them. A chain ending at launchd is never
+/// called whole: macOS gives a process whose parent has exited to launchd.
+pub fn ancestors_cause_said(cause: i32, shown: bool) -> String {
+    use v1::AncestorsCause as C;
+    let why = match C::try_from(cause) {
+        Ok(C::ReachedLaunchd) => {
+            return "ends at launchd (macOS also gives orphans to launchd)".into();
+        }
+        Ok(C::ParentNotFound) => "no start line in the event log can be taken as the parent's",
+        Ok(C::ProcessNotInLog) => "no start line for this process was found in the event log",
+        Ok(C::ProcessAmbiguous) => "more than one start in the event log could be this process",
+        Ok(C::NoEventLog) => "there is no event log",
+        Ok(C::EventLogUnreadable) => "the event log could not be read",
+        Ok(C::ChainTooLong) => "the chain is longer than is kept",
+        Ok(C::EventLogNotReadInTime) => "the event log could not be read in time",
+        _ => "not known why (a cause this build does not know)",
+    };
+    match shown {
+        true => format!("ends here: {why}"),
+        false => format!("not shown: {why}"),
+    }
+}
+
 /// A process a sample saw, as `DetachedProcess` gives it: its identity, its command line, its
-/// folder, and the processes tied to it, each line only where the finding has it.
+/// folder, the processes tied to it, and its ancestor chain when known, each line only where the
+/// finding has it.
 fn process_lines(s: &Screen, f: &v1::Finding, p: &v1::DetachedProcess) -> Vec<String> {
     let e = |label: &str, parts: &[(&str, Style)]| field(s, 4, EVIDENCE_LABEL, label, parts);
     let mut said: Vec<String> = Vec::new();
@@ -915,6 +940,32 @@ fn process_lines(s: &Screen, f: &v1::Finding, p: &v1::DetachedProcess) -> Vec<St
             );
             out.extend(e(label, &[(&said, PLAIN)]));
         }
+    }
+    let mut ancestor_label = "Ancestors";
+    for a in &p.ancestors {
+        let proc = a.process.as_ref();
+        let pid_prefix = proc
+            .and_then(|pr| pr.pid)
+            .map_or(String::new(), |pid| format!("pid {pid}: "));
+        let exe = proc.map_or("not known".to_string(), |pr| {
+            Name::given(&pr.executable_text).quoted()
+        });
+        let cmd = (!a.args_text.is_empty()).then(|| command_line(&a.args_text));
+        let mut parts: Vec<(&str, Style)> = Vec::new();
+        if !pid_prefix.is_empty() {
+            parts.push((&pid_prefix, PLAIN));
+        }
+        parts.push((&exe, PLAIN));
+        if let Some(cmd) = &cmd {
+            parts.push((" · ", DIM));
+            parts.push((cmd, PLAIN));
+        }
+        out.extend(e(ancestor_label, &parts));
+        ancestor_label = "";
+    }
+    if let Some(cause) = p.ancestors_cause {
+        let said = ancestors_cause_said(cause, !p.ancestors.is_empty());
+        out.extend(e(ancestor_label, &[(&said, DIM)]));
     }
     out
 }
@@ -1699,6 +1750,16 @@ mod tests {
                         executable_text: format!("/Applications/{odd}.app/Contents/MacOS/Tool"),
                         signed_by_text: Some(format!("developer id, team {odd}")),
                     }),
+                    ancestors: vec![v1::ProgramStart {
+                        process: Some(v1::Process {
+                            executable_text: format!("/opt/{odd}/bin/agent"),
+                            pid: Some(401),
+                            ..Default::default()
+                        }),
+                        args_text: vec!["agent".to_string(), format!("--dir={odd}")],
+                        ..Default::default()
+                    }],
+                    ancestors_cause: Some(v1::AncestorsCause::ReachedLaunchd as i32),
                     ..Default::default()
                 }),
             ),
@@ -2846,6 +2907,37 @@ mod tests {
             ),
             "{unsigned}"
         );
+        // Ancestors print nearest first, then why the chain ends.
+        let with_chain = with(Body::DetachedProcess(v1::DetachedProcess {
+            pid: Some(4242),
+            ancestors: vec![
+                v1::ProgramStart {
+                    process: Some(v1::Process {
+                        executable_text: "/bin/sh".to_string(),
+                        pid: Some(402),
+                        ..Default::default()
+                    }),
+                    args_text: vec!["sh".to_string(), "-c".to_string(), "bg".to_string()],
+                    ..Default::default()
+                },
+                v1::ProgramStart {
+                    process: Some(v1::Process {
+                        executable_text: "/opt/tools/bin/agent".to_string(),
+                        pid: Some(401),
+                        ..Default::default()
+                    }),
+                    args_text: vec!["agent".to_string()],
+                    ..Default::default()
+                },
+            ],
+            ancestors_cause: Some(v1::AncestorsCause::ReachedLaunchd as i32),
+            ..Default::default()
+        }));
+        let sh_at = with_chain.find("/bin/sh").expect(&with_chain);
+        let agent_at = with_chain.find("/opt/tools/bin/agent").expect(&with_chain);
+        assert!(sh_at < agent_at, "{with_chain}");
+        // Then the cause the chain ends with.
+        assert!(with_chain[agent_at..].contains("launchd"), "{with_chain}");
         // Releases declared in two places name each by its version.
         let mut package = bodies("odd").remove(4).1;
         if let Body::VulnerablePackage(p) = &mut package {

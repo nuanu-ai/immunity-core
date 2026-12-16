@@ -237,6 +237,7 @@ Where proven names, formats or rule sets exist, Immunity Core adopts them and wr
 | Process identity | Apple audit token (pid, pid version), `eslogger` start time | None |
 | Process instance (`instance`) | ECS `process.entity_id` / `process.parent.entity_id` | Scoped to one filter run |
 | Parent of a program start | Elastic `process.parent`, `process.previous`, audit token | `image_at_fork` via pid-version order, `launchd` for pid 1, pure function of log |
+| Detached-process ancestors | EDR alert ancestry (the process tree shown with an alert, matched by audit token) | Read from the event log only when `immunity finding <id>` gives one finding whole, with the store let go, and never stored ([event-level.md](event-level.md#ancestors-of-a-detached-process)); found by exact `(pid, pidversion)` within one segment, images of one process linked by the image each start replaced; bounded by `secrets::LINE_CAP` |
 | Unknown parent fields | Elasticsearch Kleene logic via unchanged `sigma-rust` bounds | Unjudged starts logged in `immunity matches`, never no-match or finding |
 | Event sequences | Elasticsearch EQL `sequence` (25 cases); Sigma correlation 2.1.0 `temporal_ordered` | Own matcher (`src/sequences.rs`), log order, stateless rebuild (maxspan + 1 s), loss shadow |
 | Resuming log reads | journald cursors, log-broker offsets | None |

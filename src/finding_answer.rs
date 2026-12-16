@@ -18,6 +18,7 @@ use crate::{matches, sigma, store, targets, verdict, vulnerabilities, watched};
 use rusqlite::{Connection, OptionalExtension};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 /// The version of the contract this build prints.
 const FORMAT: u32 = 1;
@@ -981,7 +982,45 @@ fn process(note: &serde_json::Value) -> v1::DetachedProcess {
         session_leader: leader(&note["session_leader"]),
         process_group_leader: leader(&note["process_group_leader"]),
         parent: leader(&note["parent"]),
+        // Read from the event log apart from the store, only for one finding given whole
+        // (`with_ancestors`).
+        ancestors: Vec::new(),
+        ancestors_cause: None,
     }
+}
+
+/// How long the answer about one finding waits for its ancestor chain. A program that asks about
+/// a finding waits a bounded time, and the chain is an addition to the answer that gives way to
+/// it. A log at the default cap of 2 GiB was read in about 3 seconds on the Mac it was measured
+/// on, from the file cache; this leaves a slower or busier Mac about three times that.
+pub const ANCESTORS_WITHIN: Duration = Duration::from_secs(10);
+
+/// Completes `m`, the answer about one finding read from the store, with the ancestor chain of
+/// its detached process, read from the event log under `system_root` within `ANCESTORS_WITHIN`
+/// (`ancestors::read`). The caller has let the store go. Any other finding is left as it is.
+pub fn with_ancestors(m: &mut v1::Finding, system_root: &std::path::Path) {
+    let deadline = Instant::now().checked_add(ANCESTORS_WITHIN);
+    let Some(v1::evidence::Body::DetachedProcess(p)) =
+        m.evidence.as_mut().and_then(|e| e.body.as_mut())
+    else {
+        return;
+    };
+    let (Some(pid), Some(start)) = (p.pid.and_then(|p| i32::try_from(p).ok()), p.start_micros)
+    else {
+        return;
+    };
+    let mut read = crate::ancestors::read(system_root, &[(pid, start)], deadline);
+    let Some(a) = read.remove(&(pid, start)) else {
+        return;
+    };
+    // Each entry as a published rule's evidence gives a program start, its arguments cut.
+    p.ancestors = (a.chain.into_iter())
+        .filter_map(|s| match matches::event(&Evidence::Start(s), None).body {
+            Some(v1::event::Body::ProgramStart(start)) => Some(start),
+            _ => None,
+        })
+        .collect();
+    p.ancestors_cause = Some(value_of::<v1::AncestorsCause>(a.cause.word()));
 }
 
 /// A package a project depends on, from the answers that stand now, as the report reads them

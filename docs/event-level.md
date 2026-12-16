@@ -149,6 +149,27 @@ The memory of processes lives only in the reader's memory: no command lines, and
 
 The same table resolves `responsible_audit_token` within the segment as a stand-in for Elastic's `process.Ext.effective_parent`, used only where a wrong value cannot silence a rule ([When a parent is not known](#when-a-parent-is-not-known)). Schema definitions are in `contract/immunity/v1/event.proto` (`ParentSeen`, `ParentFound`, `ParentCause`) and `contract/immunity/v1/matches.proto` (`parents_seen`).
 
+### Ancestors of a detached process
+
+`immunity finding <id>` gives a finding of `processes.detached-inline-code` with the detached process's ancestor chain, read from the event log at the time of that answer, after the store is let go. No other command reads it, and nothing of it is stored: a later answer may hold less, and once the log has rotated past the process's start the cause says so. `--system-root <dir>` names where the event level's launch daemon and log are, `/` by default.
+
+The sampled process is found by its `pid` and a `start_time` equal to the sample's `start_micros` at six fractional digits, within one segment: one run of the collector's filter with no fall of the program starts' sequence number, as the evaluator's memory of processes takes it ([The parent of a program start](#the-parent-of-a-program-start)), and no start line that cannot be decoded. A line of that `pid` whose start has fewer than six digits, or cannot be read, leaves the process ambiguous, as do lines that fit it in two segments or that do not link as one process. The legacy log of run 0, which names no run, is not read.
+
+The images of one process are linked exactly, not by start time. A start line names the image it replaced (`process.audit_token`, the instigator, with its `pidversion`) and the image it starts (`event.exec.target.audit_token`, with the new `pidversion`), so the previous image of a process is the line whose target is exactly that `(pid, pidversion)`, and its first image is the one with no such line before it in the segment.
+
+A start line names its parent by the parent's audit token at that moment. That `(pid, pidversion)` resolves to the one line of the segment with that target and a version below the line that names it; none or two such lines and the chain ends. Each entry of the chain is that line: the image that the earliest known image of the process below it names as its parent. The process below may be shown with a later program than the one that was started by it, and an ancestor may have ended before a later entry's program began. The walk then goes back through the ancestor's earlier images to its first, whose parent is next; an entry already read stays in the chain if reading an earlier image fails. A parent's `pidversion` is below its child's, as macOS draws both from one counter, so every chain ends.
+
+Secrets are cut from ancestor arguments as in a published rule's evidence. The chain is at most the bound one program start's text has (`secrets::LINE_CAP`, 64 KiB), counted on the programs, folders and arguments as the log gives them, since whoever starts the processes can make a chain as deep as they like; the nearest ancestors are kept. Every chain ends with an `AncestorsCause` (`contract/immunity/v1/findings.proto`):
+
+- `reached_launchd`: the parent token names pid `1`. This does not prove the chain is whole, because macOS gives an orphan to `launchd` and its start line then names pid `1` like a job `launchd` started.
+- `parent_not_found`: no start line can be taken as the parent's: none in the segment, more than one, or one that does not come before the child.
+- `process_not_in_log`: no start line is the process itself.
+- `process_ambiguous`: more than one start in the log could be the process.
+- `no_event_log`: the event level is not installed, or its log folder is not there. A paused collector's kept log is read like any other.
+- `event_log_unreadable`: the log could not be read; ancestors read before the failure are kept.
+- `chain_too_long`: the next ancestor would take the chain past the bound.
+- `event_log_not_read_in_time`: the log was not read in the time the answer gives it. The chain is not known, and the rest of the answer is whole.
+
 ## Losses
 
 Every loss is counted, and a loss of unknown size is never counted as zero.
