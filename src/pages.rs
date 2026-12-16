@@ -1101,10 +1101,20 @@ mod tests {
         );
         assert!(
             masthead.contains("id=\"range-24h\" class=\"hidden\" checked>")
-                && !masthead.contains("id=\"range-60m\" class=\"hidden\" checked")
-                && masthead.contains("<div class=\"plot r24\"><svg data-series=\"by_hour\"")
-                && masthead.contains("<polyline class=\"line\""),
+                && !masthead.contains("id=\"range-60m\" class=\"hidden\" checked"),
             "{masthead}"
+        );
+        let day = crate::happens::tests::plot_of(masthead, "r24").expect("day chart");
+        let svg = day
+            .split_once("<svg ")
+            .unwrap()
+            .1
+            .split_once("</svg>")
+            .unwrap()
+            .0;
+        assert!(
+            svg.contains("data-series=\"by_hour\"") && svg.contains("<polyline class=\"line\""),
+            "{day}"
         );
         assert!(view::head("").contains(
             ".chart:has(#range-24h:checked) .r60, .chart:has(#range-60m:checked) .r24 { display: none; }"

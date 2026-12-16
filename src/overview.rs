@@ -5199,6 +5199,10 @@ pub(crate) mod tests {
             ..Default::default()
         });
         el.file_events = Some(v1::FileEvents {
+            events: Some(v1::Span {
+                since_check: 1,
+                last_day: 3,
+            }),
             collected: true,
             kinds: vec!["create".into(), "rename".into()],
             kinds_not_collected: vec![
@@ -5218,7 +5222,19 @@ pub(crate) mod tests {
         let short = status(&headed, &Screen::pipe(), false);
         assert!(!short.contains("Not recorded here:"), "{short}");
         let cov = status(&headed, &Screen::pipe(), true);
-        assert!(cov.contains("on, 2 events in the last day."), "{cov}");
+        // Two program starts plus three file events over the day, with just one since the check.
+        let report = event_level_long(headed.event_level.as_ref().unwrap());
+        assert!(cov.contains(&report), "{cov}");
+        let daily = report.split_once('.').unwrap().0;
+        assert!(
+            daily.starts_with("on") && daily.contains("events"),
+            "{daily}"
+        );
+        assert!(daily.split_whitespace().any(|word| word == "5"), "{daily}");
+        assert!(
+            daily.contains("last day") || daily.contains("past 24 hours"),
+            "{daily}"
+        );
         assert!(
             cov.contains(
                 "Not recorded here: deleteextattr, gatekeeper_user_override (earlier collector)"

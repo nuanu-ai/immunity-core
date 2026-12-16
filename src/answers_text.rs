@@ -2690,40 +2690,59 @@ mod tests {
     #[test]
     fn why_a_record_does_not_affect_or_cannot_be_told_is_said_in_words() {
         use crate::vulnerabilities as v;
+        // Distinct explanations can still be assigned to the wrong codes. Check the
+        // distinguishing fact in each answer without prescribing the whole sentence.
         let mut reasons = std::collections::BTreeSet::new();
-        for (openvex, certainty) in [
-            (Some("fixed"), Some("known")),
-            (Some("vulnerable_code_not_present"), Some("known")),
-            (Some("component_not_present"), Some("known")),
-            (None, Some("no_signs")),
-            (None, None),
-        ] {
-            let reason = answer_said(Said::NotAffected, openvex, certainty, None);
+        let mut check = |reason: String, code: Option<&str>, fact: &str| {
             assert!(
-                !reason.trim().is_empty() && !reason.contains('_'),
-                "{reason}"
+                reason.to_lowercase().contains(fact) && !reason.contains('_'),
+                "{code:?} should explain {fact:?}, got {reason:?}"
             );
-            if let Some(code) = openvex {
+            if let Some(code) = code {
                 assert_ne!(reason, code.replace('_', " "), "untranslated: {code}");
             }
-            assert!(reasons.insert(reason), "{openvex:?} {certainty:?}");
-        }
-        for code in [
-            v::PLACE_NOT_READ,
-            v::FEED_NOT_READ,
-            v::NOT_COMPARABLE,
-            v::NOT_FROM_REGISTRY,
-            v::NOT_COVERED,
-            v::INDEX_NOT_RECORDED,
-            v::NO_MATCHER,
+            assert!(reasons.insert(reason), "repeated explanation for {code:?}");
+        };
+        for (openvex, certainty, fact) in [
+            (Some("fixed"), Some("known"), "fix"),
+            (Some("vulnerable_code_not_present"), Some("known"), "range"),
+            (Some("component_not_present"), Some("known"), "package"),
+            (None, Some("no_signs"), "no record"),
+            (None, None, "not affected"),
         ] {
-            let reason = answer_said(Said::Untold, None, None, Some(code));
-            assert!(
-                !reason.trim().is_empty() && !reason.contains('_'),
-                "{reason}"
+            let reason = answer_said(Said::NotAffected, openvex, certainty, None);
+            let lower = reason.to_lowercase();
+            match openvex {
+                Some("vulnerable_code_not_present") => {
+                    assert!(
+                        lower.contains("outside") || lower.contains("not in"),
+                        "{reason}"
+                    );
+                }
+                Some("component_not_present") => {
+                    assert!(
+                        lower.contains("absent") || lower.contains("not use"),
+                        "{reason}"
+                    );
+                }
+                _ => {}
+            }
+            check(reason, openvex, fact);
+        }
+        for (code, fact) in [
+            (v::PLACE_NOT_READ, "lockfiles"),
+            (v::FEED_NOT_READ, "not current"),
+            (v::NOT_COMPARABLE, "cannot be compared"),
+            (v::NOT_FROM_REGISTRY, "registry"),
+            (v::NOT_COVERED, "not cover"),
+            (v::INDEX_NOT_RECORDED, "index"),
+            (v::NO_MATCHER, "ecosystem"),
+        ] {
+            check(
+                answer_said(Said::Untold, None, None, Some(code)),
+                Some(code),
+                fact,
             );
-            assert_ne!(reason, code.replace('_', " "), "untranslated: {code}");
-            assert!(reasons.insert(reason), "{code}");
         }
         assert_eq!(
             not_affected_said(Some("a_new_word"), Some("known")),
