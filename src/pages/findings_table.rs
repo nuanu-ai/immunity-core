@@ -1,7 +1,7 @@
 //! The table of findings on the summary, drawn from what `immunity findings` answers and, for
 //! each finding a row opens, what `immunity finding <id>` answers (`view::Answers`): nothing here
 //! reads the store or decides again what the messages say. A finding of the core and the
-//! response layer's own finding about the same rule and thing are one row, joined by what the
+//! responder's own finding about the same rule and thing are one row, joined by what the
 //! messages name: the rule a `verdict.suspicious` finding's verdicts were about
 //! (`VerdictGiven.rule`) and the thing (`about_text`). Findings of one rule about one thing, a
 //! package in several projects or a folder of hooks, are one row by one key (`Key`), each on a
@@ -60,7 +60,7 @@ impl<'a> Listed<'a> {
     }
 }
 
-/// One row of the table: one thing. Its finding, the response layer's own findings about the same
+/// One row of the table: one thing. Its finding, the responder's own findings about the same
 /// thing, and the other findings with its key (`Key`) drawn in it.
 struct FindingRow<'a> {
     item: Listed<'a>,
@@ -76,8 +76,8 @@ struct FindingRow<'a> {
 /// thing is the folder of a group the core names (`ListedFinding.group`, one rule, machine,
 /// change and folder: a folder of git hooks), or a package by its ecosystem and name, its source
 /// said in the name (`view::component_name`), with the releases the list gives. A finding with
-/// neither is a row of its own. So is one the response layer gave a word on, and one with the
-/// response layer's own finding inside its row: the summary says that word, and it would stand
+/// neither is a row of its own. So is one the responder gave a word on, and one with the
+/// responder's own finding inside its row: the summary says that word, and it would stand
 /// for findings it was not said of. The key decides only what is drawn together: every finding
 /// keeps its id, its line in the row and its count in the tabs.
 #[derive(PartialEq, Eq, Hash)]
@@ -151,7 +151,7 @@ impl FindingRow<'_> {
         !self.item.open || self.under.iter().any(|u| !u.open)
     }
 
-    /// It needs the person now: an open finding in it, the core's or the response layer's,
+    /// It needs the person now: an open finding in it, the core's or the responder's,
     /// is one Immunity Core marks urgent.
     fn urgent(&self) -> bool {
         let urgent = |f: &Listed| f.open && f.r.urgent;
@@ -172,7 +172,7 @@ fn finding_rows<'a>(
     subject: &mut Subject,
 ) -> Result<Vec<FindingRow<'a>>, Box<dyn Error>> {
     let verdict = |f: &Listed| f.r.rule.as_deref() == Some(crate::verdict::RULE);
-    // First non-verdict finding per `(rule, about_text)`: never a finding of the response layer
+    // First non-verdict finding per `(rule, about_text)`: never a finding of the responder
     // as the core's, or one about the verdict rule would pair with itself and be folded out of sight.
     let mut core_index: HashMap<(&str, &str), usize> = HashMap::new();
     for (n, core) in all.iter().enumerate() {
@@ -331,7 +331,7 @@ pub(super) fn table(out: &mut String, a: &Answers, now: i64) -> Result<(), Box<d
     Ok(())
 }
 
-/// The response layer's verdict as one word: suspicious when any of its verdicts is, harmless
+/// The responder's verdict as one word: suspicious when any of its verdicts is, harmless
 /// when every one is harmless; `None` with no verdict.
 fn verdict_word(l: &v1::ListedFinding) -> Option<&'static str> {
     let v = l.verdicts.as_ref()?;
@@ -417,7 +417,7 @@ pub(crate) fn happened(l: &v1::ListedFinding) -> String {
 
 /// One row, one thing, read from what happened: on its first line the mark of its tier (the
 /// stylesheet's, by the row's classes), what happened, and the thing as data; under them the
-/// response layer's word and the answer, where the row has either; on the right in how many
+/// responder's word and the answer, where the row has either; on the right in how many
 /// places it is and when it was last seen. A row of one finding opens to its facts and voices and
 /// the command that reads it. A row of several opens to what every one of them says alike, said
 /// once, then each finding on a line of its own (`group_body`).
@@ -467,9 +467,9 @@ fn finding_row(
         false => String::new(),
     };
     let verdict = verdict_word(i.l).map_or(String::new(), |w| {
-        format!("<span class=\"fv\"><span class=\"src\">Response layer: </span>{w}</span>")
+        format!("<span class=\"fv\"><span class=\"src\">Responder: </span>{w}</span>")
     });
-    // The answer is the row's only while no finding in it is open, the response layer's own
+    // The answer is the row's only while no finding in it is open, the responder's own
     // included: a row with an open finding is not answered, whatever its first one says.
     let answer = i.l.answer.as_ref().filter(|_| !row.open()).map(|a| {
         let said = match a.until_at {
@@ -494,7 +494,7 @@ fn finding_row(
         if row.answered() { " answered" } else { "" },
         if row.urgent() { " urgent" } else { "" },
         if gone { " gone" } else { "" },
-        // The mark of the response layer's word, the word's own colour (`.fr.suspicious .fv`).
+        // The mark of the responder's word, the word's own colour (`.fr.suspicious .fv`).
         match verdict_word(i.l) {
             Some("Suspicious") => " suspicious",
             Some("Harmless") => " harmless",
@@ -511,7 +511,7 @@ fn finding_row(
     for c in &row.under {
         writeln!(
             out,
-            "<div class=\"also\" id=\"{}\">\n<p class=\"wsh2\">The response layer's own finding about it</p>",
+            "<div class=\"also\" id=\"{}\">\n<p class=\"wsh2\">The responder's own finding about it</p>",
             c.anchor()
         )?;
         let whole = load(&c.r.id)?;
@@ -526,7 +526,7 @@ fn finding_row(
 type Fact = (&'static str, String);
 
 /// What one finding says, but for where it is: its facts, the evidence as `immunity finding <id>`
-/// gives it, then who said what, each voice named: the rule's authors, the response layer, the
+/// gives it, then who said what, each voice named: the rule's authors, the responder, the
 /// person's answer, Immunity Core's own words, and what to do.
 fn said(i: Listed, f: Option<&v1::Finding>, now: i64) -> (Vec<Fact>, Vec<Voice>) {
     let mut facts: Vec<Fact> = Vec::new();
@@ -846,7 +846,7 @@ fn process_facts(p: &v1::DetachedProcess, facts: &mut Vec<(&str, String)>, now: 
 }
 
 /// A finding's evidence as `immunity finding <id>` gives it, from the same message: what it rests
-/// on by its kind as facts, and as voices the rule's authors, the response layer's verdicts with
+/// on by its kind as facts, and as voices the rule's authors, the responder's verdicts with
 /// their reasons quoted, and the person's answer with who gave it and why. Every value from the
 /// Mac is escaped and set apart. True when it sets out every word of what the finding's source
 /// said (`Finding.value_text`, `sets_out`).
@@ -1064,7 +1064,7 @@ fn evidence(
                 );
             }
             voices.push(Voice {
-                name: "Response layer".to_string(),
+                name: "Responder".to_string(),
                 said: esc(&said),
                 detail: view::when(listed.recorded_at, now),
                 quote: Some(verdict.reason_text.clone()),

@@ -165,7 +165,7 @@ fn by_reason(reasons: impl Iterator<Item = i32>) -> Vec<(u64, &'static str)> {
 /// counted.
 const REASONS_SHOWN: usize = 3;
 
-/// What became of a match among the response layer's verdicts: suspicious when any said so,
+/// What became of a match among the responder's verdicts: suspicious when any said so,
 /// harmless when all that were given did, nothing when none was given.
 fn verdict_of(m: &v1::RuleMatch) -> Option<&'static str> {
     let v = m.verdicts.as_ref()?;

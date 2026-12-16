@@ -1244,7 +1244,7 @@ fn the_evaluator_of_the_live_watcher_is_current_by_its_own_writes_and_an_earlier
 #[test]
 fn a_line_that_matches_only_a_rule_below_high_is_on_the_record_within_seconds_and_raises_nothing() {
     // Every match is a row of the record as soon as its line is read, whatever its level: the
-    // response layer takes it from `immunity matches` without waiting for the conclusion.
+    // responder takes it from `immunity matches` without waiting for the conclusion.
     let mac = Mac::new("events-look-low");
     mac.event_level();
     mac.run();

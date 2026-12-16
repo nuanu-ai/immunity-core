@@ -6,7 +6,7 @@ rust-version = "1.89"
 license = "MIT"
 publish = false
 
-# The core and the crate of the contract's types (`contract/`), which the response layer depends
+# The core and the crate of the contract's types (`contract/`), which the responder depends
 # on by a git path. One lockfile and one target folder for both.
 [workspace]
 members = ["contract"]
@@ -24,7 +24,7 @@ path = "src/bin/immunity-filter.rs"
 
 [dependencies]
 # The contract's types, generated from the schema, are a crate of this workspace: the core prints
-# its messages with them and the response layer reads them with the same crate.
+# its messages with them and the responder reads them with the same crate.
 immunity-contract = { path = "contract" }
 # The ssh configuration reader expands `Include` with the system's glob(3) and matches
 # `Host` patterns with fnmatch(3), as OpenSSH does, instead of our own matcher. libc is
