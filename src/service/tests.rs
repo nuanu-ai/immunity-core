@@ -986,7 +986,8 @@ fn off_stops_watcher_then_asks_recording_switch_then_records_journal_and_reports
     let sw = Switch {
         root: sock_dir.0.clone(),
         socket: sock,
-        timeout: Duration::from_secs(2),
+        // Room for a loaded Mac: each call ends as soon as the stand-in answers.
+        timeout: Duration::from_secs(60),
     };
     // The switch, answering one request with `reply` once `seen` has looked at what was asked
     // and at the Mac at that moment.
