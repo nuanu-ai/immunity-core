@@ -10,19 +10,19 @@
 //! and from `usr/include/dispatch` (`queue.h`, `object.h`, `base.h`).
 //!
 //! What an event says is not trusted: its flags are "simply hints" (`FSEvents.h:365`) and
-//! the stream "should NOT be treated as a form of historical log". A batch only says that
-//! something under the watched paths changed, with the paths FSEvents names, so that the
-//! caller reads again the places those paths are in. The paths only choose what is
-//! read again, and nothing is ever opened by them. A batch whose events FSEvents says were
-//! dropped or coalesced, or that names no path for one, says that anything may have changed.
+//! the stream "should NOT be treated as a form of historical log". Streams ask for folder-level
+//! events (no `kFSEventStreamCreateFlagFileEvents`), so each event names a folder where
+//! something changed. Each callback passes borrowed folder paths directly to the caller's
+//! `deliver` callback without allocating a set of paths; a batch with any dropped, coalesced,
+//! root-changed, mount/unmount or unnamed event says that anything may have changed.
 //!
 //! The callback's contract. FSEvents calls `callback` on the serial dispatch queue this file
 //! creates, one call at a time, never on the caller's thread. The callback reads the flags and
-//! paths FSEvents lends it for the length of the call, touches nothing but the `Sink` its stream
-//! owns, which is immutable after the stream is created and whose `deliver` is `Send + Sync`,
-//! and hands one `Batch` to it. It never unwinds into FSEvents: a panic aborts the process.
-//! `Drop` stops and invalidates the stream, then waits for the queue to drain, so no callback
-//! is running or will run when the `Sink` is freed.
+//! paths FSEvents lends it for the length of the call, touches nothing but the `Deliver` its
+//! stream owns, which is immutable after the stream is created and `Send + Sync`, and hands one
+//! `Batch` to it. It never unwinds into FSEvents: a panic aborts the process. `Drop` stops and
+//! invalidates the stream, then waits for the queue to drain, so no callback is running or will
+//! run when the `Deliver` is freed.
 
 use std::ffi::{c_char, c_void};
 use std::os::unix::ffi::OsStrExt;
@@ -57,21 +57,25 @@ type Queue = *mut c_void;
 
 /// `kFSEventStreamEventIdSinceNow = 0xFFFFFFFFFFFFFFFFULL` (`FSEvents.h:582`).
 const SINCE_NOW: EventId = u64::MAX;
-/// `kFSEventStreamCreateFlagFileEvents = 0x00000010` (`FSEvents.h:275`).
-const CREATE_FILE_EVENTS: Flags = 0x10;
+/// `kFSEventStreamCreateFlagNone = 0x00000000` (`FSEvents.h:204`): folder-level events, with
+/// no `kFSEventStreamCreateFlagFileEvents`. Measured on macOS with 200,000 file operations
+/// beside watched places, a stream on a few roots with folder events and a 1-second latency
+/// adds no measurable load to `fseventsd`. Not `kFSEventStreamCreateFlagWatchRoot`
+/// (`FSEvents.h:255`): measured on macOS 26, it holds a file open in this process for every
+/// folder on the way to every root, and a stream on 100 roots nine folders deep took the
+/// process from 4 open files to 1,205; launchd starts a job allowed 256.
+const CREATE_FOLDER_EVENTS: Flags = 0;
 /// The flags after which the path of an event does not say where the change is, so every
 /// watched place is read again: `MustScanSubDirs = 0x01` (`FSEvents.h:398`), events were
 /// coalesced or lost and everything under the path must be read (`UserDropped` and
 /// `KernelDropped` come only with it and, as `FSEvents.h:400-411` says, need no check of their
 /// own); `RootChanged = 0x20` (`FSEvents.h:448`), which FSEvents sends only to a stream made
-/// with `kFSEventStreamCreateFlagWatchRoot` (`FSEvents.h:255`), which `start` does not ask
-/// for: a folder on the way to a watched path that is replaced brings no event here;
-/// `Mount = 0x40` and `Unmount = 0x80` (`FSEvents.h:463`, `476`), a volume came or went under
-/// a watched path. No event id is kept, so `EventIdsWrapped` means nothing here.
+/// with `kFSEventStreamCreateFlagWatchRoot`, which `start` does not ask for: a folder on the
+/// way to a watched path that is replaced brings no event here, and the look every minute
+/// (`watch.rs`) finds it; `Mount = 0x40` and `Unmount = 0x80` (`FSEvents.h:463`, `476`), a
+/// volume came or went under a watched path. No event id is kept, so `EventIdsWrapped` means
+/// nothing here.
 const EVERYWHERE: Flags = 0x01 | 0x20 | 0x40 | 0x80;
-/// The most paths a batch, or the changes gathered for one reading, names one by one; past it
-/// every watched place is read again, which costs what any reading cost before.
-pub const MOST_PATHS: usize = 4096;
 
 /// `struct FSEventStreamContext` (`FSEvents.h:609-644`), declared under
 /// `#pragma pack(push, 2)` (`FSEvents.h:44`). Its five fields are each eight bytes, so the
@@ -172,62 +176,24 @@ unsafe extern "C" {
     fn dispatch_release(object: Queue);
 }
 
-/// What one callback said: how many events in it say something may have changed, and where
-/// the changes are.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Batch {
-    pub events: usize,
-    pub at: Where,
-}
-
-/// Where changes are: at these paths, as FSEvents names them, or anywhere under the watched
-/// paths. No path at all names no place, and is read as anywhere (`watch::to_read`).
-#[derive(Clone, Debug, PartialEq)]
-pub enum Where {
-    Paths(std::collections::BTreeSet<std::path::PathBuf>),
+/// What one callback reported: folder paths FSEvents named (each trimmed of trailing slashes),
+/// or that anything under the watched roots may have changed (dropped, coalesced, root changed,
+/// mount/unmount or unnamed).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Batch<'a> {
+    Folders(Vec<&'a Path>),
     Anywhere,
-}
-
-impl Default for Where {
-    fn default() -> Where {
-        Where::Paths(std::collections::BTreeSet::new())
-    }
-}
-
-impl Where {
-    /// Both: anywhere when either is, or more paths than `MOST_PATHS` together.
-    pub fn and(self, other: Where) -> Where {
-        match (self, other) {
-            (Where::Paths(mut a), Where::Paths(b)) => {
-                a.extend(b);
-                if a.len() > MOST_PATHS {
-                    Where::Anywhere
-                } else {
-                    Where::Paths(a)
-                }
-            }
-            _ => Where::Anywhere,
-        }
-    }
-}
-
-/// What a stream hands its batches to. Immutable once the stream exists.
-struct Sink {
-    deliver: Deliver,
 }
 
 /// A running stream on a set of paths. Dropping it stops it, and no callback runs after.
 pub struct Stream {
     stream: StreamRef,
     queue: Queue,
-    sink: *mut Sink,
+    deliver: *mut Deliver,
 }
 
 /// What a stream hands its batches to, from FSEvents' queue.
-pub type Deliver = Box<dyn Fn(Batch) + Send + Sync>;
-
-/// Which paths a stream could not be given, by their index, and why.
-pub type Refused = Vec<(usize, &'static str)>;
+pub type Deliver = Box<dyn Fn(Batch<'_>) + Send + Sync>;
 
 /// Why a path cannot be handed to FSEvents.
 const NOT_UTF8: &str = "the path is not UTF-8, which FSEvents takes paths in";
@@ -242,6 +208,8 @@ const LONGEST: usize = 1023;
 /// The most paths one stream is started on. `FSEventStreamStart` returns false for a stream of
 /// more: it took 4096 paths and refused 4097, whatever their length, and 40 streams of 4096
 /// ran side by side (measured on macOS 26, 19 November 2026). The header states no limit.
+/// Ordinary Macs have a handful of roots and use one stream; cutting into pieces stays because
+/// checkouts discovered outside the home folder or external link targets are unbounded.
 const STREAM_PATHS: usize = 4096;
 
 /// Why FSEvents does not take `path`, or `None` when it does: a function of the path alone, so
@@ -255,16 +223,17 @@ pub fn refuses(path: &Path) -> Option<&'static str> {
 }
 
 impl Stream {
-    /// Starts streams on `paths`, as many as it takes: one stream holds at most
-    /// `STREAM_PATHS`. Each stream delivers through its own `deliver()`. A path FSEvents
-    /// cannot take is refused by its index and the rest are watched. `Err` when no path can
-    /// be taken or a stream cannot be created or started: then none runs, so that the watcher
-    /// never watches a part of its places and reads as watching them all.
+    /// Starts streams on `paths`, one stream when they fit in `STREAM_PATHS` and more only if
+    /// they exceed it. Each stream delivers through its own `deliver()`. The caller hands only
+    /// paths `refuses` takes, and leaves the others out with why. `Err` when no path is given, a
+    /// path is one FSEvents does not take, or a stream cannot be created or started: then none
+    /// runs, so that the watcher never watches a part of its places and reads as watching them
+    /// all.
     pub fn start_all(
         paths: &[&Path],
         latency: f64,
         deliver: &dyn Fn() -> Deliver,
-    ) -> Result<(Vec<Stream>, Refused), String> {
+    ) -> Result<Vec<Stream>, String> {
         Stream::start_in_pieces(paths, latency, deliver, STREAM_PATHS)
     }
 
@@ -274,14 +243,13 @@ impl Stream {
         latency: f64,
         deliver: &dyn Fn() -> Deliver,
         most: usize,
-    ) -> Result<(Vec<Stream>, Refused), String> {
-        let mut refused = Refused::new();
+    ) -> Result<Vec<Stream>, String> {
         let mut taken: Vec<&str> = Vec::new();
-        for (i, path) in paths.iter().enumerate() {
+        for path in paths {
             match (refuses(path), path.to_str()) {
                 (None, Some(text)) => taken.push(text),
                 // `refuses` names every path that is not UTF-8.
-                (why, _) => refused.push((i, why.unwrap_or(NOT_UTF8))),
+                (why, _) => return Err(why.unwrap_or(NOT_UTF8).to_string()),
             }
         }
         if taken.is_empty() {
@@ -291,14 +259,14 @@ impl Stream {
         for piece in taken.chunks(most) {
             streams.push(Stream::start(piece, latency, deliver())?);
         }
-        Ok((streams, refused))
+        Ok(streams)
     }
 
-    /// Starts a stream on `paths`, which need not exist yet, delivering batches to `deliver`
-    /// from FSEvents' queue, of the changes made from now (`SinceNow`). When it returns, the
-    /// stream is registered with FSEvents to receive events (`FSEventStreamStart`,
-    /// `FSEvents.h:1266-1268`), so a change made after it brings an event. `latency` is how long FSEvents gathers events
-    /// into one batch, in seconds. `Err` when the stream cannot be created or started.
+    /// Starts a folder-event stream on `paths`, delivering batches to `deliver` from FSEvents'
+    /// queue of changes made from now (`SinceNow`). When it returns, the stream is registered
+    /// with FSEvents to receive events (`FSEventStreamStart`, `FSEvents.h:1266-1268`), so a
+    /// change made after it brings an event. `latency` is how long FSEvents gathers events into
+    /// one batch, in seconds. `Err` when the stream cannot be created or started.
     fn start(paths: &[&str], latency: f64, deliver: Deliver) -> Result<Stream, String> {
         let mut strings: Vec<CFRef> = Vec::new();
         for path in paths {
@@ -341,10 +309,10 @@ impl Stream {
             return Err("CoreFoundation could not make the list of paths".to_string());
         }
 
-        let sink = Box::into_raw(Box::new(Sink { deliver }));
+        let deliver = Box::into_raw(Box::new(deliver));
         let context = Context {
             version: 0,
-            info: sink.cast(),
+            info: deliver.cast(),
             retain: std::ptr::null(),
             release: std::ptr::null(),
             copy_description: std::ptr::null(),
@@ -360,7 +328,7 @@ impl Stream {
                 array,
                 SINCE_NOW,
                 latency,
-                CREATE_FILE_EVENTS,
+                CREATE_FOLDER_EVENTS,
             )
         };
         // SAFETY: the array was created above; the stream, if any, keeps what it needs.
@@ -383,7 +351,7 @@ impl Stream {
                 if !queue.is_null() {
                     dispatch_release(queue);
                 }
-                drop(Box::from_raw(sink));
+                drop(Box::from_raw(deliver));
             }
             return Err("FSEvents could not create a stream".to_string());
         }
@@ -397,14 +365,14 @@ impl Stream {
                 FSEventStreamInvalidate(stream);
                 FSEventStreamRelease(stream);
                 dispatch_release(queue);
-                drop(Box::from_raw(sink));
+                drop(Box::from_raw(deliver));
             }
             return Err("FSEvents could not start the stream".to_string());
         }
         Ok(Stream {
             stream,
             queue,
-            sink,
+            deliver,
         })
     }
 }
@@ -418,14 +386,14 @@ impl Drop for Stream {
         // SAFETY: the stream was started (only a started stream is kept), so stop is allowed,
         // and it has a queue, so invalidate is. After stop no new callback is called; the
         // queue is serial, so once `drained` has run no callback is running either. Only then
-        // are the stream, the queue and the sink freed, each once.
+        // are the stream, the queue and `deliver` freed, each once.
         unsafe {
             FSEventStreamStop(self.stream);
             FSEventStreamInvalidate(self.stream);
             dispatch_sync_f(self.queue, std::ptr::null_mut(), drained);
             FSEventStreamRelease(self.stream);
             dispatch_release(self.queue);
-            drop(Box::from_raw(self.sink));
+            drop(Box::from_raw(self.deliver));
         }
     }
 }
@@ -444,53 +412,65 @@ extern "C" fn callback(
             return;
         }
         // SAFETY: FSEvents passes `count` flags, valid for this call
-        // (`FSEvents.h:665-668`); `info` is the `Sink` this stream owns, freed only after the
-        // stream is stopped and the queue drained.
-        let (flags, sink) = unsafe {
+        // (`FSEvents.h:665-668`); `info` is the `Deliver` this stream owns, freed only after
+        // the stream is stopped and the queue drained.
+        let (flags, deliver) = unsafe {
             (
                 std::slice::from_raw_parts(flags, count),
-                &*(info as *const Sink),
+                &*(info as *const Deliver),
             )
         };
         // Without `UseCFTypes` the paths are "a raw C array of raw C strings", one per event,
-        // freed by FSEvents after the callback returns (`FSEvents.h:674-677`): each is copied
-        // out here. A missing one names no path.
-        let named: Vec<Option<std::path::PathBuf>> = if paths.is_null() {
-            vec![None; count]
+        // valid for this call (`FSEvents.h:674-677`). Each is borrowed as a `&Path` without
+        // copying; trailing slashes are trimmed so folder events compare cleanly against table
+        // keys, and an empty or missing path names no place (`None`).
+        let batch = if paths.is_null() {
+            Batch::Anywhere
         } else {
             // SAFETY: `count` pointers, valid for this call, as above.
             let each = unsafe { std::slice::from_raw_parts(paths as *const *const c_char, count) };
-            each.iter()
+            let named: Vec<Option<&Path>> = each
+                .iter()
                 .map(|&p| {
+                    if p.is_null() {
+                        return None;
+                    }
                     // SAFETY: a non-null pointer FSEvents gives is a NUL-terminated string
                     // valid for this call.
-                    (!p.is_null()).then(|| {
-                        let bytes = unsafe { std::ffi::CStr::from_ptr(p) }.to_bytes();
-                        std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
-                    })
+                    let bytes = unsafe { std::ffi::CStr::from_ptr(p) }.to_bytes();
+                    let trimmed = trim_slash(bytes);
+                    (!trimmed.is_empty()).then(|| Path::new(std::ffi::OsStr::from_bytes(trimmed)))
                 })
-                .collect()
+                .collect();
+            classify(flags, &named)
         };
-        (sink.deliver)(summarise(flags, &named));
+        deliver(batch);
     }));
     if run.is_err() {
         std::process::abort();
     }
 }
 
-/// One batch from the flags and paths of one callback. An event whose flags say the path does
-/// not place the change (`EVERYWHERE`), or that names no path, makes the batch say anywhere.
-fn summarise(flags: &[Flags], paths: &[Option<std::path::PathBuf>]) -> Batch {
-    let mut b = Batch::default();
-    for (&f, path) in flags.iter().zip(paths) {
-        b.events += 1;
-        let here = match path {
-            Some(path) if f & EVERYWHERE == 0 => Where::Paths([path.clone()].into()),
-            _ => Where::Anywhere,
-        };
-        b.at = std::mem::take(&mut b.at).and(here);
+/// Drops trailing `/` bytes from a folder path FSEvents reports, keeping `"/"` itself.
+fn trim_slash(mut bytes: &[u8]) -> &[u8] {
+    while bytes.len() > 1 && bytes.last() == Some(&b'/') {
+        bytes = &bytes[..bytes.len() - 1];
     }
-    b
+    bytes
+}
+
+/// Turns the flags and borrowed paths of one callback into a `Batch`. Any event whose flags
+/// say the path does not place the change (`EVERYWHERE`), or that names no path, makes the
+/// whole batch `Batch::Anywhere`.
+pub(crate) fn classify<'a>(flags: &[Flags], paths: &[Option<&'a Path>]) -> Batch<'a> {
+    let mut folders = Vec::with_capacity(flags.len());
+    for (&f, path) in flags.iter().zip(paths) {
+        match path {
+            Some(path) if f & EVERYWHERE == 0 => folders.push(*path),
+            _ => return Batch::Anywhere,
+        }
+    }
+    Batch::Folders(folders)
 }
 
 #[cfg(test)]
@@ -508,35 +488,50 @@ mod tests {
         crate::common::Scratch(std::fs::canonicalize(&dir).unwrap())
     }
 
+    /// Owned copy of a `Batch` for sending across the test channel.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Received {
+        Folders(Vec<std::path::PathBuf>),
+        Anywhere,
+    }
+
     /// A `deliver` for `start_all` that sends every batch of every stream to one receiver.
-    fn sending() -> (impl Fn() -> Deliver, mpsc::Receiver<Batch>) {
+    fn sending() -> (impl Fn() -> Deliver, mpsc::Receiver<Received>) {
         let (tx, rx) = mpsc::channel();
         let tx = std::sync::Mutex::new(tx);
         let deliver = move || -> Deliver {
             let tx = std::sync::Mutex::new(tx.lock().unwrap().clone());
-            Box::new(move |b: Batch| {
-                let _ = tx.lock().unwrap().send(b);
+            Box::new(move |b: Batch<'_>| {
+                let owned = match b {
+                    Batch::Folders(f) => {
+                        Received::Folders(f.into_iter().map(Path::to_path_buf).collect())
+                    }
+                    Batch::Anywhere => Received::Anywhere,
+                };
+                let _ = tx.lock().unwrap().send(owned);
             })
         };
         (deliver, rx)
     }
 
-    fn start(paths: &[&Path]) -> (Vec<Stream>, Refused, mpsc::Receiver<Batch>) {
+    fn start(paths: &[&Path]) -> (Vec<Stream>, mpsc::Receiver<Received>) {
         let (deliver, rx) = sending();
-        let (streams, refused) = Stream::start_all(paths, 0.1, &deliver).unwrap();
-        (streams, refused, rx)
+        let streams = Stream::start_all(paths, 0.1, &deliver).unwrap();
+        (streams, rx)
     }
 
     /// Waits for a batch that names a path under `folder`, writing a file in it until then.
-    fn seen_under(rx: &mpsc::Receiver<Batch>, folder: &Path) -> bool {
+    fn seen_under(rx: &mpsc::Receiver<Received>, folder: &Path) -> bool {
         let start = std::time::Instant::now();
         while start.elapsed() < DEADLINE {
             let b = event_after(rx, || {
                 std::fs::create_dir_all(folder).unwrap();
                 std::fs::write(folder.join("pre-commit"), "x").unwrap();
             });
-            match b.map(|b| b.at) {
-                Some(Where::Paths(at)) if at.iter().any(|p| p.starts_with(folder)) => return true,
+            match b {
+                Some(Received::Folders(at)) if at.iter().any(|p| p.starts_with(folder)) => {
+                    return true;
+                }
                 Some(_) => {}
                 None => return false,
             }
@@ -553,38 +548,28 @@ mod tests {
     /// Waits for a batch with an event. `write` runs
     /// first and again after every second without one: under load a single write can arrive
     /// later than any short wait, and a repeated one says the same thing.
-    fn event_after(rx: &mpsc::Receiver<Batch>, write: impl Fn()) -> Option<Batch> {
+    fn event_after(rx: &mpsc::Receiver<Received>, write: impl Fn()) -> Option<Received> {
         let start = std::time::Instant::now();
         while start.elapsed() < DEADLINE {
             write();
             match rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(b) if b.events > 0 => return Some(b),
-                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(Received::Folders(ref f)) if f.is_empty() => {}
+                Ok(b) => return Some(b),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return None,
             }
         }
         None
     }
 
-    #[test]
-    fn a_write_under_a_watched_path_that_did_not_exist_at_start_is_delivered_as_a_batch() {
-        // The watcher subscribes to places before they exist: the first autostart item ever
-        // made must still be seen.
-        let dir = temp("later");
-        let folder = dir.join("Library/LaunchAgents");
-        let (stream, refused, rx) = start(&[&folder]);
-        assert!(refused.is_empty());
-        assert!(
-            seen_under(&rx, &folder),
-            "an event for a path created after the stream started"
-        );
-        drop(stream);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
+    /// `count` folders made under `dir`: the watcher hands FSEvents only folders that are there.
     fn folders(dir: &Path, count: usize) -> Vec<std::path::PathBuf> {
         (0..count)
-            .map(|i| dir.join(format!("project-{i}/hooks")))
+            .map(|i| {
+                let folder = dir.join(format!("project-{i}/hooks"));
+                std::fs::create_dir_all(&folder).unwrap();
+                folder
+            })
             .collect()
     }
 
@@ -599,8 +584,8 @@ mod tests {
         let dir = temp("many");
         let folders = folders(&dir, STREAM_PATHS + 1);
         let paths: Vec<&Path> = folders.iter().map(|p| p.as_path()).collect();
-        let (streams, refused, rx) = start(&paths);
-        assert_eq!((streams.len(), refused), (2, Refused::new()));
+        let (streams, rx) = start(&paths);
+        assert_eq!(streams.len(), 2);
         for folder in [folders.first().unwrap(), folders.last().unwrap()] {
             assert!(
                 seen_under(&rx, folder),
@@ -629,9 +614,12 @@ mod tests {
     }
 
     #[test]
-    fn a_path_fsevents_cannot_take_is_refused_alone_by_its_index_and_the_rest_are_watched() {
+    fn what_refuses_takes_fsevents_takes_and_a_path_it_refuses_starts_no_stream() {
+        // The watcher leaves out with its reason every root `refuses` names, and hands over the
+        // rest: what `refuses` takes must start, and a path it refuses must start nothing, or
+        // the watcher would watch a part of its roots and read as watching them all.
         use std::os::unix::ffi::OsStrExt;
-        let dir = temp("refused-alone");
+        let dir = temp("refused");
         let bad = dir.join(std::ffi::OsStr::from_bytes(b"bad\xff"));
         let fits = dir.join("f".repeat(LONGEST - dir.as_os_str().len() - 1));
         let long = dir.join("l".repeat(LONGEST - dir.as_os_str().len()));
@@ -639,22 +627,24 @@ mod tests {
             (fits.as_os_str().len(), long.as_os_str().len()),
             (LONGEST, LONGEST + 1)
         );
+        assert_eq!(
+            [refuses(&fits), refuses(&long), refuses(&bad)],
+            [None, Some(TOO_LONG), Some(NOT_UTF8)]
+        );
         let good = dir.join("good");
-        let (streams, refused, rx) = start(&[&long, &good, &bad, &fits]);
+        std::fs::create_dir_all(&good).unwrap();
+        let (streams, rx) = start(&[&good, &fits]);
         assert_eq!(streams.len(), 1);
-        assert_eq!(refused, vec![(0, TOO_LONG), (2, NOT_UTF8)]);
         assert!(seen_under(&rx, &good));
-        assert!(Stream::start_all(&[&bad, &long], 0.1, &quiet).is_err());
+        for refused in [&bad, &long] {
+            assert!(Stream::start_all(&[&good, refused], 0.1, &quiet).is_err());
+        }
         drop(streams);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn named(paths: &[&str]) -> Vec<Option<std::path::PathBuf>> {
-        paths.iter().map(|p| Some(p.into())).collect()
-    }
-
-    fn at(paths: &[&str]) -> Where {
-        Where::Paths(paths.iter().map(std::path::PathBuf::from).collect())
+    fn named<'a>(paths: &[&'a str]) -> Vec<Option<&'a Path>> {
+        paths.iter().map(|&p| Some(Path::new(p))).collect()
     }
 
     #[test]
@@ -663,50 +653,54 @@ mod tests {
         // cannot choose what is read again, or a change it lost would never be read.
         let flags = [0x01, 0x01 | 0x02, 0x01 | 0x04, 0x20, 0x40, 0x80];
         for flag in flags {
-            let b = summarise(&[0x1000, flag], &named(&["/w/a", "/w"]));
-            assert_eq!(b.at, Where::Anywhere, "{flag:#x}");
+            assert_eq!(
+                classify(&[0x1000, flag], &named(&["/w/a", "/w"])),
+                Batch::Anywhere,
+                "{flag:#x}"
+            );
         }
-        let unnamed = summarise(&[0x1000, 0x1000], &[Some("/w/a".into()), None]);
-        assert_eq!(unnamed.at, Where::Anywhere);
-        // Plain file events name where the change is.
-        let plain = [0x100, 0x200, 0x800, 0x1000, 0x10000, 0x20000];
+        assert_eq!(
+            classify(&[0x1000, 0x1000], &[Some(Path::new("/w/a")), None]),
+            Batch::Anywhere
+        );
+        // Plain folder events name where the change is.
+        let plain = [0x0, 0x100, 0x200, 0x800, 0x1000, 0x10000, 0x20000];
         for flag in plain {
-            let b = summarise(&[flag], &named(&["/w/a"]));
-            assert_eq!(b.at, at(&["/w/a"]), "{flag:#x}");
+            assert_eq!(
+                classify(&[flag], &named(&["/w/a"])),
+                Batch::Folders(vec![Path::new("/w/a")]),
+                "{flag:#x}"
+            );
         }
+        assert_eq!(trim_slash(b"/a/b/"), b"/a/b");
+        assert_eq!(trim_slash(b"/a/b///"), b"/a/b");
+        assert_eq!(trim_slash(b"/"), b"/");
+        assert_eq!(trim_slash(b""), b"");
     }
 
     #[test]
-    fn more_paths_than_the_most_named_one_by_one_say_anywhere_and_anywhere_stays() {
-        let many: Where = Where::Paths((0..MOST_PATHS).map(|i| format!("/w/{i}").into()).collect());
-        assert_eq!(many.clone().and(at(&["/w/0"])), many);
-        assert_eq!(many.clone().and(at(&["/w/more"])), Where::Anywhere);
-        assert_eq!(Where::Anywhere.and(at(&["/w/a"])), Where::Anywhere);
-        assert_eq!(at(&["/w/a"]).and(Where::Anywhere), Where::Anywhere);
-        assert_eq!(at(&["/w/a"]).and(at(&["/w/b"])), at(&["/w/a", "/w/b"]));
-    }
-
-    #[test]
-    fn a_batch_names_the_path_of_the_file_written() {
-        // The watcher reads again only the places a change is in, so the path must be the
-        // one FSEvents gave, copied whole before FSEvents frees it.
+    fn a_batch_names_the_folder_of_the_file_written() {
+        // Folder-level events name the folder a file was written in, trimmed of any trailing
+        // slash.
         let dir = temp("named");
-        let folder = dir.join("Library/LaunchAgents");
-        std::fs::create_dir_all(&folder).unwrap();
-        let file = folder.join("com.example.agent.plist");
-        let (stream, _, rx) = start(&[&folder]);
-        // A batch that says anywhere, as FSEvents may under load, places nothing and is
-        // passed over.
+        let watched = dir.join("Library/LaunchAgents");
+        std::fs::create_dir_all(&watched).unwrap();
+        let (stream, rx) = start(&[dir.0.as_path()]);
+        let file = watched.join("com.example.agent.plist");
         let start = std::time::Instant::now();
         let mut named = false;
         while start.elapsed() < DEADLINE && !named {
             std::fs::write(&file, "x").unwrap();
-            if let Ok(b) = rx.recv_timeout(Duration::from_secs(1)) {
-                named = matches!(&b.at, Where::Paths(p) if p.contains(&file));
+            if let Ok(Received::Folders(p)) = rx.recv_timeout(Duration::from_secs(1)) {
+                named = p.contains(&watched);
             }
         }
         drop(stream);
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(named);
+        assert!(
+            named,
+            "never received folder event for {}",
+            watched.display()
+        );
     }
 }
