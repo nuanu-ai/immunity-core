@@ -2249,6 +2249,45 @@ fn every_kept_field_in_a_shape_eslogger_does_not_write_is_null_and_nothing_rides
 }
 
 #[test]
+fn the_filter_refuses_arguments_with_64_and_ends_with_74_in_silence_when_its_reader_is_gone() {
+    // collect.sh reads the filter's status: a usage it does not take is said on the error
+    // stream, and an output whose reader is gone, as when rotatelogs ended, is not a failure
+    // of the filter's to put on scripts.err.
+    let out = Command::new(FILTER).env_clear().output().unwrap();
+    assert_eq!(out.status.code(), Some(64));
+    assert!(!out.stderr.is_empty());
+    let mut child = Command::new(FILTER)
+        .env_clear()
+        .args(["--bound", "30"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let mut input = child.stdin.take().unwrap();
+    // Each line is written and flushed on its own, so the first write after the reader is gone
+    // ends the filter, and the next write here finds it gone.
+    for _ in 0..1_000_000 {
+        if input
+            .write_all(b"not json\n")
+            .and_then(|()| input.flush())
+            .is_err()
+        {
+            break;
+        }
+    }
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(74));
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn a_line_the_filter_cannot_read_is_written_as_a_marker_and_the_reader_counts_it_apart_from_losses()
 {
     // A message the filter cannot read as JSON is never dropped in silence: a lone UTF-16
@@ -2528,12 +2567,11 @@ fn a_look_whose_time_cannot_be_read_between_two_late_looks_leaves_the_first_stan
 }
 
 #[test]
-fn a_time_not_in_eslogger_s_form_not_a_real_day_or_ahead_of_the_clock_never_ends_a_run() {
-    // Only a time in eslogger's own form, on a day that exists, and behind the clock counts as
-    // late. Line 1 sets a late look; then every invalid or nonexistent time is looked at in
-    // turn (each on fifty lines in a row) and must neither end the run nor clear the late look;
-    // then times ahead of the clock clear it, so one final late look also ends nothing. Every
-    // line is written.
+fn a_time_not_in_eslogger_s_form_or_ahead_of_the_clock_never_ends_a_run() {
+    // Only a time in eslogger's own form and behind the clock counts as late. Line 1 sets a
+    // late look; then every time not in that form is looked at in turn (each on fifty lines in
+    // a row) and must neither end the run nor clear the late look; then times ahead of the clock
+    // clear it, so one final late look also ends nothing. Every line is written.
     let dir = Dir::new("times-unread");
     let old = old_time();
     let times = [
@@ -2545,13 +2583,10 @@ fn a_time_not_in_eslogger_s_form_not_a_real_day_or_ahead_of_the_clock_never_ends
         json!("2026-10-04 00:00:02"),
         json!("2026-10-04T00:00:02"),
         json!("2026-10-04T00:00:02.000002+03:00"),
-        json!("2026-13-45T00:00:02.000002Z"),
         json!("2026-10-04T00:00:02.nonsenseZ"),
         json!("2026-10-04T00:00:02ZjunkZ"),
         json!("2026-10-04T00:00:02.Z"),
         json!("2026-10-04T00:00:02Z\n"),
-        json!("2026-02-31T00:00:02Z"),
-        json!("2026-10-04T24:00:02Z"),
         json!("12026-10-04T00:00:02Z"),
         json!("2026-10-04T00:00:02 2026-10-04T00:00:02Z"),
         fresh_time(),

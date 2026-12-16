@@ -69,8 +69,8 @@
 //!
 //! Every fiftieth line (the first line among them) is always read and written whole, and its
 //! `time` is compared with the clock, to the second. Only eslogger's form in UTC is read
-//! (2026-10-04T00:00:02.910230074Z, with any number of digits after the seconds, or none), and
-//! only a day that exists. A delay is then seen at most fifty lines late.
+//! (2026-10-04T00:00:02.910230074Z, with any number of digits after the seconds, or none). A
+//! delay is then seen at most fifty lines late.
 //!
 //! Letting go, like the end of the run, takes two looks in a row over its threshold: two looks in
 //! a row more than half the bound behind turn it on, one look at or under half the bound turns it
@@ -113,6 +113,7 @@
 //! - Bytes that are not UTF-8 are read as U+FFFD, as jq did, but how many U+FFFD stand for one
 //!   broken sequence may differ.
 //! - A time before 1970 at a look counts as no delay.
+//! - A time whose day does not exist is read as the day it counts to; jq gave no delay.
 //! - jq refused a line nested deeper than about 250 levels anywhere. Here a value skipped is
 //!   skipped whatever its depth, and a value kept that holds such nesting is of a shape not kept
 //!   (null).
@@ -937,18 +938,10 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + doe - 719468
 }
 
-fn days_in_month(y: i64, m: i64) -> i64 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        _ if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
-        _ => 28,
-    }
-}
-
 /// Seconds since 1970 of eslogger's time in UTC, to the second: `YYYY-MM-DDTHH:MM:SS`, then a
 /// fraction of any number of digits or none, then `Z`, and nothing else. None for any other
-/// form, a time that is not a real one, or a year before 1970.
+/// form, or a time that counts to before 1970. A day that does not exist is the day it counts
+/// to.
 fn epoch_of(t: &str) -> Option<i64> {
     let b = t.as_bytes();
     let digits = |r: std::ops::Range<usize>| -> Option<i64> {
@@ -971,17 +964,8 @@ fn epoch_of(t: &str) -> Option<i64> {
     }
     let (y, mo, d) = (digits(0..4)?, digits(5..7)?, digits(8..10)?);
     let (h, mi, s) = (digits(11..13)?, digits(14..16)?, digits(17..19)?);
-    if y < 1970
-        || !(1..=12).contains(&mo)
-        || d < 1
-        || d > days_in_month(y, mo)
-        || h > 23
-        || mi > 59
-        || s > 59
-    {
-        return None;
-    }
-    Some(days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s)
+    let seconds = days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s;
+    (seconds >= 0).then_some(seconds)
 }
 
 /// The seconds since 1970 by the system's clock, None before it.
@@ -1024,23 +1008,23 @@ fn run<R: Read, W: Write>(
     let mut line = Vec::new();
     let mut out = Vec::new();
     // Between lines: whether the last look was late, whether it was over half the bound, whether
-    // create and rename are let go, and how many lines have passed since the last look.
+    // create and rename are let go, and how many lines are left before the next look.
     let (mut late, mut half_over, mut letting) = (false, false, false);
-    let mut since = LOOK_EVERY - 1;
+    let mut left = 0;
     loop {
         line.clear();
+        // read_until itself reads again after an interrupted read.
         match input.read_until(b'\n', &mut line) {
             Ok(0) => break,
             Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(Failure::Read(e)),
         }
         if line.last() == Some(&b'\n') {
             line.pop();
         }
         out.clear();
-        let look = since + 1 >= LOOK_EVERY;
-        since = if look { 0 } else { since + 1 };
+        let look = left == 0;
+        left = if look { LOOK_EVERY - 1 } else { left - 1 };
         let kept = filter_line(&line, letting && !look, look, &mut out);
         let mut ends = false;
         match kept {
@@ -1048,7 +1032,8 @@ fn run<R: Read, W: Write>(
                 out.clear();
                 out.extend_from_slice(MARKER);
             }
-            Written::Kept(at) if look => {
+            // A time is read only at a look.
+            Written::Kept(at) => {
                 let behind = at.zip(now()).map(|(at, now)| now - at as f64);
                 match behind {
                     None => {}
@@ -1070,7 +1055,6 @@ fn run<R: Read, W: Write>(
                     }
                 }
             }
-            Written::Kept(_) => {}
         }
         out.push(b'\n');
         output.write_all(&out).map_err(failure_of)?;
@@ -1082,14 +1066,17 @@ fn run<R: Read, W: Write>(
         if ends {
             return Ok(());
         }
-        if line.capacity() > KEEP {
-            line = Vec::new();
-        }
-        if out.capacity() > KEEP {
-            out = Vec::new();
-        }
+        given_back(&mut line);
+        given_back(&mut out);
     }
     output.flush().map_err(failure_of)
+}
+
+/// Gives back a buffer grown past `KEEP` by a large line.
+fn given_back(buffer: &mut Vec<u8>) {
+    if buffer.capacity() > KEEP {
+        *buffer = Vec::new();
+    }
 }
 
 /// The bound from the arguments: `--bound <seconds>`, a number of seconds from 0 up.
@@ -1350,5 +1337,100 @@ mod tests {
             now,
         );
         assert_eq!(got.len(), 210);
+    }
+
+    #[test]
+    fn a_time_in_esloggers_form_is_its_seconds_since_1970_and_any_other_text_is_none() {
+        // Worked out by hand: 2000-01-01 is 10,957 days after 1970-01-01 (30 years of 365 days
+        // and 7 leap days); with January's 31 days and February 2000's 29, 2000-03-01 is day
+        // 11,017, 951,868,800 seconds. 2026-01-01 is day 20,454 (56 years and 14 leap days), and
+        // October 4th is 276 days later: day 20,730, 1,791,072,000 seconds. 2100-01-01 is day
+        // 47,482 (130 years and 32 leap days), and 2100 is no leap year, so 2100-03-01 is 59 days
+        // later: day 47,541, 4,107,542,400 seconds.
+        for (text, seconds) in [
+            ("1970-01-01T00:00:00Z", 0),
+            ("2000-02-29T23:59:59Z", 951_868_799),
+            ("2000-03-01T00:00:00.5Z", 951_868_800),
+            ("2026-10-04T00:00:02.910230074Z", 1_791_072_002),
+            ("2100-03-01T00:00:00Z", 4_107_542_400),
+        ] {
+            assert_eq!(epoch_of(text), Some(seconds), "{text}");
+        }
+        for text in [
+            "1969-12-31T23:59:59Z",
+            "2026-10-04T00:00:02",
+            "2026/10-04T00:00:02Z",
+            "2026-10/04T00:00:02Z",
+            "2026-10-04 00:00:02Z",
+            "2026-10-04T00-00:02Z",
+            "2026-10-04T00:00-02Z",
+            "2026-10-04T00:00:02.Z",
+            "2026-10-04T00:00:02.9a1Z",
+            "2026-10-04T00:00",
+        ] {
+            assert_eq!(epoch_of(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_buffer_grown_past_keep_is_given_back_and_a_smaller_one_is_kept() {
+        for (capacity, kept) in [(KEEP + 1, false), (KEEP, true), (1_000, true)] {
+            let mut buffer = Vec::with_capacity(capacity);
+            let before = buffer.capacity();
+            given_back(&mut buffer);
+            assert_eq!(
+                buffer.capacity(),
+                if kept { before } else { 0 },
+                "{capacity}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_bound_is_a_number_of_seconds_from_0_up_after_bound_and_nothing_else() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(bound_of(&args(&["--bound", "30"])), Some(30.0));
+        assert_eq!(bound_of(&args(&["--bound", "0"])), Some(0.0));
+        for refused in [
+            &["--behind", "30"][..],
+            &["--bound", "-1"],
+            &["--bound", "inf"],
+            &["--bound", "NaN"],
+            &["--bound", "thirty"],
+            &["--bound"],
+            &[],
+            &["--bound", "30", "--bound"],
+        ] {
+            assert_eq!(bound_of(&args(refused)), None, "{refused:?}");
+        }
+    }
+
+    /// An output that fails every write with `kind`.
+    struct Failing(std::io::ErrorKind);
+
+    impl Write for Failing {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(self.0.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(self.0.into())
+        }
+    }
+
+    #[test]
+    fn an_output_whose_reader_is_gone_ends_the_run_as_gone_and_any_other_failure_as_a_write() {
+        let input = format!("{START}\n");
+        let ended = |kind| {
+            let mut input = BufReader::new(input.as_bytes());
+            run(&mut input, &mut Failing(kind), 30.0, || None)
+        };
+        assert!(matches!(
+            ended(std::io::ErrorKind::BrokenPipe),
+            Err(Failure::Gone)
+        ));
+        assert!(matches!(
+            ended(std::io::ErrorKind::PermissionDenied),
+            Err(Failure::Write(_))
+        ));
     }
 }
