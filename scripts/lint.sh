@@ -120,8 +120,10 @@ fi
 # lists the pair with the number of places it stands at, as the uses that existed when the rule
 # was made are. A listed pair at more places than its number is refused, and one at fewer, or no
 # longer in the code, is refused until its line says so: the list and its numbers only shrink.
-# A module in no layer and a layer naming no module are refused too.
-if upward=$(printf '%s\n' "$sources" | /usr/bin/grep -vE '^src/.*/tests(\.rs|/.*)$' |
+# A module in no layer and a layer naming no module are refused too. The programs under src/bin,
+# the collector's filter, are programs of their own that share no module with the core, so they
+# are in no layer.
+if upward=$(printf '%s\n' "$sources" | /usr/bin/grep -vE '^src/(.*/tests(\.rs|/.*)|bin/.*)$' |
   /usr/bin/tr '\n' '\0' | /usr/bin/xargs -0 /usr/bin/awk -v map=scripts/layers.txt '
   function use(what) { uses++; user[uses] = from; used[uses] = what; at[uses] = FILENAME ":" FNR }
   # The names a `crate::{...}` group starts its paths with; it may run over several lines.

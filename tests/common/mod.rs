@@ -265,21 +265,13 @@ pub fn assert_one_match(
 /// far behind, and the shipped bound would end the run after two looks.
 pub const UNBOUNDED: &str = "315360000";
 
-/// Apple's jq running the collector's filter at `filter` (`filter.jq`) as collect.sh runs it, with
-/// the bound on the log's delay `UNBOUNDED`, so it reads every line: one jq over the whole
-/// stream, every line through `inputs`.
-pub fn filter_jq(filter: &Path) -> std::process::Command {
-    let mut jq = std::process::Command::new("/usr/bin/jq");
-    jq.env_clear()
-        .args([
-            "--null-input",
-            "--raw-input",
-            "--compact-output",
-            "--unbuffered",
-        ])
-        .args(["--argjson", "bound", UNBOUNDED, "-f"])
-        .arg(filter);
-    jq
+/// The collector's filter at `program`, `immunity-filter` as this build made it (cargo names it
+/// to the tests of tests/ alone, as `CARGO_BIN_EXE_immunity-filter`), run as collect.sh runs it
+/// but with the bound on the log's delay `UNBOUNDED`, so it reads every line.
+pub fn filter(program: &str) -> std::process::Command {
+    let mut filter = std::process::Command::new(program);
+    filter.env_clear().args(["--bound", UNBOUNDED]);
+    filter
 }
 
 /// Formats UTC seconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SS` via `libc::gmtime_r`.

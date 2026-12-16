@@ -4,7 +4,7 @@
 # the halves side by side.
 #
 # The binaries are read from the tree, so a new test file is in a share without being named
-# anywhere: every file in tests/*.rs, then the unit tests of the program (`--bins`). The
+# anywhere: every file in tests/*.rs, then the unit tests of the programs (`--bins`). The
 # package has no library, so these are all that `cargo test` runs. They are dealt to the
 # shares by weight, so that the shares take about the same time: heaviest first, each to the
 # share with the least so far, the lowest-numbered among equals. The weight of a binary is the

@@ -150,7 +150,7 @@ impl Drop for Tools {
 
 #[test]
 fn the_checks_refuse_an_old_macos_and_say_which_is_needed() {
-    // macOS 14 has no /usr/bin/jq, which the collector and tests need.
+    // macOS 14 has no /usr/bin/jq, which the build (scripts/cargo-built.sh) and the stand need.
     let t = Tools::new("prerequisites");
     t.mac("14.6.1", "1.89.0");
     t.checkout();
