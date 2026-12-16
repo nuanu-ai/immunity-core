@@ -476,17 +476,9 @@ pub(crate) fn classify<'a>(flags: &[Flags], paths: &[Option<&'a Path>]) -> Batch
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::Scratch;
     use std::sync::mpsc;
     use std::time::Duration;
-
-    fn temp(tag: &str) -> crate::common::Scratch {
-        let dir =
-            std::env::temp_dir().join(format!("immunity-fsevents-{tag}-{}", std::process::id()));
-        crate::common::remove(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        // FSEvents names real paths; the temporary folder is behind a symbolic link.
-        crate::common::Scratch(std::fs::canonicalize(&dir).unwrap())
-    }
 
     /// Owned copy of a `Batch` for sending across the test channel.
     #[derive(Debug, PartialEq, Eq)]
@@ -581,7 +573,7 @@ mod tests {
     fn a_change_under_any_of_more_paths_than_one_stream_takes_is_delivered() {
         // A Mac with many projects has more places than one stream takes, and the watcher
         // must still start and see a change in the first and the last of them.
-        let dir = temp("many");
+        let dir = Scratch::new("fsevents-many");
         let folders = folders(&dir, STREAM_PATHS + 1);
         let paths: Vec<&Path> = folders.iter().map(|p| p.as_path()).collect();
         let (streams, rx) = start(&paths);
@@ -594,14 +586,13 @@ mod tests {
             );
         }
         drop(streams);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_oversized_stream_piece_is_refused_with_the_reason() {
         // A watcher that watched a part of its places would read as watching them all. One
         // stream does not take this many paths, so the whole start fails with its reason.
-        let dir = temp("refused");
+        let dir = Scratch::new("fsevents-oversized");
         let most = STREAM_PATHS + 1;
         let folders = folders(&dir, most + 1);
         let paths: Vec<&Path> = folders.iter().map(|p| p.as_path()).collect();
@@ -610,7 +601,6 @@ mod tests {
             started.err().as_deref(),
             Some("FSEvents could not start the stream")
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -619,7 +609,7 @@ mod tests {
         // rest: what `refuses` takes must start, and a path it refuses must start nothing, or
         // the watcher would watch a part of its roots and read as watching them all.
         use std::os::unix::ffi::OsStrExt;
-        let dir = temp("refused");
+        let dir = Scratch::new("fsevents-refused");
         let bad = dir.join(std::ffi::OsStr::from_bytes(b"bad\xff"));
         let fits = dir.join("f".repeat(LONGEST - dir.as_os_str().len() - 1));
         let long = dir.join("l".repeat(LONGEST - dir.as_os_str().len()));
@@ -640,7 +630,6 @@ mod tests {
             assert!(Stream::start_all(&[&good, refused], 0.1, &quiet).is_err());
         }
         drop(streams);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn named<'a>(paths: &[&'a str]) -> Vec<Option<&'a Path>> {
@@ -682,7 +671,7 @@ mod tests {
     fn a_batch_names_the_folder_of_the_file_written() {
         // Folder-level events name the folder a file was written in, trimmed of any trailing
         // slash.
-        let dir = temp("named");
+        let dir = Scratch::new("fsevents-named");
         let watched = dir.join("Library/LaunchAgents");
         std::fs::create_dir_all(&watched).unwrap();
         let (stream, rx) = start(&[dir.0.as_path()]);
@@ -696,7 +685,6 @@ mod tests {
             }
         }
         drop(stream);
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(
             named,
             "never received folder event for {}",
