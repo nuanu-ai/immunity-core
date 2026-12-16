@@ -241,7 +241,7 @@ fn who_each_process_of_a_start_is_read_from_either_shape_and_a_shape_nobody_expe
 #[test]
 fn the_users_groups_responsible_process_and_process_group_are_read_as_given_and_a_wrong_shape_is_absent()
  {
-    // The response layer puts matches together by the process they belong to. The reader
+    // The responder puts matches together by the process they belong to. The reader
     // takes the real user and the groups of the program started and of the process before
     // the `exec`, from either shape of audit token, the responsible process and the process
     // group. A value of another shape is absent, never guessed, and the start is read.

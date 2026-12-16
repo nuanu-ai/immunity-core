@@ -1222,7 +1222,7 @@ pub fn message(
     let store_id = out.store_id.clone();
     let all = &st.needs.items;
     // The cut is taken per source, in the one order, urgent first: up to `NEEDS_SHOWN` of
-    // the core's findings and up to as many of the response layer's, so that neither source
+    // the core's findings and up to as many of the responder's, so that neither source
     // can push the other's findings out of the list. Within a source the order puts urgent
     // findings first, so its cut never drops an urgent finding while it keeps one that is
     // not; `urgent_total` says how many urgent ones there are over both.
@@ -1363,7 +1363,7 @@ fn by_rule(all: &[findings::Item]) -> Vec<crate::contract::v1::RuleCount> {
     struct Group<'a> {
         first: &'a findings::Item,
         /// The short title the group is shown by: its findings' own, or, when they differ, the
-        /// rule's general one. Only the response layer's findings carry two sets of words under
+        /// rule's general one. Only the responder's findings carry two sets of words under
         /// one rule (`verdict::words`), and a count of both must not say what holds for one.
         short: &'a str,
         worst: Option<&'static str>,

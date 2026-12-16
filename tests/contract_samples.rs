@@ -410,7 +410,7 @@ fn a_client_reads_real_answers_of_every_kind_of_evidence_with_values_of_real_siz
         std::fs::write(&input, processes(at, start).to_string()).unwrap();
         mac.json(&["sample", "--sample-input", input.to_str().unwrap()]);
     }
-    // The response layer finds the malicious package suspicious.
+    // The responder finds the malicious package suspicious.
     let findings = mac.json(&["findings"]);
     let store = findings["store_id"].as_str().unwrap().to_string();
     let package = findings["findings"]

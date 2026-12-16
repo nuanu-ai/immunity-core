@@ -11,7 +11,7 @@ Immunity Core is one Rust binary, `immunity`, with SQLite compiled in, and an op
 
 The store is the sole seam between parts, so any part can be replaced by another writing the same facts.
 
-Inside the binary the modules under `src/` are named in seven layers, lowest first: helpers, the store, readers, rules, answers, text and commands (`scripts/layers.txt`). A module uses its own layer and the layers below. These layers rank the modules and set which way uses go; they add no interface and are unrelated to the external response layer. `scripts/lint.sh` refuses a new use of a layer above and a module in no layer. The uses of a layer above that exist today are listed in that file, each with the number of places it stands at, and the list and its numbers only shrink.
+Inside the binary the modules under `src/` are named in seven layers, lowest first: helpers, the store, readers, rules, answers, text and commands (`scripts/layers.txt`). A module uses its own layer and the layers below. These layers rank the modules and set which way uses go; they add no interface and are unrelated to the external responder. `scripts/lint.sh` refuses a new use of a layer above and a module in no layer. The uses of a layer above that exist today are listed in that file, each with the number of places it stands at, and the list and its numbers only shrink.
 
 The optional menu-bar app and the HTML pages written by `immunity view` draw solely from the contract messages and add no knowledge (`scripts/lint.sh` forbids store or internal status imports in page code). The app polls status and findings, notifies only on urgent findings, shows non-app answers with Take back, and opens the report ([reference.md](reference.md#commands)).
 
@@ -178,7 +178,7 @@ Answers record `--via app`, `--via agent` or command line; non-app answers in fo
 
 ## Verdicts
 
-An external response layer sends `suspicious` or `harmless` verdicts via `immunity verdict` with `store_id`, a reason, a case reference and (for `suspicious`) severity and confidence.
+An external responder sends `suspicious` or `harmless` verdicts via `immunity verdict` with `store_id`, a reason, a case reference and (for `suspicious`) severity and confidence.
 
 A verdict never mutates a core finding (state, occurrences, evidence, times, levels or urgency). Core findings behave identically whether verdicts arrive or not.
 
@@ -188,10 +188,10 @@ An optional `verdict_id` makes retries idempotent and refuses reuse on different
 
 ## Trust boundaries
 
-Files on the Mac, threat feeds, indicator lists and response-layer text may be attacker-controlled, including prompt injections aimed at an agent.
+Files on the Mac, threat feeds, indicator lists and the responder's text may be attacker-controlled, including prompt injections aimed at an agent.
 
 - Untrusted input is data. Files read from the Mac open through `src/open.rs` (`lstat` first, regular files only, resolved path opened with `O_NOFOLLOW_ANY`, `O_NONBLOCK` and `O_NOCTTY`, re-checked after open, refused past size cap). Nothing from a feed or indicator list is visited, downloaded or run. Source text appears only in `_text` fields, escaped everywhere (indented in terminal text, HTML-escaped in pages with one fixed script). Command-line secrets and prose reasons are redacted before storage and output while rules evaluate raw arguments in memory ([reference.md](reference.md#secrets-in-what-immunity-core-keeps-and-prints)).
-- No model runs in collection, detection, stop paths or the app, keeping detection deterministic. Model-driven triage lives in the external response layer, whose verdicts cannot quiet core findings.
+- No model runs in collection, detection, stop paths or the app, keeping detection deterministic. Model-driven triage lives in the external responder, whose verdicts cannot quiet core findings.
 - Nothing about the Mac leaves it. The core takes no command from the network and never connects to servers (server data comes only from user-run sweep files, [readers.md](readers.md#readers-about-servers)); the collector's root job takes two requests, stop and start the recording, on a local socket only the reader's account can reach. Outbound requests fetch only public threat feeds identical for every user ([threats.md](threats.md#what-is-asked-of-the-network)).
 - Answers and verdicts are not signed, and a verdict never writes into a finding the core raised. The promise is that nothing is quieted silently through Immunity Core. A program running as the same user can still edit the store directly.
 

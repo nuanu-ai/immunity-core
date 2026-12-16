@@ -342,7 +342,7 @@ fn after_the_owner_has_seen_it_the_same_process_raises_nothing_and_another_one_d
 
 #[test]
 fn a_finding_still_open_names_the_latest_process_of_its_program_a_sample_saw() {
-    // A response layer that looks at the process looks at the one running now.
+    // A responder that looks at the process looks at the one running now.
     let dir = Dir::new("latest");
     let exe = dir.0.join(".local/bin/python3.12");
     let one = |pid| {

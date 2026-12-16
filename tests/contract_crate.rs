@@ -1,4 +1,4 @@
-//! Promises of the crate `immunity-contract` to the response layer, which reads what the core's
+//! Promises of the crate `immunity-contract` to the responder, which reads what the core's
 //! commands print with that crate and no code of the core. A reader here uses the crate's public
 //! API alone, and serde_json as its JSON parser, as the crate leaves the parser to the reader.
 //! The real binary runs over an invented home folder, system root and store.

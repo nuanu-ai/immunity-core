@@ -753,7 +753,7 @@ fn a_store_replaced_with_an_older_format_after_migration_is_refused_as_moved() {
 
 #[test]
 fn no_store_of_a_published_format_is_ever_answered_older_format_or_unknown_format() {
-    // The response layer moves a store answered `older_format` or `unknown_format` aside; a store
+    // The responder moves a store answered `older_format` or `unknown_format` aside; a store
     // of a format a release carried, or a registered pre-release draft, is migrated or read, never
     // that.
     for plan in [migrate::this(), plan_15(TO_15)] {
