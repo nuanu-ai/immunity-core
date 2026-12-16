@@ -4709,7 +4709,15 @@ pub struct EventLevel {
     #[prost(string, optional, tag = "31")]
     pub evaluator_reason_text: ::core::option::Option<::prost::alloc::string::String>,
     /// Events read (program starts plus file events) in each hour of the last day, oldest first.
-    /// Equal to `program_starts_by_hour` where no file event was recorded in that time. Since 1.56.0.
+    /// Equal to `program_starts_by_hour` where no file event was recorded in that time. An event is
+    /// counted in the hour the core read it, so the counts add up to what was read in the day before
+    /// `ends_at`. They are not the number of lines in the event log: the log is kept by size and age
+    /// a whole file at a time, a file holding up to an hour, it holds lines that are no event of
+    /// these kinds (`other_messages`, `unreadable_lines`), and it may hold lines written after the
+    /// latest reading (`read_at`). Whether events were lost is said by `lost` and `unknown_losses`,
+    /// here and in `file_events`, from the gaps in the collector's numbering, and by the log files
+    /// deleted before they were read; comparing this count with the log says nothing of it.
+    /// Since 1.56.0.
     #[prost(message, optional, tag = "32")]
     pub events_by_hour: ::core::option::Option<Series>,
     /// Events read (program starts plus file events) in each minute of the last hour, oldest first.
