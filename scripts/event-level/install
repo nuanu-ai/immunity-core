@@ -19,7 +19,7 @@
 # installed, as Apple's plutil reads them, so the reader can
 # tell a collector that records file events from one installed before it did, whose log holds
 # none. What the filter keeps needs no record: each line says it. Each time rotatelogs starts a
-# file, and every ten minutes, tidy.sh deletes what is older than a day, and the oldest files
+# file, and every minute, tidy.sh deletes what is older than a day, and the oldest files
 # while the log is larger than its cap: --log-gib whole GiB, at least 1; without it, the cap of
 # the collector already installed, or 2 GiB when there is none. Only programs macOS ships and
 # immunity-filter run as root, and only from files this script copies into a folder only root can
@@ -167,7 +167,7 @@ cap_of() {
 # three it holds and the cap, four strings, which tidy.sh takes and nothing more. The whole list
 # is written at once, because what plutil does to one index of a list differs: on macOS 26
 # `-replace ProgramArguments.3` inserts a fifth string before the old cap and keeps it, and
-# tidy.sh then stops on its usage every ten minutes. What was written is read back
+# tidy.sh then stops on its usage at every run. What was written is read back
 # (`cap_written`), and anything but those four strings fails the step with the reason.
 write_cap() {
     set -- "$1" "$2" "$(/usr/bin/plutil -extract ProgramArguments.0 raw -o - "$2")" \
@@ -498,7 +498,7 @@ This installs the event level, and changes nothing else on this Mac:
       reader uses, rotatelogs writes the log and runs rotated.sh, and so tidy.sh, at each
       new file
   $DAEMONS/ai.nuanu.immunity.core.event-tidy.plist
-      runs tidy-job.sh as root every ten minutes through immunity-log-cleanup, the name macOS
+      runs tidy-job.sh as root every minute through immunity-log-cleanup, the name macOS
       lists it by; it holds the log's cap, $capw ($cap bytes),
       $from. tidy-job.sh stops eslogger if it runs without the filter, then runs tidy.sh,
       which deletes logs older than a day, and the oldest while the log is larger than its cap

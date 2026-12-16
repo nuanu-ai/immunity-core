@@ -5,7 +5,7 @@
 # only what the reader uses, so a program's environment and file descriptors never reach a disk,
 # and Apple's rotatelogs appends that to the log. rotatelogs starts a new file at the hour and
 # when the file reaches SEGMENT_MIB, and each time it starts one it runs rotated.sh, which runs
-# tidy.sh: the log is brought under its cap at every new file, not only every ten minutes.
+# tidy.sh: the log is brought under its cap at every new file, not only every minute.
 #
 # A file is named by when this run of the filter began and when the file was started, both in
 # UTC to the second: exec-<run>-<start>.jsonl. rotatelogs names the first file of a run, and
@@ -29,7 +29,7 @@
 # launchd does not start eslogger by itself: its job has neither RunAtLoad nor KeepAlive. This
 # script starts it, once its pipe is there and the script holds it open, and asks launchd to
 # stop it whenever this script ends: an eslogger with no reader was seen to keep its output in
-# memory without bound, and tidy-job.sh asks again every ten minutes when it finds eslogger
+# memory without bound, and tidy-job.sh asks again every minute when it finds eslogger
 # running with the filter gone. launchd opens the job's StandardOutPath
 # when it starts eslogger. Where nothing is there it makes an ordinary file, and eslogger would
 # write its whole messages into it, environments included, with no cap; a pipe there it leaves a

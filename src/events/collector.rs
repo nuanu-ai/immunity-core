@@ -15,30 +15,82 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-/// The cap of the log under `root`, in bytes, as the installed tidy job is given it: the fourth
-/// argument of its launch daemon, read as `plist::texts_at` reads a file. A launch daemon that
-/// is there and cannot be read, or whose argument is not a whole number of bytes, is a failed
-/// reading with its reason, never a guess.
+/// How many runs of the cleanup job may pass without a line before the level is silent: three,
+/// because one start of the job may come late or be lost, and the filter may write up to its own
+/// bound behind the events (`BEHIND` in `collect.sh`, 30 seconds), so two runs are not enough.
+const RUNS: i64 = 3;
+
+/// What the installed cleanup job's launch daemon gives, read once (`tidy_job`).
+pub struct TidyJob {
+    /// The cap of the log in bytes, or why it could not be read.
+    pub(super) cap: Result<u64, String>,
+    /// The limit in force, in seconds of awake time: no line for this long is silent.
+    pub(super) silent_after: i64,
+}
+
+impl Default for TidyJob {
+    /// Before any look: no cap read, and the longest limit.
+    fn default() -> TidyJob {
+        TidyJob {
+            cap: Err("the cleanup job's launch daemon has not been read yet".to_string()),
+            silent_after: SILENT_AFTER,
+        }
+    }
+}
+
+/// The installed cleanup job under `root`, by one read of its launch daemon as `plist::texts_at`
+/// reads a file. A file read, so it is taken before the store is, never under the run lock or a
+/// write transaction.
 ///
-/// The cap is read only from that launch daemon, which belongs to root and which only the
-/// installer writes. No file or setting a program running as the user can change sets it: a
-/// cap such a program could shrink would let it empty the log, and that is quieting.
-pub(super) fn log_cap(root: &Path) -> Result<u64, String> {
+/// The cap of the log, in bytes, is the fourth argument the job is given. A launch daemon that
+/// is there and cannot be read, or whose argument is not a whole number of bytes, is a failed
+/// reading with its reason, never a guess. The cap is read only from that launch daemon, which
+/// belongs to root and which only the installer writes. No file or setting a program running as
+/// the user can change sets it: a cap such a program could shrink would let it empty the log,
+/// and that is quieting.
+///
+/// The limit in force is three runs of the job by its `StartInterval` (`RUNS`), and never more
+/// than `SILENT_AFTER`, the limit before the job ran every minute: a collector installed before
+/// that runs it every 600 seconds, which gives `SILENT_AFTER` as it is. With no launch daemon,
+/// one that cannot be read, or no `StartInterval` that is a whole number above zero, the limit is
+/// `SILENT_AFTER`. Only a shorter limit than that can come from the file, so what it says can
+/// make the level silent sooner and never later.
+pub fn tidy_job(root: &Path) -> TidyJob {
     let failed = |e: &str| format!("the cap of the event level's log could not be read: {e}");
-    let arguments = match crate::plist::texts_at(&root.join(TIDY_PLIST), &["ProgramArguments"]) {
-        Ok(None) => return Err(NO_TIDY.to_string()),
-        Err(why) => return Err(failed(&why.to_string())),
+    let keys = ["ProgramArguments", "StartInterval"];
+    let texts = match crate::plist::texts_at(&root.join(TIDY_PLIST), &keys) {
+        Ok(None) => {
+            return TidyJob {
+                cap: Err(NO_TIDY.to_string()),
+                ..TidyJob::default()
+            };
+        }
+        Err(why) => {
+            return TidyJob {
+                cap: Err(failed(&why.to_string())),
+                ..TidyJob::default()
+            };
+        }
         Ok(Some(texts)) => texts,
     };
-    match arguments.first() {
-        Some((_, crate::plist::Text::List(list))) => list.get(3).cloned().flatten(),
+    let at = |key: &str| texts.iter().find(|(k, _)| *k == key).map(|(_, t)| t);
+    let cap = match at("ProgramArguments") {
+        Some(crate::plist::Text::List(list)) => list.get(3).cloned().flatten(),
         _ => None,
     }
     .as_deref()
     .and_then(bytes_of)
     .ok_or_else(|| {
         failed("its fourth argument is not a cap tidy.sh takes, a whole number of bytes of at least 1 GiB")
-    })
+    });
+    let every = match at("StartInterval") {
+        Some(crate::plist::Text::Number(n)) => n.parse::<i64>().ok().filter(|n| *n > 0),
+        _ => None,
+    };
+    TidyJob {
+        cap,
+        silent_after: every.map_or(SILENT_AFTER, |e| e.saturating_mul(RUNS).min(SILENT_AFTER)),
+    }
 }
 
 /// A cap as tidy.sh takes one: digits only, so no sign, without a leading zero, at most 16 of
@@ -132,9 +184,11 @@ fn valid_tidy_args(args: &[String]) -> bool {
 
 /// The state the root side's own evidence gives: refused or failing when `eslogger` or the
 /// scripts printed something after the log was last written to, silent when the Mac has been
-/// awake for more than `SILENT_AFTER` with nothing written since the last write or, before any,
-/// the install (`quiet_awake`), else running. With it, what the next reading counts from, when
-/// the clocks can be read and the time has an age.
+/// awake for more than `silent_after`, the limit in force (`tidy_job`), with nothing
+/// written since the last write or, before any, the install (`quiet_awake`), else running. The
+/// count of awake time does not depend on the limit, so a limit that changed since the reading
+/// before, as when a collector is updated, is applied to the whole count. With it, what the next
+/// reading counts from, when the clocks can be read and the time has an age.
 /// `times` is when each log file was last written to. A time ahead of `now` by more than
 /// the clock's allowance (`store::age`) is no sign of life: a file's time can be set ahead, and
 /// a clock set back leaves the times written before ahead of it. A time ahead by less is the
@@ -145,6 +199,7 @@ pub(super) fn judge(
     times: &[i64],
     now: i64,
     awake: &Awake,
+    silent_after: i64,
 ) -> (&'static str, Option<(&'static str, String)>, Option<Before>) {
     let written = times
         .iter()
@@ -193,7 +248,7 @@ pub(super) fn judge(
         };
         return (state, Some((by, last)), kept);
     }
-    match quiet.is_none_or(|q| q > SILENT_AFTER) {
+    match quiet.is_none_or(|q| q > silent_after) {
         true => (SILENT, None, kept),
         false => (RUNNING, None, kept),
     }
@@ -339,12 +394,13 @@ pub(super) fn put_awake(tx: &Transaction, kept: Option<&Before>) -> rusqlite::Re
 /// silent by at most the time awake between that reading and the line. An older write or none,
 /// as when the tidy job removed a file, is not a new line, and the count adds `d`.
 ///
-/// Two limits are taken. When more than `SILENT_AFTER` of awake time with sleep among it passes
-/// between two readings and a line was written early in it, a collector that runs can be told
-/// silent once. A clock set back shortens the count at that reading.
+/// Two limitations are taken. When more than the limit in force (`tidy_job`) of awake
+/// time with sleep among it passes between two readings and a line was written early in it, a
+/// collector that runs can be told silent once. A clock set back shortens the count at that
+/// reading.
 ///
-/// The record is data a program could write. One row written once can delay silent by up to
-/// `SILENT_AFTER` of awake time; holding it longer takes writing it again before the readings,
+/// The record is data a program could write. One row written once can delay silent by up to the
+/// limit in force of awake time; holding it longer takes writing it again before the readings,
 /// as rewriting the level's own row could already.
 pub(super) fn quiet_awake(
     quiet_since: i64,
@@ -394,6 +450,8 @@ pub enum Source {
 pub struct Looked {
     /// `running`, `silent`, `refused` or `failing`, by `judge`.
     pub state: &'static str,
+    /// The limit `judge` took, in seconds of awake time (`tidy_job`).
+    pub silent_after: i64,
     /// Who printed what, when the root side printed something after the log was last written.
     pub said: Option<(&'static str, crate::secrets::Text)>,
     /// When a log file was last written to.
@@ -409,8 +467,10 @@ pub struct Looked {
     pub foreign: u64,
 }
 
-/// Looks at the source at `now` for `immunity matches`, as a reading does before it reads.
+/// Looks at the source at `now` for `immunity matches`, as a reading does before it reads, with
+/// the limit in force read from the cleanup job's launch daemon as the rest is (`tidy_job`).
 pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<Source> {
+    let silent_after = tidy_job(root).silent_after;
     let opened = match open(root, None) {
         Ok(opened) => opened,
         Err(None) => return Ok(Source::NotInstalled),
@@ -444,11 +504,13 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
         return Ok(Source::Paused { waiting });
     };
     let times: Vec<i64> = opened.files.iter().map(|f| f.mtime.0).collect();
-    let (state, said, _) = judge(&opened.dir, installed_at, &times, now, &Awake::read(conn)?);
+    let awake = Awake::read(conn)?;
+    let (state, said, _) = judge(&opened.dir, installed_at, &times, now, &awake, silent_after);
     let collects = opened.collects.create_rename().is_ok();
     let kinds = opened.collects.0.map(|r| r.map_err(|n| n.reason()));
     Ok(Source::Read(Box::new(Looked {
         state,
+        silent_after,
         said: said.map(|(by, text)| (by, crate::secrets::Text::source(&text))),
         written: times.iter().copied().max(),
         collects,

@@ -269,7 +269,7 @@ fn own_collector_daemons_reject_any_single_defect_across_all_three_files() {
             .into_bytes(),
         // Missing key.
         tidy_text
-            .replace("<key>StartInterval</key>\n\t<integer>600</integer>", "")
+            .replace("<key>StartInterval</key>\n\t<integer>60</integer>", "")
             .into_bytes(),
         // Changed program (arg 0).
         replace_args(
@@ -495,7 +495,7 @@ impl Mac {
                 )
                 .unwrap();
             }
-            read(&tx, "run-1", mac, &root, now - 5).unwrap();
+            read(&tx, "run-1", mac, &root, now - 5, tidy_job(&root)).unwrap();
             // Mark the evaluator current so the live watcher's evaluator is not behind.
             tx.execute(
                 "UPDATE event_level SET evaluator = 1, evaluator_at_end = 1, evaluator_at = ?1",
@@ -541,7 +541,15 @@ impl Mac {
     /// The watcher's next reading of the level.
     fn read(&mut self) {
         let tx = self.conn.transaction().unwrap();
-        read(&tx, "run-2", MAC, &self.root, self.now).unwrap();
+        read(
+            &tx,
+            "run-2",
+            MAC,
+            &self.root,
+            self.now,
+            tidy_job(&self.root),
+        )
+        .unwrap();
         tx.commit().unwrap();
     }
 

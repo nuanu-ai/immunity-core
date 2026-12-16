@@ -377,7 +377,7 @@ fn collector_said(
         ),
         Ok(S::Silent) => (
             format!(
-                "silent: nothing was written for 15 minutes{}",
+                "silent: nothing was written while the Mac was awake{}",
                 wrote.clone().unwrap_or_default()
             ),
             RED,

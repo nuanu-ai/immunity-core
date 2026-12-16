@@ -7377,6 +7377,7 @@ mod tests {
             files: crate::events::Files::with_collected(true),
             arrivals: crate::events::Arrivals::from([crate::events::Arrival::Kept(Some(1)); 5]),
             cap: None,
+            silent_after: crate::events::SILENT_AFTER,
         };
         let level = running_all();
         let ev_of = |action: &'static str| crate::events::FileEvent {

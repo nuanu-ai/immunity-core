@@ -493,7 +493,10 @@ message EventLevel {
   // `ProgramStart.args_text`.
   optional string reason_text = 15;
   // After how many seconds of time the Mac was awake without a line the level is `silent`. Time
-  // the Mac was asleep or off is not counted.
+  // the Mac was asleep or off is not counted. Three runs of the collector's cleanup job, by the
+  // `StartInterval` of its installed launch daemon, so 180 for one that runs every minute, and
+  // never more than 900: 900 for a collector installed before, whose job runs every 600 seconds,
+  // and when the launch daemon cannot be read or gives no interval.
   uint64 silent_after_seconds = 16;
   // What the level cannot see on this Mac, in the core's words.
   repeated string cannot_see = 17;

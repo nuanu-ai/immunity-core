@@ -258,27 +258,7 @@ fi
 # under a folder holding a NOTICE, which is copied from another project. The files longer than that today are
 # listed; the list only shrinks, and a file on it is split when it is next reworked.
 ceiling=2000
-longer_today='
-src/answers_text.rs
-src/autorun.rs
-src/finding_text.rs
-src/findings.rs
-src/lists.rs
-src/main.rs
-src/overview.rs
-src/secrets.rs
-src/sigma.rs
-src/store.rs
-src/vulnerabilities.rs
-tests/event_level.rs
-tests/matches.rs
-tests/program_and_machine.rs
-tests/promises.rs
-tests/runs_by_itself.rs
-tests/verdict.rs
-tests/vulnerability_data.rs
-tests/watch.rs
-'
+longer_today=$(/bin/cat scripts/long-files.txt 2>/dev/null) || fail "could not read scripts/long-files.txt"
 if held=$(git -c core.quotePath=false ls-files --eol); then
   counted=$(printf '%s\n' "$held" | /usr/bin/awk -F '\t' '
     $1 !~ /^i\/-text/ { file[++n] = $2 }
@@ -299,7 +279,7 @@ $counted
 EOF
   while IFS= read -r f; do
     [ -z "$f" ] || printf '%s' "$over" | /usr/bin/grep -qxF -e "$f" || fail "$f is on the list" \
-      "of files longer than $ceiling lines in scripts/lint.sh but is not, or is gone: take it off"
+      "of files longer than $ceiling lines in scripts/long-files.txt but is not, or is gone: take it off"
   done <<EOF
 $longer_today
 EOF
