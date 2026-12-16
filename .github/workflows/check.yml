@@ -7,6 +7,12 @@
 # Runner minutes cost a public repository nothing. The job named `check`, which the branch
 # protection of main requires, succeeds only when every part did.
 #
+# When GitHub has no macOS runner to give, the same ./check runs on the project's own Mac
+# instead: the repository's variable CHECK_ON says `mac`, and anything else, or no variable,
+# means GitHub's runners. The Mac takes only this repository's own branches and its main; a
+# pull request from a fork runs on GitHub's runners. What runs on the Mac, and what keeps code
+# from outside off it, is in check-mac.yml.
+#
 # A security tool's workflow is itself a target. So: pull_request, never pull_request_target,
 # so a pull request from a fork runs its own code with a read-only token and no secret; no
 # secret is used; the token may only read the repository; every action is pinned by commit;
@@ -35,6 +41,8 @@ concurrency:
 jobs:
   part:
     name: ${{ matrix.part }}
+    # On GitHub's runners, unless the Mac takes this run: the opposite of the Mac's condition.
+    if: ${{ !(vars.CHECK_ON == 'mac' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)) }}
     strategy:
       # Every part reports its own result, so one failure does not hide another.
       fail-fast: false
@@ -104,10 +112,18 @@ jobs:
           path: ${{ env.CACHED }}
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
+  # The same check on the project's own Mac, for main and for a branch of this repository when
+  # CHECK_ON says `mac`. The file is taken at main, the only ref the Mac's runner group admits,
+  # and its job refuses a pull request from a fork by itself.
+  mac:
+    if: ${{ vars.CHECK_ON == 'mac' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: nuanu-ai/immunity-core/.github/workflows/check-mac.yml@main
+
   # The status check the branch protection of main requires. It runs even when a part failed
-  # or was cancelled, and then fails: a skipped required check would count as passed.
+  # or was cancelled, and then fails: a skipped required check would count as passed. Exactly
+  # one of the two ways ran, and the other was skipped.
   check:
-    needs: part
+    needs: [part, mac]
     if: always()
     # It only compares a result, so it does not wait for a macOS runner.
     runs-on: ubuntu-latest
@@ -115,7 +131,11 @@ jobs:
     steps:
       - name: Every part passed
         env:
-          RESULT: ${{ needs.part.result }}
+          HOSTED: ${{ needs.part.result }}
+          MAC: ${{ needs.mac.result }}
         run: |
-          echo "parts: $RESULT"
-          [ "$RESULT" = success ]
+          echo "on GitHub's runners: $HOSTED; on the Mac: $MAC"
+          case "$HOSTED:$MAC" in
+          success:skipped | skipped:success) ;;
+          *) exit 1 ;;
+          esac
