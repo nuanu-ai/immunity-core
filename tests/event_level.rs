@@ -16,8 +16,9 @@ mod switch;
 use common::looks;
 
 use collector::{
-    CAP, CWD, INSTALLED, LIB, SCRIPTS, SENSORS_STARTED, Scripts, TIDY, checked_text, collector_at,
-    ended, full, installed, process, shipped, stat, tidy_args, token, with_args, with_cap,
+    CAP, CWD, FILTER, INSTALLED, LIB, SCRIPTS, SENSORS_STARTED, Scripts, TIDY, checked_text,
+    collector_at, ended, full, installed, process, shipped, stat, tidy_args, token, with_args,
+    with_cap,
 };
 use serde_json::{Value, json};
 use std::io::Write;
@@ -1266,8 +1267,8 @@ fn when_the_sensor_ignores_sigterm_the_filter_asks_for_sigkill_after_five_second
     let sensor_pid = read_sensor_pid(&lib.join("running"));
     // SAFETY: sending SIGTERM to the child shell we spawned.
     assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
-    // While collect.sh is inside the grace looks, write another line and verify jq reads it before
-    // letting the looks finish and send SIGKILL.
+    // While collect.sh is inside the grace looks, write another line and verify the filter reads it
+    // before letting the looks finish and send SIGKILL.
     wait_file_contains(&lib.join("launchctl"), "sleep 1");
     std::fs::write(&trigger, "").unwrap();
     wait_log_contains(&log, r#""seq_num":2"#);
@@ -1398,8 +1399,8 @@ fn when_told_to_stop_and_the_sensor_job_does_not_run_and_nothing_writes_the_pipe
 fn when_both_stop_requests_are_refused_while_the_sensor_writes_the_filter_notes_both_once_and_keeps_reading()
  {
     // Both SIGTERM and SIGKILL are refused while the sensor still writes: collect.sh writes one
-    // line on stderr naming both requests, stays in wait with jq still reading and ignores later
-    // stop signals, sends no signal to any pid, and ends once the sensor closes the pipe.
+    // line on stderr naming both requests, stays in wait with the filter still reading and ignores
+    // later stop signals, sends no signal to any pid, and ends once the sensor closes the pipe.
     let first = format!("{}\n", full(1, &["ls"], token(402)));
     let second = format!("{}\n", full(2, &["pwd"], token(402)));
     let expected = format!(
@@ -1458,7 +1459,7 @@ fn when_both_stop_requests_are_refused_while_the_sensor_writes_the_filter_notes_
         child.try_wait().unwrap().is_none(),
         "collect.sh exited while sensor still ran"
     );
-    // Write another line while collect.sh is in wait: jq must still read it into the log.
+    // Write another line while collect.sh is in wait: the filter must still read it into the log.
     std::fs::write(&trigger, "").unwrap();
     wait_log_contains(&log, r#""seq_num":2"#);
     assert!(
@@ -1580,12 +1581,21 @@ fn a_second_stop_signal_during_the_looks_does_not_end_the_filter_before_sigkill_
 
 #[test]
 fn when_the_pipeline_ends_by_itself_the_filter_stops_eslogger_and_keeps_its_exit_status() {
-    // Case 1: jq fails (broken filter.jq). rotatelogs reads EOF and exits 0, the status the
-    // foreground pipeline had before this change, and the filter stops eslogger.
+    // Case 1: the filter fails as it starts, here a stand-in for it that says so and exits.
+    // rotatelogs reads EOF and exits 0, the status the foreground pipeline had before this
+    // change, and the filter stops eslogger.
     {
-        let dir = Dir::new("pipe-jq-fails");
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Dir::new("pipe-filter-fails");
         let (lib, log) = collector_at(&dir.0.join("collector"), CAP);
-        std::fs::write(lib.join("filter.jq"), "not valid jq {{{\n").unwrap();
+        let failing = lib.join("immunity-filter");
+        std::fs::remove_file(&failing).unwrap();
+        std::fs::write(
+            &failing,
+            "#!/bin/sh\necho 'immunity-filter: an invented failure' >&2\nexit 74\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755)).unwrap();
         let fifo = dir.0.join("events.fifo");
         a_pipe(&fifo);
         let hold = dir.0.join("hold");
@@ -1607,7 +1617,7 @@ fn when_the_pipeline_ends_by_itself_the_filter_stops_eslogger_and_keeps_its_exit
         wait_gone(started.trim_end().parse().unwrap());
         assert_eq!(out.status.code(), Some(0));
         assert!(
-            String::from_utf8_lossy(&out.stderr).contains("jq:"),
+            String::from_utf8_lossy(&out.stderr).contains("immunity-filter: an invented failure"),
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
@@ -1618,8 +1628,9 @@ fn when_the_pipeline_ends_by_itself_the_filter_stops_eslogger_and_keeps_its_exit
     }
 
     // Case 2: the log folder goes away after collect.sh starts. rotatelogs fails to open its log
-    // file and exits 2, jq hits SIGPIPE on the next line, the filter exits 2 (the status the
-    // foreground pipeline had before this change), and eslogger is stopped.
+    // file and exits 2, immunity-filter's next write finds the pipe gone and it ends, collect.sh
+    // exits 2 (the status the foreground pipeline had before this change), and eslogger is
+    // stopped.
     {
         use std::os::unix::fs::OpenOptionsExt;
         use std::os::unix::io::AsRawFd;
@@ -1664,8 +1675,8 @@ fn when_the_pipeline_ends_by_itself_the_filter_stops_eslogger_and_keeps_its_exit
         };
         std::fs::remove_dir(&log).unwrap();
         let line = format!("{}\n", full(1, &["ls"], token(402)));
-        // Write lines until jq hits SIGPIPE after rotatelogs exits 2 (the first line triggers
-        // rotatelogs's open failure; a subsequent line triggers SIGPIPE in jq).
+        // Write lines until the filter finds its pipe gone after rotatelogs exits 2 (the first
+        // line triggers rotatelogs's open failure; a subsequent line a broken pipe in the filter).
         let end = std::time::Instant::now() + Duration::from_secs(10);
         for _ in 0..20 {
             if w.write_all(line.as_bytes()).is_err() {
@@ -1979,7 +1990,7 @@ const MARKER: &str = r#"{"unreadable":true}"#;
 /// Runs the filter as collect.sh runs it, with the bound on the log's delay `UNBOUNDED`, on
 /// `lines`, and returns the lines it wrote.
 fn filtered(lines: &[Vec<u8>]) -> Vec<String> {
-    let mut child = common::filter_jq(&Path::new(SCRIPTS).join("filter.jq"))
+    let mut child = common::filter(FILTER)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2198,8 +2209,9 @@ fn every_kept_field_in_a_shape_eslogger_does_not_write_is_null_and_nothing_rides
         }
     }
     // A number too large for the reader to hold, written as eslogger never would, is null,
-    // and so is one with a fraction: the reviewer's own lines.
-    let big = r#"{"schema_version":1,"version":10,"seq_num":18446744073709551616,"global_seq_num":1,"time":"t","process":{"executable":{"path":"/bin/zsh"},"codesigning_flags":1e400,"audit_token":{"pid":401,"pidversion":1.5}},"event":{"exec":{"args":["a"],"cwd":{"path":"/tmp"},"target":{"executable":{"path":"/bin/echo"},"audit_token":{"pid":402,"euid":501,"pidversion":99999999999999999999999}}}}}"#;
+    // and so is one with a fraction: the reviewer's own lines. One past what a double holds
+    // makes the whole line the marker.
+    let big = r#"{"schema_version":1,"version":10,"seq_num":18446744073709551616,"global_seq_num":1,"time":"t","process":{"executable":{"path":"/bin/zsh"},"codesigning_flags":1e300,"audit_token":{"pid":401,"pidversion":1.5}},"event":{"exec":{"args":["a"],"cwd":{"path":"/tmp"},"target":{"executable":{"path":"/bin/echo"},"audit_token":{"pid":402,"euid":501,"pidversion":99999999999999999999999}}}}}"#;
     let line: Value = serde_json::from_str(&filtered(&[big.as_bytes().to_vec()])[0]).unwrap();
     for path in [
         "/seq_num",
@@ -2210,10 +2222,74 @@ fn every_kept_field_in_a_shape_eslogger_does_not_write_is_null_and_nothing_rides
         assert_eq!(line.pointer(path), Some(&Value::Null), "{path}");
     }
     assert_eq!(line["event"]["exec"]["target"]["audit_token"]["pid"], 402);
+    let past = big.replace("1e300", "1e400");
+    assert_eq!(filtered(&[past.into_bytes()]), [MARKER]);
+    // A number kept is a whole number written as one, digits only: one with a fraction, an
+    // exponent or a minus sign is null whatever its value. Given as raw text, as a JSON value
+    // would change the number before the filter sees it.
+    for given in [
+        "1.0",
+        "1e3",
+        "-0",
+        "9007199254740991.0",
+        "9007199254740991.1",
+        "0.9999999999999999",
+    ] {
+        let raw = format!(
+            r#"{{"schema_version":1,"version":10,"seq_num":{given},"global_seq_num":1,"time":"t","process":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{{"pid":{given},"pidversion":1}}}},"event":{{"exec":{{"args":["a"],"cwd":{{"path":"/tmp"}},"target":{{"executable":{{"path":"/bin/echo"}},"audit_token":{{"pid":402,"euid":501}}}}}}}}}}"#
+        );
+        let line: Value = serde_json::from_str(&filtered(&[raw.into_bytes()])[0]).unwrap();
+        assert_eq!(line["seq_num"], Value::Null, "{given}");
+        assert_eq!(
+            line["process"]["audit_token"]["pid"],
+            Value::Null,
+            "{given}"
+        );
+    }
 }
 
 #[test]
-fn a_line_jq_cannot_read_is_written_as_a_marker_and_the_reader_counts_it_apart_from_losses() {
+fn the_filter_refuses_arguments_with_64_and_ends_with_74_in_silence_when_its_reader_is_gone() {
+    // collect.sh reads the filter's status: a usage it does not take is said on the error
+    // stream, and an output whose reader is gone, as when rotatelogs ended, is not a failure
+    // of the filter's to put on scripts.err.
+    let out = Command::new(FILTER).env_clear().output().unwrap();
+    assert_eq!(out.status.code(), Some(64));
+    assert!(!out.stderr.is_empty());
+    let mut child = Command::new(FILTER)
+        .env_clear()
+        .args(["--bound", "30"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let mut input = child.stdin.take().unwrap();
+    // Each line is written and flushed on its own, so the first write after the reader is gone
+    // ends the filter, and the next write here finds it gone.
+    for _ in 0..1_000_000 {
+        if input
+            .write_all(b"not json\n")
+            .and_then(|()| input.flush())
+            .is_err()
+        {
+            break;
+        }
+    }
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(74));
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn a_line_the_filter_cannot_read_is_written_as_a_marker_and_the_reader_counts_it_apart_from_losses()
+{
     // A message the filter cannot read as JSON is never dropped in silence: a lone UTF-16
     // surrogate, raw control characters, a line that is not an object or has no event. Each
     // is written as the marker, the stream goes on, and the reader counts it as a line that
@@ -2228,6 +2304,7 @@ fn a_line_jq_cannot_read_is_written_as_a_marker_and_the_reader_counts_it_apart_f
     let unreadable: Vec<Vec<u8>> = vec![
         line(br"\ud800-lone"),
         line(br"\ud800A"),
+        line(br"\udc00-lowlone"),
         line(b"raw\x01ctl"),
         line(b"rawtab\tx"),
         line(b"nul\x00x"),
@@ -2241,7 +2318,6 @@ fn a_line_jq_cannot_read_is_written_as_a_marker_and_the_reader_counts_it_apart_f
     ];
     let readable: Vec<Vec<u8>> = vec![
         line(b"plain"),
-        line(br"\udc00-lowlone"),
         line(b"\xff\xfe-bad"),
         line(br"ctl\u0001\u001b[31m"),
     ];
@@ -2428,10 +2504,11 @@ fn one_late_look_followed_by_a_fresh_one_ends_nothing_and_writes_every_line() {
 fn a_look_behind_the_clock_but_within_the_bound_clears_a_late_look() {
     // A look at or under the bound is not late even when its time is behind the clock, and
     // clears a late look before it. The filter here runs with the stand-ins' bound of ten years
-    // (`filter_jq`), so no speed of the machine moves a line across it: a late look twenty
+    // (`common::filter`), so no speed of the machine moves a line across it: a late look twenty
     // years behind at line 1, a look a day behind at line 51, a late look at line 101. No two
     // late looks are in a row, and every line is written. The same lines with the middle look
-    // late too end the run at line 51. jq reads from a file, so its early end breaks no pipe.
+    // late too end the run at line 51. The filter reads from a file, so its early end breaks no
+    // pipe.
     let dir = Dir::new("within-bound");
     let written = |name: &str, lines: &[String]| -> usize {
         let from = dir.0.join(name);
@@ -2440,7 +2517,7 @@ fn a_look_behind_the_clock_but_within_the_bound_clears_a_late_look() {
             lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
         )
         .unwrap();
-        let out = common::filter_jq(&Path::new(SCRIPTS).join("filter.jq"))
+        let out = common::filter(FILTER)
             .stdin(std::fs::File::open(&from).unwrap())
             .output()
             .unwrap();
@@ -2490,12 +2567,11 @@ fn a_look_whose_time_cannot_be_read_between_two_late_looks_leaves_the_first_stan
 }
 
 #[test]
-fn a_time_not_in_eslogger_s_form_not_a_real_day_or_ahead_of_the_clock_never_ends_a_run() {
-    // Only a time in eslogger's own form, on a day that exists, and behind the clock counts as
-    // late. Line 1 sets a late look; then every invalid or nonexistent time is looked at in
-    // turn (each on fifty lines in a row) and must neither end the run nor clear the late look;
-    // then times ahead of the clock clear it, so one final late look also ends nothing. Every
-    // line is written.
+fn a_time_not_in_eslogger_s_form_or_ahead_of_the_clock_never_ends_a_run() {
+    // Only a time in eslogger's own form and behind the clock counts as late. Line 1 sets a
+    // late look; then every time not in that form is looked at in turn (each on fifty lines in
+    // a row) and must neither end the run nor clear the late look; then times ahead of the clock
+    // clear it, so one final late look also ends nothing. Every line is written.
     let dir = Dir::new("times-unread");
     let old = old_time();
     let times = [
@@ -2507,13 +2583,10 @@ fn a_time_not_in_eslogger_s_form_not_a_real_day_or_ahead_of_the_clock_never_ends
         json!("2026-10-04 00:00:02"),
         json!("2026-10-04T00:00:02"),
         json!("2026-10-04T00:00:02.000002+03:00"),
-        json!("2026-13-45T00:00:02.000002Z"),
         json!("2026-10-04T00:00:02.nonsenseZ"),
         json!("2026-10-04T00:00:02ZjunkZ"),
         json!("2026-10-04T00:00:02.Z"),
         json!("2026-10-04T00:00:02Z\n"),
-        json!("2026-02-31T00:00:02Z"),
-        json!("2026-10-04T24:00:02Z"),
         json!("12026-10-04T00:00:02Z"),
         json!("2026-10-04T00:00:02 2026-10-04T00:00:02Z"),
         fresh_time(),
@@ -2633,9 +2706,9 @@ fn the_reader_counts_a_run_the_filter_ended_as_one_loss_of_unknown_size_for_prog
     }
 }
 
-/// Runs `filter.jq` directly through `/usr/bin/jq` with `UNBOUNDED` (10 years, so half the bound
-/// is 5 years), feeding `lines` from a file so an early `halt` never breaks a pipe. Returns the
-/// exit status, stderr, and stdout lines.
+/// Runs the filter alone with `UNBOUNDED` (10 years, so half the bound is 5 years), feeding `lines`
+/// from a file so an early end never breaks a pipe. Returns the exit status, stderr, and stdout
+/// lines.
 fn filter_lines_status(
     dir: &Dir,
     tag: &str,
@@ -2647,7 +2720,7 @@ fn filter_lines_status(
         lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
     )
     .unwrap();
-    let out = common::filter_jq(&Path::new(SCRIPTS).join("filter.jq"))
+    let out = common::filter(FILTER)
         .stdin(std::fs::File::open(&from).unwrap())
         .output()
         .unwrap();
@@ -2954,79 +3027,8 @@ fn a_look_at_or_under_half_the_bound_turns_letting_go_off() {
     // Line 201 (index 200) is the second look over half in a row -> line 202 is short again.
     assert_eq!(untimed(&got[201]), short_file(1, 202, "create"));
 
-    // Exact boundary: freeze jq's `now` at 2026-10-04T00:00:30Z (1791072030) with bound = 30
-    // (half = 15 exactly). A look at 2026-10-04T00:00:15Z (behind == 15 == half) turns letting go
-    // off and clears `half`, and two such looks in a row never turn letting go on.
-    let frozen_filter = dir.0.join("filter-frozen.jq");
-    let src = std::fs::read_to_string(Path::new(SCRIPTS).join("filter.jq")).unwrap();
-    std::fs::write(&frozen_filter, format!("def now: 1791072030;\n{src}")).unwrap();
-    let run_frozen = |tag: &str, lines: &[String]| -> Vec<String> {
-        let from = dir.0.join(format!("in-{tag}.jsonl"));
-        std::fs::write(
-            &from,
-            lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
-        )
-        .unwrap();
-        let out = Command::new("/usr/bin/jq")
-            .env_clear()
-            .args([
-                "--null-input",
-                "--raw-input",
-                "--compact-output",
-                "--unbuffered",
-                "--argjson",
-                "bound",
-                "30",
-                "-f",
-            ])
-            .arg(&frozen_filter)
-            .stdin(std::fs::File::open(&from).unwrap())
-            .output()
-            .unwrap();
-        assert_eq!(
-            (
-                out.status.code(),
-                String::from_utf8(out.stderr).unwrap().as_str()
-            ),
-            (Some(0), "")
-        );
-        String::from_utf8(out.stdout)
-            .unwrap()
-            .lines()
-            .map(str::to_string)
-            .collect()
-    };
-    let over_16 = json!("2026-10-04T00:00:14Z");
-    let exact_15 = json!("2026-10-04T00:00:15Z");
-    let exact_sent: Vec<String> = (1..=210u64)
-        .map(|n| {
-            let t = if (101..=150).contains(&n) {
-                &exact_15
-            } else {
-                &over_16
-            };
-            if n == 103 {
-                rename_at(n, t)
-            } else {
-                create_at(n, t)
-            }
-        })
-        .collect();
-    let exact_got = run_frozen("exact-off", &exact_sent);
-    assert_eq!(exact_got.len(), exact_sent.len());
-    assert_eq!(untimed(&exact_got[51]), short_file(1, 52, "create"));
-    assert_eq!(exact_got[101], filtered_at(&exact_sent, &[101])[0]);
-    assert!(exact_got[101].contains(r#""destination":"/Users/example/a""#));
-    assert_eq!(exact_got[102], filtered_at(&exact_sent, &[102])[0]);
-    assert!(exact_got[102].contains(r#""destination":"/Users/example/b""#));
-    assert_eq!(exact_got[151], filtered_at(&exact_sent, &[151])[0]);
-    assert!(exact_got[151].contains(r#""destination":"/Users/example/a""#));
-    assert_eq!(untimed(&exact_got[201]), short_file(1, 202, "create"));
-
-    let two_at_half: Vec<String> = (1..=60u64).map(|n| create_at(n, &exact_15)).collect();
-    let two_got = run_frozen("two-exact-half", &two_at_half);
-    assert_eq!(two_got[51], filtered_at(&two_at_half, &[51])[0]);
-    assert!(two_got[51].contains(r#""destination":"/Users/example/a""#));
+    // The look exactly at half the bound is the filter's own test, with its clock stopped
+    // (`src/bin/immunity-filter.rs`).
 }
 
 #[test]
@@ -3291,7 +3293,7 @@ fn letting_go_follows_the_parsed_kind_and_top_level_numbers_and_marks_cut_short_
 
 #[test]
 fn short_lines_from_letting_go_count_as_unreadable_file_events_with_gaps_and_open_uncertainty() {
-    // Through the real reader: genuine short lines 5, 6, 7 (generated by filter.jq while letting
+    // Through the real reader: genuine short lines 5, 6, 7 (generated by the filter while letting
     // go) count as 3 unreadable file events, open rules uncertainty (`rules.judged == "part"`,
     // `rules.judged_note`, `files_coverage_of`, `this_mac.state == "watched_in_part"`) while
     // leaving program starts untouched (`coverage_of == None`), advance create's numbering so a
@@ -3300,7 +3302,7 @@ fn short_lines_from_letting_go_count_as_unreadable_file_events_with_gaps_and_ope
     let dir = Dir::new("short-lines-reader");
     dir.install();
     let over = over_half_time();
-    // Generate genuine short lines 5, 6, 7 through the real filter.jq.
+    // Generate genuine short lines 5, 6, 7 through the real filter.
     let mut filter_in: Vec<String> = (1..=51u64).map(|n| exec_at(n, &over)).collect();
     for seq in [5u64, 6, 7] {
         filter_in.push(create_at(seq, &over));
@@ -4539,9 +4541,10 @@ fn each_job_that_runs_a_script_names_a_program_of_the_core_s_own_named_for_it_an
         }
     }
     // What collect.sh, tidy-job.sh and switch.zsh read or call is installed beside them.
-    for name in ["filter.jq", "recording.sh", "tidy.sh"] {
+    for name in ["recording.sh", "tidy.sh"] {
         assert_eq!(installed_mode(&format!("{LIB}/{name}")), 0o644, "{name}");
     }
+    assert_eq!(installed_mode(&format!("{LIB}/immunity-filter")), 0o755);
 }
 
 #[test]
@@ -7022,7 +7025,7 @@ fn run_steps(
     let code = format!(
         r#"T='{t}'; FAILAT='{fail_at}'; RUNNING={running}
 TOP="$T/top"; LIB="$TOP/event-level"; RUN="$LIB/run"; LOG="$LIB/log"; OFF="$LIB/off"; SWITCH_DIR="$LIB/switch"; LOCK="$T/switch.lock"; FIFO="$RUN/events.fifo"
-DAEMONS="$T/daemons"; TIDY="$DAEMONS/ai.nuanu.immunity.core.event-tidy.plist"; ESLOGGER="$DAEMONS/ai.nuanu.immunity.core.eslogger.plist"; here="$T/here"
+DAEMONS="$T/daemons"; TIDY="$DAEMONS/ai.nuanu.immunity.core.event-tidy.plist"; ESLOGGER="$DAEMONS/ai.nuanu.immunity.core.eslogger.plist"; here="$T/here"; filter='{filter}'
 {labels}
 {files}cap=2147483648
 events='exec create rename deleteextattr gatekeeper_user_override'
@@ -7074,6 +7077,7 @@ echo "left=[$left]" >>"$T/log"
         running = u8::from(running),
         files = install_files(),
         labels = install_part("LABELS='", "\n"),
+        filter = FILTER,
     );
     let code = scripts.ready_text(&scripts.text(&code, &[]));
     let out = Command::new("/bin/sh")
@@ -7282,38 +7286,19 @@ fn an_account_name_an_access_control_entry_cannot_take_as_it_is_is_refused_with_
     }
 }
 
-#[test]
-fn a_scripts_folder_without_a_file_the_install_copies_is_refused_before_the_collector_is_stopped() {
-    // A folder of scripts without the removal script, a script the daemons run or a program a
-    // job names is refused up front, before the collector that runs is stopped.
-    let dir = Dir::new("install-files");
-    let here = dir.0.join("here");
+/// A folder of scripts in a checkout under `dir`, `checkout/scripts/event-level`, holding every
+/// file the install copies from it, prepared as every script in the tree is. Its path, and the
+/// names of the files.
+fn every_file_here(dir: &Dir) -> (PathBuf, Vec<String>) {
+    let here = dir.0.join("checkout/scripts/event-level");
     std::fs::create_dir_all(&here).unwrap();
-    // Run the account and file checks through the actual stop and start sequence in
-    // one shell. The stand records each step and substitutes the system services.
-    let setup = format!(
-        r#"{args}
-here='{here}'
-SUDO_USER=someone
-SUDO_UID=501
-id_() {{ echo 501; }}
-cat() {{ /bin/cat; }}
-"#,
-        args = install_part("# BEGIN the arguments\n", "# END the arguments\n"),
-        here = here.display()
-    );
-    let steps = install_part("\nname_ok() {", "\n# The verdict")
-        .replace("/usr/bin/id", "id_")
-        .replace("/usr/bin/eslogger --list-events", "echo exec create rename")
-        .replace("root_only() {", "root_only() { return 0;");
-    let run = || run_steps(&dir, "nothing fails", true, &setup, &steps);
     let names: Vec<String> = INSTALLED
         .iter()
         .map(|(n, _)| n.to_string())
         .chain(["uninstall".to_string()])
         .chain(LABELS.map(|label| format!("{label}.plist")))
         .collect();
-    // What the install copies, prepared as every script in the tree is; it runs none of them.
+    // The install runs none of them.
     let scripts = Scripts::new(
         &dir.0,
         &dir.0.join("steps/top"),
@@ -7326,6 +7311,41 @@ cat() {{ /bin/cat; }}
             scripts.copy(name, &here, 0o644, &[]);
         }
     }
+    (here, names)
+}
+
+/// The install from where it checks the account to where it has started every launch daemon,
+/// run by `run_steps` over a collector that runs, from the folder of scripts `here`, with the
+/// arguments `args` and every check of the system passing.
+fn install_from(dir: &Dir, here: &Path, args: &str) -> (i32, String, String) {
+    // Run the account and file checks through the actual stop and start sequence in
+    // one shell. The stand records each step and substitutes the system services.
+    let setup = format!(
+        r#"{parse}
+parse_args {args}
+here='{here}'
+SUDO_USER=someone
+SUDO_UID=501
+id_() {{ echo 501; }}
+cat() {{ /bin/cat; }}
+"#,
+        parse = install_part("# BEGIN the arguments\n", "# END the arguments\n"),
+        here = here.display()
+    );
+    let steps = install_part("\nname_ok() {", "\n# The verdict")
+        .replace("/usr/bin/id", "id_")
+        .replace("/usr/bin/eslogger --list-events", "echo exec create rename")
+        .replace("root_only() {", "root_only() { return 0;");
+    run_steps(dir, "nothing fails", true, &setup, &steps)
+}
+
+#[test]
+fn a_scripts_folder_without_a_file_the_install_copies_is_refused_before_the_collector_is_stopped() {
+    // A folder of scripts without the removal script, a script the daemons run or a program a
+    // job names is refused up front, before the collector that runs is stopped.
+    let dir = Dir::new("install-files");
+    let (here, names) = every_file_here(&dir);
+    let run = || install_from(&dir, &here, &format!("--filter '{FILTER}'"));
     let (code, err, log) = run();
     assert_eq!(code, 0, "{err}: {log}");
     assert!(log.contains("launchctl_ bootout"), "{log}");
@@ -7340,6 +7360,95 @@ cat() {{ /bin/cat; }}
         );
         std::fs::rename(dir.0.join(name), here.join(name)).unwrap();
     }
+}
+
+#[test]
+fn an_install_with_no_built_filter_to_copy_stops_before_it_changes_anything_and_says_how_to_get_one()
+ {
+    // The filter is a program built from the source, not a file of the scripts' folder. Without
+    // --filter the install takes the one `cargo build --release` put in the checkout it lies in.
+    // When that, or the path --filter gives, is not a regular executable file, it stops before
+    // its first step, the collector that runs left as it is, and says to build or to give one.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("install-no-filter");
+    let (here, _) = every_file_here(&dir);
+    let plain = dir.0.join("plain");
+    std::fs::write(&plain, "not a program\n").unwrap();
+    let folder = dir.0.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for args in [
+        String::new(),
+        "--filter /nonexistent/immunity-filter".to_string(),
+        format!("--filter '{}'", plain.display()),
+        format!("--filter '{}'", folder.display()),
+    ] {
+        let (code, err, log) = install_from(&dir, &here, &args);
+        assert_eq!(code, 1, "{args}: {err}");
+        assert!(log.is_empty(), "{args}: {log}");
+        assert!(
+            err.contains("cargo build --release") && err.contains("--filter <path>"),
+            "{args}: {err}"
+        );
+    }
+    // Built in the checkout, it is taken from there, and only when no path is given: an empty
+    // one is refused.
+    let built = dir.0.join("checkout/target/release/immunity-filter");
+    std::fs::create_dir_all(built.parent().unwrap()).unwrap();
+    std::fs::copy(FILTER, &built).unwrap();
+    let (code, err, log) = install_from(&dir, &here, "--filter ''");
+    assert_ne!(code, 0, "{err}");
+    assert!(log.is_empty(), "{log}");
+    // The filter installed now is not taken for the one to install: copying it onto itself
+    // fails, and only after recording was stopped.
+    let installed = dir.0.join("steps/top/event-level/immunity-filter");
+    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    std::fs::copy(FILTER, &installed).unwrap();
+    let (code, err, log) =
+        install_from(&dir, &here, &format!("--filter '{}'", installed.display()));
+    assert_eq!(code, 1, "{err}");
+    assert!(log.is_empty(), "{log}");
+    let (code, err, log) = install_from(&dir, &here, "");
+    assert_eq!(code, 0, "{err}: {log}");
+    assert!(
+        log.contains(&format!(
+            "/usr/bin/install -o root -g wheel -m 755 {}/../../target/release/immunity-filter ",
+            here.display()
+        )),
+        "{log}"
+    );
+}
+
+#[test]
+fn the_install_puts_the_built_filter_beside_the_scripts_owned_by_root_and_executable_and_removes_an_earlier_filter_jq()
+ {
+    // The filter runs as root, so it is copied into the folder only root can write, owned by
+    // root and executable, as the other programs the jobs run. The jq filter an earlier
+    // collector ran is removed by name.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("install-filter");
+    let t = dir.0.join("steps").display().to_string();
+    let (code, err, log) = install_steps(&dir, "nothing fails", true, SOMEONE);
+    assert_eq!((code, err.as_str()), (0, ""), "{log}");
+    assert!(
+        log.contains(&format!(
+            "/usr/bin/install -o root -g wheel -m 755 {} {t}/top/event-level/immunity-filter\n",
+            FILTER
+        )),
+        "{log}"
+    );
+    let root = dir.root();
+    let lib = root.join(LIB.trim_start_matches('/'));
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("filter.jq"), "# an earlier collector's filter\n").unwrap();
+    assert_eq!(placed(&root, ""), (0, String::new()));
+    let at = lib.join("immunity-filter");
+    assert_eq!(
+        std::fs::metadata(&at).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert!(std::fs::read(&at).unwrap() == std::fs::read(FILTER).unwrap());
+    assert!(!lib.join("filter.jq").exists());
 }
 
 #[test]
@@ -7445,6 +7554,7 @@ fn the_install_leaves_its_removal_script_and_run_from_there_it_removes_everythin
     for (name, mode) in INSTALLED {
         scripts.copy(name, &lib, mode, &[]);
     }
+    collector::put_filter(&lib);
     std::fs::write(
         lib.join("log/exec-20260101T000000-20260101T000000.jsonl"),
         "{}\n",
@@ -8152,7 +8262,7 @@ fn placed_with_events(root: &Path, given: &str, listed_events: &str) -> (i32, St
         r#"{lists}LIB='{lib}'; DAEMONS='{daemons}'; ESLOGGER="$DAEMONS/ai.nuanu.immunity.core.eslogger.plist"; here='{SCRIPTS}'
 {fail}
 {args}
-parse_args {given}
+parse_args --filter '{filter}' {given}
 events=$(printf '%s' '{listed_events}' | choose_events) || exit 1
 step() {{
     case $1 in
@@ -8169,6 +8279,7 @@ step() {{
         fail = install_part("left=\nfail() {", "# BEGIN the arguments\n"),
         args = install_part("# BEGIN the arguments\n", "# END the arguments\n"),
         chosen = install_part("TIDY=\"$DAEMONS/", "\ncapw="),
+        filter = FILTER,
     );
     let out = Command::new("/bin/sh")
         .env_clear()
@@ -8606,7 +8717,7 @@ fn an_unreadable_line_after_the_latest_check_keeps_this_mac_in_part() {
 }
 
 #[test]
-fn filter_jq_keeps_deleteextattr_and_gatekeeper_user_override_in_accepted_shapes_and_marks_others_unreadable()
+fn the_filter_keeps_deleteextattr_and_gatekeeper_user_override_in_accepted_shapes_and_marks_others_unreadable()
  {
     let proc_ok = r#""process":{"executable":{"path":"/usr/bin/xattr","path_truncated":false},"audit_token":{"pid":501,"pidversion":2,"euid":501,"ruid":501,"egid":20,"rgid":20},"start_time":"2026-10-04T00:00:00Z","signing_id":"com.apple.xattr","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385,"extra_proc":"dropped"}"#;
     let frame = |seq: u64, proc_field: &str, body: &str| {

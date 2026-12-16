@@ -11,6 +11,8 @@ use std::process::Command;
 use std::time::Duration;
 
 pub const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/event-level");
+/// The collector's filter as this build made it.
+pub const FILTER: &str = env!("CARGO_BIN_EXE_immunity-filter");
 /// Where the install puts everything the daemons run or read: a folder only root can write.
 pub const LIB: &str = "/Library/Application Support/ai.nuanu.immunity.core/event-level";
 /// The most bytes of log the tidy job keeps, as its plist gives it by default: 2 GiB.
@@ -85,10 +87,9 @@ pub fn full(seq: u64, args: &[&str], target_token: Value) -> Value {
 }
 
 /// The scripts the install copies into the folder the daemons run them from, each with the mode
-/// it gives it.
-pub const INSTALLED: [(&str, u32); 10] = [
+/// it gives it. The filter, a program this build makes, is put beside them (`put_filter`).
+pub const INSTALLED: [(&str, u32); 9] = [
     ("collect.sh", 0o644),
-    ("filter.jq", 0o644),
     ("recording.sh", 0o644),
     ("switch.zsh", 0o644),
     ("tidy.sh", 0o644),
@@ -110,6 +111,7 @@ pub fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
     for (name, mode) in INSTALLED {
         scripts.copy(name, &lib, mode, &[]);
     }
+    put_filter(&lib);
     let tidy = top.join(TIDY);
     std::fs::create_dir_all(tidy.parent().unwrap()).unwrap();
     std::fs::copy(
@@ -132,6 +134,15 @@ pub fn collector_at(top: &Path, cap: &str) -> (PathBuf, PathBuf) {
     stand_in(&lib);
     stand_in_tidy(&lib);
     (scripts.ready(&lib), log)
+}
+
+/// Copies the filter this build made into the folder of scripts `lib`, with the mode the install
+/// gives it. A copy and not a link, so that a test that replaces it never touches the build's.
+pub fn put_filter(lib: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let at = lib.join("immunity-filter");
+    std::fs::copy(FILTER, &at).unwrap();
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// The script at `path`, which `Scripts` prepared, so that launchctl is already the stand-in's
@@ -461,8 +472,8 @@ pub fn with_args(path: &Path, args: &[String]) {
 
 /// Waits for collect.sh, started by `alone`, and returns what it printed and its exit code. The
 /// group is killed and the test fails if the script has not ended within the bound, so a script
-/// that waits for good fails in seconds, and the test fails if jq, rotatelogs or a shell of its
-/// own is still there at the bound after the script ended.
+/// that waits for good fails in seconds, and the test fails if the filter, rotatelogs or a shell
+/// of its own is still there at the bound after the script ended.
 pub fn ended(mut child: std::process::Child) -> std::process::Output {
     let group = child.id() as libc::pid_t;
     let end = std::time::Instant::now() + Duration::from_secs(20);
@@ -478,7 +489,7 @@ pub fn ended(mut child: std::process::Child) -> std::process::Output {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    // The shell has waited for jq and rotatelogs. What rotatelogs starts at a new file it does
+    // The shell has waited for the filter and rotatelogs. What rotatelogs starts at a new file it does
     // not wait for, on main as here: a fork of rotatelogs that carries its command line until it
     // runs rotated.sh, and rotated.sh with what it runs. They may outlive the script by a moment,
     // longer on a slower Mac, so the group is looked at until it is clear or the bound passes.
@@ -492,7 +503,7 @@ pub fn ended(mut child: std::process::Child) -> std::process::Output {
             .lines()
             .filter(|l| {
                 l.contains("collect.sh")
-                    || l.starts_with("/usr/bin/jq")
+                    || l.contains("/immunity-filter ")
                     || l.starts_with("/usr/sbin/rotatelogs")
             })
             .map(str::to_string)

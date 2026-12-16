@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/event-level");
+/// The collector's filter as this build made it.
+const FILTER: &str = env!("CARGO_BIN_EXE_immunity-filter");
 const PLIST: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist";
 const LOG: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/log";
 const COLLECTS: &str = "Library/Application Support/ai.nuanu.immunity.core/event-level/collects";
@@ -241,9 +243,9 @@ fn spawned(
 }
 
 /// Lines as the filter writes them from whole eslogger messages, run as collect.sh runs it and
-/// reading every line (`common::filter_jq`).
+/// reading every line (`common::filter`).
 fn filtered(events: &[Value]) -> String {
-    let mut child = common::filter_jq(&Path::new(SCRIPTS).join("filter.jq"))
+    let mut child = common::filter(FILTER)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

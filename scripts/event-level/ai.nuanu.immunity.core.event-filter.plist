@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- The event level's filter: immunity-event-filter, named so that macOS lists the job by
-     that name, runs collect.sh with /bin/sh. collect.sh pipes the FIFO through Apple's
-     jq and rotatelogs into the log, a new file at each hour and at 128 MiB; at each new file
+     that name, runs collect.sh with /bin/sh. collect.sh pipes the FIFO through
+     immunity-filter and Apple's rotatelogs into the log, a new file at each hour and at 128 MiB; at each new file
      rotatelogs runs rotated.sh, which runs tidy.sh. collect.sh also starts eslogger's job,
      which launchd does not start by itself, once the FIFO is there and its reader waits on it,
      and asks launchd to stop eslogger's job whenever collect.sh ends; the cleanup job asks

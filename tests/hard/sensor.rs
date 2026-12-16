@@ -5,7 +5,7 @@
 //! of the log it writes, and a recorder that reads all of them once a second.
 //!
 //! eslogger was seen on overloaded Macs to keep in its own memory, without bound, what its
-//! reader had not taken, while the filter (`jq` into `rotatelogs`) got a few percent of a
+//! reader had not taken, while the filter (then `jq` into `rotatelogs`) got a few percent of a
 //! processor. The stand-in does the same: its lines are made on a thread of the test at the
 //! user-interactive QoS class, so the load that starves the filter does not slow it, and what
 //! the pipe has not taken is held in a queue, in order, and written as the pipe takes it.
@@ -573,8 +573,8 @@ pub fn sensor_pipe(dir: &Path) -> (PathBuf, File) {
 }
 
 /// Opens the sensor's end of the pipe for reading and writing without waiting: with that end
-/// open before collect.sh starts, jq never reads an end of the pipe before the sensor closes
-/// it, and the end is never read from. Once the sensor's end and the collector's are closed,
+/// open before collect.sh starts, the filter never reads an end of the pipe before the sensor
+/// closes it, and the end is never read from. Once the sensor's end and the collector's are closed,
 /// nothing holds the pipe and what was in it is gone, as when eslogger and the filter end.
 pub fn sensor_end(fifo: &Path) -> File {
     OpenOptions::new()
@@ -651,26 +651,30 @@ impl Collector {
         std::fs::read_to_string(&self.said).unwrap_or_default()
     }
 
-    /// Waits until the stand-in for launchctl has started the sensor's job and jq reads.
+    /// Waits until the stand-in for launchctl has started the sensor's job and the filter reads.
     pub fn wait_reading(&mut self, limit: Duration) {
         let deadline = Instant::now() + limit;
         loop {
             let started = self.lib.join("running").exists();
             let readings = tree_readings(self.pid());
-            if started && readings.iter().any(|r| r.path == "/usr/bin/jq") {
+            if started
+                && readings
+                    .iter()
+                    .any(|r| r.path.ends_with("/immunity-filter"))
+            {
                 return;
             }
             if let Some(child) = self.child.as_mut()
                 && let Ok(Some(status)) = child.try_wait()
             {
                 panic!(
-                    "collect.sh ended with {status} before jq read: {}",
+                    "collect.sh ended with {status} before the filter read: {}",
                     self.said()
                 );
             }
             assert!(
                 Instant::now() < deadline,
-                "jq was not reading the pipe within {limit:?} (job started: {started}, \
+                "the filter was not reading the pipe within {limit:?} (job started: {started}, \
                  processes: {:?}, group: {}): {}",
                 readings.iter().map(|r| &r.path).collect::<Vec<_>>(),
                 String::from_utf8_lossy(
@@ -772,8 +776,8 @@ pub struct Supervised {
 /// Plays launchd for the filter's job and eslogger's, on a thread of its own in the
 /// user-interactive class. When collect.sh asks for eslogger's stop, the sensor's run ends at
 /// once; when collect.sh has ended, it is started again no sooner than `throttle()` after its
-/// last start, as launchd starts a job that is kept alive, and once jq reads, the sensor starts
-/// a new run. The pid of the collect.sh that runs, 0 while none does, and the restarts so far
+/// last start, as launchd starts a job that is kept alive, and once the filter reads, the sensor
+/// starts a new run. The pid of the collect.sh that runs, 0 while none does, and the restarts so far
 /// are shared with the recorder.
 pub struct Launchd {
     stop: Arc<AtomicBool>,
@@ -1063,8 +1067,8 @@ pub struct RunLog {
 }
 
 impl RunLog {
-    /// How far behind the clock the last line was when written, to the second as `filter.jq`'s
-    /// `behind` measures it, in microseconds.
+    /// How far behind the clock the last line was when written, to the second as the filter's
+    /// look measures it, in microseconds.
     pub fn last_delay_micros(&self) -> Option<i64> {
         Some(self.written_at_micros? - self.last_time_secs? * 1_000_000)
     }
@@ -1137,7 +1141,7 @@ pub struct Sample {
     /// How many times collect.sh had been started again.
     pub restarts: u64,
     pub shell: PartUse,
-    pub jq: PartUse,
+    pub filter: PartUse,
     pub rotatelogs: PartUse,
 }
 
@@ -1183,7 +1187,7 @@ impl Recorder {
                 for r in readings {
                     let i = if r.pid == root as i32 {
                         0
-                    } else if r.path == "/usr/bin/jq" {
+                    } else if r.path.ends_with("/immunity-filter") {
                         1
                     } else if r.path == "/usr/sbin/rotatelogs" {
                         2
@@ -1207,7 +1211,7 @@ impl Recorder {
                     delay_ms,
                     restarts,
                     shell: parts[0],
-                    jq: parts[1],
+                    filter: parts[1],
                     rotatelogs: parts[2],
                 };
                 if tx.send(sample).is_err() {
@@ -1270,12 +1274,12 @@ pub struct PhaseStats {
     pub slowest_rate: Option<f64>,
     pub user_ms: u64,
     pub sys_ms: u64,
-    pub jq_cpu_ms: u64,
+    pub filter_cpu_ms: u64,
     pub rotatelogs_cpu_ms: u64,
     pub shell_cpu_ms: u64,
     pub footprint_peak: u64,
-    pub jq_footprint_peak: u64,
-    pub jq_qos: &'static str,
+    pub filter_footprint_peak: u64,
+    pub filter_qos: &'static str,
     pub level_after: Option<Duration>,
     pub ended_by: &'static str,
 }
@@ -1292,12 +1296,12 @@ impl PhaseStats {
             slowest_rate: None,
             user_ms: 0,
             sys_ms: 0,
-            jq_cpu_ms: 0,
+            filter_cpu_ms: 0,
             rotatelogs_cpu_ms: 0,
             shell_cpu_ms: 0,
             footprint_peak: 0,
-            jq_footprint_peak: 0,
-            jq_qos: "none",
+            filter_footprint_peak: 0,
+            filter_qos: "none",
             level_after: None,
             ended_by: "time",
         }
@@ -1319,18 +1323,18 @@ impl PhaseStats {
         if let Some(d) = s.delay_ms {
             self.delay_peak_ms = Some(self.delay_peak_ms.map_or(d, |p| p.max(d)));
         }
-        let parts = [s.shell, s.jq, s.rotatelogs];
+        let parts = [s.shell, s.filter, s.rotatelogs];
         self.user_ms += parts.iter().map(|u| u.user_ms).sum::<u64>();
         self.sys_ms += parts.iter().map(|u| u.sys_ms).sum::<u64>();
         self.footprint_peak = self
             .footprint_peak
             .max(parts.iter().map(|u| u.footprint_bytes).sum());
-        self.jq_cpu_ms += s.jq.cpu_ms();
+        self.filter_cpu_ms += s.filter.cpu_ms();
         self.rotatelogs_cpu_ms += s.rotatelogs.cpu_ms();
         self.shell_cpu_ms += s.shell.cpu_ms();
-        self.jq_footprint_peak = self.jq_footprint_peak.max(s.jq.footprint_bytes);
-        if s.jq.alive {
-            self.jq_qos = s.jq.qos;
+        self.filter_footprint_peak = self.filter_footprint_peak.max(s.filter.footprint_bytes);
+        if s.filter.alive {
+            self.filter_qos = s.filter.qos;
         }
         if s.counts.lines_not_made > self.base.counts.lines_not_made {
             self.ended_by = "queue_limit";
@@ -1367,8 +1371,8 @@ impl PhaseStats {
             / self.elapsed().as_secs_f64().max(1e-3)
     }
 
-    pub fn jq_share(&self) -> f64 {
-        self.jq_cpu_ms as f64 / self.elapsed().as_millis().max(1) as f64
+    pub fn filter_share(&self) -> f64 {
+        self.filter_cpu_ms as f64 / self.elapsed().as_millis().max(1) as f64
     }
 
     pub fn line(&self, p: &Params) -> Value {
@@ -1398,16 +1402,16 @@ impl PhaseStats {
             "held_growth_bytes_per_sec": self.held_growth().round() as i64,
             "delay_end_ms": self.last.delay_ms,
             "delay_peak_ms": self.delay_peak_ms,
-            "jq_cpu_ms": self.jq_cpu_ms,
-            "jq_share": round3(self.jq_share()),
-            "jq_peak_footprint_bytes": self.jq_footprint_peak,
-            "jq_qos": self.jq_qos,
+            "filter_cpu_ms": self.filter_cpu_ms,
+            "filter_share": round3(self.filter_share()),
+            "filter_peak_footprint_bytes": self.filter_footprint_peak,
+            "filter_qos": self.filter_qos,
             "rotatelogs_cpu_ms": self.rotatelogs_cpu_ms,
             "shell_cpu_ms": self.shell_cpu_ms,
             "level_after_ms": self.level_after.map(|d| d.as_millis() as u64),
             "ended_by": self.ended_by,
             "note": format!(
-                "rate {}/{:.0}/s held {}->{} (peak {}, {}/s) delay end {} peak {} jq {:.0}% restarts {} ended by {}",
+                "rate {}/{:.0}/s held {}->{} (peak {}, {}/s) delay end {} peak {} filter {:.0}% restarts {} ended by {}",
                 p.rate,
                 self.rate_reached(),
                 mib(self.base.counts.held() as f64),
@@ -1416,7 +1420,7 @@ impl PhaseStats {
                 mib(self.held_growth()),
                 secs(self.last.delay_ms),
                 secs(self.delay_peak_ms),
-                self.jq_share() * 100.0,
+                self.filter_share() * 100.0,
                 self.restarts(),
                 self.ended_by,
             ),
@@ -1456,7 +1460,7 @@ pub fn second_line(p: &Params, phase: &PhaseStats, s: &Sample, t0: Instant) -> V
         "bytes_held": s.counts.held(),
         "lines_written": s.lines_written,
         "log_delay_ms": s.delay_ms,
-        "jq": part(&s.jq),
+        "filter": part(&s.filter),
         "rotatelogs": part(&s.rotatelogs),
         "shell": part(&s.shell),
     })

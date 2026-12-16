@@ -2,15 +2,18 @@
 
 Without the optional collector, Immunity Core sees files, installed software and 30-second samples of running programs. The collector adds program starts with command lines, files created and renamed, extended attributes removed and Gatekeeper user overrides (where macOS gives them), letting published SigmaHQ and Elastic rules for macOS evaluate on this Mac.
 
-The collector requires macOS 15 or later (for `/usr/bin/jq`) and runs under `ai.nuanu.immunity.core`.
+The collector requires macOS 15 or later, as the core does, and runs under `ai.nuanu.immunity.core`.
 
 ## Install and remove
 
-Run the installer from a checkout you trust:
+Run the installer from a checkout you trust, after building it:
 
 ```sh
-sudo /bin/sh scripts/event-level/install      # optional: --log-gib <n>
+cargo build --release
+sudo /bin/sh scripts/event-level/install      # optional: --log-gib <n>, --filter <path>
 ```
+
+The collector's filter is a program of the core, `immunity-filter`, and `install` copies it into the root-only folder. Without `--filter` it takes `target/release/immunity-filter` of the checkout `install` lies in; `--filter <path>` names a built one elsewhere, as a package does. When neither is a regular executable file, `install` stops before it changes anything and says to run `cargo build --release` or to give `--filter`.
 
 A package installer running as root can pass `--reader <uid>` (`500` to `2147483647`) to pick the reading account; otherwise `install` uses the account that ran `sudo`. Re-running `install` updates the collector while keeping logs and any installed cap (unless `--log-gib` is given). For transitions from older builds or packages, see [updating and removing](reference.md#updating-and-removing).
 
@@ -43,12 +46,12 @@ Grant Full Disk Access to `/usr/bin/eslogger` in System Settings, Privacy & Secu
 
 ## What runs as root
 
-Four launch daemons run as root under `/Library/LaunchDaemons`, invoking only macOS binaries by absolute path. No compiled Immunity Core binary runs as root; Immunity Core reads the log and talks to the switch socket as the unprivileged user.
+Four launch daemons run as root under `/Library/LaunchDaemons`, invoking macOS binaries and the core's own filter, `immunity-filter`, by absolute path. `immunity` never runs as root; it reads the log and talks to the switch socket as the unprivileged user. `immunity-filter` is a separate program of the same crate: it shares no module with `immunity`, uses only `serde` and `serde_json`, and reads standard input and writes standard output, touching no file, process or network.
 
 | Label | Program | Role |
 |---|---|---|
 | `ai.nuanu.immunity.core.eslogger` | `/usr/bin/eslogger exec create rename` (plus `deleteextattr` and `gatekeeper_user_override` when listed by `eslogger --list-events`) | Streams Endpoint Security JSON into the FIFO; started by the filter, which asks `launchd` to stop it on exit |
-| `ai.nuanu.immunity.core.event-filter` | `immunity-event-filter collect.sh` | Starts `eslogger` on the FIFO, filters fields with `/usr/bin/jq`, rotates logs with `/usr/sbin/rotatelogs`, and asks `launchd` to stop `eslogger` on exit |
+| `ai.nuanu.immunity.core.event-filter` | `immunity-event-filter collect.sh` | Starts `eslogger` on the FIFO, filters fields with `immunity-filter`, rotates logs with `/usr/sbin/rotatelogs`, and asks `launchd` to stop `eslogger` on exit |
 | `ai.nuanu.immunity.core.event-tidy` | `immunity-log-cleanup tidy-job.sh` (every minute) | Asks `launchd` to stop `eslogger` when it finds it running with the filter gone (skipping the check if the shared switch lock is held), then runs `tidy.sh` to delete logs by age and byte cap and trim error logs |
 | `ai.nuanu.immunity.core.event-switch` | `immunity-event-switch switch.zsh` (socket-activated) | Activated by `launchd` on connections to `switch/sock`; reads one byte (`0` stop, `1` start) and runs `recording.sh` under `run/switch.lock` so `immunity off` and `immunity on` stop and start recording without a password |
 
@@ -56,12 +59,12 @@ Four launch daemons run as root under `/Library/LaunchDaemons`, invoking only ma
 
 Scripts under `scripts/event-level/` are their own description:
 
-- `install`: checks root-only ownership on `/`, `/Library`, `/Library/Application Support`, `/Library/LaunchDaemons`, and its parent folder; installs scripts and plists; sets ACLs on `log/` and `switch/`; asks Time Machine to exclude the log folder; empties `off/`; writes `collects`; stops old jobs (filter before `eslogger`) and loads all four daemons under `run/switch.lock`.
+- `install`: checks root-only ownership on `/`, `/Library`, `/Library/Application Support`, `/Library/LaunchDaemons`, and its parent folder; installs scripts, plists and `immunity-filter` (owned by root, mode `755`), and removes the `filter.jq` an earlier collector ran; sets ACLs on `log/` and `switch/`; asks Time Machine to exclude the log folder; empties `off/`; writes `collects`; stops old jobs (filter before `eslogger`) and loads all four daemons under `run/switch.lock`.
 - `uninstall`: under `run/switch.lock`, unloads all four daemons and deletes their plists and `event-level/` (or with `--keep-log`, unloads `event-filter` then `eslogger`, deletes their two plists, empties `off/`, and leaves `event-tidy`, `event-switch` and `event-level/` in place).
 - `recording.sh`: shared stopping (`event-filter`, wait, `eslogger`, wait) and loading (`eslogger`, then `event-filter`) used by `install`, `uninstall`, and `switch.zsh`, plus moving the two recording property lists between `/Library/LaunchDaemons` and `off/` with `mv` so modification times stay intact.
 - `switch.zsh`: `/bin/zsh -f` socket handler using `zsh/system` `sysread` with a byte and time bound; refuses anything other than a single `0` or `1` before taking `run/switch.lock`, runs `recording.sh` cut off from the connection with output sent to `scripts.err`, and replies with one short status word after releasing the lock.
-- `collect.sh`: makes the FIFO if absent, kickstarts `eslogger`, pipes `jq` into `rotatelogs`, and asks `launchd` to stop `eslogger` and waits for the pipeline to drain whenever the filter ends.
-- `filter.jq`: allowlist filter keeping only fields Immunity Core reads, which ends its run when two looks in a row are more than 30 seconds behind ([When the filter falls behind](#when-the-filter-falls-behind)).
+- `collect.sh`: makes the FIFO if absent, kickstarts `eslogger`, pipes `immunity-filter` into `rotatelogs`, and asks `launchd` to stop `eslogger` and waits for the pipeline to drain whenever the filter ends.
+- `immunity-filter` (built from `src/bin/immunity-filter.rs`, not kept in this folder): allowlist filter keeping only fields Immunity Core reads, which ends its run when two looks in a row are more than 30 seconds behind ([When the filter falls behind](#when-the-filter-falls-behind)).
 - `rotated.sh`: rotation hook reading the cap from the tidy plist and calling `tidy.sh`.
 - `tidy-job.sh`: tries `run/switch.lock` without waiting and, when free, checks whether `eslogger` runs while the filter is known not to, asks `launchd` to stop it and writes one line to `scripts.err` if so (or notes an unreadable filter state without stopping `eslogger`), releases the lock, and runs `tidy.sh`.
 - `tidy.sh`: enforces 24-hour age and cap retention under `tidy.lock`, and trims error logs.
@@ -71,7 +74,7 @@ Installed locations: `/Library/Application Support/ai.nuanu.immunity.core/event-
 
 ## What is recorded, and what never is
 
-`filter.jq` keeps an explicit allowlist of fields, so fields Apple adds are not written. Every value passes a shape check (string, integer `0` to `2^53 - 1`, boolean, or string list; anything else becomes `null`), and `audit_token` is accepted as an object or 8-element `audit_token_t` array. See `scripts/event-level/filter.jq` and `contract/immunity/v1/event.proto` (`Process`, `Identity`, `ProgramStart`, `FileEvent`) for exact field definitions.
+`immunity-filter` keeps an explicit allowlist of fields, so fields Apple adds are not written. Every value passes a shape check (string, whole number written as one, digits only, from `0` to `2^53 - 1`, boolean, or string list; anything else becomes `null`, including a number with a fraction, an exponent or a minus sign whatever its value, such as `1.0` or `1e3`, which `jq` took as whole), and `audit_token` is accepted as an object or 8-element `audit_token_t` array. See `src/bin/immunity-filter.rs` and `contract/immunity/v1/event.proto` (`Process`, `Identity`, `ProgramStart`, `FileEvent`) for exact field definitions.
 
 - Program starts (`exec`): `schema_version`, `version`, `seq_num`, `global_seq_num`, `time`; target executable, `args`, `cwd`, `script.path` (when an interpreter runs a script); target `audit_token` (`pid`, `pidversion`, `euid`, `egid`, `ruid`, `rgid`), `start_time`, `ppid`, `parent_audit_token`, `responsible_audit_token`, `group_id`; target signer (`signing_id`, `team_id`, `is_platform_binary`, `codesigning_flags`); and the pre-`exec` process (`process.executable.path`, the instigator) with its identity, `start_time`, and signer.
 - File events (`create`, `rename`, plus `deleteextattr` and `gatekeeper_user_override` where supported and requested): `schema_version`, `seq_num`, `time`; acting process path, identity, `start_time`, and signer; `destination` (plus `source` for `rename`), `target` and `extattr` for `deleteextattr`, or `file` (path string or object with `path`) and optional `sha256` for `gatekeeper_user_override`.
@@ -80,20 +83,20 @@ A `pid` with its `pidversion` names one execution within a boot (`start_time` ma
 
 Never written: process environments, file descriptors, and file contents. Not collected: files modified in place, closed, or deleted; `fork` and `exit`; and network connections (`eslogger` emits no network events).
 
-Malformed or `path_truncated` file events become empty event objects with sequence numbers kept so the reader counts them as unreadable file events. Non-JSON lines (such as lone UTF-16 surrogates or raw control characters), non-objects, and lines without an event become `{"unreadable":true}` and count once as unreadable.
+Malformed or `path_truncated` file events become empty event objects with sequence numbers kept so the reader counts them as unreadable file events. Non-JSON lines (such as raw control characters), non-objects, lines without an event, a lone UTF-16 surrogate in a kept value, a kept field or the event's kind given twice, a number JSON does not allow or that is past what a double holds (such as `01` or `1e400`), and a line that begins with a byte-order mark become `{"unreadable":true}` and count once as unreadable. A lone surrogate in a value the filter skips, such as the environment, changes nothing. The filter never stops on a line it cannot read.
 
 ## When the filter falls behind
 
 `eslogger` never waits for its reader and drops nothing itself: whatever the filter has not taken yet, `eslogger` keeps in its own memory, with no limit. On an overloaded Mac the filter was seen getting 1 to 10 % of a processor while `eslogger` held 6 GB and the log was 21 minutes behind.
 
-The filter therefore bounds how far behind the log may fall, in time, with one number in `collect.sh`: 30 seconds (`BEHIND`). The bound holds while the filter reads lines whose `time` it can read and the clock does not step: a time it cannot read changes nothing, and a line dated ahead of the clock, as after the clock is set back, counts as not late. `jq` runs once over the whole stream and keeps a small state between lines:
+The filter therefore bounds how far behind the log may fall, in time, with one number in `collect.sh`: 30 seconds (`BEHIND`). The bound holds while the filter reads lines whose `time` it can read and the clock does not step: a time it cannot read changes nothing, and a line dated ahead of the clock, as after the clock is set back, counts as not late. The filter runs once over the whole stream and keeps a small state between lines:
 
 - The filter compares the `time` of every fiftieth line (the first line among them) with the clock, reading and writing every fiftieth line whole.
 - When two looks in a row are more than half the bound behind (15 seconds), the filter lets `create` and `rename` lines go, until a look is at or under half the bound: it reads each line and writes only its kind with nothing in it, its `schema_version`, `seq_num` and `time`, as it writes a file event whose shape it does not know. Each such line is counted (`unreadable_file_events`) and marks this Mac watched in part. Program starts, `deleteextattr` and Gatekeeper overrides are still written whole. The 30-second bound and the end of the run at two looks in a row past it are unchanged.
 - A look more than 30 seconds behind is a late look. A look at or under 30 seconds behind, or ahead of the clock, clears any prior late look. A look whose time gives no delay (`null`) changes nothing.
-- When two looks in a row are late, the filter writes the line it read at the second look and ends in silence (`halt`). It writes nothing on `scripts.err`: such an end is the bound at work, and the level is not shown as `failing` for it, unless `eslogger` does not stop within five seconds of being asked, which `collect.sh` says there as at any other end. `collect.sh` then asks `launchd` to stop `eslogger`, and what `eslogger` held goes with it. `launchd` starts the filter again (`KeepAlive`, no sooner than ten seconds after its last start), and the filter starts a new `eslogger`, which holds nothing yet. `collect.sh` itself exits with `rotatelogs`'s status, 0, as when `jq` fails.
+- When two looks in a row are late, the filter writes the line it read at the second look and ends in silence. It writes nothing on `scripts.err`: such an end is the bound at work, and the level is not shown as `failing` for it, unless `eslogger` does not stop within five seconds of being asked, which `collect.sh` says there as at any other end. `collect.sh` then asks `launchd` to stop `eslogger`, and what `eslogger` held goes with it. `launchd` starts the filter again (`KeepAlive`, no sooner than ten seconds after its last start), and the filter starts a new `eslogger`, which holds nothing yet. `collect.sh` itself exits with `rotatelogs`'s status, 0, as when the filter fails.
 - One late look followed by a fresh look ends nothing, so a Mac that wakes from sleep with a few lines from before it slept does not restart the sensor. With more than fifty such lines unread it does, once, and so does a clock set forward by more than the bound while that many lines wait; either is counted like any other restart.
-- Only a `time` in `eslogger`'s own form counts: four digits, two, two, `T`, two, two, two, then nothing or a dot and digits, then `Z` and the end of the text, on a day that exists. Any other `time`, or one ahead of the clock, never ends a run.
+- Only a `time` in `eslogger`'s own form counts: four digits, two, two, `T`, two, two, two, then nothing or a dot and digits, then `Z` and the end of the text. A day that does not exist, such as `2026-02-31`, is read as the day it counts to. Any other `time`, one before 1970, or one ahead of the clock, never ends a run.
 
 What `eslogger` held when it was stopped and what happened before the new `eslogger` started are not seen. The reader counts the new run as one loss of unknown size for program starts and one for file events (`unknown_losses`), whichever of them the run before it wrote. Rules never see those events, and coverage is partial for the next 24 hours.
 
