@@ -158,7 +158,7 @@ message Catalogue {
   repeated CoreRule rules = 1;
   // What a finding of a published rule says.
   PublishedWords published_rules = 2;
-  // What a finding the response layer's `suspicious` verdict raises says.
+  // What a finding the responder's `suspicious` verdict raises says.
   VerdictWords verdict_rule = 3;
   // Every cause of what is not covered, with its words. In the words `{n}` is the count, `{what}`
   // what it is, as a list of the catalogue's own words, `{date}` a time, `{reasons}` why, in the
