@@ -1039,7 +1039,9 @@ mod tests {
         tx.commit().unwrap();
 
         let now = at + 60;
-        let st = crate::status::state(&conn, &dir, now).unwrap();
+        let root = dir.join("root");
+        crate::events::installed_lists(&root, now);
+        let st = crate::status::state(&conn, &dir, &root, now).unwrap();
         let m = crate::status::message(Some(&conn), Some(&st), false, &store, now).unwrap();
         let kind = m
             .watched

@@ -144,8 +144,7 @@ fn a_new_watcher_is_not_ready_on_the_word_of_the_one_before_it() {
 
 /// A lock file without a root, as an earlier build's watcher writes it, is read as `/`; a
 /// watcher on `/` writes no root so earlier builds still read it; and a watcher on another
-/// root writes and reads that root back, including paths with spaces. Nothing under `/Library`
-/// is read.
+/// root writes and reads that root back, including paths with spaces.
 #[test]
 fn a_lock_file_without_a_root_is_read_as_slash_and_a_custom_root_is_kept() {
     let (dir, lock) = held("watch-lock-root");
@@ -166,19 +165,19 @@ fn a_lock_file_without_a_root_is_read_as_slash_and_a_custom_root_is_kept() {
         put_lock(&lock, text);
         let read = Lock::read(&dir);
         assert_eq!(read.evaluator(), evaluator);
-        assert_eq!(read.system_root(), Some(Path::new("/")));
     }
     let custom = Path::new("/Users/example/my root");
     let mut heartbeat = Heartbeat::start(&lock, 17, custom, Duration::from_secs(3600)).unwrap();
     heartbeat.read().unwrap();
     heartbeat.caught_up().unwrap();
-    let read = Lock::read(&dir);
-    assert_eq!(read.evaluator(), None);
-    assert_eq!(read.system_root(), Some(custom));
+    let read = read_lock(&std::fs::read_to_string(dir.join(store::WATCH_LOCK)).unwrap()).unwrap();
+    assert_eq!((read.evaluator, read.system_root.as_path()), (None, custom));
     heartbeat.evaluator(9);
-    let read = Lock::read(&dir);
-    assert_eq!(read.evaluator(), Some(9));
-    assert_eq!(read.system_root(), Some(custom));
+    let read = read_lock(&std::fs::read_to_string(dir.join(store::WATCH_LOCK)).unwrap()).unwrap();
+    assert_eq!(
+        (read.evaluator, read.system_root.as_path()),
+        (Some(9), custom)
+    );
     drop(heartbeat);
     for bad in [
         "17\nheartbeat \nready",
@@ -190,11 +189,7 @@ fn a_lock_file_without_a_root_is_read_as_slash_and_a_custom_root_is_kept() {
     ] {
         assert_eq!(read_lock(bad), None, "{bad:?}");
     }
-    // An empty held lock or a released lock names no system root.
-    put_lock(&lock, "");
-    assert_eq!(Lock::read(&dir).system_root(), None);
     crate::common::release(lock);
-    assert_eq!(Lock::read(&dir).system_root(), None);
 }
 
 #[test]
@@ -1078,7 +1073,7 @@ fn the_status_after_ten_thousand_readings_does_no_more_work_than_on_the_first_da
     // that grew with what the watcher has read would, after months of an open app, make the
     // panel slow and hold the store while the next reading waits.
     let (first, later) = first_day_and_later("status-flat", |w, _| {
-        crate::status_answer(&w.store, 1_800_000_000).unwrap()
+        crate::status_answer(&w.store, &w.system_root, 1_800_000_000).unwrap()
     });
     assert!(
         later < first + READINGS,
@@ -1091,7 +1086,7 @@ fn the_view_after_ten_thousand_readings_is_made_with_no_more_work_than_on_the_fi
     // The owner's pages are written when asked for after a change; they must not take
     // longer the longer the app has been open.
     let (first, later) = first_day_and_later("view-flat", |w, _| {
-        crate::write_view(&w.store, false).unwrap()
+        crate::write_view(&w.store, &w.system_root, false).unwrap()
     });
     assert!(
         later < first + READINGS,

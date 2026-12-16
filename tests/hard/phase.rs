@@ -221,7 +221,13 @@ pub fn spawn_stage_poller(
             let out = std::process::Command::new(env!("CARGO_BIN_EXE_immunity"))
                 .env("HOME", &home)
                 .current_dir(&home)
-                .args(["status", "--json", "--store"])
+                .args([
+                    "status",
+                    "--system-root",
+                    crate::common::NO_SYSTEM_ROOT,
+                    "--json",
+                    "--store",
+                ])
                 .arg(&store)
                 .output();
             let now = Instant::now();

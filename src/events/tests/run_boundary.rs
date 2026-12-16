@@ -926,6 +926,11 @@ fn a_dropped_batch_leaves_the_held_run_where_the_store_has_it() {
         assert_eq!(stored_run(&conn), Some(run0));
 
         std::fs::remove_file(root.join(PLIST)).unwrap();
+
+        let _ = std::fs::remove_file(
+            root.join(PLIST)
+                .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        );
         reading(&mut conn, &root, NOW - 200);
         assert_eq!(stored_run(&conn), None);
 
@@ -960,6 +965,13 @@ fn a_dropped_batch_leaves_the_held_run_where_the_store_has_it() {
         assert_eq!((f.files, f.lost, f.unknown_gaps), (1, 0, 0));
 
         std::fs::write(root.join(PLIST), "<plist/>").unwrap();
+
+        std::fs::write(
+            root.join(PLIST)
+                .with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+            "<plist/>",
+        )
+        .unwrap();
         write_at(&root, &f1, &(plain(6) + &rename_line(2)), NOW - 100);
         reading(&mut conn, &root, NOW);
         assert_eq!(stored_run(&conn), Some(run1));

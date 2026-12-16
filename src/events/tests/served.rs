@@ -54,6 +54,7 @@ fn the_pages_basis_moves_with_a_start_read_or_a_new_state_and_not_with_a_reading
     let collecting = read(&mut conn, now + 25);
     assert_ne!(collecting, started);
     std::fs::remove_file(&plist).unwrap();
+    std::fs::remove_file(dir.join(FILTER_PLIST)).unwrap();
     let removed = read(&mut conn, now + 30);
     let _ = std::fs::remove_dir_all(&dir);
     assert_ne!(removed, collecting);

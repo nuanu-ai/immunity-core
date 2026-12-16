@@ -179,6 +179,11 @@ impl Mac {
             .join("Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist");
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::copy(
+            Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-filter.plist"),
+            plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        )
+        .unwrap();
+        std::fs::copy(
             Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"),
             &plist,
         )
@@ -269,7 +274,13 @@ impl Mac {
     fn status(&self) -> Value {
         let out = self
             .immunity()
-            .args(["status", "--json", "--store"])
+            .args([
+                "status",
+                "--system-root",
+                self.sys().to_str().unwrap(),
+                "--json",
+                "--store",
+            ])
             .arg(self.store())
             .output()
             .unwrap();
@@ -297,7 +308,13 @@ impl Mac {
     fn view_with(&self, args: &[&str]) -> String {
         let out = within(
             self.immunity()
-                .args(["view", "--no-open", "--store"])
+                .args([
+                    "view",
+                    "--system-root",
+                    self.sys().to_str().unwrap(),
+                    "--no-open",
+                    "--store",
+                ])
                 .arg(self.store())
                 .args(args),
         );
@@ -901,7 +918,13 @@ fn the_first_reading_of_watched_places_stays_the_first_reading_in_the_status_aft
     assert!(watched["since_last_reading"].is_null(), "{watched}");
     let out = within(
         mac.immunity()
-            .args(["status", "--coverage", "--store"])
+            .args([
+                "status",
+                "--system-root",
+                mac.sys().to_str().unwrap(),
+                "--coverage",
+                "--store",
+            ])
             .arg(mac.store()),
     );
     let text = String::from_utf8_lossy(&out.stdout);
@@ -1468,7 +1491,12 @@ fn a_watcher_that_says_it_has_waited_for_the_run_lock_too_long_is_not_live_and_s
     assert_eq!(failing(&mac), (false.into(), vec!["read".into()]));
     let out = mac
         .immunity()
-        .args(["status", "--store"])
+        .args([
+            "status",
+            "--system-root",
+            mac.sys().to_str().unwrap(),
+            "--store",
+        ])
         .arg(mac.store())
         .output()
         .unwrap();
@@ -1516,7 +1544,16 @@ fn a_place_left_unsubscribed_is_not_watched_live_until_a_later_subscription_take
         detail.contains(" not watched live: ") && detail.contains("etc/ssh"),
         "{detail}"
     );
-    let text = within(mac.immunity().args(["status", "--store"]).arg(mac.store()));
+    let text = within(
+        mac.immunity()
+            .args([
+                "status",
+                "--system-root",
+                mac.sys().to_str().unwrap(),
+                "--store",
+            ])
+            .arg(mac.store()),
+    );
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(
         text.contains("\n  ! The watcher's latest subscription to some watched places failed "),
@@ -2858,7 +2895,16 @@ fn a_failed_reading_or_sample_is_not_watched_live_with_its_reason_until_the_next
             && !page.contains("No watcher runs"),
         "{page}"
     );
-    let text = within(mac.immunity().args(["status", "--store"]).arg(mac.store()));
+    let text = within(
+        mac.immunity()
+            .args([
+                "status",
+                "--system-root",
+                mac.sys().to_str().unwrap(),
+                "--store",
+            ])
+            .arg(mac.store()),
+    );
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(
         text.contains("\n  ! The watcher's latest reading of the watched places failed ")
@@ -3291,7 +3337,16 @@ fn the_job_s_watcher_leaves_when_its_core_is_replaced_and_the_status_says_it_is_
         "{status}"
     );
     assert_eq!(status["this_mac"]["live"], false, "{status}");
-    let text = within(mac.immunity().args(["status", "--store"]).arg(mac.store()));
+    let text = within(
+        mac.immunity()
+            .args([
+                "status",
+                "--system-root",
+                mac.sys().to_str().unwrap(),
+                "--store",
+            ])
+            .arg(mac.store()),
+    );
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(
         text.contains("\n  … The watcher is restarting on a new core")
@@ -3392,7 +3447,12 @@ fn a_failure_the_store_did_not_take_is_not_calm_and_live_comes_back_when_the_rea
     );
     let out = mac
         .immunity()
-        .args(["status", "--store"])
+        .args([
+            "status",
+            "--system-root",
+            mac.sys().to_str().unwrap(),
+            "--store",
+        ])
         .arg(&store)
         .output()
         .unwrap();
@@ -4036,7 +4096,9 @@ fn pages_asked_for_are_written_again_when_one_is_gone_or_they_are_an_hour_old() 
     let out = within(
         Command::new(&other)
             .env("HOME", mac.home())
-            .args(["view", "--no-open", "--if-stale", "--store"])
+            .args(["view", "--no-open", "--if-stale", "--system-root"])
+            .arg(mac.sys())
+            .arg("--store")
             .arg(mac.store()),
     );
     assert!(out.status.success());
@@ -4843,7 +4905,13 @@ fn what_a_watcher_set_aside_as_no_longer_read_before_a_run_is_said_once_by_that_
     let status_text = || {
         let out = mac
             .immunity()
-            .args(["status", "--coverage", "--store"])
+            .args([
+                "status",
+                "--system-root",
+                mac.sys().to_str().unwrap(),
+                "--coverage",
+                "--store",
+            ])
             .arg(mac.store())
             .output()
             .unwrap();

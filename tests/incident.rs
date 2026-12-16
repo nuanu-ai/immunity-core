@@ -174,7 +174,13 @@ impl Estate {
         let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
             .env_clear()
             .env("HOME", self.home())
-            .args(["status", "--json", "--store"])
+            .args([
+                "status",
+                "--system-root",
+                common::NO_SYSTEM_ROOT,
+                "--json",
+                "--store",
+            ])
             .arg(self.store())
             .output()
             .unwrap();
@@ -532,7 +538,13 @@ fn the_incident_of_7_october_is_reported_step_by_step() {
     let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
         .env_clear()
         .env("HOME", e.home())
-        .args(["view", "--no-open", "--store"])
+        .args([
+            "view",
+            "--system-root",
+            common::NO_SYSTEM_ROOT,
+            "--no-open",
+            "--store",
+        ])
         .arg(e.store())
         .output()
         .unwrap();

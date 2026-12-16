@@ -980,6 +980,11 @@ pub fn read_by_the_core(root: &Path) -> Value {
     let plist = root.join("Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist");
     std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
     std::fs::copy(
+        Path::new(SCRIPTS).join("ai.nuanu.immunity.core.event-filter.plist"),
+        plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+    )
+    .unwrap();
+    std::fs::copy(
         Path::new(SCRIPTS).join("ai.nuanu.immunity.core.eslogger.plist"),
         &plist,
     )
@@ -1031,7 +1036,13 @@ pub fn read_by_the_core(root: &Path) -> Value {
     let out = Command::new(env!("CARGO_BIN_EXE_immunity"))
         .env("HOME", &home)
         .current_dir(&home)
-        .args(["status", "--json", "--store"])
+        .args([
+            "status",
+            "--system-root",
+            root.to_str().unwrap(),
+            "--json",
+            "--store",
+        ])
         .arg(&store)
         .output()
         .unwrap();
