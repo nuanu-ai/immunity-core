@@ -621,3 +621,27 @@ fn a_failure_making_the_new_store_or_writing_its_record_reports_after_set_aside(
         assert!(h.reset.is_none());
     }
 }
+
+#[test]
+fn a_reset_of_a_newer_store_stopped_after_its_file_moved_finishes_when_run_again() {
+    let dir = crate::common::Scratch::new("reset-newer-after-main");
+    let path = dir.join("store.db");
+    let conn = open_or_make(&path).unwrap();
+    conn.execute(
+        "UPDATE meta SET value = '99' WHERE key = 'format_version'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    assert!(ended(&path, "-wal").exists());
+    assert_eq!(read(&path, |_| Ok(())).unwrap_err().code, Code::NewerFormat);
+    let err = reset::run_at(&req(&path, "newer_format"), T0, &mut |s| {
+        s != Stage::AfterMainMove
+    })
+    .unwrap_err();
+    assert!(matches!(err, Error::Stopped));
+    assert!(ended(&path, "-wal").exists());
+    let done = reset::run_at(&req(&path, "newer_format"), T1, &mut |_| true).unwrap();
+    assert_eq!(done.set_aside, format!("store.db.aside-{STAMP_T1}"));
+    assert_eq!(read(&path, |c| Ok(id(c)?)).unwrap(), done.store_id);
+}

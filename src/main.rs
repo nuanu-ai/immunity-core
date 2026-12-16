@@ -1080,11 +1080,12 @@ fn sample_cmd(args: &SampleArgs) -> ExitCode {
 // ---- End of `immunity sample`. ----
 
 /// The example command for an outcome failure from `immunity reset`: its own form
-/// when the outcome's recovery is `review_replacement`, and `immunity status --json` otherwise.
+/// when it takes a store refused with that outcome, and `immunity status --json` otherwise.
 fn reset_outcome_example(code: Code) -> &'static str {
-    match code.recovery() {
-        Some(outcome::Recovery::ReviewReplacement) => "immunity reset --refused <outcome> --json",
-        _ => "immunity status --json",
+    if store::reset::takes(code) {
+        "immunity reset --refused <outcome> --json"
+    } else {
+        "immunity status --json"
     }
 }
 
@@ -3486,9 +3487,9 @@ mod tests {
     }
 
     #[test]
-    fn reset_outcome_example_uses_reset_only_for_review_replacement() {
+    fn reset_outcome_example_uses_reset_only_for_a_refusal_reset_takes() {
         use Code::*;
-        for code in [NotAStore, OlderFormat, UnknownFormat, Damaged] {
+        for code in [NotAStore, OlderFormat, NewerFormat, UnknownFormat, Damaged] {
             assert_eq!(
                 reset_outcome_example(code),
                 "immunity reset --refused <outcome> --json",
@@ -3501,7 +3502,6 @@ mod tests {
             CheckRunning,
             WatchRunning,
             NoStore,
-            NewerFormat,
             NotWritable,
             Moved,
             DiskFull,
