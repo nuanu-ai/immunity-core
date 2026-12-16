@@ -1609,3 +1609,299 @@ fn entry_for_target(target: PathBuf, reading: Arc<Reading>, settled: i64) -> Opt
         root: parent,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    const LATER: i64 = i64::MAX;
+
+    /// Reference derivation: visits every place individually through `for_each_place` and
+    /// `entries_for`, matching the pre-optimization implementation.
+    fn derive_reference(
+        home: &Path,
+        system: &Path,
+        machine: &str,
+        found: &[checkouts::Checkout],
+        homes: &[&Path],
+        parsed: &mut git_hooks::Parsed,
+        settled_before: i64,
+    ) -> Derived {
+        let mut builder = Builder::default();
+        if let Some(root) = existing_folder(home, homes) {
+            builder.add_candidate(&root);
+        }
+        for c in found {
+            if let Some(root) = existing_folder(&c.path, homes) {
+                builder.add_candidate(&root);
+            }
+        }
+        let mut links = Vec::new();
+        super::super::for_each_place(home, system, machine, found, homes, parsed, |place| {
+            let mut emit = |e| builder.add(e);
+            if let Err(why) = entries_for(&place, homes, settled_before, &mut links, &mut emit) {
+                builder.left.insert(place.path, why);
+            }
+        });
+        let mut derived = builder.finish(settled_before);
+        links.sort_unstable();
+        links.dedup();
+        derived.table.links = links;
+        derived.table.homes = homes.iter().map(|h| h.to_path_buf()).collect();
+        derived
+    }
+
+    fn assert_derived_equal(actual: &Derived, expected: &Derived) {
+        assert_eq!(actual.roots, expected.roots, "roots differ");
+        assert_eq!(actual.left, expected.left, "left differs");
+        assert_eq!(actual.places, expected.places, "places count differs");
+        assert_eq!(actual.table.links, expected.table.links, "links differ");
+        assert_eq!(actual.table.homes, expected.table.homes, "homes differ");
+
+        for folder in actual.table.exact.keys() {
+            assert!(
+                expected.table.exact.contains_key(folder),
+                "extra exact folder in new derivation: {}",
+                folder.display()
+            );
+        }
+        for folder in expected.table.exact.keys() {
+            assert!(
+                actual.table.exact.contains_key(folder),
+                "missing exact folder in new derivation: {}",
+                folder.display()
+            );
+        }
+        for (folder, exp_entries) in &expected.table.exact {
+            let act_entries = &actual.table.exact[folder];
+            for (name, _) in act_entries {
+                assert!(
+                    exp_entries.iter().any(|(p, _)| p == name),
+                    "extra exact name {} in {}",
+                    name.display(),
+                    folder.display()
+                );
+            }
+            for (name, _) in exp_entries {
+                assert!(
+                    act_entries.iter().any(|(p, _)| p == name),
+                    "missing exact name {} in {}",
+                    name.display(),
+                    folder.display()
+                );
+            }
+            assert_eq!(
+                act_entries,
+                exp_entries,
+                "exact entries differ in {}",
+                folder.display()
+            );
+        }
+
+        for folder in actual.table.subtrees.keys() {
+            assert!(
+                expected.table.subtrees.contains_key(folder),
+                "extra subtree folder in new derivation: {}",
+                folder.display()
+            );
+        }
+        for folder in expected.table.subtrees.keys() {
+            assert!(
+                actual.table.subtrees.contains_key(folder),
+                "missing subtree folder in new derivation: {}",
+                folder.display()
+            );
+        }
+        for (folder, exp_sub) in &expected.table.subtrees {
+            let act_sub = &actual.table.subtrees[folder];
+            assert_eq!(
+                act_sub.readings,
+                exp_sub.readings,
+                "subtree readings differ in {}",
+                folder.display()
+            );
+            assert_eq!(
+                act_sub.listing,
+                exp_sub.listing,
+                "subtree listing differs in {}",
+                folder.display()
+            );
+        }
+    }
+
+    struct RestoreMode(Vec<PathBuf>);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            for p in &self.0 {
+                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+
+    #[test]
+    fn single_pass_derivation_produces_the_same_table_as_the_reference_in_every_part() {
+        let dir = crate::common::Scratch::new("watch-roots-derive-eq");
+        let real_home = dir.join("real-home");
+        let home_link = dir.join("home-link");
+        let sys = dir.join("sys");
+        let external = dir.join("external");
+        for d in [
+            real_home.join("Documents/guarded-claude"),
+            real_home.join("Library/LaunchAgents"),
+            real_home.join("shared-hooks"),
+            real_home.join("shared-vscode"),
+            sys.join("etc"),
+            sys.join("Library/LaunchDaemons"),
+            external.clone(),
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        symlink(&real_home, &home_link).unwrap();
+
+        std::fs::write(real_home.join(".zshrc"), "export A=1\n").unwrap();
+        std::fs::write(sys.join("etc/zshrc"), "setopt nobeep\n").unwrap();
+        std::fs::write(
+            real_home.join("shared-hooks/pre-commit"),
+            "#!/bin/sh\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::write(real_home.join("shared-vscode/settings.json"), "{}\n").unwrap();
+        std::fs::write(
+            real_home.join("Documents/guarded-claude/settings.json"),
+            "{}\n",
+        )
+        .unwrap();
+        let linked_file = external.join("linked-package.json");
+        std::fs::write(&linked_file, "{}\n").unwrap();
+        let linked_hook = external.join("linked-hook");
+        std::fs::write(&linked_hook, "#!/bin/sh\nexit 0\n").unwrap();
+
+        // 1. Checkout with hooks (including a symlinked hook entry).
+        let with_hooks = real_home.join("dev/with-hooks");
+        std::fs::create_dir_all(with_hooks.join(".git/hooks")).unwrap();
+        std::fs::write(with_hooks.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            with_hooks.join(".git/hooks/pre-commit"),
+            "#!/bin/sh\nexit 0\n",
+        )
+        .unwrap();
+        symlink(&linked_hook, with_hooks.join(".git/hooks/post-checkout")).unwrap();
+
+        // 2. Two checkouts sharing `core.hooksPath`.
+        let shared_hooks = real_home.join("shared-hooks");
+        for name in ["shared-a", "shared-b"] {
+            let c = real_home.join("dev").join(name);
+            std::fs::create_dir_all(c.join(".git/hooks")).unwrap();
+            std::fs::write(c.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            std::fs::write(
+                c.join(".git/config"),
+                format!("[core]\n\thooksPath = {}\n", shared_hooks.display()),
+            )
+            .unwrap();
+        }
+
+        // 3. Linked worktree (`.git` is a regular file).
+        let worktree = real_home.join("dev/worktree");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            "gitdir: ../with-hooks/.git/worktrees/wt\n",
+        )
+        .unwrap();
+
+        // 4. Checkout whose `.git` is missing.
+        let no_git = real_home.join("dev/no-git");
+        std::fs::create_dir_all(&no_git).unwrap();
+
+        // 5. Missing intermediate folders: `.husky` absent, and `.husky` present with `.husky/_` absent.
+        let husky_absent = real_home.join("dev/husky-absent");
+        std::fs::create_dir_all(husky_absent.join(".git/hooks")).unwrap();
+        let husky_partial = real_home.join("dev/husky-partial");
+        std::fs::create_dir_all(husky_partial.join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(husky_partial.join(".husky")).unwrap();
+        std::fs::write(
+            husky_partial.join(".husky/pre-commit"),
+            "#!/bin/sh\nexit 0\n",
+        )
+        .unwrap();
+
+        // 6. Direct children of a checkout that are links: to a folder inside the home,
+        //    to a guarded folder (`Documents`), and to a file.
+        let links_co = real_home.join("dev/links-co");
+        std::fs::create_dir_all(links_co.join(".git/hooks")).unwrap();
+        symlink(real_home.join("shared-vscode"), links_co.join(".vscode")).unwrap();
+        symlink(real_home.join("shared-vscode"), links_co.join(".idea")).unwrap();
+        symlink(
+            real_home.join("Documents/guarded-claude"),
+            links_co.join(".claude"),
+        )
+        .unwrap();
+        symlink(&linked_file, links_co.join("package.json")).unwrap();
+
+        // 7. Folder with mode 000 (both a watched leaf folder and an intermediate folder).
+        let unreadable = real_home.join("dev/unreadable");
+        std::fs::create_dir_all(unreadable.join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(unreadable.join(".vscode")).unwrap();
+        std::fs::create_dir_all(unreadable.join(".husky")).unwrap();
+        let locked_vscode = unreadable.join(".vscode");
+        let locked_husky = unreadable.join(".husky");
+        std::fs::set_permissions(&locked_vscode, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&locked_husky, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let _restore = RestoreMode(vec![locked_vscode, locked_husky]);
+
+        let found: Vec<checkouts::Checkout> = [
+            "dev/with-hooks",
+            "dev/shared-a",
+            "dev/shared-b",
+            "dev/worktree",
+            "dev/no-git",
+            "dev/husky-absent",
+            "dev/husky-partial",
+            "dev/links-co",
+            "dev/unreadable",
+        ]
+        .into_iter()
+        .map(|rel| checkouts::Checkout {
+            rel: rel.to_string(),
+            path: home_link.join(rel),
+        })
+        .collect();
+
+        // Home reached through a link so the two spellings of `homes` differ.
+        let homes_owned = watched::homes(&home_link);
+        assert_ne!(homes_owned[0], homes_owned[1]);
+        let homes = [homes_owned[0].as_path(), homes_owned[1].as_path()];
+
+        let mut parsed_new = Default::default();
+        let actual = super::super::derive(
+            &home_link,
+            &sys,
+            "machine:mac",
+            &found,
+            &homes,
+            &mut parsed_new,
+            LATER,
+        );
+        let mut parsed_ref = Default::default();
+        let expected = derive_reference(
+            &home_link,
+            &sys,
+            "machine:mac",
+            &found,
+            &homes,
+            &mut parsed_ref,
+            LATER,
+        );
+
+        assert!(
+            !actual.left.is_empty(),
+            "mode 000 folder should produce left entries"
+        );
+        assert!(
+            !actual.table.links.is_empty(),
+            "linked children should be recorded in links"
+        );
+        assert_derived_equal(&actual, &expected);
+    }
+}

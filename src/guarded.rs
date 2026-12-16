@@ -278,7 +278,7 @@ fn walk(
     }
     let mut stack: Vec<OsString> = Vec::new();
     let mut pending = path.components().skip(1).peekable();
-    let mut done = PathBuf::with_capacity(path.as_os_str().len() + 16);
+    let mut done = PathBuf::with_capacity(path.as_os_str().len());
     done.push("/");
     // The identity of `done`, while it is known; and the guarded folders', asked once.
     let mut done_id: Option<Id> = None;
@@ -391,6 +391,7 @@ fn walk(
             dir_id: done_id,
         });
     }
+    done.shrink_to_fit();
     Real::At(done)
 }
 
@@ -578,5 +579,25 @@ mod tests {
         std::fs::create_dir_all(home.join("Documents")).unwrap();
         let homes = [home.as_path(), home.as_path()];
         assert_eq!(identities(&homes).1.len(), 1);
+    }
+
+    #[test]
+    fn resolved_path_keeps_no_spare_capacity_after_a_shorter_absolute_link() {
+        use std::os::unix::fs::symlink;
+        let dir = crate::common::Scratch::new("guarded-cap");
+        let home = std::fs::canonicalize(&*dir).unwrap();
+        let short = home.join("t");
+        std::fs::create_dir_all(&short).unwrap();
+        let deep = home.join("a-very-long-directory-name-one/a-very-long-directory-name-two");
+        std::fs::create_dir_all(&deep).unwrap();
+        let link = deep.join("link-to-short");
+        symlink(&short, &link).unwrap();
+        match real(&link, &[&home]) {
+            Real::At(p) => {
+                assert_eq!(p, short);
+                assert_eq!(p.capacity(), p.as_os_str().len());
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

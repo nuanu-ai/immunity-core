@@ -1195,14 +1195,12 @@ impl Watcher<'_> {
         // so a write between re-reading the config and hashing the hooks is seen too.
         // The startup read uses the subscriptions just opened by `subscribe`. Checkouts
         // a concurrent full run discovers are then picked up by the next scheduled look.
-        let mut looked = false;
         if self.read_everything
             && only
                 .as_ref()
                 .is_none_or(|readings| readings.iter().any(|(_, kind)| kind == watched::HOOK_KIND))
         {
             let (moved, problems) = self.again()?;
-            looked = true;
             for p in problems {
                 if !emit(&p) {
                     return Ok(None);
@@ -1216,12 +1214,8 @@ impl Watcher<'_> {
                 return Ok(None);
             }
         }
-        // `again` just took fresh signatures and listings for every watched place under this
-        // lock, so only a reading that did not look needs to refresh what it reads.
-        if !looked {
-            self.table
-                .refresh(only.as_ref(), roots::settled_before(SystemTime::now()));
-        }
+        self.table
+            .refresh(only.as_ref(), roots::settled_before(SystemTime::now()));
         let read = read_held(
             self.args,
             &self.store_id,
@@ -1232,18 +1226,6 @@ impl Watcher<'_> {
         if matches!(read, Ok(None)) {
             self.leave_for_new_store();
             return Ok(None);
-        }
-        // Any difference that `again` found above for a reading this call just covered does not
-        // need a second reading; differences in readings not covered stay due.
-        if read.is_ok() {
-            self.found = match (&only, std::mem::take(&mut self.found)) {
-                (None, _) => Changed::None,
-                (Some(done), Changed::Readings(mut found)) => {
-                    found.retain(|r| !done.contains(r));
-                    Changed::of(found)
-                }
-                (Some(_), other) => other,
-            };
         }
         // The first reading is of every place (`to_read`), and one that failed is tried again as
         // one of every place (`run`): after any reading, every place was read or is read next,
