@@ -11,7 +11,7 @@ The rules a change must follow are in [AGENTS.md](AGENTS.md). Read it before you
 core=$(./build)     # build the release core and print its absolute path
 ```
 
-Every commit has to pass `./check`, which runs:
+Every pull request has to pass `./check`, which runs:
 
 - `cargo fmt --check`
 - `cargo clippy --workspace --all-targets -- -D warnings` (the core, and the contract's crate with its example)
@@ -55,7 +55,7 @@ The Sigma rules in `rules/sigma/` are SigmaHQ's rules for macOS, copied byte for
 
 ## Proposing a change
 
-Open an issue first for a new reader, a new collector or a new dependency, so it can be weighed against the rules in AGENTS.md before code is written. A change of the store's shape after a release raises the format and adds its step in `src/store/migrate.rs`, tested on the release's store in `tests/stores/`. Commit messages follow [Conventional Commits](https://www.conventionalcommits.org) and are in English.
+Open an issue first for a new reader, a new collector or a new dependency, so it can be weighed against the rules in AGENTS.md before code is written. A change of the store's shape raises the format and adds its step in `src/store/migrate.rs`, tested on the release's store in `tests/stores/`. Commit messages follow [Conventional Commits](https://www.conventionalcommits.org) and are in English.
 
 A change arrives as a pull request, and `./check` runs on it on a macOS runner. The runner starts from a cache of cargo's downloads and the compiled dependencies that only a run on `main` saves; a pull request's run never writes it. A pull request that changes `check` or anything under `.github/` is read by a maintainer before its result counts: a passing check on a change to the check itself shows nothing.
 
