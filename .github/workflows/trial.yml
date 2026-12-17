@@ -1,0 +1,19 @@
+# A trial, never merged: a job in a workflow the Mac's runner group does not list.
+# It asks for the Mac and is expected to get no runner. The branch is deleted after the look.
+name: trial of the Mac's bound
+
+on:
+  push:
+    branches: [ci/mac-trial]
+
+permissions:
+  contents: read
+
+jobs:
+  unlisted:
+    runs-on:
+      group: mac-runner
+      labels: mac-runner
+    timeout-minutes: 5
+    steps:
+      - run: echo "this job should not have been given a runner"
