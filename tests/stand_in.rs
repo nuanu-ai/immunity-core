@@ -364,7 +364,7 @@ fn a_start_with_responsible_process_not_found_gets_effective_parent_not_known() 
             (402, 9403),
             &["reader", "/var/db/SystemKey"],
             (401, 9401),
-            Some((999, 9000)), // not in log -> responsible not found
+            Some((999_999, 9000)), // not in log -> responsible not found
         ),
     ]);
     env.append(&lines);
@@ -386,6 +386,71 @@ fn a_start_with_responsible_process_not_found_gets_effective_parent_not_known() 
     assert_eq!(
         nj["event"]["program_start"]["responsible_program_text"],
         Value::Null
+    );
+}
+
+/// This test's own pid and pid version, as the kernel gives them in its audit token
+/// (`TASK_AUDIT_TOKEN`, `mach/task_info.h`).
+fn this_process() -> (u64, u64) {
+    let mut token = [0u32; 8];
+    let mut count = token.len() as u32;
+    // SAFETY: the token is eight words, as `count` says.
+    #[allow(deprecated)]
+    let said = unsafe {
+        libc::task_info(
+            libc::mach_task_self(),
+            15,
+            token.as_mut_ptr().cast(),
+            &mut count,
+        )
+    };
+    assert_eq!((said, count), (0, 8));
+    assert_eq!(token[5], std::process::id());
+    (token[5].into(), token[7].into())
+}
+
+#[test]
+fn an_app_open_since_before_the_recording_is_named_and_judged_by_unless_its_pid_is_another_s_now() {
+    let (pid, version) = this_process();
+    let read = |tag: &str, responsible| {
+        let env = Env::new(tag);
+        env.install();
+        // The only line: the start of the responsible process is not in the log.
+        env.append(&filtered(&[spawned(
+            1,
+            "/Users/example/bin/reader",
+            (402, 9403),
+            &["reader", "/var/db/SystemKey"],
+            (401, 9401),
+            Some(responsible),
+        )]));
+        env.run();
+        env
+    };
+
+    let env = read("eff-running", (pid, version));
+    let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+    let own = own.to_str().unwrap();
+    assert_eq!(
+        rule_line_row(&env.store(), SYSTEMKEY),
+        (None, Some(own.into()))
+    );
+    let m = env.matches_json();
+    let matched = m["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["rule"]["name"] == SYSTEMKEY)
+        .unwrap_or_else(|| panic!("{m:#}"));
+    assert_eq!(
+        matched["event"]["program_start"]["responsible_program_text"],
+        own
+    );
+
+    let env = read("eff-reused", (pid, version + 1));
+    assert_eq!(
+        rule_line_row(&env.store(), SYSTEMKEY),
+        (Some("effective_parent_not_known".into()), None)
     );
 }
 
@@ -457,7 +522,7 @@ fn a_rule_reading_both_gets_parent_not_known_when_neither_is_known_and_appears_f
             (406, 9407),
             &args,
             (405, 9405),
-            Some((999, 9000)),
+            Some((999_999, 9000)),
         ),
     ]);
     env.append(&lines);
@@ -530,7 +595,7 @@ fn a_match_keeps_the_responsible_program_in_the_record_and_finding_evidence_and_
             (403, 9405),
             &["dd", "if=/dev/zero", "bs=1", "count=1"],
             (401, 9401),
-            Some((999, 9000)),
+            Some((999_999, 9000)),
         ),
     ]);
     env.append(&lines);
@@ -659,7 +724,7 @@ fn replay_over_log_reports_not_judged_starts_and_names_their_rules_when_nothing_
             (402, 9403),
             &["mktemp", "/tmp/example"],
             (401, 9401),
-            Some((999, 9000)),
+            Some((999_999, 9000)),
         ),
     ]);
     env.append(&lines);
