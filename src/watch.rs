@@ -914,10 +914,10 @@ impl Watcher<'_> {
     /// The roots and folder filter table now, from the table of places and the checkouts the
     /// store holds, and each place that cannot be watched with why.
     fn derive(&mut self) -> Result<Derived, Box<dyn Error>> {
-        let (machine, found) = holds(self.args)?;
+        let (machine, found) = holds_raw(self.args)?;
         let homes = watched::homes(&self.args.home);
         let homes = [homes[0].as_path(), homes[1].as_path()];
-        Ok(roots::derive(
+        Ok(roots::derive_unguarded(
             &self.args.home,
             &self.args.system_root,
             &machine,
@@ -1714,14 +1714,35 @@ fn read_held(
     })))
 }
 
-/// This machine's id and the checkouts the store holds on it.
-fn holds(args: &WatchArgs) -> Result<(String, Vec<checkouts::Checkout>), Box<dyn Error>> {
+/// This machine's id and the checkouts the store holds on it, before checking whether any path
+/// leads into a guarded folder (`roots::derive_unguarded` checks each checkout once as it walks).
+fn holds_raw(args: &WatchArgs) -> Result<(String, Vec<checkouts::Checkout>), Box<dyn Error>> {
     if !store::exists(&args.store)? {
         return Ok((this_machine(None)?, Vec::new()));
     }
     let conn = store::open_read_only(&args.store)?;
     let machine = this_machine(Some(&conn))?;
-    let found = held_checkouts(&conn, &machine, &args.home)?;
+    let found = held_checkouts_raw(&conn, &machine, &args.home)?;
+    Ok((machine, found))
+}
+
+/// This machine's id and the checkouts the store holds on it.
+fn holds(args: &WatchArgs) -> Result<(String, Vec<checkouts::Checkout>), Box<dyn Error>> {
+    let (machine, raw) = holds_raw(args)?;
+    let homes = watched::homes(&args.home);
+    let homes = [homes[0].as_path(), homes[1].as_path()];
+    // A watcher started by the app never looks into a folder macOS asks permission for,
+    // whatever name leads there: a checkout may have been moved there and linked back
+    // since the run that found it. What is held about it is kept as it was.
+    let found = raw
+        .into_iter()
+        .filter(|c| {
+            !matches!(
+                crate::guarded::real(&c.path, &homes),
+                crate::guarded::Real::Guarded(_)
+            )
+        })
+        .collect();
     Ok((machine, found))
 }
 
@@ -1762,7 +1783,7 @@ fn this_machine(conn: Option<&Connection>) -> rusqlite::Result<String> {
 
 /// The checkouts the store holds live on this machine, with their paths: relative to the home
 /// folder unless the id gives a full path.
-fn held_checkouts(
+fn held_checkouts_raw(
     conn: &Connection,
     machine: &str,
     home: &Path,
@@ -1777,8 +1798,6 @@ fn held_checkouts(
     let ids: Vec<String> = stmt
         .query_map([&prefix], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let homes = watched::homes(home);
-    let homes = [homes[0].as_path(), homes[1].as_path()];
     Ok(ids
         .into_iter()
         .map(|id| {
@@ -1789,15 +1808,6 @@ fn held_checkouts(
                 home.join(&rel)
             };
             checkouts::Checkout { rel, path }
-        })
-        // A watcher started by the app never looks into a folder macOS asks permission for,
-        // whatever name leads there: a checkout may have been moved there and linked back
-        // since the run that found it. What is held about it is kept as it was.
-        .filter(|c| {
-            !matches!(
-                crate::guarded::real(&c.path, &homes),
-                crate::guarded::Real::Guarded(_)
-            )
         })
         .collect())
 }

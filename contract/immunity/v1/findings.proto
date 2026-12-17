@@ -71,7 +71,7 @@ message ListedFinding {
   int64 last_seen_at = 6;
   // The person's answer, absent when it has none. A finding whose answer was taken back has none.
   Answer answer = 7;
-  // What the response layer said about it, counted: for a finding of the core, the verdicts that
+  // What the responder said about it, counted: for a finding of the core, the verdicts that
   // name it and its `verdict.suspicious` finding when one stands; for a `verdict.suspicious`
   // finding, the verdicts of this occurrence, with the one that raised it. Absent when there are
   // none.
@@ -288,7 +288,7 @@ message Evidence {
     VulnerablePackage vulnerable_package = 5;
     // `sigma:<id>` and `elastic:<rule_id>`: events a published rule matched.
     PublishedRuleMatched published_rule_matched = 6;
-    // `verdict.suspicious`: what the response layer judged suspicious. Its verdicts are in
+    // `verdict.suspicious`: what the responder judged suspicious. Its verdicts are in
     // `Finding.verdicts`.
     VerdictGiven verdict_given = 7;
   }

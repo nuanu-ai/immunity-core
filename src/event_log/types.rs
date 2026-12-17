@@ -70,7 +70,7 @@ pub struct ProcessStart {
 /// | `event.exec.target.group_id` | `process_group` |
 ///
 /// The users and groups, the process group and the signer of the process before the `exec` are
-/// handed to the response layer and given to no rule. The responsible process's program, when the
+/// handed to the responder and given to no rule. The responsible process's program, when the
 /// memory of processes finds it, is given to Elastic's rules as a stand-in for
 /// `process.Ext.effective_parent` (`ECS_FIELDS`).
 ///
@@ -145,7 +145,7 @@ pub struct Users {
 /// `process.audit_token` and `process.start_time` (`instigator`), and its signing id,
 /// `process.signing_id` (`signing_id`), which Elastic's rules read as
 /// `process.code_signature.signing_id`. The rest of its signer, its team id, whether it is a
-/// platform binary and its code-signing flags, is handed to the response layer and given to no
+/// platform binary and its code-signing flags, is handed to the responder and given to no
 /// rule.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileEvent {

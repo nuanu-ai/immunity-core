@@ -1,0 +1,62 @@
+# ./check on the project's own Mac, for the times GitHub has no macOS runner to give.
+#
+# check.yml calls this file at main. The runner group that holds the Mac admits this file at
+# refs/heads/main and no other, so the steps that run there are the ones main has, whatever a
+# pull request did to its own copy of the workflows. What the steps run, ./check, is the pull
+# request's.
+#
+# Code from outside never runs on the Mac. A pull request runs its own copy of check.yml, so
+# a fork can call this file whatever check.yml on main says; the job below therefore decides
+# for itself, and takes a push to main and a pull request whose branch is in this repository,
+# nothing else. So what the Mac runs was pushed by someone who may write here.
+#
+# The Mac keeps its disk between jobs. What this file does about it: the checkout cleans the
+# work folder, ignored files and the target folder with them, and cargo's home is the job's
+# temporary folder, which the runner empties, so no job builds on what another compiled or
+# downloaded. No cache is restored or saved. The account's rustup and its toolchains stay:
+# rustup installs the one rust-toolchain.toml names when the account does not have it. The
+# rest of the account and of the machine is not cleaned, which is why only those who may
+# write here reach it.
+#
+# The Mac runs one job at a time, so ./check runs whole in one job.
+name: check on the Mac
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  whole:
+    name: ./check
+    if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: mac-runner
+      labels: mac-runner
+    timeout-minutes: 45
+    env:
+      # The C compiler and linker that cargo uses, and that build the bundled SQLite.
+      DEVELOPER_DIR: /Library/Developer/CommandLineTools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tools
+        run: |
+          # Cargo's downloads go to the job's own folder; rustup and its toolchains are the
+          # account's.
+          export CARGO_HOME="$RUNNER_TEMP/cargo"
+          echo "CARGO_HOME=$CARGO_HOME" >>"$GITHUB_ENV"
+          PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+          sw_vers
+          xcode-select -p
+          rustup toolchain install
+          rustc --version
+          cargo clippy --version
+          cargo fmt --version
+
+      - name: ./check
+        run: ./check

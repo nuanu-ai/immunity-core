@@ -65,7 +65,7 @@ fn a_row_prints_names_and_what_a_source_said_as_text_cut_and_its_command_escaped
 fn every_finding_is_in_one_row_whatever_its_state_or_rule_and_what_the_cut_leaves_out_is_counted_in_findings()
  {
     // No finding is folded out of sight: one in a state this build does not know is open,
-    // and the response layer's finding about its own finding is a row of its own. What the
+    // and the responder's finding about its own finding is a row of its own. What the
     // cut leaves out is told in findings as the tabs count them, a pair two.
     let listed = |id: &str, rule: &str, about: &str, state: i32| v1::ListedFinding {
         finding: Some(v1::FindingRef {
@@ -130,8 +130,8 @@ fn every_finding_is_in_one_row_whatever_its_state_or_rule_and_what_the_cut_leave
 }
 
 #[test]
-fn a_row_with_an_open_finding_of_the_response_layer_in_it_never_says_answered() {
-    // The person answered the core's finding; the response layer's own finding about it came
+fn a_row_with_an_open_finding_of_the_responder_in_it_never_says_answered() {
+    // The person answered the core's finding; the responder's own finding about it came
     // later and is open. The row needs a look, so it shows no answer.
     let listed = |id: &str, rule: &str, state: v1::FindingState| v1::ListedFinding {
         finding: Some(v1::FindingRef {
@@ -691,7 +691,7 @@ fn the_lines_of_a_row_of_several_are_in_the_order_of_where_each_finding_is() {
 #[test]
 fn findings_of_another_rule_thing_release_level_state_or_answer_are_never_drawn_in_one_row() {
     // Beside two findings that share every part of the key, each of the others differs from
-    // them in one part alone, and so is a row of its own; one with the response layer's word
+    // them in one part alone, and so is a row of its own; one with the responder's word
     // is never joined either.
     let base = || package("a", "dev/one");
     let mut twin = package("b", "dev/two");
