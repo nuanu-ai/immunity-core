@@ -16,8 +16,9 @@
 //! property list and the copy, never a core run where it is, asks the event collector's recording
 //! switch to stop recording without a password, and keeps the store and the event log. It takes no
 //! path from the property list, which any program of the account can write, and tells nobody to
-//! remove a file. After the job is loaded, `on` asks the recording switch to resume recording (if
-//! `off` stopped it, leaving a person's pause untouched), waits a few seconds for a watcher to
+//! remove a file. Before it loads the job, `on` asks the recording switch to resume recording (if
+//! `off` stopped it, leaving a person's pause untouched), so the watcher's first reading finds the
+//! collector's launch daemons back in their folder and never takes them for removed. It then waits a few seconds for a watcher to
 //! watch the store live, and says whether one did.
 //!
 //! The home folder is the account's own, from the user database, and never `$HOME`: the job
@@ -1299,11 +1300,39 @@ fn on_with(
             ));
         }
     }
+    // Asked before the watcher starts: `off` moved the recording jobs' property lists out of the
+    // folder of launch daemons, and a watcher that read it first would raise their removal.
+    let recording = ask_switch(switch, Verb::On);
+    // What a failure from here says of the recording.
+    let said = match recording {
+        v1::Recording::Started => "Recording was started",
+        v1::Recording::NotKnown | v1::Recording::Failed => {
+            "What became of the recording is not known"
+        }
+        _ => "Recording was not changed",
+    };
+    // No watcher will read the log, so a recording this call started is stopped again.
+    let not_loaded = |what: &str, detail: String| {
+        let said = match recording {
+            v1::Recording::Started => match ask_switch(switch, Verb::Off) {
+                v1::Recording::Stopped => "Recording was started and stopped again",
+                _ => "Recording was started and could not be seen to stop",
+            },
+            _ => said,
+        };
+        let what = format!(
+            "{what}. The store was kept. The core and its property list are in place. {said}. Run immunity on again to recover"
+        );
+        failed("not_loaded", what, detail)
+    };
     let plist = places.plist.to_string_lossy().into_owned();
     let bootstrap_no_answer = match launchctl.call(&["bootstrap", &places.domain, &plist]) {
         LaunchctlOutcome::Succeeded => None,
         LaunchctlOutcome::Refused(said) => {
-            return Err(after("not_loaded", "load the core job", said));
+            return Err(not_loaded(
+                "could not load the core job; the core job may be stopped",
+                said,
+            ));
         }
         LaunchctlOutcome::NoAnswer(said) => Some(said),
     };
@@ -1311,27 +1340,30 @@ fn on_with(
         JobState::Loaded => {}
         JobState::NotLoaded(said) => {
             return Err(match bootstrap_no_answer {
-                Some(boot_said) => failed(
-                    "not_loaded",
-                    "launchd did not answer the load request, and the core job is not loaded. The store was kept. The core and its property list are in place. Recording was not changed. Run immunity on again to recover",
+                Some(boot_said) => not_loaded(
+                    "launchd did not answer the load request, and the core job is not loaded",
                     boot_said,
                 ),
-                None => after("not_loaded", "find the core job loaded", said),
+                None => not_loaded(
+                    "could not find the core job loaded; the core job may be stopped",
+                    said,
+                ),
             });
         }
-        JobState::Unknown(said) => {
+        JobState::Unknown(print_said) => {
             let detail = match bootstrap_no_answer {
-                Some(boot_said) => format!("bootstrap: {boot_said}; print: {said}"),
-                None => said,
+                Some(boot_said) => format!("bootstrap: {boot_said}; print: {print_said}"),
+                None => print_said,
             };
             return Err(failed(
                 "launchd_no_answer",
-                "launchd did not say, when asked, whether the core job loaded, so the core job may be loaded. The store was kept. The core and its property list are in place. Recording was not changed. Run immunity on again to recover",
+                format!(
+                    "launchd did not say, when asked, whether the core job loaded, so the core job may be loaded. The store was kept. The core and its property list are in place. {said}. Run immunity on again to recover"
+                ),
                 detail,
             ));
         }
     }
-    let recording = ask_switch(switch, Verb::On);
     let seen = watcher_after_load(&places.store);
     Ok(answer(
         &places,
