@@ -202,6 +202,14 @@ fn load_parent_args(root: &Path, s: &mut ProcessStart) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The program of the process macOS holds responsible for `s`: `found`, from its own start in the
+/// log, else what macOS says runs now under that pid and pid version. An app open since before the
+/// collector started, or longer than the log is kept, has no start there.
+fn responsible(s: &ProcessStart, found: Option<Arc<str>>) -> Option<Arc<str>> {
+    let token = &s.who.responsible;
+    found.or_else(|| crate::processes::program_of(token.pid?, token.pid_version?).map(Arc::from))
+}
+
 /// The state of the sequences as a reading moves it over lines it does not evaluate: those
 /// between where the memory of processes stands and a reader's place (`parents::Table::place`).
 /// Every line is taken in as a reading takes it in (`sequences::State::begin`); the steps of a line
@@ -292,7 +300,7 @@ impl<'a> Walk<'a> {
             Ok(Line::Exec { seq, mut start, .. }) => {
                 let resolved = table.start(offset, bytes, seq, &start);
                 start.parent_seen = Some(Box::new(resolved.parent));
-                start.responsible_program = resolved.responsible;
+                start.responsible_program = responsible(&start, resolved.responsible);
                 let root = self.root;
                 let steps = rules
                     .judge_steps_start(&mut start, |s| load_parent_args(root, s))?
@@ -344,7 +352,7 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
             let resolved = into.parents.start(begins, bytes, seq, &start);
             into.batch.parents.count(resolved.parent.found);
             start.parent_seen = Some(Box::new(resolved.parent));
-            start.responsible_program = resolved.responsible;
+            start.responsible_program = responsible(&start, resolved.responsible);
             let root = into.root;
             let judged = into
                 .rules

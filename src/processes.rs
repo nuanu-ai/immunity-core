@@ -1211,6 +1211,26 @@ fn path(pid: i32) -> Option<String> {
     (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
 }
 
+unsafe extern "C" {
+    /// `int proc_pidpath_audittoken(audit_token_t *audittoken, void *buffer, uint32_t buffersize)`
+    /// (`libproc.h:103`, macOS 11.0). `audit_token_t` is eight 32-bit words, its pid the sixth and
+    /// its pid version the eighth.
+    fn proc_pidpath_audittoken(token: *mut [u32; 8], buffer: *mut c_void, size: u32) -> c_int;
+}
+
+/// The program a process runs now, when it is still the image `pid` and `version` name together:
+/// the kernel compares both, so a pid given to another process, or an `exec` since, gives `None`.
+pub(crate) fn program_of(pid: i64, version: i64) -> Option<String> {
+    let mut token = [0u32; 8];
+    token[5] = pid.try_into().ok()?;
+    token[7] = version.try_into().ok()?;
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the token is eight words and the buffer is valid for its length.
+    let n =
+        unsafe { proc_pidpath_audittoken(&mut token, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+}
+
 /// The folder a process runs in, `pvi_cdir` of `PROC_PIDVNODEPATHINFO`; `None` when it cannot be
 /// read or the kernel gives no path.
 fn working_directory(pid: i32) -> Option<String> {
