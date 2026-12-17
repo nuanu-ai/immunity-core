@@ -8,7 +8,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## 0.4.8 (2026-12-16)
 
-`main` at `f3ce9009`. Contract 1.64.2, store format 14.
+`main` at `07d74bc`. Contract 1.64.2, store format 14.
 
 ### Added
 
@@ -27,6 +27,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
+- A program start names the app macOS holds responsible for it (`ProgramStart.responsible_program_text`) also when that app was open before the event collector last started, as after an update or `immunity off` and `immunity on`. Before, the name was looked for only among the starts in the log, so for such an app it was absent, and rules that read Elastic's effective parent did not judge what it ran. macOS is asked for the program of exactly that process; an app that has quit by then still has no name.
 - An install or update of the event collector whose recording switch launchd did not load leaves no property list of the switch. Before, the files on disk were those of a whole collector while `immunity off` could not stop the recording, and a program that compares the installed files with its own saw nothing to finish. Now it is a collector without a switch, which `immunity off` says, and running the install again completes it.
 - The text of `immunity on` says the collector was started, or already was, and that `immunity status` says whether it records, where it said recording was on. The collector's switch knows only that launchd holds its jobs: before `eslogger` is given Full Disk Access they are loaded and nothing is recorded. The JSON is unchanged.
 - `scripts/event-level/install` now stops `ai.nuanu.immunity.core.event-filter` before `ai.nuanu.immunity.core.eslogger`, sharing one implementation (`recording.sh`) and one lock (`run/switch.lock`) with `uninstall` and the recording switch, and `tidy-job.sh` skips its orphan check when that lock is held. `install` takes the lock before it reads the cap it keeps, and `install` and `uninstall` wait for it as long as a switch request can hold it. A job is taken as stopped only when `launchctl print` answers that it has no such service (status 113), and as loaded only when it answers that it has it; any other answer fails the step, and `install` says the collector is stopped only after both recording jobs are confirmed gone.

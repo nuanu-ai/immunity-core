@@ -154,7 +154,7 @@ A segment is one filter run with unbroken `exec` numbering; a filter restart, no
 
 The memory of processes lives only in the reader's memory: no command lines, and nothing of it in the store. When an old log file is deleted, a parent can become less detailed or `not_found`. It never becomes a different process.
 
-The same table resolves `responsible_audit_token` within the segment as a stand-in for Elastic's `process.Ext.effective_parent`, used only where a wrong value cannot silence a rule ([When a parent is not known](#when-a-parent-is-not-known)). Schema definitions are in `contract/immunity/v1/event.proto` (`ParentSeen`, `ParentFound`, `ParentCause`) and `contract/immunity/v1/matches.proto` (`parents_seen`).
+The same table resolves `responsible_audit_token` within the segment, and macOS names the program when the table does not hold it, as for an app open since before the collector started: `proc_pidpath_audittoken` answers only while that pid still has that pid version. It is a stand-in for Elastic's `process.Ext.effective_parent`, used only where a wrong value cannot silence a rule ([When a parent is not known](#when-a-parent-is-not-known)). Schema definitions are in `contract/immunity/v1/event.proto` (`ParentSeen`, `ParentFound`, `ParentCause`) and `contract/immunity/v1/matches.proto` (`parents_seen`).
 
 ### Ancestors of a detached process
 
