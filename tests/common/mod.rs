@@ -141,6 +141,22 @@ pub fn open_store(store: &Path) -> rusqlite::Connection {
     conn
 }
 
+/// Require the latest run to have finished and written its report. An older report must not stand in
+/// for a missing one. What the command printed is available on its stdout.
+pub fn journal_report(store: &Path) -> String {
+    open_store(store)
+        .query_row(
+            "SELECT report.text FROM journal AS report
+             JOIN journal AS done ON done.run_id = report.run_id AND done.entry = 'run_finished'
+             WHERE report.entry = 'report' AND report.run_id = (
+                 SELECT run_id FROM journal WHERE entry = 'run_started' ORDER BY seq DESC LIMIT 1
+             )",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the finished run must have a report")
+}
+
 /// The bytes of a store once its writer has finished, including commits still in its `-wal`.
 /// Refuse a snapshot if the log cannot be checkpointed. Closing the checkpoint connection
 /// lets SQLite remove the sidecars when no other connection holds them. With no WAL file,

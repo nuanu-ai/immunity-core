@@ -60,7 +60,7 @@ impl Estate {
         cmd
     }
 
-    /// `immunity run` on this estate alone, with PATH as given, returning the report line.
+    /// `immunity run` on this estate alone, with PATH as given, returning stdout.
     fn run_with_path(&self, path: &str) -> String {
         let empty = self.0.join("empty");
         let out = self
@@ -88,15 +88,7 @@ impl Estate {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        // The run's line, as the journal keeps it; what a person reads after a run is told from
-        // the status (`after_run.rs`).
-        self.db()
-            .query_row(
-                "SELECT text FROM journal WHERE entry = 'report' ORDER BY seq DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap()
+        String::from_utf8(out.stdout).unwrap()
     }
 
     fn run(&self) -> String {
@@ -331,7 +323,8 @@ fn code_appended_inside_a_signed_bundle_at_the_same_version_is_one_changed_event
         &e.app().join("Contents/Resources/app/main.js"),
         "steal();\n",
     );
-    let line = e.run();
+    e.run();
+    let line = common::journal_report(&e.store());
     let events = of(&e.events(), BUNDLE);
     let seal: Vec<_> = events.iter().filter(|(_, p)| p == "has_seal").collect();
     assert_eq!(seal, [&pair("changed", "has_seal")]);
@@ -395,7 +388,8 @@ fn a_new_version_with_a_valid_seal_is_an_update_not_a_change_in_place() {
     std::fs::write(e.app().join("Contents/Info.plist"), plist("2.0")).unwrap();
     append(&e.app().join("Contents/Resources/app/main.js"), "more();\n");
     sign(&e.app());
-    let line = e.run();
+    e.run();
+    let line = common::journal_report(&e.store());
     let events = of(&e.events(), BUNDLE);
     assert!(
         events.contains(&pair("changed", "has_version")),
@@ -566,7 +560,8 @@ fn the_first_reading_is_the_baseline_and_a_second_on_unchanged_inputs_reports_no
     let plain = "component:machine:mac/macos-app/org.example.plain";
     put(&modules.join(".bin/tool"), "#!/bin/sh\n");
     package(&modules.join("@scope/kit"), "2.0.0");
-    let first = e.run();
+    e.run();
+    let first = common::journal_report(&e.store());
     assert!(
         first.contains("Installed software: 2 application bundles, 1 Homebrew keg, 2 global npm packages, first reading, kept as the baseline; 1 bundle does not verify, 1 of them since the first reading."),
         "{first}"
@@ -593,7 +588,8 @@ fn the_first_reading_is_the_baseline_and_a_second_on_unchanged_inputs_reports_no
         line.contains(BUNDLE) && line.contains("has_seal=verifies"),
         "{line}"
     );
-    let second = e.run();
+    e.run();
+    let second = common::journal_report(&e.store());
     assert!(
         second.contains("Since last run: no changes.")
             && second.contains("0 changed while the version stayed, since the last reading"),
@@ -633,10 +629,11 @@ fn a_bundle_or_folder_that_cannot_be_read_retracts_nothing() {
         e.keg().join("lib/inner"),
         e.package().parent().unwrap().to_path_buf(),
     ];
-    let line = {
+    {
         let _locks: Vec<_> = shut.iter().map(|d| common::Mode::set(d, 0o000)).collect();
-        e.run()
-    };
+        e.run();
+    }
+    let line = common::journal_report(&e.store());
     assert!(
         line.contains("not read in full: application bundles in /Applications and ~/Applications (partial), Homebrew kegs (partial), global npm packages (nothing read)"),
         "{line}"
@@ -668,7 +665,8 @@ fn a_mac_without_any_of_these_places_is_read_in_full_and_is_not_a_failure() {
     // is not counted among the readers that had input.
     let e = Estate::new("empty");
     let readers = |line: &str| line.split(' ').next().unwrap().parse::<u32>().unwrap();
-    let empty = e.run();
+    e.run();
+    let empty = common::journal_report(&e.store());
     let readings = e.status()["readings"].clone();
     for r in readings.as_array().unwrap() {
         assert_eq!(r["completeness"], "full");
@@ -685,7 +683,8 @@ fn a_mac_without_any_of_these_places_is_read_in_full_and_is_not_a_failure() {
     }
     assert!(!empty.contains("not read in full"), "{empty}");
     bundle(&e.app(), "1.0");
-    let one = e.run();
+    e.run();
+    let one = common::journal_report(&e.store());
     assert_eq!(readers(&one), readers(&empty) + 1, "{empty}\n{one}");
 }
 
@@ -700,7 +699,8 @@ fn two_things_under_one_name_keep_the_first_and_the_reading_says_it_is_not_full(
     package(&e.package(), "1.0.0");
     let local = e.system().join("usr/local/lib/node_modules/tool");
     package(&local, "1.0.0");
-    let line = e.run();
+    e.run();
+    let line = common::journal_report(&e.store());
     assert_eq!(
         e.live(BUNDLE, "installed_at"),
         ["/Applications/Suite/Copy.app"]
@@ -851,7 +851,8 @@ fn a_store_kept_before_this_reader_existed_takes_its_first_reading_as_the_baseli
     .unwrap();
     drop(db);
     bundle(&e.app(), "1.0");
-    let line = e.run();
+    e.run();
+    let line = common::journal_report(&e.store());
     assert!(line.contains("Since last run: no changes."), "{line}");
     assert!(
         line.contains("first reading, kept as the baseline"),
@@ -900,7 +901,8 @@ fn code_an_application_keeps_outside_its_bundle_changed_while_its_version_stayed
     );
     // A folder no application read here is named after is never opened.
     put(&module(&e, "Unrelated"), "start();\n");
-    let first = e.run();
+    e.run();
+    let first = common::journal_report(&e.store());
     let folder = "file:machine:mac/Library/Application Support/TINY";
     assert_eq!(e.live(folder, "has_version"), ["1.0 (7)"]);
     assert!(

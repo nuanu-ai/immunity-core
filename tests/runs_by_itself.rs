@@ -109,8 +109,7 @@ impl Estate {
         self.go(None, &self.0.join("empty"))
     }
 
-    /// A run, and its line as the journal keeps it. What a person reads after a run is told from
-    /// the status (`after_run.rs`).
+    /// A run and what it printed.
     fn go(&self, root: Option<&Path>, sessions: &Path) -> String {
         let out = self.command(root, sessions).output().unwrap();
         assert!(
@@ -118,8 +117,7 @@ impl Estate {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        self.rows("SELECT text FROM journal WHERE entry = 'report' ORDER BY seq DESC LIMIT 1")
-            .concat()
+        String::from_utf8(out.stdout).unwrap()
     }
 
     /// The command of a run, not started.
@@ -2183,6 +2181,7 @@ fn the_text_of_a_script_or_a_command_is_never_kept_printed_or_returned() {
     agent(&shop, HOOK);
     put(&shop.join(".mcp.json"), SERVER);
     let mut said = e.run();
+    said.push_str(&common::journal_report(&e.store()));
     said.push_str(&e.status().to_string());
     said.push_str(&format!("{:?}", e.findings(true)));
     assert_eq!(e.rules().len(), 4, "{said}");
@@ -2427,7 +2426,8 @@ fn a_first_run_pointed_at_one_folder_is_silent_there_tells_projects_elsewhere_on
         &blog,
         "\"postinstall\": \"node setup.js\", \"preinstall\": \"node x.js\"",
     );
-    let report = e.run();
+    e.run();
+    let report = common::journal_report(&e.store());
     assert_eq!(
         e.found(),
         [
@@ -2524,7 +2524,8 @@ fn a_watched_place_that_could_not_be_read_on_the_first_day_is_said_and_told_once
     );
     {
         let _locked = locked(agents.clone());
-        let report = e.run();
+        e.run();
+        let report = common::journal_report(&e.store());
         assert!(
             e.coverage(AUTOSTART_KIND)
                 .starts_with("partial|could not be read: Library/LaunchAgents ("),
@@ -2581,7 +2582,8 @@ fn a_reading_that_read_nothing_is_still_the_baseline_of_the_places_it_found_empt
         &system.join("com.invented.other.plist"),
         "<plist><dict/></plist>\n",
     );
-    let report = e.run();
+    e.run();
+    let report = common::journal_report(&e.store());
     assert_eq!(
         e.found(),
         [
@@ -3388,7 +3390,8 @@ fn an_autorun_row_s_kind_not_read_in_full_is_named_in_the_run_line_and_in_the_wa
     let rc = e.home().join(".huskyrc");
     put(&rc, "export NVM_DIR=\"$HOME/.nvm\"\n");
     std::fs::set_permissions(&rc, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let line = e.full();
+    e.full();
+    let line = common::journal_report(&e.store());
     let status = e.status();
     std::fs::set_permissions(&rc, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(line.contains(&format!("{HUSKY_HOME_KIND} (")), "{line}");
@@ -5757,14 +5760,17 @@ fn a_match_whose_file_no_project_holds_any_more_is_set_aside_not_removed_and_com
     e.list(r#"[{"kind": "domain-name:value", "value": "a.sample.invalid"}]"#);
     let set_aside = "Set aside and not counted as removed: 1 match of the indicator list whose \
                      file no project this run looked into holds.";
-    assert!(e.full().contains(set_aside));
+    e.full();
+    assert!(common::journal_report(&e.store()).contains(set_aside));
     assert!(indicator_matches(&e).is_empty());
     assert_eq!(e.coverage(MATCH_KIND), "full|");
     e.checkout("dev/vendor/lib");
-    assert!(!e.run_in(&vendor).contains("Set aside"));
+    e.run_in(&vendor);
+    assert!(!common::journal_report(&e.store()).contains("Set aside"));
     assert_eq!(indicator_matches(&e), [matched(lib, "a.sample.invalid")]);
     std::fs::remove_dir_all(e.home().join("dev/vendor/lib/.git")).unwrap();
-    assert!(e.run_in(&vendor).contains(set_aside));
+    e.run_in(&vendor);
+    assert!(common::journal_report(&e.store()).contains(set_aside));
     let said = |file: &str| {
         e.rows(&format!(
             "SELECT entry, coalesce(new_value, old_value) FROM journal
@@ -6371,7 +6377,8 @@ fn what_is_removed_from_a_place_read_in_full_is_gone_while_another_place_of_its_
     }
     std::fs::remove_file(system.join("com.invented.helper.plist")).unwrap();
     package(&shop, "\"test\": \"jest\"");
-    let report = e.run();
+    e.run();
+    let report = common::journal_report(&e.store());
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&blog_file, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -6814,18 +6821,20 @@ fn each_check_with_first_readings_raises_its_own_item_whatever_was_answered_abou
     );
     let evil = e.checkout(".cache/evil");
     put(&evil.join(".git/hooks/post-merge"), "#!/bin/sh\n");
-    let printed = e.run_in(&e.home().join(".cache"));
+    e.run_in(&e.home().join(".cache"));
+    let report = common::journal_report(&e.store());
     assert_eq!(e.found(), [pair(FIRST_READ, "mac")]);
     assert_eq!(e.told(), ["checkout:machine:mac/.cache/evil (1)"]);
-    assert!(printed.contains("1 new in this run"), "{printed}");
+    assert!(report.contains("1 new in this run"), "{report}");
     // While that one is open, the next check's first readings are an item of their own.
     let other = e.checkout(".config/other");
     put(&other.join(".git/hooks/pre-push"), "#!/bin/sh\n");
     // In a later second than the check before, so that the two items are listed in the order
     // they came: the store keeps whole seconds, and a quick build runs both in one.
     common::step_back(&e.store(), 10);
-    let printed = e.run_in(&e.home().join(".config"));
-    assert!(printed.contains("1 new in this run"), "{printed}");
+    e.run_in(&e.home().join(".config"));
+    let report = common::journal_report(&e.store());
+    assert!(report.contains("1 new in this run"), "{report}");
     assert_eq!(
         e.told(),
         [
@@ -7827,12 +7836,14 @@ fn what_an_earlier_build_read_and_no_row_names_now_is_retired_never_counted_or_t
         .unwrap()
     };
     let before = watched(&e);
-    let said = e.run();
+    e.run();
+    let said = common::journal_report(&e.store());
     // Nothing is closed silently: the run's line says it once, with how many.
     let note = "No longer read by this version: what no row of its table of autorun points \
                 names, 4 facts set aside and not counted as removed.";
     assert!(said.contains(note), "{said}");
-    assert!(!e.run().contains("No longer read by this version"));
+    e.run();
+    assert!(!common::journal_report(&e.store()).contains("No longer read by this version"));
     assert_eq!(
         e.rows(
             "SELECT subject, predicate FROM journal WHERE entry = 'retired'

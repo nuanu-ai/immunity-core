@@ -188,21 +188,6 @@ impl Dir {
 
     /// A full run that reads nothing real but the event level under the temporary root.
     fn run(&self) -> String {
-        self.run_text();
-        // The run's line, as the journal keeps it; what a person reads after a run is told from
-        // the status (`after_run.rs`).
-        rusqlite::Connection::open(self.store())
-            .unwrap()
-            .query_row(
-                "SELECT text FROM journal WHERE entry = 'report' ORDER BY seq DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap()
-    }
-
-    /// The same run, and what it says to a person, in a pipe.
-    fn run_text(&self) -> String {
         let out = self
             .check()
             .args(["--threats-input", "absent"])
@@ -4670,7 +4655,8 @@ fn since_check(l: &Value, names: &[&str]) -> Vec<i64> {
 #[test]
 fn not_installed_is_a_limit_the_owner_can_lift_and_never_a_failure_or_a_claim_of_seeing() {
     let dir = Dir::new("absent");
-    let line = dir.run();
+    dir.run();
+    let line = common::journal_report(&dir.store());
     let r = dir.status();
     let l = &r["event_level"];
     assert_eq!(l["state"], "not_installed", "{l:#}");
@@ -4710,7 +4696,7 @@ fn a_run_says_all_that_the_status_of_the_same_store_says_of_what_was_not_seen() 
                 .unwrap();
             dir.forget_awake();
         }
-        let ran = dir.run_text();
+        let ran = dir.run();
         let status = dir.immunity(&["status"]);
         if install {
             let report = dir.status();
@@ -4731,7 +4717,7 @@ fn a_run_says_all_that_the_status_of_the_same_store_says_of_what_was_not_seen() 
     // Not installed is a limit: the run's text leaves it out, as the status's does, and the
     // status's `--coverage` keeps it.
     let dir = Dir::new("same-as-status-absent");
-    let ran = dir.run_text();
+    let ran = dir.run();
     assert!(!ran.contains("Events on this Mac are not seen"), "{ran}");
     let whole = dir.immunity(&["status", "--coverage"]);
     assert!(
@@ -5540,7 +5526,8 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
     let h = "exec-20261004T00.jsonl";
     let copy = started(2, "/bin/zsh", "/bin/dd", &["dd", "if=a", "of=b"]);
     dir.append(h, &(started(1, "/bin/sh", "/bin/dd", &DD) + &copy));
-    let line = dir.run();
+    dir.run();
+    let line = common::journal_report(&dir.store());
     assert!(
         line.contains("1 thing needs a look, 1 new in this run."),
         "{line}"
@@ -6800,7 +6787,8 @@ fn a_file_a_high_rule_names_raises_one_finding_with_the_file_and_its_program_and
             Some("/private/tmp/x1.plist"),
         )),
     );
-    let line = dir.run();
+    dir.run();
+    let line = common::journal_report(&dir.store());
     assert!(
         line.contains("2 things need a look, 2 new in this run."),
         "{line}"
