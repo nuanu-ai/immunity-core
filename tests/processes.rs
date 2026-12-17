@@ -225,10 +225,12 @@ fn a_detached_interpreter_given_code_is_a_finding_once_two_samples_a_minute_apar
 fn an_interpreter_inside_a_folder_macos_asks_permission_for_is_not_looked_at_and_that_is_said() {
     // The watcher samples every 30 seconds. Looking up who signed an executable in Documents
     // would make macOS ask the owner, again and again; the sample names what it left alone.
-    // Keep HOME through macOS's `/var` symlink so `inside` and its canonical `real` path differ.
-    let path = std::env::temp_dir().join(common::unique("proc-guarded-exe"));
-    let dir = Dir(common::Scratch::at(path));
-    std::fs::create_dir_all(&*dir.0).unwrap();
+    // Give HOME an alias even when the runner's temporary directory is already canonical.
+    let scratch = common::Scratch::new("proc-guarded-exe");
+    let real_home = scratch.join("real-home");
+    std::fs::create_dir(&real_home).unwrap();
+    let dir = Dir(common::Scratch::at(scratch.join("home")));
+    std::os::unix::fs::symlink(&real_home, &*dir.0).unwrap();
     let inside = dir.0.join("Documents/bin/zsh");
     let outside = dir.0.join("tools/zsh");
     std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
@@ -258,6 +260,7 @@ fn an_interpreter_inside_a_folder_macos_asks_permission_for_is_not_looked_at_and
     // The kernel names an executable by its real path, which may not be the home folder's
     // name as HOME gives it.
     let real = std::fs::canonicalize(&inside).unwrap();
+    assert_ne!(inside, real);
     let mut table = table.to_vec();
     table.push(process(
         4402,
