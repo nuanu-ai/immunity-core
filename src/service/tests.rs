@@ -945,7 +945,7 @@ fn each_reply_word_of_the_recording_switch_reads_as_its_outcome_and_any_other_as
 }
 
 #[test]
-fn on_never_contacts_the_recording_switch_when_loading_the_watcher_fails() {
+fn a_recording_on_started_is_stopped_again_when_the_watcher_cannot_be_loaded() {
     use std::os::unix::net::UnixListener;
 
     let dir = crate::common::Scratch::new("service-on-fail-no-switch");
@@ -953,7 +953,15 @@ fn on_never_contacts_the_recording_switch_when_loading_the_watcher_fails() {
     let sock_dir = short_scratch();
     let sock = sock_dir.join("s");
     let listener = UnixListener::bind(&sock).unwrap();
-    listener.set_nonblocking(true).unwrap();
+    let switch = std::thread::spawn(move || {
+        [&b"started\n"[..], b"stopped\n"].map(|reply| {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut asked = [0u8; 1];
+            conn.read_exact(&mut asked).unwrap();
+            conn.write_all(reply).unwrap();
+            asked[0]
+        })
+    });
 
     let fail_boot = dir.join("launchctl-fail-boot");
     write_stand_in(
@@ -963,18 +971,15 @@ fn on_never_contacts_the_recording_switch_when_loading_the_watcher_fails() {
     let sw = Switch {
         root: sock_dir.0.clone(),
         socket: sock,
-        timeout: Duration::from_secs(1),
+        timeout: Duration::from_secs(60),
     };
     let err = refused(|| on_with(answering(&fail_boot), Some(&home), &sw, |_| false));
     assert_eq!(err.code, "not_loaded");
-    // Nothing is waiting at the switch's socket: no connection was made.
-    let waiting = listener.accept().map(|_| ()).map_err(|e| e.kind());
-    assert_eq!(waiting, Err(io::ErrorKind::WouldBlock));
+    assert_eq!(&switch.join().unwrap(), b"10");
 }
 
 #[test]
-fn off_stops_watcher_then_asks_recording_switch_then_records_journal_and_reports_recording_on_failure()
- {
+fn the_watcher_never_runs_while_the_recording_is_switched_and_off_then_records_and_reports_it() {
     use std::os::unix::net::UnixListener;
 
     let dir = crate::common::Scratch::new("service-off-order");
@@ -1013,14 +1018,26 @@ fn off_stops_watcher_then_asks_recording_switch_then_records_journal_and_reports
             .unwrap()
     };
 
-    let on = answer(b"started\n", Box::new(|asked| assert_eq!(asked, b"1")));
+    // The switch is asked before the watcher is loaded, so the watcher's first reading finds the
+    // collector's launch daemons where they were.
+    let loaded_marker = dir.join("loaded");
+    let on = {
+        let loaded_marker = loaded_marker.clone();
+        answer(
+            b"started\n",
+            Box::new(move |asked| {
+                assert_eq!(asked, b"1");
+                assert!(!loaded_marker.exists());
+            }),
+        )
+    };
     let on_msg = done(|| on_with(answering(&launchctl), Some(&home), &sw, |_| false));
     on.join().unwrap();
     assert_eq!(on_msg.recording, Some(v1::Recording::Started as i32));
+    assert!(loaded_marker.exists());
 
     // When the switch is asked, the watcher is unloaded and its property list removed, and
     // `turned_off` is not yet in the journal; it is once the switch answered.
-    let loaded_marker = dir.join("loaded");
     let plist_path = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
     let store_path = home
         .join(crate::store::STORE_FOLDER)
