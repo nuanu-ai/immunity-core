@@ -332,7 +332,7 @@ impl Mac {
             .unwrap()
     }
 
-    /// The ids of the response layer's findings, oldest first.
+    /// The ids of the responder's findings, oldest first.
     fn verdict_findings(&self) -> Vec<String> {
         let db = rusqlite::Connection::open(self.store()).unwrap();
         let mut stmt = db
@@ -527,7 +527,7 @@ fn sw_vers(seq: u64) -> String {
 // ---- The foundation: a verdict never writes into a finding the core raised. ----
 
 /// One step of a history: what the core does, the person does, or time does, on both twins; or
-/// a verdict, or the person's answer to the response layer's finding, on one twin only.
+/// a verdict, or the person's answer to the responder's finding, on one twin only.
 #[derive(Clone, Copy, Debug)]
 enum Step {
     Run,
@@ -544,7 +544,7 @@ enum Step {
     AboutFinding(bool, bool, bool),
     /// A verdict about the latest line of the log.
     AboutLine(bool, bool),
-    /// The person answers the latest finding of the response layer.
+    /// The person answers the latest finding of the responder.
     VerdictSeen,
     VerdictExpected,
 }
@@ -561,9 +561,9 @@ impl Step {
     }
 }
 
-/// What the core holds of its own findings, as every output a person or the response layer
+/// What the core holds of its own findings, as every output a person or the responder
 /// reads gives it: ids, states, occurrences, answers, evidence, counts, which run last saw each,
-/// urgency, order, what needs a look. The response layer's findings are left out, and the run
+/// urgency, order, what needs a look. The responder's findings are left out, and the run
 /// that last saw a finding is named by its place among the twin's runs.
 fn core(mac: &Mac) -> String {
     if !mac.store().exists() {
@@ -647,7 +647,7 @@ fn core(mac: &Mac) -> String {
         .replace(&mac.0.display().to_string(), "<mac>")
 }
 
-/// Plays `steps` on two Macs alike, sending verdicts and answering the response layer's
+/// Plays `steps` on two Macs alike, sending verdicts and answering the responder's
 /// findings on the second only, and compares what the core holds after every step.
 fn twins(name: &str, steps: &[Step]) {
     let (plain, judged) = (
@@ -915,7 +915,7 @@ fn a_suspicious_verdict_raises_one_finding_of_its_rule_and_thing_that_only_the_p
     let other = mac.send(&about_finding(&store, &malicious, "suspicious", "case-2"));
     assert_ne!(other["recorded"]["finding"]["id"], own.as_str());
     assert_eq!(mac.verdict_findings().len(), 2);
-    // A run that no longer finds the package leaves the response layer's finding open: only the
+    // A run that no longer finds the package leaves the responder's finding open: only the
     // person closes it. The core's finding of a malicious package stays too, its package gone.
     mac.package(false);
     mac.run();
@@ -960,7 +960,7 @@ fn a_suspicious_verdict_raises_one_finding_of_its_rule_and_thing_that_only_the_p
         mac.shown(&padding).unwrap()["verdicts"]["verdict_finding"]["id"],
         next_id
     );
-    // A verdict about the response layer's finding is about the same rule and thing: it goes to
+    // A verdict about the responder's finding is about the same rule and thing: it goes to
     // that finding.
     let on_own = mac.send(&about_finding(&store, next_id, "suspicious", "case-4"));
     assert_eq!(on_own["recorded"]["finding"]["id"], next_id);
@@ -1043,7 +1043,7 @@ fn every_command_for_an_agent_on_the_summary_has_one_fixed_hidden_copy_button_an
 }
 
 #[test]
-fn on_the_page_a_finding_and_the_response_layer_s_own_are_one_row_counted_as_two_and_a_verdict_never_takes_either_out_of_open()
+fn on_the_page_a_finding_and_the_responder_s_own_are_one_row_counted_as_two_and_a_verdict_never_takes_either_out_of_open()
  {
     let mac = Mac::new("page-pair");
     mac.append(&dd(1));
@@ -1060,7 +1060,7 @@ fn on_the_page_a_finding_and_the_response_layer_s_own_are_one_row_counted_as_two
     assert!(total >= 2);
     let page = mac.page();
     assert_eq!(said_and_drawn(&mac, &page).0[2], total as usize, "{page}");
-    // One row: the core's finding, with the response layer's inside it, each with its own
+    // One row: the core's finding, with the responder's inside it, each with its own
     // command for an agent.
     let row = |page: &str, id: &str| -> String {
         let at = page
@@ -1077,7 +1077,7 @@ fn on_the_page_a_finding_and_the_response_layer_s_own_are_one_row_counted_as_two
             && !both.contains("Your agent"),
         "{both}"
     );
-    // The person answers the core's finding through an agent: the response layer's stays open,
+    // The person answers the core's finding through an agent: the responder's stays open,
     // and so does the row, which is under Answered too.
     let seq = read(&mac);
     assert!(
@@ -1226,7 +1226,7 @@ fn said_and_drawn(mac: &Mac, page: &str) -> ([usize; 5], [usize; 5]) {
 
 #[test]
 fn on_every_state_the_band_and_each_tab_count_findings_as_the_status_does_a_pair_as_two() {
-    // A finding and the response layer's own finding about the same thing are one row, and the
+    // A finding and the responder's own finding about the same thing are one row, and the
     // band and the tabs count them as the status does, as two findings, in every state the
     // answers leave. It is never calm while a finding stands, and a verdict never takes a
     // finding out of Open.
@@ -1243,7 +1243,7 @@ fn on_every_state_the_band_and_each_tab_count_findings_as_the_status_does_a_pair
     assert!(before[2] >= 1, "{before:?}");
     let store = mac.store_id();
     let padding = mac.latest(PADDING).unwrap();
-    // Suspicious at levels that make the response layer's finding urgent.
+    // Suspicious at levels that make the responder's finding urgent.
     let mut verdict = about_finding(&store, &padding, "suspicious", "case-1");
     verdict["severity"] = json!("critical");
     verdict["confidence"] = json!("high");
@@ -1258,19 +1258,19 @@ fn on_every_state_the_band_and_each_tab_count_findings_as_the_status_does_a_pair
     assert_eq!(pair[2], before[2] + 1, "{pair:?} {before:?}");
     assert_eq!(pair[0], before[0] + 1, "{pair:?} {before:?}");
     assert!(mac.answer(&padding, &["seen"]).status.success());
-    // The core's finding answered, the response layer's open: the row stays in Open and is in
+    // The core's finding answered, the responder's open: the row stays in Open and is in
     // Answered too.
     let half = check("the core's finding answered");
     assert_eq!((half[2], half[3]), (pair[2] - 1, 1), "{half:?}");
     assert!(mac.answer(&own, &["seen"]).status.success());
     let both = check("both answered");
     assert_eq!((both[2], both[3]), (pair[2] - 2, 2), "{both:?}");
-    // The response layer judges the same finding suspicious again: its new finding, the next
+    // The responder judges the same finding suspicious again: its new finding, the next
     // occurrence of the one answered before, joins the core's row, which is open again. The
     // answer to the one before no longer hides a finding, so that one leaves the table.
     let again = mac.send(&about_finding(&store, &padding, "suspicious", "case-3"));
     let again = again["recorded"]["finding"]["id"].as_str().unwrap();
-    let more = check("a second finding of the response layer about the same thing");
+    let more = check("a second finding of the responder about the same thing");
     assert_eq!(
         (more[2], more[3], more[4]),
         (both[2] + 1, 1, both[4]),
@@ -1294,10 +1294,10 @@ fn on_every_state_the_band_and_each_tab_count_findings_as_the_status_does_a_pair
     assert_eq!(mac.status()["needs_a_look"]["urgent_total"], 2);
     let urgent = check("a pair, both urgent");
     assert_eq!(urgent[0], both[0] + 2, "{urgent:?}");
-    // The response layer's finding answered while the core's stays open: the row stays where
+    // The responder's finding answered while the core's stays open: the row stays where
     // it was, in Open and needing the person now, and is under Answered too.
     assert!(mac.answer(&own, &["seen"]).status.success());
-    let half = check("the core's finding open, the response layer's answered");
+    let half = check("the core's finding open, the responder's answered");
     assert_eq!(
         (half[0], half[2], half[3]),
         (urgent[0] - 1, urgent[2] - 1, urgent[3] + 1),
@@ -1313,7 +1313,7 @@ fn on_every_state_the_band_and_each_tab_count_findings_as_the_status_does_a_pair
 
 #[test]
 fn a_verdict_about_one_rule_is_never_folded_into_another_rule_s_finding_about_the_same_machine() {
-    // A published rule's finding is about the machine, as is the response layer's finding
+    // A published rule's finding is about the machine, as is the responder's finding
     // about a match of another rule. They are two things: the urgent one must not sit inside a
     // row about another program whose word is "Harmless", nor be counted away.
     let mac = Mac::new("page-two-rules");
@@ -1342,14 +1342,13 @@ fn a_verdict_about_one_rule_is_never_folded_into_another_rule_s_finding_about_th
     let rows = drawn_rows(&page);
     assert!(rows.contains(&vec![own.clone()]), "{rows:?}");
     assert!(rows.contains(&vec![padding.clone()]), "{rows:?}");
-    // The word is the response layer's, and the cell says so wherever its column has no
+    // The word is the responder's, and the cell says so wherever its column has no
     // header: on a phone and to a screen reader.
     assert!(
-        page.contains(
-            "<span class=\"fv\"><span class=\"src\">Response layer: </span>Harmless</span>"
-        ) && page.contains(
-            "<span class=\"fv\"><span class=\"src\">Response layer: </span>Suspicious</span>"
-        ),
+        page.contains("<span class=\"fv\"><span class=\"src\">Responder: </span>Harmless</span>")
+            && page.contains(
+                "<span class=\"fv\"><span class=\"src\">Responder: </span>Suspicious</span>"
+            ),
         "{page}"
     );
 }
@@ -1379,7 +1378,7 @@ fn insert_findings(mac: &Mac, rule: &str, tag: &str, n: usize) -> Vec<String> {
         .collect()
 }
 
-/// What needs a look as the status lists it, by source: the core's and the response layer's.
+/// What needs a look as the status lists it, by source: the core's and the responder's.
 fn by_source(r: &Value) -> (Vec<Value>, Vec<Value>) {
     looks(r)
         .as_array()
@@ -1391,7 +1390,7 @@ fn by_source(r: &Value) -> (Vec<Value>, Vec<Value>) {
 
 #[test]
 fn each_source_keeps_its_own_fifty_so_urgent_findings_of_one_never_push_out_the_other() {
-    // The core has more urgent findings than its fifty: the response layer's finding that is
+    // The core has more urgent findings than its fifty: the responder's finding that is
     // not urgent is listed all the same, beside the core's fifty urgent ones.
     let mac = Mac::new("cut-core");
     mac.package(true);
@@ -1418,8 +1417,8 @@ fn each_source_keeps_its_own_fifty_so_urgent_findings_of_one_never_push_out_the_
     );
     assert_eq!(r["needs_a_look"]["urgent_total"], 52);
 
-    // The response layer has more urgent findings than its fifty: the core's findings that are
-    // not urgent are listed all the same, fifty of them, beside the layer's fifty urgent ones.
+    // The responder has more urgent findings than its fifty: the core's findings that are
+    // not urgent are listed all the same, fifty of them, beside the responder's fifty urgent ones.
     let mac = Mac::new("cut-layer");
     mac.package(true);
     mac.run();
@@ -1515,7 +1514,7 @@ fn a_verdict_finding_keeps_the_event_it_is_about_and_a_match_s_raised_stays_what
         evidence["events"][0]["program_start"]["process"]["executable_text"],
         "/usr/bin/sw_vers"
     );
-    // The match stays below high, as the core left it; the response layer's finding is named.
+    // The match stays below high, as the core left it; the responder's finding is named.
     let m = mac.matches();
     let x = &m["matches"][0];
     assert_eq!(x["raised"], "below_high");
@@ -1526,7 +1525,7 @@ fn a_verdict_finding_keeps_the_event_it_is_about_and_a_match_s_raised_stays_what
 #[test]
 fn a_suspicious_verdict_about_a_match_of_a_rule_with_no_level_is_a_finding_the_person_is_shown() {
     // Elastic's behaviour rules state no level, so the core raises nothing on a match of one and
-    // hands it over. The response layer's judgement of it is then the only finding there is, and
+    // hands it over. The responder's judgement of it is then the only finding there is, and
     // it is listed and needs a look like any other.
     let mac = Mac::new("no-level");
     let at = mac.append(&start(
@@ -1570,7 +1569,7 @@ fn a_suspicious_verdict_about_a_match_of_a_rule_with_no_level_is_a_finding_the_p
 
 #[test]
 fn a_verdict_finding_about_a_rule_a_later_build_drops_stays_listed_and_can_be_opened() {
-    // The response layer's finding is the person's to close. A build that no longer ships the
+    // The responder's finding is the person's to close. A build that no longer ships the
     // rule it is about still lists it, counts it and opens it, named as the verdict named it.
     let mac = Mac::new("dropped-rule");
     let at = mac.append(&sw_vers(1));
@@ -1657,7 +1656,7 @@ fn the_same_message_is_recorded_once_while_its_finding_is_open_and_raises_the_ne
     reason["reason_text"] = json!("invented: another reason");
     assert_eq!(mac.send(&reason)["already_recorded"], false);
     assert_eq!(mac.recorded(), (4, 4));
-    // After the person saw it, the same message is the response layer saying it again.
+    // After the person saw it, the same message is the responder saying it again.
     let own = first["recorded"]["finding"]["id"].as_str().unwrap();
     assert!(mac.answer(own, &["seen"]).status.success());
     let next = mac.send(&v);
@@ -1693,9 +1692,9 @@ fn an_answer_lists_the_first_verdict_and_the_latest_twenty_with_the_total() {
     assert_eq!(listed[20]["verdict"]["case_text"], "case-24");
 }
 
-// ---- A verdict the response layer names, and one that comes after its line left the log. ----
+// ---- A verdict the responder names, and one that comes after its line left the log. ----
 
-/// A verdict with the response layer's own name for it.
+/// A verdict with the responder's own name for it.
 fn with_id(mut v: Value, id: &str) -> Value {
     v["verdict_id"] = json!(id);
     v
@@ -2057,13 +2056,13 @@ fn a_late_suspicious_verdict_about_a_line_the_log_no_longer_holds_raises_its_fin
             assert_eq!(groups[0]["count"], 2);
             assert_eq!(
                 groups[0]["short_title"],
-                "Judged suspicious by the response layer"
+                "Judged suspicious by the responder"
             );
             let out = mac.command(&["findings"]).output().unwrap();
             let text = String::from_utf8(out.stdout).unwrap();
             assert!(text.contains(GONE_SHORT), "{text}");
             assert!(
-                text.contains("Judged suspicious by the response layer"),
+                text.contains("Judged suspicious by the responder"),
                 "{text}"
             );
         }
@@ -2686,7 +2685,7 @@ fn a_refusal_or_an_answer_about_what_was_asked_prints_no_secret_it_was_asked_in_
     );
 }
 
-// The shapes in which the response layer may quote the core's cut output.
+// The shapes in which the responder may quote the core's cut output.
 const JOINED: &str = "the arguments joined by spaces";
 const ARRAY: &str = "the arguments as a compact JSON array";
 const VALUE: &str = "args_text as the JSON value";
@@ -2729,7 +2728,7 @@ fn quoted_marks(q: &str) -> Vec<String> {
 }
 
 /// A Mac whose log holds command lines with a secret in each form the core cuts, run, with a
-/// finding of the response layer's own; and everything the response layer could honestly
+/// finding of the responder's own; and everything the responder could honestly
 /// quote of the core's cut output about them: each match's arguments joined, as a JSON array
 /// and as the JSON value, each argument bare and in either quotes, the whole event, the same
 /// from the binary answer, the lines of `immunity matches`, of a finding and of the findings for
@@ -2935,7 +2934,7 @@ fn every_quote_of_the_core_s_cut_output_in_a_verdict_s_reason_lands_and_keeps_th
 
 #[test]
 fn a_secret_in_a_reason_alone_or_beside_a_mark_is_cut_where_kept_and_wherever_printed() {
-    // A secret the response layer quotes, alone or before, after or glued to a mark it quotes,
+    // A secret the responder quotes, alone or before, after or glued to a mark it quotes,
     // is cut in the store and everywhere the reason is printed, the verdict lands, and the
     // answer names each cut. A mark hides nothing beside it in its word.
     let mac = Mac::new("beside");
@@ -3091,7 +3090,7 @@ fn the_core_s_cut_output_quoted_as_a_person_s_reason_or_by_the_collector_keeps_i
 #[test]
 fn a_verdict_s_text_that_spells_a_mark_out_is_kept_and_shown_as_text() {
     // Only the core makes a mark. A reason or a case that spells one out, or a backslash, is
-    // the response layer's text, and stays that wherever it is shown.
+    // the responder's text, and stays that wherever it is shown.
     let mac = Mac::new("spelled");
     let at = mac.append(&sw_vers(1));
     mac.run();
@@ -3427,7 +3426,7 @@ fn command_failure(out: &Output, operation: &str, exit: i32) -> v1::Error {
     error
 }
 
-/// A store with a finding of the response layer open and a finding the person saw, kept as it
+/// A store with a finding of the responder open and a finding the person saw, kept as it
 /// was so that each damage starts from it.
 struct Refusable {
     mac: Mac,
@@ -3492,7 +3491,7 @@ impl Refusable {
         std::fs::write(self.mac.store(), &self.before).unwrap();
     }
 
-    /// The findings the store holds: the one of the response layer and the one seen.
+    /// The findings the store holds: the one of the responder and the one seen.
     fn findings(&self) -> i64 {
         rusqlite::Connection::open(self.mac.store())
             .unwrap()
@@ -3841,13 +3840,13 @@ fn the_sender_s_text_never_leaves_its_quotation_and_is_never_cut() {
     assert_eq!(inside, quotes, "{page}");
 }
 
-// ---- One answer for a rule's finding and the response layer's finding of that rule. ----
+// ---- One answer for a rule's finding and the responder's finding of that rule. ----
 
-/// A Mac with a pair: the core's finding of `PADDING` on this Mac, and the response layer's
+/// A Mac with a pair: the core's finding of `PADDING` on this Mac, and the responder's
 /// finding of the same rule and thing, urgent. Beside them, about the same thing, a finding of
-/// another rule (the response layer's about a match of `SW_VERS`) and an earlier occurrence of
-/// the response layer's finding, which the person saw. Gives the Mac, the core's finding, the
-/// response layer's finding of its pair, the other rule's finding and the earlier occurrence.
+/// another rule (the responder's about a match of `SW_VERS`) and an earlier occurrence of
+/// the responder's finding, which the person saw. Gives the Mac, the core's finding, the
+/// responder's finding of its pair, the other rule's finding and the earlier occurrence.
 fn paired(tag: &str) -> (Mac, String, String, String, String) {
     let mac = Mac::new(tag);
     mac.append(&dd(1));
@@ -4094,7 +4093,7 @@ fn one_answer_seen_with_the_other_finding_named_closes_exactly_those_two() {
 }
 
 #[test]
-fn one_answer_expected_from_the_response_layer_s_finding_marks_both_until_the_same_day() {
+fn one_answer_expected_from_the_responder_s_finding_marks_both_until_the_same_day() {
     let (mac, core, verdict, other, _) = paired("pair-expected");
     let before = whole(&mac);
     let seq = read(&mac);
@@ -4155,7 +4154,7 @@ fn one_answer_expected_from_the_response_layer_s_finding_marks_both_until_the_sa
 #[test]
 fn an_answer_whose_other_finding_is_not_its_pair_is_refused_and_the_store_is_as_it_was() {
     let (mac, core, verdict, other, earlier) = paired("pair-refused");
-    // The response layer's finding of the same rule about another thing.
+    // The responder's finding of the same rule about another thing.
     let elsewhere = {
         let ids = insert_findings(&mac, PADDING, "e", 1);
         let v = about_finding(&mac.store_id(), &ids[0], "suspicious", "case-9");
@@ -4335,7 +4334,7 @@ const GONE: &str = "sigma:00000000-0000-4000-8000-000000000000";
 #[test]
 fn a_pair_whose_core_finding_is_of_a_rule_this_build_does_not_have_is_one_row_and_one_answer() {
     let (mac, core, verdict, _, _) = paired("pair-dropped");
-    // A later build no longer ships the rule: the core's finding and the response layer's
+    // A later build no longer ships the rule: the core's finding and the responder's
     // finding about it name a rule the build does not have.
     let db = rusqlite::Connection::open(mac.store()).unwrap();
     db.execute("UPDATE finding SET rule = ?1 WHERE id = ?2", [GONE, &core])
@@ -4345,7 +4344,7 @@ fn a_pair_whose_core_finding_is_of_a_rule_this_build_does_not_have_is_one_row_an
         [&format!("{VERDICT_RULE}:{GONE}"), &verdict],
     )
     .unwrap();
-    // Still one thing on the page: the response layer's finding inside the core's row.
+    // Still one thing on the page: the responder's finding inside the core's row.
     let page = mac.page();
     assert!(
         drawn_rows(&page).contains(&vec![core.clone(), verdict.clone()]),
@@ -4513,7 +4512,7 @@ fn an_open_finding_of_a_rule_this_build_does_not_have_is_counted_shown_read_and_
 #[test]
 fn when_the_second_answer_is_refused_the_first_is_not_kept() {
     let (mac, core, verdict, _, _) = paired("pair-both-or-neither");
-    // The response layer's finding is seen: the core's finding is answered in the transaction,
+    // The responder's finding is seen: the core's finding is answered in the transaction,
     // then the answer to the other is refused, and neither is kept.
     given(&mac, &verdict, &["seen"]);
     let seq = read(&mac);
@@ -4526,7 +4525,7 @@ fn when_the_second_answer_is_refused_the_first_is_not_kept() {
     );
     assert_eq!(mac.finding(&core)["finding"]["state"], "open");
     assert!(mac.finding(&core)["answer"].is_null());
-    // The other way round: the response layer's finding is answered first, then the core's is
+    // The other way round: the responder's finding is answered first, then the core's is
     // refused.
     given(&mac, &verdict, &["reopen"]);
     given(&mac, &core, &["seen"]);
@@ -4556,7 +4555,7 @@ fn a_verdict_that_joins_after_the_read_refuses_the_answer_and_both_stay_as_they_
     let (mac, core, verdict, _, _) = paired("pair-verdict-joins");
     let shown = mac.finding(&verdict);
     let seq = shown["journal_seq"].as_i64().unwrap().to_string();
-    // A graver verdict joins the response layer's finding after the read. It is about the match
+    // A graver verdict joins the responder's finding after the read. It is about the match
     // at the log's first line, so it names no finding of the core.
     let v = levels(
         about_match(&mac.store_id(), &mac.position(0), PADDING, "suspicious"),
@@ -4850,9 +4849,8 @@ fn an_answer_from_the_app_names_the_read_it_rests_on_and_without_one_records_not
 }
 
 #[test]
-fn a_verdict_that_raises_the_response_layer_s_finding_shown_with_the_core_s_refuses_an_answer_to_it()
- {
-    // The core's finding shows the response layer's finding of its rule about the same thing in
+fn a_verdict_that_raises_the_responder_s_finding_shown_with_the_core_s_refuses_an_answer_to_it() {
+    // The core's finding shows the responder's finding of its rule about the same thing in
     // its own message. A verdict about a match goes to that finding and leaves no trace on the
     // core's, yet changes what the person was shown: it refuses an answer read before.
     let (mac, core, verdict, _, _) = paired("partner-graver");
@@ -4912,7 +4910,7 @@ fn a_verdict_that_raises_the_response_layer_s_finding_shown_with_the_core_s_refu
         "changed_since_read",
         Some(raised.as_str()),
     );
-    // A response layer's finding of another rule about the same thing is not shown with it.
+    // A responder's finding of another rule about the same thing is not shown with it.
     let at = mac.append(&sw_vers(2));
     mac.run();
     let seq = read(&mac);
@@ -4998,7 +4996,7 @@ fn an_answer_given_to_a_finding_since_the_read_is_a_change_too() {
 }
 
 #[test]
-fn after_one_answer_seen_the_next_suspicious_verdict_raises_the_response_layer_s_finding_again() {
+fn after_one_answer_seen_the_next_suspicious_verdict_raises_the_responder_s_finding_again() {
     let (mac, core, verdict, _, _) = paired("pair-next-seen");
     let seq = read(&mac);
     given(
@@ -5030,7 +5028,7 @@ fn after_one_answer_seen_the_next_suspicious_verdict_raises_the_response_layer_s
 }
 
 #[test]
-fn after_one_answer_expected_the_response_layer_s_finding_stays_expected_until_the_mark_ends() {
+fn after_one_answer_expected_the_responder_s_finding_stays_expected_until_the_mark_ends() {
     let (mac, core, verdict, _, _) = paired("pair-next-expected");
     let seq = read(&mac);
     given(
@@ -5233,7 +5231,7 @@ fn hooks(tag: &str) -> (Mac, Vec<String>) {
     (mac, ids)
 }
 
-/// The response layer's finding about `id`, raised by a suspicious verdict: the other of its pair.
+/// The responder's finding about `id`, raised by a suspicious verdict: the other of its pair.
 fn partner_of(mac: &Mac, id: &str, case: &str) -> String {
     let v = about_finding(&mac.store_id(), id, "suspicious", case);
     let r = mac.send(&levels(v, ("high", "high")));
@@ -5539,7 +5537,7 @@ fn the_group_key_is_equal_for_siblings_and_differs_by_place_machine_rule_change_
     for sibling in &ids[1..] {
         assert_eq!(group(sibling).as_deref(), Some(key.as_str()));
     }
-    // A rule differs too: the response layer's finding about the same folder has no group.
+    // A rule differs too: the responder's finding about the same folder has no group.
     let mut keys = std::collections::BTreeSet::from([key]);
     for odd in &apart {
         assert!(keys.insert(group(odd).unwrap()), "{odd}");
@@ -6029,7 +6027,7 @@ fn reopen_with_takes_back_answers_on_any_named_findings_across_rules() {
 fn the_grouped_count_counts_each_group_once_plus_each_finding_in_no_group_beside_the_count_of_findings()
  {
     // One group of 17 hooks, 1 prepare finding, 1 vulnerable package in 7 projects, and 1 core
-    // finding with the response layer's finding about it: 1 + 1 + 7 + 2 = 11 beside 27 findings,
+    // finding with the responder's finding about it: 1 + 1 + 7 + 2 = 11 beside 27 findings,
     // with 8 urgent (7 + 1).
     let mac = Mac::new("grouped-count");
     for k in 0..7 {
@@ -6173,7 +6171,7 @@ fn the_list_says_the_change_the_finding_says_for_every_change_in_a_group_or_alon
 #[test]
 fn the_page_draws_a_group_as_one_row_of_its_folder_and_counts_each_finding() {
     let (mac, ids) = hooks("group-page");
-    // One of them has the response layer's own finding, and one a harmless verdict: each keeps a
+    // One of them has the responder's own finding, and one a harmless verdict: each keeps a
     // row of its own, so its word is never hidden in a folder's row.
     let partner = partner_of(&mac, &ids[0], "case-page");
     mac.send(&about_finding(
@@ -6210,7 +6208,7 @@ fn the_page_draws_a_group_as_one_row_of_its_folder_and_counts_each_finding() {
     let page = mac.page();
     let (said, drawn) = said_and_drawn(&mac, &page);
     assert_eq!(said, drawn, "{page}");
-    // Nine hooks and the response layer's finding about one of them: ten findings, in six rows.
+    // Nine hooks and the responder's finding about one of them: ten findings, in six rows.
     assert_eq!(said[4], 10, "{page}");
     let rows = drawn_rows(&page);
     assert_eq!(rows.len(), 6, "{rows:?}");
@@ -6239,9 +6237,9 @@ fn the_page_draws_a_group_as_one_row_of_its_folder_and_counts_each_finding() {
 }
 
 #[test]
-fn a_row_holding_the_response_layer_s_finding_is_never_folded_so_that_finding_stays_on_the_page() {
+fn a_row_holding_the_responder_s_finding_is_never_folded_so_that_finding_stays_on_the_page() {
     let (mac, ids) = hooks("group-pair-kept");
-    // An urgent finding of the response layer about the first hook; the hook seen, then found
+    // An urgent finding of the responder about the first hook; the hook seen, then found
     // again: its new occurrence has no verdict of its own and is the one the pair is drawn with.
     let partner = partner_of(&mac, &ids[0], "case-kept");
     given(&mac, &ids[0], &["seen", "--reason", "invented: mine"]);

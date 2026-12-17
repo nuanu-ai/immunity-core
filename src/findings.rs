@@ -897,7 +897,7 @@ const GROUPED: [&str; 1] = ["watched.git-hook"];
 /// What the findings of one group share, as the store holds them: the rule, the machine, the
 /// kind of change, the place that holds the file (the deepest checkout the store knows, or the
 /// folder that holds the file when it is in no checkout), and the check that saw the change
-/// (`last_seen_run`). `None` for a finding of a rule not in `GROUPED`, the response layer's
+/// (`last_seen_run`). `None` for a finding of a rule not in `GROUPED`, the responder's
 /// included; for one whose subject holds `#` anywhere (the store's id joins a path and a part of
 /// a file with `#` and does not escape one in a name, so where such a subject splits is not
 /// known); and for one first seen in an earlier check (`first_seen_run != last_seen_run`), so an
@@ -1128,7 +1128,7 @@ pub struct Found {
     /// For a finding of a sample, a match of indicators by a connection or a detached script,
     /// what the latest entry `sampled` it rests on keeps of the process (`processes::sampled`).
     pub sampled: Option<Value>,
-    /// What it carries of the response layer's verdicts (`verdict::attach`).
+    /// What it carries of the responder's verdicts (`verdict::attach`).
     pub verdicts: Option<crate::verdict::Summary>,
     /// Its latest occurrence is a place that could not be read, and nothing it rests on is a
     /// change that was seen: its words say so (`not_read_words`), by the time of its latest
@@ -1498,7 +1498,7 @@ fn shown(f: &Found, id: &str) -> bool {
 /// every id must exist in the store and none may be named twice. For `seen` and `reopen`, which
 /// hide nothing that happens later, any named findings are accepted. For `expected`, which hides
 /// a finding for its days whatever changes meanwhile, the set must be one finding, the pair (a
-/// rule's finding and the response layer's `verdict.suspicious` finding of that rule about the
+/// rule's finding and the responder's `verdict.suspicious` finding of that rule about the
 /// same thing, `one_thing`, as the page folds them into one row), or findings that all share one
 /// `group`. The pair is checked by rule and thing, not by occurrence: each answer then refuses a
 /// finding it cannot answer. Returns whether the set is the pair. Nothing is written here.
@@ -1546,7 +1546,7 @@ pub fn journal_seq(conn: &Connection) -> rusqlite::Result<i64> {
 }
 
 /// Refuses `act`, read at the journal's entry `seq`, when anything joined one of `ids` after
-/// it, or the response layer's finding that one of them shows, naming the first finding that
+/// it, or the responder's finding that one of them shows, naming the first finding that
 /// changed. What joins a finding, after `seq`:
 /// - a journal entry it rests on (`finding_basis`): a newer reading of what it was found on, a
 ///   verdict that went to it, a verdict that raised it;
@@ -1560,7 +1560,7 @@ pub fn journal_seq(conn: &Connection) -> rusqlite::Result<i64> {
 ///   subject).
 ///
 /// A rule's finding shows its pair's other finding inside its own message
-/// (`verdicts.verdict_finding`), so the response layer's `verdict.suspicious` findings of its
+/// (`verdicts.verdict_finding`), so the responder's `verdict.suspicious` findings of its
 /// rule about the same thing (`one_thing`, as `together` and the page pair them) are covered as if
 /// named, one
 /// raised after `seq` included. Nothing else is checked: a newer occurrence of the same rule does
@@ -1588,7 +1588,7 @@ pub fn unchanged(
     }
     let matches_join = !matches!(act, Act::Answer(Answer::Expected { .. }));
     let items: Vec<Item> = all.iter().map(item).collect();
-    // Each named finding, then the response layer's findings it shows.
+    // Each named finding, then the responder's findings it shows.
     let mut checked: Vec<&str> = Vec::new();
     for id in ids {
         checked.push(id);
@@ -1763,7 +1763,7 @@ impl std::fmt::Display for Refused {
             }
             Refused::NotTogether(_) => write!(
                 f,
-                "the finding named by --with cannot be marked expected with the others: marked expected together are the pair, a rule's finding and the response layer's verdict.suspicious finding of that rule about the same thing, or findings of one group, as group names it"
+                "the finding named by --with cannot be marked expected with the others: marked expected together are the pair, a rule's finding and the responder's verdict.suspicious finding of that rule about the same thing, or findings of one group, as group names it"
             ),
             Refused::Twice(_) => write!(f, "the same finding is named twice: name each once"),
             Refused::With(_, r) => write!(f, "about the finding named by --with: {r}"),
@@ -1816,7 +1816,7 @@ pub struct Item {
     /// The entity it is about, by its id: what the map of the summary marks.
     pub about: String,
     pub answer: Option<Answered>,
-    /// What it carries of the response layer's verdicts.
+    /// What it carries of the responder's verdicts.
     pub verdicts: Option<crate::verdict::Summary>,
     /// For a finding of `verdict.suspicious`, the rule its verdicts were about, as the store
     /// keeps it after `verdict::PREFIX`; `None` for every other finding.
@@ -1836,12 +1836,12 @@ impl Item {
     }
 }
 
-/// The two findings are one thing to the person: `own` is the response layer's
+/// The two findings are one thing to the person: `own` is the responder's
 /// `verdict.suspicious` finding about the rule of `core`'s finding and about the same thing.
 /// Nothing else pairs two findings: findings of two rules about the same machine are two things,
 /// and a verdict finding with no partner is a thing of its own. The page, the answer (`together` for
 /// `--with`) and the read guard (`unchanged`, which covers the partner a finding shows) pair by
-/// this alone. `core` is never itself a finding of the response layer: one whose stored subject
+/// this alone. `core` is never itself a finding of the responder: one whose stored subject
 /// is the verdict rule would otherwise pair with itself and be folded out of sight.
 pub fn one_thing(core: &Item, own: &Item) -> bool {
     core.subject.is_none()
@@ -1986,7 +1986,7 @@ const KIND_TITLES: [(&str, &str); 26] = [
     (DEPENDENCY, "Package in a project"),
     (PUBLISHED_KIND, "Program start"),
     (PUBLISHED_FILE_KIND, "File created or renamed"),
-    (crate::verdict::KIND, "Response layer"),
+    (crate::verdict::KIND, "Responder"),
     (KEPT_KIND, "Rule not in this version"),
 ];
 
@@ -2010,7 +2010,7 @@ pub fn file_kind_title(file_kinds: crate::events::FileKinds) -> &'static str {
 }
 
 /// Every kind of thing a finding of this build can be about: its own rules', a published rule's
-/// for each kind of event, the response layer's, and a finding of a rule this build does not
+/// for each kind of event, the responder's, and a finding of a rule this build does not
 /// have.
 #[cfg(test)]
 fn kinds() -> Vec<&'static str> {
@@ -2166,13 +2166,13 @@ fn answered_of(f: &Found) -> Option<Answered> {
     })
 }
 
-/// A finding of the response layer's `verdict.suspicious` about the rule `subject`: its levels
+/// A finding of the responder's `verdict.suspicious` about the rule `subject`: its levels
 /// are the highest its verdicts gave, not known when the store holds none of its verdicts, and
 /// what it is about, the subject rule's title, stands beside its words.
 fn verdict_item(f: &Found, subject: &str) -> Item {
     // The subject rule's title whether or not the rule has a level: a verdict about a match of
-    // a rule whose set states none is the response layer's judgement of it, and is shown. A
-    // rule this build no longer has is named as the verdict named it: the response layer's
+    // a rule whose set states none is the responder's judgement of it, and is shown. A
+    // rule this build no longer has is named as the verdict named it: the responder's
     // finding is the person's to close, and never goes when a build drops the rule.
     let value = match published(subject) {
         Some(l) => l.meta.as_ref().map(published_value),
@@ -2597,7 +2597,7 @@ mod tests {
 
     #[test]
     fn a_verdict_finding_is_one_thing_only_with_the_finding_of_its_own_rule_about_the_same_thing() {
-        // The page and the answer fold the response layer's finding into a finding of the core
+        // The page and the answer fold the responder's finding into a finding of the core
         // only when it is about that rule and that thing: a verdict about one rule folded into
         // another rule's finding would hide it behind words about something else.
         let found = |rule: &str, about: &str| super::Found {
@@ -2643,7 +2643,7 @@ mod tests {
             &item("watched.shell-profile", "machine:a")
         ));
         assert!(!super::one_thing(&own(padding, "machine:a"), &core));
-        // A finding of the response layer is never the core's side: one whose subject is the
+        // A finding of the responder is never the core's side: one whose subject is the
         // verdict rule pairs neither with itself nor with another like it.
         let nested = own("verdict.suspicious", "machine:a");
         assert!(!super::one_thing(&nested, &nested));

@@ -118,7 +118,7 @@ pub fn catalogue() -> crate::contract::v1::Catalogue {
                 advice: files.advice.to_string(),
             }),
         }),
-        // A suspicious verdict of the response layer raises a finding of Immunity Core's own rule; its
+        // A suspicious verdict of the responder raises a finding of Immunity Core's own rule; its
         // levels are the verdict's, and what it is about stands beside these words.
         verdict_rule: Some(v1::VerdictWords {
             id: crate::verdict::RULE.to_string(),

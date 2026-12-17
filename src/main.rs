@@ -1719,7 +1719,7 @@ fn finding_cmd(args: &FindingArgs) -> ExitCode {
                     1 => "not_the_pair",
                     _ => "not_one_group",
                 },
-                "immunity finding <id> --json names the response layer's finding about the same rule and thing in verdicts.verdict_finding, and immunity findings --json gives each finding's group",
+                "immunity finding <id> --json names the responder's finding about the same rule and thing in verdicts.verdict_finding, and immunity findings --json gives each finding's group",
                 other(Next::Read),
             ),
             findings::Refused::NotAnswered(_) => (

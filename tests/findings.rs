@@ -1,5 +1,5 @@
 //! Promises of `immunity findings` and `immunity finding <id>` as commands of the contract: the
-//! core's own findings, whole, as the response layer reads them to give a verdict, and the id of
+//! core's own findings, whole, as the responder reads them to give a verdict, and the id of
 //! the store every message of the contract carries. Each test runs the real binary over an
 //! invented home folder and system root, so nothing of the Mac it runs on is read and the
 //! network is never asked.
@@ -248,7 +248,7 @@ fn id_of(e: &Estate, rule: &str) -> String {
 
 #[test]
 fn a_place_where_code_runs_by_itself_is_read_whole_with_what_changed_and_what_it_rests_on() {
-    // The response layer judges a finding from what the core kept of it: what changed, and the
+    // The responder judges a finding from what the core kept of it: what changed, and the
     // journal entries it rests on, which hold the digest of the part that counts, never its text.
     let e = a_task_run_on_opening("autorun");
     let id = id_of(&e, "autorun.folder-open");

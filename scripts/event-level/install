@@ -78,7 +78,8 @@ here=$(
 # What this install has done to the collector, for a failure to say what it left: empty before
 # it began to stop the one that ran before; `stopping` until launchd confirmed every launch
 # daemon gone; `stopped` from then on, when one of them was loaded before; `partly` once launchd
-# confirmed one of them loaded again; empty again once all are.
+# confirmed one of them loaded again; empty again once the recording's and the cleanup's are,
+# before the switch, which the recording does not need.
 left=
 fail() {
     echo "install: $*" >&2
@@ -650,10 +651,22 @@ errsize=$(/usr/bin/stat -f %z "$LOG/eslogger.err" 2>/dev/null) || errsize=0
 # pipe. Each is loaded only when launchd confirms it.
 shared "launchd did not confirm that it loaded $SENSOR_LABEL" load_job "$SENSOR_LABEL" "$ESLOGGER"
 left=partly
-for l in "$FILTER_LABEL" "$TIDY_LABEL" "$SWITCH_LABEL"; do
+for l in "$FILTER_LABEL" "$TIDY_LABEL"; do
     shared "launchd did not confirm that it loaded $l" load_job "$l" "$DAEMONS/$l.plist"
 done
 left=
+# The switch last. The recording runs without it, so a switch launchd did not confirm is no
+# collector partly started. Its property list is removed: what is left is a collector without a
+# switch, as one installed before the switch is, which `immunity off` says, and which whoever
+# compares the installed files with their own sees as not this install.
+load_job "$SWITCH_LABEL" "$DAEMONS/$SWITCH_LABEL.plist"
+case $? in
+0 | 10) ;;
+*)
+    step /bin/rm -f "$DAEMONS/$SWITCH_LABEL.plist"
+    fail "launchd did not confirm that it loaded $SWITCH_LABEL, and the install stopped here. The collector records. Its switch is not installed, so immunity off does not stop the recording until this script runs again and succeeds"
+    ;;
+esac
 exec 9>&- 2>/dev/null || true
 
 # The verdict, in one line the owner can read at a glance: whether program starts and file

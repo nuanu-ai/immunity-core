@@ -218,9 +218,13 @@ absent "a backslash in a workflow" -rnF '\' .github/workflows
 absent "a quoted uses key in a workflow" -rnE "[\"']uses[\"']" .github/workflows
 absent "a tab in a workflow" -rnF "$(printf '\t')" .github/workflows
 # Every action is pinned by a full commit hash. A local action has none, so it is refused too.
+# One reference is by branch: the check's own steps for the project's Mac, in this repository,
+# at main, which is the one ref the Mac's runner group admits that file at.
+own_mac='\.github/workflows/check\.yml:[0-9]+:    uses: nuanu-ai/immunity-core/\.github/workflows/check-mac\.yml@main'
 if uses=$(/usr/bin/grep -rnE '^[^#]*uses[[:space:]]*:' .github/workflows); then
   unpinned=$(printf '%s\n' "$uses" |
-    /usr/bin/grep -vE '^[^:]+:[0-9]+: *(- )?uses: [^@ ]+@[0-9a-f]{40}( #.*)?$')
+    /usr/bin/grep -vE '^[^:]+:[0-9]+: *(- )?uses: [^@ ]+@[0-9a-f]{40}( #.*)?$' |
+    /usr/bin/grep -vxE "$own_mac")
   [ -z "$unpinned" ] || fail "an action not pinned by a full commit hash: $unpinned"
 else
   fail "could not read the workflows, or none names an action"

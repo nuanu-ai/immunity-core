@@ -428,7 +428,7 @@ impl Kept {
     }
 }
 
-/// The fields of a verdict's journal entry that hold the response layer's text.
+/// The fields of a verdict's journal entry that hold the responder's text.
 pub const VERDICT_ENTRY_TEXT: [&str; 2] = ["reason", "case"];
 
 /// Whether a text holds a secret the set recognises: whether cutting it, as a source's text is

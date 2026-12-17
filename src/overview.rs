@@ -2018,7 +2018,7 @@ pub fn findings(f: &v1::Findings, all: bool, named: bool, screen: &Screen) -> St
         // Under a rule's name, the findings of one group (`group`, equal and present) that share
         // urgency and state are one line: drawing only, every finding still named by its id.
         // A line of several says their folder, so one without it is never folded; one with a
-        // verdict of the response layer stays a row of its own, as on the pages.
+        // verdict of the responder stays a row of its own, as on the pages.
         let key = |l: &v1::ListedFinding| {
             let group = l
                 .group
@@ -3290,7 +3290,7 @@ pub(crate) mod tests {
         if let Some(r) = seen.finding.as_mut() {
             r.state = v1::FindingState::Seen as i32;
         }
-        // With the response layer's verdicts, counted, or naming its own finding about it.
+        // With the responder's verdicts, counted, or naming its own finding about it.
         let judged = |i: usize, verdicts: v1::Verdicts| v1::ListedFinding {
             verdicts: Some(verdicts),
             ..hook(i, Some("g1"), folder, false)

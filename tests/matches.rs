@@ -1,4 +1,4 @@
-//! Promises of `immunity matches`, the queue of rule matches the response layer reads. The real
+//! Promises of `immunity matches`, the queue of rule matches the responder reads. The real
 //! binary reads a temporary system root laid out as the event level's install lays out the real
 //! one, with log lines as the collector's filter writes them and invented content. Nothing here
 //! reads the real log or the real store.
@@ -356,7 +356,7 @@ fn filtered(messages: &[Value]) -> String {
 
 #[test]
 fn a_match_hands_over_who_the_process_was_as_the_collector_keeps_it() {
-    // The response layer looks into a match by the process behind it, and a pid alone is
+    // The responder looks into a match by the process behind it, and a pid alone is
     // reused. Each match carries what the collector keeps of who the process was: the program
     // started, with its pid version, start time and code-signing flags; the process before the
     // `exec`; the parent's pid and pid version; the script; and for a file event the program
@@ -489,7 +489,7 @@ fn match_forms(dir: &Dir) -> (Value, v1::Event, String) {
 #[test]
 fn a_match_carries_the_responsible_process_the_process_group_and_the_users_and_groups_as_the_line_gives_them()
  {
-    // The response layer puts matches together by the process they belong to. A program start
+    // The responder puts matches together by the process they belong to. A program start
     // carries the process macOS holds responsible for it, its process group, and the real user
     // and the groups of the program started and of the process before the `exec`, as the
     // collector keeps them, in every form of the answer.
@@ -621,7 +621,7 @@ fn signer_of_binary(p: &v1::Process) -> (Option<&str>, Option<&str>, Option<bool
 
 #[test]
 fn a_match_hands_over_the_signer_of_the_process_that_acted_as_the_line_gives_it() {
-    // The response layer judges a match by who signed the process behind it. A program start
+    // The responder judges a match by who signed the process behind it. A program start
     // carries the signer of the process before the `exec` beside that of the program started,
     // each its own, and a file event the signer of the process that did it, in JSON and in
     // binary. Here from whole messages through the filter itself.
@@ -682,7 +682,7 @@ fn a_match_hands_over_the_signer_of_the_process_that_acted_as_the_line_gives_it(
 
 #[test]
 fn a_finding_gives_the_event_its_match_gives_for_the_same_line_whole() {
-    // The response layer may pause the process behind an event, and a pid alone is reused. The
+    // The responder may pause the process behind an event, and a pid alone is reused. The
     // event a finding keeps is the one its match hands over, every field, for a program start and
     // for a file event: who each process is, its users and groups, the script and every signer.
     let dir = Dir::new("finding-event");
@@ -956,7 +956,7 @@ fn a_page_stops_by_its_budget_when_the_parents_lines_fill_it() {
 
 #[test]
 fn a_match_gives_the_parent_its_reader_found_and_its_arguments_only_while_its_line_is_its_start() {
-    // The response layer reads who started a program from `parent_seen`: the process the parent's
+    // The responder reads who started a program from `parent_seen`: the process the parent's
     // audit token names, with its arguments read again from its own line and cut as the start's
     // own are. Once that line has left the log, or another line is at its place, the arguments
     // are not given and the cause says why: another process's arguments are never given.
@@ -1199,7 +1199,7 @@ fn pages(dir: &Dir, after: Option<String>, limit: &str) -> (Vec<Value>, [i64; 4]
 
 #[test]
 fn a_match_says_which_finding_it_went_to_as_the_core_recorded_it_with_the_person_s_answer() {
-    // The response layer looks into what the core is not sure of, so it gets every match of
+    // The responder looks into what the core is not sure of, so it gets every match of
     // every level with the event whole. A high one names the finding the core's own reading
     // put it in, in the transaction that recorded the match, with that finding's state now, so a
     // match the person already answered is not taken for a new one.
@@ -2165,7 +2165,7 @@ fn a_start_a_rule_could_not_judge_raises_nothing_is_never_a_match_and_keeps_the_
         .find(|r| r["name"] == rule.as_str())
         .unwrap();
     assert_eq!(listed["matches_last_day"], 0);
-    // A verdict about it: suspicious raises the response layer's finding, as about a match.
+    // A verdict about it: suspicious raises the responder's finding, as about a match.
     let verdict = json!({
         "format": 1, "store_id": m["store_id"],
         "match": {"position": open["position"], "rule": rule},
@@ -3176,7 +3176,7 @@ fn a_secret_on_a_command_line_reaches_no_answer_and_no_file_and_the_rules_beside
 
 #[test]
 fn arguments_are_given_whole_each_in_its_own_string_and_only_in_text_fields() {
-    // The response layer judges a command line as it was run: no argument is cut but for a
+    // The responder judges a command line as it was run: no argument is cut but for a
     // secret in it, each stays apart, a hidden character is shown escaped, and none of it is
     // anywhere but a `_text` field, where an agent reads it as data.
     let dir = Dir::new("args");

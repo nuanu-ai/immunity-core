@@ -1,6 +1,6 @@
 //! `immunity findings` and `immunity finding <id>` as commands of the contract: the core's own
 //! findings as the messages `Findings` and `Finding` (`contract/immunity/v1/findings.proto`). The
-//! response layer reads a finding whole to give a verdict about it.
+//! responder reads a finding whole to give a verdict about it.
 //!
 //! It reads the store and nothing else, through the same `findings::all` and `findings::item`
 //! that the status, the pages and the person's form of these commands read, so the words, the

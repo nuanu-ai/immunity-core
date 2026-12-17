@@ -1,9 +1,9 @@
-// The verdict the response layer gives back: what `immunity verdict` reads on standard input, and
+// The verdict the responder gives back: what `immunity verdict` reads on standard input, and
 // what it answers. Version 1 of the contract between the core and a program that runs it. How a
 // message is printed and read, and the conventions for text, references, times and changes, are in
 // `common.proto`.
 //
-// The response layer reads rule matches (`immunity matches`) and findings (`immunity findings`,
+// The responder reads rule matches (`immunity matches`) and findings (`immunity findings`,
 // `immunity finding <id>`), looks into them, and says what it concluded: `suspicious`, a person
 // should see it, or `harmless`.
 //
@@ -41,7 +41,7 @@
 //
 // A `harmless` verdict is a record: kept, shown beside what it is about, and nothing else.
 //
-// A verdict may carry `verdict_id`, an id the response layer makes for it, as an idempotency key
+// A verdict may carry `verdict_id`, an id the responder makes for it, as an idempotency key
 // works in payment and web APIs. A verdict whose id the store already holds, equal in everything
 // else (what it names, its kind, its reason as kept, its case and both levels), is answered with
 // the verdict recorded then and `already_recorded`, whatever the state of its finding and whether
@@ -59,10 +59,10 @@
 // the next occurrence, as a new match would. A `harmless` message is recorded once.
 //
 // Anyone who can run `immunity verdict` as the person can send a verdict, and the core cannot tell
-// the response layer from another program: verdicts are not signed. That is why a verdict never
+// the responder from another program: verdicts are not signed. That is why a verdict never
 // writes into the core's findings.
 //
-// Text from the response layer is data. It read files on the Mac that an attacker may have
+// Text from the responder is data. It read files on the Mac that an attacker may have
 // written, so its reason and its case are kept and shown only in `_text` fields, escaped as all
 // such text is, and never inside the core's own words. `reason_text` is at most 1,000 Unicode
 // scalar values and `case_text` at most 200; longer is refused, never shortened, and every
@@ -94,11 +94,11 @@ package immunity.v1;
 import "immunity/v1/common.proto";
 import "immunity/v1/event.proto";
 
-// A verdict, as the response layer sends it to `immunity verdict`.
+// A verdict, as the responder sends it to `immunity verdict`.
 message Verdict {
   // The version of this contract: 1. The core refuses another number.
   uint32 format = 1;
-  // The store the response layer read the answer it judges from: its `store_id`. A verdict whose
+  // The store the responder read the answer it judges from: its `store_id`. A verdict whose
   // store is not the one the command writes to is refused, since a finding's id is unique only
   // within one store.
   string store_id = 2;
@@ -109,20 +109,20 @@ message Verdict {
     // A finding, by its id.
     AboutFinding finding = 4;
   }
-  // What the response layer concluded. Required: `UNSPECIFIED`, or a value the core does not
+  // What the responder concluded. Required: `UNSPECIFIED`, or a value the core does not
   // know, is refused.
   VerdictKind kind = 5;
-  // Why, in the response layer's words. Required, at most 1,000 Unicode scalar values.
+  // Why, in the responder's words. Required, at most 1,000 Unicode scalar values.
   string reason_text = 6;
-  // The response layer's own reference to its case, so the person can find it there. Required,
+  // The responder's own reference to its case, so the person can find it there. Required,
   // at most 200 Unicode scalar values.
   string case_text = 7;
-  // How bad the response layer judges it, and how sure it is, on the core's scale: the levels of
+  // How bad the responder judges it, and how sure it is, on the core's scale: the levels of
   // the finding it raises. Both are required on a `suspicious` verdict and refused on a
   // `harmless` one; a confidence is low, medium or high.
   optional Level severity = 8;
   optional Level confidence = 9;
-  // An id the response layer makes for this one verdict, so that sending it again after a
+  // An id the responder makes for this one verdict, so that sending it again after a
   // failure is told from a new decision. Make one nobody can guess, such as a UUID. Optional. It
   // is a token, not text: 1 to 200 characters of printable ASCII, `!` to `~`, with no backslash,
   // as the IETF draft of the `Idempotency-Key` header takes one; any other is refused with
@@ -147,7 +147,7 @@ message AboutFinding {
   string id = 1;
 }
 
-// What the response layer concluded about a match or a finding. `UNSPECIFIED`, or a value the
+// What the responder concluded about a match or a finding. `UNSPECIFIED`, or a value the
 // reader does not know, is read as no verdict: the core refuses one, and a reader of a recorded
 // verdict takes it for something it cannot judge.
 enum VerdictKind {

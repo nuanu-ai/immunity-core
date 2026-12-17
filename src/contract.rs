@@ -1,5 +1,5 @@
 //! The contract with a program that runs the core. Its types, generated from the schema in
-//! `contract/immunity/v1/`, are the crate `immunity-contract` (`contract/`), which the response layer
+//! `contract/immunity/v1/`, are the crate `immunity-contract` (`contract/`), which the responder
 //! depends on too; they are re-exported here, so the core names them as `contract::v1`. What is
 //! the core's own is here: how text from a source is shown in the contract and read back.
 
