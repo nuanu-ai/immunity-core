@@ -1816,12 +1816,12 @@ fn a_look_that_leaves_nothing_takes_back_what_an_earlier_look_left_for_the_store
 fn a_hook_path_longer_than_the_system_takes_is_a_place_left_unwatched_with_its_reason() {
     let mac = Mac::new("unwatched-long");
     mac.put("dev/api/.git/HEAD", "ref: refs/heads/main\n");
-    // A folder of about 1000 bytes, which the system takes, so that longer hook names in it
-    // exceed PATH_MAX (1024 bytes with NUL) when looked up.
-    let mut long = mac.home().join("dev");
-    while long.as_os_str().len() < 980 {
-        let room = 1000 - long.as_os_str().len() - 1;
-        long.push("l".repeat(room.min(200)));
+    // Size the real directory so the directory fits and its longer hook paths exceed PATH_MAX.
+    let mut long = std::fs::canonicalize(mac.home().join("dev")).unwrap();
+    let target_len = libc::PATH_MAX as usize - 9;
+    while long.as_os_str().len() < target_len {
+        let room = target_len - long.as_os_str().len() - 1;
+        long.push("l".repeat(room.clamp(1, 200)));
     }
     std::fs::create_dir_all(&long).unwrap();
     mac.put(
