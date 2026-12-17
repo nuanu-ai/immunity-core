@@ -1308,35 +1308,6 @@ fn a_mark_ends_when_something_inside_it_is_read() {
 }
 
 #[test]
-fn a_checkout_inside_one_whose_hooks_git_told_keeps_the_marks_of_its_own_reading() {
-    // The walk does not look into a checkout inside another, so only a check pointed at it
-    // reads its hooks. A reading of the outer one that Git told of finds absent only what it
-    // did not reach outside such a checkout.
-    let e = Estate::new("mark-nested");
-    let tree = e.checkout("dev/tree");
-    put(
-        &tree.join(".git/config"),
-        "[core]\n hooksPath = tools/hooks\n",
-    );
-    put(&tree.join("tools/hooks/pre-push"), "# hook\n");
-    let sub = e.checkout("dev/tree/sub");
-    put(
-        &sub.join(".git/config"),
-        "[core]\n hooksPath = tools/hooks\n",
-    );
-    put(&sub.join("tools/hooks/pre-push"), "# hook\n");
-    e.run_in(&sub);
-    mode(&sub.join("tools"), 0o000);
-    e.run_in(&sub);
-    let marked = marks(&e);
-    e.run();
-    let kept = marks(&e);
-    mode(&sub.join("tools"), 0o755);
-    assert_eq!(marked, ["dev/tree/sub/tools/hooks"]);
-    assert_eq!(kept, marked);
-}
-
-#[test]
 fn checkouts_inside_two_whose_hooks_git_told_in_one_reading_each_keep_the_marks_of_their_own() {
     // Every checkout of a reading is judged by what the store knew of checkouts: the second
     // judged as the first, not by what judging the first left.

@@ -99,15 +99,17 @@ fn a_check_stage_is_read_back_as_noted_and_nothing_else_in_its_file_is_taken() {
     assert_eq!(read(true), None);
 }
 
-/// The stage order is checked by a debug assertion.
 #[cfg(debug_assertions)]
 #[test]
-#[should_panic(expected = "a check notes its stages in order")]
-fn a_check_stage_noted_out_of_turn_stops_a_debug_build() {
+fn a_check_stage_noted_out_of_turn_panics_before_it_is_published_in_a_debug_build() {
     let dir = Dir::new("stage-order");
     std::fs::create_dir_all(dir.0.join(super::FOLDER)).unwrap();
     let mut check = super::lock_check(&dir.0, "7").unwrap();
-    check.stage(crate::contract::v1::CheckStage::Projects, 1_800_000_000);
+    let result = std::panic::catch_unwind(move || {
+        check.stage(crate::contract::v1::CheckStage::Projects, 1_800_000_000);
+    });
+    assert!(result.is_err());
+    assert_eq!(super::check_stage(&dir.0, "7", false), None);
 }
 
 const NPM: [&str; 4] = [
