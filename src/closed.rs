@@ -31,7 +31,10 @@
 //!
 //! Everything else that failed is a fault. The stored form of the limit is cause `not_given`
 //! with a fixed reason, `watched::CLOSED` for the file and `watched::CLOSED_ON_THE_WAY` for a
-//! folder on its path, which `covered` lists under `other-accounts-files` (`of_another`).
+//! folder on its path, which `covered` lists under `other-accounts-files` (`of_another`). A
+//! watched regular file that refused by itself is read instead by the attributes the reader
+//! found it with (`watched::Content::Attributes`), as file integrity monitors compare a file's
+//! size, mode, owner and times beside its checksum; such a reading reads nothing for condition 2.
 
 use crate::guarded::Stopped;
 use crate::look::Look;
@@ -51,10 +54,14 @@ pub struct Failure {
     /// What refused, as the reader found it, and the account reading, by uid.
     pub by: By,
     pub us: u32,
-    /// The path that was opened, made real as far as the reader could.
-    pub real: PathBuf,
+    /// The path that was opened, made real as far as the reader could. Boxed, as `attributes`
+    /// is, so that a failure stays small: it is what every reading of a file may return.
+    pub real: Box<Path>,
     /// What the system said.
     pub why: String,
+    /// The file's attributes as the reader looked at it before the open, where it is a watched
+    /// regular file.
+    pub attributes: Option<Box<watched::Attributes>>,
 }
 
 /// One object as its metadata names it: its owner, device and inode.
@@ -138,6 +145,24 @@ fn searchable(folder: &Path) -> bool {
     unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
 }
 
+/// The account reading, by uid.
+fn us() -> u32 {
+    #[cfg(test)]
+    if let Some(us) = READ_AS.get() {
+        return us;
+    }
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The account a test of this thread reads as, in place of its own: only root can make a
+    /// file of another account's, so a test closes one of its own by its mode and reads it as
+    /// another account would.
+    pub static READ_AS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
 /// Whether a reason is one of the two this file writes for another account's closed file.
 pub fn of_another(reason: Option<&str>) -> bool {
     matches!(reason, Some(CLOSED | CLOSED_ON_THE_WAY))
@@ -149,10 +174,10 @@ impl Failure {
         Failure {
             errno: e.raw_os_error(),
             by,
-            // SAFETY: geteuid has no preconditions and cannot fail.
-            us: unsafe { libc::geteuid() },
-            real: real.to_path_buf(),
+            us: us(),
+            real: real.into(),
             why,
+            attributes: None,
         }
     }
 
@@ -196,15 +221,18 @@ impl Read {
     pub fn of(conn: &Connection, machine: &str, looks: &[&Look]) -> rusqlite::Result<Read> {
         let mut read = Read::default();
         let prefix = format!("file:{machine}/");
+        // A reading by its attributes alone read nothing of the content.
         let mut stmt = conn.prepare(
             "SELECT c.scope, l.object
              FROM (SELECT DISTINCT scope FROM coverage
-                   WHERE reader = ?1 AND kind = ?2 AND completeness != 'none') c
+                   WHERE reader = ?1 AND kind = ?2 AND completeness != 'none'
+                     AND reason IS NOT ?3) c
              LEFT JOIN assertion l
                ON l.layer IN ('live', 'retracted') AND l.reader = ?1 AND l.scope = c.scope
               AND l.kind = ?2 AND l.predicate = 'links_to'",
         )?;
-        let rows = stmt.query_map([watched::READER, watched::CONTENT], |r| {
+        let named = [watched::READER, watched::CONTENT, watched::ATTRIBUTES_ONLY];
+        let rows = stmt.query_map(named, |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
         })?;
         for row in rows {
@@ -214,6 +242,9 @@ impl Read {
             }
         }
         for e in looks.iter().flat_map(|l| &l.entries) {
+            if matches!(e.content, Content::Attributes(_)) {
+                continue;
+            }
             if watched::content_coverage(&e.content, e.link.is_some()).0 != "none" {
                 read.add(&e.unit.path, e.link.as_deref());
             }
@@ -270,7 +301,8 @@ pub fn cause(failure: &Failure, names: &[String], folders: &[String], read: &Rea
 /// Decides every failure among the entries of `looks` (`cause`), by what the store and the
 /// looks of this pass read, `others` among them; returns the cause of each. A file is named as
 /// it was met and as its real path is named under the Mac's root or a home folder, and so is a
-/// folder that refused.
+/// folder that refused. A watched regular file not given by its own refusal, whose attributes
+/// the reader holds, is read by them.
 pub fn settle(
     conn: &Connection,
     machine: &str,
@@ -310,7 +342,12 @@ pub fn settle(
             _ => Vec::new(),
         };
         let cause = cause(f, &names, &folders, &read);
-        e.content = Content::Unread(cause, f.why(), f.errno());
+        e.content = match (&f.by, &f.attributes) {
+            (By::File(..), Some(said)) if cause == Cause::NotGiven => {
+                Content::Attributes(said.said())
+            }
+            _ => Content::Unread(cause, f.why(), f.errno()),
+        };
         out.push(cause);
     }
     Ok(out)
@@ -426,8 +463,9 @@ mod tests {
             errno: Some(errno),
             by,
             us: 501,
-            real,
+            real: real.into(),
             why,
+            attributes: None,
         }
     }
 
@@ -480,6 +518,62 @@ mod tests {
         assert_eq!(
             watched::content_coverage(&decided, true),
             not_given("partial")
+        );
+    }
+
+    #[test]
+    fn a_watched_file_another_account_closed_by_itself_is_read_by_its_attributes_and_nothing_else_is()
+     {
+        let h = here("closed-attributes");
+        let real = h.system.join("etc/sudoers");
+        let meta = std::fs::metadata(&h.home).unwrap();
+        let attributes = watched::Attributes::of(&meta);
+        let with = |by| Failure {
+            attributes: Some(Box::new(attributes)),
+            ..refused(libc::EACCES, by, real.clone())
+        };
+        let read = Content::Attributes(attributes.said());
+        assert_eq!(h.decided("mac", "/etc/sudoers", with(file(0)), &[]), read);
+        // A folder on its path that refused, the person's own file, and a file read here before.
+        let shut = By::Folder(folder(h.system.join("etc"), 0));
+        let on_the_way = Content::Unread(Cause::NotGiven, CLOSED_ON_THE_WAY.into(), None);
+        assert_eq!(
+            h.decided("mac", "/etc/sudoers", with(shut), &[]),
+            on_the_way
+        );
+        let own = Content::Unread(Cause::Failed, DENIED.into(), Some(libc::EACCES));
+        assert_eq!(h.decided("mac", "/etc/sudoers", with(file(501)), &[]), own);
+        h.content("read", "/etc/sudoers", "run-1", "full", None);
+        let failed = Content::Unread(Cause::Failed, CLOSED.into(), None);
+        assert_eq!(
+            h.decided("read", "/etc/sudoers", with(file(0)), &[]),
+            failed
+        );
+    }
+
+    #[test]
+    fn a_reading_by_attributes_alone_reads_nothing_of_a_closed_file_stored_or_in_the_same_pass() {
+        let h = here("closed-attributes-read");
+        let real = h.system.join("etc/sudoers");
+        let read = Content::Attributes("size 1".into());
+        h.row(
+            "mac",
+            "/etc/sudoers",
+            "run-1",
+            watched::content_coverage(&read, false),
+            None,
+        );
+        let mut pass = Look::default();
+        pass.entries.push(entry("/etc/sudoers", read, None));
+        let decided = h.decided(
+            "mac",
+            "/etc/sudoers",
+            refused(libc::EACCES, file(0), real),
+            &[&pass],
+        );
+        assert_eq!(
+            decided,
+            Content::Unread(Cause::NotGiven, CLOSED.into(), None)
         );
     }
 

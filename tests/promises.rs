@@ -9905,6 +9905,7 @@ fn a_second_run_on_unchanged_watched_places_reports_no_changes() {
             "programs that launch agents, daemons and login hooks run",
             "shell profiles of zsh and bash",
             "ssh access files",
+            "the sudo policy",
             "ways a checkout runs code by itself, as present in each",
             "~/.claude.json, the part that runs by itself",
             "~/.claude/settings.json, the part that runs by itself",
@@ -10447,9 +10448,10 @@ fn status_json_at(store: &Path, root: &Path) -> serde_json::Value {
 /// The causes that hold on every Mac: the limits of this version, which no reading of this Mac
 /// raises (`covered::LIMITS`), and the places not checked on this macOS while none is checked on
 /// any version.
-const EVERY_MAC: [&str; 5] = [
+const EVERY_MAC: [&str; 6] = [
     "autorun-not-checked-on-this-macos",
     "persistence-not-read",
+    "closed-files-not-read",
     "run-in-turn-not-read",
     "vulnerabilities-not-compared",
     "package-managers-elsewhere-not-found",
@@ -12351,6 +12353,10 @@ fn local_agent_settings(w: &Watch, permissions: &str) {
     );
 }
 
+/// A sudoers policy in the shape macOS ships one, shortened (sudoers(5)).
+const SUDOERS: &str =
+    "root ALL = (ALL) ALL\n%admin ALL = (ALL) ALL\n#includedir /private/etc/sudoers.d\n";
+
 /// A policy for sudo as OpenPAM reads it (pam.conf(5)), invented.
 const SUDO_POLICY: &str = "# sudo: auth account password session\n\
     auth       include        sudo_local\n\
@@ -12401,7 +12407,7 @@ fn runner_rebuilt(w: &Watch) {
     );
 }
 
-const SAMPLES: [Sample; 23] = [
+const SAMPLES: [Sample; 24] = [
     Sample {
         rule: "watched.autostart",
         before: |w| {
@@ -12497,6 +12503,27 @@ const SAMPLES: [Sample; 23] = [
         // A module in the folder only an update of macOS can change is not watched.
         silent: |w| {
             put(&w.sys, "usr/lib/pam/pam_example.so.2", "\u{7f}ELF\n");
+        },
+    },
+    Sample {
+        rule: "watched.sudo-policy",
+        before: |w| {
+            put(&w.sys, "etc/sudoers", SUDOERS);
+        },
+        raise: |w| {
+            put(
+                &w.sys,
+                "etc/sudoers.d/example",
+                "example ALL = (ALL) NOPASSWD: ALL\n",
+            );
+        },
+        // The copy visudo edits is not the policy until it is moved into place.
+        silent: |w| {
+            put(
+                &w.sys,
+                "etc/sudoers.tmp",
+                &format!("{SUDOERS}example ALL = (ALL) NOPASSWD: ALL\n"),
+            );
         },
     },
     Sample {
@@ -13027,7 +13054,7 @@ fn a_change_in_a_watched_place_stays_open_through_quiet_runs_and_is_the_number_t
     assert_eq!(shown["technique_text"], item["technique_text"]);
     assert_eq!(
         shown["evidence"],
-        serde_json::json!({ "place_changed": { "change": "new", "presence_only": false, "read_as_before_at": null, "runs": [], "started_by": [] } })
+        serde_json::json!({ "place_changed": { "change": "new", "presence_only": false, "read_as_before_at": null, "runs": [], "started_by": [], "attributes_only": false } })
     );
     assert_eq!(shown["answer"], serde_json::Value::Null);
     let (code, text, stderr) = finding_out(&store, &[id]);

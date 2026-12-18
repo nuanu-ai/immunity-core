@@ -879,6 +879,15 @@ fn evidence(
                     )),
                 ));
             }
+            if p.attributes_only == Some(true) {
+                facts.push((
+                    "Watched",
+                    word(&format!(
+                        "by attributes alone: {}",
+                        crate::watched::ATTRIBUTES_ONLY
+                    )),
+                ));
+            }
             if p.change == v1::Change::NotRead as i32 {
                 facts.push((
                     "Why",

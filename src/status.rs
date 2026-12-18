@@ -56,6 +56,9 @@ pub const CANNOT_JUDGE: &[&str] = &[
     // Places of persistence left out of the watched places (`watched.rs`): readable by root
     // only or without a permission dialog, rewritten at every logout, or not a file.
     PERSISTENCE_UNREAD,
+    // The sudo policy is closed to every account but root: watched by its attributes alone
+    // (`watched::Content::Attributes`).
+    CLOSED_FILES_UNREAD,
     // A watched file that starts by itself is read; what it runs in turn is not (`autorun.rs`).
     RUN_IN_TURN_UNREAD,
     // Lockfiles of crates.io, npm and PyPI are matched (`vulnerabilities`); the rest is planned in
@@ -68,10 +71,12 @@ pub const CANNOT_JUDGE: &[&str] = &[
 /// What this version cannot judge of software installed on this Mac, whatever the table of
 /// package managers holds.
 pub const OTHER_MANAGERS: &str = "software installed by a package manager other than Homebrew and npm is not checked, and Homebrew or Tailscale installed outside the places their installers use by default is not found";
+/// What this version cannot read of a watched file only root can open, as the sudo policy is.
+pub const CLOSED_FILES_UNREAD: &str = "what a watched file that only root can open says is not read: it is watched by its size, mode, owner, group and modification time, which a program running as root can put back; on every Mac that is /etc/sudoers, and files the sudo policy includes from beyond /etc/sudoers.d cannot be known";
 /// What a watched file that starts by itself runs in turn, which this version does not read.
 pub const RUN_IN_TURN_UNREAD: &str = "what a file that starts by itself runs in turn is not read: a script that a Git hook, a file the terminal runs at start or a startup item calls or sources can change with no finding, except the scripts Husky keeps, which are read";
 /// The places of persistence this version does not read, by name.
-pub const PERSISTENCE_UNREAD: &str = "these places of persistence are not read: login and logout hooks in root's preferences, in ByHost preferences and in Managed Preferences, a PAM policy a device management profile installs, the authorization database, the sudoers file and its folder, login items and background items, crontabs, launchd jobs with no file on disk, and the applications reopened at login";
+pub const PERSISTENCE_UNREAD: &str = "these places of persistence are not read: login and logout hooks in root's preferences, in ByHost preferences and in Managed Preferences, a PAM policy a device management profile installs, the authorization database, login items and background items, crontabs, launchd jobs with no file on disk, and the applications reopened at login";
 /// The sections of a result that hold numbers, in the order of the result.
 const SECTIONS: [&str; 15] = [
     "needs_a_look",
@@ -672,6 +677,8 @@ pub struct State {
     pub files: BTreeMap<String, i64>,
     /// Of them, those watched only for presence, per kind.
     pub presence_only: BTreeMap<String, i64>,
+    /// Of them, those read by their attributes alone, per kind.
+    pub attributes_only: BTreeMap<String, i64>,
     /// What needs a look now: findings only.
     pub needs: findings::Needs,
     /// The findings whose answer is in force now, the latest answer first.
@@ -722,6 +729,7 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
         files.insert(kind, n);
     }
     let presence_only = watched::presence_only_by_kind(conn)?;
+    let attributes_only = watched::attributes_only_by_kind(conn)?;
     let lacks = crate::covered::lacks_of(conn, &coverage)?;
     let affecting = crate::vulnerabilities::affecting(conn)?;
     let (groups, standing, summary) = match latest_done {
@@ -855,6 +863,7 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
         coverage,
         files,
         presence_only,
+        attributes_only,
         needs,
         answered,
         found,
@@ -1791,6 +1800,8 @@ pub fn class(
     cause: Option<&str>,
 ) -> Option<&'static str> {
     match (completeness, reason, cause) {
+        // Read as far as this account may, by its attributes: what the file says is not given.
+        ("full", Some(why), _) if why == crate::watched::ATTRIBUTES_ONLY => Some("not_given"),
         ("full", Some(_), _) => Some("read_nothing"),
         ("full", None, _) => None,
         (_, _, Some("no_reader")) => Some("no_reader"),

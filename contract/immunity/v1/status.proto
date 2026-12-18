@@ -774,7 +774,8 @@ message WatchedPlaces {
   PlaceCounts since_last_reading = 3;
   // Each kind of place, in the order of the table of places.
   repeated WatchedKind kinds = 4;
-  // Files whose content could not be read at their latest reading.
+  // Files whose content could not be read at their latest reading, those read by their
+  // attributes alone among them (`WatchedKind.attributes_only`) since 1.65.0.
   uint64 content_not_read = 5;
   // The latest changes of watched places, newest first, at most fifty.
   repeated PlaceChange changes = 6;
@@ -808,6 +809,13 @@ message WatchedKind {
   // Mac's clock. False when it has no reading, and before any full check: only a kind read in full
   // and fresh may be said to hold nothing. Since 1.40.0.
   bool fresh = 9;
+  // Of `files`, the regular files another account closed to this one that the latest reading of
+  // their content read by their size, mode, owner, group and modification time alone and never by
+  // their content; and what that means, in the core's words, when there are any. Each is counted
+  // in `WatchedPlaces.content_not_read` too, never in `presence_only`; a file whose latest reading
+  // failed is counted there and not here. Since 1.65.0.
+  uint64 attributes_only = 10;
+  optional string attributes_only_note = 11;
 }
 
 message CompletenessCounts {

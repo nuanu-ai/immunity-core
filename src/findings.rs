@@ -189,6 +189,28 @@ fn authentication() -> Rule {
     }
 }
 
+fn sudo_policy() -> Rule {
+    Rule {
+        id: "watched.sudo-policy",
+        kind: watched::SUDO,
+        // Abuse Elevation Control Mechanism: Sudo and Sudo Caching, which names the sudoers file;
+        // Elastic's rule on sudoers file activity is its published counterpart for the write.
+        technique: Some("T1548.003"),
+        // As the files that decide how you log in. Updates of macOS rewrite the policy, and
+        // installers of developer tools add rules, so how sure stays low.
+        severity: "high",
+        confidence: "low",
+        finds: "event",
+        words: Words::fixed(
+            "A file that decides which programs may act as the administrator of this Mac, and whether your password is asked first, was added, changed or removed.",
+            "File that gives administrator rights changed",
+            "This is normal after an update of macOS, or after you or a tool you installed added a rule for sudo; otherwise it can let a program take over this Mac without your password.",
+            "If neither just happened, look at the file named here before you next type your password in a terminal.",
+        ),
+        fires: |o| changed_in(o, watched::SUDO),
+    }
+}
+
 fn git_hook() -> Rule {
     Rule {
         id: "watched.git-hook",
@@ -836,13 +858,14 @@ const OPEN_WHEN_GONE: [&str; 2] = [MALICIOUS_PACKAGE, MALICIOUS_NAME_REMOVED];
 // ---- End of packages the projects depend on. ----
 
 /// Every rule, in the order they are listed.
-pub fn rules() -> [Rule; 24] {
+pub fn rules() -> [Rule; 25] {
     [
         autostart(),
         login_hook(),
         shell_profile(),
         ssh_access(),
         authentication(),
+        sudo_policy(),
         git_hook(),
         startup_target(),
         first_read_rule(),
@@ -1955,12 +1978,13 @@ pub const PUBLISHED_FILE_KIND: &str = "file event matched by a published rule";
 /// case, the one name for it in the app, the pages and the text. `kind` stays the stable name,
 /// stored and matched; the title is only shown. A test walks every kind the program can raise
 /// (`kinds`) and fails for one this table lacks.
-const KIND_TITLES: [(&str, &str); 26] = [
+const KIND_TITLES: [(&str, &str); 27] = [
     (watched::AUTOSTART, "Startup item"),
     (watched::LOGIN_HOOK, "Login hook"),
     (watched::PROFILE, "Shell startup file"),
     (watched::SSH, "SSH file"),
     (watched::AUTH, "Authentication module"),
+    (watched::SUDO, "Sudo policy file"),
     (watched::HOOK, "Git hook"),
     (crate::targets::TARGET, "Program a startup item runs"),
     (FIRST_READ_KIND, "Read for the first time"),
