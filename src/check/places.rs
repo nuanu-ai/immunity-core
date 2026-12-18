@@ -179,6 +179,13 @@ fn read_watched(
         let names = names.as_ref().map(|[a, b]| [a.as_path(), b.as_path()]);
         let given = names.as_ref().map_or(&[][..], |names| names.as_slice());
         let folder = git.folder(&c.path, &args.home, &homes, given);
+        // A checkout with no `.git`, as a watcher meets one removed since the walk found it, is
+        // not read: its hooks folder is not there to be read in full, and a checkout made at
+        // the same path later, a worktree whose hooks are kept elsewhere, would be judged as
+        // if hooks had been read there. What was known of it is kept until a walk.
+        if let git_hooks::Folder::NoGit = folder {
+            continue;
+        }
         let (look, elsewhere) = match watched::look_checkout(c, &args.home, homes, folder, given) {
             watched::Hooks::GitFile => elsewhere(Cause::NoReader, watched::GIT_FILE.to_string()),
             watched::Hooks::Looked(look) => (*look, None),

@@ -2791,6 +2791,48 @@ fn a_worktree_that_appears_while_the_watcher_runs_raises_nothing_in_the_run_or_t
 }
 
 #[test]
+fn a_worktree_made_again_where_a_watcher_saw_one_removed_raises_no_unread_hooks() {
+    // `git worktree add` and `git worktree remove` at one path, again days later, with a
+    // watcher running between: its reading of the removed worktree, which the store still
+    // held, found no `.git` there. No hooks folder was read at that path, so the worktree made
+    // there again, whose hooks are kept elsewhere, has nothing it lost sight of.
+    let mac = Mac::new("worktree-again");
+    project(&mac, "dev/shop");
+    let worktree = |mac: &Mac| {
+        mac.put("dev/shop-fix/README", "invented\n");
+        mac.put(
+            "dev/shop-fix/.git",
+            "gitdir: ../shop/.git/worktrees/shop-fix\n",
+        );
+        mac.put(
+            "dev/shop/.git/worktrees/shop-fix/gitdir",
+            "../../../../shop-fix/.git\n",
+        );
+        mac.put("dev/shop/.git/worktrees/shop-fix/commondir", "../..\n");
+        mac.put(
+            "dev/shop/.git/worktrees/shop-fix/HEAD",
+            "ref: refs/heads/fix\n",
+        );
+    };
+    let removed = |mac: &Mac| {
+        std::fs::remove_dir_all(mac.home().join("dev/shop-fix")).unwrap();
+        std::fs::remove_dir_all(mac.home().join("dev/shop/.git/worktrees/shop-fix")).unwrap();
+    };
+    mac.run();
+    worktree(&mac);
+    mac.run();
+    removed(&mac);
+    // A watcher reads every checkout the store holds when it starts.
+    let w = mac.watch().started();
+    assert!(w.stop().success());
+    mac.run();
+    worktree(&mac);
+    mac.run();
+    let rules: Vec<String> = found(&mac).into_iter().map(|f| f.0).collect();
+    assert!(!rules.iter().any(|r| r == "watched.git-hook"), "{rules:?}");
+}
+
+#[test]
 fn a_link_in_a_watched_place_is_followed_and_a_change_at_its_target_is_seen() {
     // A profile kept in a dotfiles folder and linked into the home folder.
     let mac = Mac::new("link");

@@ -91,6 +91,9 @@ pub enum Folder {
         receive: PathBuf,
     },
     Unknown(Unread),
+    /// No `.git` is there: no checkout is there now, as while Git makes or removes a worktree,
+    /// or once a checkout the store holds is gone. There are no hooks of it to read.
+    NoGit,
 }
 
 impl Folder {
@@ -301,7 +304,7 @@ impl Config {
                 Err(_) => return failed("could not read .git"),
             },
             Real::Guarded(g) => return Folder::Unknown(Unread::Guarded(g)),
-            Real::Failed(e) if Absent::of(&e).is_some() => return Folder::Default,
+            Real::Failed(e) if Absent::of(&e).is_some() => return Folder::NoGit,
             Real::Failed(_) => return failed("could not reach .git"),
         };
         // A separate common directory holds the configuration and the default hooks Git uses.
@@ -813,6 +816,7 @@ mod tests {
     fn told(folder: &Folder) -> String {
         match folder {
             Folder::Default => "default".into(),
+            Folder::NoGit => "no .git".into(),
             Folder::Configured { worktree, receive } => {
                 format!("{} and {}", worktree.display(), receive.display())
             }
