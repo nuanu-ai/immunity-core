@@ -426,16 +426,9 @@ impl<'a> Pass<'a> {
             Ended::Stopped(GatherStop::Time) => Err(GatherErr::Time(self.log_first_micros)),
             Ended::Stopped(GatherStop::Schema(why)) => Err(GatherErr::Failed(why)),
             Ended::Joined {
-                joined: Joined::Line { tail, .. },
+                joined: Joined::Line { tail, .. } | Joined::Long { tail, .. },
                 ..
             } => Ok(tail),
-            Ended::Joined {
-                joined: Joined::Long { tail, .. },
-                ..
-            } => {
-                self.seg.loss_pending |= self.history;
-                Ok(tail)
-            }
             Ended::Joined {
                 joined: Joined::Waiting { .. },
                 next,
@@ -474,6 +467,7 @@ fn gather(
             pass.seg.reset();
             pass.seg.run = Some(run);
         } else if let (Some(rem), Some(prev_at)) = (removed, pass.seg.prev_file_at)
+            && prev_at < log[k].key.at
             && rem
                 .range((run, prev_at.saturating_add(1))..(run, log[k].key.at))
                 .next()
@@ -723,15 +717,6 @@ pub(crate) enum Locate {
     Failed(String),
 }
 
-/// Whether `word` has the shape of a `Process.instance` word (`p` and 32 lowercase hex digits).
-pub(crate) fn is_instance_shape(word: &str) -> bool {
-    word.len() == 33
-        && word.starts_with('p')
-        && word[1..]
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// Locates the earliest recorded image of the process named by `query` in `log` and walks its
 /// ancestors through the same locator as `read`. Returns `Locate::Failed` on I/O error or schema
 /// mismatch.
@@ -742,19 +727,6 @@ pub(crate) fn locate(
     query: Query<'_>,
     deadline: Option<Instant>,
 ) -> Locate {
-    if let Query::Instance(w) = query
-        && !is_instance_shape(w)
-    {
-        for f in log {
-            if let Err(e) = f.handle() {
-                return Locate::Failed(format!("{} in the event level's log: {e}", f.name));
-            }
-        }
-        return Locate::NotFound {
-            cause: Cause::ProcessNotInLog,
-            log_first_micros: None,
-        };
-    }
     let (mut gathered, log_first_micros) = match gather(log, &[query], deadline, Some(removed)) {
         Ok(res) => res,
         Err(GatherErr::Time(log_first_micros)) => {
@@ -908,27 +880,24 @@ fn walk_back_instance(
         &start.who.instigator,
         mark_at,
     );
-    if !matches!(start.who.instigator.pid, Some(ip) if ip != start.pid) {
-        for r in records
-            .iter()
-            .filter(|r| r.pid == start.pid && (r.file, r.offset) < (file as u32, offset))
-        {
-            if late(deadline) {
-                return Err(LocateErr::NotFound(Cause::EventLogNotReadInTime));
-            }
-            let Some(s) = start_at(system_root, log, r) else {
-                return Err(LocateErr::Failed(
-                    "an earlier start of this pid in the event log could not be read".into(),
-                ));
-            };
-            let unlinked_same = match (known_started, s.who.started.as_deref().and_then(micros_of))
-            {
-                (Some(a), Some(b)) => a == b,
-                _ => earlier_unknown,
-            };
-            if unlinked_same {
-                return Err(LocateErr::NotFound(Cause::ProcessAmbiguous));
-            }
+    for r in records
+        .iter()
+        .filter(|r| r.pid == start.pid && (r.file, r.offset) < (file as u32, offset))
+    {
+        if late(deadline) {
+            return Err(LocateErr::NotFound(Cause::EventLogNotReadInTime));
+        }
+        let Some(s) = start_at(system_root, log, r) else {
+            return Err(LocateErr::Failed(
+                "an earlier start of this pid in the event log could not be read".into(),
+            ));
+        };
+        let unlinked_same = match (known_started, s.who.started.as_deref().and_then(micros_of)) {
+            (Some(a), Some(b)) => a == b,
+            _ => earlier_unknown,
+        };
+        if unlinked_same {
+            return Err(LocateErr::NotFound(Cause::ProcessAmbiguous));
         }
     }
     Ok((file, offset, seq, start, mark_at))

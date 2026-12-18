@@ -261,7 +261,6 @@ pub const COMMANDS: &[Command] = &[
             &[
                 "immunity history",
                 "--instance <word>",
-                "[--after <place>]",
                 "[--system-root <dir>]",
                 "[--json | --proto]",
             ],
@@ -269,7 +268,6 @@ pub const COMMANDS: &[Command] = &[
                 "immunity history",
                 "--pid <n>",
                 "--started <microseconds>",
-                "[--after <place>]",
                 "[--system-root <dir>]",
                 "[--json | --proto]",
             ],
@@ -277,8 +275,7 @@ pub const COMMANDS: &[Command] = &[
         about: "Reads the event log on disk without opening the store. Lists every recorded \
                 image of the process, its ancestors nearest first, and in log order every \
                 descendant start and file event of its tree within one unbroken collector \
-                segment, with any reason the answer is not whole. --after reads on from \
-                continue_after.",
+                segment, with any gaps inside what was read.",
         note: "",
     },
     Command {
@@ -1657,7 +1654,6 @@ mod tests {
     #[test]
     fn every_flag_a_command_s_help_lists_is_one_the_parser_takes_for_that_command() {
         let cursor = format!("06{}", "00".repeat(17 + crate::events::TOTALS));
-        let history_cursor = crate::history::Place::example();
         for c in COMMANDS {
             let flags: std::collections::BTreeSet<_> = c
                 .forms
@@ -1696,7 +1692,6 @@ mod tests {
                 args.push(flag);
                 if let Some(kind) = placeholder(flag) {
                     args.push(match kind {
-                        "<place>" if c.name == "history" => &history_cursor,
                         "<place>" => &cursor,
                         "<n>" | "<seconds>" => "17",
                         "<microseconds>" => "1791072001000000",

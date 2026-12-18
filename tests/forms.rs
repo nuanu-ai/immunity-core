@@ -1193,7 +1193,7 @@ fn history_agrees_in_json_protobuf_and_text_fails_in_form_and_never_opens_a_stor
     std::fs::create_dir_all(collects.parent().unwrap()).unwrap();
     std::fs::write(
         &collects,
-        r#"["/usr/bin/eslogger","exec","create","rename"]"#,
+        r#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
     )
     .unwrap();
     let log_dir = sys.join("Library/Application Support/ai.nuanu.immunity.core/event-level/log");
@@ -1235,7 +1235,7 @@ fn history_agrees_in_json_protobuf_and_text_fails_in_form_and_never_opens_a_stor
         String::from_utf8_lossy(&json_out.stderr)
     );
     let mut json: Value = serde_json::from_slice(&json_out.stdout).unwrap();
-    assert_eq!(json["not_whole"], json!([]));
+    assert_eq!(json["gaps"], json!([]));
 
     let mut proto_args = base.to_vec();
     proto_args.push("--proto");

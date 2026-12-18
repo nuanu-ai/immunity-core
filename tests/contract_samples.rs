@@ -754,7 +754,7 @@ fn a_client_reads_a_process_history_sample_with_values_of_real_size() {
     );
     let history: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(!history.to_string().contains(&password()));
-    assert_eq!(history["not_whole"], json!([]));
+    assert_eq!(history["gaps"], json!([]));
     assert_eq!(
         history["events"][0]["program_start"]["cuts"][0]["kind"], "immunity:flag-value",
         "{history:#}"

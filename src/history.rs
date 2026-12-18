@@ -2,31 +2,31 @@
 //! opening the store, printed as the contract's `History` message
 //! (`contract/immunity/v1/history.proto`).
 //!
-//! Two passes over one opened snapshot of the log folder, both on `files::walk_file`:
-//! 1. `ancestors::locate` finds the process's earliest recorded image in one unbroken segment of
-//!    the collector's log and walks its ancestors up from there.
-//! 2. A forward pass from that image builds tree membership by exact `(pid, pid_version)` within
-//!    that segment, lists every descendant start and every file event whose actor is in the tree
-//!    in log order, and builds `not_whole` anew on every call without carrying counts between
-//!    pages.
+//! Over one opened snapshot of the log folder, all on `files::walk_file`:
+//! 1. `ancestors::locate` finds the process's earliest recorded image in one unbroken segment and
+//!    walks its ancestors up from there.
+//! 2. Pass 1 reads program starts only to the end of the segment and settles tree membership:
+//!    every image of the process, every start whose parent by exact `(pid, pid_version)` is in the
+//!    tree, every `exec` in place of a member, and for each member joined by its parent the image
+//!    its start names as instigator.
+//! 3. Pass 2 reads every line from that image and lists descendant starts and in-tree file events
+//!    in log order, recording `gaps` over what Pass 2 read.
 
-use crate::ancestors::{self, Cause, Locate, Located, Query};
+use crate::ancestors::{self, Cause, Locate, Query};
 use crate::contract::{v1, value_of};
 use crate::event_log::FILE_KINDS;
 use crate::event_log::decode::{self, Line};
 use crate::event_log::files::{self, Ended, Joined, LogFile, Presence};
-use crate::event_log::types::{FileEvent, ProcessStart};
+use crate::event_log::types::{FileEvent, Identity, ProcessStart};
 use crate::events::Evidence;
 use crate::{answer, finding_answer, matches};
 use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-use v1::{HistoryCut as Cut, HistoryEmpty as Empty, HistoryNotWhole as NW};
+use std::time::Instant;
+use v1::{HistoryCut as Cut, HistoryEmpty as Empty, HistoryGap as Gap};
 
 const FORMAT: u32 = 1;
-const PLACE_VERSION: u64 = 1;
-const AFTER: &str = "--after takes the place an earlier answer of immunity history printed in continue_after, whole and as printed; run immunity history without --after to start from the process's first recorded image";
 
 /// How the caller names the process to inspect.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,16 +38,21 @@ pub enum Target {
 /// `immunity history`.
 pub struct HistoryArgs {
     pub target: Target,
-    pub after: Option<(String, Place)>,
     pub system_root: PathBuf,
     pub form: answer::Form,
 }
 
 fn once<T>(slot: &mut Option<T>, value: T, flag: &str) -> Result<(), String> {
-    match slot.replace(value) {
-        None => Ok(()),
-        Some(_) => Err(format!("{flag} is given once")),
-    }
+    slot.replace(value)
+        .map_or(Ok(()), |_| Err(format!("{flag} is given once")))
+}
+
+fn key(id: &Identity) -> Option<(i64, i64)> {
+    id.pid.zip(id.pid_version)
+}
+
+fn started_of(s: &ProcessStart) -> Option<i64> {
+    s.who.started.as_deref().and_then(ancestors::micros_of)
 }
 
 /// Reads the arguments after `history`.
@@ -55,15 +60,16 @@ pub fn parse(
     it: impl Iterator<Item = String>,
     options: &mut answer::Options,
 ) -> Result<HistoryArgs, String> {
-    let (mut instance, mut pid, mut started, mut after, mut root) = (None, None, None, None, None);
+    let (mut instance, mut pid, mut started, mut root) = (None, None, None, None);
     options.read(it, |arg, it| {
         match arg.as_str() {
             "--instance" => {
-                let w = answer::value(it, &arg)?;
-                if !ancestors::is_instance_shape(&w) {
-                    return Err("--instance takes a Process.instance word (p and 32 lowercase hexadecimal digits), as immunity matches prints".into());
-                }
-                once(&mut instance, w, "--instance")?;
+                let w = Some(answer::value(it, &arg)?).filter(|w| {
+                    w.len() == 33
+                        && w.starts_with('p')
+                        && w[1..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                });
+                once(&mut instance, w.ok_or("--instance takes a Process.instance word (p and 32 lowercase hexadecimal digits), as immunity matches prints")?, "--instance")?;
             }
             "--pid" => {
                 let n = answer::value(it, &arg)?.parse::<i32>().ok().filter(|n| *n > 0);
@@ -75,124 +81,67 @@ pub fn parse(
                     .map_err(|_| "--started takes a whole number of microseconds since the epoch")?;
                 once(&mut started, us, "--started")?;
             }
-            "--after" => {
-                let text = answer::value(it, &arg)?;
-                let place = Place::parse(&text).ok_or(AFTER)?;
-                once(&mut after, (text, place), "--after")?;
-            }
             "--system-root" => root = Some(answer::value(it, &arg)?.into()),
             _ => return Err(format!("unexpected argument: {arg}")),
         }
         Ok(())
     })?;
     if options.store_named() {
-        return Err(
-            "immunity history takes no --store: it reads the event log and never opens the store"
-                .into(),
-        );
+        Err("immunity history takes no --store: it reads the event log and never opens the store")?;
     }
-    let target =
-        match (instance, pid, started) {
-            (Some(w), None, None) => Target::Instance(w),
-            (None, Some(pid), Some(started)) => Target::PidStarted { pid, started },
-            (Some(_), ..) => {
-                return Err("give either --instance or --pid with --started, not both".into());
-            }
-            (None, Some(_), None) | (None, None, Some(_)) => {
-                return Err("--pid and --started go together".into());
-            }
-            (None, None, None) => return Err(
-                "immunity history needs --instance <word> or --pid <n> --started <microseconds>"
-                    .into(),
-            ),
-        };
+    let target = match (instance, pid, started) {
+        (Some(w), None, None) => Target::Instance(w),
+        (None, Some(pid), Some(started)) => Target::PidStarted { pid, started },
+        (Some(_), ..) => Err("give either --instance or --pid with --started, not both")?,
+        (None, Some(_), None) | (None, None, Some(_)) => Err("--pid and --started go together")?,
+        (None, None, None) => {
+            Err("immunity history needs --instance <word> or --pid <n> --started <microseconds>")?
+        }
+    };
     Ok(HistoryArgs {
         target,
-        after,
         system_root: root.unwrap_or_else(|| PathBuf::from("/")),
         form: options.form(),
     })
 }
 
-/// Where to read on from: the log file's key `(run, at)`, its inode, and the byte offset of the
-/// last line processed. Carries no account of losses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Place {
-    run: u64,
-    at: u64,
-    inode: u64,
-    offset: u64,
-}
+type Snapshot = (Vec<LogFile>, BTreeSet<(u64, u64)>, bool);
 
-impl std::fmt::Display for Place {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let mut bytes = Vec::new();
-        for n in [PLACE_VERSION, self.run, self.at, self.inode, self.offset] {
-            prost::encoding::encode_varint(n, &mut bytes);
-        }
-        bytes.iter().try_for_each(|b| write!(f, "{b:02x}"))
+/// Opens a snapshot of the event log, deletion notes, and collector config under `root`, checking
+/// `deadline` between files and steps.
+fn open_log(root: &Path, deadline: Option<Instant>) -> Result<Result<Snapshot, Empty>, String> {
+    if ancestors::late(deadline) {
+        return Ok(Err(Empty::NotReadInTime));
     }
-}
-
-impl Place {
-    /// A place as `immunity history` prints it; `None` for any other text.
-    pub fn parse(text: &str) -> Option<Place> {
-        let bytes = matches::unhex(text)?;
-        let mut buf = bytes.as_slice();
-        let mut next = || prost::encoding::decode_varint(&mut buf).ok();
-        next()?; // version varint is checked by the exact round trip below.
-        let p = Place {
-            run: next().filter(|r| *r != 0)?,
-            at: next()?,
-            inode: next()?,
-            offset: next()?,
-        };
-        (buf.is_empty() && p.to_string() == text).then_some(p)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn example() -> String {
-        Place {
-            run: 1,
-            at: 1,
-            inode: 1,
-            offset: 0,
-        }
-        .to_string()
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum Failure {
-    Log(String),
-    Place,
-}
-
-struct Snapshot {
-    files: Vec<LogFile>,
-    removed: BTreeSet<(u64, u64)>,
-    collects_files: bool,
-}
-
-/// Opens a snapshot of the event log, deletion notes, and collector config under `root`.
-/// `Ok(None)` when no event log is present (not installed, or paused with no log).
-fn open_log(root: &Path) -> Result<Option<Snapshot>, String> {
     let (paused, collects_files) = match files::presence(root) {
-        Ok(Presence::Removed) => return Ok(None),
+        Ok(Presence::Removed) => return Ok(Err(Empty::NoEventLog)),
         Ok(Presence::Paused) => (true, false),
-        Ok(Presence::Installed(d)) => (false, files::collects(root, &d).create_rename().is_ok()),
+        Ok(Presence::Installed(d)) => {
+            (false, files::collects(root, &d).0.iter().all(Result::is_ok))
+        }
         Err((why, _)) => return Err(why),
     };
     let dir = root.join(files::LOG);
-    let files = match files::list(&dir) {
-        Ok((files, _)) if paused && files.is_empty() => return Ok(None),
-        Ok((files, _)) => files,
-        Err(e) if paused && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) if matches!(files::presence(root), Ok(Presence::Removed)) => return Ok(None),
+    let files = match files::list_within(&dir, deadline) {
+        Ok(None) => return Ok(Err(Empty::NotReadInTime)),
+        Ok(Some((files, _))) if paused && files.is_empty() => return Ok(Err(Empty::NoEventLog)),
+        Ok(Some((files, _))) => files,
+        Err(e)
+            if (paused && e.kind() == std::io::ErrorKind::NotFound)
+                || matches!(files::presence(root), Ok(Presence::Removed)) =>
+        {
+            return Ok(Err(Empty::NoEventLog));
+        }
         Err(e) => return Err(format!("the event level's log: {e}")),
     };
+    if ancestors::late(deadline) {
+        return Ok(Err(Empty::NotReadInTime));
+    }
     let notes = files::notes(&dir)
         .map_err(|e| format!("{} in the event level's log: {e}", files::REMOVED))?;
+    if ancestors::late(deadline) {
+        return Ok(Err(Empty::NotReadInTime));
+    }
     let present: HashSet<&str> = files.iter().map(|f| f.name.as_str()).collect();
     let removed = notes
         .into_iter()
@@ -201,82 +150,13 @@ fn open_log(root: &Path) -> Result<Option<Snapshot>, String> {
         .filter_map(|(name, _, _)| files::key_of(&name).filter(|k| k.run != 0))
         .map(|k| (k.run, k.at))
         .collect();
-    Ok(Some(Snapshot {
-        files,
-        removed,
-        collects_files,
-    }))
+    Ok(Ok((files, removed, collects_files)))
 }
 
-/// Reads the process history using the standard bounds (`matches::LIMIT`, `matches::BYTES`,
-/// `finding_answer::ANCESTORS_WITHIN`).
-pub(crate) fn read(args: &HistoryArgs, now: i64) -> Result<v1::History, Failure> {
-    read_with(
-        args,
-        now,
-        matches::LIMIT,
-        matches::BYTES,
-        Some(finding_answer::ANCESTORS_WITHIN),
-    )
-}
-
-/// Reads the process history with explicit event limit, byte limit, and reading time limit.
-pub(crate) fn read_with(
-    args: &HistoryArgs,
-    now: i64,
-    limit: usize,
-    bytes_limit: usize,
-    within: Option<Duration>,
-) -> Result<v1::History, Failure> {
-    let deadline = within.and_then(|d| Instant::now().checked_add(d));
-    let Some(snap) = open_log(&args.system_root).map_err(Failure::Log)? else {
-        return Ok(empty_answer(args, now, Empty::NoEventLog));
-    };
-    let query = match &args.target {
-        Target::Instance(w) => Query::Instance(w.as_str()),
-        Target::PidStarted { pid, started } => Query::PidStarted {
-            pid: *pid,
-            started: *started,
-        },
-    };
-    let located = match ancestors::locate(
-        &args.system_root,
-        &snap.files,
-        &snap.removed,
-        query,
-        deadline,
-    ) {
-        Locate::Failed(why) => return Err(Failure::Log(why)),
-        Locate::NotFound {
-            cause: Cause::EventLogUnreadable,
-            ..
-        } => {
-            return Err(Failure::Log("the event log could not be read".into()));
-        }
-        Locate::NotFound {
-            cause,
-            log_first_micros,
-        } => {
-            let after_start = matches!(args.target, Target::PidStarted { started, .. } if log_first_micros.is_some_and(|f| f > started));
-            let reason = match cause {
-                Cause::EventLogNotReadInTime => Empty::NotReadInTime,
-                Cause::ProcessAmbiguous => Empty::ProcessAmbiguous,
-                Cause::NoEventLog => Empty::NoEventLog,
-                Cause::ProcessNotInLog if after_start => Empty::LogBeginsAfter,
-                _ => Empty::ProcessNotInLog,
-            };
-            return Ok(empty_answer(args, now, reason));
-        }
-        Locate::Found(located) => *located,
-    };
-    forward(&snap, located, args, now, (limit, bytes_limit, deadline))
-}
-
-fn empty_answer(args: &HistoryArgs, now: i64, reason: Empty) -> v1::History {
+fn empty_answer(now: i64, reason: Empty) -> v1::History {
     v1::History {
         format: FORMAT,
         answered_at: now,
-        after: args.after.as_ref().map(|(s, _)| s.clone()),
         empty_reason: Some(reason as i32),
         ..Default::default()
     }
@@ -289,6 +169,171 @@ fn program_start(start: ProcessStart, run: u64) -> v1::ProgramStart {
     }
 }
 
+/// Reads the process history using the standard bounds (`matches::LIMIT`, `matches::BYTES`,
+/// `finding_answer::ANCESTORS_WITHIN`).
+pub(crate) fn read(args: &HistoryArgs, now: i64) -> Result<v1::History, String> {
+    let d = Instant::now().checked_add(finding_answer::ANCESTORS_WITHIN);
+    read_deadlines(args, now, (matches::LIMIT, matches::BYTES), (d, d))
+}
+
+/// Reads the process history with explicit event/byte limits and deadlines (opening/locate/pass 1,
+/// and pass 2).
+fn read_deadlines(
+    args: &HistoryArgs,
+    now: i64,
+    (limit, bytes_limit): (usize, usize),
+    (setup_deadline, pass2_deadline): (Option<Instant>, Option<Instant>),
+) -> Result<v1::History, String> {
+    let (files, removed, collects_files) = match open_log(&args.system_root, setup_deadline)? {
+        Ok(snap) => snap,
+        Err(reason) => return Ok(empty_answer(now, reason)),
+    };
+    let query = match &args.target {
+        Target::Instance(w) => Query::Instance(w.as_str()),
+        Target::PidStarted { pid, started } => Query::PidStarted {
+            pid: *pid,
+            started: *started,
+        },
+    };
+    let located = match ancestors::locate(
+        &args.system_root,
+        &files,
+        &removed,
+        query,
+        setup_deadline,
+    ) {
+        Locate::Failed(why) => return Err(why),
+        Locate::NotFound {
+            cause,
+            log_first_micros,
+        } => {
+            return match cause {
+                Cause::EventLogUnreadable => Err("the event log could not be read".into()),
+                Cause::EventLogNotReadInTime => Ok(empty_answer(now, Empty::NotReadInTime)),
+                Cause::ProcessAmbiguous => Ok(empty_answer(now, Empty::ProcessAmbiguous)),
+                Cause::NoEventLog => Ok(empty_answer(now, Empty::NoEventLog)),
+                Cause::ProcessNotInLog if matches!(args.target, Target::PidStarted { started, .. } if log_first_micros.is_some_and(|f| f > started)) => {
+                    Ok(empty_answer(now, Empty::LogBeginsAfter))
+                }
+                _ => Ok(empty_answer(now, Empty::ProcessNotInLog)),
+            };
+        }
+        Locate::Found(located) => *located,
+    };
+    let Some(first_ver) = located.first_start.who.pid_version else {
+        return Ok(empty_answer(now, Empty::ProcessAmbiguous));
+    };
+    let run = located.run;
+    let started = match args.target {
+        Target::PidStarted { started, .. } => Some(started),
+        Target::Instance(_) => started_of(&located.first_start),
+    };
+    let mut gaps = BTreeSet::new();
+    if !collects_files {
+        gaps.insert(Gap::FileEventsNotCollected);
+    }
+    if located.earlier_images_not_known {
+        gaps.insert(Gap::EarlierImagesNotKnown);
+    }
+    if located
+        .segment_first_micros
+        .zip(started)
+        .is_none_or(|(s, t)| s > t)
+    {
+        gaps.insert(Gap::LogBeginsAfterStart);
+    }
+    let pid = located.first_start.pid;
+    let mut tree = Tree {
+        target_pid: pid,
+        target_started: started,
+        latest_target_version: first_ver,
+        members: HashSet::from([(pid, first_ver)]),
+        member_pids: HashSet::from([pid]),
+    };
+    let start_at = (located.file, located.offset);
+    let mut pass1_seq = located.seq;
+    let (pass1_stop, _) = walk_segment(&files, run, start_at, setup_deadline, |line| {
+        let Some(bytes) = line.filter(|b| decode::keyed(b)) else {
+            return Continue(());
+        };
+        match decode::line(bytes) {
+            Err(why) => Break(Stop::Schema(why)),
+            Ok(Line::Exec { seq, start, .. }) => {
+                if seq <= pass1_seq {
+                    return Break(Stop::Restart);
+                }
+                pass1_seq = seq;
+                match tree.classify_exec(&start) {
+                    ExecClass::Ambiguous => Break(Stop::Ambiguous),
+                    class => {
+                        tree.join_exec(&start, class);
+                        Continue(())
+                    }
+                }
+            }
+            Ok(_) => Continue(()),
+        }
+    })?;
+    let first_at = files[located.file].key.at;
+    tree.latest_target_version = first_ver;
+    let mut pass2 = Pass2 {
+        run,
+        limit,
+        bytes_limit,
+        tree,
+        images: vec![program_start(located.first_start, run)],
+        events: Vec::new(),
+        bytes_used: 0,
+        last_exec_seq: located.seq,
+        last_file_seq: [None; FILE_KINDS.len()],
+        pending_markers: 0,
+        gaps,
+    };
+    let (stop_reason, upper) = match pass1_stop {
+        Some(stop @ (Stop::Schema(_) | Stop::Ambiguous | Stop::Time)) => (Some(stop), first_at),
+        _ => walk_segment(&files, run, start_at, pass2_deadline, |line| {
+            pass2.step(line)
+        })?,
+    };
+    let cut = match stop_reason {
+        Some(Stop::Schema(why)) => return Err(why),
+        Some(Stop::Ambiguous) => return Ok(empty_answer(now, Empty::ProcessAmbiguous)),
+        Some(Stop::Restart) => {
+            pass2.gaps.insert(Gap::CollectorRestarted);
+            None
+        }
+        Some(Stop::Limit) => Some(Cut::Limit),
+        Some(Stop::Time) => Some(Cut::TimeLimit),
+        None => None,
+    };
+    if upper > first_at
+        && removed
+            .range((run, first_at.saturating_add(1))..=(run, upper))
+            .next()
+            .is_some()
+    {
+        pass2.gaps.insert(Gap::LogFilesRemoved);
+    }
+    Ok(v1::History {
+        format: FORMAT,
+        answered_at: now,
+        process: pass2.images,
+        ancestors: located
+            .ancestry
+            .chain
+            .into_iter()
+            .map(|s| program_start(s, run))
+            .collect(),
+        ancestors_cause: Some(value_of::<v1::AncestorsCause>(
+            located.ancestry.cause.word(),
+        )),
+        events: pass2.events,
+        gaps: pass2.gaps.into_iter().map(|r| r as i32).collect(),
+        cut: cut.map(|c| c as i32),
+        empty_reason: None,
+    })
+}
+
 enum Stop {
     Limit,
     Time,
@@ -297,52 +342,95 @@ enum Stop {
     Schema(String),
 }
 
-struct Forward {
+/// Walks one collector run forward from `(first_file, first_offset)`, calling `on_line` for each
+/// line after that start (`None` for an overlong line or an unfinished trailing fragment at the
+/// end of a finished file). Returns any stop reason and the `key.at` bound reached (`u64::MAX`
+/// when every file of `run` after `first_file` was passed).
+fn walk_segment(
+    log: &[LogFile],
+    run: u64,
+    (first_file, first_offset): (usize, u64),
+    deadline: Option<Instant>,
+    mut on_line: impl FnMut(Option<&[u8]>) -> ControlFlow<Stop>,
+) -> Result<(Option<Stop>, u64), String> {
+    let (mut from, mut last_at) = (first_offset, log[first_file].key.at);
+    for k in first_file..log.len() {
+        if log[k].key.run != run {
+            return Ok((Some(Stop::Restart), u64::MAX));
+        }
+        if ancestors::late(deadline) {
+            return Ok((Some(Stop::Time), last_at));
+        }
+        last_at = log[k].key.at;
+        let len = || Ok(log[k].handle()?.metadata()?.len());
+        let ended = files::walk_file(log, k, from, None, len, |offset, line| {
+            if ancestors::late(deadline) {
+                return Break(Stop::Time);
+            }
+            if k == first_file && offset == first_offset {
+                return Continue(());
+            }
+            on_line(line)
+        })
+        .map_err(|e| format!("{} in the event level's log: {e}", log[k].name))?;
+        from = match ended {
+            Ended::Stopped(reason) => return Ok((Some(reason), last_at)),
+            Ended::Joined {
+                joined: Joined::Line { tail, .. } | Joined::Long { tail, .. },
+                ..
+            } => tail,
+            Ended::Cut
+            | Ended::Joined {
+                joined: Joined::Waiting { .. },
+                next: LogFile { over: true, .. },
+                ..
+            } => {
+                let _ = on_line(None);
+                0
+            }
+            _ => 0,
+        };
+    }
+    Ok((None, u64::MAX))
+}
+
+struct Pass2 {
     run: u64,
     limit: usize,
     bytes_limit: usize,
     tree: Tree,
+    images: Vec<v1::ProgramStart>,
     events: Vec<v1::Event>,
     bytes_used: usize,
     last_exec_seq: u64,
     last_file_seq: [Option<u64>; FILE_KINDS.len()],
     pending_markers: u64,
-    not_whole: BTreeSet<NW>,
-    after: Option<Place>,
-    listing: bool,
-    listed_any: bool,
-    last_place: Place,
+    gaps: BTreeSet<Gap>,
 }
 
-impl Forward {
-    fn step(&mut self, place: Place, line: Option<&[u8]>) -> ControlFlow<Stop> {
+impl Pass2 {
+    fn over_limit(&self) -> bool {
+        self.events.len() >= self.limit || self.bytes_used >= self.bytes_limit
+    }
+
+    fn step(&mut self, line: Option<&[u8]>) -> ControlFlow<Stop> {
         let Some(bytes) = line else {
-            self.not_whole.insert(NW::LinesNotRead);
-            self.listed_any |= self.listing;
-            self.advance(place);
+            self.gaps.insert(Gap::LinesNotRead);
             return Continue(());
         };
-        if self.listing || decode::keyed(bytes) {
-            match decode::line(bytes) {
-                Err(why) => return Break(Stop::Schema(why)),
-                Ok(Line::Exec { seq, start, .. }) => {
-                    self.step_exec(seq, *start, bytes.len() + 1)?
-                }
-                Ok(Line::File { kind, seq, event }) if self.listing => {
-                    self.step_file(kind, seq, event.map(|b| *b), bytes.len() + 1)?;
-                }
-                Ok(line @ (Line::Marker | Line::Unreadable)) => {
-                    self.listed_any |= self.listing;
-                    self.not_whole.insert(NW::LinesNotRead);
-                    if matches!(line, Line::Marker) {
-                        self.pending_markers += u64::from(self.listing);
-                    }
-                }
-                Ok(Line::Other | Line::File { .. }) => self.listed_any |= self.listing,
+        match decode::line(bytes) {
+            Err(why) => Break(Stop::Schema(why)),
+            Ok(Line::Exec { seq, start, .. }) => self.step_exec(seq, *start, bytes.len() + 1),
+            Ok(Line::File { kind, seq, event }) => {
+                self.step_file(kind, seq, event.map(|b| *b), bytes.len() + 1)
             }
+            Ok(line @ (Line::Marker | Line::Unreadable)) => {
+                self.gaps.insert(Gap::LinesNotRead);
+                self.pending_markers += u64::from(matches!(line, Line::Marker));
+                Continue(())
+            }
+            Ok(Line::Other) => Continue(()),
         }
-        self.advance(place);
-        Continue(())
     }
 
     fn step_exec(&mut self, seq: u64, start: ProcessStart, raw_len: usize) -> ControlFlow<Stop> {
@@ -350,34 +438,35 @@ impl Forward {
             return Break(Stop::Restart);
         }
         let class = self.tree.classify_exec(&start);
-        if matches!(class, ExecClass::Ambiguous) {
-            return Break(Stop::Ambiguous);
+        let over = match class {
+            ExecClass::Descendant(_) => self.over_limit(),
+            ExecClass::TargetImage => self.bytes_used >= self.bytes_limit,
+            _ => false,
+        };
+        if over {
+            return Break(Stop::Limit);
         }
-        if self.listing {
-            let over = match class {
-                ExecClass::Descendant => {
-                    self.events.len() >= self.limit || self.bytes_used >= self.bytes_limit
-                }
-                ExecClass::TargetImage(_) => self.bytes_used >= self.bytes_limit,
-                _ => false,
-            };
-            if over {
-                return Break(Stop::Limit);
-            }
-            self.listed_any = true;
-        }
-        self.note_gap(seq - self.last_exec_seq - 1, NW::ProgramStartsLost);
+        self.note_gap(seq - self.last_exec_seq - 1, Gap::ProgramStartsLost);
         self.last_exec_seq = seq;
-        if matches!(class, ExecClass::NotKnown | ExecClass::TargetImage(None))
-            || (matches!(class, ExecClass::Descendant) && start.who.pid_version.is_none())
+        if class == ExecClass::NotKnown
+            || (class != ExecClass::Outside && start.who.pid_version.is_none())
         {
-            self.not_whole.insert(NW::MembershipNotKnown);
+            self.gaps.insert(Gap::MembershipNotKnown);
         }
-        if self.listing && matches!(class, ExecClass::TargetImage(_) | ExecClass::Descendant) {
-            self.bytes_used += raw_len;
-        }
-        if let Some(ev) = self.tree.apply_exec(start, class, self.listing) {
-            self.events.push(ev);
+        match class {
+            ExecClass::TargetImage => {
+                if let Some(v) = start.who.pid_version {
+                    self.tree.latest_target_version = v;
+                }
+                self.bytes_used += raw_len;
+                self.images.push(program_start(start, self.run));
+            }
+            ExecClass::Descendant(_) => {
+                self.bytes_used += raw_len;
+                self.events
+                    .push(matches::event(&Evidence::Start(start), Some(self.run)));
+            }
+            _ => {}
         }
         Continue(())
     }
@@ -394,16 +483,15 @@ impl Forward {
         {
             return Break(Stop::Restart);
         }
-        let in_tree = event.as_ref().map(|f| self.tree.file_in_tree(f));
-        if in_tree == Some(Some(true))
-            && (self.events.len() >= self.limit || self.bytes_used >= self.bytes_limit)
-        {
+        let in_tree = event
+            .as_ref()
+            .map(|f| key(&f.instigator).map(|k| self.tree.members.contains(&k)));
+        if in_tree == Some(Some(true)) && self.over_limit() {
             return Break(Stop::Limit);
         }
-        self.listed_any = true;
         if let Some(s) = seq {
             if let Some(prev) = self.last_file_seq[kind] {
-                self.note_gap(s - prev - 1, NW::FileEventsLost);
+                self.note_gap(s - prev - 1, Gap::FileEventsLost);
             }
             self.last_file_seq[kind] = Some(s);
         }
@@ -414,326 +502,109 @@ impl Forward {
                 self.bytes_used += raw_len;
             }
             (Some(_), Some(None)) => {
-                self.not_whole.insert(NW::MembershipNotKnown);
+                self.gaps.insert(Gap::MembershipNotKnown);
+            }
+            (None, _) => {
+                self.gaps.insert(Gap::LinesNotRead);
             }
             (Some(_), _) => {}
-            (None, _) => {
-                self.not_whole.insert(NW::LinesNotRead);
-            }
         }
         Continue(())
     }
 
-    fn note_gap(&mut self, gap: u64, reason: NW) {
+    fn note_gap(&mut self, gap: u64, reason: Gap) {
         let markers = gap.min(self.pending_markers);
         self.pending_markers -= markers;
         if gap > markers {
-            self.not_whole.insert(reason);
+            self.gaps.insert(reason);
         }
     }
-
-    fn advance(&mut self, place: Place) {
-        if self.listing || self.after == Some(place) {
-            self.listing = true;
-            self.last_place = place;
-        }
-    }
-
-    fn walk_segment(
-        &mut self,
-        log: &[LogFile],
-        first_file: usize,
-        first_offset: u64,
-        deadline: Option<Instant>,
-    ) -> Result<(Option<Stop>, u64), Failure> {
-        let (mut from, mut current_at) = (first_offset, log[first_file].key.at);
-        for k in first_file..log.len() {
-            if log[k].key.run != self.run {
-                return Ok((Some(Stop::Restart), current_at));
-            }
-            if ancestors::late(deadline) {
-                return Ok((Some(Stop::Time), current_at));
-            }
-            let (at, inode) = (log[k].key.at, log[k].inode);
-            current_at = at;
-            let len = || Ok(log[k].handle()?.metadata()?.len());
-            let ended = files::walk_file(log, k, from, None, len, |offset, line| {
-                if ancestors::late(deadline) {
-                    return Break(Stop::Time);
-                }
-                if k == first_file && offset == first_offset {
-                    return Continue(());
-                }
-                self.step(
-                    Place {
-                        run: self.run,
-                        at,
-                        inode,
-                        offset,
-                    },
-                    line,
-                )
-            })
-            .map_err(|e| Failure::Log(format!("{} in the event level's log: {e}", log[k].name)))?;
-            from = match ended {
-                Ended::Stopped(reason) => return Ok((Some(reason), current_at)),
-                Ended::Joined { joined, next, .. } => match joined {
-                    Joined::Line { tail, .. } => tail,
-                    Joined::Long { tail, .. } => {
-                        self.not_whole.insert(NW::LinesNotRead);
-                        tail
-                    }
-                    Joined::Waiting { .. } => {
-                        if next.over {
-                            self.not_whole.insert(NW::LinesNotRead);
-                        }
-                        0
-                    }
-                },
-                Ended::Cut => {
-                    self.not_whole.insert(NW::LinesNotRead);
-                    0
-                }
-                Ended::End(_) | Ended::Bound(_) => 0,
-            };
-        }
-        Ok((None, current_at))
-    }
-
-    fn finish(
-        mut self,
-        snap: &Snapshot,
-        first_at: u64,
-        ancestry: ancestors::Ancestry,
-        args: &HistoryArgs,
-        now: i64,
-        (stop_reason, current_at): (Option<Stop>, u64),
-    ) -> Result<v1::History, Failure> {
-        let cut = match stop_reason {
-            Some(Stop::Schema(why)) => return Err(Failure::Log(why)),
-            Some(Stop::Ambiguous) => return Ok(empty_answer(args, now, Empty::ProcessAmbiguous)),
-            Some(Stop::Restart) => {
-                self.not_whole.insert(NW::CollectorRestarted);
-                None
-            }
-            Some(Stop::Limit) => Some(Cut::Limit),
-            Some(Stop::Time) => Some(Cut::TimeLimit),
-            None => None,
-        };
-        if self.after.is_some()
-            && (!self.listing || (cut == Some(Cut::TimeLimit) && !self.listed_any))
-        {
-            return match cut {
-                Some(Cut::TimeLimit) => Ok(empty_answer(args, now, Empty::NotReadInTime)),
-                _ => Err(Failure::Place),
-            };
-        }
-        let upper = match cut {
-            Some(_) => self.last_place.at,
-            None if matches!(stop_reason, Some(Stop::Restart)) => current_at,
-            None => u64::MAX,
-        };
-        if snap
-            .removed
-            .range((self.run, first_at.saturating_add(1))..=(self.run, upper))
-            .next()
-            .is_some()
-        {
-            self.not_whole.insert(NW::LogFilesRemoved);
-        }
-        Ok(v1::History {
-            format: FORMAT,
-            answered_at: now,
-            after: args.after.as_ref().map(|(s, _)| s.clone()),
-            process: self.tree.images,
-            ancestors: ancestry
-                .chain
-                .into_iter()
-                .map(|s| program_start(s, self.run))
-                .collect(),
-            ancestors_cause: Some(value_of::<v1::AncestorsCause>(ancestry.cause.word())),
-            events: self.events,
-            not_whole: self.not_whole.into_iter().map(|r| r as i32).collect(),
-            continue_after: cut.map(|_| self.last_place.to_string()),
-            cut: cut.map(|c| c as i32),
-            empty_reason: None,
-        })
-    }
-}
-
-/// Pass 2: walks forward from `located`'s first recorded image within its collector segment.
-fn forward(
-    snap: &Snapshot,
-    located: Located,
-    args: &HistoryArgs,
-    now: i64,
-    (limit, bytes_limit, deadline): (usize, usize, Option<Instant>),
-) -> Result<v1::History, Failure> {
-    let Some(first_ver) = located.first_start.who.pid_version else {
-        return Ok(empty_answer(args, now, Empty::ProcessAmbiguous));
-    };
-    let run = located.run;
-    let after = match &args.after {
-        None => None,
-        Some((_, p)) if p.run != run => return Err(Failure::Place),
-        Some((_, p)) => Some(*p),
-    };
-    let started = match args.target {
-        Target::PidStarted { started, .. } => Some(started),
-        Target::Instance(_) => located
-            .first_start
-            .who
-            .started
-            .as_deref()
-            .and_then(ancestors::micros_of),
-    };
-    let mut not_whole = BTreeSet::new();
-    if !snap.collects_files {
-        not_whole.insert(NW::FileEventsNotCollected);
-    }
-    if located.earlier_images_not_known {
-        not_whole.insert(NW::EarlierImagesNotKnown);
-    }
-    if located
-        .segment_first_micros
-        .zip(started)
-        .is_none_or(|(seg, st)| seg > st)
-    {
-        not_whole.insert(NW::LogBeginsAfterStart);
-    }
-    let f0 = &snap.files[located.file];
-    let first_place = Place {
-        run,
-        at: f0.key.at,
-        inode: f0.inode,
-        offset: located.offset,
-    };
-    let pid = located.first_start.pid;
-    let mut state = Forward {
-        run,
-        limit,
-        bytes_limit,
-        tree: Tree {
-            run,
-            target_pid: pid,
-            target_started: started,
-            latest_target_version: first_ver,
-            members: HashSet::from([(pid, first_ver)]),
-            member_pids: HashSet::from([pid]),
-            images: vec![program_start(located.first_start, run)],
-        },
-        events: Vec::new(),
-        bytes_used: 0,
-        last_exec_seq: located.seq,
-        last_file_seq: [None; FILE_KINDS.len()],
-        pending_markers: 0,
-        not_whole,
-        after,
-        listing: after.is_none_or(|p| p == first_place),
-        listed_any: false,
-        last_place: first_place,
-    };
-    let stop = state.walk_segment(&snap.files, located.file, located.offset, deadline)?;
-    state.finish(snap, f0.key.at, located.ancestry, args, now, stop)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExecClass {
-    TargetImage(Option<i64>),
-    Descendant,
+    TargetImage,
+    Descendant(bool),
     Outside,
     NotKnown,
     Ambiguous,
 }
 
 struct Tree {
-    run: u64,
     target_pid: i64,
     target_started: Option<i64>,
     latest_target_version: i64,
     members: HashSet<(i64, i64)>,
     member_pids: HashSet<i64>,
-    images: Vec<v1::ProgramStart>,
 }
 
 impl Tree {
+    fn add_member(&mut self, pid: i64, ver: i64) {
+        self.members.insert((pid, ver));
+        self.member_pids.insert(pid);
+    }
+
     fn classify_exec(&self, start: &ProcessStart) -> ExecClass {
         let who = &start.who;
-        if start.pid == self.target_pid
-            && who.instigator.pid == Some(self.target_pid)
-            && who.instigator.pid_version == Some(self.latest_target_version)
-        {
-            if let (Some(a), Some(b)) = (
-                self.target_started,
-                who.started.as_deref().and_then(ancestors::micros_of),
-            ) && a != b
-            {
-                return ExecClass::Ambiguous;
+        if start.pid == self.target_pid {
+            let linked =
+                key(&who.instigator) == Some((self.target_pid, self.latest_target_version));
+            match (linked, self.target_started.zip(started_of(start))) {
+                (true, Some((a, b))) if a != b => return ExecClass::Ambiguous,
+                (true, _) => {
+                    return match who.pid_version {
+                        Some(v) if v <= self.latest_target_version => ExecClass::NotKnown,
+                        _ => ExecClass::TargetImage,
+                    };
+                }
+                (false, Some((a, b))) if a == b => return ExecClass::Ambiguous,
+                (false, _) => {}
             }
-            return match who.pid_version {
-                Some(v) if v > self.latest_target_version => ExecClass::TargetImage(Some(v)),
-                None => ExecClass::TargetImage(None),
-                Some(_) => ExecClass::NotKnown,
-            };
         }
-        let by_parent = who
-            .parent
-            .pid
-            .zip(who.parent.pid_version)
-            .map(|k| self.members.contains(&k));
+        let by_parent = key(&who.parent).map(|k| self.members.contains(&k));
         let by_exec = if !self.member_pids.contains(&start.pid) {
             Some(false)
-        } else if let (Some(ip), Some(iv)) = (who.instigator.pid, who.instigator.pid_version) {
-            if ip == start.pid && self.members.contains(&(ip, iv)) {
-                who.pid_version
-                    .map_or(Some(true), |v| (v > iv).then_some(true))
-            } else {
-                Some(false)
-            }
         } else {
-            None
+            key(&who.instigator).and_then(|(ip, iv)| {
+                if ip == start.pid && self.members.contains(&(ip, iv)) {
+                    who.pid_version
+                        .map_or(Some(true), |v| (v > iv).then_some(true))
+                } else {
+                    Some(false)
+                }
+            })
         };
         match (by_parent, by_exec) {
-            (Some(true), _) | (_, Some(true)) => ExecClass::Descendant,
+            (Some(true), _) => ExecClass::Descendant(true),
+            (_, Some(true)) => ExecClass::Descendant(false),
             (Some(false), Some(false)) => ExecClass::Outside,
             _ => ExecClass::NotKnown,
         }
     }
 
-    fn apply_exec(
-        &mut self,
-        start: ProcessStart,
-        class: ExecClass,
-        emit: bool,
-    ) -> Option<v1::Event> {
+    fn join_exec(&mut self, start: &ProcessStart, class: ExecClass) {
         match class {
-            ExecClass::TargetImage(ver) => {
-                if let Some(v) = ver {
-                    self.members.insert((self.target_pid, v));
+            ExecClass::TargetImage => {
+                if let Some(v) = start.who.pid_version {
+                    self.add_member(self.target_pid, v);
                     self.latest_target_version = v;
                 }
-                self.target_started = self
-                    .target_started
-                    .or_else(|| start.who.started.as_deref().and_then(ancestors::micros_of));
-                self.images.push(program_start(start, self.run));
-                None
+                self.target_started = self.target_started.or_else(|| started_of(start));
             }
-            ExecClass::Descendant => {
+            ExecClass::Descendant(by_parent) => {
                 if let Some(v) = start.who.pid_version {
-                    self.members.insert((start.pid, v));
-                    self.member_pids.insert(start.pid);
+                    self.add_member(start.pid, v);
                 }
-                emit.then(|| matches::event(&Evidence::Start(start), Some(self.run)))
+                if by_parent
+                    && let Some((ip, iv)) = key(&start.who.instigator)
+                    && ip == start.pid
+                    && start.who.pid_version.is_none_or(|v| iv < v)
+                {
+                    self.add_member(ip, iv);
+                }
             }
-            _ => None,
+            _ => {}
         }
-    }
-
-    fn file_in_tree(&self, f: &FileEvent) -> Option<bool> {
-        f.instigator
-            .pid
-            .zip(f.instigator.pid_version)
-            .map(|k| self.members.contains(&k))
     }
 }
 

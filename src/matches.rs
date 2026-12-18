@@ -185,7 +185,7 @@ impl Place {
 
 /// The bytes two hexadecimal digits each write; `None` for any other text. What it takes in
 /// either case or with a sign, a place's round trip refuses (`Place::parse`).
-pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
+fn unhex(text: &str) -> Option<Vec<u8>> {
     (text.as_bytes().chunks(2))
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
         .collect()

@@ -5,6 +5,18 @@ use crate::common::Scratch;
 use crate::event_log::types::instance;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+fn read_with(
+    args: &HistoryArgs,
+    now: i64,
+    limit: usize,
+    bytes_limit: usize,
+    within: Option<Duration>,
+) -> Result<v1::History, String> {
+    let deadline = within.and_then(|d| Instant::now().checked_add(d));
+    read_deadlines(args, now, (limit, bytes_limit), (deadline, deadline))
+}
 
 const T0: &str = "2026-10-04T00:00:01.000000Z";
 const T0_MICROS: i64 = 1_791_072_001_000_000;
@@ -152,7 +164,7 @@ impl Log {
         std::fs::create_dir_all(collects.parent().unwrap()).unwrap();
         std::fs::write(
             &collects,
-            r#"["/usr/bin/eslogger","exec","create","rename"]"#,
+            r#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
         )
         .unwrap();
         Self { _dir: dir, root }
@@ -174,7 +186,6 @@ impl Log {
 fn args_pid(root: &Path, pid: i32, started: i64) -> HistoryArgs {
     HistoryArgs {
         target: Target::PidStarted { pid, started },
-        after: None,
         system_root: root.to_path_buf(),
         form: answer::Form::Json,
     }
@@ -183,7 +194,6 @@ fn args_pid(root: &Path, pid: i32, started: i64) -> HistoryArgs {
 fn args_instance(root: &Path, run: u64, pid: i64, version: i64) -> HistoryArgs {
     HistoryArgs {
         target: Target::Instance(instance(Some(run), Some(pid), Some(version)).unwrap()),
-        after: None,
         system_root: root.to_path_buf(),
         form: answer::Form::Json,
     }
@@ -206,7 +216,7 @@ fn event_tags(h: &v1::History) -> Vec<(&'static str, String)> {
 }
 
 #[test]
-fn three_generation_tree_with_file_events_is_whole_and_excludes_outsiders() {
+fn three_generation_tree_with_file_events_has_no_gaps_and_excludes_outsiders() {
     let log = Log::new("plain-three-gen");
     log.write(
         F1,
@@ -256,12 +266,15 @@ fn three_generation_tree_with_file_events_is_whole_and_excludes_outsiders() {
     assert_eq!(by_inst, by_pid);
     let j = as_json(&by_inst);
     assert_eq!(j["format"], 1);
-    assert_eq!(j["not_whole"], json!([]));
+    assert_eq!(j["gaps"], json!([]));
     assert_eq!(j["empty_reason"], Value::Null);
     assert_eq!(j["cut"], Value::Null);
-    assert_eq!(j["continue_after"], Value::Null);
     assert_eq!(j["ancestors_cause"], "reached_launchd");
     assert_eq!(j["ancestors"][0]["process"]["executable_text"], "/bin/zsh");
+    assert_eq!(
+        j["ancestors"][0]["process"]["instance"],
+        instance(Some(RUN1), Some(300), Some(100)).unwrap()
+    );
     assert_eq!(
         j["process"][0]["process"]["executable_text"],
         "/opt/tools/bin/node"
@@ -273,6 +286,42 @@ fn three_generation_tree_with_file_events_is_whole_and_excludes_outsiders() {
             ("file", "/Users/example/a.txt".into()),
             ("start", "/usr/bin/curl".into()),
             ("file", "/Users/example/b.txt".into()),
+        ]
+    );
+}
+
+#[test]
+fn pre_exec_file_event_of_forked_child_is_listed_and_outsider_is_not() {
+    let log = Log::new("pre-exec-file");
+    log.write(
+        F1,
+        &[
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/bin/sh").by(300, 100).line(),
+            // Child 500 was forked with pid_version 299 and creates a file before its first exec.
+            file_create(1, 500, Some(299), "/bin/sh", "/Users/example/redir.txt"),
+            // An unrelated process's file event is not listed.
+            file_create(
+                2,
+                999,
+                Some(50),
+                "/usr/bin/touch",
+                "/Users/example/outside.txt",
+            ),
+            // Child 500 then execs /usr/bin/cat (version 300), naming (500, 299) as instigator.
+            exec(3, 500, 300, "/usr/bin/cat")
+                .before("/bin/sh", 299)
+                .by(400, 200)
+                .line(),
+        ],
+    );
+    let h = read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap();
+    assert_eq!(as_json(&h)["gaps"], json!([]));
+    assert_eq!(
+        event_tags(&h),
+        vec![
+            ("file", "/Users/example/redir.txt".into()),
+            ("start", "/usr/bin/cat".into()),
         ]
     );
 }
@@ -290,7 +339,7 @@ fn gap_in_program_start_sequence_numbers_marks_program_starts_lost() {
         ],
     );
     let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
-    assert_eq!(j["not_whole"], json!(["program_starts_lost"]));
+    assert_eq!(j["gaps"], json!(["program_starts_lost"]));
 }
 
 #[test]
@@ -307,7 +356,78 @@ fn gap_in_file_event_sequence_numbers_marks_file_events_lost() {
         ],
     );
     let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
-    assert_eq!(j["not_whole"], json!(["file_events_lost"]));
+    assert_eq!(j["gaps"], json!(["file_events_lost"]));
+}
+
+#[test]
+fn filter_marker_in_place_of_start_marks_lines_not_read_only() {
+    let log = Log::new("marker-start");
+    log.write_raw(
+        F1,
+        &format!(
+            "{}\n{}\n{{\"unreadable\":true}}\n{}\n",
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+            // seq 3 was the filter marker above; seq 4 must not also mark program_starts_lost.
+            exec(4, 500, 300, "/bin/sh").by(400, 200).line(),
+        ),
+    );
+    let h = read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap();
+    assert_eq!(as_json(&h)["gaps"], json!(["lines_not_read"]));
+    assert_eq!(event_tags(&h), vec![("start", "/bin/sh".into())]);
+}
+
+#[test]
+fn unreadable_line_marks_lines_not_read() {
+    let log = Log::new("unreadable-json");
+    log.write_raw(
+        F1,
+        &format!(
+            "{}\n{}\nnot-json\n",
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+        ),
+    );
+    let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
+    assert_eq!(j["gaps"], json!(["lines_not_read"]));
+}
+
+#[test]
+fn trailing_piece_of_line_in_finished_file_marks_lines_not_read() {
+    let log = Log::new("trailing-piece");
+    let partial = exec(3, 500, 300, "/bin/sh").by(400, 200).line();
+    log.write_raw(
+        F1,
+        &format!(
+            "{}\n{}\n{}",
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+            &partial[..40],
+        ),
+    );
+    // F2 is empty and finished (F3 follows with a newer mtime), so F1's piece never completes.
+    log.write_raw(F2, "");
+    log.write(F3, &[]);
+    let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
+    assert_eq!(j["gaps"], json!(["lines_not_read"]));
+}
+
+#[test]
+fn trailing_piece_of_line_before_new_run_marks_lines_not_read() {
+    let log = Log::new("trailing-cut");
+    let partial = exec(3, 500, 300, "/bin/sh").by(400, 200).line();
+    log.write_raw(
+        F1,
+        &format!(
+            "{}\n{}\n{}",
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+            &partial[..40],
+        ),
+    );
+    log.write(RUN2_F1, &[]);
+    let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
+    assert_eq!(j["gaps"], json!(["lines_not_read", "collector_restarted"]));
 }
 
 #[test]
@@ -323,19 +443,34 @@ fn file_event_without_actor_pid_version_marks_membership_not_known() {
     );
     let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
     assert_eq!(j["events"], json!([]));
-    assert_eq!(j["not_whole"], json!(["membership_not_known"]));
+    assert_eq!(j["gaps"], json!(["membership_not_known"]));
 }
 
 #[test]
-fn start_missing_parent_or_descendant_pid_version_marks_membership_not_known() {
-    let log = Log::new("start-no-id");
+fn start_missing_parent_identity_marks_membership_not_known() {
+    let log = Log::new("start-no-parent");
     log.write(
         F1,
         &[
             exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
             exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
             exec(3, 500, 300, "/usr/bin/true").no_parent().line(),
-            exec(4, 600, 400, "/bin/sh")
+        ],
+    );
+    let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
+    assert_eq!(j["events"], json!([]));
+    assert_eq!(j["gaps"], json!(["membership_not_known"]));
+}
+
+#[test]
+fn descendant_start_missing_pid_version_marks_membership_not_known() {
+    let log = Log::new("descendant-no-ver");
+    log.write(
+        F1,
+        &[
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+            exec(3, 600, 400, "/bin/sh")
                 .by(400, 200)
                 .no_version()
                 .line(),
@@ -343,7 +478,7 @@ fn start_missing_parent_or_descendant_pid_version_marks_membership_not_known() {
     );
     let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
     assert_eq!(j["events"].as_array().unwrap().len(), 1);
-    assert_eq!(j["not_whole"], json!(["membership_not_known"]));
+    assert_eq!(j["gaps"], json!(["membership_not_known"]));
 }
 
 #[test]
@@ -362,14 +497,43 @@ fn collector_recording_no_file_events_marks_file_events_not_collected() {
         ],
     );
     let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
-    assert_eq!(j["not_whole"], json!(["file_events_not_collected"]));
+    assert_eq!(j["gaps"], json!(["file_events_not_collected"]));
+}
 
-    // Paused collector also cannot establish file-event collection.
+#[test]
+fn collector_missing_some_file_event_kinds_marks_file_events_not_collected() {
+    let log = Log::new("some-file-kinds");
+    std::fs::write(
+        log.root.join(files::COLLECTS),
+        r#"["/usr/bin/eslogger","exec","create","rename"]"#,
+    )
+    .unwrap();
+    log.write(
+        F1,
+        &[
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+        ],
+    );
+    let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
+    assert_eq!(j["gaps"], json!(["file_events_not_collected"]));
+}
+
+#[test]
+fn paused_collector_marks_file_events_not_collected() {
+    let log = Log::new("paused-collector");
+    log.write(
+        F1,
+        &[
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+        ],
+    );
     std::fs::remove_file(log.root.join(files::PLIST)).unwrap();
     std::fs::remove_file(log.root.join(files::FILTER_PLIST)).unwrap();
     std::fs::write(log.root.join(files::TIDY_PLIST), "<plist/>").unwrap();
     let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
-    assert_eq!(j["not_whole"], json!(["file_events_not_collected"]));
+    assert_eq!(j["gaps"], json!(["file_events_not_collected"]));
 }
 
 #[test]
@@ -387,12 +551,12 @@ fn log_beginning_after_process_started_marks_log_begins_after_start() {
         ],
     );
     let j = as_json(&read(&args_pid(&log.root, 400, T0_MICROS), NOW).unwrap());
-    assert_eq!(j["not_whole"], json!(["log_begins_after_start"]));
+    assert_eq!(j["gaps"], json!(["log_begins_after_start"]));
 }
 
 #[test]
-fn collector_restart_stops_joining_and_marks_collector_restarted() {
-    let log = Log::new("restart");
+fn new_collector_run_stops_joining_and_marks_collector_restarted() {
+    let log = Log::new("restart-run");
     log.write(
         F1,
         &[
@@ -401,18 +565,19 @@ fn collector_restart_stops_joining_and_marks_collector_restarted() {
             exec(3, 500, 300, "/bin/sh").by(400, 200).line(),
         ],
     );
-    // New run with same (400, 200) must not be joined.
     log.write(
         RUN2_F1,
         &[exec(1, 600, 400, "/usr/bin/curl").by(400, 200).line()],
     );
     let h = read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap();
     assert_eq!(event_tags(&h), vec![("start", "/bin/sh".into())]);
-    assert_eq!(as_json(&h)["not_whole"], json!(["collector_restarted"]));
+    assert_eq!(as_json(&h)["gaps"], json!(["collector_restarted"]));
+}
 
-    // Sequence fall within the same run also stops joining.
-    let log2 = Log::new("seq-fall");
-    log2.write(
+#[test]
+fn program_start_sequence_fall_stops_joining_and_marks_collector_restarted() {
+    let log = Log::new("exec-seq-fall");
+    log.write(
         F1,
         &[
             exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
@@ -421,32 +586,32 @@ fn collector_restart_stops_joining_and_marks_collector_restarted() {
             exec(1, 600, 400, "/usr/bin/curl").by(400, 200).line(),
         ],
     );
-    let h2 = read(&args_instance(&log2.root, RUN1, 400, 200), NOW).unwrap();
-    assert_eq!(event_tags(&h2), vec![("start", "/bin/sh".into())]);
-    assert_eq!(as_json(&h2)["not_whole"], json!(["collector_restarted"]));
+    let h = read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap();
+    assert_eq!(event_tags(&h), vec![("start", "/bin/sh".into())]);
+    assert_eq!(as_json(&h)["gaps"], json!(["collector_restarted"]));
 }
 
 #[test]
-fn unreadable_lines_markers_and_trailing_fragments_mark_lines_not_read() {
-    let log = Log::new("unreadable");
-    log.write_raw(
+fn file_event_sequence_fall_stops_joining_and_marks_collector_restarted() {
+    let log = Log::new("file-seq-fall");
+    log.write(
         F1,
-        &format!(
-            "{}\n{}\n{{\"unreadable\":true}}\n{}\nnot-json\n",
+        &[
             exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
             exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
-            // seq 3 was the filter marker above; next is seq 4 (no separate exec gap).
-            exec(4, 500, 300, "/bin/sh").by(400, 200).line(),
-        ),
+            file_create(5, 400, Some(200), "/opt/tools/bin/node", "/Users/example/a"),
+            file_create(2, 400, Some(200), "/opt/tools/bin/node", "/Users/example/b"),
+            exec(3, 500, 300, "/bin/sh").by(400, 200).line(),
+        ],
     );
-    let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
-    assert_eq!(j["not_whole"], json!(["lines_not_read"]));
+    let h = read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap();
+    assert_eq!(event_tags(&h), vec![("file", "/Users/example/a".into())]);
+    assert_eq!(as_json(&h)["gaps"], json!(["collector_restarted"]));
 }
 
 #[test]
 fn missing_predecessor_at_start_of_segment_marks_earlier_images_not_known() {
     let log = Log::new("earlier-images");
-    // Target is the first exec of the segment, so instigator version 199 <= mark_at (200).
     log.write(
         F1,
         &[exec(1, 400, 200, "/opt/tools/bin/node")
@@ -455,7 +620,7 @@ fn missing_predecessor_at_start_of_segment_marks_earlier_images_not_known() {
             .line()],
     );
     let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
-    assert_eq!(j["not_whole"], json!(["earlier_images_not_known"]));
+    assert_eq!(j["gaps"], json!(["earlier_images_not_known"]));
 }
 
 #[test]
@@ -469,69 +634,39 @@ fn removed_log_file_inside_read_span_marks_log_files_removed() {
         ],
     );
     log.write(F3, &[exec(3, 500, 300, "/bin/sh").by(400, 200).line()]);
-    // F2 was deleted between F1 and F3.
     log.write_raw(
         files::REMOVED,
         &format!("1791072050 {F2} 4096 cap\n1791072050 {RUN2_F1} 4096 cap\n"),
     );
     let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
-    assert_eq!(j["not_whole"], json!(["log_files_removed"]));
+    assert_eq!(j["gaps"], json!(["log_files_removed"]));
 }
 
 #[test]
-fn second_page_matches_uncut_events_without_duplicates_and_keeps_earlier_start_loss() {
-    let log = Log::new("paging");
+fn removed_file_note_when_stopping_in_first_file_does_not_panic() {
+    let log = Log::new("removed-first-file");
     log.write(
         F1,
         &[
             exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
             exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
-            // Start lost (seq 3) BEFORE page 2's events.
-            exec(4, 500, 300, "/bin/sh").by(400, 200).line(),
-            file_create(1, 500, Some(300), "/bin/sh", "/Users/example/f1"),
-            exec(5, 400, 310, "/opt/tools/bin/node-v2")
-                .before("/opt/tools/bin/node", 200)
-                .by(300, 100)
-                .line(),
-            exec(6, 600, 400, "/usr/bin/curl").by(400, 310).line(),
-            file_create(2, 600, Some(400), "/usr/bin/curl", "/Users/example/f2"),
+            exec(3, 500, 300, "/bin/sh").by(400, 200).line(),
+            exec(4, 600, 400, "/usr/bin/true").by(400, 200).line(),
         ],
     );
-    let base = args_instance(&log.root, RUN1, 400, 200);
-    let whole = read(&base, NOW).unwrap();
-    assert_eq!(as_json(&whole)["not_whole"], json!(["program_starts_lost"]));
-
-    // Walk page by page with limit = 2.
-    let mut collected = Vec::new();
-    let mut cursor: Option<String> = None;
-    let mut pages = 0;
-    loop {
-        let mut a = args_instance(&log.root, RUN1, 400, 200);
-        a.after = cursor
-            .as_ref()
-            .map(|s| (s.clone(), Place::parse(s).unwrap()));
-        let page = read_with(&a, NOW, 2, matches::BYTES, None).unwrap();
-        let j = as_json(&page);
-        assert_eq!(
-            j["not_whole"],
-            json!(["program_starts_lost"]),
-            "page {pages}"
-        );
-        collected.extend(event_tags(&page));
-        pages += 1;
-        match page.continue_after {
-            Some(next) => {
-                assert_eq!(j["cut"], "limit");
-                cursor = Some(next);
-            }
-            None => {
-                assert_eq!(j["cut"], Value::Null);
-                break;
-            }
-        }
-    }
-    assert_eq!(pages, 2);
-    assert_eq!(collected, event_tags(&whole));
+    log.write_raw(files::REMOVED, &format!("1791072050 {F2} 4096 cap\n"));
+    let h = read_with(
+        &args_instance(&log.root, RUN1, 400, 200),
+        NOW,
+        1,
+        matches::BYTES,
+        None,
+    )
+    .unwrap();
+    let j = as_json(&h);
+    assert_eq!(j["cut"], "limit");
+    assert_eq!(j["gaps"], json!([]));
+    assert_eq!(event_tags(&h), vec![("start", "/bin/sh".into())]);
 }
 
 #[test]
@@ -557,10 +692,9 @@ fn multiple_images_and_descendant_exec_in_place_after_parent_exit_stay_in_tree()
             file_create(1, 500, Some(310), "/usr/bin/python3", "/Users/example/out"),
         ],
     );
-    // Asking by the SECOND image's instance walks back to the first image!
     let h = read(&args_instance(&log.root, RUN1, 400, 210), NOW).unwrap();
     let j = as_json(&h);
-    assert_eq!(j["not_whole"], json!([]));
+    assert_eq!(j["gaps"], json!([]));
     assert_eq!(
         j["process"]
             .as_array()
@@ -581,7 +715,7 @@ fn multiple_images_and_descendant_exec_in_place_after_parent_exit_stay_in_tree()
 }
 
 #[test]
-fn split_line_across_files_is_joined_and_byte_limit_makes_progress() {
+fn split_line_across_files_is_joined_and_byte_limit_cuts_after_first_event() {
     let log = Log::new("split-bytes");
     let big_arg = "x".repeat(200);
     let l1 = exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line();
@@ -596,7 +730,7 @@ fn split_line_across_files_is_joined_and_byte_limit_makes_progress() {
     log.write_raw(F2, &format!("{}\n{l4}\n", &l3[cut_at..]));
 
     // Byte limit smaller than l3 still emits l3 and cuts before l4.
-    let p1 = read_with(
+    let h = read_with(
         &args_instance(&log.root, RUN1, 400, 200),
         NOW,
         100,
@@ -604,52 +738,87 @@ fn split_line_across_files_is_joined_and_byte_limit_makes_progress() {
         None,
     )
     .unwrap();
-    assert_eq!(event_tags(&p1), vec![("start", "/bin/sh".into())]);
-    assert_eq!(as_json(&p1)["cut"], "limit");
-    assert_eq!(as_json(&p1)["not_whole"], json!([]));
-
-    let mut a2 = args_instance(&log.root, RUN1, 400, 200);
-    let tok = p1.continue_after.unwrap();
-    a2.after = Some((tok.clone(), Place::parse(&tok).unwrap()));
-    let p2 = read_with(&a2, NOW, 100, 64, None).unwrap();
-    assert_eq!(event_tags(&p2), vec![("start", "/usr/bin/true".into())]);
-    assert_eq!(as_json(&p2)["cut"], Value::Null);
-    assert_eq!(as_json(&p2)["not_whole"], json!([]));
+    assert_eq!(event_tags(&h), vec![("start", "/bin/sh".into())]);
+    assert_eq!(as_json(&h)["cut"], "limit");
+    assert_eq!(as_json(&h)["gaps"], json!([]));
 }
 
 #[test]
-fn empty_reasons_and_invalid_place_are_reported() {
-    // 1. No event log.
+fn time_limit_reached_in_second_pass_cuts_answer_with_time_limit() {
+    let log = Log::new("pass2-time-limit");
+    log.write(
+        F1,
+        &[
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+            exec(3, 500, 300, "/bin/sh").by(400, 200).line(),
+        ],
+    );
+    let args = args_instance(&log.root, RUN1, 400, 200);
+    let h = read_deadlines(
+        &args,
+        NOW,
+        (100, matches::BYTES),
+        (None, Some(Instant::now())),
+    )
+    .unwrap();
+    let j = as_json(&h);
+    assert_eq!(j["empty_reason"], Value::Null);
+    assert_eq!(j["cut"], "time_limit");
+    assert_eq!(j["events"], json!([]));
+    assert_eq!(j["gaps"], json!([]));
+    assert_eq!(
+        j["process"][0]["process"]["executable_text"],
+        "/opt/tools/bin/node"
+    );
+}
+
+#[test]
+fn no_event_log_returns_no_event_log() {
     let empty_dir = Scratch::new("history-no-log");
     let j = as_json(&read(&args_pid(&empty_dir, 400, T1_MICROS), NOW).unwrap());
     assert_eq!(j["empty_reason"], "no_event_log");
-    assert_eq!(j["not_whole"], json!([]));
+    assert_eq!(j["gaps"], json!([]));
+}
 
-    // 2. Log begins after --started, and process_not_in_log.
-    let log = Log::new("empty-reasons");
+#[test]
+fn log_beginning_after_started_returns_log_begins_after() {
+    let log = Log::new("empty-after");
     log.write(
         F1,
         &[exec(1, 300, 100, "/bin/zsh").time(T2).started(T2).line()],
     );
-    assert_eq!(
-        as_json(&read(&args_pid(&log.root, 400, T0_MICROS), NOW).unwrap())["empty_reason"],
-        "log_begins_after"
-    );
-    assert_eq!(
-        as_json(&read(&args_pid(&log.root, 400, T1_MICROS + 5_000_000), NOW).unwrap())["empty_reason"],
-        "process_not_in_log"
-    );
+    let j = as_json(&read(&args_pid(&log.root, 400, T0_MICROS), NOW).unwrap());
+    assert_eq!(j["empty_reason"], "log_begins_after");
+}
 
-    // 3. Ambiguous: two processes with same pid and started across runs.
-    let amb = Log::new("ambiguous");
-    amb.write(F1, &[exec(1, 400, 200, "/bin/sh").line()]);
-    amb.write(RUN2_F1, &[exec(1, 400, 200, "/bin/sh").line()]);
-    assert_eq!(
-        as_json(&read(&args_pid(&amb.root, 400, T1_MICROS), NOW).unwrap())["empty_reason"],
-        "process_ambiguous"
+#[test]
+fn absent_process_returns_process_not_in_log() {
+    let log = Log::new("empty-absent");
+    log.write(
+        F1,
+        &[exec(1, 300, 100, "/bin/zsh").time(T2).started(T2).line()],
     );
+    let j = as_json(&read(&args_pid(&log.root, 400, T1_MICROS + 5_000_000), NOW).unwrap());
+    assert_eq!(j["empty_reason"], "process_not_in_log");
+}
 
-    // 4. Time limit expired before locating returns not_read_in_time.
+#[test]
+fn same_pid_and_started_across_runs_is_ambiguous() {
+    let log = Log::new("ambiguous-runs");
+    log.write(F1, &[exec(1, 400, 200, "/bin/sh").line()]);
+    log.write(RUN2_F1, &[exec(1, 400, 200, "/bin/sh").line()]);
+    let j = as_json(&read(&args_pid(&log.root, 400, T1_MICROS), NOW).unwrap());
+    assert_eq!(j["empty_reason"], "process_ambiguous");
+}
+
+#[test]
+fn time_limit_expired_at_opening_returns_not_read_in_time() {
+    let log = Log::new("open-timeout");
+    log.write(
+        F1,
+        &[exec(1, 300, 100, "/bin/zsh").time(T2).started(T2).line()],
+    );
     let expired = read_with(
         &args_instance(&log.root, RUN1, 300, 100),
         NOW,
@@ -659,12 +828,6 @@ fn empty_reasons_and_invalid_place_are_reported() {
     )
     .unwrap();
     assert_eq!(as_json(&expired)["empty_reason"], "not_read_in_time");
-
-    // 5. Invalid --after place returns Failure::Place.
-    let mut bad = args_instance(&log.root, RUN1, 300, 100);
-    let bogus = Place::example();
-    bad.after = Some((bogus.clone(), Place::parse(&bogus).unwrap()));
-    assert!(matches!(read(&bad, NOW), Err(Failure::Place)));
 }
 
 #[test]
@@ -695,7 +858,7 @@ fn secrets_are_cut_and_source_text_is_escaped_in_history() {
 }
 
 #[test]
-fn unlinked_earlier_start_or_disagreeing_start_time_is_ambiguous() {
+fn instance_of_earlier_image_of_ambiguous_process_is_ambiguous() {
     let log = Log::new("unlinked-earlier");
     log.write(
         F1,
@@ -710,10 +873,21 @@ fn unlinked_earlier_start_or_disagreeing_start_time_is_ambiguous() {
         ],
     );
     assert_eq!(
+        as_json(&read(&args_pid(&log.root, 400, T1_MICROS), NOW).unwrap())["empty_reason"],
+        "process_ambiguous"
+    );
+    assert_eq!(
+        as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap())["empty_reason"],
+        "process_ambiguous"
+    );
+    assert_eq!(
         as_json(&read(&args_instance(&log.root, RUN1, 400, 210), NOW).unwrap())["empty_reason"],
         "process_ambiguous"
     );
+}
 
+#[test]
+fn disagreeing_start_time_between_linked_images_is_ambiguous() {
     let disagree = Log::new("disagree-started");
     disagree.write(
         F1,

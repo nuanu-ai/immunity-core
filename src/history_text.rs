@@ -3,19 +3,19 @@
 //!
 //! Text from the event log lives in `_text` fields (already escaped one to one by
 //! `escaped::whole`) and is rendered through `Name`, `finding_text::command_line`,
-//! `finding_text::event_lines`, and `Screen`, never raw and never at column 0.
+//! `finding_text::ancestors_lines`, `finding_text::event_lines`, and `Screen`, never raw and never
+//! at column 0.
 
 use crate::contract::v1;
 use crate::figures::count;
-use crate::finding_text::{ancestors_cause_said, command_line, event_lines, signer};
+use crate::finding_text::{ancestors_lines, command_line, event_lines, signer};
 use crate::overview::grouped;
 use crate::screen::{self, BOLD, DIM, PLAIN, Screen, Style, YELLOW};
 use crate::secrets::Name;
 
 const LABEL: usize = 10;
 const BESIDE: usize = 24;
-const TREE_LIMIT_NOTE: &str =
-    "The tree may be larger than shown: a process started without a recorded start is not seen.";
+const FORK_LIMIT_NOTE: &str = "A copy of a process made by fork that never starts a program has no line in the event log, and what it wrote is not listed.";
 
 fn head(s: &Screen, text: &str) -> String {
     format!("  {}", s.paint(BOLD, text))
@@ -47,28 +47,34 @@ fn cut_said(cut: i32) -> &'static str {
     use v1::HistoryCut as C;
     match C::try_from(cut) {
         Ok(C::Limit) => {
-            "cut at the limit of this answer; pass --after with continue_after to read on"
+            "cut at the limit of this answer; ask for the history of a listed descendant by its instance to read more of its tree"
         }
         Ok(C::TimeLimit) => {
-            "cut at the reading time limit; pass --after with continue_after to read on"
+            "cut at the reading time limit; ask for the history of a listed descendant by its instance to read more of its tree"
         }
-        _ => "cut before the end of the segment; pass --after with continue_after to read on",
+        _ => {
+            "cut before the end of the segment; ask for the history of a listed descendant by its instance to read more of its tree"
+        }
     }
 }
 
-fn not_whole_said(reason: i32) -> &'static str {
-    use v1::HistoryNotWhole as N;
-    match N::try_from(reason) {
-        Ok(N::ProgramStartsLost) => "program starts were lost",
-        Ok(N::FileEventsLost) => "file events were lost",
-        Ok(N::LinesNotRead) => "lines in the event log could not be read",
-        Ok(N::LogBeginsAfterStart) => "the event log begins after this process started",
-        Ok(N::CollectorRestarted) => "stopped at a restart of the collector",
-        Ok(N::EarlierImagesNotKnown) => "earlier images of this process are not known",
-        Ok(N::MembershipNotKnown) => "some events could not be placed in or outside the tree",
-        Ok(N::FileEventsNotCollected) => "the collector is not established to record file events",
-        Ok(N::LogFilesRemoved) => "log files were removed inside what was read",
-        _ => "not whole for a reason this version does not know",
+fn gap_said(reason: i32) -> &'static str {
+    use v1::HistoryGap as G;
+    match G::try_from(reason) {
+        Ok(G::ProgramStartsLost) => "program starts were lost",
+        Ok(G::FileEventsLost) => "file events were lost",
+        Ok(G::LinesNotRead) => "lines in the event log could not be read",
+        Ok(G::LogBeginsAfterStart) => {
+            "the event log begins after this process started, or a start time is not known"
+        }
+        Ok(G::CollectorRestarted) => "stopped at a restart of the collector",
+        Ok(G::EarlierImagesNotKnown) => "earlier images of this process are not known",
+        Ok(G::MembershipNotKnown) => "some events could not be placed in or outside the tree",
+        Ok(G::FileEventsNotCollected) => {
+            "the collector is not established to record every kind of file event"
+        }
+        Ok(G::LogFilesRemoved) => "log files were removed inside what was read",
+        _ => "a gap for a reason this version does not know",
     }
 }
 
@@ -155,9 +161,19 @@ pub fn history(m: &v1::History, screen: &Screen) -> String {
             None => other += 1,
         }
     }
-    let mut headline = match (starts, files, other) {
-        (0, 0, 0) if m.after.is_some() => "No further events of this process tree".to_string(),
-        (0, 0, 0) => "No descendant starts or file events recorded for this process".to_string(),
+    let headline = match (starts, files, other) {
+        (0, 0, 0) => match m.cut {
+            Some(c) => match v1::HistoryCut::try_from(c) {
+                Ok(v1::HistoryCut::TimeLimit) => {
+                    "Cut at the reading time limit before any events were listed".to_string()
+                }
+                Ok(v1::HistoryCut::Limit) => {
+                    "Cut at the limit before any events were listed".to_string()
+                }
+                _ => "Cut before any events were listed".to_string(),
+            },
+            None => "No descendant starts or file events recorded for this process".to_string(),
+        },
         _ => {
             let mut parts = Vec::new();
             if starts > 0 {
@@ -169,22 +185,18 @@ pub fn history(m: &v1::History, screen: &Screen) -> String {
             if other > 0 {
                 parts.push(format!("{} other events", grouped(other)));
             }
-            let joined = match parts.as_slice() {
+            let mut joined = match parts.as_slice() {
                 [one] => one.clone(),
                 [a, b] => format!("{a} and {b}"),
                 [a, b, c] => format!("{a}, {b} and {c}"),
                 _ => String::new(),
             };
-            if m.after.is_some() {
-                format!("{joined} after the place given")
-            } else {
-                joined
+            if m.cut.is_some() {
+                joined.push_str(" (cut)");
             }
+            joined
         }
     };
-    if m.cut.is_some() {
-        headline.push_str(" (more left)");
-    }
     out.extend(screen.headline(&headline, BOLD, None));
 
     if !m.process.is_empty() {
@@ -202,32 +214,7 @@ pub fn history(m: &v1::History, screen: &Screen) -> String {
     if !m.ancestors.is_empty() || m.ancestors_cause.is_some() {
         out.push(String::new());
         out.push(head(screen, "Ancestors"));
-        let mut label = "Ancestors";
-        for a in &m.ancestors {
-            let proc = a.process.as_ref();
-            let pid_prefix = proc
-                .and_then(|pr| pr.pid)
-                .map_or(String::new(), |pid| format!("pid {pid}: "));
-            let exe = proc.map_or("not known".to_string(), |pr| {
-                Name::given(&pr.executable_text).quoted()
-            });
-            let cmd = (!a.args_text.is_empty()).then(|| command_line(&a.args_text));
-            let mut parts: Vec<(&str, Style)> = Vec::new();
-            if !pid_prefix.is_empty() {
-                parts.push((&pid_prefix, PLAIN));
-            }
-            parts.push((&exe, PLAIN));
-            if let Some(cmd) = &cmd {
-                parts.push((" · ", DIM));
-                parts.push((cmd, PLAIN));
-            }
-            out.extend(field(screen, 4, label, &parts));
-            label = "";
-        }
-        if let Some(cause) = m.ancestors_cause {
-            let said = ancestors_cause_said(cause, !m.ancestors.is_empty());
-            out.extend(field(screen, 4, label, &[(&said, DIM)]));
-        }
+        out.extend(ancestors_lines(screen, &m.ancestors, m.ancestors_cause));
     }
 
     if !m.events.is_empty() {
@@ -243,16 +230,11 @@ pub fn history(m: &v1::History, screen: &Screen) -> String {
     if let Some(cut) = m.cut {
         out.extend(screen.labelled(2, LABEL, "Cut", cut_said(cut), YELLOW, None, 0));
     }
-    if let Some(place) = &m.continue_after {
-        out.extend(screen.labelled(2, LABEL, "Continue", place, PLAIN, None, 0));
+    if !m.gaps.is_empty() {
+        let reasons: Vec<&str> = m.gaps.iter().map(|&r| gap_said(r)).collect();
+        out.extend(screen.labelled(2, LABEL, "Gaps", &reasons.join("; "), YELLOW, None, 0));
     }
-    if m.not_whole.is_empty() {
-        out.extend(screen.labelled(2, LABEL, "Whole", "yes", PLAIN, None, 0));
-    } else {
-        let reasons: Vec<&str> = m.not_whole.iter().map(|&r| not_whole_said(r)).collect();
-        out.extend(screen.labelled(2, LABEL, "Not whole", &reasons.join("; "), YELLOW, None, 0));
-    }
-    out.extend(screen.labelled(2, LABEL, "Note", TREE_LIMIT_NOTE, PLAIN, None, 0));
+    out.extend(screen.labelled(2, LABEL, "Note", FORK_LIMIT_NOTE, PLAIN, None, 0));
 
     screen::joined(&out)
 }
