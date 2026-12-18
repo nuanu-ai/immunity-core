@@ -35,6 +35,7 @@ Run `immunity --help` for the grouped summary and `immunity help <command>` (or 
 | `immunity owner` | List machine statements and known remote machines | None |
 | `immunity owner <name> retired\|not-mine\|withdraw` | Set a machine aside or withdraw a statement | Updates store; updates `sweep/sweep.sh` |
 | `immunity matches` | Queue of published rule matches with their events | None |
+| `immunity history` | Ancestors, descendant starts, and file events for one process | None |
 | `immunity verdict` | Record a `Verdict` read from standard input | Updates store |
 | `immunity watch` | Watch live and print one JSON line per event | Creates/updates store and lock |
 | `immunity on` | Register and start `ai.nuanu.immunity.core.watch`; resume recording if `immunity off` stopped it | Writes plist and copy if needed; asks recording switch |
@@ -68,7 +69,7 @@ Short write commands (finding answers, `verdict`, `owner` statements, `off`'s jo
 | Exit | Meaning |
 |---|---|
 | 0 | Answered |
-| 1 | Event log unreadable (`matches`, `rules --over-log`, `verdict`); `on` or `off` refused or incomplete; store work failed (`command_failed`); `run` committed its check but could not read its answer back (`answer_unreadable`) |
+| 1 | Event log unreadable (`matches`, `history`, `rules --over-log`, `verdict`); `on` or `off` refused or incomplete; store work failed (`command_failed`); `run` committed its check but could not read its answer back (`answer_unreadable`) |
 | 2 | Command-line misuse, unknown ID, ambiguous query, or refused answer, verdict, or reset |
 | 3 | Unreadable or refused store (`store_unreadable`), or full disk during `run`, `view`, or `servers` |
 | 4 | Another check or writer holds the store or run lock (`run_in_progress`); retry |
@@ -98,12 +99,12 @@ In text mode, errors print to standard error with nothing on standard output: `e
 - `--brew-input <file>` (`immunity run`): saved `brew info --json=v2 --installed` JSON read instead of running `brew`.
 - `--servers-input <dir>` (`immunity run`): server sweep directory in place of `sweep/` next to the store.
 - `--sessions-root <dir>` (`immunity run`): Claude Code sessions directory in place of `~/.claude/projects`.
-- `--system-root <dir>` (`immunity run`, `immunity status`, `immunity matches`, `immunity rules`, `immunity view`, `immunity verdict`, `immunity watch`): system root and collector log base in place of `/`. `status`, `matches`, `rules` and `view` look at the collector there to serve the event level; they never take the root from a running watcher. Ask a store made under another root with that root again, or its collector is judged against `/`.
+- `--system-root <dir>` (`immunity run`, `immunity status`, `immunity matches`, `immunity history`, `immunity rules`, `immunity view`, `immunity verdict`, `immunity watch`): system root and collector log base in place of `/`. `status`, `matches`, `rules` and `view` look at the collector there to serve the event level; they never take the root from a running watcher. Ask a store made under another root with that root again, or its collector is judged against `/`.
 - `--sample-input <file>` (`immunity sample`, `immunity watch`): saved JSON snapshot of processes and connections in place of live sampling.
 
 ## The contract
 
-Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.65.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
+Programs and agents integrate with Immunity Core through its CLI contract. The protobuf schema in `contract/immunity/v1/` (package `immunity.v1`) is the source of truth: every message, field, enum value, and unknown-value fallback is documented there. The committed Rust crate `immunity-contract` in `contract/` (version `1.66.0`, matching `format` 1) holds the generated types and serde JSON implementation, depends only on `prost` and `serde` (re-exporting `prost`), and is consumed by git revision. See [contract/README.md](../contract/README.md) for setup, the client loop, example code, and golden samples.
 
 Every contract command answers with one message in one of three forms: binary protobuf (`--proto`), one line of Immunity Core's serde JSON (`--json`), or human text rendered from that message alone (neither flag). Programs should always pass `--proto` or `--json`; passing both fails with JSON `Failure`, and `immunity verdict` refuses calls without either.
 
@@ -117,6 +118,7 @@ Check the exit code before decoding. On failure, commands print `Failure` (`comm
 | `project`, `program`, `machine` | `Known` | `contract/immunity/v1/known.proto` |
 | `findings`, `finding` | `Findings`, `Finding` | `contract/immunity/v1/findings.proto` |
 | `matches` | `Matches` | `contract/immunity/v1/matches.proto` |
+| `history` | `History` | `contract/immunity/v1/history.proto` |
 | `verdict` | `Verdict` (in), `VerdictRecorded` (out) | `contract/immunity/v1/verdict.proto` |
 | `rules`, `rules --over-log` | `Rules`, `Replay` | `contract/immunity/v1/rules.proto` |
 | `vulnerabilities`, `vulnerability` | `Vulnerabilities`, `Vulnerability` | `contract/immunity/v1/vulnerabilities.proto` |
@@ -173,6 +175,16 @@ Every field of `Matches`, `Evaluated`, `Collector`, and `Unevaluated` is documen
 - An empty page is quiet only when every quiet condition in `matches.proto` holds; without a watcher, `evaluated.state` is `behind` (`no_watcher`) and never quiet.
 - Group matches under one parent by `(rule.name, parent.instance)`, keeping rows without `parent.instance` separate.
 - Exits 0 with `collector.state == not_installed` when no collector is installed, or `paused` when it was stopped with `uninstall --keep-log`, 3 (`store_unreadable`) without a store, and 1 (`log_unreadable`) if the log cannot be read.
+
+### `immunity history`
+
+Every field of `History`, `HistoryGap`, `HistoryCut`, and `HistoryEmpty` is documented in `contract/immunity/v1/history.proto`, and event fields in `contract/immunity/v1/event.proto`. Cross-field rules:
+
+- Name the process by `--instance <word>` (`Process.instance` from an event) or by `--pid <n> --started <microseconds>` (`DetachedProcess.pid` and `DetachedProcess.start_micros` of `immunity finding <id>`). Never opens the store and refuses `--store`.
+- Two passes over the collector's segment from the process's first recorded image: the first reads program starts only to settle tree membership (including the pre-`exec` instigator of each member joined by its parent); the second reads every line to where the first ended and lists descendant starts and in-tree file events in log order.
+- Stops at the end of the segment, at 1,000 events, at 4 MiB of raw log lines (checked before the next event or later image, matching `immunity matches`), or at 10 seconds from the start (checked between lines and files while the log is read), setting `cut` (`limit` or `time_limit`). To read further into a large tree, ask for the history of a listed descendant by its `Process.instance`.
+- Records never cross a collector restart (`collector_restarted`). `gaps` names reasons something inside what the second pass read is known to be lost or could not be placed; an empty list does not mean the answer is all the tree did (a `fork` that never calls `exec` has no line in the log).
+- Exits 0 with `empty_reason` (`no_event_log`, `log_begins_after`, `process_not_in_log`, `process_ambiguous`, or `not_read_in_time`) when the process could not be read, 2 (`usage`) on bad flags, and 1 (`log_unreadable`) if the log cannot be read.
 
 ### `immunity verdict`
 
@@ -246,7 +258,7 @@ Per-user files live under `~/Library/Application Support/ai.nuanu.immunity.core/
 
 The optional event collector keeps its files under `/Library/Application Support/ai.nuanu.immunity.core/event-level`.
 
-The store uses format 14 (`src/store.rs`). Only `immunity run`, `immunity sample`, and a newly starting `immunity watch` create a store when none exists (`immunity on` starts the watcher). `status`, `vulnerabilities`, `vulnerability`, `rules`, `rules --over-log`, `servers`, and `off` answer without creating a store. All other commands (including finding answers, `owner`, `verdict`, and an already-running watcher) refuse a missing store.
+The store uses format 14 (`src/store.rs`). Only `immunity run`, `immunity sample`, and a newly starting `immunity watch` create a store when none exists (`immunity on` starts the watcher). `status`, `vulnerabilities`, `vulnerability`, `rules`, `rules --over-log`, `history`, `servers`, and `off` answer without creating a store. All other commands (including finding answers, `owner`, `verdict`, and an already-running watcher) refuse a missing store.
 
 Creation builds `.store.db.making-…` beside the path in WAL mode with its schema, format, and `store_id` in one transaction, links it into place with `link(2)`, and opens it once to create `-wal` and `-shm`. When the last writer closes with no readers open, SQLite checkpoints the WAL and keeps empty `-wal` and `-shm` files so read-only callers can open the store in an unwritable folder. Orphan `-wal` or `-shm` files with no `store.db` fail with `not_a_store` (exit 3); a `store.db-journal` rollback file fails with `unknown_format` (exit 3).
 

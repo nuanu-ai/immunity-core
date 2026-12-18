@@ -1175,3 +1175,144 @@ fn words_taken_from_the_mac_never_enter_a_field_that_is_not_text_nor_a_sentence(
         }
     }
 }
+
+#[test]
+fn history_agrees_in_json_protobuf_and_text_fails_in_form_and_never_opens_a_store() {
+    let e = Estate::new("history-forms");
+    let sys = e.0.join("system");
+    let plist = sys.join("Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist");
+    std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+    std::fs::write(&plist, "<plist/>").unwrap();
+    std::fs::write(
+        plist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        "<plist/>",
+    )
+    .unwrap();
+    let collects =
+        sys.join("Library/Application Support/ai.nuanu.immunity.core/event-level/collects");
+    std::fs::create_dir_all(collects.parent().unwrap()).unwrap();
+    std::fs::write(
+        &collects,
+        r#"["/usr/bin/eslogger","exec","create","rename","deleteextattr","gatekeeper_user_override"]"#,
+    )
+    .unwrap();
+    let log_dir = sys.join("Library/Application Support/ai.nuanu.immunity.core/event-level/log");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let t0 = "2026-10-04T00:00:01.000000Z";
+    let start_micros = "1791072001000000";
+    std::fs::write(
+        log_dir.join("exec-20261004T000000-20261004T000000.jsonl"),
+        format!(
+            concat!(
+                r#"{{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":1,"time":"{t0}","process":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{{"pid":300,"pidversion":49,"euid":501}},"start_time":"{t0}"}},"event":{{"exec":{{"args":["-zsh"],"cwd":{{"path":"/Users/example"}},"script":null,"target":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{{"pid":300,"euid":501,"pidversion":50}},"start_time":"{t0}","parent_audit_token":{{"pid":1,"pidversion":1}},"responsible_audit_token":null,"ppid":1,"signing_id":"com.apple.zsh","team_id":null,"is_platform_binary":true,"codesigning_flags":570522304}}}}}}}}"#,
+                "\n",
+                r#"{{"schema_version":1,"version":10,"seq_num":2,"global_seq_num":2,"time":"{t0}","process":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{{"pid":400,"pidversion":99,"euid":501}},"start_time":"{t0}"}},"event":{{"exec":{{"args":["node","app.js"],"cwd":{{"path":"/Users/example"}},"script":null,"target":{{"executable":{{"path":"/opt/tools/bin/node"}},"audit_token":{{"pid":400,"euid":501,"pidversion":100}},"start_time":"{t0}","parent_audit_token":{{"pid":300,"pidversion":50}},"responsible_audit_token":null,"ppid":300,"signing_id":"com.example.node","team_id":null,"is_platform_binary":false,"codesigning_flags":570522304}}}}}}}}"#,
+                "\n",
+                r#"{{"schema_version":1,"version":10,"seq_num":3,"global_seq_num":3,"time":"2026-10-04T00:00:02.000000Z","process":{{"executable":{{"path":"/opt/tools/bin/node"}},"audit_token":{{"pid":500,"pidversion":101,"euid":501}},"start_time":"{t0}"}},"event":{{"exec":{{"args":["sh","-c","true"],"cwd":{{"path":"/Users/example"}},"script":null,"target":{{"executable":{{"path":"/bin/sh"}},"audit_token":{{"pid":500,"euid":501,"pidversion":102}},"start_time":"{t0}","parent_audit_token":{{"pid":400,"pidversion":100}},"responsible_audit_token":null,"ppid":400,"signing_id":"com.apple.sh","team_id":null,"is_platform_binary":true,"codesigning_flags":570522304}}}}}}}}"#,
+                "\n"
+            ),
+            t0 = t0
+        ),
+    )
+    .unwrap();
+
+    let sys_s = sys.to_str().unwrap();
+    let base = [
+        "history",
+        "--pid",
+        "400",
+        "--started",
+        start_micros,
+        "--system-root",
+        sys_s,
+    ];
+    let mut json_args = base.to_vec();
+    json_args.push("--json");
+    let json_out = e.raw_command(&json_args).output().unwrap();
+    assert!(
+        json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let mut json: Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert_eq!(json["gaps"], json!([]));
+
+    let mut proto_args = base.to_vec();
+    proto_args.push("--proto");
+    let proto_out = e.raw_command(&proto_args).output().unwrap();
+    assert!(proto_out.status.success());
+    let mut decoded =
+        serde_json::to_value(v1::History::decode(proto_out.stdout.as_slice()).unwrap()).unwrap();
+    decoded["answered_at"] = json!(0);
+    json["answered_at"] = json!(0);
+    assert_eq!(decoded, json);
+
+    let text_out = e.raw_command(&base).output().unwrap();
+    assert!(text_out.status.success());
+    let text = String::from_utf8(text_out.stdout).unwrap();
+    assert!(
+        text.chars().all(|c| c == '\n' || !c.is_control()),
+        "{text:?}"
+    );
+    assert!(text.ends_with('\n'));
+    assert!(
+        text.contains("/opt/tools/bin/node") && text.contains("/bin/sh"),
+        "{text}"
+    );
+
+    let store = e.store();
+    for form in ["--json", "--proto"] {
+        let mut bad = base.to_vec();
+        bad.extend(["--store", store.to_str().unwrap(), form]);
+        let (f, exit) = failure(&e.raw_command(&bad).output().unwrap(), form);
+        assert_eq!(
+            (f.operation.as_str(), exit, f.errors[0].code.as_str()),
+            ("history", Some(2), "usage")
+        );
+    }
+    let bad_text = e.raw_command(&["history", "--invented"]).output().unwrap();
+    assert_eq!(bad_text.status.code(), Some(2));
+    assert!(bad_text.stdout.is_empty());
+    assert!(!bad_text.stderr.is_empty());
+
+    let broken = Estate::new("history-unreadable");
+    let bsys = broken.0.join("system");
+    let bplist = bsys.join("Library/LaunchDaemons/ai.nuanu.immunity.core.eslogger.plist");
+    std::fs::create_dir_all(bplist.parent().unwrap()).unwrap();
+    std::fs::write(&bplist, "<plist/>").unwrap();
+    std::fs::write(
+        bplist.with_file_name("ai.nuanu.immunity.core.event-filter.plist"),
+        "<plist/>",
+    )
+    .unwrap();
+    let blog = bsys.join("Library/Application Support/ai.nuanu.immunity.core/event-level/log");
+    std::fs::create_dir_all(blog.parent().unwrap()).unwrap();
+    std::fs::write(&blog, "not-a-dir").unwrap();
+    for form in ["--json", "--proto"] {
+        let out = broken
+            .raw_command(&[
+                "history",
+                "--pid",
+                "400",
+                "--started",
+                start_micros,
+                "--system-root",
+                bsys.to_str().unwrap(),
+                form,
+            ])
+            .output()
+            .unwrap();
+        let (f, exit) = failure(&out, form);
+        assert_eq!(
+            (f.operation.as_str(), exit, f.errors[0].code.as_str()),
+            ("history", Some(1), "log_unreadable")
+        );
+    }
+
+    assert!(!e.store().exists());
+    assert!(
+        !e.home()
+            .join("Library/Application Support/ai.nuanu.immunity.core")
+            .exists()
+    );
+}

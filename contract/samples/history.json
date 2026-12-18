@@ -1,0 +1,210 @@
+{
+  "ancestors": [
+    {
+      "args_text": [
+        "-zsh",
+        "-c",
+        "node"
+      ],
+      "cuts": [],
+      "happened_at": 1791075601,
+      "happened_nanos": 123456000,
+      "instigator": {
+        "codesigning_flags": null,
+        "executable_text": "/Applications/Tool.app/Contents/MacOS/Tool",
+        "group_id": null,
+        "instance": "pdbba773bd8f588531ff116ac544f4f0d",
+        "pid": 400,
+        "pid_version": 99,
+        "platform_binary": null,
+        "real_group_id": null,
+        "real_user_id": null,
+        "signing_id_text": null,
+        "started_at": 1791075601,
+        "started_nanos": 123456000,
+        "team_id_text": null,
+        "user_id": 501
+      },
+      "parent": {
+        "instance": "p4e290264d610a3746b085bdda4bc49b4",
+        "pid": 1,
+        "pid_version": 1
+      },
+      "parent_pid": 1,
+      "parent_seen": null,
+      "process": {
+        "codesigning_flags": 570522304,
+        "executable_text": "/bin/zsh",
+        "group_id": null,
+        "instance": "p51ba5c05d86913e1888f6f82a85c8f58",
+        "pid": 400,
+        "pid_version": 100,
+        "platform_binary": true,
+        "real_group_id": null,
+        "real_user_id": null,
+        "signing_id_text": "com.apple.zsh",
+        "started_at": 1791075601,
+        "started_nanos": 123456000,
+        "team_id_text": null,
+        "user_id": 501
+      },
+      "process_group_id": null,
+      "responsible": null,
+      "responsible_program_text": null,
+      "script_text": null,
+      "working_directory_text": "/Users/example/dev/tool"
+    }
+  ],
+  "ancestors_cause": "reached_launchd",
+  "answered_at": 1797593426,
+  "cut": null,
+  "empty_reason": null,
+  "events": [
+    {
+      "program_start": {
+        "args_text": [
+          "curl",
+          "https://example.invalid/x",
+          "--password=\\cut{immunity:flag-value 18}"
+        ],
+        "cuts": [
+          {
+            "argument": 2,
+            "kind": "immunity:flag-value",
+            "length": 18
+          }
+        ],
+        "happened_at": 1791075601,
+        "happened_nanos": 123456000,
+        "instigator": {
+          "codesigning_flags": null,
+          "executable_text": "/opt/tools/bin/node",
+          "group_id": null,
+          "instance": "p1bde3d31791f78a79eecf9e6a70bc0e1",
+          "pid": 4250,
+          "pid_version": 103,
+          "platform_binary": null,
+          "real_group_id": null,
+          "real_user_id": null,
+          "signing_id_text": null,
+          "started_at": 1791075601,
+          "started_nanos": 123456000,
+          "team_id_text": null,
+          "user_id": 501
+        },
+        "parent": {
+          "instance": "p83fde12888eceefb5dda5ef53df5fbf7",
+          "pid": 4242,
+          "pid_version": 102
+        },
+        "parent_pid": 4242,
+        "parent_seen": null,
+        "process": {
+          "codesigning_flags": 570522304,
+          "executable_text": "/usr/bin/curl",
+          "group_id": null,
+          "instance": "pe26f83af76fe98f6661ed00ba0cce8e6",
+          "pid": 4250,
+          "pid_version": 104,
+          "platform_binary": true,
+          "real_group_id": null,
+          "real_user_id": null,
+          "signing_id_text": "com.apple.curl",
+          "started_at": 1791075601,
+          "started_nanos": 123456000,
+          "team_id_text": null,
+          "user_id": 501
+        },
+        "process_group_id": null,
+        "responsible": null,
+        "responsible_program_text": null,
+        "script_text": null,
+        "working_directory_text": "/Users/example/dev/tool"
+      }
+    },
+    {
+      "file_event": {
+        "action": "create",
+        "attribute_text": null,
+        "happened_at": 1791075601,
+        "happened_nanos": 123456000,
+        "instigator": {
+          "codesigning_flags": null,
+          "executable_text": "/usr/bin/curl",
+          "group_id": null,
+          "instance": "pe26f83af76fe98f6661ed00ba0cce8e6",
+          "pid": 4250,
+          "pid_version": 104,
+          "platform_binary": null,
+          "real_group_id": null,
+          "real_user_id": null,
+          "signing_id_text": null,
+          "started_at": 1791075601,
+          "started_nanos": 123456000,
+          "team_id_text": null,
+          "user_id": 501
+        },
+        "path_text": "/Users/example/dev/tool/out.tmp",
+        "source_text": null
+      }
+    }
+  ],
+  "format": 1,
+  "gaps": [],
+  "process": [
+    {
+      "args_text": [
+        "node",
+        "-e",
+        "console.log(1)"
+      ],
+      "cuts": [],
+      "happened_at": 1791075601,
+      "happened_nanos": 123456000,
+      "instigator": {
+        "codesigning_flags": null,
+        "executable_text": "/bin/zsh",
+        "group_id": null,
+        "instance": "p1370aeaa659d4136cc216193a13c8f29",
+        "pid": 4242,
+        "pid_version": 101,
+        "platform_binary": null,
+        "real_group_id": null,
+        "real_user_id": null,
+        "signing_id_text": null,
+        "started_at": 1791075601,
+        "started_nanos": 123456000,
+        "team_id_text": null,
+        "user_id": 501
+      },
+      "parent": {
+        "instance": "p51ba5c05d86913e1888f6f82a85c8f58",
+        "pid": 400,
+        "pid_version": 100
+      },
+      "parent_pid": 400,
+      "parent_seen": null,
+      "process": {
+        "codesigning_flags": 570522304,
+        "executable_text": "/opt/tools/bin/node",
+        "group_id": null,
+        "instance": "p83fde12888eceefb5dda5ef53df5fbf7",
+        "pid": 4242,
+        "pid_version": 102,
+        "platform_binary": false,
+        "real_group_id": null,
+        "real_user_id": null,
+        "signing_id_text": "com.example.node",
+        "started_at": 1791075601,
+        "started_nanos": 123456000,
+        "team_id_text": null,
+        "user_id": 501
+      },
+      "process_group_id": null,
+      "responsible": null,
+      "responsible_program_text": null,
+      "script_text": null,
+      "working_directory_text": "/Users/example/dev/tool"
+    }
+  ]
+}

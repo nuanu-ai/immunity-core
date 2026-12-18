@@ -165,3 +165,16 @@ pub struct FileEvent {
     /// Which of `KEEPS` the collector that wrote the line kept.
     pub kept: Keeps,
 }
+
+/// An opaque word of the core's own that names one image of one process within one run of the
+/// collector's filter: `p` and 32 hexadecimal digits of the SHA-256 (128 bits) of the run, pid
+/// and pid version. Given only when all three are known, so two processes never share a word.
+pub(crate) fn instance(
+    run: Option<u64>,
+    pid: Option<i64>,
+    pid_version: Option<i64>,
+) -> Option<String> {
+    let (run, pid, version) = (run?, pid?, pid_version?);
+    let hex = crate::sha256::hex(format!("p\0{run}\0{pid}\0{version}").as_bytes());
+    Some(format!("p{}", &hex[..32]))
+}

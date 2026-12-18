@@ -269,7 +269,7 @@ fn words_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
 /// holds a space outside a mark, a double quote, or nothing, is set in double quotes with a quote
 /// inside written `\"`, so where one argument ends is always seen. A mark (`\cut{…}`) stays as
 /// it is.
-fn command_line(args: &[String]) -> String {
+pub(crate) fn command_line(args: &[String]) -> String {
     args.iter()
         .map(|a| {
             let marks = crate::secrets::marks(a);
@@ -286,7 +286,7 @@ fn command_line(args: &[String]) -> String {
 }
 
 /// Who signed a process's program, as far as the event says.
-fn signer(p: &v1::Process) -> Option<String> {
+pub(crate) fn signer(p: &v1::Process) -> Option<String> {
     let mut said: Vec<String> = Vec::new();
     if let Some(id) = &p.signing_id_text {
         said.push(Name::given(id).quoted());
@@ -412,7 +412,7 @@ fn events_lines(s: &Screen, events: &[v1::Event], now: i64) -> Vec<String> {
 /// when, with how many times and the first and the last when there are more than one, then the
 /// fields of the first, one a line, and the process ids of all of them in one line. `mark` follows
 /// what they are, in the same style.
-fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str) -> Vec<String> {
+pub(crate) fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str) -> Vec<String> {
     use v1::event::Body;
     let when = |at: Option<i64>| at.map_or("time not known".to_string(), |at| s.time(at, now));
     let times: Vec<i64> = group
@@ -898,6 +898,43 @@ pub fn ancestors_cause_said(cause: i32, shown: bool) -> String {
     }
 }
 
+/// The ancestor chain and its ending cause, as labelled lines under `"Ancestors"`.
+pub(crate) fn ancestors_lines(
+    s: &Screen,
+    ancestors: &[v1::ProgramStart],
+    cause: Option<i32>,
+) -> Vec<String> {
+    let e = |label: &str, parts: &[(&str, Style)]| field(s, 4, EVIDENCE_LABEL, label, parts);
+    let mut out = Vec::new();
+    let mut label = "Ancestors";
+    for a in ancestors {
+        let proc = a.process.as_ref();
+        let pid_prefix = proc
+            .and_then(|pr| pr.pid)
+            .map_or(String::new(), |pid| format!("pid {pid}: "));
+        let exe = proc.map_or("not known".to_string(), |pr| {
+            Name::given(&pr.executable_text).quoted()
+        });
+        let cmd = (!a.args_text.is_empty()).then(|| command_line(&a.args_text));
+        let mut parts: Vec<(&str, Style)> = Vec::new();
+        if !pid_prefix.is_empty() {
+            parts.push((&pid_prefix, PLAIN));
+        }
+        parts.push((&exe, PLAIN));
+        if let Some(cmd) = &cmd {
+            parts.push((" · ", DIM));
+            parts.push((cmd, PLAIN));
+        }
+        out.extend(e(label, &parts));
+        label = "";
+    }
+    if let Some(cause) = cause {
+        let said = ancestors_cause_said(cause, !ancestors.is_empty());
+        out.extend(e(label, &[(&said, DIM)]));
+    }
+    out
+}
+
 /// A process a sample saw, as `DetachedProcess` gives it: its identity, its command line, its
 /// folder, the processes tied to it, and its ancestor chain when known, each line only where the
 /// finding has it.
@@ -943,32 +980,7 @@ fn process_lines(s: &Screen, f: &v1::Finding, p: &v1::DetachedProcess) -> Vec<St
             out.extend(e(label, &[(&said, PLAIN)]));
         }
     }
-    let mut ancestor_label = "Ancestors";
-    for a in &p.ancestors {
-        let proc = a.process.as_ref();
-        let pid_prefix = proc
-            .and_then(|pr| pr.pid)
-            .map_or(String::new(), |pid| format!("pid {pid}: "));
-        let exe = proc.map_or("not known".to_string(), |pr| {
-            Name::given(&pr.executable_text).quoted()
-        });
-        let cmd = (!a.args_text.is_empty()).then(|| command_line(&a.args_text));
-        let mut parts: Vec<(&str, Style)> = Vec::new();
-        if !pid_prefix.is_empty() {
-            parts.push((&pid_prefix, PLAIN));
-        }
-        parts.push((&exe, PLAIN));
-        if let Some(cmd) = &cmd {
-            parts.push((" · ", DIM));
-            parts.push((cmd, PLAIN));
-        }
-        out.extend(e(ancestor_label, &parts));
-        ancestor_label = "";
-    }
-    if let Some(cause) = p.ancestors_cause {
-        let said = ancestors_cause_said(cause, !p.ancestors.is_empty());
-        out.extend(e(ancestor_label, &[(&said, DIM)]));
-    }
+    out.extend(ancestors_lines(s, &p.ancestors, p.ancestors_cause));
     out
 }
 

@@ -13,7 +13,7 @@ use prost_types::field_descriptor_proto::{Label, Type};
 use std::path::Path;
 
 /// The schema's files, relative to `contract/`.
-const SCHEMA: [&str; 11] = [
+const SCHEMA: [&str; 12] = [
     "immunity/v1/common.proto",
     "immunity/v1/event.proto",
     "immunity/v1/verdict.proto",
@@ -25,6 +25,7 @@ const SCHEMA: [&str; 11] = [
     "immunity/v1/status.proto",
     "immunity/v1/rules.proto",
     "immunity/v1/service.proto",
+    "immunity/v1/history.proto",
 ];
 /// The generated file, relative to the repository.
 const GENERATED: &str = "contract/src/immunity.v1.rs";
@@ -286,7 +287,8 @@ fn a_failure_read_as_any_answer_reads_format_zero() {
         v1::StatementMade,
         v1::Sample,
         v1::Service,
-        v1::Reset
+        v1::Reset,
+        v1::History
     );
     assert_eq!(v1::Failure::decode(binary.as_slice()).unwrap(), failure);
 }

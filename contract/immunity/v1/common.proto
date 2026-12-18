@@ -1,7 +1,7 @@
 // What every message of the contract shares: how it is read, its conventions, and the types
 // more than one answer uses. Version 1 of the contract between the core and a program that runs
-// it. The answers are in `known.proto`, `matches.proto`, `findings.proto`, `status.proto`,
-// `rules.proto`, `vulnerabilities.proto`, `owner.proto` and `service.proto`; the events a rule
+// it. The answers are in `known.proto`, `matches.proto`, `history.proto`, `findings.proto`,
+// `status.proto`, `rules.proto`, `vulnerabilities.proto`, `owner.proto` and `service.proto`; the events a rule
 // matched are in `event.proto`; the verdict the responder gives back, and the answer to it,
 // are in `verdict.proto`. The failure that every command of the contract prints in place of an
 // answer is `Failure`, below.

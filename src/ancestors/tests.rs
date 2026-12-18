@@ -656,3 +656,32 @@ fn a_reading_past_its_deadline_stops_with_that_cause_and_no_chain() {
     // With time to read it, the same log gives the chain.
     assert_eq!(images(&chain_of(&log.root, 500)), ["/bin/zsh"]);
 }
+
+#[test]
+fn locate_by_instance_walks_back_to_earliest_image_and_its_ancestors() {
+    let log = Log::new("locate-instance");
+    log.write(
+        F1,
+        &[
+            exec(1, 300, 100, "/bin/zsh").by(1, 1).line(),
+            exec(2, 400, 200, "/opt/tools/bin/launcher")
+                .by(300, 100)
+                .line(),
+            exec(3, 400, 210, "/opt/tools/bin/worker")
+                .before("/opt/tools/bin/launcher", 200)
+                .by(300, 100)
+                .line(),
+        ],
+    );
+    let (files, _) = files::list(&log.root.join(files::LOG)).unwrap();
+    let run = files[0].key.run;
+    let word = instance(Some(run), Some(400), Some(210)).unwrap();
+    let Locate::Found(located) = locate(&log.root, &files, Query::Instance(&word), None) else {
+        panic!("expected Located");
+    };
+    assert_eq!(located.first_start.executable, "/opt/tools/bin/launcher");
+    assert_eq!(located.first_start.who.pid_version, Some(200));
+    assert!(!located.earlier_images_not_known);
+    assert_eq!(images(&located.ancestry), ["/bin/zsh"]);
+    assert_eq!(located.ancestry.cause, Cause::ReachedLaunchd);
+}

@@ -1,8 +1,8 @@
 # immunity-contract
 
-`immunity-contract` (version `1.65.0`, MIT licence) holds the Rust types for Immunity Core's contract, package `immunity.v1`: the messages contract commands print in binary protobuf and in Immunity Core's own JSON.
+`immunity-contract` (version `1.66.0`, MIT licence) holds the Rust types for Immunity Core's contract, package `immunity.v1`: the messages contract commands print in binary protobuf and in Immunity Core's own JSON.
 
-The protobuf schema in [`immunity/v1/`](immunity/v1/) is the source of truth. Every message, field, and enum value is documented in those `.proto` comments, and the generated Rust types in [`src/immunity.v1.rs`](src/immunity.v1.rs) carry the same comments. Because `src/immunity.v1.rs` is committed, builds need no `protoc`. [`samples/`](samples/) holds real answers made on an invented Mac (a status and one finding for each kind of evidence) to test client decoding; [`tests/contract_samples.rs`](../tests/contract_samples.rs) regenerates them and fails if they drift.
+The protobuf schema in [`immunity/v1/`](immunity/v1/) is the source of truth. Every message, field, and enum value is documented in those `.proto` comments, and the generated Rust types in [`src/immunity.v1.rs`](src/immunity.v1.rs) carry the same comments. Because `src/immunity.v1.rs` is committed, builds need no `protoc`. [`samples/`](samples/) holds real answers made on an invented Mac (a status, a process history, and one finding for each kind of evidence) to test client decoding; [`tests/contract_samples.rs`](../tests/contract_samples.rs) regenerates them and fails if they drift.
 
 Depend on the crate by git commit, and bring a serde JSON parser if you read JSON:
 
@@ -38,6 +38,7 @@ Every command uses the contract except `immunity servers`, `immunity view`, and 
 | [`common.proto`](immunity/v1/common.proto) | Shared types and `Failure` |
 | [`event.proto`](immunity/v1/event.proto) | `Rule`, `Event`, `Process`, `Identity`, `ParentSeen`, `Cut` |
 | [`matches.proto`](immunity/v1/matches.proto) | `immunity matches` (`Matches`) |
+| [`history.proto`](immunity/v1/history.proto) | `immunity history` (`History`) |
 | [`findings.proto`](immunity/v1/findings.proto) | `immunity findings` (`Findings`) and `immunity finding` (`Finding`) |
 | [`known.proto`](immunity/v1/known.proto) | `immunity project`, `program`, and `machine` (`Known`) |
 | [`verdict.proto`](immunity/v1/verdict.proto) | `immunity verdict` (`Verdict`, `VerdictRecorded`) |
@@ -109,7 +110,7 @@ When recording a person's answer (`immunity finding <id> seen|expected|reopen`),
 
 Repeat `--with <id>` to answer multiple findings atomically (`seen` and `reopen` accept any named findings; `expected` accepts only a pair or findings sharing `group`). Group by `group`, never by `where_text`, and read `Findings` rather than `Status` (capped at 50 per source) to collect every member of a group. From a core finding, `verdicts.verdict_finding` names the paired `verdict.suspicious` finding while it is `open` or `expected`. From a `verdict.suspicious` finding, nothing points back: look in `immunity findings` for the finding whose `finding.rule` matches `evidence.verdict_given.rule` and whose `finding.about_text` matches, and use the same lookup for `reopen --with` when the `verdict.suspicious` finding is `seen` and absent from `verdicts.verdict_finding`. See [`immunity findings` and `immunity finding <id>`](../docs/reference.md#immunity-findings-and-immunity-finding-id).
 
-For the remaining contract commands (`status`, `run`, `rules`, `vulnerabilities`, `vulnerability`, `owner`, `sample`, `on`, `off`, `reset`), run `immunity help <command>` for flags and read the matching file in [`immunity/v1/`](immunity/v1/).
+For the remaining contract commands (`status`, `run`, `rules`, `history`, `vulnerabilities`, `vulnerability`, `owner`, `sample`, `on`, `off`, `reset`), run `immunity help <command>` for flags and read the matching file in [`immunity/v1/`](immunity/v1/).
 
 ## A client to start from
 
@@ -126,7 +127,7 @@ It exits without `--store` so it never writes to the default store. Arguments af
 
 ## Versions
 
-The crate version in [`Cargo.toml`](Cargo.toml) (`1.65.0`) follows the contract:
+The crate version in [`Cargo.toml`](Cargo.toml) (`1.66.0`) follows the contract:
 
 - Major version equals `format` (`1` for `immunity.v1`). Renaming, removing, or changing a field's meaning creates package `immunity.v2`, `format` `2`, and major version `2`.
 - Minor version rises on every additive schema change and whenever a field or enum value is retired to `reserved` by number and name.

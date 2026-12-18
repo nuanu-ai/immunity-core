@@ -6933,3 +6933,264 @@ impl Recording {
         }
     }
 }
+/// The answer to `immunity history`. Since 1.66.0.
+///
+/// Limits that stand with every answer:
+/// - An empty `gaps` list does not mean the answer is all the tree did: a copy of a process made by
+///    `fork` that never starts a program has no line in the log at all, and what it wrote is listed
+///    nowhere.
+/// - One process whose own events pass the answer's limit (`1,000` events or `4 MiB`) cannot be
+///    read past it.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct History {
+    /// The version of this contract: 1. A reader that meets another number stops.
+    #[prost(uint32, tag = "1")]
+    pub format: u32,
+    /// When the answer was made, in seconds since the Unix epoch.
+    #[prost(int64, tag = "2")]
+    pub answered_at: i64,
+    /// The process asked about, with every image it had from its first recorded image up to the end
+    /// of this answer, in log order. Each entry is a `ProgramStart` as the log gives it, with
+    /// secrets cut from arguments. Empty when `empty_reason` is set.
+    #[prost(message, repeated, tag = "3")]
+    pub process: ::prost::alloc::vec::Vec<ProgramStart>,
+    /// The process's ancestors, nearest first, each a `ProgramStart` with secrets cut from arguments
+    /// and `Process.instance` set so that an ancestor's own history can be asked for. Empty when none
+    /// was found or when `empty_reason` is set; `ancestors_cause` tells those apart.
+    #[prost(message, repeated, tag = "4")]
+    pub ancestors: ::prost::alloc::vec::Vec<ProgramStart>,
+    /// Why `ancestors` ends where it ends, or why no chain is given. Present whenever the process
+    /// was found; absent when `empty_reason` is set.
+    #[prost(enumeration = "AncestorsCause", optional, tag = "5")]
+    #[serde(
+        serialize_with = "crate::optional_enum_name::<AncestorsCause, _>",
+        deserialize_with = "crate::optional_enum_from_name::<AncestorsCause, _>"
+    )]
+    pub ancestors_cause: ::core::option::Option<i32>,
+    /// The events of the process's tree from its first recorded image, in the order of the log: each
+    /// either a descendant's `ProgramStart` or a `FileEvent` whose actor is in the tree.
+    #[prost(message, repeated, tag = "6")]
+    pub events: ::prost::alloc::vec::Vec<Event>,
+    /// Reasons something inside what was read — from the process's first recorded image to the last
+    /// line the second pass read — is known to be lost or could not be placed. Empty when none holds
+    /// (and when `empty_reason` is set); an empty list does not mean the answer is all the tree did.
+    /// Any value in this list — including `UNSPECIFIED` or a value the reader does not know — means
+    /// something inside what was read is known to be missing or unplaced.
+    #[prost(enumeration = "HistoryGap", repeated, tag = "7")]
+    #[serde(
+        serialize_with = "crate::repeated_enum_name::<HistoryGap, _>",
+        deserialize_with = "crate::repeated_enum_from_name::<HistoryGap, _>"
+    )]
+    pub gaps: ::prost::alloc::vec::Vec<i32>,
+    /// Why the answer stopped before the end of the collector's segment. Absent when the answer
+    /// reached the end of the segment or when `empty_reason` is set. A reader who wants more of a
+    /// large tree asks for the history of one of the descendants listed, by its `Process.instance`.
+    /// One process whose own events pass the limit cannot be read past it.
+    #[prost(enumeration = "HistoryCut", optional, tag = "8")]
+    #[serde(
+        serialize_with = "crate::optional_enum_name::<HistoryCut, _>",
+        deserialize_with = "crate::optional_enum_from_name::<HistoryCut, _>"
+    )]
+    pub cut: ::core::option::Option<i32>,
+    /// Why nothing is listed when the process could not be read from the event log. Absent when the
+    /// process was found, even when `events` is empty.
+    #[prost(enumeration = "HistoryEmpty", optional, tag = "9")]
+    #[serde(
+        serialize_with = "crate::optional_enum_name::<HistoryEmpty, _>",
+        deserialize_with = "crate::optional_enum_from_name::<HistoryEmpty, _>"
+    )]
+    pub empty_reason: ::core::option::Option<i32>,
+}
+/// One reason something inside what `immunity history` read is known to be lost or could not be
+/// placed. Values are added within version 1; `UNSPECIFIED`, or a value the reader does not know,
+/// is read as a gap the reader cannot judge. Since 1.66.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum HistoryGap {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// A gap in the sequence numbers of program starts (`seq_num`) between the process's first
+    /// recorded image and the last line the second pass read.
+    #[serde(rename = "program_starts_lost")]
+    ProgramStartsLost = 1,
+    /// A gap in the sequence numbers of file events (`seq_num`) of one kind between the process's
+    /// first recorded image and the last line the second pass read.
+    #[serde(rename = "file_events_lost")]
+    FileEventsLost = 2,
+    /// One or more lines could not be read: malformed JSON, a line longer than the reader keeps, a
+    /// filter marker, a trailing fragment at the end of a finished file, or a file event that the
+    /// filter or core could not make out. One filter marker may stand for a program start or for a
+    /// file event, so a jump in either numbering after a marker is told as this value alone, and
+    /// whether what was lost was a program start or a file event is not known.
+    #[serde(rename = "lines_not_read")]
+    LinesNotRead = 3,
+    /// This segment of the event log begins after the process started, or either timestamp is not
+    /// known, so earlier images, children or file events of the process may be missing.
+    #[serde(rename = "log_begins_after_start")]
+    LogBeginsAfterStart = 4,
+    /// The reading stopped at a restart of the collector (a new filter run or a fall in sequence
+    /// numbers of program starts or file events), past which nothing is joined.
+    #[serde(rename = "collector_restarted")]
+    CollectorRestarted = 5,
+    /// Earlier images of this process before the first image returned are not known: its predecessor
+    /// image is absent from the segment and could have been an earlier `exec`.
+    #[serde(rename = "earlier_images_not_known")]
+    EarlierImagesNotKnown = 6,
+    /// A program start or a file event lacked the identifiers needed to decide membership in the
+    /// tree, a start in the tree lacked a pid version so its descendants cannot be tracked, or a start
+    /// that joined by its parent named no pid version for the image it replaced, so what that child
+    /// did before its first `exec` cannot be placed.
+    #[serde(rename = "membership_not_known")]
+    MembershipNotKnown = 7,
+    /// The collector is not established to record every kind of file event this build reads, or is
+    /// paused so its launch daemon cannot be checked against the record of what it collects.
+    #[serde(rename = "file_events_not_collected")]
+    FileEventsNotCollected = 8,
+    /// One or more non-empty log files of this collector run were noted as removed inside the span
+    /// read.
+    #[serde(rename = "log_files_removed")]
+    LogFilesRemoved = 9,
+}
+impl HistoryGap {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "HISTORY_GAP_UNSPECIFIED",
+            Self::ProgramStartsLost => "HISTORY_GAP_PROGRAM_STARTS_LOST",
+            Self::FileEventsLost => "HISTORY_GAP_FILE_EVENTS_LOST",
+            Self::LinesNotRead => "HISTORY_GAP_LINES_NOT_READ",
+            Self::LogBeginsAfterStart => "HISTORY_GAP_LOG_BEGINS_AFTER_START",
+            Self::CollectorRestarted => "HISTORY_GAP_COLLECTOR_RESTARTED",
+            Self::EarlierImagesNotKnown => "HISTORY_GAP_EARLIER_IMAGES_NOT_KNOWN",
+            Self::MembershipNotKnown => "HISTORY_GAP_MEMBERSHIP_NOT_KNOWN",
+            Self::FileEventsNotCollected => "HISTORY_GAP_FILE_EVENTS_NOT_COLLECTED",
+            Self::LogFilesRemoved => "HISTORY_GAP_LOG_FILES_REMOVED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "HISTORY_GAP_UNSPECIFIED" => Some(Self::Unspecified),
+            "HISTORY_GAP_PROGRAM_STARTS_LOST" => Some(Self::ProgramStartsLost),
+            "HISTORY_GAP_FILE_EVENTS_LOST" => Some(Self::FileEventsLost),
+            "HISTORY_GAP_LINES_NOT_READ" => Some(Self::LinesNotRead),
+            "HISTORY_GAP_LOG_BEGINS_AFTER_START" => Some(Self::LogBeginsAfterStart),
+            "HISTORY_GAP_COLLECTOR_RESTARTED" => Some(Self::CollectorRestarted),
+            "HISTORY_GAP_EARLIER_IMAGES_NOT_KNOWN" => Some(Self::EarlierImagesNotKnown),
+            "HISTORY_GAP_MEMBERSHIP_NOT_KNOWN" => Some(Self::MembershipNotKnown),
+            "HISTORY_GAP_FILE_EVENTS_NOT_COLLECTED" => Some(Self::FileEventsNotCollected),
+            "HISTORY_GAP_LOG_FILES_REMOVED" => Some(Self::LogFilesRemoved),
+            _ => None,
+        }
+    }
+}
+/// Why an answer of `immunity history` stopped before the end of the collector's segment. A reader
+/// who wants more of a large tree asks for the history of one of the descendants listed, by its
+/// `Process.instance`; one process whose own events pass the limit cannot be read past it. Values
+/// are added within version 1; `UNSPECIFIED`, or a value the reader does not know, is read as cut
+/// for a reason the reader cannot judge. Since 1.66.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum HistoryCut {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// Stopped at the limit of `1,000` events or `4 MiB` of raw log lines (newline included,
+    /// covering the `events` and any later `process` images added in this answer). Checked before
+    /// taking the next event or later image, so the line that reaches or passes `4 MiB` (including
+    /// a single line larger than `4 MiB`) is still returned and the cut happens before the one after
+    /// it.
+    #[serde(rename = "limit")]
+    Limit = 1,
+    /// Stopped at the reading time limit (`10` seconds from the start of the command), checked
+    /// between lines and between files while the log is read, not while it is opened and not inside
+    /// a call to the file system.
+    #[serde(rename = "time_limit")]
+    TimeLimit = 2,
+}
+impl HistoryCut {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "HISTORY_CUT_UNSPECIFIED",
+            Self::Limit => "HISTORY_CUT_LIMIT",
+            Self::TimeLimit => "HISTORY_CUT_TIME_LIMIT",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "HISTORY_CUT_UNSPECIFIED" => Some(Self::Unspecified),
+            "HISTORY_CUT_LIMIT" => Some(Self::Limit),
+            "HISTORY_CUT_TIME_LIMIT" => Some(Self::TimeLimit),
+            _ => None,
+        }
+    }
+}
+/// Why `immunity history` could not read the process from the event log. Values are added within
+/// version 1; `UNSPECIFIED`, or a value the reader does not know, is read as not read for a reason
+/// the reader cannot judge. Since 1.66.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum HistoryEmpty {
+    #[serde(rename = "unspecified")]
+    Unspecified = 0,
+    /// The event level is not installed, or its log folder is not there.
+    #[serde(rename = "no_event_log")]
+    NoEventLog = 1,
+    /// The event log begins after the start time given with `--started`, and no start of the
+    /// process is in the log.
+    #[serde(rename = "log_begins_after")]
+    LogBeginsAfter = 2,
+    /// No start line for this process is in the event log.
+    #[serde(rename = "process_not_in_log")]
+    ProcessNotInLog = 3,
+    /// One process could not be established in the event log (more than one fits, earlier or later
+    /// images could not be linked, start times disagreed, a start time lacked six fractional digits,
+    /// or the process's pid version was missing), so nothing is listed.
+    #[serde(rename = "process_ambiguous")]
+    ProcessAmbiguous = 4,
+    /// The event log was not read to the process within the time limit (`10` seconds from the start
+    /// of the command, checked between lines and between files while the log is read, not while it is
+    /// opened and not inside a call to the file system).
+    #[serde(rename = "not_read_in_time")]
+    NotReadInTime = 5,
+}
+impl HistoryEmpty {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "HISTORY_EMPTY_UNSPECIFIED",
+            Self::NoEventLog => "HISTORY_EMPTY_NO_EVENT_LOG",
+            Self::LogBeginsAfter => "HISTORY_EMPTY_LOG_BEGINS_AFTER",
+            Self::ProcessNotInLog => "HISTORY_EMPTY_PROCESS_NOT_IN_LOG",
+            Self::ProcessAmbiguous => "HISTORY_EMPTY_PROCESS_AMBIGUOUS",
+            Self::NotReadInTime => "HISTORY_EMPTY_NOT_READ_IN_TIME",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "HISTORY_EMPTY_UNSPECIFIED" => Some(Self::Unspecified),
+            "HISTORY_EMPTY_NO_EVENT_LOG" => Some(Self::NoEventLog),
+            "HISTORY_EMPTY_LOG_BEGINS_AFTER" => Some(Self::LogBeginsAfter),
+            "HISTORY_EMPTY_PROCESS_NOT_IN_LOG" => Some(Self::ProcessNotInLog),
+            "HISTORY_EMPTY_PROCESS_AMBIGUOUS" => Some(Self::ProcessAmbiguous),
+            "HISTORY_EMPTY_NOT_READ_IN_TIME" => Some(Self::NotReadInTime),
+            _ => None,
+        }
+    }
+}
