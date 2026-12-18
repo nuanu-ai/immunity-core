@@ -16,8 +16,9 @@ name = "immunity"
 path = "src/main.rs"
 
 # The event collector's filter, run as root between eslogger and rotatelogs
-# (`scripts/event-level/collect.sh`). It shares no module with `immunity` and uses `serde` and
-# `serde_json` alone: it reads text an attacker can shape, so it stays small.
+# (`scripts/event-level/collect.sh`). It shares no module with `immunity`, reads with `serde` and
+# `serde_json`, and uses `libc` for one call: it reads text an attacker can shape, so it stays
+# small.
 [[bin]]
 name = "immunity-filter"
 path = "src/bin/immunity-filter.rs"
@@ -29,7 +30,8 @@ immunity-contract = { path = "contract" }
 # The ssh configuration reader expands `Include` with the system's glob(3) and matches
 # `Host` patterns with fnmatch(3), as OpenSSH does, instead of our own matcher. libc is
 # maintained by the Rust project, has no dependencies of its own and declares the
-# platform's structures, so no C layout is written by hand.
+# platform's structures, so no C layout is written by hand. The collector's filter asks macOS
+# with it how much memory eslogger holds (`proc_pid_rusage`).
 libc = "0.2.191"
 rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"] }
 # The lockfiles reader parses package-lock.json. JSON is too easy to get subtly wrong by

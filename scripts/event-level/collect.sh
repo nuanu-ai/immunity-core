@@ -84,26 +84,36 @@ GRACE=5
 # The most a log file holds before rotatelogs starts the next one, in MiB: 128 MiB, about ten
 # minutes of a building Mac's writing. The log can pass its cap by about this much.
 SEGMENT_MIB=128
-# How far behind the events the log may fall, in seconds (immunity-filter's --bound), while the
-# times the filter looks at are ones it can read. eslogger holds what the filter has not taken in
-# its own memory, so this bounds that too. When two looks in a row (every fiftieth line) are more
-# than half of BEHIND seconds behind the clock — like the two looks in a row that end the run —
-# immunity-filter lets create and rename lines go: it reads each line and writes only its kind and
-# numbers as an unreadable file event, while still writing program starts, deleteextattr and
-# gatekeeper_user_override whole, until a look is at or under half of BEHIND. When two looks in a
-# row are more than BEHIND seconds behind the clock, immunity-filter writes the second looked-at
-# line and ends in silence, since this is no failure. The pipeline then ends as it does when
+# The most memory eslogger may hold, in MiB (immunity-filter's --bound). eslogger keeps what the
+# filter has not taken in its own memory, with no limit, so the filter asks macOS for eslogger's
+# footprint at every fiftieth line. Over half of HELD_MIB, immunity-filter lets create and rename
+# lines go: it reads each line and writes only its kind and numbers as an unreadable file event,
+# while still writing program starts, deleteextattr and gatekeeper_user_override whole, until a
+# look finds eslogger at or under half. Over HELD_MIB, immunity-filter writes the line it looked
+# at and ends in silence, since this is no failure. The pipeline then ends as it does when
 # immunity-filter fails, so this script asks launchd to stop eslogger, what eslogger held goes
 # with it, and launchd starts the filter again after its ThrottleInterval with a new eslogger.
 # What eslogger held and what happened before the new eslogger started are not seen, and the
 # reader counts the new run as one loss of unknown size for program starts and for file events.
-BEHIND=30
+# 1 GiB is an eighth of the memory of a Mac with 8 GB, and a flood of two minutes measured on a
+# virtual machine with 8 GB had eslogger hold about half of that; the bound of 30 seconds behind
+# the clock that this replaced let eslogger reach 888 MB there before it acted.
+HELD_MIB=1024
 # Whether the sensor's job runs, by the line `state = running` in what `launchctl print` says
-# of it, as install and uninstall ask launchctl print about a job. That is launchd's own text:
-# when it cannot be read, or reads otherwise, the job counts as not running, and after TRIES the
-# filter fails with 66 and says so, never quietly.
+# of it, as install and uninstall ask launchctl print about a job. The pid of its line
+# `pid = <digits>` is left in `pid`, empty when there is none. That is launchd's own text: when
+# it cannot be read, or reads otherwise, the job counts as not running.
 running() {
-    /bin/launchctl print "system/$SENSOR" 2>/dev/null | /usr/bin/grep -q '^[[:space:]]*state = running$'
+    pid=$(/bin/launchctl print "system/$SENSOR" 2>/dev/null | /usr/bin/awk '
+        /^[[:space:]]*state = running$/ { up = 1 }
+        /^[[:space:]]*pid = [0-9]+$/ && pid == "" { pid = $3 }
+        END { if (!up) exit 1; print pid }')
+}
+# Whether the sensor's job runs and launchd names its pid, which the filter needs to bound what
+# it holds. A job that never gets there fails the filter with 66 after TRIES, said, never quietly.
+# A stop asks `running` alone: a job that runs is waited for and stopped whatever launchd names.
+ready() {
+    running && [ -n "$pid" ]
 }
 # Every end of this script asks launchd to stop the sensor's job with SIGTERM, then checks
 # whether the job still runs at once and once a second for up to GRACE seconds, stopping as soon
@@ -162,7 +172,7 @@ exec 3<>"$fifo" || {
     exit 66
 }
 tried=0
-while ! running; do
+while ! ready; do
     if [ "$tried" -ge "$TRIES" ]; then
         line=$(
             echo "collect.sh: eslogger's job system/$SENSOR did not start after $TRIES tries; launchctl kickstart last returned $code: $(printf '%s' "$said" | /usr/bin/tr '\n' ' '); the next start of the filter tries again; if this goes on, install the event level again"
@@ -187,12 +197,12 @@ while ! running; do
     # first look after a start comes at once and reading begins as soon as the job runs. The
     # wait comes before the next look, never between a look and a start: an eslogger that came
     # up in that second would record the start.
-    running || /bin/sleep 1
+    ready || /bin/sleep 1
 done
 # A reading end alone, opened while the first end still makes the open return at once; then
 # the first end is closed, so that eslogger's end is the pipe's. The pipeline runs in the
 # background so a stop signal wakes wait at once and runs the trap.
 exec 4<"$fifo" 3>&-
-"$lib/immunity-filter" --bound "$BEHIND" <&4 |
+"$lib/immunity-filter" --sensor "$pid" --bound "$HELD_MIB" <&4 |
     /usr/sbin/rotatelogs -p "$lib/rotated.sh" "$log/exec-$run-%Y%m%dT%H%M%S.jsonl" 3600 "${SEGMENT_MIB}M" &
 wait "$!"

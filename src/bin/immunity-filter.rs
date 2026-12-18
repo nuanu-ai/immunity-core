@@ -1,7 +1,7 @@
 //! The event level's filter, run as root by `scripts/event-level/collect.sh` between Apple's
 //! eslogger and Apple's rotatelogs:
 //!
-//!   immunity-filter --bound <seconds>
+//!   immunity-filter --sensor <pid> --bound <MiB>
 //!
 //! One line of eslogger in, one line out that keeps only what the reader uses: what follows is a
 //! list of what is kept, not of what is removed. A program's environment and file descriptors,
@@ -12,10 +12,13 @@
 //! eslogger's this program does the same work in less than a tenth of jq's processor time, so the
 //! collector keeps up with about ten times more events before it falls behind. It reads text an
 //! attacker can shape (paths, arguments, environments) and runs as root, so it is small on
-//! purpose: it shares no module with `immunity`, uses `serde` and `serde_json` and nothing else,
-//! and has no unsafe code. Every byte of JSON is read by serde_json, into types that name only
-//! the fields kept: everything else is skipped by the parser without being built. serde_json's
-//! limit on nesting stays on, and what it skips it skips without recursion.
+//! purpose: it shares no module with `immunity`, reads every line with `serde` and `serde_json`,
+//! and uses `libc` for one call alone, which asks macOS how much memory eslogger holds (below):
+//! macOS gives that only through a C function, and libc declares the function and its structure,
+//! so no layout is written here. That call, in one small function, is its only unsafe code.
+//! Every byte of JSON is read by serde_json, into types that name only the fields kept:
+//! everything else is skipped by the parser without being built. serde_json's limit on nesting
+//! stays on, and what it skips it skips without recursion.
 //!
 //! What is kept. A program start (exec) keeps eslogger's own names and nesting: the numbers that
 //! count losses, the time, its image, arguments, working directory, ids, signer and parent image.
@@ -59,36 +62,33 @@
 //! could not be read, apart from what the kernel dropped, and the stream goes on. Nothing here
 //! decides which event matters: it only keeps fields. It never ends by a panic on any input.
 //!
-//! How far behind the log may fall. eslogger never waits for its reader and drops nothing: what
-//! the filter has not taken it holds in its own memory, with no bound, and on a Mac too busy to
-//! give the filter its share it was seen to hold gigabytes while the log fell many minutes behind.
-//! So the filter bounds the delay itself, with the one number collect.sh gives it, `--bound`
-//! (BEHIND there). The bound holds while the times the filter looks at are ones it can read and
-//! the clock does not step: a time it cannot read changes nothing, and a line dated ahead of the
-//! clock, as after the clock is set back, is not late.
+//! How much eslogger may hold. eslogger never waits for its reader and drops nothing: what the
+//! filter has not taken it holds in its own memory, with no bound, and on a Mac too busy to give
+//! the filter its share it was seen to hold gigabytes. So the filter bounds that memory itself,
+//! with the two numbers collect.sh gives it: `--sensor`, the pid launchd names for eslogger's
+//! job, and `--bound`, in MiB (HELD_MIB there). How far behind the log falls is not measured.
 //!
-//! Every fiftieth line (the first line among them) is always read and written whole, and its
-//! `time` is compared with the clock, to the second. Only eslogger's form in UTC is read
-//! (2026-10-04T00:00:02.910230074Z, with any number of digits after the seconds, or none). A
-//! delay is then seen at most fifty lines late.
+//! Every fiftieth line (the first line among them) is a look: it is always read and written
+//! whole, and the filter asks macOS for the sensor's physical footprint (`ri_phys_footprint` of
+//! `proc_pid_rusage`), the memory macOS counts as the process's own. What the sensor holds past
+//! the bound is then seen at most fifty lines late. A footprint that cannot be read, as for a
+//! process that is gone, changes nothing; the input ends by itself when the sensor is gone. A
+//! footprint exactly at the bound, or at half of it, is not over it.
 //!
-//! Letting go, like the end of the run, takes two looks in a row over its threshold: two looks in
-//! a row more than half the bound behind turn it on, one look at or under half the bound turns it
-//! off, and a look whose time gives no delay changes nothing. While letting go, a line that is not
-//! a look and whose kind is create or rename is written as its kind and numbers only
+//! A look whose footprint is over half the bound turns letting go on, and one at or under half
+//! turns it off. While letting go, a line that is not a look and whose kind is create or rename is
+//! written as its kind and numbers only
 //! (`{"schema_version":N,"seq_num":N,"time":T,"event":{"<kind>":{}}}`), so the reader advances
 //! that kind's numbering, counts one unreadable file event and opens uncertainty at once, while
 //! program starts, deleteextattr and gatekeeper_user_override are still written whole.
 //!
-//! A look whose time is more than the bound behind the clock is a late look. A look at or under
-//! the bound, or ahead of the clock, clears the late look. When two looks in a row are late, the
-//! filter writes the line it read at the second one and ends in silence with status 0: such an end
-//! is the bound at work and no failure of the scripts, and a line on the error stream would have
-//! the core call the level failing until the next run wrote. collect.sh then asks launchd to stop
-//! eslogger, and what eslogger held goes with it; launchd starts the filter again, which starts a
-//! new eslogger. The reader counts the new run as a loss of unknown size for program starts and
-//! for file events. Requiring two looks in a row keeps one old line among fresh ones, as after a
-//! Mac wakes from sleep, from letting events go or ending the run.
+//! A look whose footprint is over the bound ends the run: the filter writes the line it read at
+//! that look and ends in silence with status 0. Such an end is the bound at work and no failure
+//! of the scripts, and a line on the error stream would have the core call the level failing
+//! until the next run wrote. collect.sh then asks launchd to stop eslogger, and what eslogger
+//! held goes with it; launchd starts the filter again, which starts a new eslogger. The reader
+//! counts the new run as a loss of unknown size for program starts and for file events. One look
+//! is enough: a footprint is measured now, where a line's time may be an old line's.
 //!
 //! It writes what it holds whenever what its input had ready holds no whole line more, so no
 //! line waits for a later one, and lines that arrive together leave together.
@@ -112,13 +112,11 @@
 //!   whole line for a lone leading one anywhere and read a lone trailing one as U+FFFD.
 //! - Bytes that are not UTF-8 are read as U+FFFD, as jq did, but how many U+FFFD stand for one
 //!   broken sequence may differ.
-//! - A time before 1970 at a look counts as no delay.
-//! - A time whose day does not exist is read as the day it counts to; jq gave no delay.
 //! - jq refused a line nested deeper than about 250 levels anywhere. Here a value skipped is
 //!   skipped whatever its depth, and a value kept that holds such nesting is of a shape not kept
 //!   (null).
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use serde::Serialize;
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -128,7 +126,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::marker::PhantomData;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: immunity-filter --bound <seconds>";
+const USAGE: &str = "usage: immunity-filter --sensor <pid> --bound <MiB>";
 
 /// The largest whole number the reader holds exactly: 2^53 - 1.
 const MAX_WHOLE: u64 = 9_007_199_254_740_991;
@@ -895,18 +893,9 @@ fn write_kept(m: &Msg<'_>, letting: bool, out: &mut Vec<u8>) -> bool {
     }
 }
 
-/// What one line read became.
-enum Written {
-    /// The marker is to be written in its place.
-    Marker,
-    /// The line kept is in the output, with the seconds since 1970 of its `time` when the line
-    /// is a look and that is a time a look reads.
-    Kept(Option<i64>),
-}
-
-/// Writes the line kept of one line read into `out`, the short line when `letting`; its time is
-/// read only when it is a `look`.
-fn filter_line(line: &[u8], letting: bool, look: bool, out: &mut Vec<u8>) -> Written {
+/// Writes the line kept of one line read into `out`, the short line when `letting`. False when
+/// the marker is to be written in its place.
+fn filter_line(line: &[u8], letting: bool, out: &mut Vec<u8>) -> bool {
     // Bytes that are not UTF-8 are read as U+FFFD. The lossy reading goes a byte at a time, so
     // it is taken only for a line that is not UTF-8.
     let line = match std::str::from_utf8(line) {
@@ -914,66 +903,29 @@ fn filter_line(line: &[u8], letting: bool, look: bool, out: &mut Vec<u8>) -> Wri
         Err(_) => String::from_utf8_lossy(line),
     };
     let Ok(Val::Obj(m)) = serde_json::from_str::<Val<'_, Msg<'_>>>(&line) else {
-        return Written::Marker;
+        return false;
     };
-    if !write_kept(&m, letting, out) {
-        return Written::Marker;
-    }
-    Written::Kept(if look {
-        text(&m.time).and_then(epoch_of)
-    } else {
-        None
-    })
+    write_kept(&m, letting, out)
 }
 
 // ---------------------------------------------------------------------------------------------
-// How far behind.
+// How much the sensor holds.
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-
-/// Seconds since 1970 of eslogger's time in UTC, to the second: `YYYY-MM-DDTHH:MM:SS`, then a
-/// fraction of any number of digits or none, then `Z`, and nothing else. None for any other
-/// form, or a time that counts to before 1970. A day that does not exist is the day it counts
-/// to.
-fn epoch_of(t: &str) -> Option<i64> {
-    let b = t.as_bytes();
-    let digits = |r: std::ops::Range<usize>| -> Option<i64> {
-        b.get(r)?.iter().try_fold(0i64, |n, &c| {
-            c.is_ascii_digit().then(|| n * 10 + i64::from(c - b'0'))
-        })
-    };
-    let (head, rest) = (b.get(..19)?, b.get(19..)?);
-    if [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')]
-        .iter()
-        .any(|&(i, c)| head[i] != c)
-    {
-        return None;
+/// The physical footprint of the process `pid` in bytes, as macOS counts it
+/// (`ri_phys_footprint` of `proc_pid_rusage`), or None when it cannot be read, as for a pid that
+/// names no process.
+#[allow(unsafe_code)]
+fn footprint(pid: libc::pid_t) -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v0>::zeroed();
+    // SAFETY: with RUSAGE_INFO_V0, proc_pid_rusage writes at most one rusage_info_v0 into the
+    // buffer it is given, and the buffer is one rusage_info_v0 as libc declares it, alive and
+    // owned here for the whole call. It starts zeroed, every field is a number or an array of
+    // bytes, so any bytes the call leaves are a valid value; it is read only when the call says
+    // it succeeded.
+    unsafe {
+        (libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, info.as_mut_ptr().cast()) == 0)
+            .then(|| info.assume_init().ri_phys_footprint)
     }
-    let fraction = rest.strip_suffix(b"Z")?;
-    match fraction.split_first() {
-        None => {}
-        Some((b'.', more)) if !more.is_empty() && more.iter().all(u8::is_ascii_digit) => {}
-        Some(_) => return None,
-    }
-    let (y, mo, d) = (digits(0..4)?, digits(5..7)?, digits(8..10)?);
-    let (h, mi, s) = (digits(11..13)?, digits(14..16)?, digits(17..19)?);
-    let seconds = days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s;
-    (seconds >= 0).then_some(seconds)
-}
-
-/// The seconds since 1970 by the system's clock, None before it.
-fn clock() -> Option<f64> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_secs_f64())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -996,20 +948,20 @@ fn failure_of(e: std::io::Error) -> Failure {
     }
 }
 
-/// Filters every line of `input` into `output` with the bound on the delay `bound`, in seconds,
-/// and the clock `now`, until the input ends or two looks in a row are late.
+/// Filters every line of `input` into `output` with the bound `bound`, in bytes, on what the
+/// sensor holds, which `held` measures, until the input ends or a look finds it over the bound.
 fn run<R: Read, W: Write>(
     input: &mut BufReader<R>,
     output: &mut W,
-    bound: f64,
-    now: impl Fn() -> Option<f64>,
+    bound: u64,
+    held: impl Fn() -> Option<u64>,
 ) -> Result<(), Failure> {
-    let half = bound / 2.0;
+    let half = bound / 2;
     let mut line = Vec::new();
     let mut out = Vec::new();
-    // Between lines: whether the last look was late, whether it was over half the bound, whether
-    // create and rename are let go, and how many lines are left before the next look.
-    let (mut late, mut half_over, mut letting) = (false, false, false);
+    // Between lines: whether create and rename are let go, and how many lines are left before
+    // the next look.
+    let mut letting = false;
     let mut left = 0;
     loop {
         line.clear();
@@ -1025,35 +977,17 @@ fn run<R: Read, W: Write>(
         out.clear();
         let look = left == 0;
         left = if look { LOOK_EVERY - 1 } else { left - 1 };
-        let kept = filter_line(&line, letting && !look, look, &mut out);
+        if !filter_line(&line, letting && !look, &mut out) {
+            out.clear();
+            out.extend_from_slice(MARKER);
+        }
+        // What the sensor holds is measured only at a look.
         let mut ends = false;
-        match kept {
-            Written::Marker => {
-                out.clear();
-                out.extend_from_slice(MARKER);
-            }
-            // A time is read only at a look.
-            Written::Kept(at) => {
-                let behind = at.zip(now()).map(|(at, now)| now - at as f64);
-                match behind {
-                    None => {}
-                    Some(b) if b > bound => {
-                        ends = late;
-                        letting = half_over;
-                        late = true;
-                        half_over = true;
-                    }
-                    Some(b) if b > half => {
-                        letting = half_over;
-                        late = false;
-                        half_over = true;
-                    }
-                    Some(_) => {
-                        late = false;
-                        half_over = false;
-                        letting = false;
-                    }
-                }
+        if look {
+            match held() {
+                None => {}
+                Some(h) if h > bound => ends = true,
+                Some(h) => letting = h > half,
             }
         }
         out.push(b'\n');
@@ -1079,13 +1013,15 @@ fn given_back(buffer: &mut Vec<u8>) {
     }
 }
 
-/// The bound from the arguments: `--bound <seconds>`, a number of seconds from 0 up.
-fn bound_of(args: &[String]) -> Option<f64> {
+/// The sensor's pid and the bound in bytes from the arguments: `--sensor <pid> --bound <MiB>`, a
+/// pid above 0 and a whole number of MiB from 0 up. A bound past what a count of bytes holds is
+/// the most it holds.
+fn args_of(args: &[String]) -> Option<(libc::pid_t, u64)> {
     match args {
-        [flag, seconds] if flag == "--bound" => seconds
-            .parse::<f64>()
-            .ok()
-            .filter(|b| b.is_finite() && *b >= 0.0),
+        [sensor, pid, bound, mib] if sensor == "--sensor" && bound == "--bound" => Some((
+            pid.parse::<libc::pid_t>().ok().filter(|p| *p > 0)?,
+            mib.parse::<u64>().ok()?.saturating_mul(1 << 20),
+        )),
         _ => None,
     }
 }
@@ -1100,13 +1036,16 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    let Some(bound) = bound_of(&args) else {
-        said(format_args!("{USAGE}, with a number of seconds from 0 up"));
+    let Some((sensor, bound)) = args_of(&args) else {
+        said(format_args!(
+            "{USAGE}, with the pid of the process whose memory is bounded and a whole number of \
+             MiB from 0 up"
+        ));
         return ExitCode::from(64);
     };
     let mut input = BufReader::with_capacity(BUFFER, std::io::stdin().lock());
     let mut output = std::io::BufWriter::with_capacity(BUFFER, std::io::stdout().lock());
-    match run(&mut input, &mut output, bound, clock) {
+    match run(&mut input, &mut output, bound, || footprint(sensor)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Gone) => ExitCode::from(74),
         Err(Failure::Read(e)) => {
@@ -1135,23 +1074,86 @@ mod tests {
         r#""target":{"executable":{"path":"/usr/bin/git"}}}}}"#
     );
 
-    /// A file created, as eslogger writes one, dated `time`.
-    fn created(seq: u64, time: &str) -> String {
-        format!(
-            r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"{time}","process":{{"executable":{{"path":"/usr/bin/touch","path_truncated":false}}}},"event":{{"create":{{"destination_type":0,"destination":{{"existing_file":{{"path":"/Users/example/a","path_truncated":false}}}}}}}}}}"#
+    /// The time of the invented file events.
+    const TIME: &str = "2026-10-04T00:00:02.000002Z";
+
+    /// A program start numbered `seq`: `START` with its numbers changed.
+    fn started(seq: u64) -> String {
+        START.replacen(
+            r#""seq_num":1,"global_seq_num":1,"#,
+            &format!(r#""seq_num":{seq},"global_seq_num":{seq},"#),
+            1,
         )
     }
 
-    /// The lines written for `input`, run with `bound` and the clock stopped at `now`.
-    fn filtered(input: &[u8], bound: f64, now: f64) -> Vec<String> {
+    /// A file created, as eslogger writes one.
+    fn created(seq: u64) -> String {
+        format!(
+            r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"{TIME}","process":{{"executable":{{"path":"/usr/bin/touch","path_truncated":false}}}},"event":{{"create":{{"destination_type":0,"destination":{{"existing_file":{{"path":"/Users/example/a","path_truncated":false}}}}}}}}}}"#
+        )
+    }
+
+    /// A file renamed, as eslogger writes one.
+    fn renamed(seq: u64) -> String {
+        format!(
+            r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"{TIME}","process":{{"executable":{{"path":"/bin/mv","path_truncated":false}}}},"event":{{"rename":{{"source":{{"path":"/Users/example/c","path_truncated":false}},"destination_type":0,"destination":{{"existing_file":{{"path":"/Users/example/b","path_truncated":false}}}}}}}}}}"#
+        )
+    }
+
+    /// An extended attribute deleted, as eslogger writes one.
+    fn unquarantined(seq: u64) -> String {
+        format!(
+            r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"{TIME}","process":{{"executable":{{"path":"/usr/bin/xattr","path_truncated":false}}}},"event":{{"deleteextattr":{{"target":{{"path":"/Users/example/tool.dmg","path_truncated":false}},"extattr":"com.apple.quarantine"}}}}}}"#
+        )
+    }
+
+    /// A Gatekeeper override, in the shape the filter takes.
+    fn overridden(seq: u64) -> String {
+        format!(
+            r#"{{"schema_version":1,"version":10,"seq_num":{seq},"global_seq_num":{seq},"time":"{TIME}","process":{{"executable":{{"path":"/usr/libexec/syspolicyd","path_truncated":false}}}},"event":{{"gatekeeper_user_override":{{"file":"/Applications/Invented.app","sha256":"0011"}}}}}}"#
+        )
+    }
+
+    /// `count` lines from `make`, numbered from 1, each with its newline.
+    fn lines(count: u64, make: impl Fn(u64) -> String) -> Vec<u8> {
+        (1..=count)
+            .flat_map(|n| format!("{}\n", make(n)).into_bytes())
+            .collect()
+    }
+
+    /// A bound for the tests of the rules, in bytes, and half of it.
+    const BOUND: u64 = 64 << 20;
+    const HALF: u64 = BOUND / 2;
+
+    /// The lines written for `input`, run with `bound` in bytes and, at each look in turn, the
+    /// footprint `held` gives, none once it gives no more.
+    fn filtered(input: &[u8], bound: u64, held: &[Option<u64>]) -> Vec<String> {
+        let looks = std::cell::Cell::new(0);
+        let measure = || {
+            let n = looks.get();
+            looks.set(n + 1);
+            held.get(n).copied().flatten()
+        };
         let mut output = Vec::new();
-        let ended = run(&mut BufReader::new(input), &mut output, bound, || Some(now));
+        let ended = run(&mut BufReader::new(input), &mut output, bound, measure);
         assert!(ended.is_ok());
         String::from_utf8(output)
             .unwrap()
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    /// The line kept of `line`, written whole.
+    fn whole(line: &str) -> String {
+        filtered(line.as_bytes(), u64::MAX, &[]).remove(0)
+    }
+
+    /// The short line of a create or rename let go, numbered `seq`.
+    fn short(kind: &str, seq: u64) -> String {
+        format!(
+            r#"{{"schema_version":1,"seq_num":{seq},"time":"{TIME}","event":{{"{kind}":{{}}}}}}"#
+        )
     }
 
     /// The output of a run, shared with the input that looks at it.
@@ -1207,8 +1209,8 @@ mod tests {
         );
         // Written through a buffer, as main writes, so only a flush reaches the output.
         let mut sink = std::io::BufWriter::with_capacity(BUFFER, output.clone());
-        assert!(run(&mut input, &mut sink, 30.0, || Some(1_791_072_030.0)).is_ok());
-        let first = format!("{}\n", filtered(START.as_bytes(), 30.0, 1_791_072_030.0)[0]);
+        assert!(run(&mut input, &mut sink, BOUND, || None).is_ok());
+        let first = format!("{}\n", whole(START));
         assert_eq!(input.get_ref().seen[1], first.as_bytes());
         assert_eq!(
             *output.0.borrow(),
@@ -1251,8 +1253,8 @@ mod tests {
             input.extend_from_slice(text.as_bytes());
             input.push(b'\n');
         }
-        let whole = filtered(text.as_bytes(), 1e9, 0.0).remove(0);
-        let got = filtered(&input, 1e9, 0.0);
+        let whole = whole(text);
+        let got = filtered(&input, u64::MAX, &[]);
         assert_eq!(got.len(), broken.len() * 2);
         for (n, pair) in got.chunks(2).enumerate() {
             assert_eq!(pair, [r#"{"unreadable":true}"#, whole.as_str()], "line {n}");
@@ -1278,7 +1280,7 @@ mod tests {
             .iter()
             .flat_map(|l| [l.as_slice(), b"\n"].concat())
             .collect();
-        let got = filtered(&input, 1e9, 0.0);
+        let got = filtered(&input, u64::MAX, &[]);
         assert_eq!(got[0], whole);
         assert_eq!(
             got[1],
@@ -1289,87 +1291,94 @@ mod tests {
     }
 
     #[test]
-    fn a_look_exactly_half_the_bound_or_the_bound_behind_is_not_over_it() {
-        // The clock stopped at 2026-10-04T00:00:30Z with a bound of 30 seconds, so half the bound
-        // is 15 exactly. Looks 16 seconds behind at lines 1 and 51 turn letting go on, a look
-        // exactly 15 behind at line 101 turns it off, a look 16 behind at line 151 is only the
-        // first again, and the one at line 201 turns it on. Two looks in a row exactly at half
-        // never turn it on. Two looks in a row exactly 30 behind do not end the run, and one
-        // exactly 30 behind after a late one clears it.
-        let now = 1_791_072_030.0;
-        let (over, exact) = ("2026-10-04T00:00:14Z", "2026-10-04T00:00:15Z");
-        let lines = |time: &dyn Fn(u64) -> &'static str| -> Vec<u8> {
-            (1..=210u64)
-                .flat_map(|n| format!("{}\n", created(n, time(n))).into_bytes())
-                .collect()
-        };
-        let got = filtered(
-            &lines(&|n| {
-                if (101..=150).contains(&n) {
-                    exact
-                } else {
-                    over
-                }
-            }),
-            30.0,
-            now,
+    fn a_look_that_finds_the_sensor_over_the_bound_writes_its_line_and_ends_the_run() {
+        // Over the bound at the first look, only line 1 is written. Under half at line 1 and over
+        // the bound at line 51, lines 1 to 51 are, the last whole. While letting go, the look's
+        // line 51 is still written whole before the end. A look whose line is the marker is a
+        // look all the same. With a bound of 0, anything held is over it, and nothing is not.
+        let input = lines(120, created);
+        assert_eq!(
+            filtered(&input, BOUND, &[Some(BOUND + 1)]),
+            [whole(&created(1))]
         );
-        assert_eq!(got.len(), 210);
-        let short = |seq: u64| {
-            format!(
-                r#"{{"schema_version":1,"seq_num":{seq},"time":"{over}","event":{{"create":{{}}}}}}"#
-            )
-        };
-        let whole = |n: usize| got[n].contains(r#""destination":"/Users/example/a""#);
-        assert_eq!(got[51], short(52));
-        assert!(whole(101) && whole(102) && whole(151), "{got:?}");
-        assert_eq!(got[201], short(202));
-        let got = filtered(&lines(&|_| exact), 30.0, now);
-        assert!(
-            got.iter().all(|l| l.contains("/Users/example/a")),
-            "{got:?}"
+        let got = filtered(&input, BOUND, &[Some(0), Some(BOUND + 1)]);
+        let want: Vec<String> = (1..=51).map(|n| whole(&created(n))).collect();
+        assert_eq!(got, want);
+        let got = filtered(&input, BOUND, &[Some(HALF + 1), Some(BOUND + 1)]);
+        assert_eq!(got.len(), 51);
+        assert_eq!(got[49], short("create", 50));
+        assert_eq!(got[50], whole(&created(51)));
+        let unreadable = [b"not json\n".as_slice(), &input].concat();
+        assert_eq!(
+            filtered(&unreadable, BOUND, &[Some(BOUND + 1)]),
+            [r#"{"unreadable":true}"#]
         );
-        let (late, at_bound) = ("2026-10-03T23:59:59Z", "2026-10-04T00:00:00Z");
-        assert_eq!(filtered(&lines(&|_| at_bound), 30.0, now).len(), 210);
-        let got = filtered(
-            &lines(&|n| if (n / 50) % 2 == 0 { late } else { at_bound }),
-            30.0,
-            now,
-        );
-        assert_eq!(got.len(), 210);
+        assert_eq!(filtered(&input, 0, &[Some(1)]).len(), 1);
+        assert_eq!(filtered(&input, 0, &[Some(0); 3]).len(), 120);
     }
 
     #[test]
-    fn a_time_in_esloggers_form_is_its_seconds_since_1970_and_any_other_text_is_none() {
-        // Worked out by hand: 2000-01-01 is 10,957 days after 1970-01-01 (30 years of 365 days
-        // and 7 leap days); with January's 31 days and February 2000's 29, 2000-03-01 is day
-        // 11,017, 951,868,800 seconds. 2026-01-01 is day 20,454 (56 years and 14 leap days), and
-        // October 4th is 276 days later: day 20,730, 1,791,072,000 seconds. 2100-01-01 is day
-        // 47,482 (130 years and 32 leap days), and 2100 is no leap year, so 2100-03-01 is 59 days
-        // later: day 47,541, 4,107,542,400 seconds.
-        for (text, seconds) in [
-            ("1970-01-01T00:00:00Z", 0),
-            ("2000-02-29T23:59:59Z", 951_868_799),
-            ("2000-03-01T00:00:00.5Z", 951_868_800),
-            ("2026-10-04T00:00:02.910230074Z", 1_791_072_002),
-            ("2100-03-01T00:00:00Z", 4_107_542_400),
-        ] {
-            assert_eq!(epoch_of(text), Some(seconds), "{text}");
-        }
-        for text in [
-            "1969-12-31T23:59:59Z",
-            "2026-10-04T00:00:02",
-            "2026/10-04T00:00:02Z",
-            "2026-10/04T00:00:02Z",
-            "2026-10-04 00:00:02Z",
-            "2026-10-04T00-00:02Z",
-            "2026-10-04T00:00-02Z",
-            "2026-10-04T00:00:02.Z",
-            "2026-10-04T00:00:02.9a1Z",
-            "2026-10-04T00:00",
-        ] {
-            assert_eq!(epoch_of(text), None, "{text}");
-        }
+    fn over_half_the_bound_create_and_rename_are_let_go_and_other_kinds_and_every_look_stay_whole()
+    {
+        // Over half at lines 1 and 51. Between and after them each create and rename is its kind
+        // and numbers only, with its time; program starts, deleteextattr and
+        // gatekeeper_user_override are whole, and so are the lines of the looks, renames both.
+        let make = |n: u64| match n % 5 {
+            0 => created(n),
+            1 => renamed(n),
+            2 => started(n),
+            3 => unquarantined(n),
+            _ => overridden(n),
+        };
+        let got = filtered(&lines(60, make), BOUND, &[Some(HALF + 1), Some(HALF + 1)]);
+        let want: Vec<String> = (1..=60)
+            .map(|n| match n % 5 {
+                0 => short("create", n),
+                1 if n != 1 && n != 51 => short("rename", n),
+                _ => whole(&make(n)),
+            })
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn at_or_under_half_the_bound_create_and_rename_are_written_whole_again() {
+        // Over half at line 1, exactly at half at line 51, over half at line 101, nothing held at
+        // line 151: each look decides alone.
+        let got = filtered(
+            &lines(200, created),
+            BOUND,
+            &[Some(HALF + 1), Some(HALF), Some(HALF + 1), Some(0)],
+        );
+        assert_eq!(got.len(), 200);
+        assert_eq!(got[1], short("create", 2));
+        assert_eq!(got[51], whole(&created(52)));
+        assert_eq!(got[101], short("create", 102));
+        assert_eq!(got[151], whole(&created(152)));
+    }
+
+    #[test]
+    fn a_footprint_exactly_at_half_the_bound_or_at_the_bound_is_not_over_it() {
+        // Exactly at half at every look lets nothing go; exactly at the bound at every look ends
+        // nothing and lets create and rename go.
+        let input = lines(120, created);
+        let want: Vec<String> = (1..=120).map(|n| whole(&created(n))).collect();
+        assert_eq!(filtered(&input, BOUND, &[Some(HALF); 3]), want);
+        let got = filtered(&input, BOUND, &[Some(BOUND); 3]);
+        assert_eq!(got.len(), 120);
+        assert_eq!(got[119], short("create", 120));
+    }
+
+    #[test]
+    fn a_footprint_that_cannot_be_read_changes_nothing() {
+        // Letting go stays on across a look that reads nothing, and stays off across one, and
+        // no such look ends the run, not even with a bound of 0.
+        let input = lines(200, created);
+        let got = filtered(&input, BOUND, &[Some(HALF + 1), None, Some(0), None]);
+        assert_eq!(got.len(), 200);
+        assert_eq!(got[51], short("create", 52));
+        assert_eq!(got[151], whole(&created(152)));
+        assert_eq!(filtered(&input, 0, &[None; 4]).len(), 200);
     }
 
     #[test]
@@ -1387,22 +1396,47 @@ mod tests {
     }
 
     #[test]
-    fn the_bound_is_a_number_of_seconds_from_0_up_after_bound_and_nothing_else() {
+    fn the_arguments_are_the_sensor_s_pid_above_0_and_a_bound_in_whole_mib_from_0_up_and_nothing_else()
+     {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(bound_of(&args(&["--bound", "30"])), Some(30.0));
-        assert_eq!(bound_of(&args(&["--bound", "0"])), Some(0.0));
-        for refused in [
-            &["--behind", "30"][..],
-            &["--bound", "-1"],
-            &["--bound", "inf"],
-            &["--bound", "NaN"],
-            &["--bound", "thirty"],
-            &["--bound"],
-            &[],
-            &["--bound", "30", "--bound"],
+        let max = u64::MAX.to_string();
+        for (given, taken) in [
+            (["--sensor", "401", "--bound", "1024"], (401, 1 << 30)),
+            (["--sensor", "1", "--bound", "0"], (1, 0)),
+            (
+                ["--sensor", "401", "--bound", max.as_str()],
+                (401, u64::MAX),
+            ),
         ] {
-            assert_eq!(bound_of(&args(refused)), None, "{refused:?}");
+            assert_eq!(args_of(&args(&given)), Some(taken), "{given:?}");
         }
+        for refused in [
+            &["--bound", "30"][..],
+            &["--sensor", "401"],
+            &["--bound", "1024", "--sensor", "401"],
+            &["--sensor", "0", "--bound", "1024"],
+            &["--sensor", "-401", "--bound", "1024"],
+            &["--sensor", "eslogger", "--bound", "1024"],
+            &["--sensor", "401", "--bound", "-1"],
+            &["--sensor", "401", "--bound", "1.5"],
+            &["--sensor", "401", "--bound", "inf"],
+            &["--sensor", "401", "--bound", ""],
+            &["--sensor", "401", "--behind", "30"],
+            &["--sensor", "401", "--bound", "1024", "--bound"],
+            &[],
+        ] {
+            assert_eq!(args_of(&args(refused)), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn the_footprint_of_a_living_process_is_some_bytes_and_of_a_pid_that_names_no_process_none() {
+        let own = footprint(std::process::id() as libc::pid_t);
+        assert!(own.is_some_and(|bytes| bytes > 0), "{own:?}");
+        let mut ended = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = ended.id() as libc::pid_t;
+        ended.wait().unwrap();
+        assert_eq!(footprint(pid), None);
     }
 
     /// An output that fails every write with `kind`.
@@ -1422,7 +1456,7 @@ mod tests {
         let input = format!("{START}\n");
         let ended = |kind| {
             let mut input = BufReader::new(input.as_bytes());
-            run(&mut input, &mut Failing(kind), 30.0, || None)
+            run(&mut input, &mut Failing(kind), BOUND, || None)
         };
         assert!(matches!(
             ended(std::io::ErrorKind::BrokenPipe),
