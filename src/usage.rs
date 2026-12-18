@@ -255,6 +255,33 @@ pub const COMMANDS: &[Command] = &[
         note: "",
     },
     Command {
+        name: "history",
+        purpose: "what the tree of one process did",
+        forms: &[
+            &[
+                "immunity history",
+                "--instance <word>",
+                "[--after <place>]",
+                "[--system-root <dir>]",
+                "[--json | --proto]",
+            ],
+            &[
+                "immunity history",
+                "--pid <n>",
+                "--started <microseconds>",
+                "[--after <place>]",
+                "[--system-root <dir>]",
+                "[--json | --proto]",
+            ],
+        ],
+        about: "Reads the event log on disk without opening the store. Lists every recorded \
+                image of the process, its ancestors nearest first, and in log order every \
+                descendant start and file event of its tree within one unbroken collector \
+                segment, with any reason the answer is not whole. --after reads on from \
+                continue_after.",
+        note: "",
+    },
+    Command {
         name: "verdict",
         purpose: "records a verdict read on standard input",
         forms: &[&[
@@ -491,6 +518,10 @@ const GROUPS: &[(&str, &[Entry])] = &[
             (
                 "immunity matches [--after <place>] [--limit <n>]",
                 "every rule match, with the event it matched",
+            ),
+            (
+                "immunity history --instance <word>",
+                "what the tree of one process did",
             ),
             (
                 "immunity verdict (--json | --proto)",
@@ -760,6 +791,9 @@ const VALUES: &[(&str, &str)] = &[
     ("--alive-every", "<seconds>"),
     ("--after", "<place>"),
     ("--limit", "<n>"),
+    ("--instance", "<word>"),
+    ("--pid", "<n>"),
+    ("--started", "<microseconds>"),
     ("--launchctl", "<path>"),
     ("--home", "<dir>"),
     ("--refused", "<outcome>"),
@@ -1076,6 +1110,9 @@ fn right_form(op: &str, args: &[String], said: &str) -> (String, Pasted) {
         "--journal-seq",
         "--days",
         "--limit",
+        "--instance",
+        "--pid",
+        "--started",
         "--via",
         "--sample-every",
         "--events-every",
@@ -1152,8 +1189,14 @@ fn right_form(op: &str, args: &[String], said: &str) -> (String, Pasted) {
         }
     } else if said.starts_with("--after takes") {
         typed.remove("--after", 0);
-    } else if said.ends_with("takes no --store: the job runs with the store in its usual place") {
+    } else if said.contains("takes no --store:") {
         typed.remove("--store", 0);
+    } else if said == "--pid and --started go together" {
+        typed.value(if typed.flag("--pid", 0).is_some() {
+            "--started"
+        } else {
+            "--pid"
+        });
     } else if said == "--home and --launchctl are for tests and go only together" {
         typed.value(if typed.flag("--home", 0).is_some() {
             "--launchctl"
@@ -1412,6 +1455,7 @@ mod tests {
                 "program" => &["example"],
                 "vulnerability" => &["CVE-2026-12345"],
                 "verdict" => &["--json"],
+                "history" => &["--instance", "p00000000000000000000000000000000"],
                 "run" => &["--machine-name", "example"],
                 "reset" => &["--refused", "newer_format"],
                 _ => &[],
@@ -1440,6 +1484,7 @@ mod tests {
                 Cmd::Program(_) => "program",
                 Cmd::Machine(_) => "machine",
                 Cmd::Matches(_) => "matches",
+                Cmd::History(_) => "history",
                 Cmd::Verdict(_) => "verdict",
                 Cmd::Service(args) if args.verb == crate::service::Verb::On => "on",
                 Cmd::Service(_) => "off",
@@ -1612,6 +1657,7 @@ mod tests {
     #[test]
     fn every_flag_a_command_s_help_lists_is_one_the_parser_takes_for_that_command() {
         let cursor = format!("06{}", "00".repeat(17 + crate::events::TOTALS));
+        let history_cursor = crate::history::Place::example();
         for c in COMMANDS {
             let flags: std::collections::BTreeSet<_> = c
                 .forms
@@ -1638,6 +1684,10 @@ mod tests {
                     ("owner", "--reason") => vec!["example", "retired"],
                     ("owner", "--via") => vec!["example", "withdraw"],
                     ("verdict", f) if !matches!(f, "--json" | "--proto") => vec!["--json"],
+                    ("history", "--instance") => Vec::new(),
+                    ("history", "--pid") => vec!["--started", "1791072001000000"],
+                    ("history", "--started") => vec!["--pid", "42"],
+                    ("history", _) => vec!["--instance", "p00000000000000000000000000000000"],
                     ("on" | "off", "--home") => vec!["--launchctl", "/invented/launchctl"],
                     ("on" | "off", "--launchctl") => vec!["--home", "/invented/home"],
                     ("reset", f) if f != "--refused" => vec!["--refused", "newer_format"],
@@ -1646,8 +1696,11 @@ mod tests {
                 args.push(flag);
                 if let Some(kind) = placeholder(flag) {
                     args.push(match kind {
+                        "<place>" if c.name == "history" => &history_cursor,
                         "<place>" => &cursor,
                         "<n>" | "<seconds>" => "17",
+                        "<microseconds>" => "1791072001000000",
+                        "<word>" => "p00000000000000000000000000000000",
                         "<id>" => "f1123456789",
                         "<name>" | "<text>" => "example",
                         "<outcome>" => "newer_format",

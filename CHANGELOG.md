@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Added
+
+- `immunity history` reads the event log on disk without opening the store and answers with `History` (`contract/immunity/v1/history.proto`) in text, `--json`, or `--proto`. Given one process by `--instance <word>` (from an event's `Process.instance`) or by `--pid <n> --started <microseconds>` (taken only when one process of one collector run fits), it returns every recorded image of the process, its ancestors nearest first with `AncestorsCause`, and in log order every descendant's `ProgramStart` and every `FileEvent` whose actor is in the tree, without crossing a collector restart. Each answer lists in `not_whole` (rebuilt anew on every call with no counts) why it may not be taken as whole: `program_starts_lost`, `file_events_lost`, `lines_not_read`, `log_begins_after_start`, `collector_restarted`, `earlier_images_not_known`, `membership_not_known`, `file_events_not_collected`, and `log_files_removed`. Reading stops at 1,000 events, 4 MiB of raw log lines, or 10 seconds (`HistoryCut` with `continue_after` for `--after`), and sets `HistoryEmpty` when the process could not be read. The contract crate is `1.66.0`.
+
 ## 0.4.8 (2026-12-18)
 
 `main` at `a9bcbdd`. Contract 1.64.2, store format 14.

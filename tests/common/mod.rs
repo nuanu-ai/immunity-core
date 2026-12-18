@@ -442,7 +442,7 @@ fn count_not_taken(path: &Path) -> (usize, BTreeMap<String, usize>) {
 }
 
 /// The commands that look at a system root when they answer: `/` unless one is given.
-const LOOK_AT_A_ROOT: [&str; 4] = ["status", "view", "rules", "matches"];
+const LOOK_AT_A_ROOT: [&str; 5] = ["status", "view", "rules", "matches", "history"];
 
 /// `args`, with `--system-root <root>` right after the command when it looks at a system root
 /// and was given none, so that no test reads the Mac's own `/Library`. Right after the command,

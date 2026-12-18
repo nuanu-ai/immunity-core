@@ -42,6 +42,9 @@ mod git_hooks;
 mod guarded;
 mod happens;
 mod headline;
+mod history;
+mod history_command;
+mod history_text;
 mod icu;
 mod indicators;
 mod integrity;
@@ -135,6 +138,7 @@ enum Cmd {
     Program(program::ProgramArgs),
     Machine(machine::MachineArgs),
     Matches(matches::MatchesArgs),
+    History(history::HistoryArgs),
     Verdict(verdict_command::VerdictArgs),
     Service(service::ServiceArgs),
     Reset(ResetArgs),
@@ -659,6 +663,7 @@ fn parse_args_with(
         "program" => program::parse(it, options).map(Cmd::Program),
         "machine" => machine::parse(it, options).map(Cmd::Machine),
         "matches" => matches::parse(it, options).map(Cmd::Matches),
+        "history" => history::parse(it, options).map(Cmd::History),
         "verdict" => verdict_command::parse(it, options).map(Cmd::Verdict),
         "on" => service::parse(service::Verb::On, it, options).map(Cmd::Service),
         "off" => service::parse(service::Verb::Off, it, options).map(Cmd::Service),
@@ -896,6 +901,7 @@ fn main() -> ExitCode {
                 Some("program") => Some("immunity program /Applications/<name>.app --json"),
                 Some("machine") => Some("immunity machine --json"),
                 Some("matches") => Some("immunity matches --json"),
+                Some("history") => Some("immunity history --instance <word> --json"),
                 Some("findings") => Some("immunity findings --json"),
                 Some("finding") if !finding_write => Some("immunity finding f0123456789 --json"),
                 Some("finding") => Some("immunity finding f0123456789 seen --json"),
@@ -970,6 +976,7 @@ fn main() -> ExitCode {
         Cmd::Program(args) => return program::program_cmd(&args),
         Cmd::Machine(args) => return machine::machine_cmd(&args),
         Cmd::Matches(args) => return matches_command::matches_cmd(&args),
+        Cmd::History(args) => return history_command::history_cmd(&args),
         Cmd::Verdict(args) => return verdict_command::verdict_cmd(&args),
         Cmd::Service(args) => return service::service_cmd(&args),
         Cmd::Reset(args) => return reset_cmd(&args),

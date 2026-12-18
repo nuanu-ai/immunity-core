@@ -269,7 +269,7 @@ fn words_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
 /// holds a space outside a mark, a double quote, or nothing, is set in double quotes with a quote
 /// inside written `\"`, so where one argument ends is always seen. A mark (`\cut{…}`) stays as
 /// it is.
-fn command_line(args: &[String]) -> String {
+pub(crate) fn command_line(args: &[String]) -> String {
     args.iter()
         .map(|a| {
             let marks = crate::secrets::marks(a);
@@ -286,7 +286,7 @@ fn command_line(args: &[String]) -> String {
 }
 
 /// Who signed a process's program, as far as the event says.
-fn signer(p: &v1::Process) -> Option<String> {
+pub(crate) fn signer(p: &v1::Process) -> Option<String> {
     let mut said: Vec<String> = Vec::new();
     if let Some(id) = &p.signing_id_text {
         said.push(Name::given(id).quoted());
@@ -412,7 +412,7 @@ fn events_lines(s: &Screen, events: &[v1::Event], now: i64) -> Vec<String> {
 /// when, with how many times and the first and the last when there are more than one, then the
 /// fields of the first, one a line, and the process ids of all of them in one line. `mark` follows
 /// what they are, in the same style.
-fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str) -> Vec<String> {
+pub(crate) fn event_lines(s: &Screen, group: &[&v1::Event], now: i64, mark: &str) -> Vec<String> {
     use v1::event::Body;
     let when = |at: Option<i64>| at.map_or("time not known".to_string(), |at| s.time(at, now));
     let times: Vec<i64> = group

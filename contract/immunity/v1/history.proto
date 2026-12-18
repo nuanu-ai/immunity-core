@@ -1,0 +1,146 @@
+// The process tree of one process: the answer to `immunity history`. Version 1 of the contract
+// between the core and a program that runs it. How a message is printed and read, and the
+// conventions for text, references, times and changes, are in `common.proto`; the events are in
+// `event.proto`, and `AncestorsCause` is in `findings.proto`.
+//
+// `immunity history` reads the event log on disk without opening the store. Given one process (by
+// `Process.instance`, or by its pid and start time in microseconds), it returns every recorded
+// image of the process in log order, its ancestors nearest first, and in the log's order every
+// descendant's program start and every file event whose actor is in the tree.
+//
+// Membership is built from recorded starts within one unbroken segment of the collector's log: a
+// start whose parent, by pid and exact pid version, is in the tree joins it, and an `exec` in
+// place of a process already in the tree stays in it. Records never cross a restart of the
+// collector. Where a case is in doubt — a start or file event missing the identifiers that decide
+// membership, a loss, an unread line, a removed file, or a collector not established to record
+// file events — `not_whole` names why and no counts are given.
+//
+// Values that will be added. A reader meets values of `HistoryNotWhole`, `HistoryCut`,
+// `HistoryEmpty`, `AncestorsCause`, and those `event.proto` names, that it does not know: the
+// core adds them within version 1. It treats one it does not know as something it cannot judge.
+
+syntax = "proto3";
+
+package immunity.v1;
+
+import "immunity/v1/event.proto";
+import "immunity/v1/findings.proto";
+
+// The answer to `immunity history`. Since 1.66.0.
+message History {
+  // The numbers of `Failure`'s fields, so that a failure never reads as an answer.
+  reserved 1000 to 1099;
+  // The version of this contract: 1. A reader that meets another number stops.
+  uint32 format = 1;
+  // When the answer was made, in seconds since the Unix epoch.
+  int64 answered_at = 2;
+  // The place given with `--after`, as given. Absent when the answer starts at the process's
+  // first recorded image.
+  optional string after = 3;
+  // The process asked about, with every image it had from its first recorded image up to the end
+  // of this answer, in log order. Each entry is a `ProgramStart` as the log gives it, with
+  // secrets cut from arguments. Empty when `empty_reason` is set.
+  repeated ProgramStart process = 4;
+  // The process's ancestors, nearest first, each a `ProgramStart` with secrets cut from
+  // arguments, as `DetachedProcess.ancestors` gives them. Empty when none was found or when
+  // `empty_reason` is set; `ancestors_cause` tells those apart.
+  repeated ProgramStart ancestors = 5;
+  // Why `ancestors` ends where it ends, or why no chain is given. Present whenever the process
+  // was found; absent when `empty_reason` is set.
+  optional AncestorsCause ancestors_cause = 6;
+  // The events of the process's tree after `after` (or from its first image), in the order of
+  // the log: each either a descendant's `ProgramStart` or a `FileEvent` whose actor is in the
+  // tree.
+  repeated Event events = 7;
+  // Why this answer may not be taken as all the tree did: empty when none holds (and when
+  // `empty_reason` is set). Rebuilt on every call without carrying counts between pages: program
+  // starts are checked from the process's first recorded image to the last line read, and file
+  // events for what this call listed. Any value in this list — including `UNSPECIFIED` or a value
+  // the reader does not know — means the answer is not whole.
+  repeated HistoryNotWhole not_whole = 8;
+  // The place to pass as `--after` next time to read on: the core's own words, opaque, stored
+  // and passed back whole. Present when `cut` is set; absent when the answer reached the end of
+  // the segment or when `empty_reason` is set.
+  optional string continue_after = 9;
+  // Why the answer stopped before the end of the collector's segment, beside `continue_after`.
+  // Absent when the answer reached the end of the segment or when `empty_reason` is set.
+  optional HistoryCut cut = 10;
+  // Why nothing is listed when the process could not be read from the event log. Absent when the
+  // process was found, even when `events` is empty.
+  optional HistoryEmpty empty_reason = 11;
+}
+
+// One reason an answer of `immunity history` may not be taken as all the process tree did. Values
+// are added within version 1; `UNSPECIFIED`, or a value the reader does not know, is read as a
+// reason the answer is not whole. Since 1.66.0.
+enum HistoryNotWhole {
+  HISTORY_NOT_WHOLE_UNSPECIFIED = 0;
+  // A gap in the sequence numbers of program starts (`seq_num`) between the process's first
+  // recorded image and the last line read.
+  HISTORY_NOT_WHOLE_PROGRAM_STARTS_LOST = 1;
+  // A gap in the sequence numbers of file events (`seq_num`) of one kind inside what this call
+  // listed.
+  HISTORY_NOT_WHOLE_FILE_EVENTS_LOST = 2;
+  // One or more lines could not be read: malformed JSON, a line longer than the reader keeps, a
+  // filter marker, a trailing fragment at the end of a finished file with no next file of the
+  // same run, or a file event that the filter or core could not make out.
+  HISTORY_NOT_WHOLE_LINES_NOT_READ = 3;
+  // This segment of the event log begins after the process started (or either timestamp is not
+  // known), so earlier images, children or file events of the process may be missing.
+  HISTORY_NOT_WHOLE_LOG_BEGINS_AFTER_START = 4;
+  // The reading stopped at a restart of the collector (a new filter run or a fall in sequence
+  // numbers), past which nothing is joined.
+  HISTORY_NOT_WHOLE_COLLECTOR_RESTARTED = 5;
+  // Earlier images of this process before the first image returned are not known: its predecessor
+  // image is absent from the segment and could have been an earlier `exec`.
+  HISTORY_NOT_WHOLE_EARLIER_IMAGES_NOT_KNOWN = 6;
+  // A program start (from the first image to the last line read) or a file event (in what this
+  // call listed) lacked the identifiers needed to decide membership in the tree, or a start in
+  // the tree lacked a pid version so its descendants cannot be tracked.
+  HISTORY_NOT_WHOLE_MEMBERSHIP_NOT_KNOWN = 7;
+  // The collector is not established to record file events (`create` and `rename`), or is paused
+  // so its launch daemon cannot be checked against the record of what it collects.
+  HISTORY_NOT_WHOLE_FILE_EVENTS_NOT_COLLECTED = 8;
+  // One or more non-empty log files of this collector run were noted as removed inside the span
+  // read.
+  HISTORY_NOT_WHOLE_LOG_FILES_REMOVED = 9;
+}
+
+// Why an answer of `immunity history` stopped before the end of the collector's segment.
+// `continue_after` holds the place to read on from. Values are added within version 1;
+// `UNSPECIFIED`, or a value the reader does not know, is read as cut for a reason the reader
+// cannot judge. Since 1.66.0.
+enum HistoryCut {
+  HISTORY_CUT_UNSPECIFIED = 0;
+  // Stopped at the limit of `1,000` events or `4 MiB` of raw log lines (newline included,
+  // covering the `events` and any later `process` images added in this answer). Checked before
+  // taking the next event or later image, so the line that reaches or passes `4 MiB` (including
+  // a single line larger than `4 MiB`) is still returned and the cut happens before the one after
+  // it.
+  HISTORY_CUT_LIMIT = 1;
+  // Stopped at the reading time limit (`10` seconds), checked between lines and files and not
+  // inside a call to the file system.
+  HISTORY_CUT_TIME_LIMIT = 2;
+}
+
+// Why `immunity history` could not read the process from the event log. Values are added within
+// version 1; `UNSPECIFIED`, or a value the reader does not know, is read as not read for a reason
+// the reader cannot judge. Since 1.66.0.
+enum HistoryEmpty {
+  HISTORY_EMPTY_UNSPECIFIED = 0;
+  // The event level is not installed, or is paused with no log on disk.
+  HISTORY_EMPTY_NO_EVENT_LOG = 1;
+  // The event log begins after the start time given with `--started`, and no start of the
+  // process is in the log.
+  HISTORY_EMPTY_LOG_BEGINS_AFTER = 2;
+  // No start line for this process is in the event log.
+  HISTORY_EMPTY_PROCESS_NOT_IN_LOG = 3;
+  // One process could not be established in the event log (more than one fits, earlier images
+  // could not be linked, start times disagreed, a start time lacked six fractional digits, or
+  // the process's pid version was missing), so nothing is listed.
+  HISTORY_EMPTY_PROCESS_AMBIGUOUS = 4;
+  // The event log was not read within the time limit (`10` seconds, checked between lines and
+  // files and not inside a call to the file system) before the process or the `--after` place was
+  // reached.
+  HISTORY_EMPTY_NOT_READ_IN_TIME = 5;
+}

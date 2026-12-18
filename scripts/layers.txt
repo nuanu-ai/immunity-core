@@ -29,14 +29,14 @@ layer readers: traces watched worktrees
 layer rules: events findings parents sequences sigma verdict vulnerabilities
 
 # What a command answers, as messages of the contract, read back from the store.
-layer answers: answer beyond covered fault finding_answer headline known matches owner rules_answer status view_paths vulnerability_answer watcher
+layer answers: answer beyond covered fault finding_answer headline history known matches owner rules_answer status view_paths vulnerability_answer watcher
 
 # The text and the pages for a person.
-layer text: after_run answers_text finding_text happens lists not_read_here overview pages text
+layer text: after_run answers_text finding_text happens history_text lists not_read_here overview pages text
 layer text: usage view
 
 # The commands, the watcher and the background checks: what runs the rest.
-layer commands: background check command_output evaluator machine main matches_command program project service verdict_command watch
+layer commands: background check command_output evaluator history_command machine main matches_command program project service verdict_command watch
 
 # The uses of a layer above that existed when the rule was made, as
 # `up <module> <uses> <places>`.

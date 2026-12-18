@@ -185,7 +185,7 @@ impl Place {
 
 /// The bytes two hexadecimal digits each write; `None` for any other text. What it takes in
 /// either case or with a sign, a place's round trip refuses (`Place::parse`).
-fn unhex(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
     (text.as_bytes().chunks(2))
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
         .collect()
@@ -595,14 +595,7 @@ fn happened(e: &Evidence) -> Option<(i64, u32)> {
     })
 }
 
-/// An opaque word of the core's own that names one image of one process within one run of the
-/// collector's filter: `p` and 32 hexadecimal digits of the SHA-256 (128 bits) of the run, pid
-/// and pid version. Given only when all three are known, so two processes never share a word.
-fn instance(run: Option<u64>, pid: Option<i64>, pid_version: Option<i64>) -> Option<String> {
-    let (run, pid, version) = (run?, pid?, pid_version?);
-    let hex = crate::sha256::hex(format!("p\0{run}\0{pid}\0{version}").as_bytes());
-    Some(format!("p{}", &hex[..32]))
-}
+use crate::event_log::types::instance;
 
 /// A process the log gives the program of, and who it is as far as the log says.
 fn program(executable: &str, who: &events::Identity, run: Option<u64>) -> v1::Process {
