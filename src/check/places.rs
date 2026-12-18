@@ -21,6 +21,8 @@ struct Placed {
     /// Why the checkout's hooks were not looked at where they were: its `.git` is a file, or
     /// the checkout itself is no longer a folder there.
     elsewhere: Option<String>,
+    /// Whether that is because `.git` is a file: a worktree or a submodule, which may be new.
+    git_file: bool,
     /// The completeness, reason and cause the reading says, where its reader gives them.
     coverage: Option<(&'static str, Option<String>, Option<Cause>)>,
     /// The checkouts it looks into, by their paths as ids name them: the one whose hooks it
@@ -141,6 +143,7 @@ fn read_watched(
             kind: kind.to_string(),
             look: watched::look_machine(&roots, kind),
             elsewhere: None,
+            git_file: false,
             coverage: None,
             checkouts: Vec::new(),
         });
@@ -179,7 +182,9 @@ fn read_watched(
         let names = names.as_ref().map(|[a, b]| [a.as_path(), b.as_path()]);
         let given = names.as_ref().map_or(&[][..], |names| names.as_slice());
         let folder = git.folder(&c.path, &args.home, &homes, given);
-        let (look, elsewhere) = match watched::look_checkout(c, &args.home, homes, folder, given) {
+        let looked = watched::look_checkout(c, &args.home, homes, folder, given);
+        let git_file = matches!(looked, watched::Hooks::GitFile);
+        let (look, elsewhere) = match looked {
             watched::Hooks::GitFile => elsewhere(Cause::NoReader, watched::GIT_FILE.to_string()),
             watched::Hooks::Looked(look) => (*look, None),
         };
@@ -192,6 +197,7 @@ fn read_watched(
             kind: watched::HOOK_KIND.to_string(),
             look,
             elsewhere,
+            git_file,
             coverage: None,
             checkouts: vec![c.rel.clone()],
         });
@@ -211,6 +217,7 @@ fn read_watched(
             kind: watched::HOOK_KIND.to_string(),
             look,
             elsewhere,
+            git_file: false,
             coverage: None,
             checkouts: vec![rel],
         });
@@ -259,6 +266,7 @@ fn read_watched(
             coverage: Some((completeness, reason, cause)),
             look: looked.look,
             elsewhere: None,
+            git_file: false,
             checkouts: over,
         });
     }
@@ -290,6 +298,7 @@ fn read_watched(
             kind: targets::KIND.to_string(),
             look,
             elsewhere: None,
+            git_file: false,
             coverage: Some((completeness, reason, gap.cause)),
             checkouts: Vec::new(),
         });
@@ -570,30 +579,22 @@ fn read_watched(
         // checkout: found by the rule of its kind, with why. What was known of it is kept, so
         // reading it again later brings what changed meanwhile as changes. Hooks no longer
         // where they were are lost sight of when they were read there before; a new worktree's
-        // hooks were never here. A hooks folder read and found empty or absent, as a watcher
-        // finds a worktree removed since the walk, holds no hook to lose sight of: only one
-        // whose hook the store still holds does.
-        let holds_hook = |hooks: &Unit| -> rusqlite::Result<bool> {
-            let prefix = format!("file:{machine}/");
-            let mut stmt = tx.prepare(
-                "SELECT subject FROM assertion WHERE layer = 'live' AND reader = ?1
-                   AND scope = ?2 AND kind = ?3 AND predicate = 'watched_as'",
-            )?;
-            let rows = stmt
-                .query_map(rusqlite::params![watched::READER, p.scope, p.kind], |r| {
-                    r.get::<_, String>(0)
-                })?;
-            for subject in rows {
-                let subject = subject?;
-                let unit = subject.strip_prefix(&prefix).unwrap_or_default();
-                if crate::unit::under(unit, &hooks.path) {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
+        // hooks were never here. A worktree made where a watcher saw one removed meets a unit
+        // read before as well: the watcher found no `.git/hooks` there, and an absent folder is
+        // read in full. So where `.git` is a file, sight is lost only of a checkout whose hook
+        // the store still holds, in `.git/hooks` or in the folder its configuration named.
+        let holds_hook = || -> rusqlite::Result<bool> {
+            tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM assertion WHERE layer = 'live' AND reader = ?1
+                   AND scope = ?2 AND kind = ?3 AND predicate = 'watched_as')",
+                rusqlite::params![watched::READER, p.scope, p.kind],
+                |r| r.get(0),
+            )
         };
         let unread_now: Vec<(Unit, String)> = match (&p.elsewhere, &hooks) {
-            (Some(why), Some(unit)) if judge.read_before(&unit.path)? && holds_hook(unit)? => {
+            (Some(why), Some(unit))
+                if judge.read_before(&unit.path)? && (!p.git_file || holds_hook()?) =>
+            {
                 vec![(unit.clone(), why.clone())]
             }
             (Some(_), _) => Vec::new(),
