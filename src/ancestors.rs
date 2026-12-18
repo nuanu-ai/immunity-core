@@ -22,10 +22,10 @@
 //! a fork and of an `exec` from one counter (`src/parents.rs`), so every chain ends.
 
 use crate::event_log::decode::{self, Line};
-use crate::event_log::files::{self, At, Joined, LogFile, Next, Presence};
+use crate::event_log::files::{self, Ended, Joined, LogFile, Presence};
 use crate::event_log::types::{Identity, ProcessStart};
 use std::collections::HashMap;
-use std::io::BufReader;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::Instant;
 
@@ -425,11 +425,11 @@ fn start_at(root: &Path, log: &[LogFile], r: &Record) -> Option<ProcessStart> {
     }
 }
 
-/// Every whole start line of `log[k]` from `from` (`decode::keyed`), with its offset, read as a
-/// reading takes them (`files::next_line`). A line cut at the end of a file that is over is
-/// joined with the start of the next file of its run, as `events::scan` does. Returns where the
-/// first whole line of `log[k + 1]` begins. Stops with `EventLogNotReadInTime` at the first
-/// line read past `deadline`, and with `EventLogUnreadable` when the file cannot be read.
+/// Every whole start line of `log[k]` from `from` (`decode::keyed`), with its offset, as the walk
+/// over a file's lines gives them (`files::walk_file`), a line cut at the end of a file that is
+/// over joined with the start of the next file of its run. Returns where the first whole line of
+/// `log[k + 1]` begins. Stops with `EventLogNotReadInTime` at the first line read past
+/// `deadline`, and with `EventLogUnreadable` when the file cannot be read.
 fn starts(
     log: &[LogFile],
     k: usize,
@@ -437,47 +437,27 @@ fn starts(
     deadline: Option<Instant>,
     mut each: impl FnMut(u64, &[u8]),
 ) -> Result<u64, Cause> {
-    let unreadable = |_: std::io::Error| Cause::EventLogUnreadable;
     if late(deadline) {
         return Err(Cause::EventLogNotReadInTime);
     }
-    let f = &log[k];
-    let file = f.handle().map_err(unreadable)?;
-    let mut lines = BufReader::new(At { file, pos: from });
-    let (mut at, mut buf) = (from, Vec::new());
-    let mut take = |at: u64, bytes: &[u8]| {
-        if decode::keyed(bytes) {
+    let len = || Ok(log[k].handle()?.metadata()?.len());
+    let ended = files::walk_file(log, k, from, None, len, |at, line| {
+        if let Some(bytes) = line.filter(|bytes| decode::keyed(bytes)) {
             each(at, bytes);
         }
-    };
-    loop {
-        if late(deadline) {
-            return Err(Cause::EventLogNotReadInTime);
+        match late(deadline) {
+            true => ControlFlow::Break(()),
+            false => ControlFlow::Continue(()),
         }
-        match files::next_line(&mut lines, &mut buf).map_err(unreadable)? {
-            Next::End => break,
-            Next::Long(n) => at += n as u64,
-            Next::Line(n) => {
-                take(at, &buf[..n - 1]);
-                at += n as u64;
-            }
-        }
+    });
+    match ended.map_err(|_| Cause::EventLogUnreadable)? {
+        Ended::Stopped(()) => Err(Cause::EventLogNotReadInTime),
+        Ended::Joined {
+            joined: Joined::Line { tail, .. } | Joined::Long { tail, .. },
+            ..
+        } => Ok(tail),
+        _ => Ok(0),
     }
-    if f.over
-        && at < file.metadata().map_err(unreadable)?.len()
-        && let Some(next) = files::next_of(log, k)
-    {
-        let next = next.handle().map_err(unreadable)?;
-        match files::join_line(file, at, next, &mut buf).map_err(unreadable)? {
-            Joined::Line { tail, .. } => {
-                take(at, &buf[..buf.len() - 1]);
-                return Ok(tail);
-            }
-            Joined::Long { tail, .. } => return Ok(tail),
-            Joined::Waiting { .. } => {}
-        }
-    }
-    Ok(0)
 }
 
 /// Whether `bytes` hold the digits `number` as a whole number: not within a longer one.

@@ -281,6 +281,22 @@ fn a_line_split_across_rotated_files_is_joined() {
 }
 
 #[test]
+fn a_start_line_cut_between_two_files_is_read_once_and_the_next_file_goes_on_after_it() {
+    let log = Log::new("cut-keyed");
+    let parent_line = exec(1, 400, 100, "/bin/zsh").by(1, 1).line();
+    // Cut where the piece at the head of the second file begins with the key of a program start
+    // (`decode::keyed`) and is no line that can be decoded: read again by itself, it would end
+    // the segment before the child.
+    let split = parent_line.find(r#""global_seq_num":"#).unwrap();
+    let child_line = exec(2, 500, 200, "/opt/tools/bin/node").by(400, 100).line();
+    log.write_raw(F1, &parent_line[..split]);
+    log.write_raw(F2, &format!("{}\n{child_line}\n", &parent_line[split..]));
+    let a = chain_of(&log.root, 500);
+    assert_eq!(images(&a), ["/bin/zsh"]);
+    assert_eq!(a.cause, Cause::ReachedLaunchd);
+}
+
+#[test]
 fn two_runs_with_the_same_pid_and_version_are_never_joined() {
     let log = Log::new("two-runs");
     log.write(F1, &[exec(1, 401, 9401, "/bin/zsh").by(1, 1).line()]);
