@@ -6,12 +6,13 @@ use super::reader::{Batch, FileAt};
 use super::records::{LineAt, line_hash};
 use crate::event_log::decode::{Line, filled_file, filled_start, line, second_of};
 use crate::event_log::files::{
-    At, HEAD, Joined, LogFile, Next, head_of, join_line, next_line, next_of,
+    At, Ended, HEAD, Joined, LogFile, Next, head_of, join_line, next_line, walk_file,
 };
 use crate::event_log::types::ProcessStart;
 use crate::event_log::{FILE_KINDS, Keeps};
 use crate::sigma::{Judgement, Rules, Subject};
 use std::io::{BufRead, BufReader};
+use std::ops::ControlFlow;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -658,7 +659,7 @@ pub(super) fn read_file(
 /// that begins at `upto`, or to the end of its whole lines, joining a cut line at the end of an
 /// over file with the start of `files[i + 1]` as `read_file` does: the lines before a reader's
 /// place, which it does not evaluate and whose program starts the table needs
-/// (`parents::Table::place`). Lines are taken as a reading takes them (`next_line`), and only one
+/// (`parents::Table::place`). Lines are taken as a reading takes them (`walk_file`), and only one
 /// that may be a program start is parsed (`parents::Table::scanned`), unless the state of the
 /// sequences asks its steps (`Walk`). Each file is read as the look listed it, through its handle
 /// (`LogFile::file`).
@@ -674,53 +675,53 @@ pub(crate) fn scan(
     let file = f.handle()?;
     let meta = file.metadata()?;
     table.enter(f.key, &f.name, meta.ino());
-    let mut lines = BufReader::new(At { file, pos: from });
-    let (mut at, mut buf) = (from, Vec::new());
-    while upto.is_none_or(|u| at < u) {
-        let (n, whole) = match next_line(&mut lines, &mut buf)? {
-            Next::End => break,
-            Next::Long(n) => (n as u64, false),
-            Next::Line(n) => (n as u64, true),
-        };
-        if upto.is_some_and(|u| at + n > u) {
-            break;
-        }
-        match whole {
-            true => walk.line(table, f, meta.ino(), at, &buf[..n as usize - 1])?,
-            false => walk.lost_line(),
-        }
-        at += n;
-    }
-    if upto.is_none() && f.over && at < meta.len() {
-        if let Some(g) = next_of(files, i) {
-            let next_file = g.handle()?;
-            let next_meta = next_file.metadata()?;
-            let tail = match join_line(file, at, next_file, &mut buf)? {
-                Joined::Line { tail, .. } => {
-                    walk.line(table, f, meta.ino(), at, &buf[..buf.len() - 1])?;
-                    Some(tail)
-                }
-                Joined::Long { tail, .. } => {
+    let ended = walk_file(
+        files,
+        i,
+        from,
+        upto,
+        || Ok(meta.len()),
+        |at, line| {
+            let read = match line {
+                Some(bytes) => walk.line(table, f, meta.ino(), at, bytes),
+                None => {
                     walk.lost_line();
-                    Some(tail)
+                    Ok(())
                 }
-                Joined::Waiting { tail, .. } if g.over => {
-                    walk.lost_line();
-                    Some(tail)
-                }
-                Joined::Waiting { .. } => None,
             };
-            if let Some(tail) = tail {
-                table.reached(meta.len(), meta.len(), walk.state.clock());
-                table.enter(g.key, &g.name, next_meta.ino());
-                table.reached(tail, next_meta.len(), walk.state.clock());
-                return Ok(());
-            }
-        } else {
-            at = meta.len();
+            read.map_or_else(ControlFlow::Break, ControlFlow::Continue)
+        },
+    )?;
+    let at = match ended {
+        Ended::Stopped(e) => return Err(e),
+        Ended::End(at) | Ended::Bound(at) => at,
+        Ended::Cut => {
             walk.lost_line();
+            meta.len()
         }
-    }
+        Ended::Joined {
+            at,
+            next,
+            meta: next_meta,
+            joined,
+        } => {
+            let tail = match joined {
+                Joined::Line { tail, .. } | Joined::Long { tail, .. } => tail,
+                Joined::Waiting { tail, .. } if next.over => {
+                    walk.lost_line();
+                    tail
+                }
+                Joined::Waiting { .. } => {
+                    table.reached(at, meta.len(), walk.state.clock());
+                    return Ok(());
+                }
+            };
+            table.reached(meta.len(), meta.len(), walk.state.clock());
+            table.enter(next.key, &next.name, next_meta.ino());
+            table.reached(tail, next_meta.len(), walk.state.clock());
+            return Ok(());
+        }
+    };
     table.reached(at, meta.len(), walk.state.clock());
     Ok(())
 }
