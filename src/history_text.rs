@@ -7,7 +7,6 @@
 //! at column 0.
 
 use crate::contract::v1;
-use crate::figures::count;
 use crate::finding_text::{ancestors_lines, command_line, event_lines, signer};
 use crate::overview::grouped;
 use crate::screen::{self, BOLD, DIM, PLAIN, Screen, Style, YELLOW};
@@ -29,7 +28,7 @@ fn empty_said(reason: i32) -> &'static str {
     use v1::HistoryEmpty as E;
     match E::try_from(reason) {
         Ok(E::NoEventLog) => {
-            "No process history: the event level is not installed or is paused with no log"
+            "No process history: the event level is not installed or has no log folder"
         }
         Ok(E::LogBeginsAfter) => "No process history: the event log begins after that time",
         Ok(E::ProcessNotInLog) => {
@@ -89,22 +88,14 @@ fn gap_said(reason: i32) -> &'static str {
     }
 }
 
-fn process_image_lines(
-    s: &Screen,
-    img: &v1::ProgramStart,
-    index: usize,
-    total: usize,
-    now: i64,
-) -> Vec<String> {
+fn process_image_lines(s: &Screen, img: &v1::ProgramStart, index: usize, now: i64) -> Vec<String> {
     let mut out = Vec::new();
     let when = img
         .happened_at
         .map_or("time not known".to_string(), |at| s.time(at, now));
-    if total > 1 {
-        let title = format!("Image {} of {total}", index + 1);
-        out.extend(s.parts_line(4, &[(&title, BOLD), (" · ", PLAIN), (&when, DIM)]));
-    }
-    let indent = if total > 1 { 6 } else { 4 };
+    let title = format!("Image {}", index + 1);
+    out.extend(s.parts_line(4, &[(&title, BOLD), (" · ", PLAIN), (&when, DIM)]));
+    let indent = 6;
     let proc = img.process.as_ref();
     let exe = proc.map_or("not known".to_string(), |p| {
         Name::given(&p.executable_text).bare()
@@ -147,9 +138,6 @@ fn process_image_lines(
     if let Some(ppid) = img.parent_pid {
         ids.push(format!("parent pid {ppid}"));
     }
-    if total == 1 {
-        ids.push(format!("logged {when}"));
-    }
     if !ids.is_empty() {
         out.extend(field(s, indent, "Process", &[(&ids.join(", "), PLAIN)]));
     }
@@ -164,64 +152,31 @@ pub fn history(m: &v1::History, screen: &Screen) -> String {
         return screen::joined(&out);
     }
 
-    let (mut starts, mut files, mut other) = (0u64, 0u64, 0u64);
-    for e in &m.events {
-        match &e.body {
-            Some(v1::event::Body::ProgramStart(_)) => starts += 1,
-            Some(v1::event::Body::FileEvent(_)) => files += 1,
-            None => other += 1,
-        }
-    }
-    let headline = match (starts, files, other) {
-        (0, 0, 0) => match m.cut {
-            Some(c) => match v1::HistoryCut::try_from(c) {
-                Ok(v1::HistoryCut::TimeLimit) => {
-                    "Cut at the reading time limit before any events were listed".to_string()
-                }
-                Ok(v1::HistoryCut::Limit) => {
-                    "Cut at the limit before any events were listed".to_string()
-                }
-                _ => "Cut before any events were listed".to_string(),
-            },
-            None if m.gaps.is_empty() => {
-                "No descendant starts or file events recorded for this process".to_string()
-            }
-            None => "No descendant starts or file events listed for this process".to_string(),
-        },
-        _ => {
-            let mut parts = Vec::new();
-            if starts > 0 {
-                parts.push(count(starts, "descendant start", "descendant starts"));
-            }
-            if files > 0 {
-                parts.push(count(files, "file event", "file events"));
-            }
-            if other > 0 {
-                parts.push(format!("{} other events", grouped(other)));
-            }
-            let mut joined = match parts.as_slice() {
-                [one] => one.clone(),
-                [a, b] => format!("{a} and {b}"),
-                [a, b, c] => format!("{a}, {b} and {c}"),
-                _ => String::new(),
-            };
-            if m.cut.is_some() {
-                joined.push_str(" (cut)");
-            }
-            joined
-        }
+    out.extend(screen.headline("Process history", BOLD, None));
+    let listed = |starts: bool| {
+        let n = (m.events.iter())
+            .filter(|e| matches!(e.body, Some(v1::event::Body::ProgramStart(_))) == starts)
+            .count();
+        grouped(n as u64)
     };
-    out.extend(screen.headline(&headline, BOLD, None));
+    out.extend(field(
+        screen,
+        2,
+        "Listed",
+        &[(&format!("descendant starts: {}", listed(true)), PLAIN)],
+    ));
+    out.extend(field(
+        screen,
+        2,
+        "",
+        &[(&format!("file events: {}", listed(false)), PLAIN)],
+    ));
 
     if !m.process.is_empty() {
         out.push(String::new());
         out.push(head(screen, "Process"));
-        let total = m.process.len();
         for (i, img) in m.process.iter().enumerate() {
-            if i > 0 {
-                out.push(String::new());
-            }
-            out.extend(process_image_lines(screen, img, i, total, m.answered_at));
+            out.extend(process_image_lines(screen, img, i, m.answered_at));
         }
     }
 

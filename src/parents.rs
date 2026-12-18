@@ -65,6 +65,7 @@
 //!   responsible process stands in for Elastic's effective parent is not documented, so the
 //!   evaluator uses it only where a wrong value cannot silence a rule (`sigma::unknown`).
 
+use crate::event_log::parent::Order;
 pub use crate::event_log::parent::{Cause, Found, LinePlace, Parent};
 // Only a line holding the key of a program start is read into the table, whether the reading
 // evaluates the line or only reads it into the table (`scanned`), so both are taken by one test.
@@ -140,25 +141,6 @@ struct Consumed {
     clock: Option<i64>,
 }
 
-/// The pid version below which, and at which, a fork may have been followed by an `exec` of the
-/// parent that the table did not read, with why. `at` never goes down within a segment.
-#[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Copy, Debug)]
-struct Mark {
-    at: i64,
-    why: Cause,
-}
-
-impl Default for Mark {
-    /// Before any line nothing is proven.
-    fn default() -> Mark {
-        Mark {
-            at: i64::MAX,
-            why: Cause::ParentStartNotInLog,
-        }
-    }
-}
-
 /// The memory of processes, at a place in the log. Built from the log files present by the one
 /// reader of the log (`place`), which keeps it between its reads (`events::Reader`).
 #[cfg_attr(test, derive(PartialEq))]
@@ -171,13 +153,8 @@ pub struct Table {
     paths: Vec<Arc<str>>,
     path_of: HashMap<Arc<str>, u32>,
     files: Vec<Consumed>,
-    /// The run of the filter, from the file's name, and the last `seq_num` of a program start,
-    /// of the segment.
-    run: Option<u64>,
-    last_seq: Option<u64>,
-    /// The highest pid version of a program start read in the segment.
-    top: Option<i64>,
-    mark: Mark,
+    /// Where the segment began and what its numbering and pid versions prove.
+    order: Order,
 }
 
 impl Table {
@@ -393,51 +370,13 @@ impl Table {
 
     fn feed(&mut self, offset: u64, seq: u64, s: &ProcessStart) -> Resolved {
         let run = self.files.last().map(|c| c.key.run);
-        let first = self.last_seq.is_none();
-        // A new run of the filter, or a number at or below the last, is a restart of the
-        // collector or a boot, which cannot be told apart: a new segment, and nothing read before
-        // it is joined.
-        let cut = first || self.run != run || self.last_seq.is_some_and(|l| seq <= l);
-        let mut why = None;
-        if cut {
+        let version = s.who.pid_version;
+        let before = s.who.instigator.pid_version;
+        // A new segment: nothing read before it is joined.
+        if self.order.start(run, seq, version, before).is_some() {
             self.entries.clear();
             self.paths.clear();
             self.path_of.clear();
-            self.top = None;
-            why = Some(match first {
-                true => Cause::ParentStartNotInLog,
-                false => Cause::Restart,
-            });
-        } else if self.last_seq.is_some_and(|l| seq > l + 1) {
-            why = Some(Cause::Lost);
-        }
-        self.run = run;
-        self.last_seq = Some(seq);
-        let version = s.who.pid_version;
-        let before = s.who.instigator.pid_version;
-        // One counter (see the module's assumptions): every `exec` draws a version above every
-        // version drawn before it, the image it replaces among them. A version out of that order
-        // makes the table distrust what it read so far.
-        let disorder = version
-            .is_some_and(|v| self.top.is_some_and(|t| v <= t) || before.is_some_and(|b| b >= v));
-        if disorder {
-            why.get_or_insert(Cause::Lost);
-        }
-        self.top = self.top.max(version);
-        if let Some(why) = why {
-            // The highest version read, this line's included: a fork above it came after
-            // whatever was missed.
-            let at = self.top.unwrap_or(i64::MAX);
-            let at = if cut { at } else { self.mark.at.max(at) };
-            self.mark = Mark { at, why };
-        }
-        // A line that does not give its own pid version cannot be ordered, and an image the
-        // table cannot name stands at its pid: nothing is proven for the rest of the segment.
-        if version.is_none() {
-            self.mark = Mark {
-                at: i64::MAX,
-                why: Cause::Lost,
-            };
         }
         let fork = self.fork_of(s);
         let parent = self.resolve(s, fork.as_ref());
@@ -575,15 +514,15 @@ impl Table {
         // pid versions. A token naming a pid other than 1 means the child was never reparented, so
         // the forking process is the one the token names.
         match fork {
-            Some((image, at)) if *at > self.mark.at && version < *at => Parent {
+            Some((image, at)) if *at > self.order.mark.at && version < *at => Parent {
                 found: Found::ImageAtFork,
                 program: Some(image.clone()),
                 cause: Some(Cause::ParentStartNotInLog),
                 at: None,
                 args: None,
             },
-            Some((_, at)) if *at > self.mark.at => Parent::nothing(Cause::Lost),
-            _ => Parent::nothing(self.mark.why),
+            Some((_, at)) if *at > self.order.mark.at => Parent::nothing(Cause::Lost),
+            _ => Parent::nothing(self.order.mark.why),
         }
     }
 }

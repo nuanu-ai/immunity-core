@@ -1,5 +1,7 @@
 //! The parent of a program start as it is recorded: how it was found, why its arguments are
 //! not known, and where its own line is. The table that finds it is `parents`, a layer above.
+//! What the numbering and pid versions of program starts prove (`Order`) is read here, by that
+//! table and by the reading of ancestors.
 
 use std::sync::Arc;
 
@@ -117,4 +119,96 @@ pub struct Parent {
     /// asked about the child reads them (`arguments`), for that rule and a finding's evidence.
     /// Never set by the table, which keeps no command line, and never written to the record.
     pub args: Option<Vec<String>>,
+}
+
+/// What the numbering of program starts and their pid versions prove in one segment of the log:
+/// where it began, and the pid version at and below which an `exec` may have been missed, with
+/// why (`mark`). Read by the table of parents (`parents`) and by the reading of ancestors
+/// (`ancestors`), each start in the order of the log.
+///
+/// macOS draws the pid version of a fork and of an `exec` from one counter (`parents` says the
+/// assumption), so every `exec` draws a version above every version drawn before it, the image it
+/// replaces among them. A version drawn above the mark was drawn after whatever was missed.
+#[cfg_attr(test, derive(PartialEq))]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Order {
+    /// The run of the filter, from the file's name, and the last `seq_num` of a program start,
+    /// of the segment.
+    run: Option<u64>,
+    last_seq: Option<u64>,
+    /// The highest pid version of a program start read in the segment.
+    top: Option<i64>,
+    pub(crate) mark: Mark,
+}
+
+/// The pid version below which, and at which, a fork may have been followed by an `exec` of the
+/// parent that was not read, with why. `at` never goes down within a segment.
+#[cfg_attr(test, derive(PartialEq))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Mark {
+    pub(crate) at: i64,
+    pub(crate) why: Cause,
+}
+
+impl Default for Mark {
+    /// Before any line nothing is proven.
+    fn default() -> Mark {
+        Mark {
+            at: i64::MAX,
+            why: Cause::ParentStartNotInLog,
+        }
+    }
+}
+
+impl Order {
+    /// Reads the program start numbered `seq` in the run `run`, whose pid version is `version`
+    /// and whose image before its `exec` had `before`. Returns why a segment begins at it: the
+    /// first start read (`ParentStartNotInLog`), or a new run of the filter or a number at or
+    /// below the last (`Restart`), which is a restart of the collector or a boot and cannot be
+    /// told apart, so nothing read before it is joined.
+    pub(crate) fn start(
+        &mut self,
+        run: Option<u64>,
+        seq: u64,
+        version: Option<i64>,
+        before: Option<i64>,
+    ) -> Option<Cause> {
+        let first = self.last_seq.is_none();
+        let cut = first || self.run != run || self.last_seq.is_some_and(|l| seq <= l);
+        let began = cut.then_some(match first {
+            true => Cause::ParentStartNotInLog,
+            false => Cause::Restart,
+        });
+        let mut why = began;
+        if cut {
+            self.top = None;
+        } else if self.last_seq.is_some_and(|l| seq > l + 1) {
+            why = Some(Cause::Lost);
+        }
+        self.run = run;
+        self.last_seq = Some(seq);
+        // A version out of the one counter's order makes what was read so far distrusted.
+        let disorder = version
+            .is_some_and(|v| self.top.is_some_and(|t| v <= t) || before.is_some_and(|b| b >= v));
+        if disorder {
+            why.get_or_insert(Cause::Lost);
+        }
+        self.top = self.top.max(version);
+        if let Some(why) = why {
+            // The highest version read, this line's included: a fork above it came after
+            // whatever was missed.
+            let at = self.top.unwrap_or(i64::MAX);
+            let at = if cut { at } else { self.mark.at.max(at) };
+            self.mark = Mark { at, why };
+        }
+        // A line that does not give its own pid version cannot be ordered, and an image that
+        // cannot be named stands at its pid: nothing is proven for the rest of the segment.
+        if version.is_none() {
+            self.mark = Mark {
+                at: i64::MAX,
+                why: Cause::Lost,
+            };
+        }
+        began
+    }
 }

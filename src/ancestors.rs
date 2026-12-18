@@ -23,8 +23,9 @@
 
 use crate::event_log::decode::{self, Line};
 use crate::event_log::files::{self, Ended, Joined, LogFile, Presence};
+use crate::event_log::parent::{Cause as Why, Order};
 use crate::event_log::types::{Identity, ProcessStart, instance};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::Instant;
@@ -147,7 +148,7 @@ pub fn read(
 }
 
 /// The place of a start line of a segment and the image it starts, `(pid, version)`: what the
-/// walk searches by, with the one-counter loss mark at that line (`parents.rs`).
+/// walk searches by, with the mark of possible loss at that line (`Order`).
 #[derive(Clone, Copy)]
 struct Record {
     pid: i64,
@@ -200,80 +201,34 @@ enum GatherErr {
     Failed(String),
 }
 
-enum GatherStop {
-    Time,
-    Schema(String),
-}
-
 /// Segment state during one forward pass over the event log.
+#[derive(Default)]
 struct Seg {
     id: usize,
-    run: Option<u64>,
-    prev_file_at: Option<u64>,
-    last_exec: Option<(u64, u64)>,
     records: Vec<Record>,
     first_micros: Option<i64>,
-    top: Option<i64>,
-    mark_at: i64,
-    loss_pending: bool,
-}
-
-impl Default for Seg {
-    fn default() -> Self {
-        Self {
-            id: 0,
-            run: None,
-            prev_file_at: None,
-            last_exec: None,
-            records: Vec::new(),
-            first_micros: None,
-            top: None,
-            mark_at: i64::MAX,
-            loss_pending: false,
-        }
-    }
+    order: Order,
 }
 
 impl Seg {
-    fn reset(&mut self) {
+    /// A new segment begins: nothing read before is joined with what follows.
+    fn begin(&mut self) {
         self.id += 1;
-        self.last_exec = None;
         self.records.clear();
         self.first_micros = None;
-        self.top = None;
-        self.mark_at = i64::MAX;
-        self.loss_pending = false;
+    }
+
+    /// Ends the segment at a line that cannot be read: the next start begins one.
+    fn reset(&mut self) {
+        self.begin();
+        self.order = Order::default();
     }
 
     fn note_exec(&mut self, run: u64, seq: u64, start: &ProcessStart) {
-        match self.last_exec {
-            Some((r, s)) if r != run || seq <= s => {
-                self.reset();
-                self.top = start.who.pid_version;
-                self.mark_at = self.top.unwrap_or(i64::MAX);
-            }
-            None => {
-                self.top = start.who.pid_version;
-                self.mark_at = self.top.unwrap_or(i64::MAX);
-                self.loss_pending = false;
-            }
-            Some((_, prev_seq)) => {
-                let version = start.who.pid_version;
-                let before = start.who.instigator.pid_version;
-                let disorder = version.is_some_and(|v| {
-                    self.top.is_some_and(|t| v <= t) || before.is_some_and(|b| b >= v)
-                });
-                self.top = self.top.max(version);
-                if seq > prev_seq + 1 || self.loss_pending || disorder {
-                    self.mark_at = self.mark_at.max(self.top.unwrap_or(i64::MAX));
-                }
-                if version.is_none() {
-                    self.mark_at = i64::MAX;
-                }
-                self.loss_pending = false;
-            }
+        let (version, before) = (start.who.pid_version, start.who.instigator.pid_version);
+        if self.order.start(Some(run), seq, version, before) == Some(Why::Restart) {
+            self.begin();
         }
-        self.last_exec = Some((run, seq));
     }
 }
 
@@ -346,7 +301,7 @@ impl<'a> Pass<'a> {
                     version: start.who.pid_version,
                     instigator: start.who.instigator.clone(),
                     parent: start.who.parent.clone(),
-                    mark_at: self.seg.mark_at,
+                    mark_at: self.seg.order.mark.at,
                     start: self.history.then(|| Box::new(start.clone())),
                 });
             }
@@ -360,23 +315,16 @@ impl<'a> Pass<'a> {
                 version,
                 file: k as u32,
                 offset,
-                mark_at: self.seg.mark_at,
+                mark_at: self.seg.order.mark.at,
             });
         }
     }
 
-    fn line(&mut self, run: u64, k: usize, offset: u64, bytes: &[u8]) -> ControlFlow<GatherStop> {
+    /// A line of the log: a program start is read; any other line holding the key of one cannot
+    /// be read as one, so it ends the segment and leaves a target whose pid it names in doubt.
+    fn line(&mut self, run: u64, k: usize, offset: u64, bytes: &[u8]) {
         if !decode::keyed(bytes) {
-            if self.history && (self.log_first_micros.is_none() || self.seg.first_micros.is_none())
-            {
-                match decode::line(bytes) {
-                    Err(why) => return ControlFlow::Break(GatherStop::Schema(why)),
-                    Ok(Line::File { event: Some(e), .. }) => self.note_time(&e.timestamp),
-                    Ok(Line::Marker | Line::Unreadable) => self.seg.loss_pending = true,
-                    _ => {}
-                }
-            }
-            return ControlFlow::Continue(());
+            return;
         }
         match decode::line(bytes) {
             Ok(Line::Exec { seq, start, .. }) => {
@@ -386,7 +334,6 @@ impl<'a> Pass<'a> {
                 }
                 self.record_exec(run, k, offset, seq, &start);
             }
-            Err(why) if self.history => return ControlFlow::Break(GatherStop::Schema(why)),
             _ => {
                 for (i, n) in self.needles.iter().enumerate() {
                     if n.as_deref().is_some_and(|n| holds_number(bytes, n)) {
@@ -396,9 +343,9 @@ impl<'a> Pass<'a> {
                 self.seg.reset();
             }
         }
-        ControlFlow::Continue(())
     }
 
+    /// Reads `log[k]` from `from`, and returns where the next file of its run begins.
     fn file(
         &mut self,
         log: &[LogFile],
@@ -406,76 +353,45 @@ impl<'a> Pass<'a> {
         from: u64,
         deadline: Option<Instant>,
     ) -> Result<u64, GatherErr> {
-        if late(deadline) {
-            return Err(GatherErr::Time(self.log_first_micros));
-        }
         let run = log[k].key.run;
         let len = || Ok(log[k].handle()?.metadata()?.len());
         let ended = files::walk_file(log, k, from, None, len, |offset, line| {
-            match line {
-                Some(bytes) => self.line(run, k, offset, bytes)?,
-                None => self.seg.loss_pending |= self.history,
+            if let Some(bytes) = line {
+                self.line(run, k, offset, bytes);
             }
             match late(deadline) {
-                true => ControlFlow::Break(GatherStop::Time),
+                true => ControlFlow::Break(()),
                 false => ControlFlow::Continue(()),
             }
         })
         .map_err(|e| GatherErr::Failed(format!("{} in the event level's log: {e}", log[k].name)))?;
         match ended {
-            Ended::Stopped(GatherStop::Time) => Err(GatherErr::Time(self.log_first_micros)),
-            Ended::Stopped(GatherStop::Schema(why)) => Err(GatherErr::Failed(why)),
+            Ended::Stopped(()) => Err(GatherErr::Time(self.log_first_micros)),
             Ended::Joined {
                 joined: Joined::Line { tail, .. } | Joined::Long { tail, .. },
                 ..
             } => Ok(tail),
-            Ended::Joined {
-                joined: Joined::Waiting { .. },
-                next,
-                ..
-            } if next.over => {
-                self.seg.loss_pending |= self.history;
-                Ok(0)
-            }
-            Ended::Cut => {
-                self.seg.loss_pending |= self.history;
-                Ok(0)
-            }
             _ => Ok(0),
         }
     }
 }
 
 /// One pass over the start lines of the log, run 0 left out: gathers matching start lines for
-/// `queries` and the records of each target's segment before its first fit. When `removed` is
-/// `Some`, also tracks earliest event timestamps and deleted files for `locate`.
+/// `queries` and the records of each target's segment before its first fit. With `history`, also
+/// keeps each fit's start and the earliest times of the log and of the segment for `locate`.
 fn gather(
     log: &[LogFile],
     queries: &[Query<'_>],
     deadline: Option<Instant>,
-    removed: Option<&BTreeSet<(u64, u64)>>,
+    history: bool,
 ) -> Result<(Vec<Gathered>, Option<i64>), GatherErr> {
-    let mut pass = Pass::new(queries, removed.is_some());
+    let mut pass = Pass::new(queries, history);
     let mut from = 0u64;
     for k in 0..log.len() {
-        let run = log[k].key.run;
-        if run == 0 {
+        if log[k].key.run == 0 {
             from = 0;
             continue;
         }
-        if pass.seg.run != Some(run) {
-            pass.seg.reset();
-            pass.seg.run = Some(run);
-        } else if let (Some(rem), Some(prev_at)) = (removed, pass.seg.prev_file_at)
-            && prev_at < log[k].key.at
-            && rem
-                .range((run, prev_at.saturating_add(1))..(run, log[k].key.at))
-                .next()
-                .is_some()
-        {
-            pass.seg.loss_pending = true;
-        }
-        pass.seg.prev_file_at = Some(log[k].key.at);
         from = pass.file(log, k, from, deadline)?;
     }
     Ok((pass.gathered, pass.log_first_micros))
@@ -492,7 +408,7 @@ fn find(
         .iter()
         .map(|&(pid, started)| Query::PidStarted { pid, started })
         .collect();
-    let (gathered, _) = gather(log, &queries, deadline, None).map_err(|e| match e {
+    let (gathered, _) = gather(log, &queries, deadline, false).map_err(|e| match e {
         GatherErr::Time(_) => Cause::EventLogNotReadInTime,
         GatherErr::Failed(_) => Cause::EventLogUnreadable,
     })?;
@@ -540,22 +456,13 @@ fn first_image(pid: i64, mut g: Gathered) -> Result<(Fit, Vec<Record>, Option<i6
     Ok((g.fits.swap_remove(0), g.records, g.seg_first_micros))
 }
 
-/// Whether earlier images of `(pid, version)` cannot be ruled out when its predecessor is not in
-/// the segment. By macOS's single counter for forks and `exec`s (`parents.rs`), a missing
-/// same-pid instigator version above `mark_at` must be a fork, never a missed `exec`; one at or
-/// below `mark_at`, or a missing instigator identity, leaves earlier images not known.
-fn earlier_images_not_known(
-    pid: i64,
-    version: Option<i64>,
-    instigator: &Identity,
-    mark_at: i64,
-) -> bool {
-    let Some(ver) = version else {
-        return true;
-    };
-    match (instigator.pid, instigator.pid_version) {
-        (Some(ip), _) if ip != pid => false,
-        (Some(_), Some(before)) if before < ver => before <= mark_at,
+/// Whether earlier images of an image at `version` cannot be ruled out when the image it replaced
+/// is not in the segment. By macOS's single counter for forks and `exec`s (`Order`), a version
+/// of the replaced image above `mark_at` was drawn by a fork, never by a missed `exec`; one at
+/// or below `mark_at`, one not below `version`, or none, leaves earlier images not known.
+fn earlier_images_not_known(version: Option<i64>, instigator: &Identity, mark_at: i64) -> bool {
+    match (version, instigator.pid_version) {
+        (Some(ver), Some(before)) if before < ver => before <= mark_at,
         _ => true,
     }
 }
@@ -723,11 +630,10 @@ pub(crate) enum Locate {
 pub(crate) fn locate(
     system_root: &Path,
     log: &[LogFile],
-    removed: &BTreeSet<(u64, u64)>,
     query: Query<'_>,
     deadline: Option<Instant>,
 ) -> Locate {
-    let (mut gathered, log_first_micros) = match gather(log, &[query], deadline, Some(removed)) {
+    let (mut gathered, log_first_micros) = match gather(log, &[query], deadline, true) {
         Ok(res) => res,
         Err(GatherErr::Time(log_first_micros)) => {
             return Locate::NotFound {
@@ -802,12 +708,8 @@ fn resolve_located(
             (run, file, offset, seq, start, mark_at, g.records, seg_first)
         }
     };
-    let earlier_unknown = earlier_images_not_known(
-        start.pid,
-        start.who.pid_version,
-        &start.who.instigator,
-        mark_at,
-    );
+    let earlier_unknown =
+        earlier_images_not_known(start.who.pid_version, &start.who.instigator, mark_at);
     let ancestry = walk(
         system_root,
         log,
@@ -842,15 +744,13 @@ fn walk_back_instance(
 ) -> Result<(usize, u64, u64, ProcessStart, i64), LocateErr> {
     let (mut file, mut offset, mut seq, mut mark_at) = (hit.file, hit.offset, hit.seq, hit.mark_at);
     let mut start = *hit.start.expect("history mode keeps ProcessStart");
-    let mut known_started = start.who.started.as_deref().and_then(micros_of);
     loop {
         if late(deadline) {
             return Err(LocateErr::NotFound(Cause::EventLogNotReadInTime));
         }
-        // An instance names a pid version, and each earlier image is read again by its own.
-        let (before, at) = (&start.who.instigator, start.who.pid_version);
-        let earlier = match (before.pid, before.pid_version, at) {
-            (Some(p), Some(v), Some(at)) if p == start.pid && v < at => v,
+        // An image replaced by an `exec` drew a lower version (`Order`), so the walk ends.
+        let earlier = match (start.who.instigator.pid_version, start.who.pid_version) {
+            (Some(v), Some(at)) if v < at => v,
             _ => break,
         };
         let r = match named(records, start.pid, earlier) {
@@ -863,22 +763,13 @@ fn walk_back_instance(
                 "an earlier image of this process in the event log could not be read".into(),
             ));
         };
-        let s_started = s.who.started.as_deref().and_then(micros_of);
-        match (known_started, s_started) {
-            (Some(a), Some(b)) if a != b => {
-                return Err(LocateErr::NotFound(Cause::ProcessAmbiguous));
-            }
-            (None, Some(b)) => known_started = Some(b),
-            _ => {}
-        }
         (file, offset, seq, start, mark_at) = (r.file as usize, r.offset, s_seq, s, r.mark_at);
     }
-    let earlier_unknown = earlier_images_not_known(
-        start.pid,
-        start.who.pid_version,
-        &start.who.instigator,
-        mark_at,
-    );
+    // Start times that disagree between linked images are refused by `immunity history`'s
+    // reading of the tree, which meets every image after the first.
+    let known_started = start.who.started.as_deref().and_then(micros_of);
+    let earlier_unknown =
+        earlier_images_not_known(start.who.pid_version, &start.who.instigator, mark_at);
     for r in records
         .iter()
         .filter(|r| r.pid == start.pid && (r.file, r.offset) < (file as u32, offset))

@@ -676,13 +676,7 @@ fn locate_by_instance_walks_back_to_earliest_image_and_its_ancestors() {
     let (files, _) = files::list(&log.root.join(files::LOG)).unwrap();
     let run = files[0].key.run;
     let word = instance(Some(run), Some(400), Some(210)).unwrap();
-    let Locate::Found(located) = locate(
-        &log.root,
-        &files,
-        &BTreeSet::new(),
-        Query::Instance(&word),
-        None,
-    ) else {
+    let Locate::Found(located) = locate(&log.root, &files, Query::Instance(&word), None) else {
         panic!("expected Located");
     };
     assert_eq!(located.first_start.executable, "/opt/tools/bin/launcher");

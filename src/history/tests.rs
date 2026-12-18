@@ -264,6 +264,11 @@ fn three_generation_tree_with_file_events_has_no_gaps_and_excludes_outsiders() {
                 .time(T3)
                 .started(T3)
                 .line(),
+            // A later process with the pid of the process and another start is another one.
+            exec(6, 400, 600, "/usr/bin/false")
+                .time(T3)
+                .started(T3)
+                .line(),
         ],
     );
     let by_inst = read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap();
@@ -380,6 +385,21 @@ fn filter_marker_in_place_of_start_marks_lines_not_read_only() {
     let h = read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap();
     assert_eq!(as_json(&h)["gaps"], json!(["lines_not_read"]));
     assert_eq!(event_tags(&h), vec![("start", "/bin/sh".into())]);
+
+    // One marker stands for one line: a later jump is a loss.
+    let later = Log::new("marker-then-loss");
+    later.write_raw(
+        F1,
+        &format!(
+            "{}\n{}\n{{\"unreadable\":true}}\n{}\n{}\n",
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+            exec(4, 500, 300, "/bin/sh").by(400, 200).line(),
+            exec(6, 600, 301, "/bin/sh").by(400, 200).line(),
+        ),
+    );
+    let j = as_json(&read(&args_instance(&later.root, RUN1, 400, 200), NOW).unwrap());
+    assert_eq!(j["gaps"], json!(["program_starts_lost", "lines_not_read"]));
 }
 
 #[test]
@@ -615,7 +635,7 @@ fn file_event_sequence_fall_stops_joining_and_marks_collector_restarted() {
 }
 
 #[test]
-fn missing_predecessor_at_start_of_segment_marks_earlier_images_not_known() {
+fn earlier_images_are_not_known_only_where_a_missed_exec_could_hide_them() {
     let log = Log::new("earlier-images");
     log.write(
         F1,
@@ -626,6 +646,34 @@ fn missing_predecessor_at_start_of_segment_marks_earlier_images_not_known() {
     );
     let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
     assert_eq!(j["gaps"], json!(["earlier_images_not_known"]));
+
+    // A replaced image named above the process's own version is out of order: nothing is known.
+    let above = Log::new("earlier-images-above");
+    above.write(
+        F1,
+        &[exec(1, 400, 200, "/opt/tools/bin/node")
+            .before("/bin/zsh", 250)
+            .line()],
+    );
+    let j = as_json(&read(&args_instance(&above.root, RUN1, 400, 200), NOW).unwrap());
+    assert_eq!(j["gaps"], json!(["earlier_images_not_known"]));
+
+    // After a restart the versions before it prove nothing: a fork above what the new segment
+    // read is known to be one.
+    let restarted = Log::new("earlier-images-restarted");
+    restarted.write(
+        F1,
+        &[
+            exec(1, 300, 900, "/bin/zsh").line(),
+            exec(1, 300, 200, "/bin/zsh").line(),
+            exec(2, 400, 260, "/opt/tools/bin/node")
+                .before("/bin/zsh", 250)
+                .by(300, 200)
+                .line(),
+        ],
+    );
+    let j = as_json(&read(&args_instance(&restarted.root, RUN1, 400, 260), NOW).unwrap());
+    assert_eq!(j["gaps"], json!([]));
 }
 
 #[test]
@@ -645,6 +693,11 @@ fn removed_log_file_inside_read_span_marks_log_files_removed() {
     );
     let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
     assert_eq!(j["gaps"], json!(["log_files_removed"]));
+
+    // An empty file removed lost nothing.
+    log.write_raw(files::REMOVED, &format!("1791072050 {F2} 0 cap\n"));
+    let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
+    assert_eq!(j["gaps"], json!([]));
 }
 
 #[test]
@@ -781,9 +834,36 @@ fn time_limit_reached_in_second_pass_cuts_answer_with_time_limit() {
 #[test]
 fn no_event_log_returns_no_event_log() {
     let empty_dir = Scratch::new("history-no-log");
-    let j = as_json(&read(&args_pid(&empty_dir, 400, T1_MICROS), NOW).unwrap());
+    let h = read(&args_pid(&empty_dir, 400, T1_MICROS), NOW).unwrap();
+    assert_eq!((h.format, h.answered_at), (1, NOW));
+    let j = as_json(&h);
     assert_eq!(j["empty_reason"], "no_event_log");
     assert_eq!(j["gaps"], json!([]));
+
+    // Installed, with no log folder.
+    let log = Log::new("no-log-folder");
+    std::fs::remove_dir(log.root.join(files::LOG)).unwrap();
+    let j = as_json(&read(&args_pid(&log.root, 400, T1_MICROS), NOW).unwrap());
+    assert_eq!(j["empty_reason"], "no_event_log");
+
+    // A log folder that cannot be listed is a failed reading, never no log.
+    std::fs::write(log.root.join(files::LOG), "").unwrap();
+    assert!(read(&args_pid(&log.root, 400, T1_MICROS), NOW).is_err());
+}
+
+#[test]
+fn reading_past_the_time_limit_before_the_process_is_found_returns_not_read_in_time() {
+    let log = Log::new("locate-timeout");
+    log.write(F1, &[exec(1, 400, 200, "/opt/tools/bin/node").line()]);
+    let h = read_with(
+        &args_instance(&log.root, RUN1, 400, 200),
+        NOW,
+        100,
+        matches::BYTES,
+        Some(Duration::ZERO),
+    )
+    .unwrap();
+    assert_eq!(as_json(&h)["empty_reason"], "not_read_in_time");
 }
 
 #[test]
@@ -809,12 +889,145 @@ fn absent_process_returns_process_not_in_log() {
 }
 
 #[test]
-fn same_pid_and_started_across_runs_is_ambiguous() {
+fn one_process_is_never_joined_across_a_restart_of_the_collector() {
     let log = Log::new("ambiguous-runs");
     log.write(F1, &[exec(1, 400, 200, "/bin/sh").line()]);
     log.write(RUN2_F1, &[exec(1, 400, 200, "/bin/sh").line()]);
     let j = as_json(&read(&args_pid(&log.root, 400, T1_MICROS), NOW).unwrap());
     assert_eq!(j["empty_reason"], "process_ambiguous");
+
+    // A fall of the numbering inside one run is a restart too: the images are not linked.
+    let fall = Log::new("ambiguous-seq-fall");
+    fall.write(
+        F1,
+        &[
+            exec(1, 400, 200, "/bin/sh").line(),
+            exec(1, 400, 210, "/bin/zsh").before("/bin/sh", 200).line(),
+        ],
+    );
+    let j = as_json(&read(&args_pid(&fall.root, 400, T1_MICROS), NOW).unwrap());
+    assert_eq!(j["empty_reason"], "process_ambiguous");
+
+    // One instance on both sides of it names two processes.
+    let twice = Log::new("instance-twice");
+    twice.write(
+        F1,
+        &[
+            exec(1, 400, 200, "/bin/sh").line(),
+            exec(1, 400, 200, "/bin/sh").line(),
+        ],
+    );
+    let j = as_json(&read(&args_instance(&twice.root, RUN1, 400, 200), NOW).unwrap());
+    assert_eq!(j["empty_reason"], "process_ambiguous");
+}
+
+#[test]
+fn an_instance_walks_back_only_to_images_of_lower_pid_versions() {
+    // The image replaced names version 210, which an earlier start of the pid has: not linked.
+    let higher = Log::new("walk-back-higher");
+    higher.write(
+        F1,
+        &[
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 210, "/opt/tools/bin/other")
+                .by(300, 100)
+                .started(T0)
+                .line(),
+            exec(3, 400, 200, "/opt/tools/bin/node")
+                .before("/opt/tools/bin/other", 210)
+                .by(300, 100)
+                .line(),
+        ],
+    );
+    let j = as_json(&read(&args_instance(&higher.root, RUN1, 400, 200), NOW).unwrap());
+    assert_eq!(
+        j["process"][0]["process"]["executable_text"],
+        "/opt/tools/bin/node"
+    );
+
+    // An image that names itself as the one it replaced ends the walk back.
+    let itself = Log::new("walk-back-itself");
+    itself.write(
+        F1,
+        &[
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node")
+                .before("/bin/zsh", 200)
+                .by(300, 100)
+                .line(),
+            exec(3, 400, 210, "/opt/tools/bin/worker")
+                .before("/opt/tools/bin/node", 200)
+                .by(300, 100)
+                .line(),
+        ],
+    );
+    let h = read_with(
+        &args_instance(&itself.root, RUN1, 400, 210),
+        NOW,
+        100,
+        matches::BYTES,
+        Some(Duration::from_secs(2)),
+    )
+    .unwrap();
+    assert_eq!(
+        as_json(&h)["process"][0]["process"]["executable_text"],
+        "/opt/tools/bin/node"
+    );
+}
+
+#[test]
+fn the_byte_limit_counts_each_listed_line_with_its_newline() {
+    let start = exec(3, 500, 300, "/bin/sh").by(400, 200).line();
+    let file = file_create(1, 400, Some(200), "/opt/tools/bin/node", "/Users/example/a");
+    let image = exec(4, 400, 210, "/opt/tools/bin/worker")
+        .before("/opt/tools/bin/node", 200)
+        .by(300, 100)
+        .line();
+    let image_first = exec(3, 400, 210, "/opt/tools/bin/worker")
+        .before("/opt/tools/bin/node", 200)
+        .by(300, 100)
+        .line();
+    let start_after = exec(4, 500, 300, "/bin/sh").by(400, 210).line();
+    let file_after = file_create(
+        1,
+        400,
+        Some(210),
+        "/opt/tools/bin/worker",
+        "/Users/example/a",
+    );
+    // Two lines listed fill the limit exactly; the third is where the answer stops.
+    let cases = [
+        ("bytes-start", [&start, &file, &image], (2, 1)),
+        ("bytes-file", [&file, &start, &image], (2, 1)),
+        (
+            "bytes-image",
+            [&image_first, &start_after, &file_after],
+            (1, 2),
+        ),
+    ];
+    for (tag, [one, two, three], listed) in cases {
+        let log = Log::new(tag);
+        log.write(
+            F1,
+            &[
+                exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+                exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+                one.clone(),
+                two.clone(),
+                three.clone(),
+            ],
+        );
+        let h = read_with(
+            &args_instance(&log.root, RUN1, 400, 200),
+            NOW,
+            100,
+            one.len() + 1 + two.len() + 1,
+            None,
+        )
+        .unwrap();
+        assert_eq!((h.events.len(), h.process.len()), listed, "{tag}");
+        assert_eq!(as_json(&h)["cut"], "limit", "{tag}");
+    }
 }
 
 #[test]

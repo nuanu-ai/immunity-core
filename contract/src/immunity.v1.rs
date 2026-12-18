@@ -7145,7 +7145,7 @@ impl HistoryCut {
 pub enum HistoryEmpty {
     #[serde(rename = "unspecified")]
     Unspecified = 0,
-    /// The event level is not installed, or is paused with no log on disk.
+    /// The event level is not installed, or its log folder is not there.
     #[serde(rename = "no_event_log")]
     NoEventLog = 1,
     /// The event log begins after the start time given with `--started`, and no start of the

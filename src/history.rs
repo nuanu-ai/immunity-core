@@ -8,11 +8,11 @@
 //! 2. Pass 1 reads program starts only to the end of the segment and settles tree membership:
 //!    every image of the process, every start whose parent by exact `(pid, pid_version)` is in the
 //!    tree, every `exec` in place of a member, and for each member joined by its parent the image
-//!    its start names as instigator. A start that does not join when it is read is kept and
-//!    looked at again once its parent or its instigator joins, so the tree is the same whatever
-//!    the order of the lines.
+//!    its start names as instigator. The starts are kept and joined once all are read, so the
+//!    tree is the same whatever the order of the lines.
 //! 3. Pass 2 reads every line from that image to where Pass 1 ended and lists descendant starts
-//!    and in-tree file events in log order, recording `gaps` over what Pass 2 read.
+//!    and in-tree file events in log order, recording `gaps` over what Pass 2 read. It also says
+//!    whether one process is established, in the order of the log.
 
 use crate::ancestors::{self, Cause, Locate, Query};
 use crate::contract::{v1, value_of};
@@ -65,22 +65,20 @@ pub fn parse(
     let (mut instance, mut pid, mut started, mut root) = (None, None, None, None);
     options.read(it, |arg, it| {
         match arg.as_str() {
-            "--instance" => {
-                let w = Some(answer::value(it, &arg)?).filter(|w| {
-                    w.len() == 33
-                        && w.starts_with('p')
-                        && w[1..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                });
-                once(&mut instance, w.ok_or("--instance takes a Process.instance word (p and 32 lowercase hexadecimal digits), as immunity matches prints")?, "--instance")?;
-            }
+            // A word that is no instance, or a pid no start has, is not in the log.
+            "--instance" => once(&mut instance, answer::value(it, &arg)?, "--instance")?,
             "--pid" => {
-                let n = answer::value(it, &arg)?.parse::<i32>().ok().filter(|n| *n > 0);
-                once(&mut pid, n.ok_or("--pid takes a positive whole number")?, "--pid")?;
+                let n = answer::value(it, &arg)?.parse::<i32>();
+                once(
+                    &mut pid,
+                    n.map_err(|_| "--pid takes a whole number")?,
+                    "--pid",
+                )?;
             }
             "--started" => {
-                let us = answer::value(it, &arg)?
-                    .parse::<i64>()
-                    .map_err(|_| "--started takes a whole number of microseconds since the epoch")?;
+                let us = answer::value(it, &arg)?.parse::<i64>().map_err(
+                    |_| "--started takes a whole number of microseconds since the epoch",
+                )?;
                 once(&mut started, us, "--started")?;
             }
             "--system-root" => root = Some(answer::value(it, &arg)?.into()),
@@ -112,24 +110,17 @@ type Snapshot = (Vec<LogFile>, BTreeSet<(u64, u64)>, bool);
 /// Opens a snapshot of the event log, deletion notes, and collector config under `root`. The
 /// deadline is checked from the first read of the log on, as `ancestors` does.
 fn open_log(root: &Path) -> Result<Result<Snapshot, Empty>, String> {
-    let (paused, collects_files) = match files::presence(root) {
+    let collects_files = match files::presence(root) {
         Ok(Presence::Removed) => return Ok(Err(Empty::NoEventLog)),
-        Ok(Presence::Paused) => (true, false),
-        Ok(Presence::Installed(d)) => {
-            (false, files::collects(root, &d).0.iter().all(Result::is_ok))
-        }
+        // A paused collector's log is kept and read; what it collected cannot be checked.
+        Ok(Presence::Paused) => false,
+        Ok(Presence::Installed(d)) => files::collects(root, &d).0.iter().all(Result::is_ok),
         Err((why, _)) => return Err(why),
     };
     let dir = root.join(files::LOG);
     let files = match files::list(&dir) {
-        Ok((files, _)) if paused && files.is_empty() => return Ok(Err(Empty::NoEventLog)),
         Ok((files, _)) => files,
-        Err(e)
-            if (paused && e.kind() == std::io::ErrorKind::NotFound)
-                || matches!(files::presence(root), Ok(Presence::Removed)) =>
-        {
-            return Ok(Err(Empty::NoEventLog));
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Err(Empty::NoEventLog)),
         Err(e) => return Err(format!("the event level's log: {e}")),
     };
     let notes = files::notes(&dir)
@@ -187,13 +178,7 @@ fn read_deadlines(
             started: *started,
         },
     };
-    let located = match ancestors::locate(
-        &args.system_root,
-        &files,
-        &removed,
-        query,
-        setup_deadline,
-    ) {
+    let located = match ancestors::locate(&args.system_root, &files, query, setup_deadline) {
         Locate::Failed(why) => return Err(why),
         Locate::NotFound {
             cause,
@@ -235,8 +220,8 @@ fn read_deadlines(
     let mut tree = Tree::new(located.first_start.pid, started, first_ver);
     let start_at = (located.file, located.offset);
     let mut pass1_seq = located.seq;
-    // The starts that did not join when they were read, looked at again by `Tree::settle`.
-    let mut rest = Vec::new();
+    // The program starts of the extent, joined by `Tree::settle` once all are read.
+    let mut starts = Vec::new();
     let pass1 = walk_segment(&files, run, start_at, None, setup_deadline, |line| {
         let Some(bytes) = line.filter(|b| decode::keyed(b)) else {
             return Continue(());
@@ -248,31 +233,15 @@ fn read_deadlines(
                     return Break(Stop::Restart);
                 }
                 pass1_seq = seq;
-                let start = Start::of(&start);
-                match tree.classify_exec(&start) {
-                    ExecClass::Ambiguous => Break(Stop::Ambiguous),
-                    class @ (ExecClass::TargetImage | ExecClass::Descendant(_)) => {
-                        tree.join_exec(&start, class);
-                        Continue(())
-                    }
-                    _ => {
-                        rest.push(start);
-                        Continue(())
-                    }
-                }
+                starts.push(Start::of(&start));
+                Continue(())
             }
             Ok(_) => Continue(()),
         }
     })?;
-    let (mut pass1_stop, pass1_upper, extent) = pass1;
-    if !matches!(
-        pass1_stop,
-        Some(Stop::Schema(_) | Stop::Ambiguous | Stop::Time)
-    ) && tree.settle(&rest).is_break()
-    {
-        pass1_stop = Some(Stop::Ambiguous);
-    }
-    drop(rest);
+    let (pass1_stop, pass1_upper, extent) = pass1;
+    tree.settle(&starts);
+    drop(starts);
     #[cfg(test)]
     if let Some(grow) = BETWEEN_PASSES.with(|b| b.borrow_mut().take()) {
         grow();
@@ -294,19 +263,17 @@ fn read_deadlines(
     };
     // Pass 2 reads what Pass 1 read and no more: a line written since is left to a later answer.
     // Where it reaches Pass 1's end with no stop of its own, Pass 1's stop is the answer's.
-    let (stop_reason, upper) = match pass1_stop {
-        Some(stop @ (Stop::Schema(_) | Stop::Ambiguous | Stop::Time)) => (Some(stop), first_at),
-        _ => match walk_segment(
-            &files,
-            run,
-            start_at,
-            Some(extent),
-            pass2_deadline,
-            |line| pass2.step(line),
-        )? {
-            (None, ..) => (pass1_stop, pass1_upper),
-            (stop, upper, _) => (stop, upper),
-        },
+    let walked = walk_segment(
+        &files,
+        run,
+        start_at,
+        Some(extent),
+        pass2_deadline,
+        |line| pass2.step(line),
+    )?;
+    let (stop_reason, upper) = match walked {
+        (None, ..) => (pass1_stop, pass1_upper),
+        (stop, upper, _) => (stop, upper),
     };
     let cut = match stop_reason {
         Some(Stop::Schema(why)) => return Err(why),
@@ -622,28 +589,26 @@ impl Tree {
         self.member_pids.insert(pid);
     }
 
-    /// Joins every start of `rest` that the members now let join, until nothing changes. A start
-    /// joins by its parent or by the image it replaced, so it is looked at again only when one of
-    /// those joins.
-    fn settle(&mut self, rest: &[Start]) -> ControlFlow<()> {
+    /// Joins every start of `starts` that the members let join, until nothing changes, whatever
+    /// the order of the lines. A start joins by its parent or by the image it replaced, so it is
+    /// looked at when one of those joins. Whether one process is established is Pass 2's to say,
+    /// in the order of the log.
+    fn settle(&mut self, starts: &[Start]) {
         let mut waiting: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-        for (i, s) in rest.iter().enumerate() {
+        for (i, s) in starts.iter().enumerate() {
             for k in [s.parent, s.instigator].into_iter().flatten() {
                 waiting.entry(k).or_default().push(i);
             }
         }
         while let Some(member) = self.added.pop() {
             for i in waiting.remove(&member).unwrap_or_default() {
-                match self.classify_exec(&rest[i]) {
-                    ExecClass::Ambiguous => return Break(()),
-                    class @ (ExecClass::TargetImage | ExecClass::Descendant(_)) => {
-                        self.join_exec(&rest[i], class);
-                    }
-                    _ => {}
+                if let class @ (ExecClass::TargetImage | ExecClass::Descendant(_)) =
+                    self.classify_exec(&starts[i])
+                {
+                    self.join_exec(&starts[i], class);
                 }
             }
         }
-        Continue(())
     }
 
     fn classify_exec(&self, start: &Start) -> ExecClass {
@@ -651,29 +616,17 @@ impl Tree {
             let linked = start.instigator == Some((self.target_pid, self.latest_target_version));
             match (linked, self.target_started.zip(start.started)) {
                 (true, Some((a, b))) if a != b => return ExecClass::Ambiguous,
-                (true, _) => {
-                    return match start.version {
-                        Some(v) if v <= self.latest_target_version => ExecClass::NotKnown,
-                        _ => ExecClass::TargetImage,
-                    };
-                }
+                (true, _) => return ExecClass::TargetImage,
                 (false, Some((a, b))) if a == b => return ExecClass::Ambiguous,
                 (false, _) => {}
             }
         }
         let by_parent = start.parent.map(|k| self.members.contains(&k));
-        let by_exec = if !self.member_pids.contains(&start.pid) {
-            Some(false)
-        } else {
-            start.instigator.and_then(|(ip, iv)| {
-                if ip == start.pid && self.members.contains(&(ip, iv)) {
-                    start
-                        .version
-                        .map_or(Some(true), |v| (v > iv).then_some(true))
-                } else {
-                    Some(false)
-                }
-            })
+        // An `exec` in place of a member: the image it replaced is one.
+        let by_exec = match start.instigator {
+            _ if !self.member_pids.contains(&start.pid) => Some(false),
+            Some(k) => Some(self.members.contains(&k)),
+            None => None,
         };
         match (by_parent, by_exec) {
             (Some(true), _) => ExecClass::Descendant(true),
@@ -699,7 +652,6 @@ impl Tree {
                 if by_parent
                     && let Some((ip, iv)) = start.instigator
                     && ip == start.pid
-                    && start.version.is_none_or(|v| iv < v)
                 {
                     self.add_member(ip, iv);
                 }

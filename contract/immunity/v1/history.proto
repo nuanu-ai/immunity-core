@@ -136,7 +136,7 @@ enum HistoryCut {
 // the reader cannot judge. Since 1.66.0.
 enum HistoryEmpty {
   HISTORY_EMPTY_UNSPECIFIED = 0;
-  // The event level is not installed, or is paused with no log on disk.
+  // The event level is not installed, or its log folder is not there.
   HISTORY_EMPTY_NO_EVENT_LOG = 1;
   // The event log begins after the start time given with `--started`, and no start of the
   // process is in the log.
