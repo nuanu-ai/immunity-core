@@ -2391,6 +2391,18 @@ struct Run {
 /// stand-in sensor is waited for by the pid the stand-in for launchctl keeps
 /// (`SENSORS_STARTED`), however soon the run ended.
 fn collect_run(dir: &Dir, top: &Path, name: &str, lines: &[String], over: bool) -> Run {
+    collect_run_with(dir, top, name, lines, over, &[])
+}
+
+/// `collect_run`, with `env` added to the script's environment for the stand-ins.
+fn collect_run_with(
+    dir: &Dir,
+    top: &Path,
+    name: &str,
+    lines: &[String],
+    over: bool,
+    env: &[(&str, &str)],
+) -> Run {
     use std::os::unix::fs::PermissionsExt;
     let (lib, log) = collector_at(top, CAP);
     let args = lib.join("filter-args");
@@ -2424,6 +2436,7 @@ fn collect_run(dir: &Dir, top: &Path, name: &str, lines: &[String], over: bool) 
         .env_clear()
         .env("PATH", "/nonexistent")
         .env("EMIT", &emit)
+        .envs(env.iter().copied())
         .arg(installed(&lib, "collect.sh"))
         .arg(&lib)
         .arg(&fifo)
@@ -2486,6 +2499,30 @@ fn the_filter_measures_the_pid_launchd_names_and_a_sensor_over_the_bound_ends_th
     assert_eq!(run.out.status.code(), Some(0));
     assert_eq!(String::from_utf8(run.out.stderr).unwrap(), "");
     assert_eq!(run.calls, format!("{KICKSTART}\n{KILL}\n"));
+}
+
+#[test]
+fn the_collector_as_shipped_lets_eslogger_hold_1_gib() {
+    // The number a Mac short of memory pays for: collect.sh as it ships gives the filter a bound
+    // of 1024 MiB on the process launchd names, and under it every line is written.
+    let dir = Dir::new("shipped-bound");
+    let sent: Vec<String> = (1..=120)
+        .map(|n| full(n, &["git", "status", "--short"], token(402)).to_string())
+        .collect();
+    let run = collect_run_with(
+        &dir,
+        &dir.0.join("collector"),
+        "events.fifo",
+        &sent,
+        false,
+        &[("KEEP_HELD", "1")],
+    );
+    assert_eq!(
+        run.filter_args,
+        format!("--sensor {} --bound 1024\n", run.sensor)
+    );
+    assert_eq!(run.written.lines().count(), 120);
+    assert_eq!(run.out.status.code(), Some(0));
 }
 
 #[test]
@@ -2581,10 +2618,8 @@ fn the_reader_counts_a_run_the_filter_ended_as_one_loss_of_unknown_size_for_prog
     }
 }
 
-/// What `Holder` holds, in MiB, and a bound for the filter, in MiB, that it is over half of and
-/// under: perl's own memory comes on top, a few MiB.
+/// What `Holder` holds, in MiB; perl's own memory comes on top.
 const HOLDER_MIB: u64 = 32;
-const OVER_HALF: &str = "48";
 
 /// A process that holds `HOLDER_MIB` MiB for the filter to measure as its sensor: Apple's perl
 /// with as many texts of 1 MiB, waiting on its input until it is killed when this is dropped.
@@ -2612,6 +2647,27 @@ impl Holder {
     }
 }
 
+impl Holder {
+    /// A bound for the filter, in MiB, that this process is over half of and under: half as
+    /// much again as its footprint now, read as the filter reads it.
+    fn bound_it_is_over_half_of(&self) -> String {
+        let mut info = std::mem::MaybeUninit::<libc::rusage_info_v0>::zeroed();
+        // SAFETY: the buffer is one rusage_info_v0, which is what RUSAGE_INFO_V0 writes, and it
+        // is read only after the call succeeded.
+        let held = unsafe {
+            let read = libc::proc_pid_rusage(
+                self.0.id() as libc::pid_t,
+                libc::RUSAGE_INFO_V0,
+                info.as_mut_ptr().cast(),
+            );
+            assert_eq!(read, 0);
+            info.assume_init().ri_phys_footprint
+        };
+        assert!(held >= HOLDER_MIB << 20, "{held}");
+        (held * 3 / 2).div_ceil(1 << 20).to_string()
+    }
+}
+
 impl Drop for Holder {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -2630,9 +2686,10 @@ fn let_go(dir: &Dir, tag: &str, lines: &[String]) -> (Option<i32>, String, Vec<S
     )
     .unwrap();
     let holder = Holder::start();
+    let bound = holder.bound_it_is_over_half_of();
     let out = Command::new(FILTER)
         .env_clear()
-        .args(["--sensor", &holder.0.id().to_string(), "--bound", OVER_HALF])
+        .args(["--sensor", &holder.0.id().to_string(), "--bound", &bound])
         .stdin(std::fs::File::open(&from).unwrap())
         .output()
         .unwrap();

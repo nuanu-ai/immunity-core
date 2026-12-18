@@ -1677,25 +1677,21 @@ fn sensor_under_load() {
     let last_written: Vec<u64> = logged.iter().map(|r| r.last).collect();
     let written = tally.lines;
     // Each run that ended, ended as the filter ends it past its bound: collect.sh exits with
-    // rotatelogs's 0 and nothing said, and the last line it wrote was more than half the bound's
-    // seconds behind the clock when written. The filter measures this whole process, where the
-    // sensor's lines wait beside the test's own memory, so a run may end with less than the
-    // bound in lines held; half leaves the test's own memory room. The last run is ended by the
-    // stand, with status 0 and nothing said.
+    // rotatelogs's 0 and nothing said, and the log holds that run and the one after it. How far
+    // behind the last line of such a run was written is a figure and not a promise: the bound
+    // is on memory, and the filter measures this whole process, where the sensor's lines wait
+    // beside the test's own memory. The last run is ended by the stand, with status 0 and
+    // nothing said.
     let own_end = |(code, said): &sensor::RunEnd| *code == Some(0) && said.is_empty();
     let ended_delays_ms: Vec<Option<i64>> = logged
         .iter()
         .take(ends.len())
         .map(|r| r.last_delay_micros().map(|us| us / 1_000))
         .collect();
-    let ended_late = logged.len() == ends.len() + 1
-        && logged.iter().take(ends.len()).all(|r| {
-            r.last_delay_micros()
-                .is_some_and(|us| us > (behind as i64) * 1_000_000 / 2)
-        });
+    let ended_logged = logged.len() == ends.len() + 1;
     let whole = sensor_end.write_error.is_none()
         && ends.iter().all(own_end)
-        && ended_late
+        && ended_logged
         && last_end
             .as_ref()
             .is_some_and(|(code, said)| *code == Some(0) && said.is_empty());
@@ -1757,8 +1753,8 @@ fn sensor_under_load() {
          at {} lines a second of {line_bytes} bytes), the log's delay reached {} ms against \
          {bound_ms} ms, and relief was {relief_words}; the filter had {:.1} % of a processor under \
          load; \
-         collect.sh was started again {restarts} times (last-line delays {ended_delays_ms:?} ms \
-         against > {} ms); lines made {made}: written {written}, past the last line a run that \
+         collect.sh was started again {restarts} times (last-line delays {ended_delays_ms:?} ms); \
+         lines made {made}: written {written}, past the last line a run that \
          ended wrote {covered_by_restarts} (of them dropped by the sensor at a restart \
          {dropped_at_restarts}), held by the sensor when the stand stopped {}, made while no \
          sensor ran {unseen}; the reader read {} starts ({} lost) and counted {} / {} losses of \
@@ -1767,7 +1763,6 @@ fn sensor_under_load() {
         p.rate,
         delay_peak.map_or_else(none, |d| d.to_string()),
         phase("load").map_or(0.0, |ph| ph.filter_share() * 100.0),
-        behind * 1000 / 2,
         sensor_end.lines_dropped,
         reader_starts.map_or_else(none, |n| n.to_string()),
         reader_lost.map_or_else(none, |n| n.to_string()),
@@ -1779,7 +1774,7 @@ fn sensor_under_load() {
     let accounts = json!({
         "restarts": restarts,
         "ended_run_last_delay_ms": ended_delays_ms,
-        "ended_late": ended_late,
+        "ended_logged": ended_logged,
         "lines_made": made,
         "lines_written": written,
         "lines_past_last_written_of_ended_runs": covered_by_restarts,
@@ -1849,7 +1844,7 @@ fn sensor_under_load() {
     assert!(
         whole,
         "a run of collect.sh ended otherwise than by the filter's bound, or the sensor's lines \
-         were refused: {:?}; ends: {ends:?}; ended_late: {ended_late} ({ended_delays_ms:?} ms); \
+         were refused: {:?}; ends: {ends:?}; ended_logged: {ended_logged} ({ended_delays_ms:?} ms); \
          last: {last_end:?}",
         sensor_end.write_error
     );

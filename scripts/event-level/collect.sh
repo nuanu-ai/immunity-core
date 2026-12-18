@@ -99,16 +99,21 @@ SEGMENT_MIB=128
 # virtual machine with 8 GB had eslogger hold about half of that; the bound of 30 seconds behind
 # the clock that this replaced let eslogger reach 888 MB there before it acted.
 HELD_MIB=1024
-# Whether the sensor's job runs, by the lines `state = running` and `pid = <digits>` in what
-# `launchctl print` says of it, as install and uninstall ask launchctl print about a job; the
-# pid is left in `pid` for the filter, and empty when the job does not run. That is launchd's own
-# text: when it cannot be read, or reads otherwise, or names no pid, the job counts as not
-# running, and after TRIES the filter fails with 66 and says so, never quietly.
+# Whether the sensor's job runs, by the line `state = running` in what `launchctl print` says
+# of it, as install and uninstall ask launchctl print about a job. The pid of its line
+# `pid = <digits>` is left in `pid`, empty when there is none. That is launchd's own text: when
+# it cannot be read, or reads otherwise, the job counts as not running.
 running() {
     pid=$(/bin/launchctl print "system/$SENSOR" 2>/dev/null | /usr/bin/awk '
         /^[[:space:]]*state = running$/ { up = 1 }
         /^[[:space:]]*pid = [0-9]+$/ && pid == "" { pid = $3 }
-        END { if (up && pid != "") print pid; else exit 1 }')
+        END { if (!up) exit 1; print pid }')
+}
+# Whether the sensor's job runs and launchd names its pid, which the filter needs to bound what
+# it holds. A job that never gets there fails the filter with 66 after TRIES, said, never quietly.
+# A stop asks `running` alone: a job that runs is waited for and stopped whatever launchd names.
+ready() {
+    running && [ -n "$pid" ]
 }
 # Every end of this script asks launchd to stop the sensor's job with SIGTERM, then checks
 # whether the job still runs at once and once a second for up to GRACE seconds, stopping as soon
@@ -167,7 +172,7 @@ exec 3<>"$fifo" || {
     exit 66
 }
 tried=0
-while ! running; do
+while ! ready; do
     if [ "$tried" -ge "$TRIES" ]; then
         line=$(
             echo "collect.sh: eslogger's job system/$SENSOR did not start after $TRIES tries; launchctl kickstart last returned $code: $(printf '%s' "$said" | /usr/bin/tr '\n' ' '); the next start of the filter tries again; if this goes on, install the event level again"
@@ -192,7 +197,7 @@ while ! running; do
     # first look after a start comes at once and reading begins as soon as the job runs. The
     # wait comes before the next look, never between a look and a start: an eslogger that came
     # up in that second would record the start.
-    running || /bin/sleep 1
+    ready || /bin/sleep 1
 done
 # A reading end alone, opened while the first end still makes the open return at once; then
 # the first end is closed, so that eslogger's end is the pipe's. The pipeline runs in the
