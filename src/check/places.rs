@@ -179,13 +179,6 @@ fn read_watched(
         let names = names.as_ref().map(|[a, b]| [a.as_path(), b.as_path()]);
         let given = names.as_ref().map_or(&[][..], |names| names.as_slice());
         let folder = git.folder(&c.path, &args.home, &homes, given);
-        // A checkout with no `.git`, as a watcher meets one removed since the walk found it, is
-        // not read: its hooks folder is not there to be read in full, and a checkout made at
-        // the same path later, a worktree whose hooks are kept elsewhere, would be judged as
-        // if hooks had been read there. What was known of it is kept until a walk.
-        if let git_hooks::Folder::NoGit = folder {
-            continue;
-        }
         let (look, elsewhere) = match watched::look_checkout(c, &args.home, homes, folder, given) {
             watched::Hooks::GitFile => elsewhere(Cause::NoReader, watched::GIT_FILE.to_string()),
             watched::Hooks::Looked(look) => (*look, None),
@@ -577,9 +570,30 @@ fn read_watched(
         // checkout: found by the rule of its kind, with why. What was known of it is kept, so
         // reading it again later brings what changed meanwhile as changes. Hooks no longer
         // where they were are lost sight of when they were read there before; a new worktree's
-        // hooks were never here.
+        // hooks were never here. A hooks folder read and found empty or absent, as a watcher
+        // finds a worktree removed since the walk, holds no hook to lose sight of: only one
+        // whose hook the store still holds does.
+        let holds_hook = |hooks: &Unit| -> rusqlite::Result<bool> {
+            let prefix = format!("file:{machine}/");
+            let mut stmt = tx.prepare(
+                "SELECT subject FROM assertion WHERE layer = 'live' AND reader = ?1
+                   AND scope = ?2 AND kind = ?3 AND predicate = 'watched_as'",
+            )?;
+            let rows = stmt
+                .query_map(rusqlite::params![watched::READER, p.scope, p.kind], |r| {
+                    r.get::<_, String>(0)
+                })?;
+            for subject in rows {
+                let subject = subject?;
+                let unit = subject.strip_prefix(&prefix).unwrap_or_default();
+                if crate::unit::under(unit, &hooks.path) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
         let unread_now: Vec<(Unit, String)> = match (&p.elsewhere, &hooks) {
-            (Some(why), Some(unit)) if judge.read_before(&unit.path)? => {
+            (Some(why), Some(unit)) if judge.read_before(&unit.path)? && holds_hook(unit)? => {
                 vec![(unit.clone(), why.clone())]
             }
             (Some(_), _) => Vec::new(),
