@@ -1826,15 +1826,88 @@ mod tests {
         mac.pass("run-1", 10);
         let counts = |w: &crate::contract::v1::WatchedPlaces| {
             let kind = (w.kinds.iter()).find(|k| k.kind == watched::SUDO).unwrap();
-            (w.content_not_read, kind.attributes_only)
+            let noted = kind.attributes_only_note.is_some();
+            (w.content_not_read, kind.attributes_only, noted)
         };
-        assert_eq!(counts(&mac.watched(10)), (1, 1));
+        assert_eq!(counts(&mac.watched(10)), (1, 1, true));
+        // Among the status's problems the reading by attributes is a content not given, and a
+        // full reading of a kind with nothing there, which also has a note, read nothing.
+        mac.kind = watched::AUTH_KIND;
+        mac.pass("run-1b", 15);
+        let st = status::state(&mac.conn, &mac.dir, &mac.sys, 15).unwrap();
+        let class_of = |kind: &str| {
+            (st.problems.groups.iter())
+                .find(|g| g.reader == watched::READER && g.kind == kind)
+                .map(|g| (g.class, g.reason.clone()))
+        };
+        let content = class_of(watched::CONTENT);
+        assert_eq!(
+            content,
+            Some(("not_given", Some(watched::ATTRIBUTES_ONLY.into())))
+        );
+        assert_eq!(class_of(watched::AUTH_KIND).unwrap().0, "read_nothing");
+        mac.kind = watched::SUDO_KIND;
         // Read by the account it belongs to, the closed file fails: still not read, and no
         // longer read by its attributes, though the fact that reading left stays.
         mac.owner = true;
         mac.pass("run-2", 20);
         assert!(mac.content("/etc/sudoers").is_some());
-        assert_eq!(counts(&mac.watched(20)), (1, 0));
+        assert_eq!(counts(&mac.watched(20)), (1, 0, false));
+    }
+
+    #[test]
+    fn a_finding_about_an_entry_last_seen_as_a_dangling_link_claims_neither_content_nor_attributes()
+    {
+        // What its last observation saw was neither the content, nor its presence alone, nor its
+        // attributes: the finding leaves each unsaid.
+        let mut mac = Closed::new("places-dangling", watched::AUTOSTART_KIND);
+        mac.owner = true;
+        let daemons = mac.sys.join("Library/LaunchDaemons");
+        std::fs::create_dir_all(&daemons).unwrap();
+        let plist = daemons.join("org.example.helper.plist");
+        std::fs::write(&plist, "<plist/>\n").unwrap();
+        mac.pass("run-1", 10);
+        std::fs::remove_file(&plist).unwrap();
+        std::os::unix::fs::symlink(mac.sys.join("Library/Missing.plist"), &plist).unwrap();
+        assert_eq!(mac.pass("run-2", 20), 1);
+        let path = "/Library/LaunchDaemons/org.example.helper.plist";
+        assert_eq!(mac.content(path).as_deref(), Some("dangling link"));
+        let id = (findings::all(&mac.conn, 1000).unwrap().into_iter())
+            .next()
+            .unwrap()
+            .id;
+        let one = crate::finding_answer::one(&mac.conn, &id, &[], false, 20)
+            .unwrap()
+            .unwrap();
+        let Some(Body::PlaceChanged(p)) = one.evidence.and_then(|e| e.body) else {
+            panic!("place changed");
+        };
+        assert_eq!((p.presence_only, p.attributes_only), (None, None));
+    }
+
+    #[test]
+    fn a_change_of_mode_alone_of_a_file_still_closed_is_a_change_of_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut mac = Closed::new("places-closed-mode", watched::SUDO_KIND);
+        let policy = mac.sys.join("etc/sudoers");
+        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+        closed_file(&policy, "root ALL = (ALL) ALL\n");
+        assert_eq!(mac.pass("run-1", 10), 0);
+        // Its group may now read it; its owner, and so this account, still may not.
+        std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o040)).unwrap();
+        assert_eq!(mac.pass("run-2", 20), 1);
+        // The row of the store holds the permission bits as they are now, and nothing else.
+        let read = mac.content("/etc/sudoers").unwrap();
+        assert!(read.starts_with(watched::ATTRIBUTES), "{read}");
+        assert!(read.contains(", mode 0040, "), "{read}");
+        let about = "file:machine:mac//etc/sudoers".to_string();
+        let changed = (
+            "watched.sudo-policy".into(),
+            about,
+            Some("changed".into()),
+            "run-2".into(),
+        );
+        assert_eq!(mac.findings(), vec![changed]);
     }
 
     #[test]
