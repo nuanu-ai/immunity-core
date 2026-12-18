@@ -309,6 +309,90 @@ pub(crate) fn join_line(
     }
 }
 
+/// How a walk over the lines of a log file ended (`walk_file`).
+pub(crate) enum Ended<'a, B> {
+    /// Its whole lines end at this place. What follows, if anything, is a line still being
+    /// written: the file is not over, or the walk had a bound.
+    End(u64),
+    /// At the bound: its whole lines before it end at this place.
+    Bound(u64),
+    /// The caller stopped it, saying this.
+    Stopped(B),
+    /// The file is over and a piece of a line follows its whole lines from `at`, joined with the
+    /// start of the next file of its run, `next`, whose metadata `meta` was taken before the join,
+    /// as `joined` says. A `Line` or a `Long` was handed to the caller as the line at `at`.
+    Joined {
+        at: u64,
+        next: &'a LogFile,
+        meta: std::fs::Metadata,
+        joined: Joined,
+    },
+    /// The file is over and a piece of a line follows its whole lines, with no next file of its
+    /// run to go on in.
+    Cut,
+}
+
+/// Walks the lines of `log[k]` from `from`, through its handle, as a reading takes them
+/// (`next_line`), up to `upto` when given: each line to `each` with its place, its newline left
+/// out, or `None` for one longer than `LINE`, until `each` says to stop. A bound ends the walk
+/// before a line that would cross it and joins nothing. Without one, a piece of a line after the
+/// whole lines of a file that is over, by the length `len` gives, is joined with the start of the
+/// next file of its run (`next_of`, `join_line`). It decides nothing about what an ending means.
+pub(crate) fn walk_file<'a, B>(
+    log: &'a [LogFile],
+    k: usize,
+    from: u64,
+    upto: Option<u64>,
+    len: impl FnOnce() -> std::io::Result<u64>,
+    mut each: impl FnMut(u64, Option<&[u8]>) -> std::ops::ControlFlow<B>,
+) -> std::io::Result<Ended<'a, B>> {
+    use std::ops::ControlFlow::Break;
+    let f = &log[k];
+    let file = f.handle()?;
+    let mut lines = BufReader::new(At { file, pos: from });
+    let (mut at, mut buf) = (from, Vec::new());
+    loop {
+        if upto.is_some_and(|u| at >= u) {
+            return Ok(Ended::Bound(at));
+        }
+        let (n, line) = match next_line(&mut lines, &mut buf)? {
+            Next::End => break,
+            Next::Long(n) => (n as u64, None),
+            Next::Line(n) => (n as u64, Some(&buf[..n - 1])),
+        };
+        if upto.is_some_and(|u| at + n > u) {
+            return Ok(Ended::Bound(at));
+        }
+        if let Break(said) = each(at, line) {
+            return Ok(Ended::Stopped(said));
+        }
+        at += n;
+    }
+    if upto.is_some() || !f.over || at >= len()? {
+        return Ok(Ended::End(at));
+    }
+    let Some(next) = next_of(log, k) else {
+        return Ok(Ended::Cut);
+    };
+    let next_file = next.handle()?;
+    let meta = next_file.metadata()?;
+    let joined = join_line(file, at, next_file, &mut buf)?;
+    let line = match joined {
+        Joined::Line { .. } => Some(Some(&buf[..buf.len() - 1])),
+        Joined::Long { .. } => Some(None),
+        Joined::Waiting { .. } => None,
+    };
+    if let Some(Break(said)) = line.map(|line| each(at, line)) {
+        return Ok(Ended::Stopped(said));
+    }
+    Ok(Ended::Joined {
+        at,
+        next,
+        meta,
+        joined,
+    })
+}
+
 /// Whether two log files belong to the same run of the collector's filter: both carry a run id
 /// (`exec-<run>-<start>.jsonl`) and it is the same. Earlier collector files (`run == 0`) carry no
 /// run id and are never joined.
@@ -856,3 +940,6 @@ pub(crate) fn presence(root: &Path) -> Result<Presence, (String, Option<i32>)> {
     }
     Ok(recording()?.unwrap_or(Presence::Removed))
 }
+
+#[cfg(test)]
+mod tests;
