@@ -9905,6 +9905,7 @@ fn a_second_run_on_unchanged_watched_places_reports_no_changes() {
             "programs that launch agents, daemons and login hooks run",
             "shell profiles of zsh and bash",
             "ssh access files",
+            "the sudo policy",
             "ways a checkout runs code by itself, as present in each",
             "~/.claude.json, the part that runs by itself",
             "~/.claude/settings.json, the part that runs by itself",
