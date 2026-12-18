@@ -2019,9 +2019,9 @@ fn the_hooks_of_the_checkouts_the_store_holds_are_watched() {
 }
 
 /// The places of the table of watched places on the machine, every row but a checkout's hooks:
-/// launch agents and daemons, the login window's preferences, shell profiles, SSH files, and
-/// the policies, modules and plugins of logging in.
-const TABLE_PLACES: u64 = 35;
+/// launch agents and daemons, the login window's preferences, shell profiles, SSH files, the
+/// policies, modules and plugins of logging in, and the sudo policy's file and folder.
+const TABLE_PLACES: u64 = 37;
 
 /// The places of the home folder the watcher subscribes to through which a tool's own settings
 /// run code by itself: five files of coding agents' settings, Husky's two startup files and
