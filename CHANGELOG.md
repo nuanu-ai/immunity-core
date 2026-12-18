@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Added
+
+- The sudo policy is a watched place: `/etc/sudoers` and every entry in `/etc/sudoers.d` are read as the new kind `sudo policy file` (coverage kind `the sudo policy`, shown as `sudo policy files`), and a change raises the new rule `watched.sudo-policy` (T1548.003, high, low). A watched regular file that another account keeps closed to this one and that was never read here, as these two are on every Mac and as a launch daemon only root can read, is now read by its size, mode, owner, group and modification time (`has_content` `attributes: ...`), where before its content reading was `none` under `other-accounts-files`; a change that keeps all five is not seen. The first such reading of an entry a store already holds raises nothing of itself; adding the two places to an existing store raises one `watched.first-read` as any new place does. `immunity status` counts such files per kind in `WatchedKind.attributes_only` with `attributes_only_note`, and counts them in `WatchedPlaces.content_not_read` too, both from the latest reading of each file's content; a finding about one has `PlaceChanged.attributes_only` true and `presence_only` absent. That the content of a watched file only root can open is not read, as `/etc/sudoers` on every Mac, and that files the sudo policy includes from beyond `/etc/sudoers.d` cannot be known, is a limit of this version: a sentence of `cannot_judge` and the item `closed-files-not-read`, left out of the short text of `immunity run` and `immunity status`. The page of what is watched says `content closed` for such a file until a change of it is seen. The contract crate is 1.65.0.
+
 ## 0.4.8 (2026-12-18)
 
 `main` at `a9bcbdd`. Contract 1.64.2, store format 14.

@@ -1,6 +1,7 @@
 //! The `watched-places` reader: the few places on a Mac where persistence lives and that
 //! rarely change for a good reason. It keeps a checksum of each file there, so the lifecycle
-//! turns a difference between two runs into an event. Content is never kept or printed. Of a
+//! turns a difference between two runs into an event; of a file another account closed to this
+//! one, its attributes instead (`Content::Attributes`). Content is never kept or printed. Of a
 //! preferences file only a few keys count, and each is an entry of its own with the checksum
 //! of its value (`Part::Keys`). The places are rows of the table of autorun points
 //! (`autorun::POINTS`), and what is read is recorded through `look.rs`.
@@ -57,12 +58,14 @@ pub const LOGIN_HOOK: &str = "login or logout hook";
 pub const PROFILE: &str = "shell profile";
 pub const SSH: &str = "ssh access file";
 pub const AUTH: &str = "authentication module";
+pub const SUDO: &str = "sudo policy file";
 pub const HOOK: &str = "git hook";
 pub const AUTOSTART_KIND: &str = "launch agents and daemons";
 pub const LOGIN_HOOK_KIND: &str = "login and logout hooks in the login window's preferences";
 pub const PROFILE_KIND: &str = "shell profiles of zsh and bash";
 pub const SSH_KIND: &str = "ssh access files";
 pub const AUTH_KIND: &str = "PAM policies and modules, and authorization plugins";
+pub const SUDO_KIND: &str = "the sudo policy";
 pub const HOOK_KIND: &str = "hooks in the checkout's .git folder";
 /// Entries of a hooks folder that git itself never runs.
 const SAMPLE: &str = ".sample";
@@ -74,6 +77,7 @@ pub const LOGIN_HOOKS: Kind = (LOGIN_HOOK, LOGIN_HOOK_KIND);
 pub const PROFILES: Kind = (PROFILE, PROFILE_KIND);
 pub const SSH_FILES: Kind = (SSH, SSH_KIND);
 pub const AUTHS: Kind = (AUTH, AUTH_KIND);
+pub const SUDO_FILES: Kind = (SUDO, SUDO_KIND);
 pub const HOOKS: Kind = (HOOK, HOOK_KIND);
 
 /// Journals the digest a file that is gone had as the removal of its content, so that the
@@ -140,6 +144,12 @@ pub const NOT_A_FILE: &str = "not a regular file: ";
 /// folder such as a plugin's bundle, or a pipe, socket or device. Its arrival and departure
 /// are seen, a change inside it is not, so it is never said to be unchanged.
 pub const PRESENCE_ONLY: &str = "a change inside it is not seen, only whether it is there";
+/// The start of the `has_content` literal of a regular file another account closed to this one,
+/// read by its attributes alone (`Content::Attributes`): never a checksum.
+pub const ATTRIBUTES: &str = "attributes: ";
+/// What a person or an agent reads of an entry read by its attributes alone. It is never said to
+/// be unchanged in its content, only in what its attributes show.
+pub const ATTRIBUTES_ONLY: &str = "its content is closed to this account: a change is seen by its size, mode, owner, group and modification time, which a program running as root can put back";
 /// What is read of the content of an entry no reading has read yet.
 pub const NEVER_READ: &str = "not known: its content has not been read";
 /// What is read of an entry whose content the latest check did not read in full, before why.
@@ -166,12 +176,41 @@ pub fn presence_only_by_kind(
     .collect()
 }
 
-/// Whether the last retained observation was only of an entry's presence. An entry that went
-/// can still have an observation; a missing or unrecognised content value says nothing.
-pub fn last_presence_only(
+/// How many live watched entries of each kind, by `watched_as`, were read by their attributes
+/// alone at the latest reading of their content: told by that reading, as `content_not_read` is
+/// (`covered::watched_message`), so that a later reading that failed takes the file out of this
+/// count while the fact it left stays live.
+pub fn attributes_only_by_kind(
     conn: &rusqlite::Connection,
-    subject: &str,
-) -> rusqlite::Result<Option<bool>> {
+) -> rusqlite::Result<std::collections::BTreeMap<String, i64>> {
+    conn.prepare(&format!(
+        "SELECT w.object, COUNT(DISTINCT w.subject) FROM assertion w
+         JOIN coverage c ON c.id = {}
+         WHERE w.layer = 'live' AND w.reader = ?1 AND w.predicate = 'watched_as'
+           AND c.reason = ?3
+         GROUP BY w.object",
+        crate::store::latest_id_of("?1", "w.subject", "?2")
+    ))?
+    .query_map(rusqlite::params![READER, CONTENT, ATTRIBUTES_ONLY], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })?
+    .collect()
+}
+
+/// What the last retained observation of an entry could see.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seen {
+    /// The content the reader checks.
+    Content,
+    /// Only that the entry was there.
+    Presence,
+    /// Its attributes alone (`ATTRIBUTES`).
+    Attributes,
+}
+
+/// What the last retained observation of an entry could see. An entry that went can still have
+/// an observation; a missing or unrecognised content value says nothing.
+pub fn last_seen(conn: &rusqlite::Connection, subject: &str) -> rusqlite::Result<Option<Seen>> {
     use rusqlite::OptionalExtension;
     let latest: Option<String> = conn
         .query_row(
@@ -184,9 +223,10 @@ pub fn last_presence_only(
         )
         .optional()?;
     Ok(match latest.as_deref() {
-        Some(content) if content.starts_with(NOT_A_FILE) => Some(true),
+        Some(content) if content.starts_with(NOT_A_FILE) => Some(Seen::Presence),
+        Some(content) if content.starts_with(ATTRIBUTES) => Some(Seen::Attributes),
         Some(content) if content.starts_with("sha256:") || content.starts_with("value sha256:") => {
-            Some(false)
+            Some(Seen::Content)
         }
         _ => None,
     })
@@ -202,6 +242,10 @@ pub enum Content {
     Value(String),
     /// Present and not a regular file: what it is.
     Special(&'static str),
+    /// A regular file another account closed to this one and never read here (`closed::settle`):
+    /// its size, mode, owner, group and modification time, as `Attributes::said` says them. Said as
+    /// `attributes: ...`, so that nothing takes it for a checksum or for its content.
+    Attributes(String),
     /// A symbolic link whose target is not there.
     Dangling,
     /// A path named, not a link, where nothing is: a program a startup item names.
@@ -221,6 +265,7 @@ impl Content {
             Content::Hash(h) => Some(h.clone()),
             Content::Value(h) => Some(format!("value {h}")),
             Content::Special(what) => Some(format!("{NOT_A_FILE}{what}")),
+            Content::Attributes(said) => Some(format!("{ATTRIBUTES}{said}")),
             Content::Dangling => Some("dangling link".to_string()),
             Content::Missing => Some("not there".to_string()),
             Content::Unread(..) | Content::Failed(_) => None,
@@ -628,7 +673,14 @@ fn counted(
 ) -> Examined {
     let bytes = match bytes(path, meta, open::CAP) {
         Ok(bytes) => bytes,
-        Err(not) if keys.is_none() => return Examined::Present(not, link, None),
+        Err(mut not) if keys.is_none() => {
+            // What the file was when looked at, for `closed::settle` to read it by if another
+            // account closed it: `open` refuses anything but a regular file before opening it.
+            if let Content::Failed(f) = &mut not {
+                f.attributes = Some(Box::new(Attributes::of(meta)));
+            }
+            return Examined::Present(not, link, None);
+        }
         Err(Content::Unread(_, why, errno)) => return Examined::Unread(why, errno),
         Err(Content::Failed(f)) => return Examined::Unread(f.why(), f.errno()),
         Err(other) => return Examined::Unread(other.literal().unwrap_or_default(), None),
@@ -655,6 +707,40 @@ fn counted(
     }
 }
 
+/// A regular file's size, mode, owner, group and modification time, which `has_content` says
+/// after `ATTRIBUTES`. The change time and the inode are left out: extended attributes and
+/// updates of macOS move them with nothing in the file changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Attributes {
+    size: u64,
+    mode: u32,
+    owner: u32,
+    group: u32,
+    modified: (i64, i64),
+}
+
+impl Attributes {
+    pub fn of(meta: &Metadata) -> Attributes {
+        use std::os::unix::fs::MetadataExt;
+        Attributes {
+            size: meta.len(),
+            mode: meta.mode() & 0o7777,
+            owner: meta.uid(),
+            group: meta.gid(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+        }
+    }
+
+    /// As `has_content` says them after `ATTRIBUTES`.
+    pub fn said(&self) -> String {
+        let (seconds, nanoseconds) = self.modified;
+        format!(
+            "size {}, mode {:04o}, owner {}, group {}, modified {seconds}.{nanoseconds:09}",
+            self.size, self.mode, self.owner, self.group
+        )
+    }
+}
+
 fn reason(e: &std::io::Error) -> String {
     if e.raw_os_error() == Some(libc::ELOOP) {
         "link loop".to_string()
@@ -673,7 +759,8 @@ pub const CLOSED_ON_THE_WAY: &str =
     "a folder of another account on its path, closed to this account";
 
 /// The completeness, the reason and the gap of the reading of a file's content, from what was
-/// found there, reached through a link or not (`linked`): full when read, else `none` with why.
+/// found there, reached through a link or not (`linked`): full when read, with what it rests on
+/// when read by its attributes alone, else `none` with why.
 /// A link whose target is not given is `partial`, as a link into a folder macOS asks
 /// permission for: where it points is read, what it leads to is not, and what was known of
 /// that stays. A failure not decided yet (`closed::settle`) failed.
@@ -681,6 +768,9 @@ pub fn content_coverage(content: &Content, linked: bool) -> (&'static str, Optio
     let (cause, why, errno) = match content {
         Content::Unread(cause, why, errno) => (*cause, why.as_str(), *errno),
         Content::Failed(f) => (Cause::Failed, f.why.as_str(), f.errno),
+        // Read in full as far as this account may: the reason says what it rests on, and tells
+        // the reading apart from one of the content (`closed::Read::of`).
+        Content::Attributes(_) => return ("full", Some(ATTRIBUTES_ONLY), Gap::default()),
         _ => return ("full", None, Gap::default()),
     };
     let mut gap = match cause {
@@ -763,8 +853,9 @@ mod tests {
             by: crate::closed::By::File(Object::of(&before), Some(Object::of(&meta))),
             // SAFETY: geteuid has no preconditions and cannot fail.
             us: unsafe { libc::geteuid() },
-            real: path.clone(),
+            real: path.clone().into(),
             why: why.to_string(),
+            attributes: None,
         };
         assert_eq!(f, said);
         let failed = Content::Failed(f);

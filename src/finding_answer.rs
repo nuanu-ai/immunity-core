@@ -592,12 +592,18 @@ pub(crate) fn evidence_with(
             Some(b) => read_as_before(b),
             None => read_as_before(&findings::basis(conn, &f.id)?),
         };
+        // A reading by attributes is neither of what `presence_only` tells apart.
+        use crate::watched::Seen;
+        let seen = crate::watched::last_seen(conn, &f.about)?;
         return Ok(Some(Body::PlaceChanged(v1::PlaceChanged {
             change,
-            presence_only: crate::watched::last_presence_only(conn, &f.about)?,
+            presence_only: seen
+                .filter(|s| *s != Seen::Attributes)
+                .map(|s| s == Seen::Presence),
             read_as_before_at,
             runs: of(item)?,
             started_by: of(f.rule == targets::RULE)?,
+            attributes_only: seen.map(|s| s == Seen::Attributes),
         })));
     }
     let became = || f.became.as_deref().map(whole);

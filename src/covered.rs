@@ -27,6 +27,7 @@ pub fn watched() -> Vec<(Count, &'static str, bool)> {
         (Count::Files(watched::PROFILE), "shell startup files", true),
         (Count::Files(watched::SSH), "SSH files", true),
         (Count::Files(watched::AUTH), LOGIN_MODULES, true),
+        (Count::Files(watched::SUDO), SUDO_POLICY, true),
         (Count::Files(watched::HOOK), "git hooks in projects", true),
         (
             Count::Files(crate::targets::TARGET),
@@ -73,6 +74,8 @@ pub fn kinds_of(watched_as: &str) -> Vec<String> {
 pub const LOGIN_HOOKS: &str = "login and logout hooks";
 /// What decides how the owner logs in and how a password is checked, in the same words.
 pub const LOGIN_MODULES: &str = "login and password modules";
+/// What decides which programs may act as the administrator, in the same words.
+pub const SUDO_POLICY: &str = "sudo policy files";
 
 /// What the projects' lockfiles declare, matched against the known vulnerabilities at every
 /// check.
@@ -807,6 +810,21 @@ pub const PERSISTENCE_NOT_READ: Cause = Cause {
     advice: "Nothing to do. This is a limit of this version.",
 };
 
+pub const CLOSED_FILES_NOT_READ: Cause = Cause {
+    id: "closed-files-not-read",
+    who: NOTHING,
+    class: store::Cause::NotGiven,
+    scope: "this_mac",
+    kind: "what a closed watched file says",
+    title: [
+        "What a watched file that only the administrator can open says is not checked.",
+        "What a watched file that only the administrator can open says is not checked.",
+    ],
+    meaning: "On every Mac that is /etc/sudoers, the file that decides which programs may act as the administrator; a startup item closed the same way is another. A change to such a file is seen by its size, permissions, owner and time of change alone, which a program running as the administrator can put back. Files the sudo policy brings in from other folders cannot be known, so a change in them goes unseen.",
+    meaning_none: None,
+    advice: "Nothing to do. This is a limit of this version.",
+};
+
 pub const RUN_IN_TURN_NOT_READ: Cause = Cause {
     id: "run-in-turn-not-read",
     who: NOTHING,
@@ -840,7 +858,7 @@ pub const NOT_CHECKED_ON_MACOS: Cause = Cause {
 };
 
 /// Every cause, in the order items are listed: what the owner can fix first.
-pub const CAUSES: [&Cause; 30] = [
+pub const CAUSES: [&Cause; 31] = [
     &SERVERS_NOT_CHECKED,
     &SERVERS_NOT_OPENED,
     &crate::fault::NO_LONGER_READ,
@@ -870,14 +888,16 @@ pub const CAUSES: [&Cause; 30] = [
     &NOT_CHECKED_ON_MACOS,
     // The limits of this version, `LIMITS`, last.
     &PERSISTENCE_NOT_READ,
+    &CLOSED_FILES_NOT_READ,
     &RUN_IN_TURN_NOT_READ,
     &NOT_COMPARED,
 ];
 
 /// Each sentence of `status::CANNOT_JUDGE`, told for a person, one for one: the builder who
 /// closes a gap deletes the sentence and its line here, and the item goes with them.
-pub const LIMITS: [(&str, &Cause); 4] = [
+pub const LIMITS: [(&str, &Cause); 5] = [
     (crate::status::PERSISTENCE_UNREAD, &PERSISTENCE_NOT_READ),
+    (status::CLOSED_FILES_UNREAD, &CLOSED_FILES_NOT_READ),
     (status::RUN_IN_TURN_UNREAD, &RUN_IN_TURN_NOT_READ),
     (
         "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm and PyPI yet",

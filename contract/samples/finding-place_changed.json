@@ -8,6 +8,7 @@
   "earlier": null,
   "evidence": {
     "place_changed": {
+      "attributes_only": false,
       "change": "changed",
       "presence_only": false,
       "read_as_before_at": null,
