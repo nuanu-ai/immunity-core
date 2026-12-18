@@ -53,6 +53,7 @@ One question decides: does it widen what published detection rules can be evalua
 
 ## Tests
 
+- For Atomic Red Team runs follow [the lab protocol](docs/atomic.md) and use the offline report tool. Credit only evidence on the tested action. Keep controls, unverified effects, helper matches and unjudged rules separate. Simulations stay in a disposable VM. Only invented report fixtures run in `./check`.
 - A test pins a promise to someone: an invariant, or behaviour a user or an agent relies on. The test's name says what the promise is. A test that pins no promise is not needed.
 - A test checks a result: a field, an exit code, a row of the store, what a script did to stand-in commands. No test compares a sentence written for a person, holds that something removed stays removed, or reads source text.
 - Changed code is checked with mutation testing before it is merged. A test that kills no mutant is deleted. A surviving mutant means either a test is missing or the code is not needed, and code that is not needed is deleted. One that survives in a text for a person asks for neither. A full mutation run happens now and then and blocks nothing.
