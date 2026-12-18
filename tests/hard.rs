@@ -1666,7 +1666,8 @@ fn sensor_under_load() {
     let run_secs = last.at.saturating_duration_since(first.at).as_secs_f64();
     let rate_reached =
         (last.counts.lines_made - first.counts.lines_made) as f64 / run_secs.max(1e-3);
-    let behind = sensor::shipped("BEHIND");
+    // The bound on what the sensor holds, as the seconds of lines at the rate asked that fill it.
+    let behind = (sensor::shipped("HELD_MIB") << 20) / (p.rate * line_bytes).max(1);
     let bound_secs = behind + sensor::SLACK_SECS;
     let bound_ms = bound_secs as i64 * 1000;
     let held_bound = p.rate * bound_secs * line_bytes;
@@ -1676,9 +1677,11 @@ fn sensor_under_load() {
     let last_written: Vec<u64> = logged.iter().map(|r| r.last).collect();
     let written = tally.lines;
     // Each run that ended, ended as the filter ends it past its bound: collect.sh exits with
-    // rotatelogs's 0 and nothing said, and the last line it wrote was more than BEHIND seconds
-    // behind the clock when written. The last run is ended by the stand, with status 0 and
-    // nothing said.
+    // rotatelogs's 0 and nothing said, and the last line it wrote was more than half the bound's
+    // seconds behind the clock when written. The filter measures this whole process, where the
+    // sensor's lines wait beside the test's own memory, so a run may end with less than the
+    // bound in lines held; half leaves the test's own memory room. The last run is ended by the
+    // stand, with status 0 and nothing said.
     let own_end = |(code, said): &sensor::RunEnd| *code == Some(0) && said.is_empty();
     let ended_delays_ms: Vec<Option<i64>> = logged
         .iter()
@@ -1688,7 +1691,7 @@ fn sensor_under_load() {
     let ended_late = logged.len() == ends.len() + 1
         && logged.iter().take(ends.len()).all(|r| {
             r.last_delay_micros()
-                .is_some_and(|us| us > (behind as i64) * 1_000_000)
+                .is_some_and(|us| us > (behind as i64) * 1_000_000 / 2)
         });
     let whole = sensor_end.write_error.is_none()
         && ends.iter().all(own_end)
@@ -1764,7 +1767,7 @@ fn sensor_under_load() {
         p.rate,
         delay_peak.map_or_else(none, |d| d.to_string()),
         phase("load").map_or(0.0, |ph| ph.filter_share() * 100.0),
-        behind * 1000,
+        behind * 1000 / 2,
         sensor_end.lines_dropped,
         reader_starts.map_or_else(none, |n| n.to_string()),
         reader_lost.map_or_else(none, |n| n.to_string()),

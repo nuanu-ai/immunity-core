@@ -20,8 +20,9 @@ pub const CAP: &str = "2147483648";
 /// The tidy job's launch daemon, under a system root.
 pub const TIDY: &str = "Library/LaunchDaemons/ai.nuanu.immunity.core.event-tidy.plist";
 pub const CWD: &str = "/Users/example/dev/site";
-/// The bound on the log's delay the stand-ins give collect.sh, unless a test keeps the shipped
-/// one, as the filter has it when a test runs it alone (`common::UNBOUNDED`).
+/// The bound on what the sensor holds the stand-ins give collect.sh, unless a test keeps the
+/// shipped one or asks for 0, as the filter has it when a test runs it alone
+/// (`common::UNBOUNDED`).
 pub const UNBOUNDED: &str = crate::common::UNBOUNDED;
 
 /// The file in the installed scripts' folder where the stand-in for launchctl adds the pid of
@@ -177,9 +178,11 @@ fn intercepted(path: &Path) -> String {
 /// starts and waits is recorded.
 ///
 /// The stand-in for launchctl plays launchd and the sensor's job, as a launch daemon whose
-/// `StandardOutPath` is a pipe was seen to behave in one trial. `print` says `state = running` while the job
-/// runs and `state = not running` otherwise. `kickstart` adds its arguments as a line to
-/// `lib/launchctl` and returns 0, and changes nothing while the job runs. Otherwise it starts the
+/// `StandardOutPath` is a pipe was seen to behave in one trial. `print` says `state = running`
+/// while the job runs, with `pid = ` and the stand-in sensor's pid, or `SENSOR_PID` when that is
+/// set, or with no pid line when `NO_PID` is set; and `state = not running` otherwise.
+/// `kickstart` adds its arguments as a line to `lib/launchctl` and returns 0, and changes nothing
+/// while the job runs. Otherwise it starts the
 /// job only when a reader is on the pipe, which it finds by opening the pipe for writing without
 /// waiting; with none the start is lost without a word, as launchd's is. A started job is marked
 /// running before kickstart returns, or, with `LATE`, at the next wait, as a job that comes up
@@ -192,8 +195,9 @@ fn intercepted(path: &Path) -> String {
 /// its refusal as a line to `eslogger.err` in the log folder, as launchd appends its stderr
 /// there, and ends at once, so the job never reads as running; kickstart returns 0. With `LIVE`
 /// the job runs already at the first `print`; with `GONE` it reads as running on the first
-/// `print` and nothing writes the pipe, as an eslogger that ended after the look. `print` of any
-/// other job, or any job with `UNREADABLE`, says on stderr that it cannot
+/// `print`, with the pid of a process that has ended, and nothing writes the pipe, as an eslogger
+/// that ended after the look. `print` of any other job, or any job with `UNREADABLE`, says on
+/// stderr that it cannot
 /// and fails, as launchctl does for a job it does not have; when `RECORD_PRINTS` is set it also
 /// adds its arguments as a line to `lib/launchctl`. `kill` adds its arguments as a line to
 /// `lib/launchctl`; when the job does not run or the target is another job it prints an error on
@@ -213,8 +217,9 @@ fn intercepted(path: &Path) -> String {
 /// Every stand-in sensor started has its pid added as a line to `lib/` `SENSORS_STARTED`, which
 /// nothing removes, so a test can wait for each to be gone whenever its run ended.
 ///
-/// The bound on the log's delay, `BEHIND`, becomes `UNBOUNDED` unless `KEEP_BEHIND` is set, when
-/// it stays the shipped one.
+/// The bound on what the sensor holds, `HELD_MIB`, becomes `UNBOUNDED`, a bound no process
+/// reaches, unless `OVER_BOUND` is set, when it is 0, which every living process is over, or
+/// `KEEP_HELD` is set, when it stays the shipped one.
 pub fn stand_in(lib: &Path) {
     let path = lib.join("collect.sh");
     let mut script = intercepted(&path)
@@ -223,11 +228,14 @@ pub fn stand_in(lib: &Path) {
     for real in ["/usr/bin/mkfifo", "/bin/sleep"] {
         assert!(!script.contains(real), "{real} was not intercepted");
     }
-    let set = script.find("\nBEHIND=").unwrap() + 1;
+    let set = script.find("\nHELD_MIB=").unwrap() + 1;
     let after = set + script[set..].find('\n').unwrap() + 1;
     script.insert_str(
         after,
-        &format!("[ -n \"${{KEEP_BEHIND:-}}\" ] || BEHIND={UNBOUNDED}\n"),
+        &format!(
+            "if [ -n \"${{OVER_BOUND:-}}\" ]; then HELD_MIB=0; \
+             elif [ -z \"${{KEEP_HELD:-}}\" ]; then HELD_MIB={UNBOUNDED}; fi\n"
+        ),
     );
     let stand_ins = format!(
         r#"umask 077
@@ -245,9 +253,12 @@ launchctl_() {{
         fi
         if [ -n "${{GONE:-}}" ] && [ ! -e '{gone_seen}' ]; then
             : >'{gone_seen}'
-            printf '%s\n' "system/$SENSOR = {{" '	state = running' '}}'
+            /usr/bin/true &
+            gone_=$!
+            wait "$gone_"
+            running_ "$gone_"
         elif [ -e '{state}' ]; then
-            printf '%s\n' "system/$SENSOR = {{" '	state = running' '}}'
+            running_ "${{SENSOR_PID:-$(/bin/cat '{state}')}}"
         else
             printf '%s\n' "system/$SENSOR = {{" '	state = not running' '}}'
         fi
@@ -297,6 +308,11 @@ launchctl_() {{
         return 99
         ;;
     esac
+}}
+running_() {{
+    printf '%s\n' "system/$SENSOR = {{" '	state = running'
+    [ -n "${{NO_PID:-}}" ] || printf '\tpid = %s\n' "$1"
+    echo '}}'
 }}
 writer_() {{
     /usr/bin/perl -MFcntl -e '

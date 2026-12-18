@@ -16,8 +16,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// How many runs of the cleanup job may pass without a line before the level is silent: three,
-/// because one start of the job may come late or be lost, and the filter may write up to its own
-/// bound behind the events (`BEHIND` in `collect.sh`, 30 seconds), so two runs are not enough.
+/// because one start of the job may come late or be lost, and the lines of a run may reach the
+/// log behind the events. The filter bounds the memory eslogger holds (`HELD_MIB` in
+/// `collect.sh`), not that delay, but while it is behind it is writing the lines that came
+/// before, so the log is written meanwhile.
 const RUNS: i64 = 3;
 
 /// What the installed cleanup job's launch daemon gives, read once (`tidy_job`).

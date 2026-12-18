@@ -37,13 +37,13 @@ const WRITER_WAIT: Duration = Duration::from_millis(100);
 /// The log is level when its last line is at most this old and the sensor holds at most one
 /// second of lines.
 pub const LEVEL_DELAY_MS: i64 = 2_000;
-/// The seconds past the filter's bound (BEHIND in collect.sh) the stand allows for the stop
-/// itself: the filter sees the delay only on a line it reads (every fiftieth), then collect.sh
-/// asks for eslogger's stop and ends, and launchd starts it again. The two waits the scripts
-/// name on that way are the 5 seconds collect.sh gives eslogger to stop (GRACE) and the 10
-/// seconds launchd keeps between two starts of the filter (ThrottleInterval): 15 together. What
-/// the stand-in holds stays under the rate times the bound and this, and the log's delay under
-/// the bound and this.
+/// The seconds of lines past the filter's bound (HELD_MIB in collect.sh, taken as the seconds of
+/// lines at the rate that fill it) the stand allows for the stop itself: the filter measures what
+/// the sensor holds only on a line it reads (every fiftieth), then collect.sh asks for eslogger's
+/// stop and ends, and launchd starts it again. The two waits the scripts name on that way are the
+/// 5 seconds collect.sh gives eslogger to stop (GRACE) and the 10 seconds launchd keeps between
+/// two starts of the filter (ThrottleInterval): 15 together. What the stand-in holds stays under
+/// the rate times the bound's seconds and this, and the log's delay under those seconds and this.
 pub const SLACK_SECS: u64 = 15;
 
 /// The case's parameters: defaults for the full and the small mode, each changed by its
@@ -620,8 +620,10 @@ impl Collector {
         command
             .env_clear()
             .env("PATH", "/nonexistent")
-            // The bound on the log's delay that collect.sh ships with, not the stand-ins'.
-            .env("KEEP_BEHIND", "1")
+            // The bound on what the sensor holds that collect.sh ships with, not the stand-ins',
+            // on what this process holds: the sensor's lines wait here, in the `Sensor`'s queue.
+            .env("KEEP_HELD", "1")
+            .env("SENSOR_PID", std::process::id().to_string())
             .arg(lib.join("collect.sh"))
             .arg(&lib)
             .arg(fifo)
@@ -751,7 +753,7 @@ pub fn throttle() -> Duration {
     Duration::from_secs(value.parse().unwrap())
 }
 
-/// A number of seconds collect.sh ships, as it sets `name`.
+/// A number collect.sh ships, as it sets `name`.
 pub fn shipped(name: &str) -> u64 {
     let collect = std::fs::read_to_string(Path::new(SCRIPTS).join("collect.sh")).unwrap();
     let set: Vec<&str> = collect

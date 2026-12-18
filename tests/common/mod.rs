@@ -276,17 +276,22 @@ pub fn assert_one_match(
     assert_eq!(rule["set"], set);
 }
 
-/// The bound on the log's delay a test gives the collector's filter when it is to read every
-/// line: ten years, in seconds. The invented lines are dated 2026-10-04, which the real clock puts
-/// far behind, and the shipped bound would end the run after two looks.
-pub const UNBOUNDED: &str = "315360000";
+/// The bound on what the sensor holds a test gives the collector's filter when it is to read
+/// every line whole: 1 TiB, in MiB, which no process on a Mac holds.
+pub const UNBOUNDED: &str = "1048576";
 
 /// The collector's filter at `program`, `immunity-filter` as this build made it (cargo names it
 /// to the tests of tests/ alone, as `CARGO_BIN_EXE_immunity-filter`), run as collect.sh runs it
-/// but with the bound on the log's delay `UNBOUNDED`, so it reads every line.
+/// but with the test's own process as its sensor and the bound `UNBOUNDED`, so it reads every
+/// line and writes each whole.
 pub fn filter(program: &str) -> std::process::Command {
     let mut filter = std::process::Command::new(program);
-    filter.env_clear().args(["--bound", UNBOUNDED]);
+    filter.env_clear().args([
+        "--sensor",
+        &std::process::id().to_string(),
+        "--bound",
+        UNBOUNDED,
+    ]);
     filter
 }
 

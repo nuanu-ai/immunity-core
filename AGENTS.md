@@ -8,6 +8,9 @@ The rules for anyone who changes this code, a person or an AI coding agent. Read
 - An agent talks to the person it works with in the language they write in.
 - Prose for a reader is plain: no sales words, no dramatic closers, sentence-case headings. Every fact, number and name stays exact. Code, commands, paths and field names are written as they are.
 - Keep documents short. Add a file only when there is something to put in it.
+- A document says what is now, for one reader. What was before is in the changelog and in Git, and a decision with what it turned down is in `docs/how-it-works.md`.
+- A document's limits stand once, in a section at its end.
+- A document does not repeat what the code, `immunity help`, the comments of the `.proto` files or another document already say. A change that adds to a document takes out, in the same change, what it makes untrue or unneeded there.
 - The README holds what Immunity Core is, the idea, the first run, what it does not judge and where to read on. Detail lives in `docs/` and is not repeated in the README.
 
 ## How we build
