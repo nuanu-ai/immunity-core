@@ -82,6 +82,11 @@ impl S {
         self
     }
 
+    fn no_before_version(mut self) -> S {
+        self.before_version = None;
+        self
+    }
+
     fn time(mut self, at: &'static str) -> S {
         self.time = at;
         self
@@ -813,24 +818,6 @@ fn same_pid_and_started_across_runs_is_ambiguous() {
 }
 
 #[test]
-fn time_limit_expired_at_opening_returns_not_read_in_time() {
-    let log = Log::new("open-timeout");
-    log.write(
-        F1,
-        &[exec(1, 300, 100, "/bin/zsh").time(T2).started(T2).line()],
-    );
-    let expired = read_with(
-        &args_instance(&log.root, RUN1, 300, 100),
-        NOW,
-        100,
-        matches::BYTES,
-        Some(Duration::ZERO),
-    )
-    .unwrap();
-    assert_eq!(as_json(&expired)["empty_reason"], "not_read_in_time");
-}
-
-#[test]
 fn secrets_are_cut_and_source_text_is_escaped_in_history() {
     let log = Log::new("secrets");
     let secret = ["invented", "-sec", "-ret"].concat();
@@ -912,4 +899,137 @@ fn disagreeing_start_time_between_linked_images_is_ambiguous() {
         as_json(&read(&args_instance(&disagree.root, RUN1, 400, 210), NOW).unwrap())["empty_reason"],
         "process_ambiguous"
     );
+}
+
+#[test]
+fn child_forked_before_its_parent_first_exec_is_in_the_tree_whatever_the_order_of_lines() {
+    let log = Log::new("fork-before-exec");
+    log.write(
+        F1,
+        &[
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+            // 500 forked 600 before its own first exec, so 600 names (500, 300) as its parent.
+            exec(3, 600, 302, "/usr/bin/curl").by(500, 300).line(),
+            file_create(1, 600, Some(302), "/usr/bin/curl", "/Users/example/fetched"),
+            // Only this line shows that (500, 300) is a child of the process.
+            exec(4, 500, 303, "/bin/sh")
+                .before("/opt/tools/bin/node", 300)
+                .by(400, 200)
+                .line(),
+            exec(5, 700, 305, "/usr/bin/tar").by(600, 302).line(),
+        ],
+    );
+    let h = read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap();
+    assert_eq!(as_json(&h)["gaps"], json!([]));
+    assert_eq!(
+        event_tags(&h),
+        vec![
+            ("start", "/usr/bin/curl".into()),
+            ("file", "/Users/example/fetched".into()),
+            ("start", "/bin/sh".into()),
+            ("start", "/usr/bin/tar".into()),
+        ]
+    );
+}
+
+#[test]
+fn lines_written_between_the_two_passes_are_left_to_a_later_answer() {
+    let log = Log::new("grows-between-passes");
+    log.write(
+        F1,
+        &[
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+        ],
+    );
+    let path = log.root.join(files::LOG).join(F1);
+    let later = [
+        exec(3, 500, 300, "/bin/sh").by(400, 200).line(),
+        file_create(1, 500, Some(300), "/bin/sh", "/Users/example/late"),
+        exec(4, 600, 301, "/usr/bin/true").by(500, 300).line(),
+    ]
+    .join("\n")
+        + "\n";
+    BETWEEN_PASSES.with(|b| {
+        *b.borrow_mut() = Some(Box::new(move || {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+            f.write_all(later.as_bytes()).unwrap();
+        }));
+    });
+    let j = as_json(&read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap());
+    assert_eq!(j["events"], json!([]));
+    assert_eq!(j["gaps"], json!([]));
+    assert_eq!(j["cut"], Value::Null);
+}
+
+#[test]
+fn child_naming_no_pid_version_for_the_image_it_replaced_marks_membership_not_known() {
+    let log = Log::new("child-no-before-version");
+    log.write(
+        F1,
+        &[
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+            exec(3, 500, 300, "/bin/sh")
+                .by(400, 200)
+                .no_before_version()
+                .line(),
+        ],
+    );
+    let h = read(&args_instance(&log.root, RUN1, 400, 200), NOW).unwrap();
+    assert_eq!(event_tags(&h), vec![("start", "/bin/sh".into())]);
+    assert_eq!(as_json(&h)["gaps"], json!(["membership_not_known"]));
+}
+
+#[test]
+fn loss_just_before_the_line_that_reaches_the_limit_is_in_gaps() {
+    let lost_file = Log::new("loss-at-limit-file");
+    lost_file.write(
+        F1,
+        &[
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+            file_create(1, 400, Some(200), "/opt/tools/bin/node", "/Users/example/1"),
+            file_create(2, 400, Some(200), "/opt/tools/bin/node", "/Users/example/2"),
+            // File event 3 was lost; 4 is the line the limit stops at.
+            file_create(4, 400, Some(200), "/opt/tools/bin/node", "/Users/example/4"),
+        ],
+    );
+    let h = read_with(
+        &args_instance(&lost_file.root, RUN1, 400, 200),
+        NOW,
+        2,
+        matches::BYTES,
+        None,
+    )
+    .unwrap();
+    assert_eq!(as_json(&h)["cut"], "limit");
+    assert_eq!(as_json(&h)["gaps"], json!(["file_events_lost"]));
+    assert_eq!(h.events.len(), 2);
+
+    let lost_start = Log::new("loss-at-limit-start");
+    lost_start.write(
+        F1,
+        &[
+            exec(1, 300, 100, "/bin/zsh").time(T0).started(T0).line(),
+            exec(2, 400, 200, "/opt/tools/bin/node").by(300, 100).line(),
+            exec(3, 500, 300, "/bin/sh").by(400, 200).line(),
+            exec(4, 600, 301, "/bin/sh").by(400, 200).line(),
+            // Program start 5 was lost; 6 is the line the limit stops at.
+            exec(6, 700, 302, "/bin/sh").by(400, 200).line(),
+        ],
+    );
+    let h = read_with(
+        &args_instance(&lost_start.root, RUN1, 400, 200),
+        NOW,
+        2,
+        matches::BYTES,
+        None,
+    )
+    .unwrap();
+    assert_eq!(as_json(&h)["cut"], "limit");
+    assert_eq!(as_json(&h)["gaps"], json!(["program_starts_lost"]));
+    assert_eq!(h.events.len(), 2);
 }

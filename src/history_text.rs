@@ -43,18 +43,29 @@ fn empty_said(reason: i32) -> &'static str {
     }
 }
 
-fn cut_said(cut: i32) -> &'static str {
+const ASK_DESCENDANT: &str =
+    "; ask for the history of a listed descendant by its instance to read more of its tree";
+
+/// Why the answer was cut, with the advice to ask for a descendant only when one is listed with
+/// its instance.
+fn cut_said(cut: i32, descendant_listed: bool) -> String {
     use v1::HistoryCut as C;
-    match C::try_from(cut) {
-        Ok(C::Limit) => {
-            "cut at the limit of this answer; ask for the history of a listed descendant by its instance to read more of its tree"
-        }
-        Ok(C::TimeLimit) => {
-            "cut at the reading time limit; ask for the history of a listed descendant by its instance to read more of its tree"
-        }
-        _ => {
-            "cut before the end of the segment; ask for the history of a listed descendant by its instance to read more of its tree"
-        }
+    let said = match C::try_from(cut) {
+        Ok(C::Limit) => "cut at the limit of this answer",
+        Ok(C::TimeLimit) => "cut at the reading time limit",
+        _ => "cut before the end of the segment",
+    };
+    match descendant_listed {
+        true => format!("{said}{ASK_DESCENDANT}"),
+        false => said.to_string(),
+    }
+}
+
+/// The instance of a listed descendant's start, by which its own history is asked for.
+fn instance_of(e: &v1::Event) -> Option<&str> {
+    match &e.body {
+        Some(v1::event::Body::ProgramStart(p)) => p.process.as_ref()?.instance.as_deref(),
+        _ => None,
     }
 }
 
@@ -172,7 +183,10 @@ pub fn history(m: &v1::History, screen: &Screen) -> String {
                 }
                 _ => "Cut before any events were listed".to_string(),
             },
-            None => "No descendant starts or file events recorded for this process".to_string(),
+            None if m.gaps.is_empty() => {
+                "No descendant starts or file events recorded for this process".to_string()
+            }
+            None => "No descendant starts or file events listed for this process".to_string(),
         },
         _ => {
             let mut parts = Vec::new();
@@ -222,13 +236,16 @@ pub fn history(m: &v1::History, screen: &Screen) -> String {
         out.push(head(screen, "Events"));
         for event in &m.events {
             out.push(String::new());
-            out.extend(event_lines(screen, &[event], m.answered_at, ""));
+            let mark = instance_of(event).map_or(String::new(), |w| format!(", instance {w}"));
+            out.extend(event_lines(screen, &[event], m.answered_at, &mark));
         }
     }
 
     out.push(String::new());
     if let Some(cut) = m.cut {
-        out.extend(screen.labelled(2, LABEL, "Cut", cut_said(cut), YELLOW, None, 0));
+        let listed = m.events.iter().any(|e| instance_of(e).is_some());
+        let said = cut_said(cut, listed);
+        out.extend(screen.labelled(2, LABEL, "Cut", &said, YELLOW, None, 0));
     }
     if !m.gaps.is_empty() {
         let reasons: Vec<&str> = m.gaps.iter().map(|&r| gap_said(r)).collect();

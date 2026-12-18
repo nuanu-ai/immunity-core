@@ -9,12 +9,12 @@
 // descendant's program start and every file event whose actor is in the tree.
 //
 // Two passes over the collector's segment from the process's first recorded image: the first reads
-// program starts only to the end of the segment and settles who is in the tree (every image of the
-// process, every start whose parent by pid and exact pid version is in the tree, every `exec` in
-// place of a member, and for each member that joined by its parent the image its start names as
-// instigator, so file events a forked child did before its first `exec` are included); the second
-// reads every line from the first image and lists descendant starts and in-tree file events in log
-// order. Records never cross a restart of the collector. Where something inside what was read is
+// program starts only to the end of the segment and settles who is in the tree, whatever the order
+// of the lines (every image of the process, every start whose parent by pid and exact pid version
+// is in the tree, every `exec` in place of a member, and for each member that joined by its parent
+// the image its start names as instigator, so file events a forked child did before its first
+// `exec` are included); the second reads every line from the first image to where the first ended
+// and lists descendant starts and in-tree file events in log order. Records never cross a restart of the collector. Where something inside what was read is
 // known to be lost or could not be placed, `gaps` names why and no counts are given.
 //
 // Values that will be added. A reader meets values of `HistoryGap`, `HistoryCut`, `HistoryEmpty`,
@@ -86,7 +86,9 @@ enum HistoryGap {
   HISTORY_GAP_FILE_EVENTS_LOST = 2;
   // One or more lines could not be read: malformed JSON, a line longer than the reader keeps, a
   // filter marker, a trailing fragment at the end of a finished file, or a file event that the
-  // filter or core could not make out.
+  // filter or core could not make out. One filter marker may stand for a program start or for a
+  // file event, so a jump in either numbering after a marker is told as this value alone, and
+  // whether what was lost was a program start or a file event is not known.
   HISTORY_GAP_LINES_NOT_READ = 3;
   // This segment of the event log begins after the process started, or either timestamp is not
   // known, so earlier images, children or file events of the process may be missing.
@@ -98,7 +100,9 @@ enum HistoryGap {
   // image is absent from the segment and could have been an earlier `exec`.
   HISTORY_GAP_EARLIER_IMAGES_NOT_KNOWN = 6;
   // A program start or a file event lacked the identifiers needed to decide membership in the
-  // tree, or a start in the tree lacked a pid version so its descendants cannot be tracked.
+  // tree, a start in the tree lacked a pid version so its descendants cannot be tracked, or a start
+  // that joined by its parent named no pid version for the image it replaced, so what that child
+  // did before its first `exec` cannot be placed.
   HISTORY_GAP_MEMBERSHIP_NOT_KNOWN = 7;
   // The collector is not established to record every kind of file event this build reads, or is
   // paused so its launch daemon cannot be checked against the record of what it collects.
@@ -121,8 +125,9 @@ enum HistoryCut {
   // a single line larger than `4 MiB`) is still returned and the cut happens before the one after
   // it.
   HISTORY_CUT_LIMIT = 1;
-  // Stopped at the reading time limit (`10` seconds, covering opening the log as well as reading
-  // it), checked between lines and files and not inside a call to the file system.
+  // Stopped at the reading time limit (`10` seconds from the start of the command), checked
+  // between lines and between files while the log is read, not while it is opened and not inside
+  // a call to the file system.
   HISTORY_CUT_TIME_LIMIT = 2;
 }
 
@@ -142,7 +147,8 @@ enum HistoryEmpty {
   // images could not be linked, start times disagreed, a start time lacked six fractional digits,
   // or the process's pid version was missing), so nothing is listed.
   HISTORY_EMPTY_PROCESS_AMBIGUOUS = 4;
-  // The event log was not opened and read to the process within the time limit (`10` seconds,
-  // checked between lines and files and not inside a call to the file system).
+  // The event log was not read to the process within the time limit (`10` seconds from the start
+  // of the command, checked between lines and between files while the log is read, not while it is
+  // opened and not inside a call to the file system).
   HISTORY_EMPTY_NOT_READ_IN_TIME = 5;
 }

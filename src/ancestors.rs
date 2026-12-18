@@ -847,11 +847,10 @@ fn walk_back_instance(
         if late(deadline) {
             return Err(LocateErr::NotFound(Cause::EventLogNotReadInTime));
         }
-        let Some(at) = start.who.pid_version else {
-            break;
-        };
-        let earlier = match (start.who.instigator.pid, start.who.instigator.pid_version) {
-            (Some(p), Some(v)) if p == start.pid && v < at => v,
+        // An instance names a pid version, and each earlier image is read again by its own.
+        let (before, at) = (&start.who.instigator, start.who.pid_version);
+        let earlier = match (before.pid, before.pid_version, at) {
+            (Some(p), Some(v), Some(at)) if p == start.pid && v < at => v,
             _ => break,
         };
         let r = match named(records, start.pid, earlier) {

@@ -7004,7 +7004,9 @@ pub enum HistoryGap {
     FileEventsLost = 2,
     /// One or more lines could not be read: malformed JSON, a line longer than the reader keeps, a
     /// filter marker, a trailing fragment at the end of a finished file, or a file event that the
-    /// filter or core could not make out.
+    /// filter or core could not make out. One filter marker may stand for a program start or for a
+    /// file event, so a jump in either numbering after a marker is told as this value alone, and
+    /// whether what was lost was a program start or a file event is not known.
     #[serde(rename = "lines_not_read")]
     LinesNotRead = 3,
     /// This segment of the event log begins after the process started, or either timestamp is not
@@ -7020,7 +7022,9 @@ pub enum HistoryGap {
     #[serde(rename = "earlier_images_not_known")]
     EarlierImagesNotKnown = 6,
     /// A program start or a file event lacked the identifiers needed to decide membership in the
-    /// tree, or a start in the tree lacked a pid version so its descendants cannot be tracked.
+    /// tree, a start in the tree lacked a pid version so its descendants cannot be tracked, or a start
+    /// that joined by its parent named no pid version for the image it replaced, so what that child
+    /// did before its first `exec` cannot be placed.
     #[serde(rename = "membership_not_known")]
     MembershipNotKnown = 7,
     /// The collector is not established to record every kind of file event this build reads, or is
@@ -7086,8 +7090,9 @@ pub enum HistoryCut {
     /// it.
     #[serde(rename = "limit")]
     Limit = 1,
-    /// Stopped at the reading time limit (`10` seconds, covering opening the log as well as reading
-    /// it), checked between lines and files and not inside a call to the file system.
+    /// Stopped at the reading time limit (`10` seconds from the start of the command), checked
+    /// between lines and between files while the log is read, not while it is opened and not inside
+    /// a call to the file system.
     #[serde(rename = "time_limit")]
     TimeLimit = 2,
 }
@@ -7137,8 +7142,9 @@ pub enum HistoryEmpty {
     /// or the process's pid version was missing), so nothing is listed.
     #[serde(rename = "process_ambiguous")]
     ProcessAmbiguous = 4,
-    /// The event log was not opened and read to the process within the time limit (`10` seconds,
-    /// checked between lines and files and not inside a call to the file system).
+    /// The event log was not read to the process within the time limit (`10` seconds from the start
+    /// of the command, checked between lines and between files while the log is read, not while it is
+    /// opened and not inside a call to the file system).
     #[serde(rename = "not_read_in_time")]
     NotReadInTime = 5,
 }

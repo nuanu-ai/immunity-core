@@ -656,29 +656,11 @@ pub(crate) fn open_files_most() -> Option<libc::rlim_t> {
 /// The collector's log files in the log folder `dir`, in the order of their names, each told
 /// whether it is over (`LogFile::over`), and how many files there are not the collector's.
 pub(crate) fn list(dir: &Path) -> std::io::Result<(Vec<LogFile>, u64)> {
-    match list_within(dir, None)? {
-        Some(listed) => Ok(listed),
-        None => unreachable!("list without a deadline never times out"),
-    }
-}
-
-/// Like `list`, checking `deadline` before listing and between files; `Ok(None)` when `deadline`
-/// has passed.
-pub(crate) fn list_within(
-    dir: &Path,
-    deadline: Option<std::time::Instant>,
-) -> std::io::Result<Option<(Vec<LogFile>, u64)>> {
     static RAISED: std::sync::Once = std::sync::Once::new();
     RAISED.call_once(raise_open_files);
-    if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-        return Ok(None);
-    }
     let mut files: Vec<LogFile> = Vec::new();
     let mut foreign = 0;
     for entry in std::fs::read_dir(dir)? {
-        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-            return Ok(None);
-        }
         let name = entry?.file_name();
         // A log file's name is ASCII, so a name that is not text is another file.
         let name = name.to_string_lossy();
@@ -717,7 +699,7 @@ pub(crate) fn list_within(
     for i in 0..files.len() {
         files[i].over = files[i + 1..].iter().any(|g| g.mtime >= files[i].mtime);
     }
-    Ok(Some((files, foreign)))
+    Ok((files, foreign))
 }
 
 /// The last `SAID_TAIL` bytes of a file, as text.
