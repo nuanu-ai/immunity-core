@@ -695,7 +695,14 @@ fn read_watched(
                 },
                 &|_| own_daemon.then_some(events::OWN_DAEMON_NOTE),
             )?;
-            if events.iter().any(|(_, v)| *v == Verdict::FirstRead) && entry.is_none() {
+            // The first reading by attributes of an entry known before is not told: only what
+            // another account closed was read, and nothing of its content became known. Anything
+            // else first read with it, such as where the entry now leads, is.
+            let attributes = matches!(e.content, watched::Content::Attributes(_));
+            let told = events.iter().any(|(ev, v)| {
+                *v == Verdict::FirstRead && !(attributes && ev.predicate == "has_content")
+            });
+            if told && entry.is_none() {
                 *first_reads.entry(group(&e.unit)).or_default() += 1;
             }
             // A change of where the file leads is told by its row's own kind, also on an entry
@@ -970,7 +977,8 @@ pub(super) fn read_other_autoruns(
 mod tests {
     use super::super::{Settle, settled};
     use super::*;
-    use crate::{answer, common, plist, status};
+    use crate::contract::v1::evidence::Body;
+    use crate::{answer, common, covered, plist, status};
 
     #[test]
     fn read_watched_counts_first_reads_and_reports_changed_only_for_existing_changed_files() {
@@ -1605,5 +1613,376 @@ mod tests {
             .find(|f| f.rule == "watched.autostart" && f.about == job_id)
             .unwrap();
         assert_eq!(f.change.as_deref(), Some("gone"));
+    }
+
+    /// A store and an invented Mac, with the watched places of `kind` read in a pass as another
+    /// account would read them (`closed::READ_AS`): a file closed by its mode is then another
+    /// account's file, closed to this one, as only root could make it otherwise. With `owner`, a
+    /// pass reads as the account the files belong to, which a closed file then refuses as a
+    /// failure.
+    struct Closed {
+        dir: common::Scratch,
+        sys: PathBuf,
+        conn: rusqlite::Connection,
+        args: Args,
+        kind: &'static str,
+        owner: bool,
+    }
+
+    impl Closed {
+        fn new(tag: &str, kind: &'static str) -> Closed {
+            let dir = common::Scratch::new(tag);
+            let (home, sys) = (dir.join("home"), dir.join("sys"));
+            for folder in [&home, &sys] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            let store = dir.join("store.db");
+            let mut conn = store::open_or_make(&store).unwrap();
+            let tx = conn.transaction().unwrap();
+            store::put_entity(&tx, "machine:mac").unwrap();
+            tx.commit().unwrap();
+            let args = Args {
+                store,
+                machine: "mac".into(),
+                brew: None,
+                brew_input: None,
+                servers_input: None,
+                home,
+                checkouts_root: None,
+                sessions_root: None,
+                tailscale: None,
+                threats_input: None,
+                osv_crates_input: None,
+                osv_npm_input: None,
+                osv_pypi_input: None,
+                curl: None,
+                system_root: sys.clone(),
+                indicators: None,
+                form: answer::Form::Text,
+                #[cfg(debug_assertions)]
+                test_gate: None,
+            };
+            Closed {
+                dir,
+                sys,
+                conn,
+                args,
+                kind,
+                owner: false,
+            }
+        }
+
+        /// A pass of the kind's reading; returns how many findings it opened.
+        fn pass(&mut self, run_id: &str, at: i64) -> usize {
+            // SAFETY: geteuid has no preconditions and cannot fail.
+            let euid = unsafe { libc::geteuid() };
+            closed::READ_AS.set((!self.owner).then_some(euid + 1));
+            let tx = self.conn.transaction().unwrap();
+            store::journal_note(&tx, at, run_id, "run_started", "").unwrap();
+            let mut run = Run {
+                tx: &tx,
+                home: &self.dir,
+                run_id,
+                at,
+                machine: "machine:mac",
+                notes: Vec::new(),
+                readers: 0,
+                settle: Settle::default(),
+            };
+            let only = BTreeSet::from([("machine:mac".to_string(), self.kind.to_string())]);
+            let mut parsed = git_hooks::Parsed::default();
+            let (mut rows, mut opened) =
+                watch_places(&mut run, &self.args, &[], Some(&only), None, &mut parsed).unwrap();
+            opened += settled(&mut run, &mut rows).unwrap();
+            store::journal_note(&tx, at, run_id, "run_finished", "").unwrap();
+            tx.commit().unwrap();
+            closed::READ_AS.set(None);
+            opened
+        }
+
+        /// The watched places as the status gives them at `at`.
+        fn watched(&self, at: i64) -> crate::contract::v1::WatchedPlaces {
+            let st = status::state(&self.conn, &self.dir, &self.sys, at).unwrap();
+            let s = st.summary.as_ref().unwrap();
+            covered::watched_message(&st, s, s.watched.as_ref().unwrap(), at)
+        }
+
+        /// The live `has_content` of a system path.
+        fn content(&self, path: &str) -> Option<String> {
+            use rusqlite::OptionalExtension;
+            self.conn
+                .query_row(
+                    "SELECT object FROM assertion WHERE layer = 'live' AND subject = ?1
+                       AND predicate = 'has_content'",
+                    [format!("file:machine:mac/{path}")],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap()
+        }
+
+        /// Each finding as its rule, what it is about, its change and the run it was last seen in.
+        fn findings(&self) -> Vec<(String, String, Option<String>, String)> {
+            (findings::all(&self.conn, 1000).unwrap().into_iter())
+                .map(|f| (f.rule, f.about, f.change, f.last_seen.1))
+                .collect()
+        }
+    }
+
+    /// Writes `bytes` into a file of this account's and closes it by its mode.
+    fn closed_file(path: &Path, bytes: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        if path.exists() {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        std::fs::write(path, bytes).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
+    #[test]
+    fn a_closed_launch_daemon_a_store_of_today_holds_with_no_content_raises_nothing_when_first_read_by_its_attributes()
+     {
+        let mut mac = Closed::new("places-closed-daemon", watched::AUTOSTART_KIND);
+        let daemons = mac.sys.join("Library/LaunchDaemons");
+        std::fs::create_dir_all(&daemons).unwrap();
+        closed_file(&daemons.join("org.example.helper.plist"), "<plist/>\n");
+        assert_eq!(mac.pass("run-1", 10), 0);
+        // The store as a build before attributes wrote it: the file placed, its content a
+        // reading of nothing that another account's closed file was not given.
+        let tx = mac.conn.transaction().unwrap();
+        tx.execute("DELETE FROM assertion WHERE predicate = 'has_content'", [])
+            .unwrap();
+        tx.execute(
+            "UPDATE coverage SET completeness = 'none', reason = ?1, cause = ?2 WHERE kind = ?3",
+            [watched::CLOSED, Cause::NotGiven.literal(), watched::CONTENT],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let path = "/Library/LaunchDaemons/org.example.helper.plist";
+        assert_eq!(mac.pass("run-2", 20), 0);
+        assert_eq!(mac.findings(), vec![]);
+        let read = mac.content(path).unwrap();
+        assert!(read.starts_with(watched::ATTRIBUTES), "{read}");
+        // Read again unchanged, it stays quiet; a change of its bytes is a change of the entry.
+        assert_eq!(mac.pass("run-3", 30), 0);
+        closed_file(
+            &daemons.join("org.example.helper.plist"),
+            "<plist></plist>\n",
+        );
+        assert_eq!(mac.pass("run-4", 40), 1);
+        let about = format!("file:machine:mac/{path}");
+        let changed = (
+            "watched.autostart".into(),
+            about,
+            Some("changed".into()),
+            "run-4".into(),
+        );
+        assert_eq!(mac.findings(), vec![changed]);
+    }
+
+    #[test]
+    fn a_known_closed_file_replaced_by_a_link_to_another_closed_file_is_told_as_first_read() {
+        // Its first reading by attributes quiets only itself: where it now leads is told.
+        let mut mac = Closed::new("places-closed-link", watched::AUTOSTART_KIND);
+        let daemons = mac.sys.join("Library/LaunchDaemons");
+        let elsewhere = mac.sys.join("Library/Example");
+        for folder in [&daemons, &elsewhere] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let plist = daemons.join("org.example.helper.plist");
+        closed_file(&plist, "<plist/>\n");
+        mac.pass("run-1", 10);
+        // The store as a build before attributes wrote it: the file placed, its content a
+        // reading of nothing that another account's closed file was not given.
+        let tx = mac.conn.transaction().unwrap();
+        tx.execute("DELETE FROM assertion WHERE predicate = 'has_content'", [])
+            .unwrap();
+        tx.execute(
+            "UPDATE coverage SET completeness = 'none', reason = ?1, cause = ?2 WHERE kind = ?3",
+            [watched::CLOSED, Cause::NotGiven.literal(), watched::CONTENT],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let target = elsewhere.join("helper.plist");
+        closed_file(&target, "<plist><dict/></plist>\n");
+        std::fs::remove_file(&plist).unwrap();
+        std::os::unix::fs::symlink(&target, &plist).unwrap();
+        mac.pass("run-2", 20);
+        let read = mac
+            .content("/Library/LaunchDaemons/org.example.helper.plist")
+            .unwrap();
+        assert!(read.starts_with(watched::ATTRIBUTES), "{read}");
+        let rules: Vec<String> = mac.findings().into_iter().map(|f| f.0).collect();
+        assert_eq!(rules, ["watched.first-read"]);
+    }
+
+    #[test]
+    fn a_file_read_by_its_attributes_is_a_file_whose_content_was_not_read_until_a_reading_fails() {
+        // A client that knows nothing of attributes must not take such a file for one read.
+        let mut mac = Closed::new("places-closed-count", watched::SUDO_KIND);
+        let policy = mac.sys.join("etc/sudoers");
+        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+        closed_file(&policy, "root ALL = (ALL) ALL\n");
+        mac.pass("run-1", 10);
+        let counts = |w: &crate::contract::v1::WatchedPlaces| {
+            let kind = (w.kinds.iter()).find(|k| k.kind == watched::SUDO).unwrap();
+            let noted = kind.attributes_only_note.is_some();
+            (w.content_not_read, kind.attributes_only, noted)
+        };
+        assert_eq!(counts(&mac.watched(10)), (1, 1, true));
+        // Among the status's problems the reading by attributes is a content not given, and a
+        // full reading of a kind with nothing there, which also has a note, read nothing.
+        mac.kind = watched::AUTH_KIND;
+        mac.pass("run-1b", 15);
+        let st = status::state(&mac.conn, &mac.dir, &mac.sys, 15).unwrap();
+        let class_of = |kind: &str| {
+            (st.problems.groups.iter())
+                .find(|g| g.reader == watched::READER && g.kind == kind)
+                .map(|g| (g.class, g.reason.clone()))
+        };
+        let content = class_of(watched::CONTENT);
+        assert_eq!(
+            content,
+            Some(("not_given", Some(watched::ATTRIBUTES_ONLY.into())))
+        );
+        assert_eq!(class_of(watched::AUTH_KIND).unwrap().0, "read_nothing");
+        mac.kind = watched::SUDO_KIND;
+        // Read by the account it belongs to, the closed file fails: still not read, and no
+        // longer read by its attributes, though the fact that reading left stays.
+        mac.owner = true;
+        mac.pass("run-2", 20);
+        assert!(mac.content("/etc/sudoers").is_some());
+        assert_eq!(counts(&mac.watched(20)), (1, 0, false));
+    }
+
+    #[test]
+    fn a_finding_about_an_entry_last_seen_as_a_dangling_link_claims_neither_content_nor_attributes()
+    {
+        // What its last observation saw was neither the content, nor its presence alone, nor its
+        // attributes: the finding leaves each unsaid.
+        let mut mac = Closed::new("places-dangling", watched::AUTOSTART_KIND);
+        mac.owner = true;
+        let daemons = mac.sys.join("Library/LaunchDaemons");
+        std::fs::create_dir_all(&daemons).unwrap();
+        let plist = daemons.join("org.example.helper.plist");
+        std::fs::write(&plist, "<plist/>\n").unwrap();
+        mac.pass("run-1", 10);
+        std::fs::remove_file(&plist).unwrap();
+        std::os::unix::fs::symlink(mac.sys.join("Library/Missing.plist"), &plist).unwrap();
+        assert_eq!(mac.pass("run-2", 20), 1);
+        let path = "/Library/LaunchDaemons/org.example.helper.plist";
+        assert_eq!(mac.content(path).as_deref(), Some("dangling link"));
+        let id = (findings::all(&mac.conn, 1000).unwrap().into_iter())
+            .next()
+            .unwrap()
+            .id;
+        let one = crate::finding_answer::one(&mac.conn, &id, &[], false, 20)
+            .unwrap()
+            .unwrap();
+        let Some(Body::PlaceChanged(p)) = one.evidence.and_then(|e| e.body) else {
+            panic!("place changed");
+        };
+        assert_eq!((p.presence_only, p.attributes_only), (None, None));
+    }
+
+    #[test]
+    fn a_change_of_mode_alone_of_a_file_still_closed_is_a_change_of_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut mac = Closed::new("places-closed-mode", watched::SUDO_KIND);
+        let policy = mac.sys.join("etc/sudoers");
+        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+        closed_file(&policy, "root ALL = (ALL) ALL\n");
+        assert_eq!(mac.pass("run-1", 10), 0);
+        // Its group may now read it; its owner, and so this account, still may not.
+        std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o040)).unwrap();
+        assert_eq!(mac.pass("run-2", 20), 1);
+        // The row of the store holds the permission bits as they are now, and nothing else.
+        let read = mac.content("/etc/sudoers").unwrap();
+        assert!(read.starts_with(watched::ATTRIBUTES), "{read}");
+        assert!(read.contains(", mode 0040, "), "{read}");
+        let about = "file:machine:mac//etc/sudoers".to_string();
+        let changed = (
+            "watched.sudo-policy".into(),
+            about,
+            Some("changed".into()),
+            "run-2".into(),
+        );
+        assert_eq!(mac.findings(), vec![changed]);
+    }
+
+    #[test]
+    fn the_sudoers_policy_closed_to_this_account_is_watched_by_its_attributes() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut mac = Closed::new("places-sudoers", watched::SUDO_KIND);
+        let (policy, folder) = (mac.sys.join("etc/sudoers"), mac.sys.join("etc/sudoers.d"));
+        std::fs::create_dir_all(&folder).unwrap();
+        closed_file(&policy, "root ALL = (ALL) ALL\n");
+        assert_eq!(mac.pass("run-1", 10), 0);
+        let read = mac.content("/etc/sudoers").unwrap();
+        assert!(read.starts_with(watched::ATTRIBUTES), "{read}");
+        // Its content reading is full, with what it rests on, and nothing of it is presence only.
+        let row: (String, Option<String>) = mac
+            .conn
+            .query_row(
+                "SELECT completeness, reason FROM coverage WHERE kind = ?1 AND scope = ?2",
+                [watched::CONTENT, "file:machine:mac//etc/sudoers"],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("full".into(), Some(watched::ATTRIBUTES_ONLY.into())));
+        // Read unchanged again and again, it raises nothing.
+        for (run, at) in [("run-2", 20), ("run-3", 30)] {
+            assert_eq!(mac.pass(run, at), 0);
+        }
+        let w = mac.watched(30);
+        let kind = (w.kinds.iter()).find(|k| k.kind == watched::SUDO).unwrap();
+        let counted = (kind.files, kind.attributes_only, kind.presence_only);
+        assert_eq!(counted, (1, 1, 0));
+        assert_eq!(
+            kind.attributes_only_note.as_deref(),
+            Some(watched::ATTRIBUTES_ONLY)
+        );
+        assert_eq!(kind.presence_only_note.as_deref(), None);
+
+        let entry = folder.join("example");
+        let about = |path: &str| format!("file:machine:mac/{path}");
+        let found = |path: &str, change: &str, run: &str| {
+            let rule = "watched.sudo-policy".to_string();
+            (rule, about(path), Some(change.to_string()), run.to_string())
+        };
+        // A new file in the folder, then a change of the policy's size, then the file gone.
+        closed_file(&entry, "example ALL = (ALL) NOPASSWD: ALL\n");
+        assert_eq!(mac.pass("run-4", 40), 1);
+        closed_file(&policy, "root ALL = (ALL) ALL\nexample ALL = (ALL) ALL\n");
+        assert_eq!(mac.pass("run-5", 50), 1);
+        std::fs::remove_file(&entry).unwrap();
+        mac.pass("run-6", 60);
+        let expected = vec![
+            found("/etc/sudoers", "changed", "run-5"),
+            found("/etc/sudoers.d/example", "gone", "run-6"),
+        ];
+        let mut all = mac.findings();
+        all.sort();
+        assert_eq!(all, expected);
+        // The finding on the policy says its content was not read, and never that it was.
+        let id = (findings::all(&mac.conn, 1000).unwrap().into_iter())
+            .find(|f| f.about == about("/etc/sudoers"))
+            .unwrap()
+            .id;
+        let one = crate::finding_answer::one(&mac.conn, &id, &[], false, 60)
+            .unwrap()
+            .unwrap();
+        let Some(Body::PlaceChanged(p)) = one.evidence.and_then(|e| e.body) else {
+            panic!("place changed");
+        };
+        assert_eq!((p.attributes_only, p.presence_only), (Some(true), None));
+        // Opened to this account, its mode changes and its content is read: a change.
+        std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(mac.pass("run-7", 70), 0);
+        let read = mac.content("/etc/sudoers").unwrap();
+        assert!(read.starts_with("sha256:"), "{read}");
+        let mut all = mac.findings();
+        all.sort();
+        assert_eq!(all[0], found("/etc/sudoers", "changed", "run-7"));
     }
 }

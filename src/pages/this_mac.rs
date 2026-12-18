@@ -36,6 +36,9 @@ fn about(what: &str) -> &'static str {
         covered::LOGIN_MODULES => {
             "The rules and plugins that decide how you log in, unlock and approve an administrator action, and how your password is checked."
         }
+        covered::SUDO_POLICY => {
+            "The files that decide which programs may act as the administrator of this Mac, and whether your password is asked first."
+        }
         "git hooks in projects" => {
             "Scripts git runs by itself in your projects, for example before a commit."
         }
@@ -58,6 +61,9 @@ fn about(what: &str) -> &'static str {
 const KEPT_AS_LIST: &str = "Kept as a list. Nothing tells you about a change here in this version.";
 /// The mark of a rule whose findings notify at once.
 const NOTIFIES: &str = "Sends a notification";
+/// What a row says in place of when an entry last changed when it is read by its attributes alone
+/// and no change of it was seen since; what that means is told once, at the page's end.
+const CONTENT_CLOSED: &str = "content closed";
 /// What an empty list says when the status says its kind was read in full and fresh.
 const NONE_FOUND: &str = "None found here.";
 /// The same for a kind kept in projects while projects were not looked for everywhere.
@@ -314,7 +320,9 @@ fn kinds(out: &mut String, s: &Mac, r: &v1::Status, now: i64) -> Out {
                     true => NONE_IN_FOUND,
                     false => NONE_FOUND,
                 };
-                files(out, s, as_, (gap.as_deref(), count_of(what)), none, now)?;
+                let changes = r.watched.as_ref().map_or(&[][..], |w| &w.changes[..]);
+                let head = (gap.as_deref(), count_of(what));
+                files(out, s, as_, head, none, changes, now)?;
             }
             Count::Installed(kind) => {
                 let whole = installed_whole(r, kind) == Some(true);
@@ -448,8 +456,18 @@ fn list_head(out: &mut String, (gap, count): Head, listed: usize, none: &str) {
 /// The watched files of one kind: where each is, when it was first seen and when its content last
 /// changed, from the answer's facts. Only checksums are kept, never content. `gap` is what the
 /// list cannot claim. An entry watched only for presence says so instead of when it changed, and
-/// one whose content the latest reading did not read says that.
-fn files(out: &mut String, s: &Mac, as_: &str, gap: Head, none: &str, now: i64) -> Out {
+/// one whose content the latest reading did not read says that. One read by its attributes alone
+/// says when a change of it was seen after its attributes were first read, from the status's
+/// latest changes, which never hold that first reading, and else that its content is closed.
+fn files(
+    out: &mut String,
+    s: &Mac,
+    as_: &str,
+    gap: Head,
+    none: &str,
+    changes: &[v1::PlaceChange],
+    now: i64,
+) -> Out {
     let of_kind: Vec<(&str, &v1::Assertion)> = (s.m.parts.iter())
         .filter_map(|p| {
             let seen = (s.values(&p.id_text, "watched_as").into_iter())
@@ -475,16 +493,33 @@ fn files(out: &mut String, s: &Mac, as_: &str, gap: Head, none: &str, now: i64) 
         let since = (content.iter().chain(s.values(id, "links_to").iter()))
             .flat_map(|f| &f.assertions)
             .max_by_key(|a| a.observed_at);
-        let presence = (content.iter())
-            .any(|f| contract::unescape(&f.object_text).starts_with(watched::NOT_A_FILE));
-        let (class, last) = match (content_now(s, id), presence, since) {
+        let starts = |prefix: &str| {
+            (content.iter()).find(|f| contract::unescape(&f.object_text).starts_with(prefix))
+        };
+        let presence = starts(watched::NOT_A_FILE).is_some();
+        let closed = (starts(watched::ATTRIBUTES).and_then(|f| f.assertions.first())).map(|a| {
+            let path = (contract::unescape(id).strip_prefix("file:"))
+                .and_then(|rest| rest.split_once('/'))
+                .map(|(_, path)| path.to_string());
+            let changed = v1::Change::Changed as i32;
+            let seen = (changes.iter())
+                .filter(|c| c.change == changed && c.at >= a.observed_at)
+                .filter(|c| Some(contract::unescape(&c.path_text)) == path)
+                .map(|c| c.at)
+                .max();
+            seen.map_or(("", CONTENT_CLOSED.to_string()), |at| {
+                ("nowrap", when(at, now))
+            })
+        });
+        let (class, last) = match (content_now(s, id), presence, closed, since) {
             (Some(not_read), ..) => ("", not_read),
-            (None, true, _) => ("", esc(watched::PRESENCE_ONLY)),
-            (None, false, None) => ("", esc(watched::NEVER_READ)),
-            (None, false, Some(t)) if t.run_id != first.run_id => {
+            (None, true, ..) => ("", esc(watched::PRESENCE_ONLY)),
+            (None, false, Some(closed), _) => closed,
+            (None, false, None, None) => ("", esc(watched::NEVER_READ)),
+            (None, false, None, Some(t)) if t.run_id != first.run_id => {
                 ("nowrap", when(t.observed_at, now))
             }
-            (None, false, Some(_)) => ("nowrap", "not since first seen".to_string()),
+            (None, false, None, Some(_)) => ("nowrap", "not since first seen".to_string()),
         };
         cell(out, class, &last)?;
         out.push_str("</tr>\n");
@@ -1342,5 +1377,93 @@ mod tests {
             msg.contains(watched::NOT_READ_NOW) && msg.contains("Permission denied"),
             "{msg}"
         );
+    }
+
+    #[test]
+    fn a_file_read_by_its_attributes_never_shows_its_first_such_reading_as_a_change() {
+        // A file the store held before was first read by its attributes in a later run: that is
+        // no change. A change seen after it is, and one seen before it is not this content's.
+        let file = format!("file:{MAC}//etc/sudoers");
+        let assertion = |kind: &str, at: i64, run: &str| v1::Assertion {
+            reader: watched::READER.to_string(),
+            scope_text: if kind == watched::CONTENT {
+                file.clone()
+            } else {
+                MAC.to_string()
+            },
+            kind: kind.to_string(),
+            observed_at: at,
+            run_id: run.to_string(),
+            ..Default::default()
+        };
+        let reading = |scope: &str, kind: &str, at: i64, run: &str| v1::Coverage {
+            reader: watched::READER.to_string(),
+            scope_text: scope.to_string(),
+            kind: kind.to_string(),
+            completeness: v1::Completeness::Full as i32,
+            observed_at: Some(at),
+            run_id: Some(run.to_string()),
+            ..Default::default()
+        };
+        let known = v1::Known {
+            parts: vec![v1::Entity {
+                id_text: file.clone(),
+                r#type: "file".to_string(),
+                ..Default::default()
+            }],
+            facts: vec![
+                v1::Fact {
+                    subject_text: file.clone(),
+                    predicate: "watched_as".to_string(),
+                    object_text: watched::SUDO.to_string(),
+                    assertions: vec![assertion(watched::SUDO_KIND, NOW - 300, "run-1")],
+                },
+                v1::Fact {
+                    subject_text: file.clone(),
+                    predicate: "has_content".to_string(),
+                    object_text: format!("{}size 1", watched::ATTRIBUTES),
+                    assertions: vec![assertion(watched::CONTENT, NOW - 200, "run-2")],
+                },
+            ],
+            coverage: vec![
+                reading(MAC, watched::SUDO_KIND, NOW - 50, "run-3"),
+                v1::Coverage {
+                    reason_text: Some(watched::ATTRIBUTES_ONLY.to_string()),
+                    ..reading(&file, watched::CONTENT, NOW - 50, "run-3")
+                },
+            ],
+            ..Default::default()
+        };
+        let s = mac(&known, None);
+        let change = |at: i64| v1::PlaceChange {
+            at,
+            run_id: "run-x".to_string(),
+            change: v1::Change::Changed as i32,
+            kind: watched::SUDO.to_string(),
+            path_text: "/etc/sudoers".to_string(),
+        };
+        let last = |changes: &[v1::PlaceChange]| {
+            let mut out = String::new();
+            files(
+                &mut out,
+                &s,
+                watched::SUDO,
+                (None, 1),
+                NONE_FOUND,
+                changes,
+                NOW,
+            )
+            .unwrap();
+            let row = &out[out.find("<tr><td").unwrap()..];
+            row[..row.find("</tr>").unwrap()].to_string()
+        };
+        for changes in [vec![], vec![change(NOW - 250)]] {
+            let row = last(&changes);
+            assert!(row.contains(CONTENT_CLOSED), "{row}");
+            assert!(!row.contains(&when(NOW - 200, NOW)), "{row}");
+        }
+        let row = last(&[change(NOW - 250), change(NOW - 100)]);
+        assert!(row.contains(&when(NOW - 100, NOW)), "{row}");
+        assert!(!row.contains(CONTENT_CLOSED), "{row}");
     }
 }

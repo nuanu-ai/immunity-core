@@ -110,11 +110,15 @@ pub fn watched_message(
                 .get(watched_as)
                 .copied()
                 .unwrap_or_default();
+            let attributes = (st.attributes_only.get(watched_as).copied()).unwrap_or_default();
             v1::WatchedKind {
                 kind: watched_as.to_string(),
                 files: n(st.files.get(watched_as).copied().unwrap_or_default()),
                 presence_only: n(presence),
                 presence_only_note: (presence > 0).then(|| watched::PRESENCE_ONLY.to_string()),
+                attributes_only: n(attributes),
+                attributes_only_note: (attributes > 0)
+                    .then(|| watched::ATTRIBUTES_ONLY.to_string()),
                 coverage: k.coverage.map(value_of::<v1::Completeness>),
                 readings: Some(v1::CompletenessCounts {
                     full: n(k.full),
@@ -137,9 +141,14 @@ pub fn watched_message(
             gone: n(w.gone),
         }),
         kinds,
+        // A file read by its attributes alone is one whose content was not read, though its
+        // reading is full: counted here too, from the same latest reading as `attributes_only`.
         content_not_read: n(mine
             .iter()
-            .filter(|r| r.kind == watched::CONTENT && r.completeness != "full")
+            .filter(|r| r.kind == watched::CONTENT)
+            .filter(|r| {
+                r.completeness != "full" || r.reason.as_deref() == Some(watched::ATTRIBUTES_ONLY)
+            })
             .count()),
         changes: s
             .changes

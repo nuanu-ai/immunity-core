@@ -2019,9 +2019,9 @@ fn the_hooks_of_the_checkouts_the_store_holds_are_watched() {
 }
 
 /// The places of the table of watched places on the machine, every row but a checkout's hooks:
-/// launch agents and daemons, the login window's preferences, shell profiles, SSH files, and
-/// the policies, modules and plugins of logging in.
-const TABLE_PLACES: u64 = 35;
+/// launch agents and daemons, the login window's preferences, shell profiles, SSH files, the
+/// policies, modules and plugins of logging in, and the sudo policy's file and folder.
+const TABLE_PLACES: u64 = 37;
 
 /// The places of the home folder the watcher subscribes to through which a tool's own settings
 /// run code by itself: five files of coding agents' settings, Husky's two startup files and
@@ -2173,6 +2173,47 @@ fn a_login_hook_and_a_changed_login_policy_are_findings_within_seconds() {
         assert_eq!(watched["how"], "live", "{watched}");
         assert_eq!(watched["count"], 1, "{watched}");
     }
+}
+
+#[test]
+fn a_file_added_to_the_sudoers_folder_is_a_finding_of_its_own_rule_within_seconds() {
+    // Who may run what as root is watched live as the PAM policies are, under a rule of its own
+    // that names the ATT&CK technique an agent looks it up by. The folder is not there when the
+    // watcher starts.
+    let mac = Mac::new("sudoers");
+    mac.run();
+    let mut w = mac.watch().started();
+    let entry = mac.sys().join("etc/sudoers.d/example");
+    let written = Instant::now();
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::fs::write(&entry, "example ALL = (ALL) NOPASSWD: ALL\n").unwrap();
+    w.until("read", |v| v["needs_a_look_total"] == 1);
+    assert!(
+        written.elapsed() < Duration::from_secs(10),
+        "sudoers read too late"
+    );
+    let r = mac.status().clone();
+    let items = looks(&r);
+    let item = &items[0];
+    assert_eq!(
+        (&item["rule"], &item["where_text"], &item["technique_text"]),
+        (
+            &"watched.sudo-policy".into(),
+            &"/etc/sudoers.d/example".into(),
+            &"T1548.003".into()
+        ),
+        "{items}"
+    );
+    assert_eq!(item["urgent"], false, "{item}");
+    let watched = (r["this_mac"]["watched"].as_array().unwrap().iter())
+        .find(|w| w["what"] == "sudo policy files")
+        .unwrap_or_else(|| panic!("{r:#}"))
+        .clone();
+    assert_eq!(
+        (&watched["how"], &watched["count"]),
+        (&"live".into(), &1.into())
+    );
+    assert!(w.stop().success());
 }
 
 #[test]
@@ -4362,6 +4403,7 @@ fn a_sample_that_opens_a_finding_says_so_in_one_line_and_a_quiet_sample_says_not
             "vulnerability-data-old",
             "autorun-not-checked-on-this-macos",
             "persistence-not-read",
+            "closed-files-not-read",
             "run-in-turn-not-read",
             "vulnerabilities-not-compared",
             "package-managers-elsewhere-not-found"

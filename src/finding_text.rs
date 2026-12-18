@@ -612,6 +612,8 @@ fn place_lines(s: &Screen, f: &v1::Finding, p: &v1::PlaceChanged) -> Vec<String>
     }
     if p.presence_only == Some(true) {
         out.extend(e("Watched", &[(crate::watched::PRESENCE_ONLY, PLAIN)]));
+    } else if p.attributes_only == Some(true) {
+        out.extend(e("Watched", &[(crate::watched::ATTRIBUTES_ONLY, PLAIN)]));
     } else if matches!(change, v1::Change::New | v1::Change::Changed) {
         out.extend(e(
             "Content",
@@ -1704,6 +1706,7 @@ mod tests {
                 Body::PlaceChanged(v1::PlaceChanged {
                     change: v1::Change::NotRead as i32,
                     presence_only: Some(true),
+                    attributes_only: Some(false),
                     read_as_before_at: None,
                     runs: vec![v1::StartupTie {
                         path_text: format!("/opt/example/{odd}"),

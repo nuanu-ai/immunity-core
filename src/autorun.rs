@@ -640,6 +640,7 @@ const LOGIN_HOOK: &str = "Apple, Customizing Login and Logout; KnockKnock's LogI
 const SHELL: &str = "MITRE ATT&CK T1546.004, Unix Shell Configuration Modification";
 const AUTHORIZED_KEYS: &str = "MITRE ATT&CK, SSH Authorized Keys";
 const OPENPAM: &str = "pam.conf(5) and OpenPAM's openpam_configure.c as Apple builds it; MITRE ATT&CK T1556, Modify Authentication Process: Pluggable Authentication Modules";
+const SUDOERS: &str = "sudoers(5); MITRE ATT&CK T1548.003, Abuse Elevation Control Mechanism: Sudo and Sudo Caching; Elastic's rule on sudoers file activity";
 const AUTH_PLUGINS: &str =
     "MITRE ATT&CK T1556, Modify Authentication Process; Elastic's rule on authorization plugins";
 
@@ -654,7 +655,7 @@ const AUTH_PLUGINS: &str =
 /// added later is read for the first time on a store that already exists: what it holds is
 /// told once, never raised by its kind's rule (`baseline.rs`).
 #[rustfmt::skip]
-pub static POINTS: [Point; 106] = [
+pub static POINTS: [Point; 108] = [
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::Home, &["Library/LaunchAgents"], Entries, LAUNCHD) },
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::System, &["Library/LaunchAgents"], Entries, LAUNCHD) },
     Point { runs: Some(Runs::Launchd), ..place(watched::AUTOSTARTS, Scope::System, &["Library/LaunchDaemons"], Entries, LAUNCHD) },
@@ -695,6 +696,12 @@ pub static POINTS: [Point; 106] = [
     place(watched::AUTHS, Scope::System, &["usr/local/etc/pam.d"], Entries, OPENPAM),
     place(watched::AUTHS, Scope::System, &["usr/local/etc/pam.conf"], File, OPENPAM),
     place(watched::AUTHS, Scope::System, &["usr/local/lib/pam"], Entries, OPENPAM),
+    // Who may run what as root: the policy sudo reads, and the folder macOS's own policy
+    // includes. Only root can read either file, so a change is seen by its attributes alone
+    // (`watched::Content::Attributes`). What else the policy includes cannot be known, since it
+    // is not read.
+    place(watched::SUDO_FILES, Scope::System, &["etc/sudoers"], File, SUDOERS),
+    place(watched::SUDO_FILES, Scope::System, &["etc/sudoers.d"], Entries, SUDOERS),
     // Each plugin is a bundle: its arrival and departure are seen, a change inside it is not.
     // Which plugins run is said by the authorization database, which is not read.
     place(watched::AUTHS, Scope::System, &["Library/Security/SecurityAgentPlugins"], Entries, AUTH_PLUGINS),
@@ -1933,7 +1940,7 @@ mod tests {
         actual.sort_unstable();
         assert_eq!(actual, expected);
         // A place with several paths has several rows in the inventory.
-        assert_eq!(places().count(), 37);
+        assert_eq!(places().count(), 39);
     }
 
     #[test]

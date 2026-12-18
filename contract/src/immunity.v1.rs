@@ -2540,7 +2540,8 @@ pub mod evidence {
     }
 }
 /// A watched place that changed. What was read of it before and after is in `rests_on`, as
-/// `has_content` (a SHA-256, never the content), `links_to` and `watched_as`.
+/// `has_content` (a SHA-256, or `attributes: ` and the attributes of a file closed to this account,
+/// never the content), `links_to` and `watched_as`.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -2554,7 +2555,8 @@ pub struct PlaceChanged {
     pub change: i32,
     /// What the last retained observation could see. True if it could see only that the entry
     /// was there. False if it read the content the reader checks. Absent when the store has no
-    /// such observation. Neither value gives the coverage or freshness of a later reading.
+    /// such observation, and when it read the file's attributes alone (`attributes_only`). Neither
+    /// value gives the coverage or freshness of a later reading.
     #[prost(bool, optional, tag = "2")]
     pub presence_only: ::core::option::Option<bool>,
     /// The journal's time of a reading, which for a check is when the check began, that read the
@@ -2582,6 +2584,12 @@ pub struct PlaceChanged {
     /// Empty for other rules. Since 1.36.0.
     #[prost(message, repeated, tag = "5")]
     pub started_by: ::prost::alloc::vec::Vec<StartupTie>,
+    /// Whether the last retained observation read only the attributes of a regular file another
+    /// account closed to this one: its size, mode, owner, group and modification time, never its
+    /// content, so a change that keeps them is not seen. False if it read the content or saw only
+    /// that the entry was there. Absent when the store has no such observation. Since 1.65.0.
+    #[prost(bool, optional, tag = "6")]
+    pub attributes_only: ::core::option::Option<bool>,
 }
 /// A tie between a startup item and the program it runs, as the store holds the fact
 /// `started_by`, whose subject is the program and whose object is the item. It says what the
@@ -5060,7 +5068,8 @@ pub struct WatchedPlaces {
     /// Each kind of place, in the order of the table of places.
     #[prost(message, repeated, tag = "4")]
     pub kinds: ::prost::alloc::vec::Vec<WatchedKind>,
-    /// Files whose content could not be read at their latest reading.
+    /// Files whose content could not be read at their latest reading, those read by their
+    /// attributes alone among them (`WatchedKind.attributes_only`) since 1.65.0.
     #[prost(uint64, tag = "5")]
     pub content_not_read: u64,
     /// The latest changes of watched places, newest first, at most fifty.
@@ -5117,6 +5126,15 @@ pub struct WatchedKind {
     /// and fresh may be said to hold nothing. Since 1.40.0.
     #[prost(bool, tag = "9")]
     pub fresh: bool,
+    /// Of `files`, the regular files another account closed to this one that the latest reading of
+    /// their content read by their size, mode, owner, group and modification time alone and never by
+    /// their content; and what that means, in the core's words, when there are any. Each is counted
+    /// in `WatchedPlaces.content_not_read` too, never in `presence_only`; a file whose latest reading
+    /// failed is counted there and not here. Since 1.65.0.
+    #[prost(uint64, tag = "10")]
+    pub attributes_only: u64,
+    #[prost(string, optional, tag = "11")]
+    pub attributes_only_note: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
