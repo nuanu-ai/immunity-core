@@ -111,11 +111,12 @@ fn watcher_on_a_large_store_becomes_ready() {
 
     let limit = Duration::from_secs(if small { 120 } else { 900 });
     let t0 = Instant::now();
-    // The stall limit is a second, where a watcher's own is 180: a step of the start or of the
-    // first reading that marks no progress for a second ends this watcher here, on a Mac at
-    // rest, as it would end a real one on a Mac a hundred and eighty times slower.
+    // The stall limit is two seconds, where a watcher's own is 180: a step of the start or of
+    // the first reading that marks no progress for two seconds ends this watcher here, on a Mac
+    // at rest, as it would end a real one on a Mac ninety times slower. Not one second: a turn of
+    // the watcher's loop waits a second and marks once.
     let mut cmd = mac.watch_cmd(&mac.store(), &mac.sys(), 10, false);
-    cmd.args(["--stall-limit", "1"]);
+    cmd.args(["--stall-limit", "2"]);
     let mut watcher = StandWatcher::start(cmd);
     // Once the watcher holds its lock and has said so in the file, it is a watcher that runs.
     let lock = mac.store_dir().join("watch.lock");

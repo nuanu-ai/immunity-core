@@ -303,6 +303,7 @@ pub const COMMANDS: &[Command] = &[
             "[--sample-every <seconds>]",
             "[--events-every <seconds>]",
             "[--alive-every <seconds>]",
+            "[--stall-limit <seconds>]",
             "[--standalone | --background]",
         ]],
         about: "Runs until stopped and prints one JSON line per event: watching, read, sample, \
@@ -1337,6 +1338,11 @@ mod tests {
                 "watch",
                 &["--sample-every", "0"],
                 "immunity watch --sample-every <seconds>",
+            ),
+            (
+                "watch",
+                &["--stall-limit", "0"],
+                "immunity watch --stall-limit <seconds>",
             ),
             (
                 "finding",

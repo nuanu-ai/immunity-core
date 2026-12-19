@@ -181,8 +181,9 @@ pub struct WatchArgs {
     /// tests. A longer one leaves the look at `ALIVE` (`look_every`).
     pub alive_every: Duration,
     /// How long without a mark of progress it takes itself as stalled and leaves: `STALLED`.
-    /// The stand gives a second, a hundred and eighty times less, so that a step of the start
-    /// or of a reading that marks nothing is met on a large store at rest and not on a slow Mac.
+    /// The stand gives two seconds, ninety times less, so that a step of the start or of a
+    /// reading that marks nothing is met on a large store at rest and not on a slow Mac. A turn
+    /// of the loop waits a second (`PARENT`) and marks once, so one second would end it at rest.
     pub stall_limit: Duration,
     /// Run under a supervisor, independently of the process that started it.
     pub standalone: bool,
@@ -890,34 +891,27 @@ impl Drop for Heartbeat<'_> {
 
 /// Says on standard error, in one line, that the watcher leaves because nothing moved for
 /// `limit`, and where its latest mark of progress was made, so that whoever has only its exit
-/// code and its log knows where it stalled. The line is put together on the stack and written
-/// with one `write(2)`: the stalled thread may hold the lock of the standard error stream or of
-/// the allocator.
+/// code and its log knows where it stalled. Written with `write(2)`, past the stream's lock,
+/// which the stalled thread may hold, and only when the descriptor takes a write now: a pipe
+/// nobody reads is one way to stall, and the line must not keep the watcher from leaving.
 fn say_stalled(limit: Duration, place: crate::progress::Place) {
-    let mut line = [0u8; 160];
-    let mut at = 0;
-    let mut put = |bytes: &[u8]| {
-        let n = bytes.len().min(line.len() - at);
-        line[at..at + n].copy_from_slice(&bytes[..n]);
-        at += n;
+    let line = format!(
+        "immunity watch: stopped, nothing moved for {} s; the latest mark of progress was at {}\n",
+        limit.as_secs(),
+        place.words()
+    );
+    let mut fd = libc::pollfd {
+        fd: 2,
+        events: libc::POLLOUT,
+        revents: 0,
     };
-    put(b"immunity watch: stopped, nothing moved for ");
-    let mut digits = [0u8; 20];
-    let (mut secs, mut d) = (limit.as_secs(), digits.len());
-    loop {
-        d -= 1;
-        digits[d] = b'0' + (secs % 10) as u8;
-        secs /= 10;
-        if secs == 0 {
-            break;
+    // SAFETY: one descriptor of this process is asked about and written to; both calls only
+    // read what they are given.
+    unsafe {
+        if libc::poll(&mut fd, 1, 0) == 1 && fd.revents & libc::POLLOUT != 0 {
+            libc::write(2, line.as_ptr().cast(), line.len());
         }
     }
-    put(&digits[d..]);
-    put(b" s; the latest mark of progress was at ");
-    put(place.words().as_bytes());
-    put(b"\n");
-    // SAFETY: the buffer holds `at` initialised bytes; write(2) only reads them.
-    unsafe { libc::write(2, line.as_ptr().cast(), at) };
 }
 
 /// How long until the lock file, touched at `last`, is due a touch at `now`: a minute of the
@@ -1067,10 +1061,7 @@ impl Watcher<'_> {
             self.found_due(&mut due, Instant::now());
             let next = due.as_ref().map_or(alive, |d| d.at.min(alive));
             let next = next.min(looks).min(sample);
-            // Each turn marks progress (`progress`): a wait for what comes next is not a stall,
-            // so it ends well within the limit, at half of it.
-            let next =
-                (next.min(Instant::now() + PARENT)).min(Instant::now() + self.args.stall_limit / 2);
+            let next = next.min(Instant::now() + PARENT);
             match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(Msg::Evaluated(said)) => {

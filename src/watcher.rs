@@ -657,9 +657,10 @@ mod tests {
         let (dir, lock) = held("watcher-untouched");
         put_lock(&lock, "17\nheartbeat\nready");
         let ago = |d: Duration| lock.set_modified(std::time::SystemTime::now() - d).unwrap();
-        ago(STALLED + Duration::from_secs(5));
+        // Three minutes of the limit and a minute between two touches.
+        ago(Duration::from_secs(185));
         assert!(Lock::read(&dir).watcher_alive());
-        ago(UNTOUCHED + Duration::from_secs(5));
+        ago(Duration::from_secs(245));
         assert!(!Lock::read(&dir).watcher_alive());
         crate::common::release(lock);
     }
