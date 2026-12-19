@@ -122,6 +122,12 @@ prost-build = "0.14.4"
 protox = "0.10.0"
 prost-types = "0.14.4"
 
+[features]
+# The stand's query profile (`tests/hard/queries_on_a_large_store.rs`, built by
+# `scripts/stand.sh`), never in the shipped program: it turns on rusqlite's own `trace`, which
+# brings no crate, so `store::connect` can log each statement's time (`store::profile`).
+sql-profile = ["rusqlite/trace"]
+
 # The integration tests start the debug binary thousands of times, and each start of a command
 # that cuts secrets or reads the rules compiles gitleaks's patterns or parses the shipped rules
 # in dependency code (regex, serde_norway, sigma-rust). Unoptimized, a start of `immunity status`

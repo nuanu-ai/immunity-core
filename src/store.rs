@@ -67,7 +67,41 @@ fn connect(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
             }),
         )?;
     }
+    #[cfg(feature = "sql-profile")]
+    profile(&mut conn)?;
     Ok(conn)
+}
+
+/// The stand's query profile, built only with the feature `sql-profile`, never into the shipped
+/// program. When `IMMUNITY_SQL_PROFILE` names a file, each statement that finishes appends one
+/// line to it: its time in nanoseconds, a tab, and its text as prepared, a line break in it
+/// written as `\n` and a backslash doubled, so a comment in the text still ends where it did. Never the text with its values bound in: values are data. Several processes append
+/// to one file, so each line goes in one write. A file that cannot be opened leaves no profile.
+#[cfg(feature = "sql-profile")]
+fn profile(conn: &mut Connection) -> rusqlite::Result<()> {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    use std::io::Write;
+    let Some(to) = std::env::var_os("IMMUNITY_SQL_PROFILE") else {
+        return Ok(());
+    };
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(to)
+    else {
+        return Ok(());
+    };
+    let line = move |event: TraceEvent<'_>| {
+        if let TraceEvent::Profile(statement, took) = event {
+            let text = statement
+                .sql()
+                .replace('\\', "\\\\")
+                .replace('\n', "\\n")
+                .replace('\r', "\\r");
+            let _ = file.write_all(format!("{}\t{text}\n", took.as_nanos()).as_bytes());
+        }
+    };
+    conn.trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(line))
 }
 
 mod latest;
