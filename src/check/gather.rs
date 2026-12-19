@@ -183,11 +183,7 @@ pub(super) enum HeldAgentCheckout {
 /// Checks a held checkout of `agent_folders::READER` on disk without entering a guarded folder,
 /// matching `read_agent_folders` (its fallback on `guarded::Real::Failed` included).
 pub(super) fn held_agent_checkout(rel: &str, home: &Path, homes: &[&Path]) -> HeldAgentCheckout {
-    let path = if rel.starts_with('/') {
-        PathBuf::from(rel)
-    } else {
-        home.join(rel)
-    };
+    let path = crate::checkouts::path_of(home, rel);
     let there = match guarded::real(&path, homes) {
         guarded::Real::Guarded(g) => return HeldAgentCheckout::Guarded(g),
         guarded::Real::At(real) => agent_folders::still_there(&real),

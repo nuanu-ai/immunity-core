@@ -36,7 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Transaction, params};
+use rusqlite::Transaction;
 use serde_json::json;
 
 use crate::checkouts::Checkout;
@@ -111,16 +111,7 @@ impl Siblings {
         looked: &[Checkout],
         home: &Path,
     ) -> rusqlite::Result<Siblings> {
-        let prefix = format!("checkout:{machine}/");
-        let before: BTreeSet<String> = tx
-            .prepare(
-                "SELECT DISTINCT subject FROM assertion
-                 WHERE layer = 'live' AND predicate = 'located_on' AND run_id != ?2
-                   AND substr(subject, 1, length(?1)) = ?1",
-            )?
-            .query_map(params![prefix, run_id], |r| r.get::<_, String>(0))?
-            .map(|id| id.map(|id| id[prefix.len()..].to_string()))
-            .collect::<rusqlite::Result<_>>()?;
+        let before = crate::store::live_checkouts(tx, machine, Some(run_id))?;
         let homes = crate::watched::homes(home);
         let homes = [homes[0].as_path(), homes[1].as_path()];
         let mut of = BTreeMap::new();
@@ -135,10 +126,7 @@ impl Siblings {
                 before
                     .iter()
                     .filter_map(|rel| {
-                        let path = match rel.starts_with('/') {
-                            true => PathBuf::from(rel),
-                            false => home.join(rel),
-                        };
+                        let path = crate::checkouts::path_of(home, rel);
                         Some((rel, repository(&path, &homes)?.0))
                     })
                     .collect()

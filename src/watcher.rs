@@ -26,8 +26,18 @@ pub const EVENTS_EVERY: Duration = Duration::from_secs(10);
 /// silent evaluator goes by the same count, so that it calls none stalled that the watcher would
 /// let work.
 pub const STALLED_AFTER: u32 = 3;
-/// How long a watcher may go without making progress on its loop.
+/// How long a watcher may go without a mark of progress, from a step of its own or a statement
+/// SQLite runs for it; then it stops itself.
 pub const STALLED: Duration = Duration::from_secs(180);
+/// How often the watcher says it is alive, looks again at which checkouts the store holds, and,
+/// at most, touches its lock file: for a mark of progress newer than the last touch, once this
+/// much has passed since it.
+pub const ALIVE: Duration = Duration::from_secs(60);
+/// How long a lock file may go untouched while its watcher is still within `STALLED`. With no
+/// mark since the last touch the file is not touched again until the stall would be seen, so a
+/// watcher within `STALLED` leaves it at most that old; `ALIVE` more is margin for a loaded Mac.
+/// Older than this, the watcher that holds the lock is taken as stalled.
+pub const UNTOUCHED: Duration = Duration::from_secs(STALLED.as_secs() + ALIVE.as_secs());
 const HEARTBEAT: &str = "heartbeat";
 const READY: &str = "ready";
 const UNRECORDED: &str = "unrecorded";
@@ -331,7 +341,7 @@ enum Held {
     /// None holds it; when the latest left for a new core, as its file says (`left_at`).
     No(Option<i64>),
     /// One holds it: what its file says (`heard`), `None` when it has not touched the file
-    /// within `STALLED`.
+    /// within `UNTOUCHED`.
     Yes(Option<Heard>),
 }
 
@@ -366,7 +376,7 @@ impl Lock {
         }
     }
 
-    /// Whether a watcher holds the store and is alive: it has touched its file within `STALLED`.
+    /// Whether a watcher holds the store and is alive: it has touched its file within `UNTOUCHED`.
     pub fn watcher_alive(&self) -> bool {
         self.responsive().is_some()
     }
@@ -399,7 +409,7 @@ impl Lock {
 }
 
 /// What the lock file a watcher holds says of it: when it took the lock, its state, its
-/// evaluator and its system root; `None` when it has not touched the file within `STALLED`. The
+/// evaluator and its system root; `None` when it has not touched the file within `UNTOUCHED`. The
 /// time is taken from the open file before its bytes are read, so a write between the two pairs
 /// newer bytes with an older time: the pair errs towards a stall, never towards bytes fresher
 /// than their time. A lock that is held is a watcher that runs, so a file that cannot be read, or
@@ -421,7 +431,7 @@ fn heard(path: &Path) -> Option<Heard> {
     let Ok(modified) = meta.modified() else {
         return starting();
     };
-    if modified.elapsed().map_or(true, |e| e >= STALLED) {
+    if modified.elapsed().map_or(true, |e| e >= UNTOUCHED) {
         return None;
     }
     let mut bytes = Vec::new();
@@ -637,6 +647,21 @@ mod tests {
         let (dir, lock) = held(tag);
         let conn = store::open_or_make(&dir.join("store.db")).unwrap();
         (dir, lock, conn)
+    }
+
+    /// A watcher within its limit may have marked progress just before a touch of its file was
+    /// due and then gone `STALLED` without a mark: its file is that much older, and it still
+    /// runs. Only a file older than both together is a watcher that stalled.
+    #[test]
+    fn a_watcher_is_taken_as_gone_only_past_its_limit_and_the_time_between_two_touches() {
+        let (dir, lock) = held("watcher-untouched");
+        put_lock(&lock, "17\nheartbeat\nready");
+        let ago = |d: Duration| lock.set_modified(std::time::SystemTime::now() - d).unwrap();
+        ago(STALLED + Duration::from_secs(5));
+        assert!(Lock::read(&dir).watcher_alive());
+        ago(UNTOUCHED + Duration::from_secs(5));
+        assert!(!Lock::read(&dir).watcher_alive());
+        crate::common::release(lock);
     }
 
     /// The status says a watcher is restarting on a new core only from the line a watcher that

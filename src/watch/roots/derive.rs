@@ -166,6 +166,7 @@ pub(super) fn derive(
     }
 
     for (parent, items) in folder_groups {
+        crate::progress::mark(crate::progress::Place::Folder);
         resolve_folder_items(
             &parent,
             items,
@@ -182,6 +183,7 @@ pub(super) fn derive(
     let mut configured_groups: BTreeMap<PathBuf, ConfiguredFolder> = BTreeMap::new();
 
     for c in found {
+        crate::progress::mark(crate::progress::Place::Checkout);
         let (real_res, guard) = guarded::real_checked(&c.path, homes);
         if skip_guarded && matches!(real_res, guarded::Real::Guarded(_)) {
             continue;
@@ -648,6 +650,7 @@ fn resolve_configured_folders(
     builder: &mut Builder,
 ) {
     for (folder_path, group) in configured_groups {
+        crate::progress::mark(crate::progress::Place::Folder);
         let mut items = Vec::new();
         match (
             Readings::from_vec(group.worktree),
@@ -789,6 +792,7 @@ fn resolve_folder_items(
     }
 
     for item in items {
+        crate::progress::mark(crate::progress::Place::Folder);
         let child = existing_folder.join(&item.name);
         let meta = std::fs::symlink_metadata(&child);
         if let Err(e) = &meta
@@ -1027,6 +1031,7 @@ fn add_dir_links_readings(
     builder: &mut Builder,
 ) {
     for (name, signature) in &listing.entries {
+        crate::progress::mark(crate::progress::Place::Entry);
         if signature.is(libc::S_IFLNK)
             && let Ok(Some(target)) = symlink_target_known(&dir.join(name), homes, links)
         {
@@ -1927,6 +1932,8 @@ mod tests {
         assert_eq!(unguarded_found.len(), found.len() - 1);
 
         let mut parsed_unguarded = Default::default();
+        let marks = crate::progress::Handle::new();
+        crate::progress::set(&marks);
         let actual_unguarded = super::super::derive_unguarded(
             &home_link,
             &sys,
@@ -1936,6 +1943,10 @@ mod tests {
             &mut parsed_unguarded,
             LATER,
         );
+        crate::progress::clear(&marks);
+        // Each checkout marks progress, the guarded one too, so a watcher walking many is never
+        // taken for one that stalled.
+        assert!(marks.count() > found.len() as u64);
         let mut parsed_ref_unguarded = Default::default();
         let expected_unguarded = derive_reference(
             &home_link,

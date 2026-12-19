@@ -3360,7 +3360,8 @@ fn a_background_watcher_reports_live_only_after_its_first_read_and_while_its_hea
         .open(folder.join("watch.lock"))
         .unwrap();
     for at in [
-        SystemTime::now() - Duration::from_secs(181),
+        // Untouched past the watcher's limit and the minute between two touches.
+        SystemTime::now() - Duration::from_secs(241),
         SystemTime::now() + Duration::from_secs(60),
     ] {
         lock.set_modified(at).unwrap();
@@ -3480,7 +3481,8 @@ fn a_watcher_started_without_background_writes_the_heartbeat_so_a_stalled_one_is
         .write(true)
         .open(mac.root.join("store/watch.lock"))
         .unwrap();
-    lock.set_modified(SystemTime::now() - Duration::from_secs(181))
+    // Untouched past the watcher's limit and the minute between two touches.
+    lock.set_modified(SystemTime::now() - Duration::from_secs(241))
         .unwrap();
     let status = mac.status();
     assert!(status["watching"].is_null(), "{status}");

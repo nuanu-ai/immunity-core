@@ -116,6 +116,7 @@
 //! running on the file it opened.
 
 mod due;
+mod held;
 mod roots;
 #[cfg(test)]
 mod tests;
@@ -132,19 +133,21 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use rusqlite::{Connection, params};
+use rusqlite::params;
 use serde_json::{Value, json};
 
 use crate::fsevents;
 use crate::outcome::{Code, Outcome};
+use crate::progress::Turn;
 use crate::secrets::Text;
 use crate::watched::Reading;
 use crate::watcher::{
-    self, CANNOT_SEE, EVENTS, FULL_CHECK, Lock, LockState, PLACES, READ, RESUBSCRIBE, SAMPLE,
-    SAMPLED, STALLED, UNRECORDED_CAP,
+    self, ALIVE, CANNOT_SEE, EVENTS, FULL_CHECK, Lock, LockState, PLACES, READ, RESUBSCRIBE,
+    SAMPLE, SAMPLED, STALLED, UNRECORDED_CAP,
 };
-use crate::{checkouts, status, store, watched};
+use crate::{status, store, watched};
 use due::{Due, due_now, every_place, look_every, merge_due, to_read};
+use held::{holds, holds_raw};
 use roots::{Changed, Derived, Index, Table};
 
 /// How long the watcher waits after the last event before it reads: a burst of writes, such
@@ -156,8 +159,6 @@ const MOST_WAIT: Duration = Duration::from_secs(5);
 /// folder-level events (no `kFSEventStreamCreateFlagFileEvents`), this is the measured shape
 /// that adds no measurable load to `fseventsd`.
 const LATENCY: f64 = 1.0;
-/// How often the watcher says it is alive, and looks again at which checkouts the store holds.
-const ALIVE: Duration = Duration::from_secs(60);
 /// How long after a reading that failed it is tried again, unless an event comes first.
 const RETRY: Duration = Duration::from_secs(30);
 /// How often the watcher looks whether the process that started it is still there.
@@ -179,6 +180,10 @@ pub struct WatchArgs {
     /// How often it says it is alive and looks again at what to watch: `ALIVE`, shorter in
     /// tests. A longer one leaves the look at `ALIVE` (`look_every`).
     pub alive_every: Duration,
+    /// How long without a mark of progress it takes itself as stalled and leaves: `STALLED`.
+    /// The stand gives a second, a hundred and eighty times less, so that a step of the start
+    /// or of a reading that marks nothing is met on a large store at rest and not on a slow Mac.
+    pub stall_limit: Duration,
     /// Run under a supervisor, independently of the process that started it.
     pub standalone: bool,
     /// Own the initial and hourly full checks, independently of any UI.
@@ -189,7 +194,7 @@ pub struct WatchArgs {
 pub fn parse(mut it: impl Iterator<Item = String>) -> Result<WatchArgs, String> {
     let (mut store, mut system_root) = (None, None);
     let (mut sample_input, mut sample_every, mut alive_every) = (None, SAMPLE, ALIVE);
-    let mut events_every = EVENTS_EVERY;
+    let (mut events_every, mut stall_limit) = (EVENTS_EVERY, STALLED);
     let mut standalone = false;
     let mut background = false;
     fn seconds(it: &mut impl Iterator<Item = String>, arg: &str) -> Result<Duration, String> {
@@ -208,6 +213,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<WatchArgs, String> 
             "--sample-every" => sample_every = seconds(&mut it, &arg)?,
             "--events-every" => events_every = seconds(&mut it, &arg)?,
             "--alive-every" => alive_every = seconds(&mut it, &arg)?,
+            "--stall-limit" => stall_limit = seconds(&mut it, &arg)?,
             "--standalone" => standalone = true,
             "--background" => {
                 background = true;
@@ -224,6 +230,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<WatchArgs, String> 
         sample_every,
         events_every,
         alive_every,
+        stall_limit,
         standalone,
         background,
     })
@@ -370,13 +377,6 @@ pub fn watch(args: &WatchArgs) -> ExitCode {
         return failed(&format!("the signal handlers could not be set: {e}"));
     }
     let folder = store::home(&args.store);
-    // Why it does not start, as the one mapping of outcomes words it and with its exit code.
-    let stopped = |o: Outcome, example: &str| {
-        let e = o.error("watch", example);
-        crate::print_json(&status::failure_of(Some("watch"), &e));
-        ExitCode::from(o.exit())
-    };
-    let unreadable = |o: Outcome| stopped(o, "immunity status --json --store <file>");
     // A store it cannot read is refused before anything is made beside it.
     match store::exists(&args.store) {
         Ok(true) => {
@@ -401,29 +401,56 @@ pub fn watch(args: &WatchArgs) -> ExitCode {
         }
         Err(e) => return unreadable(crate::outcome::of(&e)),
     };
+    let (mut w, problems) = match begin(
+        args,
+        &watch_lock,
+        (started, args.stall_limit),
+        tx,
+        (parent, core),
+    ) {
+        Ok(begun) => begun,
+        Err(code) => return code,
+    };
+    let watching = json!({
+        "format": status::FORMAT,
+        "event": "watching",
+        "places": w.places,
+        "at": crate::figures::iso(started),
+        "cannot_see": CANNOT_SEE,
+    });
+    if !emit(&watching) || problems.iter().any(|p| !emit(p)) {
+        return ExitCode::SUCCESS;
+    }
+    w.run(rx);
+    ExitCode::SUCCESS
+}
+
+/// The start, from the lock file's first word to the stream, with the problem lines of what it
+/// left unwatched. The watcher's lock file says it is starting, and every step of the start
+/// marks its progress (`crate::progress`): `STALLED` bounds one step, never the whole start,
+/// which reads the store and every checkout it holds and can take minutes on a loaded Mac.
+fn begin<'a>(
+    args: &'a WatchArgs,
+    watch_lock: &'a std::fs::File,
+    (started, limit): (i64, Duration),
+    tx: Sender<Msg>,
+    (parent, core): (libc::pid_t, Option<Core>),
+) -> Result<(Watcher<'a>, Vec<Value>), ExitCode> {
     // Every watcher, however started, says in its lock file since when it holds it and that it
     // is alive, and stops when it stalls; status reads the file.
-    let mut heartbeat = match Heartbeat::start(&watch_lock, started, &args.system_root, STALLED) {
-        Ok(heartbeat) => heartbeat,
-        Err(e) => return failed(&format!("the watcher could not be supervised: {e}")),
-    };
-    if let Err(e) = heartbeat.write() {
-        return unreadable(crate::outcome::of(&e));
-    }
+    let mut heartbeat = Heartbeat::start(watch_lock, started, &args.system_root, limit)
+        .map_err(|e| failed(&format!("the watcher could not be supervised: {e}")))?;
+    heartbeat
+        .write()
+        .map_err(|e| unreadable(crate::outcome::of(&e)))?;
     // The watcher makes the store where there is none, at its start only: a store that goes or
     // is emptied while it runs is a problem it reports, never one it makes again.
-    if let Err(e) = store::make_if_absent(&args.store) {
-        return unreadable(crate::outcome::of(&*e));
-    }
-    let store_id = match store::read(&args.store, |c| Ok(store::id(c)?)) {
-        Ok(id) => id,
-        Err(o) => return unreadable(o),
-    };
+    store::make_if_absent(&args.store).map_err(|e| unreadable(crate::outcome::of(&*e)))?;
+    let store_id = store::read(&args.store, |c| Ok(store::id(c)?)).map_err(unreadable)?;
+    crate::progress::mark(crate::progress::Place::Start);
     let checks = if args.background {
-        let binary = match std::env::current_exe() {
-            Ok(binary) => binary,
-            Err(e) => return failed(&format!("the core binary could not be located: {e}")),
-        };
+        let binary = std::env::current_exe()
+            .map_err(|e| failed(&format!("the core binary could not be located: {e}")))?;
         let mut command = crate::background::command(&binary);
         command
             .arg("--store")
@@ -437,7 +464,7 @@ pub fn watch(args: &WatchArgs) -> ExitCode {
     let pending = Arc::new(Pending::new(tx.clone()));
     let mut w = Watcher {
         args,
-        folder,
+        folder: store::home(&args.store),
         tx,
         pending,
         streams: Vec::new(),
@@ -468,22 +495,19 @@ pub fn watch(args: &WatchArgs) -> ExitCode {
     };
     // The stream is started here, and the reading of every place only in `run`, after it: a
     // change made in between is seen by that reading or brings an event.
-    let problems = match w.subscribe() {
-        Ok(found) => found,
-        Err(e) => return failed(&e),
-    };
-    let watching = json!({
-        "format": status::FORMAT,
-        "event": "watching",
-        "places": w.places,
-        "at": crate::figures::iso(started),
-        "cannot_see": CANNOT_SEE,
-    });
-    if !emit(&watching) || problems.iter().any(|p| !emit(p)) {
-        return ExitCode::SUCCESS;
-    }
-    w.run(rx);
-    ExitCode::SUCCESS
+    let problems = w.subscribe().map_err(|e| failed(&e))?;
+    Ok((w, problems))
+}
+
+/// Why it does not start, as the one mapping of outcomes words it and with its exit code.
+fn stopped(o: Outcome, example: &str) -> ExitCode {
+    let e = o.error("watch", example);
+    crate::print_json(&status::failure_of(Some("watch"), &e));
+    ExitCode::from(o.exit())
+}
+
+fn unreadable(o: Outcome) -> ExitCode {
+    stopped(o, "immunity status --json --store <file>")
 }
 
 /// The watcher could not watch at all.
@@ -656,9 +680,13 @@ struct Heartbeat<'a> {
     evaluator: Option<i64>,
     /// The system root the watcher reads.
     system_root: PathBuf,
-    tx: Sender<()>,
-    /// When the file was last touched, on the calendar the status judges it by.
-    touched: SystemTime,
+    /// The watcher's marks of progress, set for its thread (`crate::progress`): the thread that
+    /// stops a watcher that stalls reads them and touches the file (`watch_stalls`).
+    marks: crate::progress::Handle,
+    /// Held only to be dropped: that thread learns the watcher is gone when it is.
+    _alive: Sender<()>,
+    /// Why touching the file failed, said by that thread; the watcher stops at its next turn.
+    untouched: Arc<Mutex<Option<String>>>,
     /// Whether a first reading has completed, and whether the evaluator has read the event
     /// level's log to its end once, or failed to.
     read: bool,
@@ -686,22 +714,29 @@ impl<'a> Heartbeat<'a> {
         // What the watcher before this one left is not this one's word: its `ready` under a
         // new start time would read as this watcher's. An empty file is no watcher.
         lock.set_len(0)?;
-        let (tx, rx) = mpsc::channel();
+        let (alive, gone) = mpsc::channel();
+        let (file, untouched) = (lock.try_clone()?, Arc::new(Mutex::new(None)));
+        let (said, marks) = (untouched.clone(), crate::progress::Handle::new());
+        let read = marks.clone();
         std::thread::Builder::new().spawn(move || {
-            if stalled(rx, timeout) {
+            if watch_stalls(gone, timeout, &read, &file, &said) {
+                say_stalled(timeout, read.place());
                 // A stall can hold the run lock. Exiting releases it, and a supervisor starts
                 // the watcher again.
                 // SAFETY: _exit does not wait for user-space locks held by a stalled thread.
                 unsafe { libc::_exit(1) };
             }
         })?;
+        // Every mark on this thread, a statement SQLite runs included, is the watcher's.
+        crate::progress::set(&marks);
         Ok(Self {
             lock,
             since,
             evaluator: None,
             system_root: system_root.to_path_buf(),
-            tx,
-            touched: SystemTime::UNIX_EPOCH,
+            marks,
+            _alive: alive,
+            untouched,
             read: false,
             caught_up: false,
             unrecorded: BTreeMap::new(),
@@ -767,12 +802,15 @@ impl<'a> Heartbeat<'a> {
         if let Some(why) = &self.broken {
             return Err(std::io::Error::other(why.clone()));
         }
-        let now = SystemTime::now();
-        if touch_due(self.touched, now) {
-            self.lock.set_modified(now)?;
-            self.tx.send(()).map_err(std::io::Error::other)?;
-            self.touched = now;
+        let untouched = self
+            .untouched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(why) = untouched.as_ref() {
+            return Err(std::io::Error::other(why.clone()));
         }
+        // Every mark puts off the stall, so `STALLED` is the time since the last one.
+        self.marks.mark(crate::progress::Place::Turn);
         Ok(())
     }
 
@@ -842,18 +880,87 @@ impl<'a> Heartbeat<'a> {
     }
 }
 
-/// Whether the lock file is due a touch. The status judges the file's time on the calendar, so
-/// the touch is counted on it too: the first turn after a sleep, or after the calendar went
-/// back, touches the file.
-fn touch_due(last: SystemTime, now: SystemTime) -> bool {
-    now.duration_since(last)
-        .map_or(true, |since| since >= ALIVE)
+/// The watcher is gone: its thread and its statements mark nothing more, and the thread that
+/// watches for a stall ends as at a regular shutdown.
+impl Drop for Heartbeat<'_> {
+    fn drop(&mut self) {
+        crate::progress::clear(&self.marks);
+    }
 }
 
-fn stalled(rx: mpsc::Receiver<()>, timeout: Duration) -> bool {
+/// Says on standard error, in one line, that the watcher leaves because nothing moved for
+/// `limit`, and where its latest mark of progress was made, so that whoever has only its exit
+/// code and its log knows where it stalled. The line is put together on the stack and written
+/// with one `write(2)`: the stalled thread may hold the lock of the standard error stream or of
+/// the allocator.
+fn say_stalled(limit: Duration, place: crate::progress::Place) {
+    let mut line = [0u8; 160];
+    let mut at = 0;
+    let mut put = |bytes: &[u8]| {
+        let n = bytes.len().min(line.len() - at);
+        line[at..at + n].copy_from_slice(&bytes[..n]);
+        at += n;
+    };
+    put(b"immunity watch: stopped, nothing moved for ");
+    let mut digits = [0u8; 20];
+    let (mut secs, mut d) = (limit.as_secs(), digits.len());
     loop {
-        if let Err(stopped) = rx.recv_timeout(timeout) {
-            return stopped == RecvTimeoutError::Timeout;
+        d -= 1;
+        digits[d] = b'0' + (secs % 10) as u8;
+        secs /= 10;
+        if secs == 0 {
+            break;
+        }
+    }
+    put(&digits[d..]);
+    put(b" s; the latest mark of progress was at ");
+    put(place.words().as_bytes());
+    put(b"\n");
+    // SAFETY: the buffer holds `at` initialised bytes; write(2) only reads them.
+    unsafe { libc::write(2, line.as_ptr().cast(), at) };
+}
+
+/// How long until the lock file, touched at `last`, is due a touch at `now`: a minute of the
+/// calendar after, and at once when the calendar went back.
+fn until_touch(last: SystemTime, now: SystemTime) -> Duration {
+    (now.duration_since(last)).map_or(Duration::ZERO, |since| ALIVE.saturating_sub(since))
+}
+
+/// Whether the watcher stalled: no mark for `limit` (`progress::turn`). It wakes at the stall
+/// it would see and when a touch of the lock file is due, and touches the file for a mark newer
+/// than the latest touch, so the file is touched about once a minute while marks come, from the
+/// watcher's steps and from its statements alike. The status judges the file's time on the
+/// calendar, so a touch is due by it too (`until_touch`). A touch that failed is said in `untouched`. `false` when the watcher is gone.
+fn watch_stalls(
+    gone: mpsc::Receiver<()>,
+    limit: Duration,
+    marks: &crate::progress::Handle,
+    file: &std::fs::File,
+    untouched: &Mutex<Option<String>>,
+) -> bool {
+    let (mut touched, mut touched_at) = (None, SystemTime::UNIX_EPOCH);
+    loop {
+        let calendar = SystemTime::now();
+        let until = until_touch(touched_at, calendar);
+        let last = marks.last();
+        let now = crate::progress::now();
+        let sleep = match crate::progress::turn((last, now), limit, touched, (until, ALIVE)) {
+            Turn::Stalled => return true,
+            Turn::Wait { touch, sleep } => {
+                if touch {
+                    match file.set_modified(calendar) {
+                        Ok(()) => (touched, touched_at) = (Some(last), calendar),
+                        Err(e) => {
+                            *untouched.lock().unwrap_or_else(PoisonError::into_inner) =
+                                Some(e.to_string())
+                        }
+                    }
+                }
+                sleep
+            }
+        };
+        if gone.recv_timeout(sleep) == Err(RecvTimeoutError::Disconnected) {
+            return false;
         }
     }
 }
@@ -867,6 +974,7 @@ impl Watcher<'_> {
         self.pending.set_index(self.table.index(), false);
         self.places = derived.places;
         self.start(derived.roots)?;
+        crate::progress::mark(crate::progress::Place::Start);
         Ok(self.left_unwatched(derived.left))
     }
 
@@ -915,9 +1023,10 @@ impl Watcher<'_> {
     /// store holds, and each place that cannot be watched with why.
     fn derive(&mut self) -> Result<Derived, Box<dyn Error>> {
         let (machine, found) = holds_raw(self.args)?;
+        crate::progress::mark(crate::progress::Place::Step);
         let homes = watched::homes(&self.args.home);
         let homes = [homes[0].as_path(), homes[1].as_path()];
-        Ok(roots::derive_unguarded(
+        let derived = roots::derive_unguarded(
             &self.args.home,
             &self.args.system_root,
             &machine,
@@ -925,7 +1034,9 @@ impl Watcher<'_> {
             &homes,
             &mut self.parsed,
             roots::settled_before(SystemTime::now()),
-        ))
+        );
+        crate::progress::mark(crate::progress::Place::Step);
+        Ok(derived)
     }
 
     /// Runs until stopped, starting with a reading of every place, due at once, and the
@@ -956,7 +1067,10 @@ impl Watcher<'_> {
             self.found_due(&mut due, Instant::now());
             let next = due.as_ref().map_or(alive, |d| d.at.min(alive));
             let next = next.min(looks).min(sample);
-            let next = next.min(Instant::now() + PARENT);
+            // Each turn marks progress (`progress`): a wait for what comes next is not a stall,
+            // so it ends well within the limit, at half of it.
+            let next =
+                (next.min(Instant::now() + PARENT)).min(Instant::now() + self.args.stall_limit / 2);
             match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(Msg::Evaluated(said)) => {
@@ -1214,8 +1328,8 @@ impl Watcher<'_> {
                 return Ok(None);
             }
         }
-        self.table
-            .refresh(only.as_ref(), roots::settled_before(SystemTime::now()));
+        let settled = roots::settled_before(SystemTime::now());
+        self.table.refresh(only.as_ref(), settled);
         let read = read_held(
             self.args,
             &self.store_id,
@@ -1666,6 +1780,7 @@ fn read_held(
     parsed: &mut crate::git_hooks::Parsed,
 ) -> Result<Option<Value>, Box<dyn Error>> {
     let (machine, found) = holds(args)?;
+    crate::progress::mark(crate::progress::Place::Step);
     let (at, run_id) = crate::covered::stamped_run(store::WATCH_RUN);
     let mut conn = store::open(&args.store)?;
     let tx = conn.transaction()?;
@@ -1684,12 +1799,16 @@ fn read_held(
         settle: Default::default(),
     };
     // The reading and the rules of `immunity run`: a change seen here is a finding at once. It
-    // settles what it read alone.
+    // settles what it read alone. Each marks progress, and so does each checkout and place it
+    // reads.
     let (mut rows, mut opened) =
         crate::check::watch_places(&mut run, &reader_args(args), &found, only, None, parsed)?;
+    crate::progress::mark(crate::progress::Place::Step);
     opened += crate::check::settled(&mut run, &mut rows)?;
+    crate::progress::mark(crate::progress::Place::Step);
     // What needs a look after it, counted by the code `immunity status --json` counts it with.
     let needs = status::needs(&tx, at)?.items.len();
+    crate::progress::mark(crate::progress::Place::Step);
     // The row says when every place was last read: only a reading of every place moves it.
     if only.is_none() {
         tx.execute(
@@ -1712,38 +1831,6 @@ fn read_held(
         "changed": count("changed"),
         "gone": count("gone"),
     })))
-}
-
-/// This machine's id and the checkouts the store holds on it, before checking whether any path
-/// leads into a guarded folder (`roots::derive_unguarded` checks each checkout once as it walks).
-fn holds_raw(args: &WatchArgs) -> Result<(String, Vec<checkouts::Checkout>), Box<dyn Error>> {
-    if !store::exists(&args.store)? {
-        return Ok((this_machine(None)?, Vec::new()));
-    }
-    let conn = store::open_read_only(&args.store)?;
-    let machine = this_machine(Some(&conn))?;
-    let found = held_checkouts_raw(&conn, &machine, &args.home)?;
-    Ok((machine, found))
-}
-
-/// This machine's id and the checkouts the store holds on it.
-fn holds(args: &WatchArgs) -> Result<(String, Vec<checkouts::Checkout>), Box<dyn Error>> {
-    let (machine, raw) = holds_raw(args)?;
-    let homes = watched::homes(&args.home);
-    let homes = [homes[0].as_path(), homes[1].as_path()];
-    // A watcher started by the app never looks into a folder macOS asks permission for,
-    // whatever name leads there: a checkout may have been moved there and linked back
-    // since the run that found it. What is held about it is kept as it was.
-    let found = raw
-        .into_iter()
-        .filter(|c| {
-            !matches!(
-                crate::guarded::real(&c.path, &homes),
-                crate::guarded::Real::Guarded(_)
-            )
-        })
-        .collect();
-    Ok((machine, found))
 }
 
 /// What `watch_places` takes from the run's arguments: the home folder and the system root.
@@ -1769,47 +1856,6 @@ fn reader_args(args: &WatchArgs) -> crate::check::Args {
         #[cfg(debug_assertions)]
         test_gate: None,
     }
-}
-
-/// The machine the store's readings of this Mac are scoped to (`covered::this_machine`), so the
-/// watcher reads the same one as the full runs; this Mac's own name when they never were.
-fn this_machine(conn: Option<&Connection>) -> rusqlite::Result<String> {
-    let last = match conn {
-        Some(conn) => crate::covered::this_machine(conn)?,
-        None => None,
-    };
-    Ok(last.unwrap_or_else(|| format!("machine:{}", crate::machine_name())))
-}
-
-/// The checkouts the store holds live on this machine, with their paths: relative to the home
-/// folder unless the id gives a full path.
-fn held_checkouts_raw(
-    conn: &Connection,
-    machine: &str,
-    home: &Path,
-) -> rusqlite::Result<Vec<checkouts::Checkout>> {
-    let prefix = format!("checkout:{machine}/");
-    let mut stmt = conn.prepare(
-        "SELECT DISTINCT subject FROM assertion
-         WHERE layer = 'live' AND predicate = 'located_on'
-           AND substr(subject, 1, length(?1)) = ?1
-         ORDER BY subject",
-    )?;
-    let ids: Vec<String> = stmt
-        .query_map([&prefix], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(ids
-        .into_iter()
-        .map(|id| {
-            let rel = id[prefix.len()..].to_string();
-            let path = if rel.starts_with('/') {
-                PathBuf::from(&rel)
-            } else {
-                home.join(&rel)
-            };
-            checkouts::Checkout { rel, path }
-        })
-        .collect())
 }
 
 fn place_problem(place: &Path, why: &str) -> Value {

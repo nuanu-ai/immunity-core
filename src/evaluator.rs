@@ -60,7 +60,7 @@ pub const TICK: Duration = Duration::from_secs(1);
 /// The longest wait between retries when opening or writing the store keeps failing: doubles
 /// from `TICK` (1 s, 2 s, 4 s, 8 s, 16 s, 32 s) up to one minute. Once a minute keeps a full or
 /// broken Mac quiet instead of retrying on every arriving event, matches the watcher's own minute
-/// cadence (`watch::ALIVE`), and recovers within a minute once space or write access returns. The
+/// cadence (`watcher::ALIVE`), and recovers within a minute once space or write access returns. The
 /// event log is trimmed by size as well as age (by a job that runs every minute), so a line
 /// can be trimmed before a waiting evaluator reads it; the core counts that as a loss.
 const RETRY_MAX: Duration = Duration::from_secs(60);

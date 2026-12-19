@@ -43,6 +43,33 @@ pub fn home(store: &Path) -> PathBuf {
     }
 }
 
+/// How many of SQLite's instructions a statement runs between two marks of progress
+/// (`crate::progress`). Under heavy paging one instruction can wait on a page read, so the count
+/// is kept small enough that marks come seconds apart at the slow end; a mark every 1,000
+/// instructions costs little.
+const PROGRESS_OPS: std::ffi::c_int = 1_000;
+
+/// A connection to the store's file. Opened on a thread that marks its progress
+/// (`crate::progress`), the watcher's, a statement it runs marks the progress of the thread that
+/// runs it every `PROGRESS_OPS` instructions, so a statement SQLite is executing on the
+/// watcher's thread counts as its progress however long it runs. On a thread that marks nothing,
+/// as the evaluator's, the mark does nothing, so its statements never put off the watcher's
+/// stall; a connection opened on such a thread, as every command's, gets no handler at all. The
+/// handler never interrupts a statement. Every connection to a store's file is opened here.
+fn connect(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    let mut conn = Connection::open_with_flags(path, flags)?;
+    if crate::progress::here() {
+        conn.progress_handler(
+            PROGRESS_OPS,
+            Some(|| {
+                crate::progress::mark(crate::progress::Place::Statement);
+                false
+            }),
+        )?;
+    }
+    Ok(conn)
+}
+
 mod latest;
 pub(crate) mod migrate;
 pub(crate) mod reset;
@@ -840,7 +867,7 @@ fn make_at(path: &Path, at: i64) -> Res<()> {
         now.as_nanos()
     ));
     let made = (|| -> Res<()> {
-        let mut conn = Connection::open_with_flags(
+        let mut conn = connect(
             &making,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
         )?;
@@ -982,7 +1009,7 @@ fn checked_with(
 /// that read first and wrote after another writer's commit would fail on a snapshot that is no
 /// longer the latest, and waiting does not end that.
 fn writer(path: &Path) -> rusqlite::Result<Connection> {
-    let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let mut conn = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     conn.set_transaction_behavior(TransactionBehavior::Immediate);
     Ok(conn)
@@ -1005,7 +1032,7 @@ pub fn id_if_current(path: &Path) -> Option<String> {
     if !exists(path).ok()? || no_journal(path).is_err() {
         return None;
     }
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let conn = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     conn.execute_batch("BEGIN").ok()?;
     if check(&conn, path, &migrate::this()).ok()?.is_some() {
         return None;
@@ -1211,7 +1238,7 @@ fn read_only_with(
 ) -> Result<Connection, Outcome> {
     no_journal(path).map_err(Outcome::from)?;
     let open = || -> Res<Connection> {
-        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let conn = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         if begin {
             conn.execute_batch("BEGIN")?;
         }
@@ -1600,6 +1627,7 @@ pub(super) fn lock_folder_waiting(folder: &Path, wait: Duration) -> std::io::Res
         if start.elapsed() >= wait {
             return Ok(None);
         }
+        crate::progress::mark(crate::progress::Place::Wait);
     }
 }
 
@@ -1624,6 +1652,7 @@ pub fn lock_waiting(handle: File) -> std::io::Result<Option<File>> {
         match handle.try_lock() {
             Ok(()) => return Ok(Some(handle)),
             Err(TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => {
+                crate::progress::mark(crate::progress::Place::Wait);
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(TryLockError::WouldBlock) => return Ok(None),
@@ -1984,6 +2013,35 @@ pub fn tidy(conn: &Connection) {
 }
 
 // --- End of folding. ---
+
+/// The ids that begin with `<parent>/`, as a range: from `<parent>/` up to, not including,
+/// `<parent>0`, `0` being the character after `/`. A query on a range of `subject` reads it
+/// through `assertion_subject`; `substr` or `LIKE` on the id cannot, and reads every live fact
+/// through `assertion_reading`, seconds on a store of years. Text is compared byte by byte, and
+/// UTF-8 keeps the order of bytes, so the range holds exactly the ids that begin with
+/// `<parent>/`, whatever characters `parent` or the rest of an id hold. Returns both bounds.
+fn ids_under(parent: &str) -> (String, String) {
+    (format!("{parent}/"), format!("{parent}0"))
+}
+
+const LIVE_CHECKOUTS: &str = "SELECT DISTINCT subject FROM assertion
+    WHERE +layer = 'live' AND predicate = 'located_on' AND subject >= ?1 AND subject < ?2
+      AND (?3 IS NULL OR run_id != ?3)";
+
+/// The checkouts the store holds live on `machine`, by their paths as ids name them, sorted;
+/// with `not_of`, only those a run other than that one placed. The `+` keeps SQLite on the range
+/// of `assertion_subject` (`ids_under`), off the index by layer.
+pub fn live_checkouts(
+    conn: &Connection,
+    machine: &str,
+    not_of: Option<&str>,
+) -> rusqlite::Result<BTreeSet<String>> {
+    let (prefix, upper) = ids_under(&format!("checkout:{machine}"));
+    conn.prepare(LIVE_CHECKOUTS)?
+        .query_map(params![prefix, upper, not_of], |r| r.get::<_, String>(0))?
+        .map(|id| id.map(|id| id[prefix.len()..].to_string()))
+        .collect()
+}
 
 /// How many projects the store holds.
 pub fn checkouts(conn: &Connection) -> rusqlite::Result<i64> {
@@ -2397,6 +2455,7 @@ pub mod steps {
 pub(crate) mod tests {
     use super::*;
 
+    mod checkouts;
     pub(crate) mod migration;
     mod published;
     mod reset;

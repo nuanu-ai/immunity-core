@@ -34,7 +34,7 @@ status=0
 # Show only this run in case order. Keep the last figures of unselected cases on disk.
 filters=$#
 set --
-for f in killed_at_any_moment event_storm log_left_unread lock_under_check sensor_under_load sensor_under_load_utility large_mac evaluator_under_check first_check_with_sessions status_on_a_large_store many_applications; do
+for f in killed_at_any_moment event_storm log_left_unread lock_under_check sensor_under_load sensor_under_load_utility large_mac evaluator_under_check first_check_with_sessions status_on_a_large_store watcher_on_a_large_store many_applications; do
   if [ -f "$run/$f.jsonl" ]; then
     set -- "$@" "$run/$f.jsonl"
   elif [ "$filters" -eq 0 ]; then

@@ -1,6 +1,10 @@
+pub(super) mod start;
+
 use super::*;
+use crate::checkouts;
 use crate::fsevents::Batch;
 use crate::watcher::{STORE, failures, lock_text, place_said, read_lock, unwatched, watcher};
+use rusqlite::Connection;
 
 /// A folder whose watcher's lock is held by the returned handle, as a watcher holds it.
 fn held(tag: &str) -> (crate::common::Scratch, std::fs::File) {
@@ -24,11 +28,12 @@ fn watching_live(dir: &Path) -> bool {
 #[test]
 fn the_heartbeat_is_due_after_a_minute_of_the_calendar_or_when_the_calendar_went_back() {
     let last = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    assert!(!touch_due(last, last));
-    assert!(!touch_due(last, last + ALIVE - Duration::from_millis(1)));
-    assert!(touch_due(last, last + ALIVE));
-    assert!(touch_due(last, last + Duration::from_secs(3 * 3600)));
-    assert!(touch_due(last, last - Duration::from_secs(1)));
+    assert_eq!(until_touch(last, last), ALIVE);
+    let ms = Duration::from_millis(1);
+    assert_eq!(until_touch(last, last + ALIVE - ms), ms);
+    assert!(until_touch(last, last + ALIVE).is_zero());
+    assert!(until_touch(last, last + Duration::from_secs(3 * 3600)).is_zero());
+    assert!(until_touch(last, last - Duration::from_secs(1)).is_zero());
 }
 
 /// The job's watcher leaves when the path it was started from holds another file, as after
@@ -263,6 +268,7 @@ fn args_in(dir: &Path) -> WatchArgs {
         sample_every: SAMPLE,
         events_every: EVENTS_EVERY,
         alive_every: ALIVE,
+        stall_limit: STALLED,
         standalone: false,
         background: false,
     }
@@ -651,13 +657,22 @@ fn a_watcher_whose_lock_file_cannot_say_an_unrecorded_failure_stops() {
 
 #[test]
 fn a_background_stall_is_distinct_from_a_regular_shutdown_even_after_progress() {
-    let (tx, rx) = mpsc::channel();
-    tx.send(()).unwrap();
-    assert!(stalled(rx, Duration::ZERO));
-    let (tx, rx) = mpsc::channel();
-    tx.send(()).unwrap();
-    drop(tx);
-    assert!(!stalled(rx, Duration::ZERO));
+    let (_dir, lock) = held("watch-stall-or-shutdown");
+    let untouched = Mutex::new(None);
+    let marks = crate::progress::Handle::new();
+    let (_alive, gone) = mpsc::channel::<()>();
+    assert!(watch_stalls(
+        gone,
+        Duration::ZERO,
+        &marks,
+        &lock,
+        &untouched
+    ));
+    let (alive, gone) = mpsc::channel::<()>();
+    drop(alive);
+    let hour = Duration::from_secs(3600);
+    assert!(!watch_stalls(gone, hour, &marks, &lock, &untouched));
+    assert!(untouched.lock().unwrap().is_none());
 }
 
 // A store that has watched for months. The watcher reads at every change for as long as
@@ -742,6 +757,7 @@ fn watched_for_a_while(dir: &Path) -> (WatchArgs, PathBuf) {
         sample_every: SAMPLE,
         events_every: EVENTS_EVERY,
         alive_every: ALIVE,
+        stall_limit: STALLED,
         standalone: false,
         background: false,
     };
@@ -1172,7 +1188,7 @@ fn more_reports_than_watched_places_stay_bounded_and_every_changed_place_is_read
     let (changed, first, last) = w.probe(taken).unwrap();
     assert_eq!(first, t0);
     assert_eq!(last, t0 + Duration::from_millis((report_count - 1) as u64));
-    let mac = this_machine(None).unwrap();
+    let mac = crate::this_machine_named();
     match &changed {
         Changed::Readings(set) => {
             assert!(set.len() <= place_count);
@@ -1445,7 +1461,7 @@ fn a_look_reads_at_once_what_it_finds_changed_and_after_a_reading_of_some_places
     std::fs::write(&zshrc, "two\n").unwrap();
     settle();
     let profiles: BTreeSet<Reading> =
-        [reading(&this_machine(None).unwrap(), watched::PROFILE_KIND)].into();
+        [reading(&crate::this_machine_named(), watched::PROFILE_KIND)].into();
     assert_eq!(
         look_now(&mut w),
         Some((true, Changed::Readings(profiles.clone())))
@@ -1858,8 +1874,11 @@ fn this_machine_reads_held_mac_from_meta_before_coverage() {
     let dir = crate::common::Scratch::new("watch-this-machine");
     let conn = store::open_or_make(&dir.join("store.db")).unwrap();
     store::this_mac(&conn, "held-mac").unwrap();
-    assert_eq!(this_machine(Some(&conn)).unwrap(), "machine:held-mac");
-    assert!(this_machine(None).unwrap().starts_with("machine:"));
+    assert_eq!(
+        crate::this_machine_or_named(&conn).unwrap(),
+        "machine:held-mac"
+    );
+    assert!(crate::this_machine_named().starts_with("machine:"));
 }
 
 #[test]

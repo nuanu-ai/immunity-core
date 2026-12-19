@@ -786,6 +786,7 @@ const VALUES: &[(&str, &str)] = &[
     ("--sample-every", "<seconds>"),
     ("--events-every", "<seconds>"),
     ("--alive-every", "<seconds>"),
+    ("--stall-limit", "<seconds>"),
     ("--after", "<place>"),
     ("--limit", "<n>"),
     ("--instance", "<word>"),
@@ -1114,6 +1115,7 @@ fn right_form(op: &str, args: &[String], said: &str) -> (String, Pasted) {
         "--sample-every",
         "--events-every",
         "--alive-every",
+        "--stall-limit",
     ]
     .into_iter()
     .find(|f| said.starts_with(&format!("{f} takes")))

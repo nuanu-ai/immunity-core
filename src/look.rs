@@ -689,6 +689,7 @@ pub fn retire_unread(
     let mut watched: BTreeSet<&str> = BTreeSet::new();
     let mut unclaimed = Vec::new();
     for (scope, kind, subject) in &rows {
+        crate::progress::mark(crate::progress::Place::Held);
         // A kind no row reads has no candidates, so what is of it is never claimed.
         let claimed = subject.strip_prefix(&prefix).is_none_or(|name| {
             // A resolved hook can be anywhere. Its checkout scope, not a static
@@ -708,6 +709,7 @@ pub fn retire_unread(
     let mut closed = 0;
     let why = format!("{}{NO_ROW}", crate::lifecycle::NO_LONGER_READ);
     for (scope, kind, subject) in &unclaimed {
+        crate::progress::mark(crate::progress::Place::Held);
         let of = Reading {
             reader,
             scope,
@@ -723,6 +725,7 @@ pub fn retire_unread(
         .filter(|subject| !watched.contains(subject))
         .collect();
     for subject in gone {
+        crate::progress::mark(crate::progress::Place::Held);
         let of = Reading {
             reader,
             scope: subject,
@@ -732,6 +735,7 @@ pub fn retire_unread(
         closed += retire_facts(tx, &of, subject, None, &why)?;
     }
     for kind in kinds.iter().filter(|k| !written.contains(*k)) {
+        crate::progress::mark(crate::progress::Place::Held);
         let of_kind = Reading { kind, ..*r };
         closed += crate::lifecycle::retire(tx, &of_kind, NO_ROW)?.0;
     }
