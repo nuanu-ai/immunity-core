@@ -7,12 +7,16 @@
 //!   holds it was read in full by an earlier run; or the unit is new to a listing an earlier
 //!   run made in full; or it is in a checkout new to a listing an earlier walk made in full,
 //!   and was in reach since that checkout was first seen;
-//! - the baseline, recorded and silent, in the first reading of its reader and kind while the
-//!   store has had no full check, for a unit nothing met before: nobody could have known what
-//!   was there;
+//! - the baseline, recorded and silent, in the first reading of its reader and kind, for a unit
+//!   nothing met before: nobody could have known what was there. In a checkout only while the
+//!   store has had no full check, as a project may be reached later; in this Mac's own places
+//!   also after it, as when a later version reads a place an earlier one did not: every
+//!   reading of every place by a build that knows a kind writes its coverage, so a kind with
+//!   none before was known by no earlier build, on every Mac alike, and an update takes it on
+//!   trust as an install does;
 //! - read for the first time, recorded and told once, in every other case: a project reached
-//!   later by a run pointed at its folder, a folder that could not be read before, or a place
-//!   a later version reads that an earlier one did not.
+//!   later by a run pointed at its folder or through an agent's sessions, or a folder or file
+//!   that could not be read before.
 //!
 //! A unit is the smallest thing one failure can hit: one file, read or found absent, or one
 //! folder's listing. A listing that worked and could not follow one entry is still a listing:
@@ -365,16 +369,18 @@ pub struct Facts {
     pub in_new_checkout: bool,
     /// An earlier run read the unit or saw it present.
     pub met_before: bool,
-    /// The store has had no full check before this run, and no earlier run read this reader
-    /// and kind: this reading is the first of its kind.
-    pub first_check: bool,
+    /// This reading is the first of its reader and kind, so that nobody could have known what
+    /// was there: no earlier run wrote coverage of them, and either the store has had no full
+    /// check before this run or the reading is of this Mac's own places (`Judge::own_places`).
+    pub first_of_kind: bool,
 }
 
-/// The rule. A unit present and not shown to be new is never silent after the first check.
+/// The rule. A unit present and not shown to be new is silent only in the first reading of its
+/// kind, and only when nothing met it before.
 pub fn verdict(f: Facts) -> Verdict {
     if f.read_before || f.new_to_listing || f.in_new_checkout {
         Verdict::Change
-    } else if f.first_check && !f.met_before {
+    } else if f.first_of_kind && !f.met_before {
         Verdict::Baseline
     } else {
         Verdict::FirstRead
@@ -415,7 +421,7 @@ pub fn found_checkout(tx: &Transaction, run_id: &str, rel: &str) -> rusqlite::Re
     };
     Ok(verdict(Facts {
         in_new_checkout: judge.arrived(rel)?,
-        first_check: !checked_before(tx, run_id)?,
+        first_of_kind: !checked_before(tx, run_id)?,
         ..Facts::default()
     }))
 }
@@ -449,6 +455,7 @@ pub struct Judge<'a> {
     pub reader: &'a str,
     pub kind: &'a str,
     pub run_id: &'a str,
+    /// The store has had no full check before this run (`checked_before`).
     pub first_check: bool,
     /// The checkouts the reading looked into, by their paths as ids name them.
     pub checkouts: &'a [String],
@@ -582,8 +589,21 @@ impl Judge<'_> {
             new_to_listing: newer(listing.as_ref(), seen.as_ref(), self.run_id),
             in_new_checkout,
             met_before: first.is_some(),
-            first_check: self.first_check && !self.kind_read_before()?,
+            first_of_kind: (self.first_check || self.own_places()) && !self.kind_read_before()?,
         })
+    }
+
+    /// Whether the reading is of this Mac's own places: of a kind no checkout holds, whether
+    /// or not the reading looks into a checkout, as one over checkouts may find none. A build
+    /// that knows such a kind writes its coverage at every reading of every place that reads
+    /// the kind (a full check reads every kind, a watcher every kind but the programs startup
+    /// items run), whatever it could read and whether the place is there; and a watcher reads
+    /// some places only after it read every place. So no earlier coverage means that no earlier
+    /// build read the kind, on every Mac alike. A reading that was stopped before it was written
+    /// left nothing, and the one after it is the first, as after a first check that was stopped.
+    /// In a checkout no earlier coverage can also mean that no project was there yet.
+    fn own_places(&self) -> bool {
+        !autorun::in_projects(self.kind)
     }
 
     /// Whether an earlier run wrote coverage of this reader and kind, whether it read all of it,
@@ -609,23 +629,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn after_the_first_check_a_unit_not_shown_to_be_new_is_read_for_the_first_time_and_never_silent()
+    fn a_unit_not_shown_to_be_new_is_silent_only_in_the_first_reading_of_its_kind_and_else_read_for_the_first_time()
      {
-        // Every combination of what the store can show: the silent baseline only during the
-        // first check and only for a unit nothing met before; a change whenever the store
-        // shows the unit was not there.
+        // Every combination of what the store can show: the silent baseline only in the first
+        // reading of its kind and only for a unit nothing met before; a change whenever the
+        // store shows the unit was not there.
         for bits in 0..32u8 {
             let f = Facts {
                 read_before: bits & 1 != 0,
                 new_to_listing: bits & 2 != 0,
                 in_new_checkout: bits & 4 != 0,
                 met_before: bits & 8 != 0,
-                first_check: bits & 16 != 0,
+                first_of_kind: bits & 16 != 0,
             };
             let shown_new = f.read_before || f.new_to_listing || f.in_new_checkout;
             let expected = if shown_new {
                 Verdict::Change
-            } else if f.first_check && !f.met_before {
+            } else if f.first_of_kind && !f.met_before {
                 Verdict::Baseline
             } else {
                 Verdict::FirstRead
@@ -680,6 +700,100 @@ mod tests {
         cover(reader, agents, "run-2");
         assert_eq!(judge("run-2").verdict(&thing).unwrap(), Verdict::Baseline);
         assert_eq!(judge("run-3").verdict(&thing).unwrap(), Verdict::FirstRead);
+    }
+
+    #[test]
+    fn after_a_full_check_the_first_reading_of_a_kind_of_this_macs_own_places_is_the_silent_baseline_and_in_a_checkout_is_told()
+     {
+        // A store that has had a full check, where no run wrote coverage of a kind, as when an
+        // update brings a reader of a place no earlier version read: its first reading of this
+        // Mac's own places is the baseline, as at an install. A later reading is not, and a
+        // first reading inside a checkout is told, as a project may have been there unread.
+        let dir = crate::common::Scratch::new("first-of-kind-update");
+        let conn = store::open_or_make(&dir.join("store.db")).unwrap();
+        let mac = "machine:example-mac";
+        let cover = |reader: &str, kind: &str, run: &str| {
+            let tx = conn.unchecked_transaction().unwrap();
+            store::put_entity(&tx, mac).unwrap();
+            tx.execute(
+                "INSERT OR IGNORE INTO coverage_kind (name) VALUES (?1)",
+                [kind],
+            )
+            .unwrap();
+            let r = store::Reading {
+                reader,
+                scope: mac,
+                kind,
+                run_id: run,
+                at: 1,
+                observed_at: 1,
+            };
+            let gap = store::Gap::of(store::Cause::Failed);
+            store::put_coverage(&tx, &r, "none", Some("invented"), &gap).unwrap();
+            tx.commit().unwrap();
+        };
+        cover(checkouts::READER, checkouts::KIND, "run-1");
+        let tx = conn.unchecked_transaction().unwrap();
+        assert!(checked_before(&tx, "run-2").unwrap());
+        drop(tx);
+        let reader = crate::watched::READER;
+        let own = crate::watched::SUDO_KIND;
+        let in_projects = autorun::POINTS
+            .iter()
+            .find(|p| p.scope == autorun::Scope::Checkout && p.read_here())
+            .unwrap()
+            .kind();
+        let checkout = ["dev/demo".to_string()];
+        fn judge<'a>(
+            tx: &'a Connection,
+            kind: &'a str,
+            run_id: &'a str,
+            checkouts: &'a [String],
+        ) -> Judge<'a> {
+            Judge {
+                tx,
+                reader: crate::watched::READER,
+                kind,
+                run_id,
+                first_check: false,
+                checkouts,
+            }
+        }
+        let thing = Unit::whole("/etc/sudoers.d/invented");
+        assert_eq!(
+            judge(&conn, own, "run-2", &[]).verdict(&thing).unwrap(),
+            Verdict::Baseline
+        );
+        let inside = Unit::whole("dev/demo/.mcp.json");
+        assert_eq!(
+            judge(&conn, &in_projects, "run-2", &checkout)
+                .verdict(&inside)
+                .unwrap(),
+            Verdict::FirstRead
+        );
+        let hook = Unit::whole("dev/demo/.git/hooks/pre-commit");
+        assert_eq!(
+            judge(&conn, crate::watched::HOOK_KIND, "run-2", &checkout)
+                .verdict(&hook)
+                .unwrap(),
+            Verdict::FirstRead
+        );
+        // A reading over checkouts that looks into none is still no reading of this Mac's own.
+        assert_eq!(
+            judge(&conn, &in_projects, "run-2", &[])
+                .verdict(&inside)
+                .unwrap(),
+            Verdict::FirstRead
+        );
+        cover(reader, own, "run-2");
+        assert_eq!(
+            judge(&conn, own, "run-2", &[]).verdict(&thing).unwrap(),
+            Verdict::Baseline
+        );
+        assert_eq!(
+            judge(&conn, own, "run-3", &[]).verdict(&thing).unwrap(),
+            Verdict::FirstRead
+        );
     }
 
     #[test]

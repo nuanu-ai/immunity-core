@@ -131,8 +131,8 @@ Readers track coverage per unit (file, selected key or folder listing, keeping p
 Every newly seen item falls into one of three baseline cases:
 
 - Change: proven absent before (unit previously read, or parent folder listed in full without it, including new clones and hooks). Raises its rule's finding.
-- Silent baseline: only before the store's first full check, on the first reading of that reader and kind for unseen units and folders.
-- First read: anything entering reach after the first check (narrowed walk, agent-session project, newly readable folder, newly added reader). Sets its baseline and raises one informational `watched.first-read` finding.
+- Silent baseline: the first reading of that reader and kind, for unseen units and folders. In checkouts only before the store's first full check; in this Mac's own places also after it, as for a newly added reader, since every reading of every place by a build that knows a kind writes its coverage.
+- First read: anything entering reach after the first check (narrowed walk, agent-session project, newly readable folder or file). Sets its baseline and raises one informational `watched.first-read` finding.
 
 Unreadable items and protected-folder links follow the same three cases: losing sight of a read unit is a change and keeps prior facts so edits made while unread surface once readable again. Checkouts count as absent only when their path or `.git` is gone or an ancestor ceases to be a folder or link ([readers.md](readers.md#readers-on-this-mac)); git hooks follow `core.hooksPath` and deduplicate identical shared hooks ([readers.md](readers.md#watched-places)).
 
@@ -220,7 +220,7 @@ Where proven names, formats or rule sets exist, Immunity Core adopts them and wr
 | Concurrent readers/writer | SQLite WAL (Core Data), persistent `-wal`/`-shm` (Apple SQLite) | No daemon socket; direct open/close per command |
 | Store outcomes (`outcome`) | SQLite primary/extended codes (`LOCKED` as failure); skips apart (systemd `ExecCondition=`) | Four kinds (skip, refusal, store failure, work failure), one exit code each |
 | Status conditions | Reason/time (Kubernetes); passing/standing (OpenShift, systemd); recovery (Azure Resource Health) | Reason vocabulary; `passing` limited to bounded core work |
-| Checksum baselines | FIM (Tripwire, OSSEC), hash allow-lists (Santa, AppLocker), first-seen state | Per-unit baseline: change, silent first-check, `watched.first-read` |
+| Checksum baselines | FIM (Tripwire, OSSEC), hash allow-lists (Santa, AppLocker), first-seen state | Per-unit baseline: change, silent first reading of a kind, `watched.first-read`. Turned down: telling a place an update adds as read for the first time, since the person can do nothing with it and an install takes the same places on trust without a word |
 | Files closed to the reader | FIM attribute checks beside the checksum (AIDE, Wazuh syscheck, osquery file events: size, owner, mode, times) | A watched regular file another account closed is compared by size, mode, owner, group and modification time alone (`attributes: ...` in `has_content`), its first such reading of an entry already held tells nothing, and the status's fields, its limits and a finding given whole say its content is not read. Turned down: the change time and the inode, which extended attributes and macOS updates move with nothing in the file changed |
 | Change file writers | Kernel-event FIM join (Wazuh who-data, osquery `process_file_events`) | Single event-log pass at diff time; non-decisive evidence |
 | Persistence and autorun table | KnockKnock categories, ATT&CK macOS persistence | `POINTS` table of dialog-free active macOS places with sources/versions; Mac/project/server inventory |

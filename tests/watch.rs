@@ -2176,6 +2176,57 @@ fn a_login_hook_and_a_changed_login_policy_are_findings_within_seconds() {
 }
 
 #[test]
+fn a_watcher_of_a_version_that_adds_a_place_takes_it_as_the_baseline_after_a_full_check_and_finds_what_is_added_after()
+ {
+    // The sudo policy was there when an earlier version, which did not read it, made the full
+    // check. The watcher of the version that reads it reads it first: its baseline, with no
+    // item, as at an install. A file added there after that reading is a finding of its rule.
+    let mac = Mac::new("update-adds-a-place");
+    let folder = mac.sys().join("etc/sudoers.d");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("invented"), "invented ALL = (ALL) ALL\n").unwrap();
+    mac.run();
+    // As an earlier version left the store: the sudo policy never read.
+    let kind = "(SELECT name FROM coverage_kind WHERE name = 'the sudo policy')";
+    let files = "(kind = 'content of a watched file' AND scope LIKE '%/etc/sudoers%')";
+    Connection::open(mac.store())
+        .unwrap()
+        .execute_batch(&format!(
+            "DELETE FROM coverage_lack WHERE coverage IN
+               (SELECT id FROM coverage WHERE kind IN {kind} OR {files});
+             DELETE FROM assertion WHERE kind IN {kind} OR {files};
+             DELETE FROM coverage WHERE kind IN {kind} OR {files};
+             DELETE FROM unit_read WHERE kind IN {kind};
+             DELETE FROM unit_unread WHERE kind IN {kind};
+             DELETE FROM watched_unit WHERE kind IN {kind};"
+        ))
+        .unwrap();
+    let mut w = mac.watch();
+    w.next("watching");
+    let first = w.next("read");
+    assert_eq!(first["opened"], 0, "{first}");
+    assert!(found(&mac).is_empty(), "{:?}", found(&mac));
+    assert_eq!(
+        mac.rows(
+            "SELECT text FROM journal WHERE entry = 'added' AND predicate = 'watched_as'
+               AND kind = 'the sudo policy' AND run_id LIKE 'watch-%'
+               AND subject LIKE '%//etc/sudoers.d/invented'"
+        ),
+        ["first reading of its place"]
+    );
+    std::fs::write(folder.join("other"), "other ALL = (ALL) NOPASSWD: ALL\n").unwrap();
+    w.until("read", |v| v["opened"] == 1);
+    assert!(w.stop().success());
+    assert_eq!(
+        found(&mac),
+        [(
+            "watched.sudo-policy".to_string(),
+            "/etc/sudoers.d/other".to_string()
+        )]
+    );
+}
+
+#[test]
 fn a_file_added_to_the_sudoers_folder_is_a_finding_of_its_own_rule_within_seconds() {
     // Who may run what as root is watched live as the PAM policies are, under a rule of its own
     // that names the ATT&CK technique an agent looks it up by. The folder is not there when the
