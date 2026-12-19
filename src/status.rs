@@ -67,7 +67,11 @@ pub const CANNOT_JUDGE: &[&str] = &[
     // Homebrew and npm are read; other package managers are named only when looked for, and
     // every tool is looked for at its installers' default places only (`managers`, `tools`).
     OTHER_MANAGERS,
+    // The local accounts are read (`accounts`); what is not is said here.
+    ACCOUNTS_UNREAD,
 ];
+/// What this version cannot judge of the accounts of this Mac.
+pub const ACCOUNTS_UNREAD: &str = "a new account whose name begins with an underscore, as the accounts macOS makes for its own services are named, raises nothing; network and mobile accounts are not read; an account hidden by a number under 500 or by the login window's own list is not told as hidden; and an account made and removed between two checks is not seen";
 /// What this version cannot judge of software installed on this Mac, whatever the table of
 /// package managers holds.
 pub const OTHER_MANAGERS: &str = "software installed by a package manager other than Homebrew and npm is not checked, and Homebrew or Tailscale installed outside the places their installers use by default is not found";

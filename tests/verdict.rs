@@ -267,7 +267,14 @@ impl Mac {
     /// The command of a full run that reads nothing real.
     fn run_cmd(&self) -> Command {
         let empty = self.0.join("empty");
-        let mut c = self.command(&["run", "--machine-name", "mac", "--system-root"]);
+        let mut c = self.command(&[
+            "run",
+            "--dscl",
+            common::DSCL,
+            "--machine-name",
+            "mac",
+            "--system-root",
+        ]);
         c.arg(self.root())
             .arg("--brew-input")
             .arg(self.0.join("brew.json"))

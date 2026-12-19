@@ -113,7 +113,14 @@ impl Estate {
         let at = |name: &str| self.0.join(name);
         let out = self
             .immunity()
-            .args(["run", "--machine-name", "mac", "--store"])
+            .args([
+                "run",
+                "--dscl",
+                common::DSCL,
+                "--machine-name",
+                "mac",
+                "--store",
+            ])
             .arg(self.store())
             .arg("--system-root")
             .arg(at("system"))

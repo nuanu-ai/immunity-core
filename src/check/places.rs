@@ -990,6 +990,32 @@ mod tests {
     use crate::contract::v1::evidence::Body;
     use crate::{answer, common, covered, plist, status};
 
+    /// A check of the machine `mac` that asks nothing outside the test's folders.
+    fn args_at(store: PathBuf, home: PathBuf, system_root: PathBuf) -> Args {
+        Args {
+            store,
+            machine: "mac".into(),
+            brew: None,
+            brew_input: None,
+            servers_input: None,
+            home,
+            checkouts_root: None,
+            sessions_root: None,
+            tailscale: None,
+            dscl: Some(PathBuf::from(crate::common::DSCL)),
+            threats_input: None,
+            osv_crates_input: None,
+            osv_npm_input: None,
+            osv_pypi_input: None,
+            curl: None,
+            system_root,
+            indicators: None,
+            form: answer::Form::Text,
+            #[cfg(debug_assertions)]
+            test_gate: None,
+        }
+    }
+
     #[test]
     fn read_watched_counts_first_reads_and_reports_changed_only_for_existing_changed_files() {
         use std::os::unix::fs::PermissionsExt;
@@ -1021,27 +1047,7 @@ mod tests {
         .unwrap();
         tx.commit().unwrap();
 
-        let args = Args {
-            store: store_path.clone(),
-            machine: "mac".into(),
-            brew: None,
-            brew_input: None,
-            servers_input: None,
-            home: home.clone(),
-            checkouts_root: None,
-            sessions_root: None,
-            tailscale: None,
-            threats_input: None,
-            osv_crates_input: None,
-            osv_npm_input: None,
-            osv_pypi_input: None,
-            curl: None,
-            system_root: sys,
-            indicators: None,
-            form: answer::Form::Text,
-            #[cfg(debug_assertions)]
-            test_gate: None,
-        };
+        let args = args_at(store_path.clone(), home.clone(), sys);
         let kind_of = |path: &str| {
             autorun::places()
                 .find(|(p, _)| p.paths.contains(&path))
@@ -1139,27 +1145,7 @@ mod tests {
             store::put_entity(&tx, "machine:mac").unwrap();
             tx.commit().unwrap();
         }
-        let args = Args {
-            store: store_path.clone(),
-            machine: "mac".into(),
-            brew: None,
-            brew_input: None,
-            servers_input: None,
-            home: home.clone(),
-            checkouts_root: None,
-            sessions_root: None,
-            tailscale: None,
-            threats_input: None,
-            osv_crates_input: None,
-            osv_npm_input: None,
-            osv_pypi_input: None,
-            curl: None,
-            system_root: sys.clone(),
-            indicators: None,
-            form: answer::Form::Text,
-            #[cfg(debug_assertions)]
-            test_gate: None,
-        };
+        let args = args_at(store_path.clone(), home.clone(), sys.clone());
         let only = BTreeSet::from([(
             "machine:mac".to_string(),
             watched::AUTOSTART_KIND.to_string(),
@@ -1444,27 +1430,7 @@ mod tests {
             .unwrap();
             tx.commit().unwrap();
         }
-        let args = Args {
-            store: store_path.clone(),
-            machine: "mac".into(),
-            brew: None,
-            brew_input: None,
-            servers_input: None,
-            home,
-            checkouts_root: None,
-            sessions_root: None,
-            tailscale: None,
-            threats_input: None,
-            osv_crates_input: None,
-            osv_npm_input: None,
-            osv_pypi_input: None,
-            curl: None,
-            system_root: sys,
-            indicators: None,
-            form: answer::Form::Text,
-            #[cfg(debug_assertions)]
-            test_gate: None,
-        };
+        let args = args_at(store_path.clone(), home, sys);
         let only = BTreeSet::from([(
             "machine:mac".to_string(),
             watched::AUTOSTART_KIND.to_string(),
@@ -1524,27 +1490,7 @@ mod tests {
             store::put_entity(&tx, "machine:mac").unwrap();
             tx.commit().unwrap();
         }
-        let args = Args {
-            store: store_path,
-            machine: "mac".into(),
-            brew: None,
-            brew_input: None,
-            servers_input: None,
-            home: home.clone(),
-            checkouts_root: None,
-            sessions_root: None,
-            tailscale: None,
-            threats_input: None,
-            osv_crates_input: None,
-            osv_npm_input: None,
-            osv_pypi_input: None,
-            curl: None,
-            system_root: sys,
-            indicators: None,
-            form: answer::Form::Text,
-            #[cfg(debug_assertions)]
-            test_gate: None,
-        };
+        let args = args_at(store_path, home.clone(), sys);
         let only = BTreeSet::from([(
             "machine:mac".to_string(),
             watched::AUTOSTART_KIND.to_string(),
@@ -1651,27 +1597,7 @@ mod tests {
             let tx = conn.transaction().unwrap();
             store::put_entity(&tx, "machine:mac").unwrap();
             tx.commit().unwrap();
-            let args = Args {
-                store,
-                machine: "mac".into(),
-                brew: None,
-                brew_input: None,
-                servers_input: None,
-                home,
-                checkouts_root: None,
-                sessions_root: None,
-                tailscale: None,
-                threats_input: None,
-                osv_crates_input: None,
-                osv_npm_input: None,
-                osv_pypi_input: None,
-                curl: None,
-                system_root: sys.clone(),
-                indicators: None,
-                form: answer::Form::Text,
-                #[cfg(debug_assertions)]
-                test_gate: None,
-            };
+            let args = args_at(store, home, sys.clone());
             Closed {
                 dir,
                 sys,

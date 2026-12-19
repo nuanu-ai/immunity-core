@@ -14,7 +14,7 @@
 
 use crate::observed::Observed;
 use crate::store::Via;
-use crate::{autorun, indicators, integrity, sha256, watched};
+use crate::{accounts, autorun, indicators, integrity, sha256, watched};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -439,6 +439,108 @@ fn app_code_outside() -> Rule {
 
 // ---- End of integrity of what is installed. ----
 
+// ---- The accounts of this Mac: what the accounts reader saw change, see
+// `accounts::observed`. ----
+
+fn new_account() -> Rule {
+    Rule {
+        id: "accounts.new",
+        kind: accounts::NEW,
+        // Create Account: Local Account.
+        technique: Some("T1136.001"),
+        severity: "medium",
+        confidence: "low",
+        finds: "event",
+        words: Words::fixed(
+            "An account was added to this Mac.",
+            "New account on this Mac",
+            "This is normal when you or whoever manages this Mac just added a person, or an installer added an account for its own service; an account someone else added lets them sign in to this Mac.",
+            "If nobody you know added it, open Users & Groups in System Settings, find the account named here, and remove it if it should not be there.",
+        ),
+        fires: |o| o.place == accounts::NEW,
+    }
+}
+
+fn hidden_account() -> Rule {
+    Rule {
+        id: "accounts.hidden",
+        kind: accounts::HIDDEN_NOW,
+        // Hide Artifacts: Hidden Users.
+        technique: Some("T1564.002"),
+        // As the sudo policy: some management tools hide the accounts they use, so how sure
+        // stays low.
+        severity: "high",
+        confidence: "low",
+        finds: "event",
+        words: Words::fixed(
+            "An account on this Mac is now hidden from the login window, so it is not shown where people sign in.",
+            "Account hidden from the login window",
+            "Some management tools hide the account they work through; otherwise a hidden account is a way to keep a sign-in to this Mac out of sight.",
+            "If you or whoever manages this Mac did not hide it, find out who uses the account named here, and remove it if nobody does. Terminal lists the hidden accounts with dscl . -list /Users IsHidden.",
+        ),
+        fires: |o| o.place == accounts::HIDDEN_NOW,
+    }
+}
+
+fn new_administrator() -> Rule {
+    Rule {
+        id: "accounts.administrator",
+        kind: accounts::ADMINISTRATOR_NEW,
+        // Valid Accounts: Local Accounts, here given the administrator's rights.
+        technique: Some("T1078.003"),
+        severity: "high",
+        confidence: "low",
+        finds: "event",
+        words: Words::fixed(
+            "An entry was added to the administrators' group of this Mac, which can change anything on it.",
+            "New administrator on this Mac",
+            "This is normal when you just made an account an administrator, or a management tool did; otherwise someone has given an account full control of this Mac.",
+            "If nobody you know just gave these rights, open Users & Groups in System Settings and take them away from the account named here, or ask whoever manages this Mac. An entry named by an identifier is shown in what the finding rests on.",
+        ),
+        fires: |o| o.place == accounts::ADMINISTRATOR_NEW,
+    }
+}
+
+fn root_sign_in() -> Rule {
+    Rule {
+        id: "accounts.root",
+        kind: accounts::ROOT_CHANGED,
+        // Valid Accounts: Local Accounts, the one with full control.
+        technique: Some("T1078.003"),
+        severity: "high",
+        confidence: "low",
+        finds: "event",
+        words: Words::fixed(
+            "The settings that decide whether someone can sign in as root, the account with full control of this Mac, changed.",
+            "Root account's sign-in settings changed",
+            "Root cannot sign in on a Mac until someone turns it on or gives it a password, which few people need; this is normal only if you or whoever manages this Mac just did.",
+            "If nobody you know just changed it, turn root off in Directory Utility or with dsenableroot -d in Terminal, and find out who turned it on.",
+        ),
+        fires: |o| o.place == accounts::ROOT_CHANGED,
+    }
+}
+
+fn guest_on() -> Rule {
+    Rule {
+        id: "accounts.guest",
+        kind: accounts::GUEST_ON,
+        // Valid Accounts: Default Accounts.
+        technique: Some("T1078.001"),
+        severity: "medium",
+        confidence: "low",
+        finds: "event",
+        words: Words::fixed(
+            "The guest account of this Mac was turned on.",
+            "Guest account turned on",
+            "This is normal if you just turned it on; while it is on, anyone at this Mac can sign in without a password.",
+            "If you did not turn it on, turn it off in Users & Groups in System Settings.",
+        ),
+        fires: |o| o.place == accounts::GUEST_ON,
+    }
+}
+
+// ---- End of the accounts of this Mac. ----
+
 // ---- What runs by itself and indicators: see `autorun` and `indicators`. ----
 
 fn folder_open_task() -> Rule {
@@ -858,7 +960,7 @@ const OPEN_WHEN_GONE: [&str; 2] = [MALICIOUS_PACKAGE, MALICIOUS_NAME_REMOVED];
 // ---- End of packages the projects depend on. ----
 
 /// Every rule, in the order they are listed.
-pub fn rules() -> [Rule; 25] {
+pub fn rules() -> [Rule; 30] {
     [
         autostart(),
         login_hook(),
@@ -873,6 +975,11 @@ pub fn rules() -> [Rule; 25] {
         app_signer(),
         package_files(),
         app_code_outside(),
+        new_account(),
+        hidden_account(),
+        new_administrator(),
+        root_sign_in(),
+        guest_on(),
         folder_open_task(),
         editor_open(),
         package_install(),
@@ -1011,7 +1118,7 @@ fn raise(
     tx.execute(
         "INSERT INTO finding_basis (finding, journal)
          SELECT ?1, seq FROM journal
-         WHERE run_id = ?2 AND reader IN (?3, ?5, ?6, ?7)
+         WHERE run_id = ?2 AND reader IN (?3, ?5, ?6, ?7, ?8)
            AND entry IN ('added', 'changed', 'removed', 'sampled', 'not_read') AND subject = ?4",
         params![
             id,
@@ -1020,7 +1127,8 @@ fn raise(
             o.file,
             integrity::READER,
             indicators::READER,
-            crate::processes::READER
+            crate::processes::READER,
+            accounts::READER
         ],
     )?;
     Ok(opened)
@@ -1913,8 +2021,8 @@ impl This {
 
 /// Where a thing is, from its entity id, as a person recognises it: a path under the home
 /// folder as `~/…`, a path outside it as it is, a machine by its name, this Mac by its name
-/// now, a container with its machine, and the machine first for a file or checkout on a
-/// machine other than `this`. Anything else is shown as its id.
+/// now, a container with its machine, an account by its name, and the machine first for a file,
+/// checkout or account on a machine other than `this`. Anything else is shown as its id.
 pub fn place(id: &str, this: Option<&This>) -> String {
     // A check is shown by the machine it read.
     if let Some((machine, _run)) = id
@@ -1936,6 +2044,16 @@ pub fn place(id: &str, this: Option<&This>) -> String {
         && let Some((machine, name)) = rest.rsplit_once('/')
     {
         return format!("{name} on {}", place(machine, this));
+    }
+    // An account by its name as the Mac gives it, the machine first when it is not this one.
+    if let Some((machine, name)) = id
+        .strip_prefix("account:")
+        .and_then(|rest| rest.split_once('/'))
+    {
+        return match this.is_some_and(|t| t.id != machine) {
+            true => format!("{}: {name}", place(machine, this)),
+            false => name.to_string(),
+        };
     }
     let Some((machine, path)) = ["file:", "checkout:"]
         .iter()
@@ -1978,7 +2096,7 @@ pub const PUBLISHED_FILE_KIND: &str = "file event matched by a published rule";
 /// case, the one name for it in the app, the pages and the text. `kind` stays the stable name,
 /// stored and matched; the title is only shown. A test walks every kind the program can raise
 /// (`kinds`) and fails for one this table lacks.
-const KIND_TITLES: [(&str, &str); 27] = [
+const KIND_TITLES: [(&str, &str); 32] = [
     (watched::AUTOSTART, "Startup item"),
     (watched::LOGIN_HOOK, "Login hook"),
     (watched::PROFILE, "Shell startup file"),
@@ -1995,6 +2113,11 @@ const KIND_TITLES: [(&str, &str); 27] = [
         integrity::CODE_OUTSIDE_CHANGED,
         "App code changed outside the app",
     ),
+    (accounts::NEW, "Account"),
+    (accounts::HIDDEN_NOW, "Hidden account"),
+    (accounts::ADMINISTRATOR_NEW, "Administrators' group"),
+    (accounts::ROOT_CHANGED, "Root account"),
+    (accounts::GUEST_ON, "Guest account"),
     (autorun::RUNS_ON_OPEN, "Task run when a project opens"),
     (autorun::EDITOR_OPEN.0, "Editor setting in a project"),
     (autorun::PACKAGE_INSTALL.0, "Package install script or hook"),

@@ -86,7 +86,7 @@ impl Mac {
     fn run(&self) {
         let p = |rel: &str| self.0.join(rel);
         let out = self
-            .command(&["run", "--machine-name", "mac"])
+            .command(&["run", "--dscl", common::DSCL, "--machine-name", "mac"])
             .arg("--system-root")
             .arg(p("system"))
             .arg("--brew-input")

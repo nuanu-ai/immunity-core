@@ -178,6 +178,8 @@ impl Dir {
             .command(
                 &[
                     "run",
+                    "--dscl",
+                    common::DSCL,
                     "--machine-name",
                     "mac",
                     "--tailscale",

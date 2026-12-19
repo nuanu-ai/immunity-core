@@ -1,0 +1,109 @@
+//! The limits of this version: the causes of what is not covered that hold on every Mac, one
+//! for each sentence of `status::CANNOT_JUDGE`.
+
+use super::{Cause, NOTHING};
+use crate::{status, store};
+
+pub const MANAGERS_ELSEWHERE: Cause = Cause {
+    id: "package-managers-elsewhere-not-found",
+    who: NOTHING,
+    class: store::Cause::NoReader,
+    scope: "this_mac",
+    kind: "software of other package managers, and tools installed at other places",
+    title: [
+        "Software installed by a package manager other than Homebrew and npm is not checked.",
+        "Software installed by a package manager other than Homebrew and npm is not checked.",
+    ],
+    meaning: "This version reads what Homebrew installed and the npm packages installed globally in /opt/homebrew/lib/node_modules or /usr/local/lib/node_modules. Software from any other package manager is not checked, and only the few managers this version looks for are named when found, so a manager not named may still be here. Homebrew, Tailscale and those few are looked for only where their installers put them by default, the same on every Mac, and one installed elsewhere is not found.",
+    meaning_none: None,
+    advice: "Nothing to do. This is a limit of this version.",
+};
+
+pub const ACCOUNTS_NOT_READ: Cause = Cause {
+    id: "accounts-not-read",
+    who: NOTHING,
+    class: store::Cause::NoReader,
+    scope: "this_mac",
+    kind: "accounts this version does not tell about",
+    title: [
+        "Some changes to the accounts of this Mac are not told.",
+        "Some changes to the accounts of this Mac are not told.",
+    ],
+    meaning: "A new account whose name begins with an underscore, as macOS names the accounts it makes for its own services, is kept in the list but raises nothing, unless it is made an administrator. Network and mobile accounts are not read. An account hidden by a number under 500 or by the login window's own list of hidden accounts is not told as hidden, and an account made and removed between two checks is not seen.",
+    meaning_none: None,
+    advice: "Nothing to do. This is a limit of this version.",
+};
+
+pub const NOT_COMPARED: Cause = Cause {
+    id: "vulnerabilities-not-compared",
+    who: NOTHING,
+    class: store::Cause::NoReader,
+    scope: "threats",
+    kind: "vulnerabilities not yet compared with installed software and servers",
+    title: [
+        "Known vulnerabilities are not yet compared with your installed software, your servers or projects of other kinds.",
+        "Known vulnerabilities are not yet compared with your installed software, your servers or projects of other kinds.",
+    ],
+    meaning: "The packages your projects list in their crates.io, npm and PyPI lockfiles are compared. Applications, Homebrew packages, what your servers run, and projects in other languages are not yet, so this version does not tell you which vulnerabilities affect them.",
+    meaning_none: None,
+    advice: "Nothing to do. This comes in a later version.",
+};
+
+pub const PERSISTENCE_NOT_READ: Cause = Cause {
+    id: "persistence-not-read",
+    who: NOTHING,
+    class: store::Cause::NoReader,
+    scope: "this_mac",
+    kind: "places where something can be set to start by itself that are not read",
+    title: [
+        "Some places where something can be set to start by itself on this Mac are not checked.",
+        "Some places where something can be set to start by itself on this Mac are not checked.",
+    ],
+    meaning: "Login items and background items, scheduled commands, the list of who may act as the administrator, and login scripts kept in the administrator's own settings open only with permissions this app does not ask for. Login scripts set in ByHost preferences, kept for one Mac, or in Managed Preferences, which a device management profile writes, are not read in this version. Jobs started with no file on disk, and the apps reopened at login, which change at every logout, have nothing to compare against. A change in any of them goes unseen.",
+    meaning_none: None,
+    advice: "Nothing to do. This is a limit of this version.",
+};
+
+pub const CLOSED_FILES_NOT_READ: Cause = Cause {
+    id: "closed-files-not-read",
+    who: NOTHING,
+    class: store::Cause::NotGiven,
+    scope: "this_mac",
+    kind: "what a closed watched file says",
+    title: [
+        "What a watched file that only the administrator can open says is not checked.",
+        "What a watched file that only the administrator can open says is not checked.",
+    ],
+    meaning: "On every Mac that is /etc/sudoers, the file that decides which programs may act as the administrator; a startup item closed the same way is another. A change to such a file is seen by its size, permissions, owner and time of change alone, which a program running as the administrator can put back. Files the sudo policy brings in from other folders cannot be known, so a change in them goes unseen.",
+    meaning_none: None,
+    advice: "Nothing to do. This is a limit of this version.",
+};
+
+pub const RUN_IN_TURN_NOT_READ: Cause = Cause {
+    id: "run-in-turn-not-read",
+    who: NOTHING,
+    class: store::Cause::NoReader,
+    scope: "this_mac",
+    kind: "scripts that a file which starts by itself runs in turn",
+    title: [
+        "Scripts that a file which starts by itself runs in turn are not checked.",
+        "Scripts that a file which starts by itself runs in turn are not checked.",
+    ],
+    meaning: "A Git hook, a file the terminal runs when it starts and a startup item are read. A script one of them calls or sources is not read in this version, so a change to that script goes unseen. The scripts Husky keeps for Git's hooks are the exception: they are read.",
+    meaning_none: None,
+    advice: "Nothing to do. This is a limit of this version.",
+};
+
+/// Each sentence of `status::CANNOT_JUDGE`, told for a person, one for one: the builder who
+/// closes a gap deletes the sentence and its line here, and the item goes with them.
+pub const LIMITS: [(&str, &Cause); 6] = [
+    (crate::status::PERSISTENCE_UNREAD, &PERSISTENCE_NOT_READ),
+    (status::CLOSED_FILES_UNREAD, &CLOSED_FILES_NOT_READ),
+    (status::RUN_IN_TURN_UNREAD, &RUN_IN_TURN_NOT_READ),
+    (
+        "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm and PyPI yet",
+        &NOT_COMPARED,
+    ),
+    (status::OTHER_MANAGERS, &MANAGERS_ELSEWHERE),
+    (status::ACCOUNTS_UNREAD, &ACCOUNTS_NOT_READ),
+];

@@ -50,6 +50,9 @@ fn about(what: &str) -> &'static str {
         "app code kept outside the app" => {
             "Code that applications not made by Apple keep in your Library folder, outside the application itself."
         }
+        covered::ACCOUNTS => {
+            "The accounts of this Mac, which of them are hidden from the login window, who is in the administrators' group, whether root can sign in, and whether the guest account is on."
+        }
         covered::DEPENDENCIES => {
             "Packages your projects list in their crates.io, npm and PyPI lockfiles. Each check compares those it can read with the known vulnerabilities and malicious packages of those ecosystems."
         }
@@ -329,6 +332,19 @@ fn kinds(out: &mut String, s: &Mac, r: &v1::Status, now: i64) -> Out {
                 let readings = s.readings(integrity::READER, &[kind.to_string()]);
                 let gap = s.gap(whole, &readings, &[], now);
                 installed(out, s, kind, (gap.as_deref(), count_of(what)))?;
+            }
+            Count::Accounts => {
+                let whole = super::read::accounts_whole(r);
+                let readings = s.readings(crate::accounts::READER, &[covered::ACCOUNTS.into()]);
+                let gap = s.gap(whole && !readings.is_empty(), &readings, &[], now);
+                writeln!(
+                    out,
+                    "<p>This Mac has {}.</p>",
+                    counted(count_of(what) as i64, "account", "accounts")
+                )?;
+                if let Some(said) = gap {
+                    coverage_of_list(out, Some(&said), false, "");
+                }
             }
             Count::Dependencies => {
                 let n = (mac.watched.iter())

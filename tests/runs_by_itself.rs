@@ -139,19 +139,26 @@ impl Estate {
     fn command_as(&self, machine: &str, root: Option<&Path>, sessions: &Path) -> Command {
         let empty = self.0.join("empty");
         let mut cmd = self.immunity();
-        cmd.args(["run", "--machine-name", machine, "--store"])
-            .arg(self.store())
-            .arg("--system-root")
-            .arg(self.0.join("system"))
-            .arg("--brew-input")
-            .arg(self.0.join("brew.json"))
-            .args(["--tailscale", "none", "--threats-input", "none"])
-            .args(["--osv-crates-input", "none", "--osv-npm-input", "none"])
-            .args(["--osv-pypi-input", "none"])
-            .arg("--sessions-root")
-            .arg(sessions)
-            .arg("--servers-input")
-            .arg(&empty);
+        cmd.args([
+            "run",
+            "--dscl",
+            common::DSCL,
+            "--machine-name",
+            machine,
+            "--store",
+        ])
+        .arg(self.store())
+        .arg("--system-root")
+        .arg(self.0.join("system"))
+        .arg("--brew-input")
+        .arg(self.0.join("brew.json"))
+        .args(["--tailscale", "none", "--threats-input", "none"])
+        .args(["--osv-crates-input", "none", "--osv-npm-input", "none"])
+        .args(["--osv-pypi-input", "none"])
+        .arg("--sessions-root")
+        .arg(sessions)
+        .arg("--servers-input")
+        .arg(&empty);
         if let Some(root) = root {
             cmd.arg("--checkouts-root").arg(root);
         }

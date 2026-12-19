@@ -14,6 +14,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub use crate::store::{Latest, latest_coverage, this_machine};
 pub(crate) use crate::store::{lacks_of, latest_all};
+mod limits;
+pub use limits::{
+    ACCOUNTS_NOT_READ, CLOSED_FILES_NOT_READ, LIMITS, MANAGERS_ELSEWHERE, NOT_COMPARED,
+    PERSISTENCE_NOT_READ, RUN_IN_TURN_NOT_READ,
+};
 mod watched_kinds;
 pub use watched_kinds::{kinds_read_by, watched_message};
 
@@ -41,9 +46,14 @@ pub fn watched() -> Vec<(Count, &'static str, bool)> {
             .map(|(as_, what, _)| (Count::Files(as_), what, autorun::live(as_))),
     );
     out.extend(INSTALLED);
+    out.push((Count::Accounts, ACCOUNTS, false));
     out.push((Count::Dependencies, DEPENDENCIES, false));
     out
 }
+
+/// The accounts of this Mac, the administrators' group, root and the guest account, read at
+/// every full check (`accounts`), in the words for a person, which are the reading's kind.
+pub const ACCOUNTS: &str = crate::accounts::KIND;
 
 /// The kinds of watched files, each once, in the order of `watched`, with the coverage kinds of
 /// the readings of each (`kinds_of`).
@@ -125,6 +135,7 @@ pub fn rules_about(what: &str) -> Vec<findings::Rule> {
         match watched().into_iter().find(|(_, w, _)| *w == what) {
             Some((Count::Files(as_), _, _)) => vec![as_],
             Some((Count::Installed(kind), _, _)) => integrity::places(kind),
+            Some((Count::Accounts, _, _)) => crate::accounts::CHANGES.to_vec(),
             Some((Count::Dependencies, _, _)) | None => Vec::new(),
         }
     };
@@ -150,6 +161,8 @@ pub fn rules_about(what: &str) -> Vec<findings::Rule> {
 pub enum Count {
     Files(&'static str),
     Installed(&'static str),
+    /// The accounts of this Mac, from the accounts reader.
+    Accounts,
     /// Packages the projects' lockfiles declare, from the lockfiles reader.
     Dependencies,
 }
@@ -303,6 +316,16 @@ pub(crate) fn this_mac_with(
     // Installed software is listed once it has been read here: a watcher alone, before any
     // full run, reads only the watched places, which every reading of this Mac reads.
     let installed_read = mine.iter().any(|r| r.reader == integrity::READER);
+    // The accounts of this Mac, once they have been read here, kept while a reading fails.
+    let accounts: Option<i64> = match mine.iter().any(|r| r.reader == crate::accounts::READER) {
+        true => Some(conn.query_row(
+            "SELECT COUNT(DISTINCT subject) FROM assertion
+             WHERE layer = 'live' AND reader = ?1 AND predicate = ?3 AND scope = ?2",
+            params![crate::accounts::READER, this, crate::accounts::ON],
+            |r| r.get(0),
+        )?),
+        false => None,
+    };
     // Packages of the projects on this Mac, once their lockfiles have been read.
     let in_checkout = format!("checkout:{this}/%");
     let dependencies: Option<i64> = if latest
@@ -326,6 +349,7 @@ pub(crate) fn this_mac_with(
                 Count::Files(as_) => files.get(as_),
                 Count::Installed(kind) if installed_read => installed.get(kind),
                 Count::Installed(_) => return None,
+                Count::Accounts => accounts.as_ref(),
                 Count::Dependencies => dependencies.as_ref().filter(|n| **n > 0),
             };
             let how = if live && fast { "live" } else { "hourly" };
@@ -564,21 +588,6 @@ pub const TOOL_LOST: Cause = Cause {
     advice: "Nothing to do if it is installed somewhere else on purpose: this version does not look there. It is read again at the first check that finds it at one of these places.",
 };
 
-pub const MANAGERS_ELSEWHERE: Cause = Cause {
-    id: "package-managers-elsewhere-not-found",
-    who: NOTHING,
-    class: store::Cause::NoReader,
-    scope: "this_mac",
-    kind: "software of other package managers, and tools installed at other places",
-    title: [
-        "Software installed by a package manager other than Homebrew and npm is not checked.",
-        "Software installed by a package manager other than Homebrew and npm is not checked.",
-    ],
-    meaning: "This version reads what Homebrew installed and the npm packages installed globally in /opt/homebrew/lib/node_modules or /usr/local/lib/node_modules. Software from any other package manager is not checked, and only the few managers this version looks for are named when found, so a manager not named may still be here. Homebrew, Tailscale and those few are looked for only where their installers put them by default, the same on every Mac, and one installed elsewhere is not found.",
-    meaning_none: None,
-    advice: "Nothing to do. This is a limit of this version.",
-};
-
 pub const PROJECT_AUTORUN: Cause = Cause {
     id: "project-autorun",
     who: NOTHING,
@@ -690,21 +699,6 @@ pub const VULNERABILITY_DATA_FIXABLE: Cause = Cause {
     advice: "Fix what the reason names: free space on this Mac's disk, set its clock right, or give the proxy the password it asks for. If the clock is right and the network inspects encrypted traffic, ask whoever runs it to let this Mac reach osv-vulnerabilities.storage.googleapis.com over HTTPS.",
 };
 
-pub const NOT_COMPARED: Cause = Cause {
-    id: "vulnerabilities-not-compared",
-    who: NOTHING,
-    class: store::Cause::NoReader,
-    scope: "threats",
-    kind: "vulnerabilities not yet compared with installed software and servers",
-    title: [
-        "Known vulnerabilities are not yet compared with your installed software, your servers or projects of other kinds.",
-        "Known vulnerabilities are not yet compared with your installed software, your servers or projects of other kinds.",
-    ],
-    meaning: "The packages your projects list in their crates.io, npm and PyPI lockfiles are compared. Applications, Homebrew packages, what your servers run, and projects in other languages are not yet, so this version does not tell you which vulnerabilities affect them.",
-    meaning_none: None,
-    advice: "Nothing to do. This comes in a later version.",
-};
-
 pub const EVENTS_OFF: Cause = Cause {
     id: "program-starts-not-seen",
     who: YOU,
@@ -795,51 +789,6 @@ pub const FILE_KINDS_NOT_COLLECTED: Cause = Cause {
     advice: "Nothing to do if this macOS does not give them. If an earlier collector is installed here, running the event level's install command again adds them.",
 };
 
-pub const PERSISTENCE_NOT_READ: Cause = Cause {
-    id: "persistence-not-read",
-    who: NOTHING,
-    class: store::Cause::NoReader,
-    scope: "this_mac",
-    kind: "places where something can be set to start by itself that are not read",
-    title: [
-        "Some places where something can be set to start by itself on this Mac are not checked.",
-        "Some places where something can be set to start by itself on this Mac are not checked.",
-    ],
-    meaning: "Login items and background items, scheduled commands, the list of who may act as the administrator, and login scripts kept in the administrator's own settings open only with permissions this app does not ask for. Login scripts set in ByHost preferences, kept for one Mac, or in Managed Preferences, which a device management profile writes, are not read in this version. Jobs started with no file on disk, and the apps reopened at login, which change at every logout, have nothing to compare against. A change in any of them goes unseen.",
-    meaning_none: None,
-    advice: "Nothing to do. This is a limit of this version.",
-};
-
-pub const CLOSED_FILES_NOT_READ: Cause = Cause {
-    id: "closed-files-not-read",
-    who: NOTHING,
-    class: store::Cause::NotGiven,
-    scope: "this_mac",
-    kind: "what a closed watched file says",
-    title: [
-        "What a watched file that only the administrator can open says is not checked.",
-        "What a watched file that only the administrator can open says is not checked.",
-    ],
-    meaning: "On every Mac that is /etc/sudoers, the file that decides which programs may act as the administrator; a startup item closed the same way is another. A change to such a file is seen by its size, permissions, owner and time of change alone, which a program running as the administrator can put back. Files the sudo policy brings in from other folders cannot be known, so a change in them goes unseen.",
-    meaning_none: None,
-    advice: "Nothing to do. This is a limit of this version.",
-};
-
-pub const RUN_IN_TURN_NOT_READ: Cause = Cause {
-    id: "run-in-turn-not-read",
-    who: NOTHING,
-    class: store::Cause::NoReader,
-    scope: "this_mac",
-    kind: "scripts that a file which starts by itself runs in turn",
-    title: [
-        "Scripts that a file which starts by itself runs in turn are not checked.",
-        "Scripts that a file which starts by itself runs in turn are not checked.",
-    ],
-    meaning: "A Git hook, a file the terminal runs when it starts and a startup item are read. A script one of them calls or sources is not read in this version, so a change to that script goes unseen. The scripts Husky keeps for Git's hooks are the exception: they are read.",
-    meaning_none: None,
-    advice: "Nothing to do. This is a limit of this version.",
-};
-
 /// The autorun points not checked on the macOS this Mac runs: the item for a person of the
 /// sentence `autorun::not_checked_said` adds to `cannot_judge`.
 pub const NOT_CHECKED_ON_MACOS: Cause = Cause {
@@ -858,7 +807,7 @@ pub const NOT_CHECKED_ON_MACOS: Cause = Cause {
 };
 
 /// Every cause, in the order items are listed: what the owner can fix first.
-pub const CAUSES: [&Cause; 31] = [
+pub const CAUSES: [&Cause; 32] = [
     &SERVERS_NOT_CHECKED,
     &SERVERS_NOT_OPENED,
     &crate::fault::NO_LONGER_READ,
@@ -891,19 +840,7 @@ pub const CAUSES: [&Cause; 31] = [
     &CLOSED_FILES_NOT_READ,
     &RUN_IN_TURN_NOT_READ,
     &NOT_COMPARED,
-];
-
-/// Each sentence of `status::CANNOT_JUDGE`, told for a person, one for one: the builder who
-/// closes a gap deletes the sentence and its line here, and the item goes with them.
-pub const LIMITS: [(&str, &Cause); 5] = [
-    (crate::status::PERSISTENCE_UNREAD, &PERSISTENCE_NOT_READ),
-    (status::CLOSED_FILES_UNREAD, &CLOSED_FILES_NOT_READ),
-    (status::RUN_IN_TURN_UNREAD, &RUN_IN_TURN_NOT_READ),
-    (
-        "no vulnerability is matched against installed software, servers' packages or ecosystems other than crates.io, npm and PyPI yet",
-        &NOT_COMPARED,
-    ),
-    (status::OTHER_MANAGERS, &MANAGERS_ELSEWHERE),
+    &ACCOUNTS_NOT_READ,
 ];
 
 /// The scopes of what is not covered.
@@ -1836,7 +1773,7 @@ pub fn in_projects(count: Count) -> bool {
                 && matches!(p.scope, autorun::Scope::Checkout)
         }),
         Count::Dependencies => true,
-        Count::Installed(_) => false,
+        Count::Installed(_) | Count::Accounts => false,
     }
 }
 

@@ -62,12 +62,19 @@ impl Login {
         fs::create_dir_all(self.scratch.join("system")).unwrap();
         fs::create_dir_all(&self.store).unwrap();
         let mut run = Command::new(CORE);
-        run.args(["run", "--machine-name", "mac", "--store"])
-            .arg(self.store.join("store.db"))
-            .arg("--brew-input")
-            .arg(&brew)
-            .arg("--system-root")
-            .arg(self.scratch.join("system"));
+        run.args([
+            "run",
+            "--dscl",
+            common::DSCL,
+            "--machine-name",
+            "mac",
+            "--store",
+        ])
+        .arg(self.store.join("store.db"))
+        .arg("--brew-input")
+        .arg(&brew)
+        .arg("--system-root")
+        .arg(self.scratch.join("system"));
         // Nothing outside the invented Mac is asked.
         for input in [
             "--servers-input",

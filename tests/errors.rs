@@ -474,6 +474,8 @@ fn every_command_explains_how_to_proceed_with_a_missing_or_older_store() {
         (
             &[
                 "run",
+                "--dscl",
+                common::DSCL,
                 "--machine-name",
                 "mac",
                 "--brew-input",

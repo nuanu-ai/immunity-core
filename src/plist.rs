@@ -63,6 +63,8 @@ unsafe extern "C" {
     fn CFStringGetTypeID() -> usize;
     fn CFStringGetLength(string: CFTypeRef) -> CFIndex;
     fn CFStringGetCharacters(string: CFTypeRef, range: CFRange, buffer: *mut u16);
+    fn CFBooleanGetTypeID() -> usize;
+    fn CFBooleanGetValue(boolean: CFTypeRef) -> u8;
     fn CFDataGetTypeID() -> usize;
     fn CFDataCreate(allocator: CFTypeRef, bytes: *const u8, length: CFIndex) -> CFTypeRef;
     fn CFDataGetLength(data: CFTypeRef) -> CFIndex;
@@ -153,6 +155,16 @@ pub fn canonical(bytes: &[u8], skip: Option<&str>) -> Result<Vec<u8>, &'static s
 
 /// The file parsed by CoreFoundation, when its top is a dictionary.
 fn dictionary(bytes: &[u8]) -> Result<Owned, &'static str> {
+    let list = parsed(bytes)?;
+    // SAFETY: plain functions of CoreFoundation on a live object.
+    if unsafe { CFGetTypeID(list.0) != CFDictionaryGetTypeID() } {
+        return Err(NOT_A_DICTIONARY);
+    }
+    Ok(list)
+}
+
+/// The bytes parsed by CoreFoundation, whatever is at their top.
+fn parsed(bytes: &[u8]) -> Result<Owned, &'static str> {
     // SAFETY: the bytes are valid for their length; the call copies them. Owned: `Create`.
     let data = Owned::take(unsafe {
         CFDataCreate(std::ptr::null(), bytes.as_ptr(), bytes.len() as CFIndex)
@@ -160,7 +172,7 @@ fn dictionary(bytes: &[u8]) -> Result<Owned, &'static str> {
     .ok_or(NOT_A_PLIST)?;
     // SAFETY: `data` is live; neither the format nor an error is asked for, which the header
     // allows. Owned: `Create`.
-    let list = Owned::take(unsafe {
+    Owned::take(unsafe {
         CFPropertyListCreateWithData(
             std::ptr::null(),
             data.0,
@@ -169,12 +181,7 @@ fn dictionary(bytes: &[u8]) -> Result<Owned, &'static str> {
             std::ptr::null_mut(),
         )
     })
-    .ok_or(NOT_A_PLIST)?;
-    // SAFETY: plain functions of CoreFoundation on a live object.
-    if unsafe { CFGetTypeID(list.0) != CFDictionaryGetTypeID() } {
-        return Err(NOT_A_DICTIONARY);
-    }
-    Ok(list)
+    .ok_or(NOT_A_PLIST)
 }
 
 /// A value at a top-level key as text, where it is text: a string, a number, or an array with
@@ -237,6 +244,63 @@ impl std::fmt::Display for NotRead {
 /// top is not a dictionary, is an error with why, as for `values`.
 pub fn texts<'k>(bytes: &[u8], keys: &[&'k str]) -> Result<Vec<(&'k str, Text)>, &'static str> {
     let list = dictionary(bytes)?;
+    Ok(texts_of(list.0, keys))
+}
+
+/// Why a property list was not taken as records: its top is not an array of dictionaries.
+pub const NOT_RECORDS: &str = "a property list that is not a list of records";
+
+/// For a property list whose top is an array of dictionaries, as `dscl -plist -readall` prints
+/// one, `texts` of each dictionary in the order of the array. Anything else at the top, or an
+/// element that is not a dictionary, is an error with why.
+#[allow(clippy::type_complexity)]
+pub fn records<'k>(
+    bytes: &[u8],
+    keys: &[&'k str],
+) -> Result<Vec<Vec<(&'k str, Text)>>, &'static str> {
+    let list = parsed(bytes)?;
+    // SAFETY: plain functions of CoreFoundation on a live object; each index is below the
+    // array's count, and each element is lent by the live array.
+    unsafe {
+        if CFGetTypeID(list.0) != CFArrayGetTypeID() {
+            return Err(NOT_RECORDS);
+        }
+        let n = CFArrayGetCount(list.0).max(0);
+        let mut out = Vec::new();
+        for i in 0..n {
+            let record = CFArrayGetValueAtIndex(list.0, i);
+            if CFGetTypeID(record) != CFDictionaryGetTypeID() {
+                return Err(NOT_RECORDS);
+            }
+            out.push(texts_of(record, keys));
+        }
+        Ok(out)
+    }
+}
+
+/// The value at the top-level `key` of a property list whose top is a dictionary, when it is a
+/// boolean: `None` when the dictionary does not hold the key, `Some(None)` when its value is
+/// anything but a boolean. A file that is not a property list, or whose top is not a dictionary,
+/// is an error with why, as for `values`.
+pub fn boolean(bytes: &[u8], key: &str) -> Result<Option<Option<bool>>, &'static str> {
+    let list = dictionary(bytes)?;
+    let name = cf_string(key).ok_or(NO_KEY)?;
+    // SAFETY: as in `values`: the value is lent by the live dictionary, and is asked for its
+    // truth only when it is a boolean.
+    unsafe {
+        let value = CFDictionaryGetValue(list.0, name.0);
+        if value.is_null() {
+            return Ok(None);
+        }
+        if CFGetTypeID(value) != CFBooleanGetTypeID() {
+            return Ok(Some(None));
+        }
+        Ok(Some(Some(CFBooleanGetValue(value) != 0)))
+    }
+}
+
+/// `texts` of a live dictionary.
+fn texts_of<'k>(list: CFTypeRef, keys: &[&'k str]) -> Vec<(&'k str, Text)> {
     let mut out = Vec::new();
     for key in keys {
         let Some(name) = cf_string(key) else {
@@ -244,7 +308,7 @@ pub fn texts<'k>(bytes: &[u8], keys: &[&'k str]) -> Result<Vec<(&'k str, Text)>,
             continue;
         };
         // SAFETY: as in `values`: the value is lent by the live dictionary.
-        let value = unsafe { CFDictionaryGetValue(list.0, name.0) };
+        let value = unsafe { CFDictionaryGetValue(list, name.0) };
         if value.is_null() {
             continue;
         }
@@ -273,7 +337,7 @@ pub fn texts<'k>(bytes: &[u8], keys: &[&'k str]) -> Result<Vec<(&'k str, Text)>,
         };
         out.push((*key, text));
     }
-    Ok(out)
+    out
 }
 
 /// A live value as a number's text (`Text::Number`): `None` when it is not a number, and

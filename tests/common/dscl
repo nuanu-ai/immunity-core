@@ -1,0 +1,60 @@
+#!/bin/sh
+# A stand-in for /usr/bin/dscl in tests (`--dscl`): it answers `dscl -plist . <what>` as a Mac
+# with a few invented accounts, so that no test reads the accounts of the Mac it runs on.
+case "$*" in
+*-readall*/Users*)
+  cat <<'END'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<array>
+	<dict>
+		<key>dsAttrTypeStandard:RecordName</key>
+		<array><string>_example-service</string><string>example-service</string></array>
+		<key>dsAttrTypeStandard:UniqueID</key>
+		<array><string>290</string></array>
+	</dict>
+	<dict>
+		<key>dsAttrTypeStandard:RecordName</key>
+		<array><string>example-person</string></array>
+		<key>dsAttrTypeStandard:UniqueID</key>
+		<array><string>501</string></array>
+	</dict>
+	<dict>
+		<key>dsAttrTypeStandard:RecordName</key>
+		<array><string>root</string></array>
+		<key>dsAttrTypeStandard:UniqueID</key>
+		<array><string>0</string></array>
+	</dict>
+</array>
+</plist>
+END
+  ;;
+*/Groups/admin*)
+  cat <<'END'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>dsAttrTypeStandard:GroupMembership</key>
+	<array><string>root</string><string>example-person</string></array>
+	<key>dsAttrTypeStandard:GroupMembers</key>
+	<array><string>00000000-0000-4000-8000-00000000A001</string></array>
+</dict>
+</plist>
+END
+  ;;
+*/Users/root*)
+  cat <<'END'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>dsAttrTypeStandard:Password</key>
+	<array><string>*</string></array>
+</dict>
+</plist>
+END
+  ;;
+*)
+  echo "the stand-in for dscl does not answer: $*" >&2
+  exit 1
+  ;;
+esac

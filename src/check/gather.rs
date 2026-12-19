@@ -2,7 +2,9 @@
 
 use super::Args;
 use crate::figures::now_secs;
-use crate::{agent_folders, brew, checkouts, covered, guarded, integrity, lockfiles, store};
+use crate::{
+    accounts, agent_folders, brew, checkouts, covered, guarded, integrity, lockfiles, store, tools,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -33,6 +35,8 @@ pub(super) struct Gathered {
     /// `None` when the store could not be read to gather it: software is then read under the
     /// lock (`software::read_integrity`).
     pub(super) software: GatheredValue<Option<Software>>,
+    /// The accounts of this Mac (`accounts::read`).
+    pub(super) accounts: GatheredValue<accounts::Found>,
     /// The event level's cleanup job, its cap of the log and the limit in force (`events::tidy_job`),
     /// a file read kept out of the run lock.
     pub(super) tidy_job: crate::events::TidyJob,
@@ -74,8 +78,13 @@ pub(super) fn gather(args: &Args) -> Result<Gathered, Box<dyn Error>> {
         GATHER_LOCKFILE_ENTRIES_LIMIT,
     )?;
     let software = GatheredValue::take(|| gather_software(args));
+    let accounts = GatheredValue::take(|| {
+        let dscl = args.dscl.as_deref().unwrap_or(Path::new(tools::DSCL));
+        accounts::read(dscl, &args.system_root)
+    });
     Ok(Gathered {
         brew,
+        accounts,
         session_cursors,
         lockfiles,
         software,
@@ -300,6 +309,7 @@ mod tests {
             checkouts_root: None,
             sessions_root: None,
             tailscale: None,
+            dscl: Some(PathBuf::from(crate::common::DSCL)),
             threats_input: None,
             osv_crates_input: None,
             osv_npm_input: None,
@@ -409,6 +419,7 @@ mod tests {
             checkouts_root: None,
             sessions_root: None,
             tailscale: None,
+            dscl: Some(PathBuf::from(crate::common::DSCL)),
             threats_input: None,
             osv_crates_input: None,
             osv_npm_input: None,
@@ -473,6 +484,7 @@ mod tests {
             checkouts_root: None,
             sessions_root: Some(absent.clone()),
             tailscale: Some(absent.clone()),
+            dscl: Some(PathBuf::from(crate::common::DSCL)),
             threats_input: Some(absent.clone()),
             osv_crates_input: Some(absent.clone()),
             osv_npm_input: Some(absent.clone()),

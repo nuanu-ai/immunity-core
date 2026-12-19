@@ -210,7 +210,14 @@ impl Dir {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_immunity"));
         cmd.env("HOME", self.0.join("home"))
             .current_dir(&self.0)
-            .args(["run", "--machine-name", "mac", "--store"])
+            .args([
+                "run",
+                "--dscl",
+                common::DSCL,
+                "--machine-name",
+                "mac",
+                "--store",
+            ])
             .arg(self.store())
             .arg("--brew-input")
             .arg(self.0.join("brew.json"))

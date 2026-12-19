@@ -759,7 +759,14 @@ fn run(dir: &Dir) {
         .env("HOME", &*dir.0)
         .env("PATH", "/usr/bin:/bin")
         .current_dir(&*dir.0)
-        .args(["run", "--machine-name", "mac", "--store"])
+        .args([
+            "run",
+            "--dscl",
+            common::DSCL,
+            "--machine-name",
+            "mac",
+            "--store",
+        ])
         .arg(dir.store())
         .arg("--brew-input")
         .arg(dir.0.join("brew.json"))

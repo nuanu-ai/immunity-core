@@ -385,6 +385,17 @@ INSERT OR IGNORE INTO coverage_kind (name) VALUES
 -- A lockfile found in a checkout, see src/lockfiles.rs.
 INSERT OR IGNORE INTO predicate (name, object_kind, status) VALUES
     ('has_lockfile', 'literal', 'used');
+-- The local accounts, the administrators' group, root and the guest account, see
+-- src/accounts.rs.
+INSERT OR IGNORE INTO predicate (name, object_kind, status) VALUES
+    ('account_on', 'entity', 'used'), ('has_uid', 'literal', 'used'),
+    ('hidden_from_login_window', 'literal', 'used'),
+    ('in_administrators_group', 'literal', 'used'),
+    ('administrators_group_member', 'literal', 'used'),
+    ('administrators_nested_group', 'literal', 'used'),
+    ('authentication_authority', 'literal', 'used'), ('password_attribute', 'literal', 'used'),
+    ('guest_account', 'literal', 'used');
+INSERT OR IGNORE INTO coverage_kind (name) VALUES ('local accounts');
 -- Folders macOS asks the owner's permission for, see src/guarded.rs.
 INSERT OR IGNORE INTO coverage_kind (name) VALUES ('folders macOS asks permission for');
 -- How a thing a reading did not read was not read: the words of `look::Said::word` for a unit,

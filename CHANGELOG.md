@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Added
+
+- The accounts of this Mac are read at every full check by the new reader `accounts`, through `/usr/bin/dscl -plist .` (or `--dscl <path>`) and `GuestEnabled` in the login window's preferences, as the coverage kind `local accounts`, shown in `ThisMac.watched` and on the page of what is watched as `local accounts`. Five new rules raise on what changed since the latest whole reading: `accounts.new` (T1136.001, medium, low), `accounts.hidden` (T1564.002, high, low), `accounts.administrator` (T1078.003, high, low), `accounts.root` (T1078.003, high, low) and `accounts.guest` (T1078.001, medium, low). An account is the entity `account:<machine>/<name>`, tied to its machine by `account_on`. The first reading is the baseline and raises nothing; a reading that fails in any part is `none` with its reason and keeps what was known. What this version does not tell about accounts is a sentence of `cannot_judge` and the item `accounts-not-read`.
+
 ### Fixed
 
 - `immunity on` and `immunity off` could answer that the recording's state is not known when the collector's switch had answered: on a busy Mac the switch could close its end before the command set the time limit for reading the reply, and macOS refuses to set one then. Both limits are now set before the request is sent.

@@ -66,7 +66,14 @@ impl Estate {
         let out = self
             .immunity()
             .env("PATH", path)
-            .args(["run", "--machine-name", "mac", "--store"])
+            .args([
+                "run",
+                "--dscl",
+                common::DSCL,
+                "--machine-name",
+                "mac",
+                "--store",
+            ])
             .arg(self.store())
             .arg("--system-root")
             .arg(self.system())

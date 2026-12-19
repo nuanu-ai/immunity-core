@@ -63,7 +63,14 @@ impl Home {
         self.put("brew.json", r#"{"formulae": [], "casks": []}"#);
         let out = self
             .immunity()
-            .args(["run", "--machine-name", "mac", "--store"])
+            .args([
+                "run",
+                "--dscl",
+                common::DSCL,
+                "--machine-name",
+                "mac",
+                "--store",
+            ])
             .arg(self.store())
             .arg("--brew-input")
             .arg(no("brew.json"))

@@ -104,7 +104,8 @@ impl Mac {
 
     fn run_args(&self, mut cmd: Command, servers: &std::path::Path) -> Command {
         let absent = self.root.join("absent");
-        cmd.arg("--store")
+        cmd.args(["--dscl", common::DSCL])
+            .arg("--store")
             .arg(self.store())
             .arg("--brew-input")
             .arg(self.root.join("brew.json"))
@@ -4408,7 +4409,8 @@ fn a_sample_that_opens_a_finding_says_so_in_one_line_and_a_quiet_sample_says_not
             "closed-files-not-read",
             "run-in-turn-not-read",
             "vulnerabilities-not-compared",
-            "package-managers-elsewhere-not-found"
+            "package-managers-elsewhere-not-found",
+            "accounts-not-read"
         ],
         "{r:#}"
     );
