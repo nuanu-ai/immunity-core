@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Fixed
+
+- `immunity on` and `immunity off` could answer that the recording's state is not known when the collector's switch had answered: on a busy Mac the switch could close its end before the command set the time limit for reading the reply, and macOS refuses to set one then. Both limits are now set before the request is sent.
+
 ## 0.4.9 (2026-12-19)
 
 `main` at `9cc08c0`. Contract 1.66.0, store format 14.
