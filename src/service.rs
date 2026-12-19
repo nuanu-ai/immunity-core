@@ -929,8 +929,9 @@ fn absent_socket(root: &Path, verb: Verb) -> v1::Recording {
     }
 }
 
-/// Sends one byte to the event collector's recording switch and reads its one-word reply, within
-/// `switch.timeout` for the whole exchange, from before the connection. Never fails the command;
+/// Sends one byte to the event collector's recording switch and reads its one-word reply. A write
+/// or a read of it waits at most `switch.timeout`, and none begins once that time has passed
+/// since before the connection. Never fails the command;
 /// every error maps to a value of `v1::Recording`. Only the handler's own word `failed` is
 /// `Failed`: a connection that did not carry the request and its reply, an empty reply and a
 /// word that is not known are `NotKnown`.
@@ -967,11 +968,18 @@ fn ask_switch(switch: &Switch, verb: Verb) -> v1::Recording {
         Verb::Off => REQUEST_OFF,
         Verb::On => REQUEST_ON,
     }];
+    // Both limits are set before the request is sent. macOS refuses to set one on a socket whose
+    // other end has closed, and a switch that answers at once has closed by the time its reply is
+    // read: asked for then, the limit made a given answer not known.
+    let Some(left) = remaining() else {
+        return v1::Recording::NotKnown;
+    };
+    if stream.set_write_timeout(Some(left)).is_err() || stream.set_read_timeout(Some(left)).is_err()
+    {
+        return v1::Recording::NotKnown;
+    }
     loop {
-        let Some(left) = remaining() else {
-            return v1::Recording::NotKnown;
-        };
-        if stream.set_write_timeout(Some(left)).is_err() {
+        if remaining().is_none() {
             return v1::Recording::NotKnown;
         }
         match stream.write(&req) {
@@ -993,10 +1001,7 @@ fn ask_switch(switch: &Switch, verb: Verb) -> v1::Recording {
     let mut buf = [0u8; REPLY_CAP];
     let mut len = 0;
     while len < buf.len() {
-        let Some(left) = remaining() else {
-            return v1::Recording::NotKnown;
-        };
-        if stream.set_read_timeout(Some(left)).is_err() {
+        if remaining().is_none() {
             return v1::Recording::NotKnown;
         }
         match stream.read(&mut buf[len..]) {
