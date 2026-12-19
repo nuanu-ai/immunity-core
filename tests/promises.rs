@@ -12975,11 +12975,16 @@ fn xml(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// A record as `dscl -plist` prints one: each attribute an array of strings.
+/// A record as `dscl -plist` prints one: each attribute an array of strings, `IsHidden` under
+/// the native prefix and the others under the standard one.
 fn dscl_record(attributes: &[(&str, Vec<String>)]) -> String {
     let mut out = String::from("<dict>");
     for (key, values) in attributes {
-        out += &format!("<key>dsAttrTypeStandard:{key}</key><array>");
+        let prefix = match *key {
+            "IsHidden" => "dsAttrTypeNative",
+            _ => "dsAttrTypeStandard",
+        };
+        out += &format!("<key>{prefix}:{key}</key><array>");
         for v in values {
             out += &format!("<string>{}</string>", xml(v));
         }
@@ -13031,6 +13036,31 @@ fn dscl_answers(w: &Watch, first: &str) {
             "{first}\nd=\"$(dirname \"$0\")/{ACCOUNTS_ANSWERS}\"\ncase \"$*\" in\n*-readall*/Users*) exec /bin/cat \"$d/users\" ;;\n*/Groups/admin*) exec /bin/cat \"$d/admin\" ;;\n*/Users/root*) exec /bin/cat \"$d/root\" ;;\nesac\nexit 1"
         ),
     );
+}
+
+/// The answers of the test's stand-in for `dscl` from now on: `users` with their identifiers,
+/// the administrators' group with `lists`, or root with each attribute's values in their order.
+fn dscl_users(w: &Watch, users: &[(Account, &str)]) {
+    let one = |v: &str| vec![v.to_string()];
+    let list: String = (users.iter())
+        .map(|((name, uid, _), guid)| {
+            dscl_record(&[
+                ("RecordName", one(name)),
+                ("UniqueID", one(uid)),
+                ("GeneratedUID", one(guid)),
+            ])
+        })
+        .collect();
+    let list = dscl_plist(&format!("<array>{list}</array>"));
+    put(&w.home().join(ACCOUNTS_ANSWERS), "users", &list);
+}
+
+fn dscl_record_of(w: &Watch, file: &str, attributes: &[(&str, &[&str])]) {
+    let attributes: Vec<(&str, Vec<String>)> = (attributes.iter())
+        .map(|(k, v)| (*k, v.iter().map(|v| v.to_string()).collect()))
+        .collect();
+    let record = dscl_plist(&dscl_record(&attributes));
+    put(&w.home().join(ACCOUNTS_ANSWERS), file, &record);
 }
 
 /// The open findings of `rule`, each where it is.
@@ -13089,30 +13119,108 @@ fn a_reading_of_the_accounts_that_failed_keeps_what_was_known_and_raises_and_ret
         &["root", "example-person", "example-new"],
         &ROOT_CLOSED,
     );
+    // Answers that are not whole, which the stand-in prints in place of its own where asked.
+    let answers = w.home().join(ACCOUNTS_ANSWERS);
+    let one = |v: &str| vec![v.to_string()];
+    let users_of = |records: &[Vec<(&str, Vec<String>)>]| {
+        let list: String = records.iter().map(|r| dscl_record(r)).collect();
+        dscl_plist(&format!("<array>{list}</array>"))
+    };
+    let person = |uid: &str| {
+        vec![
+            ("RecordName", one("example-person")),
+            ("UniqueID", one(uid)),
+        ]
+    };
+    let root = vec![("RecordName", one("root")), ("UniqueID", one("0"))];
+    put(
+        &answers,
+        "users-twice",
+        &users_of(&[root.clone(), person("501"), person("502")]),
+    );
+    put(&answers, "users-no-root", &users_of(&[person("501")]));
+    put(
+        &answers,
+        "users-no-name",
+        &users_of(&[root.clone(), vec![("UniqueID", one("503"))]]),
+    );
+    // Root again and again: no record differs, and it is past what a list may come to.
+    put(
+        &answers,
+        "users-past-budget",
+        &users_of(&vec![root.clone(); 70_000]),
+    );
+    put(&answers, "empty-record", &dscl_plist("<dict/>"));
+    let instead = |of: &str, file: &str| {
+        format!(
+            "case \"$*\" in *{of}*) exec /bin/cat \"$(dirname \"$0\")/{ACCOUNTS_ANSWERS}/{file}\" ;; esac"
+        )
+    };
+    let then = |of: &str, after: &str| {
+        format!(
+            "case \"$*\" in *{of}*) /bin/cat \"$(dirname \"$0\")/{ACCOUNTS_ANSWERS}/users\"; {after}; exit 0 ;; esac"
+        )
+    };
     let failures = [
         (
+            "two different records of one name",
+            instead("-readall", "users-twice"),
+        ),
+        (
+            "root not among the accounts",
+            instead("-readall", "users-no-root"),
+        ),
+        (
+            "a record without a name",
+            instead("-readall", "users-no-name"),
+        ),
+        (
+            "past the budget of the whole answer",
+            instead("-readall", "users-past-budget"),
+        ),
+        (
+            "the group with no member",
+            instead("Groups", "empty-record"),
+        ),
+        (
+            "root's record with none of its attributes",
+            instead("Users/root", "empty-record"),
+        ),
+        (
+            "a list followed by an error",
+            then("-readall", "echo 'DS Error: -14009'"),
+        ),
+        (
+            "a list followed by another",
+            then(
+                "-readall",
+                &format!("/bin/cat \"$(dirname \"$0\")/{ACCOUNTS_ANSWERS}/users\""),
+            ),
+        ),
+        (
             "printed nothing",
-            "case \"$*\" in *-readall*) exit 0 ;; esac",
+            "case \"$*\" in *-readall*) exit 0 ;; esac".to_string(),
         ),
         (
             "cut at the cap",
-            "case \"$*\" in *-readall*) /usr/bin/head -c 17000000 /dev/zero; exit 0 ;; esac",
+            "case \"$*\" in *-readall*) /usr/bin/head -c 17000000 /dev/zero; exit 0 ;; esac"
+                .to_string(),
         ),
         (
             "not a property list",
-            "case \"$*\" in *-readall*) echo 'Name: example-person'; exit 0 ;; esac",
+            "case \"$*\" in *-readall*) echo 'Name: example-person'; exit 0 ;; esac".to_string(),
         ),
         (
             "an error with exit 0",
-            "echo 'DS Error: -14009 (eDSUnknownNodeName)' >&2",
+            "echo 'DS Error: -14009 (eDSUnknownNodeName)' >&2".to_string(),
         ),
         (
             "the group not read",
-            "case \"$*\" in *Groups*) exit 56 ;; esac",
+            "case \"$*\" in *Groups*) exit 56 ;; esac".to_string(),
         ),
     ];
     for (case, first) in failures {
-        dscl_answers(&w, first);
+        dscl_answers(&w, &first);
         w.run();
         let (completeness, reason) = accounts_reading(&w);
         assert_eq!(completeness, "none", "{case}");
@@ -13221,45 +13329,127 @@ fn a_new_account_named_with_an_underscore_raises_nothing_until_it_is_made_an_adm
 }
 
 #[test]
-fn an_identifier_added_to_the_administrators_group_raises_once_with_it_in_what_the_finding_rests_on()
- {
-    // An entry of the group by an identifier names no account: the finding is about this Mac,
-    // and the identifier is in its basis. An identifier already there raises nothing again.
-    let w = Watch::new("accounts-members");
-    let group = |members: &[&str]| {
-        let members: Vec<String> = members.iter().map(|m| m.to_string()).collect();
-        let record = dscl_record(&[
-            (
-                "GroupMembership",
-                vec!["root".into(), "example-person".into()],
-            ),
-            ("GroupMembers", members),
-        ]);
-        put(
-            &w.home().join(ACCOUNTS_ANSWERS),
-            "admin",
-            &dscl_plist(&record),
-        );
-    };
-    accounts(&w, &PEOPLE, &ADMINS, &ROOT_CLOSED);
-    let (first, second) = (
+fn an_account_added_to_the_administrators_group_by_name_and_by_identifier_is_one_finding() {
+    // macOS adds an administrator by its name and by its identifier at once: that is one
+    // administrator, told once, about the account, whichever list is read first.
+    let w = Watch::new("accounts-one-administrator");
+    let (person, other) = (
         "00000000-0000-4000-8000-00000000A001",
         "00000000-0000-4000-8000-00000000B002",
     );
-    group(&[first]);
+    let users = [
+        (PEOPLE[0], "FFFFEEEE-DDDD-CCCC-BBBB-AAAA00000000"),
+        (PEOPLE[1], person),
+        (OTHER, other),
+    ];
+    dscl_users(&w, &users);
+    dscl_record_of(
+        &w,
+        "admin",
+        &[
+            ("GroupMembership", &["root", "example-person"]),
+            ("GroupMembers", &[person]),
+        ],
+    );
+    dscl_record_of(&w, "root", &[("Password", &["*"])]);
+    dscl_answers(&w, "");
     w.run();
-    group(&[first, second]);
+    assert!(open_findings(&w.store(), &[]).is_empty());
+    dscl_record_of(
+        &w,
+        "admin",
+        &[
+            ("GroupMembership", &["root", "example-person", OTHER.0]),
+            ("GroupMembers", &[person, other]),
+        ],
+    );
     w.run();
     let open = open_findings(&w.store(), &[]);
     assert_eq!(open.len(), 1, "{open:?}");
-    assert_eq!(open[0].1, "accounts.administrator");
-    let basis = rows(
-        &w.store(),
-        "SELECT j.new_value FROM finding_basis b JOIN journal j ON j.seq = b.journal",
+    assert_eq!(open_of(&w, "accounts.administrator"), [OTHER.0]);
+    // What it rests on names the account and both lists, as data.
+    let evidence = &finding_json(&w.store(), &open[0].0)["evidence"]["account_changed"];
+    assert_eq!(evidence["entry_text"], OTHER.0, "{evidence}");
+    assert_eq!(
+        evidence["lists"],
+        serde_json::json!(["GroupMembers", "GroupMembership"])
     );
-    assert!(basis.iter().any(|v| v.contains(second)), "{basis:?}");
+}
+
+#[test]
+fn an_unknown_identifier_and_a_nested_group_in_the_administrators_group_each_raise_their_own() {
+    // An identifier no local account has, and a group nested in the administrators', name no
+    // account: each is an entry with a finding of its own, so that an answer to one quiets no
+    // other.
+    let w = Watch::new("accounts-entries");
+    let (unknown, group) = (
+        "00000000-0000-4000-8000-00000000C003",
+        "00000000-0000-4000-8000-00000000D004",
+    );
+    accounts(&w, &PEOPLE, &ADMINS, &ROOT_CLOSED);
     w.run();
-    assert_eq!(open_findings(&w.store(), &[]).len(), 1);
+    dscl_record_of(
+        &w,
+        "admin",
+        &[
+            ("GroupMembership", &ADMINS),
+            ("GroupMembers", &[unknown]),
+            ("NestedGroups", &[group]),
+        ],
+    );
+    w.run();
+    let mut about: Vec<String> = open_of(&w, "accounts.administrator");
+    about.sort();
+    assert_eq!(about, [unknown, group]);
+    let subjects = rows(
+        &w.store(),
+        "SELECT DISTINCT about FROM finding WHERE rule = 'accounts.administrator'",
+    );
+    assert_eq!(subjects.len(), 2, "{subjects:?}");
+    for (id, _, _, at) in open_findings(&w.store(), &[]) {
+        let evidence = &finding_json(&w.store(), &id)["evidence"]["account_changed"];
+        assert_eq!(evidence["entry_text"], at.as_str(), "{evidence}");
+    }
+    w.run();
+    assert_eq!(open_of(&w, "accounts.administrator").len(), 2);
+}
+
+#[test]
+fn root_s_sign_in_values_reordered_added_or_removed_each_raise() {
+    // The order of root's authorities is how it signs in, and one more or one fewer is a change:
+    // each alone is told.
+    let (a, b, c) = (
+        ";example-authority;first",
+        ";example-authority;second",
+        ";example-authority;third",
+    );
+    let cases: [(&str, &[&str], &[&str]); 4] = [
+        ("reordered", &[b, a], &["*"]),
+        ("a value added", &[a, b, c], &["*"]),
+        ("a value removed", &[a], &["*"]),
+        ("a password added", &[a, b], &["*", "********"]),
+    ];
+    for (case, authority, password) in cases {
+        let w = Watch::new("accounts-root-values");
+        accounts(&w, &PEOPLE, &ADMINS, &ROOT_CLOSED);
+        dscl_record_of(
+            &w,
+            "root",
+            &[("AuthenticationAuthority", &[a, b]), ("Password", &["*"])],
+        );
+        w.run();
+        assert!(open_findings(&w.store(), &[]).is_empty(), "{case}");
+        dscl_record_of(
+            &w,
+            "root",
+            &[
+                ("AuthenticationAuthority", authority),
+                ("Password", password),
+            ],
+        );
+        w.run();
+        assert_eq!(open_of(&w, "accounts.root"), ["root"], "{case}");
+    }
 }
 
 #[test]

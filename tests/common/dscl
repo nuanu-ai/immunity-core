@@ -12,12 +12,18 @@ case "$*" in
 		<array><string>_example-service</string><string>example-service</string></array>
 		<key>dsAttrTypeStandard:UniqueID</key>
 		<array><string>290</string></array>
+		<key>dsAttrTypeNative:IsHidden</key>
+		<array><string>1</string></array>
 	</dict>
 	<dict>
 		<key>dsAttrTypeStandard:RecordName</key>
 		<array><string>example-person</string></array>
 		<key>dsAttrTypeStandard:UniqueID</key>
 		<array><string>501</string></array>
+		<key>dsAttrTypeStandard:GeneratedUID</key>
+		<array><string>00000000-0000-4000-8000-00000000A001</string></array>
+		<key>dsAttrTypeNative:IsHidden</key>
+		<array><string>0</string></array>
 	</dict>
 	<dict>
 		<key>dsAttrTypeStandard:RecordName</key>

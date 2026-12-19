@@ -316,8 +316,14 @@ pub(crate) fn this_mac_with(
     // Installed software is listed once it has been read here: a watcher alone, before any
     // full run, reads only the watched places, which every reading of this Mac reads.
     let installed_read = mine.iter().any(|r| r.reader == integrity::READER);
-    // The accounts of this Mac, once they have been read here, kept while a reading fails.
-    let accounts: Option<i64> = match mine.iter().any(|r| r.reader == crate::accounts::READER) {
+    // The accounts of this Mac, counted only from a whole reading taken by the latest check:
+    // one never made, that failed, or of an earlier check gives no count.
+    let accounts_whole = mine.iter().any(|r| {
+        r.reader == crate::accounts::READER
+            && r.completeness == "full"
+            && checked_started_at.is_some_and(|start| r.at >= start)
+    });
+    let accounts: Option<i64> = match accounts_whole {
         true => Some(conn.query_row(
             "SELECT COUNT(DISTINCT subject) FROM assertion
              WHERE layer = 'live' AND reader = ?1 AND predicate = ?3 AND scope = ?2",

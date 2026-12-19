@@ -244,21 +244,32 @@ impl std::fmt::Display for NotRead {
 /// top is not a dictionary, is an error with why, as for `values`.
 pub fn texts<'k>(bytes: &[u8], keys: &[&'k str]) -> Result<Vec<(&'k str, Text)>, &'static str> {
     let list = dictionary(bytes)?;
-    Ok(texts_of(list.0, keys))
+    let mut unbounded = usize::MAX;
+    Ok(texts_of(list.0, keys, &mut unbounded))
 }
 
 /// Why a property list was not taken as records: its top is not an array of dictionaries.
 pub const NOT_RECORDS: &str = "a property list that is not a list of records";
 
+/// What a record costs of the budget of `records` before any of its text, for itself and for
+/// each key asked: about what it takes in memory once read, its list and an entry a key. A
+/// record is charged even when it is a few bytes of what was printed.
+pub const RECORD_COST: usize = 64;
+
 /// For a property list whose top is an array of dictionaries, as `dscl -plist -readall` prints
 /// one, `texts` of each dictionary in the order of the array. Anything else at the top, or an
-/// element that is not a dictionary, is an error with why.
+/// element that is not a dictionary, is an error with why. The whole answer has one `budget` of
+/// bytes, every record taking `RECORD_COST` for itself and for each key and every string its UTF-16 bytes each time it is
+/// met, since CoreFoundation shares a value a binary list refers to many times: past it, or with
+/// a value that cannot be told within what is left, the answer is `TOO_LARGE`.
 #[allow(clippy::type_complexity)]
 pub fn records<'k>(
     bytes: &[u8],
     keys: &[&'k str],
+    budget: usize,
 ) -> Result<Vec<Vec<(&'k str, Text)>>, &'static str> {
     let list = parsed(bytes)?;
+    let mut left = budget;
     // SAFETY: plain functions of CoreFoundation on a live object; each index is below the
     // array's count, and each element is lent by the live array.
     unsafe {
@@ -268,11 +279,17 @@ pub fn records<'k>(
         let n = CFArrayGetCount(list.0).max(0);
         let mut out = Vec::new();
         for i in 0..n {
+            let cost = RECORD_COST * (1 + keys.len());
+            left = left.checked_sub(cost).ok_or(TOO_LARGE)?;
             let record = CFArrayGetValueAtIndex(list.0, i);
             if CFGetTypeID(record) != CFDictionaryGetTypeID() {
                 return Err(NOT_RECORDS);
             }
-            out.push(texts_of(record, keys));
+            let texts = texts_of(record, keys, &mut left);
+            if left == 0 && texts.iter().any(|(_, t)| *t == Text::Untold) {
+                return Err(TOO_LARGE);
+            }
+            out.push(texts);
         }
         Ok(out)
     }
@@ -299,8 +316,9 @@ pub fn boolean(bytes: &[u8], key: &str) -> Result<Option<Option<bool>>, &'static
     }
 }
 
-/// `texts` of a live dictionary.
-fn texts_of<'k>(list: CFTypeRef, keys: &[&'k str]) -> Vec<(&'k str, Text)> {
+/// `texts` of a live dictionary, each key's value within `BYTES` and all of them within what is
+/// left of `total`, which they take.
+fn texts_of<'k>(list: CFTypeRef, keys: &[&'k str], total: &mut usize) -> Vec<(&'k str, Text)> {
     let mut out = Vec::new();
     for key in keys {
         let Some(name) = cf_string(key) else {
@@ -313,7 +331,8 @@ fn texts_of<'k>(list: CFTypeRef, keys: &[&'k str]) -> Vec<(&'k str, Text)> {
             continue;
         }
         // One string shared by every element is counted each time.
-        let mut budget = BYTES;
+        let mut budget = BYTES.min(*total);
+        let before = budget;
         let text = match string(value, &mut budget) {
             Some(Some(s)) => Text::One(s),
             Some(None) => Text::Untold,
@@ -335,6 +354,11 @@ fn texts_of<'k>(list: CFTypeRef, keys: &[&'k str]) -> Vec<(&'k str, Text)> {
                 None => Text::Other,
             },
         };
+        *total = total.saturating_sub(before - budget);
+        // Cut short by what was left of the whole, not by its own bound: nothing is left.
+        if text == Text::Untold && budget == 0 && before < BYTES {
+            *total = 0;
+        }
         out.push((*key, text));
     }
     out
@@ -889,5 +913,25 @@ mod tests {
             canonical(b"<plist version=\"1.0\"><array/></plist>", None),
             Err(NOT_A_DICTIONARY)
         );
+    }
+
+    #[test]
+    fn a_list_of_records_past_its_one_budget_is_too_large() {
+        // Each record is charged for itself and its key, and its text as UTF-16, against one
+        // budget for the whole answer.
+        let record = "<dict><key>k</key><array><string>abc</string></array></dict>";
+        let list = format!(
+            "<plist version=\"1.0\"><array>{}</array></plist>",
+            record.repeat(3)
+        );
+        let each = 2 * RECORD_COST + 6;
+        let read = records(list.as_bytes(), &["k"], 3 * each).unwrap();
+        assert_eq!(read.len(), 3);
+        assert_eq!(read[2], [("k", Text::List(vec![Some("abc".into())]))]);
+        assert_eq!(
+            records(list.as_bytes(), &["k"], 3 * each - 1),
+            Err(TOO_LARGE)
+        );
+        assert_eq!(records(list.as_bytes(), &["k"], 2 * each), Err(TOO_LARGE));
     }
 }

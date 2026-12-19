@@ -334,15 +334,19 @@ fn kinds(out: &mut String, s: &Mac, r: &v1::Status, now: i64) -> Out {
                 installed(out, s, kind, (gap.as_deref(), count_of(what)))?;
             }
             Count::Accounts => {
-                let whole = super::read::accounts_whole(r);
+                // A count only from a whole reading of the latest check (`covered::this_mac`);
+                // without one, why there is none.
+                let counted_now = mac.watched.iter().find(|w| w.what == what);
+                let whole = counted_now.is_some() && super::read::accounts_fresh(r);
                 let readings = s.readings(crate::accounts::READER, &[covered::ACCOUNTS.into()]);
-                let gap = s.gap(whole && !readings.is_empty(), &readings, &[], now);
-                writeln!(
-                    out,
-                    "<p>This Mac has {}.</p>",
-                    counted(count_of(what) as i64, "account", "accounts")
-                )?;
-                if let Some(said) = gap {
+                if let Some(c) = counted_now {
+                    writeln!(
+                        out,
+                        "<p>This Mac has {}.</p>",
+                        counted(c.count as i64, "account", "accounts")
+                    )?;
+                }
+                if let Some(said) = s.gap(whole, &readings, &[], now) {
                     coverage_of_list(out, Some(&said), false, "");
                 }
             }

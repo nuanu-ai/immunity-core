@@ -4,21 +4,27 @@
 //!
 //! What is read comes from the directory service through `dscl -plist` on the local node, as
 //! osquery's `users` and `user_groups` tables read it, by `/usr/bin/dscl` and never a program
-//! found on PATH: for every local account its `RecordName`, `UniqueID` and `IsHidden`; for the
-//! group `admin` its `GroupMembership`, `GroupMembers` and `NestedGroups`; for the account
-//! `root` its `AuthenticationAuthority` and `Password`. What `dscl` prints is parsed by
-//! CoreFoundation (`plist.rs`). The guest account is the key `GuestEnabled` of the login
-//! window's preferences in the system's `Library/Preferences`.
+//! found on PATH: for every local account its `RecordName`, `UniqueID`, `IsHidden` and
+//! `GeneratedUID`; for the group `admin` its `GroupMembership`, `GroupMembers` and
+//! `NestedGroups`; for the account `root` its `AuthenticationAuthority` and `Password`. An
+//! attribute is taken by its name whichever prefix `dscl` gives it, `dsAttrTypeStandard:` or
+//! `dsAttrTypeNative:`. What `dscl` prints is parsed by CoreFoundation (`plist.rs`). The guest
+//! account is the key `GuestEnabled` of the login window's preferences in the system's
+//! `Library/Preferences`.
 //!
 //! An account is keyed by its name, the first `RecordName`, never by its number: two accounts
 //! may share one, and a second account with the number 0 is a new account. The name is text the
 //! Mac gives, which whoever made the account chose: it is a fact's subject and object, and is
-//! never put into a sentence.
+//! never put into a sentence. An entry of the administrators' group by an identifier is the
+//! membership of the local account whose `GeneratedUID` it is; one no local account has, and a
+//! nested group, is an entry of its own (`entry`).
 //!
-//! The reading is whole or none. Anything that keeps one part from being read (a call that
-//! fails, runs out of time, prints nothing, prints past its cap, prints what is not a property
-//! list, or exits 0 with an error) leaves the whole reading `none` with the reason, and what was
-//! known before stays as it was: a part read alone would read the rest as gone.
+//! The reading is whole or none. It is whole only when each answer is shown to be whole: all of
+//! what `dscl` printed is one property list, every account has a name, two records of one name
+//! are the same record, root is among the accounts, the group has a member and root's record
+//! holds one of the attributes asked for. Anything else, and a call that fails, runs out of time,
+//! prints nothing or prints past its cap, leaves the whole reading `none` with the reason, and
+//! what was known before stays as it was: a part read alone would read the rest as gone.
 //!
 //! The rules read the run's journal entries by direction (`observed`). An entry that was added
 //! counts only when an earlier reading of this reader read this machine: the first reading has
@@ -30,6 +36,7 @@ use crate::store::Statement;
 use crate::tools::{Failed, Run};
 use crate::traces::Extract;
 use rusqlite::{Connection, params};
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -40,21 +47,18 @@ pub const BASIS: &str = "observed";
 /// fact, never anything else the records hold.
 pub const RAW: &str = "accounts.txt";
 
-/// An account's number, its `UniqueID`.
 /// An account of the machine, the account its subject and the machine its object. Not
 /// `part_of`, which counts the components of the estate.
 pub const ON: &str = "account_on";
+/// An account's number, its `UniqueID`.
 pub const HAS_UID: &str = "has_uid";
 /// Whether the login window hides an account, `yes` or `no`, from its `IsHidden`.
 pub const HIDDEN: &str = "hidden_from_login_window";
-/// An entry of the administrators' `GroupMembership`, a name, as a fact of that name's account:
-/// the object is the list it was read from.
+/// An entry of the administrators' group, as a fact of the account it names or of the entry
+/// itself (`entry`): the object is the list it was read from, `GroupMembership` for a name,
+/// `GroupMembers` for an identifier, `NestedGroups` for a group's identifier.
 pub const ADMINISTRATOR: &str = "in_administrators_group";
-/// An entry of the administrators' `GroupMembers` or `NestedGroups`, an identifier, as a fact of
-/// the machine.
-pub const ADMIN_MEMBER: &str = "administrators_group_member";
-pub const ADMIN_NESTED: &str = "administrators_nested_group";
-/// Root's `AuthenticationAuthority`, each value, and its `Password` attribute, as read.
+/// Root's `AuthenticationAuthority` and `Password`, each one digest of all its values in order.
 pub const AUTHORITY: &str = "authentication_authority";
 pub const PASSWORD: &str = "password_attribute";
 /// Whether the guest account is on, `on` or `off`, as a fact of the guest account.
@@ -76,20 +80,33 @@ pub const GUEST_NAME: &str = "Guest";
 pub const ROOT: &str = "root";
 /// What the record of the administrators' group is called on every Mac.
 const ADMIN_GROUP: &str = "/Groups/admin";
-/// The list of `GroupMembership` that an `ADMINISTRATOR` fact names.
+/// The three lists of the administrators' group.
 const MEMBERSHIP: &str = "GroupMembership";
+const MEMBERS: &str = "GroupMembers";
+const NESTED: &str = "NestedGroups";
+/// The two prefixes `dscl` gives an attribute's name: Apple's standard name, or the name the
+/// local directory keeps it under where it has no standard one, as `IsHidden`.
+const PREFIXES: [&str; 2] = ["dsAttrTypeStandard:", "dsAttrTypeNative:"];
 /// The login window's preferences, under the system root.
 const LOGINWINDOW: &str = "Library/Preferences/com.apple.loginwindow.plist";
 const GUEST_ENABLED: &str = "GuestEnabled";
+/// The closing tag of an XML property list, which `dscl -plist` prints.
+const END: &[u8] = b"</plist>";
 
 /// A local directory answers in well under a second; 30 s holds a Mac short of memory under
 /// load, and a call that takes longer is a reading that failed, said as one.
 const LIMIT: Duration = Duration::from_secs(30);
 /// A few hundred bytes a record: 16 MiB holds tens of thousands of accounts and bounds memory.
 const LIST_CAP: u64 = 16 * 1024 * 1024;
+/// What the list of accounts may come to once parsed, records and their text together
+/// (`plist::records`): twice the cap, about 50,000 records of the attributes asked, more than
+/// the tens of thousands of accounts the cap is for, and a bound on memory that tiny records
+/// printed within the cap would not keep.
+const LIST_BUDGET: usize = 2 * LIST_CAP as usize;
 /// One record's few attributes.
 const RECORD_CAP: u64 = 1024 * 1024;
-/// Only the first line of an error is kept, cut short.
+/// Only the first line of an error is kept, cut short, as the readers of `brew` and `tailscale`
+/// keep it.
 const STDERR_CAP: u64 = 64 * 1024;
 const SHORT: usize = 80;
 
@@ -99,6 +116,8 @@ pub struct Account {
     pub name: String,
     pub uid: Option<String>,
     pub hidden: bool,
+    /// Its `GeneratedUID`, the identifier `GroupMembers` names it by.
+    pub guid: Option<String>,
 }
 
 /// What a reading found.
@@ -116,9 +135,10 @@ pub struct Seen {
     pub membership: Vec<String>,
     pub members: Vec<String>,
     pub nested: Vec<String>,
-    /// Root's `AuthenticationAuthority` values and `Password`, as read.
-    pub authority: Vec<String>,
-    pub password: Option<String>,
+    /// Root's `AuthenticationAuthority` and `Password` values in the order read, `None` where
+    /// the record holds no such attribute.
+    pub authority: Option<Vec<String>>,
+    pub password: Option<Vec<String>>,
     pub guest: bool,
 }
 
@@ -137,117 +157,131 @@ fn read_within(dscl: &Path, system: &Path, limit: Duration) -> Found {
 
 type Why = (String, Option<i32>);
 
-fn read_all(dscl: &Path, system: &Path, limit: Duration) -> Result<Seen, Why> {
-    let attribute = |name: &str| format!("dsAttrTypeStandard:{name}");
-    let (name, uid, hidden) = (
-        attribute("RecordName"),
-        attribute("UniqueID"),
-        attribute("IsHidden"),
-    );
-    let list = ask(
-        dscl,
-        &["-readall", "/Users", "RecordName", "UniqueID", "IsHidden"],
-        (LIST_CAP, limit),
-    )
-    .map_err(|(why, errno)| (format!("the list of accounts: {why}"), errno))?;
-    let records = plist::records(&list, &[&name, &uid, &hidden])
-        .map_err(|why| (format!("the list of accounts: {why}"), None))?;
-    let mut seen = Seen::default();
-    for record in records {
-        let one = |key: &str| -> Result<Option<String>, Why> {
-            match record.iter().find(|(k, _)| *k == key) {
-                None => Ok(None),
-                Some((_, text)) => first(text).map(Some).ok_or_else(|| {
-                    (
-                        format!("the list of accounts: {key} {}", plist::NOT_ENCODED),
-                        None,
-                    )
-                }),
-            }
-        };
-        let Some(account) = one(&name)? else {
-            return Err((
-                "the list of accounts: a record without a name".to_string(),
-                None,
-            ));
-        };
-        seen.accounts.push(Account {
-            name: account,
-            uid: one(&uid)?,
-            hidden: one(&hidden)?.is_some_and(|v| hides(&v)),
-        });
-    }
-    if seen.accounts.is_empty() {
-        return Err((
-            "the list of accounts: dscl listed no account".to_string(),
-            None,
-        ));
-    }
-    seen.accounts.sort_by(|a, b| a.name.cmp(&b.name));
-    // A name is one account: of two records of one name, the first listed stands.
-    seen.accounts.dedup_by(|b, a| a.name == b.name);
+/// The keys an attribute may be given under, each prefix once.
+fn keys(names: &[&str]) -> Vec<String> {
+    (names.iter())
+        .flat_map(|n| PREFIXES.iter().map(move |p| format!("{p}{n}")))
+        .collect()
+}
 
-    let (membership, members, nested) = (
-        attribute(MEMBERSHIP),
-        attribute("GroupMembers"),
-        attribute("NestedGroups"),
-    );
+/// Every value of the attribute `name` in `texts`, whichever prefix it has, `None` when it is not
+/// there. One given under both prefixes with different values, or that is not a list of strings,
+/// is why not.
+fn attribute(texts: &[(&str, Text)], name: &str) -> Result<Option<Vec<String>>, String> {
+    let mut found: Option<Vec<String>> = None;
+    for (key, text) in texts {
+        if !PREFIXES.iter().any(|p| key.strip_prefix(p) == Some(name)) {
+            continue;
+        }
+        let values = all(text).ok_or_else(|| format!("{name} {}", plist::NOT_ENCODED))?;
+        match &found {
+            Some(other) if *other != values => {
+                return Err(format!("{name} given twice with different values"));
+            }
+            _ => found = Some(values),
+        }
+    }
+    Ok(found)
+}
+
+fn read_all(dscl: &Path, system: &Path, limit: Duration) -> Result<Seen, Why> {
+    let what = |why: String| (format!("the list of accounts: {why}"), None);
+    let asked = ["RecordName", "UniqueID", "IsHidden", "GeneratedUID"];
+    let mut args = vec!["-readall", "/Users"];
+    args.extend(asked);
+    let list = ask(dscl, &args, (LIST_CAP, limit))
+        .map_err(|(why, errno)| (format!("the list of accounts: {why}"), errno))?;
+    let names = keys(&asked);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let records =
+        plist::records(&list, &names, LIST_BUDGET).map_err(|why| what(why.to_string()))?;
+    let mut seen = Seen::default();
+    let mut by_name: BTreeMap<String, Account> = BTreeMap::new();
+    for record in records {
+        let one = |name: &str| -> Result<Option<String>, Why> {
+            Ok(attribute(&record, name)
+                .map_err(what)?
+                .and_then(|v| v.into_iter().next()))
+        };
+        let Some(name) = one("RecordName")?.filter(|n| !n.is_empty()) else {
+            return Err(what("a record without a name".to_string()));
+        };
+        let account = Account {
+            name: name.clone(),
+            uid: one("UniqueID")?,
+            hidden: one("IsHidden")?.is_some_and(|v| hides(&v)),
+            guid: one("GeneratedUID")?,
+        };
+        match by_name.get(&name) {
+            // A name is one account: two records of one name that differ are not a list.
+            Some(before) if *before != account => {
+                return Err(what("two different records of one name".to_string()));
+            }
+            _ => {
+                by_name.insert(name, account);
+            }
+        }
+    }
+    if !by_name.contains_key(ROOT) {
+        return Err(what("root is not among them".to_string()));
+    }
+    seen.accounts = by_name.into_values().collect();
+
+    let what = "the administrators' group";
     let group = record(
         (dscl, limit),
         ADMIN_GROUP,
-        &[MEMBERSHIP, "GroupMembers", "NestedGroups"],
-        &[&membership, &members, &nested],
-        "the administrators' group",
+        &[MEMBERSHIP, MEMBERS, NESTED],
+        what,
     )?;
-    seen.membership = list_of(&group, &membership);
-    seen.members = list_of(&group, &members);
-    seen.nested = list_of(&group, &nested);
+    // The group always holds root: one with no member at all is not believed.
+    if group.values().all(Option::is_none) {
+        return Err((format!("{what}: no member at all"), None));
+    }
+    let sorted = |list: &str| {
+        let mut values = group[list].clone().unwrap_or_default();
+        values.sort();
+        values.dedup();
+        values
+    };
+    (seen.membership, seen.members, seen.nested) =
+        (sorted(MEMBERSHIP), sorted(MEMBERS), sorted(NESTED));
 
-    let (authority, password) = (attribute("AuthenticationAuthority"), attribute("Password"));
-    let root = record(
-        (dscl, limit),
-        "/Users/root",
-        &["AuthenticationAuthority", "Password"],
-        &[&authority, &password],
-        "the root account",
-    )?;
-    seen.authority = list_of(&root, &authority);
-    seen.password = list_of(&root, &password).into_iter().next();
+    let what = "the root account";
+    let authority = "AuthenticationAuthority";
+    let mut root = record((dscl, limit), "/Users/root", &[authority, "Password"], what)?;
+    if root.values().all(Option::is_none) {
+        return Err((format!("{what}: none of the attributes asked for"), None));
+    }
+    // In the order read: an earlier authority takes precedence over a later one.
+    seen.authority = root.remove(authority).flatten();
+    seen.password = root.remove("Password").flatten();
 
     seen.guest = guest(system)?;
     Ok(seen)
 }
 
-/// The attributes `keys` of the record at `path`, each as all its values, or why not.
+/// The attributes `names` of the record at `path`, each as all its values in the order read
+/// or `None` where the record does not hold it, or why not.
 fn record(
     (dscl, limit): (&Path, Duration),
     path: &str,
-    attributes: &[&str],
-    keys: &[&str],
+    names: &[&str],
     what: &str,
-) -> Result<Vec<(String, Vec<String>)>, Why> {
+) -> Result<BTreeMap<String, Option<Vec<String>>>, Why> {
     let mut args = vec!["-read", path];
-    args.extend(attributes);
+    args.extend(names);
     let bytes =
         ask(dscl, &args, (RECORD_CAP, limit)).map_err(|(why, e)| (format!("{what}: {why}"), e))?;
-    let texts = plist::texts(&bytes, keys).map_err(|why| (format!("{what}: {why}"), None))?;
-    let mut out = Vec::new();
-    for (key, text) in texts {
-        let values =
-            all(&text).ok_or_else(|| (format!("{what}: {key} {}", plist::NOT_ENCODED), None))?;
-        out.push((key.to_string(), values));
+    let keys = keys(names);
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let texts = plist::texts(&bytes, &keys).map_err(|why| (format!("{what}: {why}"), None))?;
+    let mut out = BTreeMap::new();
+    for name in names {
+        let values = attribute(&texts, name).map_err(|why| (format!("{what}: {why}"), None))?;
+        out.insert(name.to_string(), values);
     }
     Ok(out)
-}
-
-fn list_of(record: &[(String, Vec<String>)], key: &str) -> Vec<String> {
-    let mut values: Vec<String> = (record.iter())
-        .filter(|(k, _)| k == key)
-        .flat_map(|(_, v)| v.clone())
-        .collect();
-    values.sort();
-    values.dedup();
-    values
 }
 
 /// Every value of an attribute, as `dscl -plist` gives one: an array of strings.
@@ -257,11 +291,6 @@ fn all(text: &Text) -> Option<Vec<String>> {
         Text::List(items) => items.iter().cloned().collect(),
         _ => None,
     }
-}
-
-/// The first value of an attribute.
-fn first(text: &Text) -> Option<String> {
-    all(text)?.into_iter().next()
 }
 
 /// Whether an `IsHidden` value hides the account, read as `NSString.boolValue` reads a string:
@@ -329,6 +358,17 @@ fn ask(dscl: &Path, args: &[&str], (cap, limit): (u64, Duration)) -> Result<Vec<
     if out.stdout.iter().all(u8::is_ascii_whitespace) {
         return Err(("dscl printed nothing".to_string(), None));
     }
+    // CoreFoundation parses the first property list in what it is given and lets anything after
+    // it be: an error printed after a list cut short would pass as the list. All of what was
+    // printed is taken only when it ends with the list's closing tag and holds that tag once.
+    let printed = out.stdout.trim_ascii_end();
+    let ends = printed.windows(END.len()).filter(|w| *w == END).count();
+    if !printed.ends_with(END) || ends != 1 {
+        return Err((
+            "dscl printed something other than one property list".to_string(),
+            None,
+        ));
+    }
     Ok(out.stdout)
 }
 
@@ -343,15 +383,54 @@ fn short(stderr: &str) -> String {
     }
 }
 
-/// A value kept only by its digest, in the words of a watched value (`watched::Content::Value`).
-fn digest(value: &str) -> String {
-    let hash = format!("sha256:{}", crate::sha256::hex(value.as_bytes()));
+/// Values kept only by one digest of them all in their order, in the words of a watched value
+/// (`watched::Content::Value`). Each value is preceded by its length in bytes, so that no two
+/// lists of values make one text: `a`,`bc` and `ab`,`c` differ.
+fn digest(values: &[String]) -> String {
+    let joined: String = values.iter().map(|v| format!("{}:{v}", v.len())).collect();
+    let hash = format!("sha256:{}", crate::sha256::hex(joined.as_bytes()));
     (crate::watched::Content::Value(hash).literal()).expect("a value has its literal")
 }
 
 /// The id of the account `name` on `machine`.
 pub fn subject(machine: &str, name: &str) -> String {
     format!("account:{machine}/{name}")
+}
+
+/// The entity type of an entry of the administrators' group that names no local account.
+pub const ENTRY: &str = "admin_entry";
+
+/// The id of an entry of the administrators' group on `machine` that names no local account:
+/// an identifier in `GroupMembers` no local account has, or a nested group. Each has an id of its
+/// own, so that an answer about one is about no other.
+pub fn entry(machine: &str, identifier: &str) -> String {
+    format!("{ENTRY}:{machine}/{identifier}")
+}
+
+/// The name or identifier an account's or an entry's id holds, as the directory gave it, and the
+/// list of the administrators' group it is in where `lists` says so. `None` for any other id.
+pub fn named(id: &str) -> Option<&str> {
+    let rest =
+        (id.strip_prefix("account:")).or_else(|| id.strip_prefix(&format!("{ENTRY}:")[..]))?;
+    rest.split_once('/').map(|(_, name)| name)
+}
+
+/// The lists of the administrators' group an account or an entry is in now, as the store holds
+/// them.
+pub fn lists(conn: &Connection, id: &str) -> rusqlite::Result<Vec<String>> {
+    conn.prepare(
+        "SELECT object FROM assertion WHERE layer = 'live' AND reader = ?1 AND subject = ?2
+           AND predicate = ?3 ORDER BY object",
+    )?
+    .query_map(params![READER, id, ADMINISTRATOR], |r| r.get(0))?
+    .collect()
+}
+
+/// Text as the raw extract holds it: a tab, a line feed, a carriage return and every other
+/// character that is not shown written out, and the backslash doubled, as the contract writes
+/// text from the Mac (`escaped::whole`), so that no field moves and no two names look alike.
+fn field(text: &str) -> String {
+    crate::escaped::whole(text)
 }
 
 impl Seen {
@@ -374,10 +453,11 @@ impl Seen {
         let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
         for a in &self.accounts {
             let n = extract.add(&format!(
-                "account\t{}\t{}\t{}",
-                a.name,
-                a.uid.as_deref().unwrap_or(""),
-                yes(a.hidden)
+                "account\t{}\t{}\t{}\t{}",
+                field(&a.name),
+                field(a.uid.as_deref().unwrap_or("")),
+                yes(a.hidden),
+                field(a.guid.as_deref().unwrap_or(""))
             ));
             let id = subject(machine, &a.name);
             fact(id.clone(), ON, machine.to_string(), n);
@@ -386,34 +466,43 @@ impl Seen {
             }
             fact(id, HIDDEN, yes(a.hidden), n);
         }
+        // An identifier of a local account is its membership; one of no local account, and a
+        // nested group, is an entry of its own.
+        let by_guid: BTreeMap<&str, &str> = (self.accounts.iter())
+            .filter_map(|a| Some((a.guid.as_deref()?, a.name.as_str())))
+            .collect();
+        let mut entries: Vec<(String, &str, &str)> = Vec::new();
         for name in &self.membership {
-            let n = extract.add(&format!("admin\t{MEMBERSHIP}\t{name}"));
-            fact(
-                subject(machine, name),
-                ADMINISTRATOR,
-                MEMBERSHIP.to_string(),
-                n,
-            );
+            entries.push((subject(machine, name), MEMBERSHIP, name));
         }
-        for (list, predicate, values) in [
-            ("GroupMembers", ADMIN_MEMBER, &self.members),
-            ("NestedGroups", ADMIN_NESTED, &self.nested),
-        ] {
-            for v in values {
-                let n = extract.add(&format!("admin\t{list}\t{v}"));
-                fact(machine.to_string(), predicate, v.clone(), n);
+        for id in &self.members {
+            let of = match by_guid.get(id.as_str()) {
+                Some(name) => subject(machine, name),
+                None => entry(machine, id),
+            };
+            entries.push((of, MEMBERS, id));
+        }
+        for id in &self.nested {
+            entries.push((entry(machine, id), NESTED, id));
+        }
+        let mut held = HashSet::new();
+        for (of, list, value) in entries {
+            let n = extract.add(&format!("admin\t{list}\t{}", field(value)));
+            if held.insert((of.clone(), list)) {
+                fact(of, ADMINISTRATOR, list.to_string(), n);
             }
         }
         // Root's sign-in values are kept only as digests, as a watched value is: a legacy hash
         // or a machine's own identifier never reaches the store, the raw input or the journal.
-        // Each value has its own fact, so their order makes no change.
+        // One digest of all the values of an attribute in their order, so that a value added,
+        // taken away or moved is a change.
         let root = subject(machine, ROOT);
         for (attribute, predicate, values) in [
-            ("AuthenticationAuthority", AUTHORITY, &self.authority[..]),
-            ("Password", PASSWORD, self.password.as_slice()),
+            ("AuthenticationAuthority", AUTHORITY, &self.authority),
+            ("Password", PASSWORD, &self.password),
         ] {
-            for v in values {
-                let digest = digest(v);
+            if let Some(values) = values {
+                let digest = digest(values);
                 let n = extract.add(&format!("root\t{attribute}\t{digest}"));
                 fact(root.clone(), predicate, digest, n);
             }
@@ -429,9 +518,9 @@ impl Seen {
 type Entry = (String, String, String, Option<String>, Option<String>);
 
 /// What the rules read of a run of this reader on `machine`, from its journal entries by
-/// direction: an account added whose name does not begin with `_`, an account hidden, an entry
-/// added to the administrators' group, any change of root's sign-in settings, and the guest
-/// account turned on. An account that went away, an entry that left the group and the guest
+/// direction: an account added whose name does not begin with `_`, an account hidden, an account
+/// or an entry added to the administrators' group, any change of root's sign-in settings, and the
+/// guest account turned on. An account that went away, an entry that left the group and the guest
 /// turned off are in the journal and raise nothing. Nothing counts unless an earlier reading of
 /// this reader read this machine.
 pub fn observed(conn: &Connection, run_id: &str, machine: &str) -> rusqlite::Result<Vec<Observed>> {
@@ -450,78 +539,59 @@ pub fn observed(conn: &Connection, run_id: &str, machine: &str) -> rusqlite::Res
         })?
         .collect::<rusqlite::Result<_>>()?;
     let prefix = format!("account:{machine}/");
-    let name = |subject: &str| subject.strip_prefix(&prefix).map(str::to_string);
-    let has = |entry: &str, subject: &str, predicate: &str, new: Option<&str>| {
-        entries.iter().any(|(e, s, p, _, n)| {
-            e == entry && s == subject && p == predicate && (new.is_none() || n.as_deref() == new)
-        })
-    };
+    let added: HashSet<&str> = (entries.iter())
+        .filter(|(e, _, p, _, _)| e == "added" && p == ON)
+        .map(|(_, s, ..)| s.as_str())
+        .collect();
+    let added_hidden: HashSet<&str> = (entries.iter())
+        .filter(|(e, _, p, _, n)| e == "added" && p == HIDDEN && n.as_deref() == Some("yes"))
+        .map(|(_, s, ..)| s.as_str())
+        .collect();
     let guest = subject(machine, GUEST_NAME);
     let guest_on = entries.iter().any(|(e, s, p, _, n)| {
         e != "removed" && *s == guest && p == GUEST && n.as_deref() == Some("on")
     });
     let mut out: Vec<Observed> = Vec::new();
-    let mut push = |change: &'static str, place: &str, file: &str| {
-        if !out.iter().any(|o| o.place == place && o.file == file) {
-            out.push(Observed {
-                change,
-                place: place.to_string(),
-                file: file.to_string(),
-            });
-        }
-    };
+    let mut told = HashSet::new();
     for (entry, subject, predicate, old, new) in &entries {
         let new = new.as_deref();
-        let service = name(subject).is_some_and(|n| n.starts_with('_'));
-        let added_now = has("added", subject, ON, None);
-        match (entry.as_str(), predicate.as_str()) {
+        let service = subject
+            .strip_prefix(&prefix)
+            .is_some_and(|n| n.starts_with('_'));
+        let (change, place) = match (entry.as_str(), predicate.as_str()) {
             // A new account hidden is told as hidden alone; the guest account macOS adds when
             // the guest is turned on is told as the guest turned on alone.
             ("added", ON)
                 if !service
-                    && !has("added", subject, HIDDEN, Some("yes"))
+                    && !added_hidden.contains(subject.as_str())
                     && !(guest_on && *subject == guest) =>
             {
-                push("new", NEW, subject)
+                ("new", NEW)
             }
-            ("added", HIDDEN) if new == Some("yes") && !(service && added_now) => {
-                push("new", HIDDEN_NOW, subject)
+            ("added", HIDDEN)
+                if new == Some("yes") && !(service && added.contains(subject.as_str())) =>
+            {
+                ("new", HIDDEN_NOW)
             }
             ("changed", HIDDEN) if new == Some("yes") && old.as_deref() != Some("yes") => {
-                push("changed", HIDDEN_NOW, subject)
+                ("changed", HIDDEN_NOW)
             }
-            ("added", ADMINISTRATOR) => push("new", ADMINISTRATOR_NEW, subject),
-            // One entry of the machine for each list, whose values are joined: an entry was
-            // added when one of the list's values was put in force by this run.
-            ("added" | "changed", ADMIN_MEMBER | ADMIN_NESTED)
-                if put_in_force(conn, run_id, machine, predicate)? =>
-            {
-                push("new", ADMINISTRATOR_NEW, subject)
-            }
-            (_, AUTHORITY | PASSWORD) => push("changed", ROOT_CHANGED, subject),
-            ("added" | "changed", GUEST) if new == Some("on") => push("changed", GUEST_ON, subject),
-            _ => {}
+            // One account or entry added by any of the lists is one entry: being added to a
+            // second list later is a change of how it is listed, not a new administrator.
+            ("added", ADMINISTRATOR) => ("new", ADMINISTRATOR_NEW),
+            (_, AUTHORITY | PASSWORD) => ("changed", ROOT_CHANGED),
+            ("added" | "changed", GUEST) if new == Some("on") => ("changed", GUEST_ON),
+            _ => continue,
+        };
+        if told.insert((place, subject.as_str())) {
+            out.push(Observed {
+                change,
+                place: place.to_string(),
+                file: subject.clone(),
+            });
         }
     }
     Ok(out)
-}
-
-/// Whether this run put in force a value of `predicate` of `machine` that was not in force
-/// before it: the values of one list are compared by the store's rows, never by splitting the
-/// journal's joined text, since a value may hold the text that joins them.
-fn put_in_force(
-    conn: &Connection,
-    run_id: &str,
-    machine: &str,
-    predicate: &str,
-) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM assertion
-                        WHERE layer = 'live' AND reader = ?1 AND scope = ?2 AND kind = ?3
-                          AND subject = ?2 AND predicate = ?4 AND run_id = ?5)",
-        params![READER, machine, KIND, predicate, run_id],
-        |r| r.get(0),
-    )
 }
 
 #[cfg(test)]
@@ -531,11 +601,16 @@ mod tests {
     use crate::common::Scratch;
     use std::os::unix::fs::PermissionsExt;
 
-    /// A `dscl` -plist answer: a dictionary of attributes, each an array of strings.
+    /// A `dscl` -plist answer: a dictionary of attributes, each an array of strings, `IsHidden`
+    /// under the native prefix and the rest under the standard one.
     fn dict(attributes: &[(&str, &[&str])]) -> String {
         let mut out = String::from("<dict>");
         for (key, values) in attributes {
-            out += &format!("<key>dsAttrTypeStandard:{key}</key><array>");
+            let prefix = match *key {
+                "IsHidden" => "dsAttrTypeNative",
+                _ => "dsAttrTypeStandard",
+            };
+            out += &format!("<key>{prefix}:{key}</key><array>");
             for v in *values {
                 out += &format!("<string>{v}</string>");
             }
@@ -550,19 +625,25 @@ mod tests {
         )
     }
 
-    /// The usual answers: two accounts, one of them hidden, one administrator, root closed.
+    const ROOT_RECORD: &str = "<dict><key>dsAttrTypeStandard:RecordName</key><array><string>root</string></array><key>dsAttrTypeStandard:UniqueID</key><array><string>0</string></array></dict>";
+
+    /// The list of accounts: root, and these.
+    fn users(records: &[String]) -> String {
+        plist(&format!("<array>{ROOT_RECORD}{}</array>", records.concat()))
+    }
+
+    /// The usual answers: root and two accounts, one of them hidden, one administrator, root
+    /// closed.
     fn answers() -> [String; 3] {
-        let users = format!(
-            "<array>{}{}</array>",
-            dict(&[("RecordName", &["example-person"]), ("UniqueID", &["501"])]),
-            dict(&[
-                ("RecordName", &["example-hidden"]),
-                ("UniqueID", &["502"]),
-                ("IsHidden", &["1"]),
-            ]),
-        );
         [
-            plist(&users),
+            users(&[
+                dict(&[("RecordName", &["example-person"]), ("UniqueID", &["501"])]),
+                dict(&[
+                    ("RecordName", &["example-hidden"]),
+                    ("UniqueID", &["502"]),
+                    ("IsHidden", &["1"]),
+                ]),
+            ]),
             plist(&dict(&[("GroupMembership", &["root", "example-person"])])),
             plist(&dict(&[("Password", &["*"])])),
         ]
@@ -581,6 +662,12 @@ mod tests {
         std::fs::write(&path, body).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    fn read_answers(answers: &[String; 3]) -> Found {
+        let dir = Scratch::new("accounts-answers");
+        let dscl = stand_in(&dir.0, answers, "");
+        read(&dscl, &dir.0)
     }
 
     #[test]
@@ -605,12 +692,13 @@ mod tests {
             accounts,
             [
                 ("example-hidden", Some("502"), true),
-                ("example-person", Some("501"), false)
+                ("example-person", Some("501"), false),
+                ("root", Some("0"), false),
             ]
         );
         assert_eq!(seen.membership, ["example-person", "root"]);
-        assert_eq!(seen.password.as_deref(), Some("*"));
-        assert!(seen.authority.is_empty());
+        assert_eq!(seen.password, Some(vec!["*".to_string()]));
+        assert_eq!(seen.authority, None);
         assert!(seen.guest);
         // No preferences file is the default: the guest is off.
         let empty = Scratch::new("accounts-no-prefs");
@@ -620,60 +708,125 @@ mod tests {
         assert!(!seen.guest);
     }
 
+    /// `dscl` names `IsHidden` with the native prefix on a local account; an attribute is read
+    /// by its name under either prefix, and the same under both is one value.
+    #[test]
+    fn an_attribute_is_read_under_either_prefix() {
+        for prefix in PREFIXES {
+            let record = format!(
+                "<dict><key>dsAttrTypeStandard:RecordName</key><array><string>example-person</string></array><key>{prefix}IsHidden</key><array><string>1</string></array></dict>"
+            );
+            let [_, admin, root] = answers();
+            let Found::Read(seen) = read_answers(&[users(&[record]), admin, root]) else {
+                panic!("{prefix}: not read")
+            };
+            let person = seen.accounts.iter().find(|a| a.name == "example-person");
+            assert!(person.unwrap().hidden, "{prefix}");
+        }
+        let both = "<dict><key>dsAttrTypeStandard:RecordName</key><array><string>example-person</string></array><key>dsAttrTypeNative:RecordName</key><array><string>example-person</string></array></dict>".to_string();
+        let [_, admin, root] = answers();
+        assert!(matches!(
+            read_answers(&[users(&[both]), admin, root]),
+            Found::Read(_)
+        ));
+    }
+
     /// No false calm: whatever leaves the accounts not known is a reading that failed, with its
     /// reason, and never a list with fewer accounts.
     #[test]
     fn an_answer_that_is_not_a_whole_list_is_a_reading_that_failed() {
-        let [users, admin, root] = answers();
+        let [list, admin, root] = answers();
+        let with = |users: String| [users, admin.clone(), root.clone()];
+        let person = |uid: &str| dict(&[("RecordName", &["example-person"]), ("UniqueID", &[uid])]);
         let not_plist = "dsAttrTypeStandard:RecordName: example-person\n".to_string();
-        let cases: [(&str, [String; 3], &str); 10] = [
-            ("empty", [String::new(), admin.clone(), root.clone()], ""),
-            ("blank", ["\n \n".into(), admin.clone(), root.clone()], ""),
-            ("not a plist", [not_plist, admin.clone(), root.clone()], ""),
+        let cases: Vec<(&str, [String; 3], &str)> = vec![
+            ("empty", with(String::new()), ""),
+            ("blank", with("\n \n".into()), ""),
+            ("not a plist", with(not_plist), ""),
             (
                 "a record, not a list",
-                [
-                    plist(&dict(&[("RecordName", &["x"])])),
-                    admin.clone(),
-                    root.clone(),
-                ],
+                with(plist(&dict(&[("RecordName", &["x"])]))),
                 "",
             ),
-            (
-                "no account",
-                [plist("<array/>"), admin.clone(), root.clone()],
-                "",
-            ),
+            ("no account", with(plist("<array/>")), ""),
             (
                 "a record without a name",
+                with(users(&[dict(&[("UniqueID", &["501"])])])),
+                "",
+            ),
+            (
+                "a record with an empty name",
+                with(users(&[dict(&[("RecordName", &[""])])])),
+                "",
+            ),
+            (
+                "two different records of one name",
+                with(users(&[person("501"), person("502")])),
+                "",
+            ),
+            (
+                "root not among them",
+                with(plist(&format!("<array>{}</array>", person("501")))),
+                "",
+            ),
+            (
+                "a list followed by an error",
+                with(format!(
+                    "{}DS Error: -14009 (eDSUnknownNodeName)\n",
+                    list.clone()
+                )),
+                "",
+            ),
+            (
+                "a list followed by another list",
+                with(format!("{}{}", list.clone(), list.clone())),
+                "",
+            ),
+            (
+                "past the budget of the whole answer",
+                with(plist(&format!(
+                    "<array>{}</array>",
+                    ROOT_RECORD.repeat(70_000)
+                ))),
+                "",
+            ),
+            (
+                "the group with no member",
+                [list.clone(), plist("<dict/>"), root.clone()],
+                "",
+            ),
+            (
+                "the group with other attributes only",
                 [
-                    plist(&format!(
-                        "<array>{}</array>",
-                        dict(&[("UniqueID", &["501"])])
-                    )),
-                    admin.clone(),
+                    list.clone(),
+                    plist(&dict(&[("RealName", &["Administrators"])])),
                     root.clone(),
                 ],
+                "",
+            ),
+            (
+                "root's record with none of the attributes",
+                [list.clone(), admin.clone(), plist("<dict/>")],
                 "",
             ),
             (
                 "an error with exit 0",
-                [users.clone(), admin.clone(), root.clone()],
+                [list.clone(), admin.clone(), root.clone()],
                 "echo 'DS Error: -14009 (eDSUnknownNodeName)' >&2",
             ),
             (
                 "exit 1",
-                [users.clone(), admin.clone(), root.clone()],
+                [list.clone(), admin.clone(), root.clone()],
                 "exit 1",
             ),
             (
                 "the group not read",
-                [users.clone(), String::new(), root.clone()],
+                [list.clone(), String::new(), root.clone()],
                 "",
             ),
             (
                 "over the cap",
-                [users.clone(), admin.clone(), root.clone()],
+                [list.clone(), admin.clone(), root.clone()],
                 "case \"$*\" in *-readall*) /usr/bin/head -c 17000000 /dev/zero; exit 0 ;; esac",
             ),
         ];
@@ -708,6 +861,20 @@ mod tests {
         assert!(matches!(read(&dscl, &dir.0), Found::Failed(..)));
     }
 
+    /// A tool's error is kept as its first line, cut short: a long one fails the reading
+    /// without the rest of what it printed.
+    #[test]
+    fn a_long_error_of_dscl_fails_the_reading_with_its_first_line_cut_short() {
+        let dir = Scratch::new("accounts-long-error");
+        let long = format!("printf '\\n  {}\\nsecond-line\\n' >&2", "x".repeat(200));
+        let dscl = stand_in(&dir.0, &answers(), &long);
+        let Found::Failed(why, _) = read(&dscl, &dir.0) else {
+            panic!("read")
+        };
+        assert_eq!(why.matches('x').count(), SHORT, "{why}");
+        assert!(!why.contains("second-line"), "{why}");
+    }
+
     #[test]
     fn an_is_hidden_value_hides_an_account_as_a_string_reads_as_true() {
         for v in ["1", "YES", "yes", "true", "T", " 1", "+1", "007", "9"] {
@@ -718,10 +885,31 @@ mod tests {
         }
     }
 
+    /// A name in the raw extract: a tab, a line feed or a carriage return moves no field, and no
+    /// two names come out alike.
     #[test]
-    fn an_error_of_dscl_is_its_first_line_cut_short() {
-        let long = format!("\n  {}\nsecond", "x".repeat(200));
-        assert_eq!(short(&long), format!("{}…", "x".repeat(SHORT)));
-        assert_eq!(short(""), "no reason given");
+    fn a_name_in_the_raw_extract_moves_no_field_and_is_told_apart() {
+        let names = ["a\tb", "a b", "a\nb", "a\rb", "a\\tb", "a\\\tb"];
+        let lines: Vec<String> = names
+            .iter()
+            .map(|name| {
+                let seen = Seen {
+                    accounts: vec![Account {
+                        name: name.to_string(),
+                        uid: Some("501".into()),
+                        hidden: false,
+                        guid: None,
+                    }],
+                    ..Seen::default()
+                };
+                let (text, _) = seen.statements("machine:mac");
+                text.lines().next().unwrap().to_string()
+            })
+            .collect();
+        for line in &lines {
+            assert_eq!(line.split('\t').count(), 5, "{line}");
+        }
+        let unique: HashSet<&String> = lines.iter().collect();
+        assert_eq!(unique.len(), names.len(), "{lines:?}");
     }
 }

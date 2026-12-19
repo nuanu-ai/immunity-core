@@ -2045,9 +2045,10 @@ pub fn place(id: &str, this: Option<&This>) -> String {
     {
         return format!("{name} on {}", place(machine, this));
     }
-    // An account by its name as the Mac gives it, the machine first when it is not this one.
-    if let Some((machine, name)) = id
-        .strip_prefix("account:")
+    // An account, or an entry of the administrators' group, by its name or identifier as the
+    // Mac gives it, the machine first when it is not this one.
+    if let Some((machine, name)) = (id.strip_prefix("account:"))
+        .or_else(|| id.strip_prefix(&format!("{}:", accounts::ENTRY)[..]))
         .and_then(|rest| rest.split_once('/'))
     {
         return match this.is_some_and(|t| t.id != machine) {

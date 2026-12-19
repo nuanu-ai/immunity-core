@@ -450,8 +450,8 @@ fn rows(r: &v1::Status, from: &Links, now: i64) -> Vec<Row> {
                     Some(whole) => (whole, check),
                     None => (false, None),
                 },
-                // Counted once read; whole while the status lists no problem of the reading.
-                Count::Accounts => (accounts_whole(r), check.filter(|_| n.is_some())),
+                // Counted only from a whole reading of the latest check; whole while it is fresh.
+                Count::Accounts => (accounts_fresh(r), check.filter(|_| n.is_some())),
                 Count::Dependencies => (false, None),
             };
             last = at;
@@ -552,13 +552,10 @@ pub(crate) fn read_index(out: &mut String, r: &v1::Status, now: i64) -> Out {
 
 /// Whether the latest full check read a kind of installed software in full, by the status's
 /// readings of it: `None` with no reading of it, else whether every one is full.
-/// Whether the accounts were read in full at their latest reading: the status's coverage lists
-/// every reading that was not full, and none of them is of the accounts.
-pub(super) fn accounts_whole(r: &v1::Status) -> bool {
-    let problems = r.coverage.iter().flat_map(|c| &c.problems);
-    !problems
-        .into_iter()
-        .any(|p| p.reader == crate::accounts::READER)
+/// Whether a count of the accounts speaks for now: the status gives one only from a whole
+/// reading of the latest full check (`covered::this_mac`), and that check is fresh.
+pub(super) fn accounts_fresh(r: &v1::Status) -> bool {
+    r.this_mac.as_ref().is_some_and(|m| m.fresh)
 }
 
 pub(super) fn installed_whole(r: &v1::Status, kind: &str) -> Option<bool> {
@@ -1143,6 +1140,7 @@ mod tests {
         v1::Status {
             this_mac: Some(v1::ThisMac {
                 watched: things,
+                fresh: true,
                 ..Default::default()
             }),
             watched: Some(v1::WatchedPlaces {
