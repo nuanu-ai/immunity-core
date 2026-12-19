@@ -43,53 +43,109 @@ use std::time::{Duration, Instant};
 /// How far back each copy of the history lies: a day.
 const COPY_SPAN: i64 = 24 * 60 * 60;
 
-#[test]
-#[ignore]
-fn status_on_a_large_store() {
-    let small = is_small();
-    let number = |name: &str, default: u64| -> u64 {
-        std::env::var(name)
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(default)
-    };
-    let (per_eco, packages, rounds, target_mib, checks) = if small {
-        (2, 60, 3, 8, 2)
-    } else {
-        (
-            30,
-            120,
-            6,
-            number("IMMUNITY_STAND_STATUS_MIB", 1024),
-            number("IMMUNITY_STAND_STATUS_CHECKS", 48) as i64,
-        )
-    };
-    let before = std::env::var_os("IMMUNITY_STAND_STATUS_BEFORE").map(PathBuf::from);
-    let mac = StandMac::new("stand-status-large");
-    let feeds = feeds(&mac, packages);
-    let tailscale = tailnet(&mac, if small { 6 } else { 60 });
+/// The size of the invented Mac and of the history its store is grown with, in both sizes of the
+/// stand.
+#[derive(Clone, Copy)]
+pub(crate) struct Size {
+    /// Projects of each ecosystem.
+    pub per_eco: usize,
+    /// Packages of each project.
+    pub packages: usize,
+    /// Real checks.
+    pub rounds: usize,
+    /// The size the copied history grows the store to.
+    pub target_mib: u64,
+    /// How many checks' readings a copied day holds.
+    pub checks: i64,
+}
 
-    let t0 = Instant::now();
-    for round in 0..rounds {
-        write_projects(&mac, per_eco, packages, round);
-        write_agents(&mac, round);
-        let out = (mac.run_cmd(&mac.store(), &mac.sys(), &feeds, false))
-            .arg("--tailscale")
-            .arg(&tailscale)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+impl Size {
+    pub(crate) fn read() -> Size {
+        let number = |name: &str, default: u64| -> u64 {
+            std::env::var(name)
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(default)
+        };
+        let (per_eco, packages, rounds, target_mib, checks) = if is_small() {
+            (2, 60, 3, 8, 2)
+        } else {
+            (
+                30,
+                120,
+                6,
+                number("IMMUNITY_STAND_STATUS_MIB", 1024),
+                number("IMMUNITY_STAND_STATUS_CHECKS", 48) as i64,
+            )
+        };
+        Size {
+            per_eco,
+            packages,
+            rounds,
+            target_mib,
+            checks,
+        }
     }
-    let checks_ms = t0.elapsed().as_millis() as u64;
+}
+
+/// Checks the invented Mac `size.rounds` times for real and moves the store's write-ahead log
+/// into the store. Returns its vulnerability data and its stand-in for `tailscale`, to check it
+/// again with.
+pub(crate) fn checked_mac(mac: &StandMac, size: &Size) -> (FeedInputs, PathBuf) {
+    let feeds = feeds(mac, size.packages);
+    let tailscale = tailnet(mac, if is_small() { 6 } else { 60 });
+    for round in 0..size.rounds {
+        check_again(mac, size, &feeds, &tailscale, round, None);
+    }
     let checkpoint = Connection::open(mac.store()).unwrap();
     checkpoint
         .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
         .unwrap();
-    drop(checkpoint);
+    (feeds, tailscale)
+}
+
+/// One real check of the invented Mac with its projects and agents as they are at `round`, with
+/// `env` set for it when given.
+pub(crate) fn check_again(
+    mac: &StandMac,
+    size: &Size,
+    feeds: &FeedInputs,
+    tailscale: &Path,
+    round: usize,
+    env: Option<(&str, &Path)>,
+) {
+    write_projects(mac, size.per_eco, size.packages, round);
+    write_agents(mac, round);
+    let mut cmd = mac.run_cmd(&mac.store(), &mac.sys(), feeds, false);
+    cmd.arg("--tailscale").arg(tailscale);
+    if let Some((name, value)) = env {
+        cmd.env(name, value);
+    }
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[ignore]
+fn status_on_a_large_store() {
+    let size = Size::read();
+    let Size {
+        per_eco,
+        packages,
+        rounds,
+        target_mib,
+        checks,
+    } = size;
+    let before = std::env::var_os("IMMUNITY_STAND_STATUS_BEFORE").map(PathBuf::from);
+    let mac = StandMac::new("stand-status-large");
+
+    let t0 = Instant::now();
+    checked_mac(&mac, &size);
+    let checks_ms = t0.elapsed().as_millis() as u64;
     let (base, _) = store_sizes(&mac.store());
 
     let t0 = Instant::now();
@@ -353,7 +409,7 @@ fn write_agents(mac: &StandMac, round: usize) {
 /// the facts they made, retracted, and the vulnerability answers they gave, as past ones, once,
 /// and the readings of the latest real check `checks` times, as the hourly checks of a day leave
 /// the readings that changed.
-fn grow_history(store: &Path, target: u64, checks: i64) -> i64 {
+pub(crate) fn grow_history(store: &Path, target: u64, checks: i64) -> i64 {
     let conn = Connection::open(store).unwrap();
     let span = |table: &str, id: &str| -> i64 {
         let (low, high): (i64, i64) = conn

@@ -23,6 +23,9 @@ mod many_applications;
 mod measure;
 #[path = "hard/phase.rs"]
 mod phase;
+#[cfg(feature = "sql-profile")]
+#[path = "hard/queries_on_a_large_store.rs"]
+mod queries_on_a_large_store;
 #[path = "hard/sensor.rs"]
 mod sensor;
 #[path = "hard/status_on_a_large_store.rs"]
