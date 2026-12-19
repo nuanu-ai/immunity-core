@@ -6,7 +6,7 @@ use crate::store::{Cause, Gap, Lack, Reading, Statement};
 use crate::unit::Unit;
 use crate::{
     autorun, baseline, checkouts, closed, events, figures, findings, git_hooks, guarded, lifecycle,
-    look, observed, store, targets, watched, worktrees,
+    look, observed, progress, store, targets, watched, worktrees,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
@@ -134,6 +134,7 @@ fn read_watched(
     run.settle.at_start = lifecycle::placements(run.tx, watched::READER)?;
     let mut placed = Vec::new();
     for (watched_as, kind) in watched::kinds() {
+        progress::mark(progress::Place::Watched);
         if kind == watched::HOOK_KIND || kind == targets::KIND || !wanted(&machine, kind) {
             continue;
         }
@@ -162,6 +163,7 @@ fn read_watched(
     });
     let mut git = None;
     for c in checkouts {
+        progress::mark(progress::Place::Checkout);
         let scope = format!("checkout:{machine}/{}", c.rel);
         if !wanted(&scope, watched::HOOK_KIND) {
             continue;
@@ -206,6 +208,7 @@ fn read_watched(
     // folder was: it is not gone, and its hooks are not looked at through the link.
     let start = checkouts::start(args.checkouts_root.as_deref(), &args.home);
     for rel in checkouts::moved(run.tx, &machine, &start)? {
+        progress::mark(progress::Place::Checkout);
         let scope = format!("checkout:{machine}/{rel}");
         if !wanted(&scope, watched::HOOK_KIND) {
             continue;
@@ -232,6 +235,7 @@ fn read_watched(
     // it was: the reading names those checkouts as not looked into (`look::Look::short_of`).
     let visited = Visited::of(run.tx, &machine, checkouts)?;
     for point in autorun::POINTS.iter().filter(|p| p.read_here()) {
+        progress::mark(progress::Place::Watched);
         if !wanted(&machine, &point.kind()) {
             continue;
         }
@@ -356,6 +360,7 @@ fn read_watched(
     };
 
     for (p, mine) in placed.iter().zip(&lines) {
+        progress::mark(progress::Place::Watched);
         let reading = Reading {
             reader: watched::READER,
             scope: &p.scope,
@@ -433,6 +438,7 @@ fn read_watched(
         let mut statements = Vec::new();
         let mut units = HashMap::new();
         for (e, line) in p.look.entries.iter().zip(mine) {
+            progress::mark(progress::Place::Recorded);
             let subject = file_id(&e.unit);
             units.insert(subject.clone(), &e.unit);
             let source_ref = format!("{raw_file}:{line}");
@@ -528,6 +534,7 @@ fn read_watched(
         )?;
         let mut new = BTreeSet::new();
         for (e, verdict) in events {
+            progress::mark(progress::Place::Recorded);
             // A hook another checkout's reading placed when this run began is not new here.
             let elsewhere = run.placed_at_start(&reading, &e.subject)?;
             match (verdict, e.kind, e.predicate.as_str()) {
@@ -605,6 +612,7 @@ fn read_watched(
         // A part of a file that could not be read is judged as itself, so that losing sight
         // of the whole file later is a change of its own.
         for (unit, why) in &unread_now {
+            progress::mark(progress::Place::Recorded);
             if baseline::judged_unread(tx, watched::READER, &p.kind, unit, &run_id)? {
                 continue;
             }
@@ -622,6 +630,7 @@ fn read_watched(
         }
         // The units a failure said as a whole names are marked with it and raise nothing.
         for unit in p.look.named_units() {
+            progress::mark(progress::Place::Recorded);
             baseline::judged_unread(tx, watched::READER, &p.kind, unit, &run_id)?;
         }
         // Told where Git runs the checkout's hooks from, the reading found absent what it did
@@ -632,6 +641,7 @@ fn read_watched(
         }
 
         for (e, line) in p.look.entries.iter().zip(mine) {
+            progress::mark(progress::Place::Recorded);
             if tg.is_some_and(|(t, _)| t.judged_elsewhere(&e.unit)) {
                 continue;
             }

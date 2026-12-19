@@ -323,6 +323,8 @@ impl StandMac {
 pub struct StandWatcher {
     child: Child,
     rx: mpsc::Receiver<Value>,
+    /// What the watcher wrote on standard error, read to its end.
+    stderr: Option<std::thread::JoinHandle<String>>,
 }
 
 impl StandWatcher {
@@ -330,10 +332,16 @@ impl StandWatcher {
         let mut child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("failed to spawn immunity watch");
         let out = child.stdout.take().unwrap();
+        let mut err = child.stderr.take().unwrap();
+        let stderr = std::thread::spawn(move || {
+            let mut said = String::new();
+            let _ = std::io::Read::read_to_string(&mut err, &mut said);
+            said
+        });
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(out).lines() {
@@ -347,36 +355,43 @@ impl StandWatcher {
                 }
             }
         });
-        StandWatcher { child, rx }
+        StandWatcher {
+            child,
+            rx,
+            stderr: Some(stderr),
+        }
     }
 
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
 
+    /// Waits for the next line of `event`, at most `limit`; panics when none comes.
+    pub fn wait_for(&mut self, event: &str, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let line = match self.rx.recv_timeout(left) {
+                Ok(line) => line,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("watcher said no `{event}` in {limit:?}")
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => panic!(
+                    "watcher ended before it said `{event}`: {}",
+                    self.said_when_ended()
+                ),
+            };
+            if line["event"] == event {
+                return;
+            }
+        }
+    }
+
     /// Waits for `watching`, the first `read`, and `watch.lock` containing `\nready`.
     pub fn wait_ready(&mut self, store_dir: &Path, limit: Duration) {
         let deadline = Instant::now() + limit;
-        let mut saw_watching = false;
-        let mut saw_read = false;
-        while !(saw_watching && saw_read) {
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(
-                !left.is_zero(),
-                "watcher did not emit watching/read within {limit:?}"
-            );
-            let v = self
-                .rx
-                .recv_timeout(left.min(Duration::from_millis(200)))
-                .ok();
-            if let Some(v) = v {
-                if v["event"] == "watching" {
-                    saw_watching = true;
-                } else if v["event"] == "read" {
-                    saw_read = true;
-                }
-            }
-        }
+        self.wait_for("watching", limit);
+        self.wait_for("read", deadline.saturating_duration_since(Instant::now()));
         let lock = store_dir.join("watch.lock");
         while Instant::now() < deadline {
             if fs::read_to_string(&lock)
@@ -412,6 +427,19 @@ impl StandWatcher {
             std::thread::sleep(Duration::from_millis(25));
         }
         false
+    }
+
+    /// How the watcher ended and what it wrote on standard error, once it has ended.
+    pub fn said_when_ended(&mut self) -> String {
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+        }
+        let status = self.child.wait().unwrap();
+        let said = self.stderr.take().map(|t| t.join().unwrap_or_default());
+        format!(
+            "{status}; standard error: {}",
+            said.unwrap_or_default().trim()
+        )
     }
 
     /// Sends SIGTERM and waits up to `limit` for a clean exit; falls back to SIGKILL.

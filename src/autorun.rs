@@ -1311,6 +1311,7 @@ pub fn look_all<'a>(
     let homes = watched::homes(home);
     let homes = [homes[0].as_path(), homes[1].as_path()];
     for (base, rel) in places {
+        crate::progress::mark(crate::progress::Place::Checkout);
         for pattern in p.paths {
             let (folder, _) = pattern.rsplit_once('/').unwrap_or(("", pattern));
             // A home folder under `/Volumes` is a place macOS asks permission for whole.
@@ -1510,6 +1511,7 @@ fn folders(
 ) -> std::io::Result<Vec<String>> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(path)? {
+        crate::progress::mark(crate::progress::Place::Entry);
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {

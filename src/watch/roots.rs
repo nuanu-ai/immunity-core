@@ -164,6 +164,7 @@ impl Listing {
                 Err(e) => return failed(e),
             };
             for entry in list {
+                crate::progress::mark(crate::progress::Place::Entry);
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(e) => return failed(e),
@@ -541,6 +542,7 @@ impl Table {
         let homes: Vec<&Path> = self.homes.iter().map(PathBuf::as_path).collect();
         let mut out = BTreeSet::new();
         for folder in folders {
+            crate::progress::mark(crate::progress::Place::Folder);
             if let Some(entries) = self.exact.get_mut(folder) {
                 probe_folder(
                     folder,
@@ -564,11 +566,13 @@ impl Table {
         let read = |readings: &Readings| only.is_none_or(|o| readings.is_subset_of(o));
         let homes: Vec<&Path> = self.homes.iter().map(PathBuf::as_path).collect();
         for (folder, entries) in &mut self.exact {
+            crate::progress::mark(crate::progress::Place::Folder);
             if entries.iter().any(|(_, w)| read(&w.readings)) {
                 probe_folder(folder, entries, &homes, &read, settled_before, None);
             }
         }
         for (folder, sub) in &mut self.subtrees {
+            crate::progress::mark(crate::progress::Place::Folder);
             if read(&sub.readings) {
                 sub.listing = match here(folder.parent().unwrap_or(folder), &homes) {
                     None => Listing::of(folder, settled_before),
@@ -614,6 +618,7 @@ fn probe_folder(
 ) {
     let all = here(folder, homes);
     for (path, watched) in entries.iter_mut() {
+        crate::progress::mark(crate::progress::Place::Entry);
         if !read(&watched.readings) {
             continue;
         }
@@ -1043,6 +1048,7 @@ impl Builder {
 
         let deferred = std::mem::take(&mut self.deferred);
         for entry in deferred {
+            crate::progress::mark(crate::progress::Place::Folder);
             if let Some((_, why)) = refused.iter().find(|(bad, _)| entry.root.starts_with(bad)) {
                 self.left.insert(entry.watched, (*why).to_string());
                 continue;

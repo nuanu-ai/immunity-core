@@ -761,16 +761,7 @@ impl Visited {
         machine: &str,
         looked: &[checkouts::Checkout],
     ) -> rusqlite::Result<Visited> {
-        let prefix = format!("checkout:{machine}/");
-        let held = tx
-            .prepare(
-                "SELECT DISTINCT subject FROM assertion
-                 WHERE layer = 'live' AND predicate = 'located_on'
-                   AND substr(subject, 1, length(?1)) = ?1",
-            )?
-            .query_map([&prefix], |r| r.get::<_, String>(0))?
-            .map(|id| id.map(|id| id[prefix.len()..].to_string()))
-            .collect::<rusqlite::Result<_>>()?;
+        let held = store::live_checkouts(tx, machine, None)?;
         let looked_for = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM coverage WHERE scope = ?1 AND reader IN (?2, ?3))",
             rusqlite::params![machine, checkouts::READER, agent_folders::READER],

@@ -70,6 +70,7 @@ pub fn moved(
         .into_iter()
         .filter_map(|id| id.strip_prefix(&prefix).map(str::to_string))
         .filter(|rel| {
+            crate::progress::mark(crate::progress::Place::Checkout);
             let path = start.home.join(rel);
             path.strip_prefix(&start.root)
                 .is_ok_and(|under| matches!(look(start, under), Some(Again::Kept)))
@@ -185,6 +186,14 @@ pub struct Checkout {
     /// checkout is outside the home folder.
     pub rel: String,
     pub path: PathBuf,
+}
+
+/// Where a checkout the store holds is, by its `rel`: under `home`, or the full path it gives.
+pub fn path_of(home: &Path, rel: &str) -> PathBuf {
+    match rel.starts_with('/') {
+        true => PathBuf::from(rel),
+        false => home.join(rel),
+    }
 }
 
 /// What a walk found.

@@ -483,10 +483,12 @@ fn answered(
 /// way. Else behind: no watcher; another evaluator wrote last, or this one has lines left and
 /// wrote within `LATE`, catching up; or it has been silent with lines left (it has not caught up,
 /// or a line waits), because a full check holds the store, because another writer holds the run
-/// lock, which is catching up for as long as a watcher's own pass may take (`watcher::STALLED`), or
-/// because it stalled: at `LATE` when it had caught up, and when it had not, once the watcher
-/// itself takes its evaluator as stalled (`watcher::STALLED_AFTER` conclusions). Both
-/// `immunity matches` and `immunity status` judge the evaluator here.
+/// lock, which is catching up while the watcher starts for as long as it lets its evaluator wait
+/// for that lock (`watcher::CHECK_LIMIT`) and after that for as long as the watcher may go
+/// untouched (`watcher::UNTOUCHED`), or because it stalled: at `LATE` when it had caught up, and
+/// when it had not, once the watcher itself takes its evaluator as stalled
+/// (`watcher::STALLED_AFTER` conclusions). Both `immunity matches` and `immunity status` judge
+/// the evaluator here.
 pub(crate) fn evaluator(
     tx: &Connection,
     home: &Path,
@@ -526,13 +528,21 @@ pub(crate) fn evaluator(
     }
     // Silent with lines left: the store is held, by a check or by another writer of Immunity
     // Core, or it stalled. A check says that it holds the store; any other writer is the watcher's
-    // own reading or a command, and none of those holds the run lock longer than a watcher's pass
-    // may take (`watcher::STALLED`), so past that it is a stall whoever holds the lock. A lock
-    // that cannot be looked at is not taken as held.
+    // own reading, a command, or the evaluator itself. The watcher's first reading, which marks
+    // its progress, holds the run lock for as long as it takes, so while the watcher starts the
+    // bound is the wait it gives its evaluator for that lock (`watcher::CHECK_LIMIT`). After it
+    // the lock may be the evaluator's own, which stalled holding it: the bound is then the time a
+    // watcher goes untouched before it is taken as gone (`watcher::UNTOUCHED`). Past the bound
+    // this is a stall whoever holds the lock. A lock that cannot be looked at is not taken as
+    // held.
     if crate::status::check_holds_store(tx, home)? {
         return behind(Why::StoreHeld);
     }
-    let within = u64::try_from(silent).is_ok_and(|s| s <= crate::watcher::STALLED.as_secs());
+    let bound = match lock.responsive() {
+        Some((_, crate::watcher::LockState::Starting)) => crate::watcher::CHECK_LIMIT,
+        _ => crate::watcher::UNTOUCHED,
+    };
+    let within = u64::try_from(silent).is_ok_and(|s| s <= bound.as_secs());
     if within && crate::store::run_held(home).unwrap_or(false) {
         return behind(Why::CatchingUp);
     }

@@ -71,6 +71,7 @@ mod parents;
 mod plist;
 mod processes;
 mod program;
+mod progress;
 mod project;
 mod resolver;
 mod rules_answer;
@@ -747,7 +748,12 @@ fn parse_args_with(
 /// reading of the event level and a verdict that raises a finding of a match all take it from
 /// here, so what they record is about one Mac.
 pub fn this_machine_or_named(conn: &rusqlite::Connection) -> rusqlite::Result<String> {
-    Ok(covered::this_machine(conn)?.unwrap_or_else(|| format!("machine:{}", machine_name())))
+    Ok(covered::this_machine(conn)?.unwrap_or_else(this_machine_named))
+}
+
+/// This Mac by its name, as a run names it.
+pub fn this_machine_named() -> String {
+    format!("machine:{}", machine_name())
 }
 
 /// The name this Mac gives itself on the local network, else its short host name.

@@ -303,6 +303,7 @@ pub const COMMANDS: &[Command] = &[
             "[--sample-every <seconds>]",
             "[--events-every <seconds>]",
             "[--alive-every <seconds>]",
+            "[--stall-limit <seconds>]",
             "[--standalone | --background]",
         ]],
         about: "Runs until stopped and prints one JSON line per event: watching, read, sample, \
@@ -786,6 +787,7 @@ const VALUES: &[(&str, &str)] = &[
     ("--sample-every", "<seconds>"),
     ("--events-every", "<seconds>"),
     ("--alive-every", "<seconds>"),
+    ("--stall-limit", "<seconds>"),
     ("--after", "<place>"),
     ("--limit", "<n>"),
     ("--instance", "<word>"),
@@ -1114,6 +1116,7 @@ fn right_form(op: &str, args: &[String], said: &str) -> (String, Pasted) {
         "--sample-every",
         "--events-every",
         "--alive-every",
+        "--stall-limit",
     ]
     .into_iter()
     .find(|f| said.starts_with(&format!("{f} takes")))
@@ -1335,6 +1338,11 @@ mod tests {
                 "watch",
                 &["--sample-every", "0"],
                 "immunity watch --sample-every <seconds>",
+            ),
+            (
+                "watch",
+                &["--stall-limit", "0"],
+                "immunity watch --stall-limit <seconds>",
             ),
             (
                 "finding",

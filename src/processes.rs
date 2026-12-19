@@ -529,6 +529,7 @@ pub fn take(
     let real_home = std::fs::canonicalize(w.home).unwrap_or_else(|_| w.home.to_path_buf());
     let mut guarded = std::collections::BTreeSet::new();
     for p in &sample.processes {
+        crate::progress::mark(crate::progress::Place::Process);
         let (Some(i), Some(shape), Some(path), true) =
             (p.interpreter, p.shape, &p.executable, p.detached)
         else {

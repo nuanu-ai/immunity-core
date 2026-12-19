@@ -359,12 +359,12 @@ fn between_a_checks_commit_and_the_end_of_tidying_a_waiting_line_keeps_status_ou
 }
 
 #[test]
-fn a_silent_evaluator_while_another_writer_holds_the_run_lock_asks_for_no_turn_on_for_as_long_as_a_watcher_s_pass_may_take()
+fn a_silent_evaluator_while_another_writer_holds_the_run_lock_asks_for_no_turn_on_for_as_long_as_the_holder_may_take()
  {
     // A reading of the watcher's or a command holds the run lock, and the evaluator waits for it
-    // to write: turning on again does nothing for that. Past the time a watcher's pass may take, the
-    // wait is a stall whoever holds the lock, as the watcher judges its own evaluator.
-    let (_dir, root, store, _w, quiet_log) = calm_scene("status-run-lock-held");
+    // to write: turning on again does nothing for that. Past the time a watcher that is ready
+    // may go untouched, it is a stall whoever holds the lock, the evaluator itself included.
+    let (dir, root, store, _w, quiet_log) = calm_scene("status-run-lock-held");
     log_file(&root, NAME, &(quiet_log + &dd(2, "kept")), 0);
     let _run_lock = store::lock_run(&store).unwrap().unwrap();
     let evaluator = |now: i64| {
@@ -384,15 +384,22 @@ fn a_silent_evaluator_while_another_writer_holds_the_run_lock_asks_for_no_turn_o
             None
         )
     );
-    let past = NOW + crate::watcher::STALLED.as_secs() as i64 + 1;
-    assert_eq!(
-        evaluator(past),
-        (
-            crate::headline::reason::EVALUATOR_NOT_ADVANCING.to_string(),
-            v1::Course::Standing as i32,
-            Some(crate::headline::recovery::TURN_ON.to_string())
-        )
+    let not_advancing = (
+        crate::headline::reason::EVALUATOR_NOT_ADVANCING.to_string(),
+        v1::Course::Standing as i32,
+        Some(crate::headline::recovery::TURN_ON.to_string()),
     );
+    let untouched = NOW + crate::watcher::UNTOUCHED.as_secs() as i64;
+    let catching_up = crate::headline::reason::EVALUATOR_CATCHING_UP;
+    assert_eq!(evaluator(untouched).0, catching_up);
+    assert_eq!(evaluator(untouched + 1), not_advancing);
+    // While the watcher starts, its first reading marks its progress and holds the run lock for
+    // as long as it takes, up to the wait the watcher gives its own evaluator for that lock.
+    let starting = format!("1791000000\nheartbeat {EVALUATOR} {}", root.display());
+    std::fs::write(dir.join(store::WATCH_LOCK), starting).unwrap();
+    let limit = NOW + crate::watcher::CHECK_LIMIT.as_secs() as i64;
+    assert_eq!(evaluator(limit).0, catching_up);
+    assert_eq!(evaluator(limit + 1), not_advancing);
 }
 
 #[test]

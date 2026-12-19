@@ -33,7 +33,10 @@ immunity-contract = { path = "contract" }
 # platform's structures, so no C layout is written by hand. The collector's filter asks macOS
 # with it how much memory eslogger holds (`proc_pid_rusage`).
 libc = "0.2.191"
-rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"] }
+# `hooks` gives `Connection::progress_handler`: a statement SQLite is executing on the watcher's
+# thread counts as its progress, so a slow statement on a large store is never taken for a
+# stall (`store::connect`). It brings no crate, only rusqlite's own `hooks` and `wal`.
+rusqlite = { version = "0.41.1", default-features = false, features = ["bundled", "hooks"] }
 # The lockfiles reader parses package-lock.json. JSON is too easy to get subtly wrong by
 # hand; serde_json is used through `Value` only, without derive.
 serde_json = "1.0.154"

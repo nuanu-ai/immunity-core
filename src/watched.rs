@@ -503,6 +503,7 @@ fn look_place(
     look.present += 1;
     look.listed(Unit::whole(shown));
     for name in names {
+        crate::progress::mark(crate::progress::Place::Entry);
         let text = name.to_string_lossy();
         if p.scope == Scope::Checkout && text.ends_with(SAMPLE) {
             continue;
