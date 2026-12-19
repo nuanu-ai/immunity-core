@@ -2180,7 +2180,8 @@ pub fn read_before(
 }
 
 /// What the journal says of a difference found where nobody could have known what was there
-/// before: during the store's first check. It is recorded, and it is not a change.
+/// before: in the first reading of its kind (`baseline.rs`). It is recorded, and it is not a
+/// change.
 pub const FIRST_READING: &str = "first reading of its place";
 /// What the journal says of a difference found in a place read for the first time after the
 /// store's first check: it is recorded, it is not a change, and it is told once.

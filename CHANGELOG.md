@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Changed
+
+- A place that a new version starts to watch is taken as it is, without a word, as at an install: after an update that adds one, such as the sudo policy in 0.4.9, the first reading no longer opens the item "Places read for the first time" (`watched.first-read`) for it, and a change there after that reading is raised as before. The item stays for a place that one Mac could not read before or found later: a folder or file that became readable, and a project reached later.
+
 ### Fixed
 
 - `immunity on` and `immunity off` could answer that the recording's state is not known when the collector's switch had answered: on a busy Mac the switch could close its end before the command set the time limit for reading the reply, and macOS refuses to set one then. Both limits are now set before the request is sent.

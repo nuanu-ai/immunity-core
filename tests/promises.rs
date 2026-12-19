@@ -9659,11 +9659,9 @@ fn the_first_reading_of_watched_places_counts_nothing_as_new() {
     let report = common::journal_report(&w.store());
     // Promise 1 of the machine-readable form: `immunity status --json` says the same numbers.
     assert_agrees(&report, &w.store());
-    // Nothing is counted as new, and what was read for the first time is said.
-    assert_eq!(
-        first_read_places(&w.store()),
-        [".ssh/config", ".zprofile", "dev/app"]
-    );
+    // Nothing is counted as new. This Mac's own places are the baseline without a word, as no
+    // earlier version read them; a checkout's hooks are told, as a project may be reached later.
+    assert_eq!(first_read_places(&w.store()), ["dev/app"]);
     assert!(watched_rows(&w.store()).is_empty(), "{report}");
     assert!(
         report.contains(
@@ -10059,12 +10057,13 @@ fn persistence_entries(w: &Watch) -> Vec<String> {
 }
 
 #[test]
-fn a_place_read_for_the_first_time_on_an_older_store_is_told_once_and_a_change_after_is_a_finding()
-{
+fn a_place_a_new_version_starts_to_read_on_a_checked_store_is_its_silent_baseline_and_a_change_after_is_a_finding()
+ {
     // An upgrade that starts reading a place must not raise a finding about every login hook,
-    // policy and plugin that was there all along: that would be a wave the owner learns to
-    // dismiss. What it holds is told once, as read for the first time, and what changes after
-    // that first reading is a finding, in every new place.
+    // policy and plugin that was there all along: no earlier version read the place, on any
+    // Mac, so there is nothing a person can do with it. What it holds is taken as the baseline
+    // without a word, as at an install, and what changes after that first reading is a
+    // finding, in every new place.
     let w = Watch::new("persistence-upgrade");
     plant_persistence(&w);
     w.run();
@@ -10086,14 +10085,29 @@ fn a_place_read_for_the_first_time_on_an_older_store_is_told_once_and_a_change_a
     drop(db);
     assert!(persistence_entries(&w).is_empty());
     w.run();
-    let rules: Vec<String> = open_findings(&w.store(), &[])
-        .into_iter()
-        .map(|f| f.1)
-        .collect();
-    assert_eq!(rules, ["watched.first-read"]);
+    assert!(open_findings(&w.store(), &[]).is_empty());
+    assert!(first_read_places(&w.store()).is_empty());
     let mut planted = PLANTED.map(String::from).to_vec();
     planted.sort();
     assert_eq!(persistence_entries(&w), planted);
+    // The journal records each as the first reading of its place.
+    let first = rows(
+        &w.store(),
+        &format!(
+            "SELECT DISTINCT subject, text FROM journal WHERE entry = 'added'
+               AND predicate = 'watched_as' AND kind IN {kinds}
+               AND run_id = (SELECT run_id FROM journal WHERE entry = 'report'
+                             ORDER BY seq DESC LIMIT 1)
+             ORDER BY subject"
+        ),
+    );
+    assert_eq!(
+        first,
+        planted
+            .iter()
+            .map(|p| format!("{p}|first reading of its place"))
+            .collect::<Vec<_>>()
+    );
 
     // One change in each place.
     login_window(&w.sys, "<key>GuestEnabled</key><false/>");
@@ -10126,7 +10140,6 @@ fn a_place_read_for_the_first_time_on_an_older_store_is_told_once_and_a_change_a
     w.run();
     let mut found: Vec<(String, String)> = open_findings(&w.store(), &[])
         .into_iter()
-        .filter(|f| f.1 != "watched.first-read")
         .map(|f| (f.1, f.3))
         .collect();
     found.sort();
