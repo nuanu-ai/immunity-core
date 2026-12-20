@@ -3741,6 +3741,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_machine_that_a_live_fact_only_points_at_is_known() {
+        let mut k = Kept::new("pointed-at");
+        let (far, checkout) = ("machine:far", "checkout:machine:far/work");
+        let tx = k.conn.transaction().unwrap();
+        put_entity(&tx, far).unwrap();
+        put_entity(&tx, checkout).unwrap();
+        tx.execute(
+            "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                                    source_ref, basis, observed_at, run_id)
+             VALUES ('live', ?1, 'located_on', ?2, 'checkouts', ?1, ?3, '', ?4, 1, 'r1')",
+            params![
+                checkout,
+                far,
+                crate::lockfiles::KIND,
+                crate::lockfiles::BASIS
+            ],
+        )
+        .unwrap();
+        assert_eq!(machine_groups(&tx).unwrap(), [[far]]);
+    }
+
+    #[test]
     fn nothing_is_folded_before_any_run_journaled_nor_from_the_runs_kept_whole() {
         let mut k = Kept::new("young");
         for _ in 0..5 {
