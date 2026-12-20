@@ -9,8 +9,12 @@ cd "$(dirname "$0")"
 . ./scripts/prerequisites.sh
 rust_prerequisites
 
+# The binaries name no folder of the Mac they were built on: a path under the home folder, where
+# cargo keeps its registry, is written from `~`. Given as configuration, so that it joins the
+# flags cargo's own configuration sets and does not replace them.
+remap="build.rustflags=[\"--remap-path-prefix=$HOME=~\"]"
 # Respect CARGO_TARGET_DIR and cargo configuration by reading cargo's own artifact path.
-artifacts=$(cargo build --release --locked --message-format=json-render-diagnostics)
+artifacts=$(cargo build --release --locked --config "$remap" --message-format=json-render-diagnostics)
 immunity=$(printf "%s\n" "$artifacts" | scripts/cargo-built.sh)
 [ -f "$immunity" ] && [ -x "$immunity" ] || missing "cargo finished without naming the immunity executable"
 immunity=$(cd "$(dirname "$immunity")" && pwd -P)/$(basename "$immunity")
