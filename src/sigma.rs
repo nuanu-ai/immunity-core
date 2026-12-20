@@ -134,6 +134,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "cross-platform/credential_access_gitleaks_execution.yml",
     "cross-platform/credential_access_suspicious_instance_metadata_service_api_cli.yml",
     "cross-platform/credential_access_trufflehog_execution.yml",
+    "cross-platform/defense_evasion_aws_audit_and_security_service_tampering_via_cli.yml",
     "cross-platform/defense_evasion_data_encrypted_via_openssl.yml",
     "cross-platform/defense_evasion_deletion_of_bash_command_line_history.yml",
     "cross-platform/defense_evasion_elastic_agent_service_terminated.yml",
@@ -158,6 +159,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "cross-platform/execution_suspicious_process_execution_by_zoom.yml",
     "cross-platform/initial_access_execution_susp_react_serv_child.yml",
     "cross-platform/initial_access_papercut_java_class_file.yml",
+    "cross-platform/privilege_escalation_echo_nopasswd_sudoers.yml",
     "cross-platform/privilege_escalation_setuid_setgid_bit_set_via_chmod.yml",
     "cross-platform/privilege_escalation_sudoers_file_mod.yml",
     "cross-platform/privilege_escalation_trap_execution.yml",
@@ -207,6 +209,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/persistence_folder_action_scripts_runtime.yml",
     "macos/persistence_hidden_plist_filename.yml",
     "macos/persistence_login_logout_hooks_defaults.yml",
+    "macos/persistence_loginwindow_plist_modification.yml",
     "macos/persistence_manual_chromium_extension_loading.yml",
     "macos/persistence_screensaver_engine_unexpected_child_process.yml",
     "macos/persistence_startup_item_plist_creation.yml",
@@ -1205,7 +1208,7 @@ pub enum Reason {
     NotParsed(String),
     /// It correlates several events in a sequence, which a Sigma rule over one event cannot.
     Sequence,
-    /// It is written in a query language other than EQL, the one translated.
+    /// It is written in a query language, or is a rule of a type, that is not translated.
     NotEql,
     /// It holds a backslash in a wildcard pattern, whose meaning in Elasticsearch is not
     /// documented, in a part it cannot do without.
@@ -3695,8 +3698,8 @@ mod tests {
         // The five rules for file events, each evaluated in full over files created or renamed.
         assert_eq!(ids("evaluated", "sigma", FILE_CATEGORY), FILE_RULES);
         // A sequence with a step over file events is listed with the rules for file events.
-        assert_eq!(ids("evaluated", "elastic", CATEGORY).len(), 64);
-        assert_eq!(ids("evaluated", "elastic", FILE_CATEGORY).len(), 9);
+        assert_eq!(ids("evaluated", "elastic", CATEGORY).len(), 66);
+        assert_eq!(ids("evaluated", "elastic", FILE_CATEGORY).len(), 10);
         assert_eq!(ids("evaluated", "elastic-behaviour", CATEGORY).len(), 80);
         assert_eq!(
             ids("evaluated", "elastic-behaviour", FILE_CATEGORY).len(),
@@ -3704,7 +3707,7 @@ mod tests {
         );
         assert_eq!(
             (rules.evaluated(Kind::Process), rules.evaluated(Kind::File)),
-            (69 + 64 + 80, 5 + 9 + 7)
+            (69 + 66 + 80, 5 + 10 + 7)
         );
         // No two rules share an id: the store counts matches by a rule's id.
         let all: Vec<&str> = rules
@@ -3836,9 +3839,9 @@ mod tests {
         let starts = samples_match_as_the_reference_said(
             &ELASTIC,
             include_str!("../tests/elastic/samples.jsonl"),
-            84,
+            87,
         );
-        assert_eq!(starts, (438, 9, 35));
+        assert_eq!(starts, (450, 9, 53));
     }
 
     #[test]
@@ -7293,9 +7296,9 @@ mod tests {
             }
         }
         // The TextEdit rule, Quarantine Attrib Removed by Unsigned or Untrusted Process, and
-        // fourteen rules that also match deleteextattr; and the Gatekeeper Override rule alone for
+        // fifteen rules that also match deleteextattr; and the Gatekeeper Override rule alone for
         // gatekeeper_user_override.
-        assert_eq!(with_deleteextattr, 16);
+        assert_eq!(with_deleteextattr, 17);
         assert_eq!(with_gatekeeper, 1);
 
         // A rule that does not name a rare kind is never asked or matched on it: paths that match
