@@ -1986,6 +1986,7 @@ fn what_the_collector_printed_is_given_and_kept_with_its_secrets_cut() {
     dir.run();
     dir.append(H00, &git(1));
     dir.touch(H00, SystemTime::now() - Duration::from_secs(3600));
+    dir.forget_awake();
     let pw = format!("Sd{}", invented(4, 14));
     std::fs::write(
         dir.log().join("eslogger.err"),
@@ -2014,6 +2015,7 @@ fn a_mark_the_collector_printed_is_text_and_never_hides_the_secret_beside_it() {
     dir.run();
     dir.append(H00, &git(1));
     dir.touch(H00, SystemTime::now() - Duration::from_secs(3600));
+    dir.forget_awake();
     let pw = format!("Sd{}", invented(4, 14));
     std::fs::write(
         dir.log().join("eslogger.err"),

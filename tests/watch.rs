@@ -1138,7 +1138,7 @@ fn a_backlog_of_log_files_left_while_no_watcher_ran_is_read_as_the_watcher_start
 
 #[test]
 fn a_step_with_log_left_and_no_program_starts_says_nothing_of_a_state_it_did_not_conclude() {
-    // eslogger said something after the log was last written: the state is failing, and only the
+    // eslogger was refused after the log was last written: the state is refused, and only the
     // step that ends the pass concludes it, so the first `program_starts` line is that step's.
     let mac = Mac::new("events-steps-said");
     mac.event_level();
@@ -1152,13 +1152,14 @@ fn a_step_with_log_left_and_no_program_starts_says_nothing_of_a_state_it_did_not
         let f = std::fs::File::options().write(true).open(log.join(&name));
         f.unwrap().set_modified(written).unwrap();
     }
-    std::fs::write(log.join("eslogger.err"), "eslogger: example failure\n").unwrap();
+    let said = "ERROR: es_new_client: ES_NEW_CLIENT_RESULT_ERR_NOT_PERMITTED\n";
+    std::fs::write(log.join("eslogger.err"), said).unwrap();
     let quiet = ["--events-every", "3600", "--sample-every", "3600"];
     let mut w = mac.watch_with(&quiet).started();
     let first = w.next("program_starts");
     assert_eq!(
         (&first["state"], &first["starts"]),
-        (&"failing".into(), &0.into())
+        (&"refused".into(), &0.into())
     );
     assert!(w.stop().success());
 }
