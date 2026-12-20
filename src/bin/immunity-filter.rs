@@ -136,7 +136,7 @@ const LOOK_EVERY: u32 = 50;
 
 /// What the input and output are read and written in: 64 KiB. A pipe on macOS holds 16 to
 /// 64 KiB, so a larger read gets no more.
-const BUFFER: usize = 64 << 10;
+pub(crate) const BUFFER: usize = 64 << 10;
 
 /// How large a buffer of one line read or written may stay after its line: one grown past this
 /// by a large line is given back after it. This is how long a large buffer is kept, not a limit
@@ -915,7 +915,7 @@ fn filter_line(line: &[u8], letting: bool, out: &mut Vec<u8>) -> bool {
 /// (`ri_phys_footprint` of `proc_pid_rusage`), or None when it cannot be read, as for a pid that
 /// names no process.
 #[allow(unsafe_code)]
-fn footprint(pid: libc::pid_t) -> Option<u64> {
+pub(crate) fn footprint(pid: libc::pid_t) -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v0>::zeroed();
     // SAFETY: with RUSAGE_INFO_V0, proc_pid_rusage writes at most one rusage_info_v0 into the
     // buffer it is given, and the buffer is one rusage_info_v0 as libc declares it, alive and
@@ -932,7 +932,7 @@ fn footprint(pid: libc::pid_t) -> Option<u64> {
 // The run.
 
 /// Why a run ended other than at the end of its input or by the bound.
-enum Failure {
+pub(crate) enum Failure {
     /// The output's reader is gone, as when rotatelogs ended: nothing is said, as a program
     /// killed by SIGPIPE says nothing.
     Gone,
@@ -950,7 +950,7 @@ fn failure_of(e: std::io::Error) -> Failure {
 
 /// Filters every line of `input` into `output` with the bound `bound`, in bytes, on what the
 /// sensor holds, which `held` measures, until the input ends or a look finds it over the bound.
-fn run<R: Read, W: Write>(
+pub(crate) fn run<R: Read, W: Write>(
     input: &mut BufReader<R>,
     output: &mut W,
     bound: u64,

@@ -23,6 +23,10 @@ path = "src/main.rs"
 name = "immunity-filter"
 path = "src/bin/immunity-filter.rs"
 
+[[bin]]
+name = "immunity-collector"
+path = "src/bin/immunity-collector.rs"
+
 [dependencies]
 # The contract's types, generated from the schema, are a crate of this workspace: the core prints
 # its messages with them and the responder reads them with the same crate.
