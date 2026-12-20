@@ -13,6 +13,8 @@ detection:
   s1: {"process.name": ["sqlite*"]}
   s2: {"process.args|re": ["(?s)\\x00/[^\\x00]*/Application Support/com\\.apple\\.TCC/TCC\\.db\\x00"]}
   s3: {"process.parent.name": ["osascript", "bash", "sh", "zsh", "Terminal", "Python*"]}
-  condition: "(s1 and s2 and s3)"
+  s4: {"process.parent.code_signature.exists": false}
+  s5: {"process.parent.code_signature.trusted": false}
+  condition: "(s1 and s2 and (s3 or (s4 or s5)))"
 level: "medium"
-elastic: {"rule_id": "eea82229-b002-470e-a9e1-00be38b14d32", "severity": "medium", "risk_score": 47, "query_sha256": "af2d4eda9e946c0c36a193674bdff3855402764f269c39444d00f163ef5ea406", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.parent.code_signature.exists", "needs_fields process.parent.code_signature.trusted"], "also_asks_events": ["process_started"], "null_sensitive": [], "folded_fields": []}
+elastic: {"rule_id": "eea82229-b002-470e-a9e1-00be38b14d32", "severity": "medium", "risk_score": 47, "query_sha256": "af2d4eda9e946c0c36a193674bdff3855402764f269c39444d00f163ef5ea406", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["process_started"], "null_sensitive": [], "folded_fields": []}

@@ -16,6 +16,8 @@ detection:
   s4: {"process.args|contains|cased": ["\u0000/Active Directory/", "\u0000/Users", "\u0000/Groups"]}
   s5: {"process.parent.executable|cased": ["/Volumes/*"]}
   s6: {"process.parent.name": [".*"]}
-  condition: "((s1 or (s2 and s3 and s4)) and (s5 or s6))"
+  s7: {"process.parent.code_signature.trusted": false}
+  s8: {"process.parent.code_signature.exists": false}
+  condition: "((s1 or (s2 and s3 and s4)) and (s5 or s6 or (s7 or s8)))"
 level: "low"
-elastic: {"rule_id": "6e9b351e-a531-4bdc-b73e-7034d6eed7ff", "severity": "low", "risk_score": 21, "query_sha256": "3d848d40a7672e939cc4b9f468e8d074484b922cff59dce1272ce5290dc59554", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.Ext.effective_parent.executable", "needs_fields process.Ext.effective_parent.name", "needs_fields process.parent.code_signature.exists", "needs_fields process.parent.code_signature.trusted"], "also_asks_events": ["process_started"], "null_sensitive": [], "folded_fields": []}
+elastic: {"rule_id": "6e9b351e-a531-4bdc-b73e-7034d6eed7ff", "severity": "low", "risk_score": 21, "query_sha256": "3d848d40a7672e939cc4b9f468e8d074484b922cff59dce1272ce5290dc59554", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.Ext.effective_parent.executable", "needs_fields process.Ext.effective_parent.name"], "also_asks_events": ["process_started"], "null_sensitive": [], "folded_fields": []}

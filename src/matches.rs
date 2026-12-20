@@ -8,8 +8,8 @@
 //! number never given twice, each with its line's place and the finding it went to. The event is
 //! read again from the log at that place (`events::at_line`), and given only when it is the line
 //! judged. With a program start goes the parent its reader found and the record kept with the
-//! match, and the parent's arguments read again from its own line while that line is still its
-//! start (`parents::arguments`). The caller's place is the store's id, the number of the last row
+//! match, and the parent's arguments and signer read again while its own line is still its
+//! start (`parents::read_args`). The caller's place is the store's id, the number of the last row
 //! it was given and the
 //! running totals of the counts its answer reached (`events::totals`), printed as an opaque token
 //! (`Place`); a place from another store, or one this version cannot read, is refused with what to
@@ -737,7 +737,7 @@ fn event_with(
 }
 
 /// Rehydrates a program start read from the log with the parent and responsible program kept on
-/// its recorded match, reading the parent's arguments again from its own log line when that line
+/// its recorded match, reading the parent's arguments and signer again when its own log line
 /// is still the start of the process the child's parent token names (`parents::read_args`).
 /// Returns the length of the parent's line read from the log, or `0` when none was read. A
 /// failure to read the log is the reason, in the program's words.
@@ -760,15 +760,20 @@ pub(crate) fn rehydrate_start(
     Ok(len)
 }
 
-/// A parent as the contract gives it: how it was found, its program, its arguments as given,
+/// A parent as the contract gives it: how it was found, its program, its signer, its arguments
 /// already cut, and why they are not given.
 fn seen(p: &crate::parents::Parent, args: &Args) -> v1::ParentSeen {
+    let signer = p.signer.as_ref();
     v1::ParentSeen {
         found: value_of::<v1::ParentFound>(p.found.word()),
         executable_text: p.program.as_deref().map(whole),
         args_text: args.shown(whole),
         cuts: cuts(args),
         cause: p.cause.map(|c| value_of::<v1::ParentCause>(c.word())),
+        signing_id_text: signer.and_then(|s| s.signing_id.as_deref()).map(whole),
+        team_id_text: signer.and_then(|s| s.team_id.as_deref()).map(whole),
+        platform_binary: signer.and_then(|s| s.platform_binary),
+        codesigning_flags: codesign::flags(signer.and_then(|s| s.codesigning_flags)),
     }
 }
 

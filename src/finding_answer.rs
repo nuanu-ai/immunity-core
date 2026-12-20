@@ -909,6 +909,7 @@ fn rule_events(
                 cause: cause.and_then(|c| crate::parents::Cause::of(&c)),
                 at: None,
                 args: parent_args.and_then(|a| serde_json::from_str(&a).ok()),
+                signer: None,
             });
             let responsible: Option<String> = r.get(16)?;
             let start = Evidence::Start(ProcessStart {

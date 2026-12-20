@@ -1,0 +1,16 @@
+title: "Reading or Modifying Downloaded Files Database via SQLite Utility"
+id: "b8fb52cd-5f06-4519-921d-bd1b363dc01b"
+status: "test"
+description: "Identifies the sqlite3 utility being used to search or manipulate the database containing metadata on downloaded files.\nAttackers may configure their malware to check the downloaded files database and determine the URL that their malware\nwas downloaded from in order to track their infections during a campaign."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_reading_or_modifying_downloaded_files_database_via_sqlite_utility.toml"]
+license: "Elastic License v2"
+tags: []
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["sqlite3", "bash", "sh", "zsh", "dash", "csh", "tcsh", "ksh", "tclsh", "fish"]}
+  s2: {"process.name|cased": ["tclsh*"]}
+  s3: {"process.command_line": ["*sqlite*LSQuarantineDataURLString*"]}
+  s4: {"process.parent.code_signature.trusted": false}
+  s5: {"process.parent.code_signature.exists": false}
+  condition: "((s1 or s2) and s3 and (s4 or s5))"
+elastic: {"rule_id": "b8fb52cd-5f06-4519-921d-bd1b363dc01b", "severity": null, "risk_score": null, "query_sha256": "5760606706b5b1c2ca0fd68b402157e971163e45c37294cf90068c1c396160d6", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "version": "1.0.30", "actions_ignored": ["kill_process process.entity_id"], "elastic_also_evaluates_on": []}

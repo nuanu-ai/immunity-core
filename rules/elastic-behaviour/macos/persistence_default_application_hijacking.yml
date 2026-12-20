@@ -1,0 +1,16 @@
+title: "Default Application Hijacking"
+id: "5d2c3833-a36a-483a-acea-5bf8cf363a81"
+status: "test"
+description: "Detects the abnormal invocation of a system application located in /System/Applications via the open binary. This\nabnormal activity may indicate the use of \"default application hijacking\" to persist and/or execute a malicious payload\nutilizing a bug that currently exists in the way macOS handles default apps and filetypes."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/persistence_default_application_hijacking.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1574"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["open"]}
+  s2: {"process.args|contains|cased": ["\u0000-a\u0000"]}
+  s3: {"process.args|contains|cased": ["\u0000/System/Applications/"]}
+  s4: {"process.parent.code_signature.trusted": false}
+  s5: {"process.parent.code_signature.exists": false}
+  condition: "(s1 and s2 and s3 and (s4 or s5))"
+elastic: {"rule_id": "5d2c3833-a36a-483a-acea-5bf8cf363a81", "severity": null, "risk_score": null, "query_sha256": "87e51c4f1b3b4d439b96847270e05bed256e4019a3a5c7fc9206e0fe08ee004c", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "version": "1.0.27", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": []}

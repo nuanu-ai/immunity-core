@@ -192,9 +192,8 @@ impl Into<'_> {
     }
 }
 
-/// Reads the arguments of the parent of `s` again from its own line under `root`
-/// (`parents::read_args`). Nothing of them is kept past the line's judgement but in a finding's
-/// evidence, cut.
+/// Reads the parent's arguments and signer from the same line.
+/// Only the arguments can be kept in a finding's evidence, cut.
 fn load_parent_args(root: &Path, s: &mut ProcessStart) -> std::io::Result<()> {
     let token = s.who.parent.clone();
     if let Some(p) = s.parent_seen.as_deref_mut() {

@@ -1,0 +1,22 @@
+title: "Potential Privilege Escalation via TCC bypass with fake TCC.db"
+id: "8446b30d-a9c4-4646-8261-979c06edd0ff"
+status: "test"
+description: "Identifies the creation of an alternate or fake TCC database potentially containing rogue macOS privacy preferences. The\ncreation of another TCC database should not occur normally in any circumstance and should be considered highly\nsuspicious."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/privilege_escalation_potential_privilege_escalation_via_tcc_bypass_with_fake_tcc.db.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1068", "attack.t1548.006"]
+logsource: {"product": "macos", "category": "file_event"}
+detection:
+  s1: {"file.name": ["TCC.db"]}
+  s2: {"process.executable|exists": true}
+  s3: {"event.action|cased": ["open", "deletion"]}
+  s4: {"process.code_signature.team_id|cased": ["UBF8T346G9"]}
+  s5: {"process.code_signature.team_id|exists": true}
+  s6: {"process.executable": ["/Applications/Xcode*.app/Contents/Developer/Platforms/iPhoneOS.platform/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS.simruntime/Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/TCC.framework/Support/tccd", "/System/Library/PrivateFrameworks/TCC.framework/*", "/usr/bin/sysdiagnose", "/Applications/FortiClient.app/Contents/MacOS/FortiClient", "/Applications/MosyleSecurity.app/Contents/MacOS/MosyleSecurity", "/Applications/*/iOS.simruntime/*/System/Library/PrivateFrameworks/TCC.framework/tccd", "/Users/*/Downloads/Xcode*.app/Contents/Developer/Platforms/iPhoneOS.platform/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS.simruntime/Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/TCC.framework/tccd", "/Library/Developer/CoreSimulator/*", "/System/Library/Frameworks/FileProvider.framework/XPCServices/ArchiveService.xpc/Contents/MacOS/ArchiveService", "/System/Library/PrivateFrameworks/SystemMigration.framework/Versions/A/Resources/systemmigrationd", "/Applications/FortiClient.app/Contents/Frameworks/FortiClient Helper (Renderer).app/Contents/MacOS/FortiClient Helper (Renderer)", "/usr/libexec/xpcproxy", "/sbin/launchd"]}
+  s7: {"file.path|cased": ["/Volumes/*"]}
+  s8: {"event.action|cased": ["modification"]}
+  s9: {"file.path|cased": ["/Users/*/Library/Application Support/com.apple.TCC/TCC.db"]}
+  s10: {"file.path|cased": ["/Users/*/*/Library/*"]}
+  s11: {"file.path|cased": ["/Users/*/Library/Developer/CoreSimulator/Devices/*/data/Library/TCC/TCC.db", "/Users/*/Library/Developer/Xcode/UserData/Previews/Simulator Devices/*/data/Library/TCC/TCC.db", "/private/var/folders/*/com.apple.desktopservices.ArchiveService/TemporaryItems/NSIRD_ArchiveService_*/logs/Accessibility/TCC.db"]}
+  condition: "(s1 and s2 and not s3 and (s5 and not s4) and not s6 and not s7 and (not s8 or not s9 or s10) and not s11)"
+elastic: {"rule_id": "8446b30d-a9c4-4646-8261-979c06edd0ff", "severity": null, "risk_score": null, "query_sha256": "bf93e6a941ec94e35598b1d51f3d14c41526e7408a2bf9e1ff8cab506ef21711", "kinds": ["create", "rename", "deleteextattr"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.code_signature.team_id"], "folded_fields": [], "version": "1.0.36", "actions_ignored": ["kill_process process.entity_id"], "elastic_also_evaluates_on": ["modification", "mount", "clone"]}

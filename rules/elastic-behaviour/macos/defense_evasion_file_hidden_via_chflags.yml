@@ -1,0 +1,22 @@
+title: "File hidden via Chflags"
+id: "56982407-82a2-4423-aa43-bdddb80eb9ad"
+status: "test"
+description: "Detects when the Chflags utility is used with the hidden option in order to hide a file on the filesystem. Threat actors\nwill use this in order to hide their payloads in order to prevent them from being noticed."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_file_hidden_via_chflags.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1564.001"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["chflags"]}
+  s2: {"process.command_line": ["* hidden *"]}
+  s3: {"process.command_line": ["* /Users/*", "* /tmp/*"]}
+  s4: {"process.parent.executable|cased": ["/usr/libexec/xpcproxy", "/usr/local/jamf/bin/jamf"]}
+  s5: {"process.parent.executable|exists": true}
+  s6: {"process.parent.code_signature.team_id|cased": ["738UU3Y57V"]}
+  s7: {"process.parent.code_signature.team_id|exists": true}
+  s8: {"process.parent.code_signature.trusted": true}
+  s9: {"process.parent.code_signature.trusted|exists": true}
+  s10: {"process.Ext.effective_parent.executable|cased": ["/Applications/Adobe After Effects */Adobe After Effects *.app/Contents/MacOS/After Effects", "/Library/Application Support/JAMF/Jamf.app/Contents/MacOS/JamfDaemon.app/Contents/MacOS/JamfDaemon", "/Applications/O+Connect.app/Contents/MacOS/O+Connect"]}
+  s11: {"process.Ext.effective_parent.executable|exists": true}
+  condition: "(s1 and s2 and s3 and (s5 and not s4) and ((s7 and not s6) or (s9 and not s8)) and (s11 and not s10))"
+elastic: {"rule_id": "56982407-82a2-4423-aa43-bdddb80eb9ad", "severity": null, "risk_score": null, "query_sha256": "719539d33d05ade0f3f21f2912fce00532c731ccfc35edd2652e559070ee38e1", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.Ext.effective_parent.executable", "process.parent.code_signature.team_id", "process.parent.code_signature.trusted", "process.parent.executable"], "folded_fields": [], "version": "1.0.9", "actions_ignored": ["kill_process process.parent.entity_id"], "elastic_also_evaluates_on": []}

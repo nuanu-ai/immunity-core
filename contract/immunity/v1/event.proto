@@ -201,6 +201,15 @@ message ParentSeen {
   // Why its arguments are not given, and with `not_found` its program too. Absent when they are
   // given.
   optional ParentCause cause = 5;
+  // Who signed its program: `signing_id`, `team_id` and `is_platform_binary`. These and
+  // the flags are given only when the parent's own start is read again for `args_text`
+  // and keeps the signature. Absent in stored findings. Since 1.69.0.
+  optional string signing_id_text = 6;
+  optional string team_id_text = 7;
+  optional bool platform_binary = 8;
+  // Its code-signing flags, eslogger's `codesigning_flags`, as the kernel's `CS_*` bits.
+  // Absent unless given as a whole number that fits in 32 bits. Since 1.69.0.
+  optional uint32 codesigning_flags = 9;
 }
 
 // How the parent of a program start was found. Values are added within version 1;

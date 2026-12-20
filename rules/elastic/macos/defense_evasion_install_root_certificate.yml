@@ -13,7 +13,9 @@ detection:
   s1: {"process.name|cased": ["security"]}
   s2: {"process.args|contains|cased": ["\u0000add-trusted-cert\u0000"]}
   s3: {"process.parent.name": ["osascript", "bash", "sh", "zsh", "Terminal", "Python*"]}
-  condition: "(s1 and s2 and s3)"
+  s4: {"process.parent.code_signature.exists": false}
+  s5: {"process.parent.code_signature.trusted": false}
+  condition: "(s1 and s2 and (s3 or (s4 or s5)))"
 level: "medium"
-elastic: {"rule_id": "bc1eeacf-2972-434f-b782-3a532b100d67", "severity": "medium", "risk_score": 47, "query_sha256": "d35123e56bccb4e3fc49f17dd2e2fa2646f73afaa717c72447c5d815080fceb6", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.parent.code_signature.exists", "needs_fields process.parent.code_signature.trusted"], "also_asks_events": ["process_started"], "null_sensitive": [], "folded_fields": []}
+elastic: {"rule_id": "bc1eeacf-2972-434f-b782-3a532b100d67", "severity": "medium", "risk_score": 47, "query_sha256": "d35123e56bccb4e3fc49f17dd2e2fa2646f73afaa717c72447c5d815080fceb6", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["process_started"], "null_sensitive": [], "folded_fields": []}
 falsepositives: ["Certain applications may install root certificates for the purpose of inspecting SSL traffic."]

@@ -8,6 +8,7 @@ tags: ["attack.t1068"]
 logsource: {"product": "macos", "category": "process_creation"}
 detection:
   s1: {"process.name|cased": ["shove"]}
-  s2: {"process.args|contains|cased": ["\u0000-x\u0000"]}
-  condition: "(s1 and s2)"
-elastic: {"rule_id": "7dea8cfc-92db-4081-9a5d-85ead8cedd5f", "severity": null, "risk_score": null, "query_sha256": "9a7fdb8c5295f1a15e33ace7ca7736ff167461683337bec475fda66e2353d193", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.code_signature.signing_id"], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "version": "1.0.23", "actions_ignored": ["kill_process process.entity_id"], "elastic_also_evaluates_on": []}
+  s2: {"process.code_signature.signing_id|cased": ["com.apple.shove"]}
+  s3: {"process.args|contains|cased": ["\u0000-x\u0000"]}
+  condition: "((s1 or s2) and s3)"
+elastic: {"rule_id": "7dea8cfc-92db-4081-9a5d-85ead8cedd5f", "severity": null, "risk_score": null, "query_sha256": "9a7fdb8c5295f1a15e33ace7ca7736ff167461683337bec475fda66e2353d193", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "version": "1.0.23", "actions_ignored": ["kill_process process.entity_id"], "elastic_also_evaluates_on": []}

@@ -1,0 +1,18 @@
+title: "Suspicious VSCode Extension Child Process"
+id: "9718bd56-a611-4c1e-a934-5145d5377656"
+status: "test"
+description: "Detects when a vscode extension spawns an abnormal or suspicious child process. This activity can indicate that a\nmalicious extension has been installed and is attempting to perform malicious actions on a user's system for initial\naccess, data stealing, etc."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/command_and_control_suspicious_vscode_extension_child_process.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1105"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.parent.executable": ["/Users/*/.vscode/extensions/*"]}
+  s2: {"process.name|cased": ["sh", "bash", "zsh"]}
+  s3: {"process.args|contains|cased": ["\u0000-c\u0000"]}
+  s4: {"process.args|contains": ["curl", "nscurl", "osascript", "zip"]}
+  s5: {"process.name": ["tclsh\\*", "osascript", "curl", "nscurl"]}
+  s6: {"process.parent.code_signature.team_id|cased": ["Q6L2SF6YDW", "2DC432GLL2", "W4NT6CRQ7U"]}
+  s7: {"process.parent.code_signature.team_id|exists": true}
+  condition: "(s1 and ((s2 and s3 and s4) or s5) and (s7 and not s6))"
+elastic: {"rule_id": "9718bd56-a611-4c1e-a934-5145d5377656", "severity": null, "risk_score": null, "query_sha256": "eaf236bbc317a776f5a0bf3386401261082ff6ae47e3d263b388529c5d264cb0", "kinds": ["start"], "in_part_missing_fields": ["needs_fields process.Ext.effective_parent.executable"], "also_asks_events": [], "null_sensitive": ["process.parent.code_signature.team_id"], "folded_fields": [], "version": "1.0.14", "actions_ignored": ["kill_process process.entity_id"], "elastic_also_evaluates_on": []}

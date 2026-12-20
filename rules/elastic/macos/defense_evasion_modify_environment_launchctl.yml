@@ -1,0 +1,19 @@
+title: "Modification of Environment Variable via Unsigned or Untrusted Parent"
+id: "7453e19e-3dbf-4e4e-9ae0-33d6c6ed15e1"
+status: "test"
+description: "Identifies modifications to an environment variable using the built-in launchctl command. Adversaries may execute their\nown malicious payloads by hijacking certain environment variables to load arbitrary libraries or bypass certain\nrestrictions."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/defense_evasion_modify_environment_launchctl.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2021-01-14"
+modified: "2026-09-18"
+tags: ["attack.t1574.006", "attack.t1574.007"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name|cased": ["launchctl"]}
+  s2: {"process.parent.code_signature.exists": false}
+  s3: {"process.parent.code_signature.trusted": false}
+  s4: {"process.args|contains|cased": ["\u0000setenv\u0000"]}
+  condition: "(s1 and (s2 or s3) and s4)"
+level: "medium"
+elastic: {"rule_id": "7453e19e-3dbf-4e4e-9ae0-33d6c6ed15e1", "severity": "medium", "risk_score": 47, "query_sha256": "5af96c0b4580085e073f441acbe6d813fa746834b7b7d77109cc26e015197ec9", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": ["process_started"], "null_sensitive": [], "folded_fields": []}

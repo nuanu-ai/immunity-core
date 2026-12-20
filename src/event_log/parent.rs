@@ -60,7 +60,7 @@ pub enum Cause {
     /// The line does not carry who the processes are: an earlier collector wrote it.
     CollectorDoesNotKeep,
     /// The two below are said only when the parent's arguments are read again from its own line
-    /// (`arguments`): its file has left the log, or is another file under its name now.
+    /// (`own_start`): its file has left the log, or is another file under its name now.
     LineGone,
     /// The line at its place is not its start.
     NotItsStart,
@@ -105,6 +105,15 @@ pub struct LinePlace {
     pub offset: u64,
 }
 
+/// What the parent's own start line gives of its signer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Signer {
+    pub signing_id: Option<String>,
+    pub team_id: Option<String>,
+    pub platform_binary: Option<bool>,
+    pub codesigning_flags: Option<i64>,
+}
+
 /// The parent of one program start, as the table found it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Parent {
@@ -116,9 +125,11 @@ pub struct Parent {
     /// For `Found::OwnStart`, where its own line is, from which its arguments can be read.
     pub at: Option<LinePlace>,
     /// Its arguments, read again from its own line by the one reader of the log only when a rule
-    /// asked about the child reads them (`arguments`), for that rule and a finding's evidence.
+    /// asked about the child needs its line (`own_start`), for that rule and a finding's evidence.
     /// Never set by the table, which keeps no command line, and never written to the record.
     pub args: Option<Vec<String>>,
+    /// Read with the arguments, only from a line that keeps the signer. Never recorded.
+    pub signer: Option<Signer>,
 }
 
 /// What the numbering of program starts and their pid versions prove in one segment of the log:
