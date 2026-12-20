@@ -692,7 +692,8 @@ mod tests {
         fn read(&mut self, written: &[i64], clocks: Option<Clocks>, now: i64) -> &'static str {
             self.0.clocks = clocks;
             let dir = Path::new("/invented");
-            let (state, _, kept) = judge(dir, INSTALLED, written, now, &self.0, self.1);
+            let last = super::collector::last_write(written.iter().map(|&t| (1, t)), now);
+            let (state, _, kept) = judge(dir, INSTALLED, last, now, &self.0, self.1);
             self.0.before = kept;
             state
         }

@@ -450,8 +450,8 @@ fn answered(
             };
             let collects: [Result<(), String>; events::FILE_KINDS.len()] =
                 std::array::from_fn(|k| {
-                    if let Some(Err(why)) = now_kinds.map(|ks| &ks[k]) {
-                        return Err(why.clone());
+                    if let Some(Err(not_collected)) = now_kinds.map(|ks| &ks[k]) {
+                        return Err(not_collected.reason());
                     }
                     match l.files.kinds[k].collected {
                         true => Ok(()),

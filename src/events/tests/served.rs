@@ -171,10 +171,9 @@ fn a_loss_holds_this_mac_in_part_until_a_full_check_read_it_again_whatever_the_c
     read(now - HOUR + 100, 0);
     note(now - HOUR + 160, "back", "run_finished");
     assert_eq!(state(), (false, true, 1));
-    // A file event lost after it counts only where file events are collected, and then
-    // holds it again, also once a later check has started.
+    // An observed loss stands even before collection can be verified again.
     read(now - HOUR + 200, 1);
-    assert_eq!(state(), (false, true, 1));
+    assert_eq!(state(), (true, true, 1));
     sql("UPDATE event_files SET collected = 1", &[]);
     note(now - HOUR + 300, "later", "run_started");
     assert_eq!(state(), (true, true, 1));

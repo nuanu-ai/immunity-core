@@ -441,13 +441,20 @@ fn begin<'a>(
     // is alive, and stops when it stalls; status reads the file.
     let mut heartbeat = Heartbeat::start(watch_lock, started, &args.system_root, limit)
         .map_err(|e| failed(&format!("the watcher could not be supervised: {e}")))?;
+    heartbeat.recovering = true;
     heartbeat
         .write()
         .map_err(|e| unreadable(crate::outcome::of(&e)))?;
     // The watcher makes the store where there is none, at its start only: a store that goes or
     // is emptied while it runs is a problem it reports, never one it makes again.
     store::make_if_absent(&args.store).map_err(|e| unreadable(crate::outcome::of(&*e)))?;
-    let store_id = store::read(&args.store, |c| Ok(store::id(c)?)).map_err(unreadable)?;
+    let (store_id, previous_failures) = held::at_start(&args.store, started).map_err(unreadable)?;
+    if !previous_failures {
+        heartbeat.recovering = false;
+        heartbeat
+            .write()
+            .map_err(|e| unreadable(crate::outcome::of(&e)))?;
+    }
     crate::progress::mark(crate::progress::Place::Start);
     let checks = if args.background {
         let binary = std::env::current_exe()
@@ -677,6 +684,8 @@ fn store_id_changed(started: &str, now: Option<String>) -> bool {
 struct Heartbeat<'a> {
     lock: &'a std::fs::File,
     since: i64,
+    /// Ignore rows from a previous watcher until the first run lock clears them.
+    recovering: bool,
     /// The evaluator the watcher runs now, once one is started.
     evaluator: Option<i64>,
     /// The system root the watcher reads.
@@ -699,7 +708,7 @@ struct Heartbeat<'a> {
     skipped: BTreeSet<&'static str>,
     /// Since when the latest looks at what to watch have left places unwatched.
     unwatched: Option<i64>,
-    /// Since when it has waited for the run lock, once past the time a check may take.
+    /// Since when it has waited for the run lock, once past the reporting limit.
     waiting: Option<i64>,
     /// Why a rewrite failed; the watcher stops at its next turn.
     broken: Option<String>,
@@ -733,6 +742,7 @@ impl<'a> Heartbeat<'a> {
         Ok(Self {
             lock,
             since,
+            recovering: false,
             evaluator: None,
             system_root: system_root.to_path_buf(),
             marks,
@@ -749,7 +759,7 @@ impl<'a> Heartbeat<'a> {
     }
 
     /// What the file should say now: a failure the store did not take, a wait for the run lock
-    /// past the time a check may take, and places left unwatched, each withdraw `ready`.
+    /// past the reporting limit, and places left unwatched, each withdraw `ready`.
     fn state(&self) -> LockState {
         match self.unrecorded.values().max_by_key(|(at, _)| *at) {
             Some((at, said)) => LockState::Unrecorded {
@@ -774,7 +784,7 @@ impl<'a> Heartbeat<'a> {
         }
     }
 
-    /// Whether it has waited for the run lock past the time a check may take, since when:
+    /// Whether it has waited for the run lock past the reporting limit, since when:
     /// said at once when that changes.
     fn waiting(&mut self, since: Option<i64>) {
         if since != self.waiting {
@@ -787,7 +797,13 @@ impl<'a> Heartbeat<'a> {
     /// the two sees the new start over the old rest, which `watcher::read_lock` never reads as
     /// ready.
     fn write(&mut self) -> std::io::Result<()> {
-        let text = watcher::lock_text(self.since, self.evaluator, &self.system_root, &self.state());
+        let text = watcher::lock_text(
+            self.since,
+            self.evaluator,
+            &self.system_root,
+            &self.state(),
+            self.recovering,
+        );
         let wrote = self
             .lock
             .write_all_at(text.as_bytes(), 0)
@@ -1343,7 +1359,7 @@ impl Watcher<'_> {
     /// The run lock, waited for; `None` when the watcher was stopped, or orphaned, meanwhile,
     /// or stdout is gone. A full run holds the lock for as long as it runs, minutes at times:
     /// meanwhile the watcher refreshes its heartbeat and says it is alive at its usual interval.
-    /// Past the time a check may take, its lock file says it waits, and it is not live.
+    /// After a long wait its lock file says it waits, and it is not live.
     fn lock(&mut self) -> Result<Option<std::fs::File>, Outcome> {
         self.lock_from(Instant::now())
     }
@@ -1356,12 +1372,11 @@ impl Watcher<'_> {
             if STOP.load(Ordering::SeqCst) || self.orphaned() {
                 return Ok(None);
             }
-            // The full check may hold this lock: its timeout must still be enforced here.
+            // Keep the watcher responsive while the check holds this lock.
             if !self.progress() {
                 return Ok(None);
             }
-            // Held past the time a check may take, by a check that does not end: no reading
-            // takes place, and the watcher is not live while it waits.
+            // A check may still be advancing, but the watcher has not been able to read.
             if crate::background::expired(waiting, Instant::now()) {
                 self.heartbeat.waiting(Some(since));
             }
@@ -1369,6 +1384,21 @@ impl Watcher<'_> {
             if let Some(lock) = store::lock_run(&self.args.store)? {
                 if self.check_store_replaced() {
                     return Ok(None);
+                }
+                // Both generations can share a second, or the clock can have moved back.
+                // Discard the colliding rows before writing any of this watcher's own.
+                if self.heartbeat.recovering {
+                    if !mark(
+                        &self.args.store,
+                        &self.store_id,
+                        Mark::Restart,
+                        self.heartbeat.since,
+                    )? {
+                        self.leave_for_new_store();
+                        return Ok(None);
+                    }
+                    self.heartbeat.recovering = false;
+                    self.heartbeat.write().map_err(|e| crate::outcome::of(&e))?;
                 }
                 self.heartbeat.waiting(None);
                 self.mark_pending();
@@ -1410,18 +1440,12 @@ impl Watcher<'_> {
         let Some(checks) = &mut self.checks else {
             return true;
         };
-        if let Some(result) = checks.tick(crate::figures::now_secs(), Instant::now()) {
-            if let Err(why) = &result
-                && !emit(&problem("full_check_failed", why))
-            {
-                return false;
-            }
-            self.check_result = Some(result);
-        }
-        // The reason of a failure said already, come after it: its row is written again with
-        // it, or cleared when the check said it committed, and no second problem line is said.
-        if let Some(late) = checks.late_reason(Instant::now()) {
-            self.check_result = Some(late);
+        if let Some(why) = checks.update(
+            crate::figures::now_secs(),
+            Instant::now(),
+            &mut self.check_result,
+        ) {
+            return emit(&problem("full_check_failed", why));
         }
         true
     }
@@ -1640,8 +1664,7 @@ impl Watcher<'_> {
                 match mark(
                     &self.args.store,
                     &self.store_id,
-                    what,
-                    Some(&detail),
+                    Mark::Report(what, Some(&detail)),
                     self.heartbeat.since,
                 ) {
                     Ok(true) => self.heartbeat.recorded(what),
@@ -1655,8 +1678,7 @@ impl Watcher<'_> {
                     match mark(
                         &self.args.store,
                         &self.store_id,
-                        what,
-                        None,
+                        Mark::Report(what, None),
                         self.heartbeat.since,
                     ) {
                         Ok(true) => {
@@ -1732,28 +1754,29 @@ fn sample_if_same(
     crate::sample_held(tx, path, input, signers).map(Some)
 }
 
-/// Records a failure of `what` with what it said, or with `None` clears it. The caller holds
-/// the run lock. It is recorded now, and never before `since`, when the watcher started: the
-/// status reads no failure older than that, and a clock set back must not hide one. Returns
-/// `Ok(false)` and writes nothing when the store at `store` no longer holds `store_id`.
-fn mark(
-    store: &Path,
-    store_id: &str,
-    what: &str,
-    failed: Option<&str>,
-    since: i64,
-) -> Result<bool, Box<dyn Error>> {
+enum Mark<'a> {
+    Restart,
+    Report(&'a str, Option<&'a str>),
+}
+
+/// Under the run lock, discard failures of an earlier watcher, or record the latest result
+/// for one kind of work. A failure is dated no earlier than this watcher started, even after
+/// a clock change. A replacement store is left untouched.
+fn mark(store: &Path, store_id: &str, change: Mark<'_>, since: i64) -> Result<bool, Outcome> {
     store::write_held(store, |tx| {
         if store::id(tx)? != store_id {
             return Ok(false);
         }
-        match failed {
-            Some(detail) => tx.execute(
+        match change {
+            Mark::Restart => tx.execute("DELETE FROM watcher_failed WHERE at >= ?1", [since])?,
+            Mark::Report(what, Some(detail)) => tx.execute(
                 "INSERT INTO watcher_failed (what, at, detail) VALUES (?1, ?2, ?3)
                  ON CONFLICT (what) DO UPDATE SET at = excluded.at, detail = excluded.detail",
                 params![what, crate::figures::now_secs().max(since), detail],
             )?,
-            None => tx.execute("DELETE FROM watcher_failed WHERE what = ?1", [what])?,
+            Mark::Report(what, None) => {
+                tx.execute("DELETE FROM watcher_failed WHERE what = ?1", [what])?
+            }
         };
         Ok(true)
     })

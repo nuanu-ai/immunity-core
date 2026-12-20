@@ -582,9 +582,8 @@ fn an_empty_file_s_deletion_loses_nothing() {
 
 #[test]
 fn whether_file_events_are_collected_stays_as_the_last_conclusion_said_until_the_next() {
-    // A step with log left neither drops a file-event gap that holds this Mac in part because
-    // the record of file events went, nor lets file rules watch because it came: the status
-    // and the rules judged say what the last conclusion said until the next.
+    // Only the final step changes the stored kinds. A gap in events already read
+    // remains a loss whichever kinds the collector reports now.
     let collects = r#"["/usr/bin/eslogger","exec","create","rename"]"#;
     for had in [true, false] {
         let root = installed(&format!("steps-collects-{had}"));
@@ -610,23 +609,27 @@ fn whether_file_events_are_collected_stays_as_the_last_conclusion_said_until_the
             let rules = crate::status::rules_now(Some(&l));
             let partly = rules.judged == crate::contract::v1::Judged::Part as i32;
             let status = concluded_at(conn, &dir, &root, NOW);
-            let files = format!("{:?}", message(&l).file_events);
+            let files = message(&l).file_events.unwrap();
             (
                 l.lost_since_check(),
                 partly,
-                format!("{rules:?}"),
+                rules.file_events_collected,
                 status,
                 files,
+                rules.watching_file_rules,
             )
         };
         let before = said(&conn);
-        assert_eq!((before.0, before.1), (had, had));
+        assert_eq!((before.0, before.1, before.2), (true, true, Some(had)));
+        assert_eq!(before.4.collected, had);
         let mut r = Reader::load(&conn, &root).unwrap();
         assert!(!step(&mut conn, &mut r, NOW, LINE).caught_up);
         assert_eq!(said(&conn), before, "{had}");
         assert!(step(&mut conn, &mut r, NOW, LINE).caught_up);
         let after = said(&conn);
-        assert_eq!((after.0, after.1), (!had, !had));
+        assert_eq!((after.0, after.1, after.2), (true, true, Some(!had)));
+        assert_eq!(after.4.collected, !had);
+        assert_eq!(after.5 > before.5, !had);
     }
 }
 

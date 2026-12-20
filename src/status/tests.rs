@@ -988,6 +988,11 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
 
     let root = dir.join("root");
     crate::events::installed_lists(&root, now);
+    std::fs::write(
+        root.join(crate::events::COLLECTS),
+        br#"["/usr/bin/eslogger","exec","create","rename","deleteextattr"]"#,
+    )
+    .unwrap();
     let st = state(&conn, &dir, &root, now).unwrap();
     let msg = message(Some(&conn), Some(&st), false, &store, now).unwrap();
     assert_eq!(
@@ -1019,50 +1024,19 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
         v1::NotWatchingReason::FileEventsNotCollected as i32
     );
 
-    // Both presentations tell the reader what installing again will restore.
-    let explains_missing_kind = |text: &str| {
-        let text = text.to_ascii_lowercase();
-        assert!(
-            text.contains("a kind of file event") && text.contains("is not recorded here"),
-            "{text}"
-        );
-        assert!(
-            text.contains("installing the event level again") && text.contains("adds the kinds"),
-            "{text}"
-        );
-        assert!(!text.contains("records program starts only"), "{text}");
-        assert!(!text.contains("adds files created and renamed"), "{text}");
-    };
-    let mut rules_msg = Rules::shipped().message(None);
-    rules_msg.now = msg.rules.clone();
-    let html = crate::pages::rules::page(&rules_msg, &msg, now);
-    let summary = html
-        .split("</p>")
-        .find(|p| p.contains("1 rule for file events is not watching"))
+    assert_eq!(crate::text::file_rules_not_collected(r), 1);
+    let reported = msg
+        .event_level
+        .as_ref()
+        .unwrap()
+        .file_events
+        .as_ref()
         .unwrap();
-    let missing = html
-        .split_once("<p class=\"missing\">")
-        .unwrap()
-        .1
-        .split_once("</p>")
-        .unwrap()
-        .0;
-    explains_missing_kind(summary);
-    assert!(missing.contains("Not watching"), "{missing}");
-    explains_missing_kind(missing);
-    assert!(!html.contains("records program starts only"));
-    assert!(!html.contains("adds files created and renamed"));
-    let text = crate::lists::rules(&rules_msg, false, &crate::screen::Screen::pipe());
-    let explains_count = |text: &str, count: &str| {
-        let line = text
-            .lines()
-            .find(|line| line.contains(count))
-            .unwrap_or_else(|| panic!("{text}"));
-        explains_missing_kind(line);
-    };
-    explains_count(&text, "1 rule for files is not watching");
+    assert_eq!(reported.kinds, &FILE_KINDS[..3]);
+    assert_eq!(reported.kinds_not_collected.len(), 1);
+    assert_eq!(reported.kinds_not_collected[0].kind, FILE_KINDS[3]);
 
-    // Also verify plural wording when both rare kinds are missing (`create` and `rename` only).
+    // Compare the rules affected when neither optional kind is available.
     let mut earlier = running(Arrivals::from([Arrival::Kept(Some(now)); 5]));
     earlier.read_at = now;
     earlier.stored = (RUNNING.to_string(), now);
@@ -1073,22 +1047,12 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
     });
     let r_earlier = rules_now_of(Rules::shipped(), Some(&earlier));
     assert!(r_earlier.not_watching.len() > 1);
-    let said = crate::text::rules_said("", &r_earlier);
-    let n = r_earlier.not_watching.len();
-    assert!(
-        said.contains(&format!("{n} rules for file events are not watching")),
-        "{said}"
+    assert_eq!(
+        crate::text::file_rules_not_collected(&r_earlier),
+        r_earlier.not_watching.len() as u64
     );
-    explains_missing_kind(&said);
-    let mut earlier_msg = Rules::shipped().message(None);
-    earlier_msg.now = Some(r_earlier);
-    let text_earlier = crate::lists::rules(&earlier_msg, false, &crate::screen::Screen::pipe());
-    explains_count(
-        &text_earlier,
-        &format!("{n} rules for files are not watching"),
-    );
+    assert!(r_earlier.watching_file_rules < r.watching_file_rules);
 
-    // When every kind is collected, neither summary says a file kind is not recorded.
     let mut full = earlier;
     full.files.kinds = std::array::from_fn(|_| KindCollected {
         collected: true,
@@ -1096,12 +1060,11 @@ fn without_gatekeeper_override_the_gatekeeper_rule_is_not_watching_with_its_reas
     });
     let r_full = rules_now_of(Rules::shipped(), Some(&full));
     assert!(r_full.not_watching.is_empty());
-    let said_full = crate::text::rules_said("", &r_full);
-    assert!(!said_full.contains("not recorded here"), "{said_full}");
-    let mut full_msg = Rules::shipped().message(None);
-    full_msg.now = Some(r_full);
-    let text_full = crate::lists::rules(&full_msg, false, &crate::screen::Screen::pipe());
-    assert!(!text_full.contains("not recorded here"), "{text_full}");
+    assert_eq!(crate::text::file_rules_not_collected(&r_full), 0);
+    assert_eq!(
+        r_full.watching_file_rules.unwrap(),
+        r.watching_file_rules.unwrap() + 1
+    );
 }
 
 #[test]

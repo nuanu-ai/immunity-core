@@ -1462,20 +1462,27 @@ fn off_with(
         _ => {}
     }
     let recording = ask_switch(switch, Verb::Off);
+    // The job and its property list are gone even if removing its copy now fails.
+    let turned_off = loaded_before || plist_there;
+    let not_recorded = turned_off.then(|| record_off(&places)).flatten();
     // The copy in `bin` is always `on`'s own, whatever the job ran; `bin` goes only when
     // nothing else is in it.
     remove_copy(&places).map_err(|(path, e)| {
         let rec = off_recording_summary(recording);
+        // Failure has no Service message. Preserve the journal outcome in its detail.
+        let mut detail = format!("{}: {e}", path.display());
+        if let Some(reason) = not_recorded {
+            detail.push('\n');
+            detail.push_str(reason.as_str_name());
+        }
         failed(
             "not_removed",
             format!(
                 "the core job is stopped and its property list is gone, and the installed core could not be removed and is still there; the store was kept; {rec}. Run immunity off again"
             ),
-            format!("{}: {e}", path.display()),
+            detail,
         )
     })?;
-    let turned_off = loaded_before || plist_there;
-    let not_recorded = turned_off.then(|| record_off(&places)).flatten();
     Ok(answer(
         &places,
         Left {
