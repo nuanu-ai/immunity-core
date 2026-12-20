@@ -739,9 +739,10 @@ message AccountChanged {
   // The account's name, or the identifier of an entry of the administrators' group that names
   // no local account, as the directory gives it: text from the Mac.
   string entry_text = 1;
-  // The lists of the administrators' group it is in now, as `dscl` names them:
-  // `GroupMembership` (by name), `GroupMembers` (by identifier), `NestedGroups` (a group). Empty
-  // when it is in none.
+  // The lists of the administrators' group it was in as last read, at the latest whole reading
+  // of the accounts, which a reading that failed since does not change; not a look now. As
+  // `dscl` names them: `GroupMembership` (by name), `GroupMembers` (by identifier),
+  // `NestedGroups` (a group). Empty when it was in none.
   repeated string lists = 2;
 }
 

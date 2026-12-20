@@ -334,12 +334,13 @@ fn kinds(out: &mut String, s: &Mac, r: &v1::Status, now: i64) -> Out {
                 installed(out, s, kind, (gap.as_deref(), count_of(what)))?;
             }
             Count::Accounts => {
-                // A count only from a whole reading of the latest check (`covered::this_mac`);
-                // without one, why there is none.
-                let counted_now = mac.watched.iter().find(|w| w.what == what);
-                let whole = counted_now.is_some() && super::read::accounts_fresh(r);
+                // A count only from a whole reading of the latest check (`covered::this_mac`),
+                // said in the present only while that check is fresh; else the count is left out
+                // and the gap says why, as the lists of the other kinds do.
+                let count = mac.watched.iter().find(|w| w.what == what);
+                let whole = count.is_some() && super::read::accounts_fresh(r);
                 let readings = s.readings(crate::accounts::READER, &[covered::ACCOUNTS.into()]);
-                if let Some(c) = counted_now {
+                if let Some(c) = count.filter(|_| whole) {
                     writeln!(
                         out,
                         "<p>This Mac has {}.</p>",

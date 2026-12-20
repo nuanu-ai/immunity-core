@@ -13509,6 +13509,33 @@ fn root_s_sign_in_values_are_kept_only_as_digests_and_a_change_of_one_still_rais
     }
 }
 
+/// The count of accounts in the status, `None` when it gives none.
+fn accounts_counted(w: &Watch) -> Option<i64> {
+    let s = status_json_at(&w.store(), &w.sys);
+    (s["this_mac"]["watched"].as_array().unwrap().iter())
+        .find(|t| t["what"] == "local accounts")
+        .map(|t| t["count"].as_i64().unwrap_or(0))
+}
+
+#[test]
+fn the_count_of_accounts_is_the_latest_full_check_s_and_a_narrowed_run_does_not_stand_in() {
+    // A full check that could not read the accounts gives no count, and a narrowed run after it
+    // that read them does not give one in its name.
+    let w = Watch::new("accounts-count");
+    accounts(&w, &PEOPLE, &ADMINS, &ROOT_CLOSED);
+    dscl_answers(&w, "case \"$*\" in *Groups*) exit 56 ;; esac");
+    w.run();
+    assert_eq!(accounts_counted(&w), None);
+    dscl_answers(&w, "");
+    let projects = w.home().join("dev");
+    std::fs::create_dir_all(&projects).unwrap();
+    ok(w.cmd().arg("--checkouts-root").arg(&projects));
+    assert_eq!(accounts_reading(&w).0, "full");
+    assert_eq!(accounts_counted(&w), None);
+    w.run();
+    assert_eq!(accounts_counted(&w), Some(2));
+}
+
 #[test]
 fn a_second_account_with_root_s_number_is_a_new_account() {
     let w = Watch::new("accounts-uid-0");

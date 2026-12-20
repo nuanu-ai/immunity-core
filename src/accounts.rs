@@ -164,9 +164,10 @@ fn keys(names: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Every value of the attribute `name` in `texts`, whichever prefix it has, `None` when it is not
-/// there. One given under both prefixes with different values, or that is not a list of strings,
-/// is why not.
+/// Every value of the attribute `name` in `texts`, whichever prefix it has, `None` when it holds
+/// none. An attribute is there only when it holds a value: one given as an empty array is the
+/// same as one left out, here and so at every use. One given under both prefixes with different
+/// values, or that is not a list of strings, is why not.
 fn attribute(texts: &[(&str, Text)], name: &str) -> Result<Option<Vec<String>>, String> {
     let mut found: Option<Vec<String>> = None;
     for (key, text) in texts {
@@ -174,6 +175,9 @@ fn attribute(texts: &[(&str, Text)], name: &str) -> Result<Option<Vec<String>>, 
             continue;
         }
         let values = all(text).ok_or_else(|| format!("{name} {}", plist::NOT_ENCODED))?;
+        if values.is_empty() {
+            continue;
+        }
         match &found {
             Some(other) if *other != values => {
                 return Err(format!("{name} given twice with different values"));
@@ -415,8 +419,8 @@ pub fn named(id: &str) -> Option<&str> {
     rest.split_once('/').map(|(_, name)| name)
 }
 
-/// The lists of the administrators' group an account or an entry is in now, as the store holds
-/// them.
+/// The lists of the administrators' group an account or an entry was in as last read, as the
+/// store holds them: a reading that failed since keeps them.
 pub fn lists(conn: &Connection, id: &str) -> rusqlite::Result<Vec<String>> {
     conn.prepare(
         "SELECT object FROM assertion WHERE layer = 'live' AND reader = ?1 AND subject = ?2
@@ -709,9 +713,10 @@ mod tests {
     }
 
     /// `dscl` names `IsHidden` with the native prefix on a local account; an attribute is read
-    /// by its name under either prefix, and the same under both is one value.
+    /// by its name under either prefix, the same under both is one value, and one given as an
+    /// empty array is not there.
     #[test]
-    fn an_attribute_is_read_under_either_prefix() {
+    fn an_attribute_is_read_under_either_prefix_and_an_empty_one_is_not_there() {
         for prefix in PREFIXES {
             let record = format!(
                 "<dict><key>dsAttrTypeStandard:RecordName</key><array><string>example-person</string></array><key>{prefix}IsHidden</key><array><string>1</string></array></dict>"
@@ -729,6 +734,20 @@ mod tests {
             read_answers(&[users(&[both]), admin, root]),
             Found::Read(_)
         ));
+        let empty = dict(&[
+            ("RecordName", &["example-person"]),
+            ("UniqueID", &[]),
+            ("IsHidden", &[]),
+        ]);
+        let [_, admin, root] = answers();
+        let Found::Read(seen) = read_answers(&[users(&[empty]), admin, root]) else {
+            panic!("not read")
+        };
+        let person = seen.accounts.iter().find(|a| a.name == "example-person");
+        assert_eq!(
+            person.map(|a| (a.uid.is_none(), a.hidden)),
+            Some((true, false))
+        );
     }
 
     /// No false calm: whatever leaves the accounts not known is a reading that failed, with its
@@ -760,6 +779,19 @@ mod tests {
                 "",
             ),
             (
+                "a record with an empty array of names",
+                with(users(&[dict(&[
+                    ("RecordName", &[]),
+                    ("UniqueID", &["501"]),
+                ])])),
+                "",
+            ),
+            (
+                "a name under two prefixes with different values",
+                with(users(&["<dict><key>dsAttrTypeStandard:RecordName</key><array><string>example-person</string></array><key>dsAttrTypeNative:RecordName</key><array><string>example-other</string></array></dict>".to_string()])),
+                "",
+            ),
+            (
                 "two different records of one name",
                 with(users(&[person("501"), person("502")])),
                 "",
@@ -788,6 +820,31 @@ mod tests {
                     "<array>{}</array>",
                     ROOT_RECORD.repeat(70_000)
                 ))),
+                "",
+            ),
+            (
+                "the group with each list there and empty",
+                [
+                    list.clone(),
+                    plist(&dict(&[
+                        ("GroupMembership", &[]),
+                        ("GroupMembers", &[]),
+                        ("NestedGroups", &[]),
+                    ])),
+                    root.clone(),
+                ],
+                "",
+            ),
+            (
+                "root's record with each attribute there and empty",
+                [
+                    list.clone(),
+                    admin.clone(),
+                    plist(&dict(&[
+                        ("AuthenticationAuthority", &[]),
+                        ("Password", &[]),
+                    ])),
+                ],
                 "",
             ),
             (

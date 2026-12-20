@@ -3043,9 +3043,10 @@ pub struct AccountChanged {
     /// no local account, as the directory gives it: text from the Mac.
     #[prost(string, tag = "1")]
     pub entry_text: ::prost::alloc::string::String,
-    /// The lists of the administrators' group it is in now, as `dscl` names them:
-    /// `GroupMembership` (by name), `GroupMembers` (by identifier), `NestedGroups` (a group). Empty
-    /// when it is in none.
+    /// The lists of the administrators' group it was in as last read, at the latest whole reading
+    /// of the accounts, which a reading that failed since does not change; not a look now. As
+    /// `dscl` names them: `GroupMembership` (by name), `GroupMembers` (by identifier),
+    /// `NestedGroups` (a group). Empty when it was in none.
     #[prost(string, repeated, tag = "2")]
     pub lists: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }

@@ -270,7 +270,8 @@ pub(crate) fn this_mac_with(
     let this = this_machine(conn)?;
     let latest_check = store::latest_check(conn)?;
     let checked_at = latest_check.as_ref().and_then(|r| r.finished_at);
-    let checked_started_at = latest_check.map(|r| r.started_at);
+    let checked_started_at = latest_check.as_ref().map(|r| r.started_at);
+    let checked_run = latest_check.map(|r| r.id);
     let live_read_at = crate::watcher::last_read(conn)?;
     let sample = crate::processes::last_sample(conn)?;
     let Some(this) = this else {
@@ -316,12 +317,13 @@ pub(crate) fn this_mac_with(
     // Installed software is listed once it has been read here: a watcher alone, before any
     // full run, reads only the watched places, which every reading of this Mac reads.
     let installed_read = mine.iter().any(|r| r.reader == integrity::READER);
-    // The accounts of this Mac, counted only from a whole reading taken by the latest check:
-    // one never made, that failed, or of an earlier check gives no count.
+    // The accounts of this Mac, counted only from a whole reading the latest full check took,
+    // by its run: one never made, that failed, of an earlier check or of a narrowed run since
+    // gives no count.
     let accounts_whole = mine.iter().any(|r| {
         r.reader == crate::accounts::READER
             && r.completeness == "full"
-            && checked_started_at.is_some_and(|start| r.at >= start)
+            && checked_run.as_deref() == Some(r.run.as_str())
     });
     let accounts: Option<i64> = match accounts_whole {
         true => Some(conn.query_row(

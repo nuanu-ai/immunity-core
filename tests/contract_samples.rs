@@ -26,7 +26,7 @@ const COLLECTS: &str = "Library/Application Support/ai.nuanu.immunity.core/event
 /// Where the samples are committed, from the repository.
 const OUT: &str = "contract/samples";
 /// Every kind of evidence the core can emit, by its key in `Evidence`.
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 8] = [
     "place_changed",
     "changed_in_place",
     "indicator_matched",
@@ -34,6 +34,7 @@ const KINDS: [&str; 7] = [
     "vulnerable_package",
     "published_rule_matched",
     "verdict_given",
+    "account_changed",
 ];
 
 struct Mac(PathBuf);
@@ -85,8 +86,15 @@ impl Mac {
 
     fn run(&self) {
         let p = |rel: &str| self.0.join(rel);
+        // The Mac's own stand-in for `dscl` once a test wrote one, else the shared one.
+        let dscl = match p("dscl").exists() {
+            true => p("dscl"),
+            false => PathBuf::from(common::DSCL),
+        };
         let out = self
-            .command(&["run", "--dscl", common::DSCL, "--machine-name", "mac"])
+            .command(&["run", "--machine-name", "mac"])
+            .arg("--dscl")
+            .arg(dscl)
             .arg("--system-root")
             .arg(p("system"))
             .arg("--brew-input")
@@ -376,6 +384,22 @@ fn a_client_reads_real_answers_of_every_kind_of_evidence_with_values_of_real_siz
     mac.put(added, "steal();\n");
     mac.append(&log, &padding_with_a_secret(2));
     mac.append(&log, &created(&mac.0.join(added)));
+    // A new account, which the shared stand-in for `dscl` lists after its own.
+    let account = "<dict><key>dsAttrTypeStandard:RecordName</key><array><string>example-new</string></array><key>dsAttrTypeStandard:UniqueID</key><array><string>503</string></array></dict>";
+    mac.put(
+        "dscl",
+        &format!(
+            "#!/bin/sh
+case \"$*\" in
+*-readall*) {} \"$@\" | /usr/bin/sed 's#^</array>#{account}</array>#' ;;
+*) exec {} \"$@\" ;;
+esac
+",
+            common::DSCL,
+            common::DSCL
+        ),
+    );
+    mode(&mac, "dscl", 0o755);
     mac.run();
     // Two samples a minute apart see a detached `node` given code, whose ancestor is in the log
     // that `immunity finding <id>` reads.
