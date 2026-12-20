@@ -1,5 +1,6 @@
 //! The full check: its lock, its transaction, its gather before the store and its readers.
 
+mod accounts;
 mod event_level;
 mod gather;
 mod machines;
@@ -55,6 +56,8 @@ pub(crate) struct Args {
     pub(crate) sessions_root: Option<PathBuf>,
     /// The one place to look for tailscale instead of the usual ones.
     pub(crate) tailscale: Option<PathBuf>,
+    /// The `dscl` to read the accounts with instead of the system's (`accounts.rs`).
+    pub(crate) dscl: Option<PathBuf>,
     /// A saved copy of the threat catalogue to read instead of fetching it.
     pub(crate) threats_input: Option<PathBuf>,
     /// Saved archives of the vulnerability data to read instead of fetching them: crates.io's,
@@ -240,6 +243,7 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         &used_walks,
     )?);
     opened += findings::detect(run.tx, run.run_id, run.at, &changed)?;
+    opened += accounts::read_accounts(&mut run, gathered.accounts)?;
     check.stage(CheckStage::Events, now_secs());
     opened += read_events(&mut run, args, gathered.tidy_job)?;
     read_traces(&mut run, args)?;

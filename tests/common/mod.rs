@@ -13,6 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// The stand-in for `dscl` every test's check is given (`--dscl`): it answers as a Mac with a few
+/// invented accounts, so that no test reads the accounts of the Mac it runs on.
+pub const DSCL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/dscl");
+
 /// A new folder `immunity-<tag>-<pid>-<nanos>` under the temporary folder, removed when dropped.
 pub struct Scratch(pub PathBuf);
 

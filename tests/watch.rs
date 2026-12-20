@@ -104,7 +104,8 @@ impl Mac {
 
     fn run_args(&self, mut cmd: Command, servers: &std::path::Path) -> Command {
         let absent = self.root.join("absent");
-        cmd.arg("--store")
+        cmd.args(["--dscl", common::DSCL])
+            .arg("--store")
             .arg(self.store())
             .arg("--brew-input")
             .arg(self.root.join("brew.json"))
@@ -1137,7 +1138,7 @@ fn a_backlog_of_log_files_left_while_no_watcher_ran_is_read_as_the_watcher_start
 
 #[test]
 fn a_step_with_log_left_and_no_program_starts_says_nothing_of_a_state_it_did_not_conclude() {
-    // eslogger said something after the log was last written: the state is failing, and only the
+    // eslogger was refused after the log was last written: the state is refused, and only the
     // step that ends the pass concludes it, so the first `program_starts` line is that step's.
     let mac = Mac::new("events-steps-said");
     mac.event_level();
@@ -1151,13 +1152,14 @@ fn a_step_with_log_left_and_no_program_starts_says_nothing_of_a_state_it_did_not
         let f = std::fs::File::options().write(true).open(log.join(&name));
         f.unwrap().set_modified(written).unwrap();
     }
-    std::fs::write(log.join("eslogger.err"), "eslogger: example failure\n").unwrap();
+    let said = "ERROR: es_new_client: ES_NEW_CLIENT_RESULT_ERR_NOT_PERMITTED\n";
+    std::fs::write(log.join("eslogger.err"), said).unwrap();
     let quiet = ["--events-every", "3600", "--sample-every", "3600"];
     let mut w = mac.watch_with(&quiet).started();
     let first = w.next("program_starts");
     assert_eq!(
         (&first["state"], &first["starts"]),
-        (&"failing".into(), &0.into())
+        (&"refused".into(), &0.into())
     );
     assert!(w.stop().success());
 }
@@ -3665,11 +3667,12 @@ fn a_scheduled_check_stops_with_its_tools_if_its_watcher_is_killed() {
         let root = PathBuf::from(root);
         let mut cmd = Command::new("/bin/sh");
         cmd.arg("-c")
-            .arg(r#"while [ ! -f "$1/start" ]; do /bin/sleep 0.02; done; exec "$2" --background-check "$3" run --store "$1/store/store.db" --system-root "$1/sys" --curl "$1/curl""#)
+            .arg(r#"while [ ! -f "$1/start" ]; do /bin/sleep 0.02; done; exec "$2" --background-check "$3" run --store "$1/store/store.db" --system-root "$1/sys" --curl "$1/curl" --dscl "$4""#)
             .arg("check")
             .arg(&root)
             .arg(env!("CARGO_BIN_EXE_immunity"))
             .arg(std::process::id().to_string())
+            .arg(common::DSCL)
             .env("HOME", root.join("home"))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -4459,7 +4462,8 @@ fn a_sample_that_opens_a_finding_says_so_in_one_line_and_a_quiet_sample_says_not
             "closed-files-not-read",
             "run-in-turn-not-read",
             "vulnerabilities-not-compared",
-            "package-managers-elsewhere-not-found"
+            "package-managers-elsewhere-not-found",
+            "accounts-not-read"
         ],
         "{r:#}"
     );

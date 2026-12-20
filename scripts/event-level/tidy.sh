@@ -21,7 +21,7 @@
 # for the order they were last written in, and one `stat` for when each was last written and
 # its size. One more `stat` gives the sizes of what eslogger and these scripts print. Besides
 # these it starts `date`, `mkdir` and `rmdir` for the time and the lock, `rm` for each file it
-# deletes, and `tail`, `stat` and `mv` when trimming. So the number of programs a pass starts
+# deletes, and `tail` and `mv` for each file it trims. So the number of programs a pass starts
 # does not grow with the number of log files, and no shipped detection rule matches any of them
 # by its start. `find` is not used: a published discovery rule matches its start by the name of
 # the program alone.
@@ -159,14 +159,6 @@ for line; do
     size=${line%% *}
     f=${line#* }
     if [ "$size" -gt 65536 ]; then
-        /usr/bin/tail -c 16384 "$f" >"$f.new" || exit 1
-        if [ "$f" != removed ]; then
-            # Keep the time of the diagnostic separately. Only the unchanged copy
-            # identified by inode and modification time can use this note.
-            stamp=$(/usr/bin/stat -f '%z %.9Fm' "$f") || exit 1
-            [ "${stamp%% *}" = "$size" ] || continue
-            /usr/bin/stat -f "%i %.9Fm ${stamp#* }" "$f.new" >"$f.trim" || exit 1
-        fi
-        /bin/mv -f "$f.new" "$f" || exit 1
+        /usr/bin/tail -c 16384 "$f" >"$f.new" && /bin/mv -f "$f.new" "$f"
     fi
 done

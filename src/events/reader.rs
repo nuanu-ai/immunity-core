@@ -188,7 +188,7 @@ pub struct Reader {
     collects: FileCollects,
     /// Latest modification times in listing order. Keep the original times in `listed` for
     /// deciding which files can share a line across a rotation.
-    times: Vec<(i64, i64)>,
+    times: Vec<i64>,
     /// The cleanup job's cap of the log and the limit in force (`tidy_job`), read before the store
     /// is taken: at each look of the evaluator (`relist`), and by a full check before its run lock
     /// (`read`).
@@ -384,7 +384,7 @@ impl Reader {
         } = opened;
         self.installed_at = installed_at;
         self.collects = collects;
-        self.times = files.iter().map(|f| f.mtime).collect();
+        self.times = files.iter().map(|f| f.mtime.0).collect();
         let left = &self.left;
         let place = |f: &LogFile| left.files.get(&f.name).map(|p| (p.inode, p.offset));
         let told = self.writing.as_ref().map(|(k, _)| *k);
@@ -708,7 +708,7 @@ impl Reader {
                             &awake,
                             self.tidy.silent_after,
                         );
-                        (state, last.map(|t| t.0), said, kept)
+                        (state, last, said, kept)
                     }
                     // Paused with `uninstall --keep-log`: the kept log is read, nothing records.
                     None => (PAUSED, None, None, None),

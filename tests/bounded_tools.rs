@@ -3,6 +3,8 @@
 //! writer holding output open fails instead of returning a partial reading, a stopped background
 //! check leaves no tool behind, and normal tools give the same reading as before.
 
+mod common;
+
 use serde_json::Value;
 use std::ffi::CString;
 use std::io::{self, Read};
@@ -304,27 +306,34 @@ fn immunity_cmd(home: &Path) -> Command {
 fn run_with_tools(dir: &Scratch, brew: &Path, tailscale: &Path) -> Output {
     let store = dir.join("store.db");
     let mut cmd = immunity_cmd(&dir.0);
-    cmd.args(["run", "--machine-name", "invented-mac", "--store"])
-        .arg(&store)
-        .args(["--curl", "/usr/bin/false"])
-        .arg("--brew")
-        .arg(brew)
-        .arg("--tailscale")
-        .arg(tailscale)
-        .arg("--servers-input")
-        .arg(dir.join("no-servers"))
-        .arg("--checkouts-root")
-        .arg(dir.join("no-checkouts"))
-        .arg("--threats-input")
-        .arg(dir.join("no-threats"))
-        .arg("--osv-crates-input")
-        .arg(dir.join("no-crates.zip"))
-        .arg("--osv-npm-input")
-        .arg(dir.join("no-npm.zip"))
-        .arg("--osv-pypi-input")
-        .arg(dir.join("no-pypi.zip"))
-        .arg("--system-root")
-        .arg(dir.join("no-system"));
+    cmd.args([
+        "run",
+        "--dscl",
+        common::DSCL,
+        "--machine-name",
+        "invented-mac",
+        "--store",
+    ])
+    .arg(&store)
+    .args(["--curl", "/usr/bin/false"])
+    .arg("--brew")
+    .arg(brew)
+    .arg("--tailscale")
+    .arg(tailscale)
+    .arg("--servers-input")
+    .arg(dir.join("no-servers"))
+    .arg("--checkouts-root")
+    .arg(dir.join("no-checkouts"))
+    .arg("--threats-input")
+    .arg(dir.join("no-threats"))
+    .arg("--osv-crates-input")
+    .arg(dir.join("no-crates.zip"))
+    .arg("--osv-npm-input")
+    .arg(dir.join("no-npm.zip"))
+    .arg("--osv-pypi-input")
+    .arg(dir.join("no-pypi.zip"))
+    .arg("--system-root")
+    .arg(dir.join("no-system"));
     let out = run_bounded(&mut cmd, TEST_WAIT);
     assert!(
         out.status.success(),
@@ -539,6 +548,8 @@ fn a_stopped_background_check_leaves_no_tool_behind() {
                 "--background-check",
                 &parent,
                 "run",
+                "--dscl",
+                common::DSCL,
                 "--machine-name",
                 "invented-mac",
                 "--store",

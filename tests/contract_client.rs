@@ -159,7 +159,7 @@ impl Mac {
     fn run(&self) {
         let (empty, none, home) = (self.path("empty"), self.path("none"), self.path("home"));
         let (system, brew) = (self.path("system"), self.path("brew.json"));
-        let mut args = vec!["run", "--machine-name", "mac"];
+        let mut args = vec!["run", "--dscl", common::DSCL, "--machine-name", "mac"];
         for (flag, value) in [
             ("--system-root", &system),
             ("--brew-input", &brew),

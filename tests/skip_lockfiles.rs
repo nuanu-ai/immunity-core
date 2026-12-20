@@ -292,7 +292,14 @@ impl Estate {
             .env("HOME", self.home())
             .env("PATH", "/usr/bin:/bin")
             .current_dir(self.home())
-            .args(["run", "--machine-name", "mac", "--store"])
+            .args([
+                "run",
+                "--dscl",
+                common::DSCL,
+                "--machine-name",
+                "mac",
+                "--store",
+            ])
             .arg(store.db())
             .arg("--brew-input")
             .arg(self.root.join("brew.json"))

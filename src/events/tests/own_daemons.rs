@@ -654,8 +654,8 @@ fn a_level_stored_paused_over_a_collector_installed_again_is_served_as_not_yet_r
         .root
         .join(LOG)
         .join("exec-20261004T000000-20261004T000000.jsonl");
-    at(&event, mac.now - 1, 0);
-    at(&said, mac.now, 0);
+    at(&event, mac.now - 1);
+    at(&said, mac.now);
     let msg = mac.status();
     assert_eq!(
         msg.event_level.as_ref().unwrap().state(),
@@ -730,7 +730,7 @@ fn a_look_that_loses_the_record_of_file_events_withdraws_their_rules_and_calm() 
             item.id == FILES_NOT_COLLECTED.id && item.fault && item.since_at == Some(mac.now)
         }));
     };
-    at(&collects, mac.now - 60, 0);
+    at(&collects, mac.now - 60);
     check(crate::event_log::files::REPLACED);
     std::fs::remove_file(&collects).unwrap();
     check(missing_kind_why(0));
@@ -858,11 +858,11 @@ fn a_look_that_finds_the_collector_running_leaves_the_level_as_old_as_its_readin
     assert_eq!(after.read_at, before.read_at);
 }
 
-fn at(path: &std::path::Path, second: i64, millis: u64) {
+fn at(path: &std::path::Path, second: i64) {
     use std::time::{Duration, UNIX_EPOCH};
     std::fs::File::open(path)
         .unwrap()
-        .set_modified(UNIX_EPOCH + Duration::from_millis(second as u64 * 1000 + millis))
+        .set_modified(UNIX_EPOCH + Duration::from_secs(second as u64))
         .unwrap();
 }
 
@@ -871,11 +871,7 @@ fn an_empty_rotation_cannot_end_silence_or_advance_the_last_write() {
     let mut mac = Mac::running("empty-rotation");
     let log = mac.root.join(LOG);
     let old = mac.now - 3600;
-    at(
-        &log.join("exec-20261004T000000-20261004T000000.jsonl"),
-        old,
-        0,
-    );
+    at(&log.join("exec-20261004T000000-20261004T000000.jsonl"), old);
     // Count from the last write as on the first reading after a boot.
     mac.conn
         .execute("DELETE FROM meta WHERE key = 'event_level_awake'", [])
@@ -883,7 +879,10 @@ fn an_empty_rotation_cannot_end_silence_or_advance_the_last_write() {
     std::fs::write(log.join("exec-20261004T000000-20261004T010000.jsonl"), []).unwrap();
     let future = log.join("exec-20261004T000000-20261004T020000.jsonl");
     std::fs::write(&future, format!("{}\n", created(1, "/tmp/example"))).unwrap();
-    at(&future, mac.now + 7200, 0);
+    at(&future, mac.now + 7200);
+    let said = log.join(ESLOGGER_SAID);
+    std::fs::write(&said, "diagnostic\n").unwrap();
+    at(&said, old);
     for stored in [false, true] {
         if stored {
             mac.read();
@@ -894,95 +893,12 @@ fn an_empty_rotation_cannot_end_silence_or_advance_the_last_write() {
         assert_eq!(level.written_at, Some(old));
         assert_ne!(msg.headline, Headline::Calm as i32);
     }
-}
 
-#[test]
-fn a_diagnostic_after_a_write_in_the_same_second_is_seen_by_status_and_the_reader() {
-    let mut mac = Mac::running("recent-diagnostic");
-    let log = mac.root.join(LOG);
-    let err = log.join("scripts.err");
-    std::fs::write(&err, "filter failed\n").unwrap();
-    at(
-        &log.join("exec-20261004T000000-20261004T000000.jsonl"),
-        mac.now - 1,
-        500,
-    );
-    at(&err, mac.now - 1, 499);
-    assert_eq!(mac.status().headline(), Headline::Calm);
-    at(&err, mac.now - 1, 501);
-    assert_eq!(
-        mac.status().event_level.unwrap().state(),
-        CollectorState::Failing
-    );
+    // The empty rotation must not hide an error after the last actual write.
+    at(&said, old + 1);
     mac.read();
-    std::fs::remove_file(err).unwrap();
-    assert_eq!(
-        mac.status().event_level.unwrap().state(),
-        CollectorState::Failing
-    );
-}
-
-#[test]
-fn trimming_old_diagnostics_does_not_report_a_new_failure() {
-    let mac = Mac::running("old-diagnostic");
-    let log = mac.root.join(LOG);
-    let err = log.join("scripts.err");
-    std::fs::write(&err, "old diagnostic\n".repeat(5000)).unwrap();
-    at(&err, mac.now - 5, 499);
-    at(
-        &log.join("exec-20261004T000000-20261004T000000.jsonl"),
-        mac.now - 5,
-        500,
-    );
-    assert_eq!(mac.status().headline(), Headline::Calm);
-    let result = std::process::Command::new("/bin/sh")
-        .env_clear()
-        .arg("scripts/event-level/tidy.sh")
-        .arg(log)
-        .arg("1073741824")
-        .output()
-        .unwrap();
-    assert!(result.status.success(), "{result:?}");
-    assert_eq!(std::fs::metadata(&err).unwrap().len(), 16384);
-    assert_eq!(mac.status().headline(), Headline::Calm);
-
-    // An event just before the original diagnostic must still leave it visible.
-    let events = mac
-        .root
-        .join(LOG)
-        .join("exec-20261004T000000-20261004T000000.jsonl");
-    at(&events, mac.now - 5, 498);
-    assert_eq!(
-        mac.status().event_level.unwrap().state(),
-        CollectorState::Failing
-    );
-    at(&events, mac.now - 5, 500);
-    // A broken note cannot make a fresh diagnostic look old.
-    let note = err.with_extension("err.trim");
-    let valid = std::fs::read_to_string(&note).unwrap();
-    let (copy, _) = valid.rsplit_once(' ').unwrap();
-    for invalid in ["1.0", "1.+00000001"] {
-        std::fs::write(&note, format!("{copy} {invalid}\n")).unwrap();
-        assert_eq!(
-            mac.status().event_level.unwrap().state(),
-            CollectorState::Failing
-        );
-    }
-    std::fs::write(&note, valid).unwrap();
-    // A changed length alone is enough, even with the same timestamp.
-    let time = std::fs::metadata(&err).unwrap().modified().unwrap();
-    let changed = std::fs::File::options().write(true).open(&err).unwrap();
-    changed.set_len(16385).unwrap();
-    changed.set_modified(time).unwrap();
-    assert_eq!(
-        mac.status().event_level.unwrap().state(),
-        CollectorState::Failing
-    );
-    // Even a rewrite of exactly the retained size invalidates the note.
-    std::fs::write(&err, vec![b'x'; 16384]).unwrap();
-    at(&err, mac.now - 1, 0);
-    assert_eq!(
-        mac.status().event_level.unwrap().state(),
-        CollectorState::Failing
-    );
+    let level = mac.status().event_level.unwrap();
+    assert_eq!(level.state(), CollectorState::Failing);
+    assert_eq!(level.said_by.as_deref(), Some("eslogger"));
+    assert_eq!(level.written_at, Some(old));
 }

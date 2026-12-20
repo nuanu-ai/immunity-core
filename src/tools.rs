@@ -81,6 +81,7 @@ pub const SCUTIL: &str = "/usr/sbin/scutil";
 pub const HOSTNAME: &str = "/bin/hostname";
 pub const OPEN: &str = "/usr/bin/open";
 pub const PS: &str = "/bin/ps";
+pub const DSCL: &str = "/usr/bin/dscl";
 
 /// Whether `path` may be run: a regular file, after following links, with an execute bit.
 pub fn runnable(path: &Path) -> io::Result<bool> {

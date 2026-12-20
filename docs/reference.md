@@ -91,7 +91,7 @@ In text mode, errors print to standard error with nothing on standard output: `e
 
 ### Flags for tests
 
-`--brew`, `--checkouts-root`, `--tailscale`, and `--indicators` are documented with their readers in [readers.md](readers.md). `--threats-input`, `--osv-crates-input`, `--osv-npm-input`, `--osv-pypi-input`, and `--curl` are in [threats.md](threats.md). `--launchctl` and `--home` (for `on` and `off`, required together) are in [core-service.md](core-service.md).
+`--brew`, `--checkouts-root`, `--tailscale`, `--dscl`, and `--indicators` are documented with their readers in [readers.md](readers.md). `--threats-input`, `--osv-crates-input`, `--osv-npm-input`, `--osv-pypi-input`, and `--curl` are in [threats.md](threats.md). `--launchctl` and `--home` (for `on` and `off`, required together) are in [core-service.md](core-service.md).
 
 `--brew-input`, `--servers-input`, `--sessions-root`, `--system-root`, `--tailscale`, and feed inputs replace their source whole and count as a full check. Use them only with a dedicated `--store`; an empty stand-in against a real store retracts real facts as gone.
 

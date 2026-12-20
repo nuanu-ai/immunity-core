@@ -178,6 +178,8 @@ impl Dir {
             .command(
                 &[
                     "run",
+                    "--dscl",
+                    common::DSCL,
                     "--machine-name",
                     "mac",
                     "--tailscale",
@@ -1783,13 +1785,7 @@ fn only_the_collector_s_own_files_are_read_and_the_others_are_counted() {
     for name in [marker, "exec-2026100400.jsonl", "notes.txt"] {
         dir.append(name, &dd(2));
     }
-    for side in [
-        "eslogger.err",
-        "eslogger.err.trim",
-        "scripts.err.trim",
-        "removed",
-        "removed.new",
-    ] {
+    for side in ["eslogger.err", "removed", "removed.new"] {
         dir.append(side, "");
     }
     // tidy.sh's lock, a folder, is the collector's own too.
@@ -1990,6 +1986,7 @@ fn what_the_collector_printed_is_given_and_kept_with_its_secrets_cut() {
     dir.run();
     dir.append(H00, &git(1));
     dir.touch(H00, SystemTime::now() - Duration::from_secs(3600));
+    dir.forget_awake();
     let pw = format!("Sd{}", invented(4, 14));
     std::fs::write(
         dir.log().join("eslogger.err"),
@@ -2018,6 +2015,7 @@ fn a_mark_the_collector_printed_is_text_and_never_hides_the_secret_beside_it() {
     dir.run();
     dir.append(H00, &git(1));
     dir.touch(H00, SystemTime::now() - Duration::from_secs(3600));
+    dir.forget_awake();
     let pw = format!("Sd{}", invented(4, 14));
     std::fs::write(
         dir.log().join("eslogger.err"),

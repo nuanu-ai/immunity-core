@@ -184,59 +184,35 @@ fn valid_tidy_args(args: &[String]) -> bool {
         && bytes_of(&args[3]).is_some_and(|n| n <= CAP_CEILING)
 }
 
-/// Only a nonempty log can establish that the collector wrote something. Discard timestamps
-/// beyond the allowance for a clock change, both for health and for the time we report.
-pub(super) fn last_write(
-    files: impl Iterator<Item = (u64, (i64, i64))>,
-    now: i64,
-) -> Option<(i64, i64)> {
+/// Empty files and times beyond the clock allowance give no evidence of a write.
+/// Use the same time for the assessment and for the timestamp reported to callers.
+pub(super) fn last_write(files: impl Iterator<Item = (u64, i64)>, now: i64) -> Option<i64> {
     files
-        .filter(|(len, time)| *len > 0 && crate::store::age(time.0, now).is_some())
+        .filter(|(len, time)| *len > 0 && crate::store::age(*time, now).is_some())
         .map(|(_, time)| time)
         .max()
 }
 
-/// A trim writes a new file. Use the last diagnostic's time only while this is
-/// exactly that copy. Missing or damaged notes leave the newer file time in force.
-fn trimmed_at(path: &Path, meta: &std::fs::Metadata) -> Option<(i64, i64)> {
-    if meta.len() != 16_384 {
-        return None;
-    }
-    let note = crate::open::read(
-        &path.with_extension("err.trim"),
-        crate::open::Reach::Own,
-        96,
-    )
-    .ok()?;
-    let prefix = format!("{} {}.{:09} ", meta.ino(), meta.mtime(), meta.mtime_nsec());
-    let stamp = std::str::from_utf8(&note)
-        .ok()?
-        .strip_prefix(&prefix)?
-        .strip_suffix('\n')?;
-    let (secs, nanos) = stamp.split_once('.')?;
-    if nanos.len() != 9 || !stamp.bytes().all(|b| b == b'.' || b.is_ascii_digit()) {
-        return None;
-    }
-    Some((secs.parse().ok()?, nanos.parse().ok()?))
-}
-
-/// The state the root side's own evidence gives: refused or failing when `eslogger` or the
-/// scripts printed something after the log was last written to, silent when the Mac has been
-/// awake for more than `silent_after`, the limit in force (`tidy_job`), with nothing
-/// written since the last write or, before any, the install (`quiet_awake`), else running. The
+/// The state the root side's own evidence gives. Stopped is shown by the log alone: the Mac has
+/// been awake for more than `silent_after`, the limit in force (`tidy_job`), with nothing written
+/// since the last write or, before any, the install (`quiet_awake`). A collector so stopped is
+/// failing when `eslogger` or the scripts printed something after the last write, with the line
+/// as the reason, and silent when they did not. A line printed is no sign by itself that the
+/// recording stopped, since the scripts also note what they went on from, so before the limit
+/// it leaves the collector running; except that a collector that has written nothing yet and
+/// printed something is failing at once, and one `eslogger` says it may not run is refused at
+/// once, which that line means. The
 /// count of awake time does not depend on the limit, so a limit that changed since the reading
 /// before, as when a collector is updated, is applied to the whole count. With it, what the next
 /// reading counts from, when the clocks can be read and the time has an age.
-/// Compare diagnostics at file system precision. The store counts awake time in seconds.
 pub(super) fn judge(
     dir: &Path,
     installed_at: i64,
-    last: Option<(i64, i64)>,
+    written: Option<i64>,
     now: i64,
     awake: &Awake,
     silent_after: i64,
 ) -> (&'static str, Option<(&'static str, String)>, Option<Before>) {
-    let written = last.map(|t| t.0);
     let quiet = quiet_awake(
         written.unwrap_or(installed_at),
         written,
@@ -256,19 +232,23 @@ pub(super) fn judge(
             written: latest,
             quiet,
         });
+    let stopped = quiet.is_none_or(|q| q > silent_after);
     for (by, name) in [("eslogger", ESLOGGER_SAID), ("scripts", SCRIPTS_SAID)] {
         let path = dir.join(name);
         let Ok(meta) = std::fs::metadata(&path) else {
             continue;
         };
-        if meta.len() == 0
-            || last.is_some_and(|w| {
-                trimmed_at(&path, &meta).unwrap_or((meta.mtime(), meta.mtime_nsec())) <= w
-            })
-        {
+        if meta.len() == 0 || written.is_some_and(|w| meta.mtime() <= w) {
             continue;
         }
         let tail = tail(&path).unwrap_or_default();
+        let state = if by == "eslogger" && tail.contains(NOT_PERMITTED) {
+            REFUSED
+        } else if stopped || written.is_none() {
+            FAILING
+        } else {
+            continue;
+        };
         let last = tail
             .lines()
             .rev()
@@ -276,14 +256,9 @@ pub(super) fn judge(
             .unwrap_or_default()
             .trim()
             .to_string();
-        let state = if by == "eslogger" && tail.contains(NOT_PERMITTED) {
-            REFUSED
-        } else {
-            FAILING
-        };
         return (state, Some((by, last)), kept);
     }
-    match quiet.is_none_or(|q| q > silent_after) {
+    match stopped {
         true => (SILENT, None, kept),
         false => (RUNNING, None, kept),
     }
@@ -538,16 +513,23 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
     let Some(installed_at) = opened.installed_at else {
         return Ok(Source::Paused { waiting });
     };
-    let last = last_write(opened.files.iter().map(|f| (f.len, f.mtime)), now);
+    let written = last_write(opened.files.iter().map(|f| (f.len, f.mtime.0)), now);
     let awake = Awake::read(conn)?;
-    let (state, said, _) = judge(&opened.dir, installed_at, last, now, &awake, silent_after);
+    let (state, said, _) = judge(
+        &opened.dir,
+        installed_at,
+        written,
+        now,
+        &awake,
+        silent_after,
+    );
     let collects = opened.collects.create_rename().is_ok();
     let kinds = opened.collects.0;
     Ok(Source::Read(Box::new(Looked {
         state,
         silent_after,
         said: said.map(|(by, text)| (by, crate::secrets::Text::source(&text))),
-        written: last.map(|t| t.0),
+        written,
         collects,
         kinds,
         waiting,

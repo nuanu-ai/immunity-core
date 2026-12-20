@@ -50,6 +50,9 @@ fn about(what: &str) -> &'static str {
         "app code kept outside the app" => {
             "Code that applications not made by Apple keep in your Library folder, outside the application itself."
         }
+        covered::ACCOUNTS => {
+            "The accounts of this Mac, which of them are hidden from the login window, who is in the administrators' group, whether root can sign in, and whether the guest account is on."
+        }
         covered::DEPENDENCIES => {
             "Packages your projects list in their crates.io, npm and PyPI lockfiles. Each check compares those it can read with the known vulnerabilities and malicious packages of those ecosystems."
         }
@@ -329,6 +332,24 @@ fn kinds(out: &mut String, s: &Mac, r: &v1::Status, now: i64) -> Out {
                 let readings = s.readings(integrity::READER, &[kind.to_string()]);
                 let gap = s.gap(whole, &readings, &[], now);
                 installed(out, s, kind, (gap.as_deref(), count_of(what)))?;
+            }
+            Count::Accounts => {
+                // A count only from a whole reading of the latest check (`covered::this_mac`),
+                // said in the present only while that check is fresh; else the count is left out
+                // and the gap says why, as the lists of the other kinds do.
+                let count = mac.watched.iter().find(|w| w.what == what);
+                let whole = count.is_some() && super::read::accounts_fresh(r);
+                let readings = s.readings(crate::accounts::READER, &[covered::ACCOUNTS.into()]);
+                if let Some(c) = count.filter(|_| whole) {
+                    writeln!(
+                        out,
+                        "<p>This Mac has {}.</p>",
+                        counted(c.count as i64, "account", "accounts")
+                    )?;
+                }
+                if let Some(said) = s.gap(whole, &readings, &[], now) {
+                    coverage_of_list(out, Some(&said), false, "");
+                }
             }
             Count::Dependencies => {
                 let n = (mac.watched.iter())

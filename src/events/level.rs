@@ -923,8 +923,8 @@ fn state_words(l: &Level) -> Said {
                 .to_string(),
         ),
         FAILING => not_seen(
-            "reported an error",
-            "The collector reported an error after its last event. Recording is unconfirmed.".to_string(),
+            "stopped by an error",
+            "The collector reported an error, so events are not seen.".to_string(),
         ),
         SILENT => not_seen(
             "silent",
