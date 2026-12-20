@@ -2106,7 +2106,7 @@ pub enum UnevaluatedReason {
     /// Sigma. It correlates several events in a sequence.
     #[serde(rename = "sequence")]
     Sequence = 7,
-    /// It is written in a query language other than EQL, the one translated.
+    /// It is written in a query language, or is a rule of a type, that is not translated.
     #[serde(rename = "not_eql")]
     NotEql = 8,
     /// A part it cannot do without holds a backslash in a wildcard pattern, whose meaning in

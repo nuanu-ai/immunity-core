@@ -498,7 +498,7 @@ enum UnevaluatedReason {
   // The four below are a translation's reasons for not taking a rule of a set translated into
   // Sigma. It correlates several events in a sequence.
   UNEVALUATED_REASON_SEQUENCE = 7;
-  // It is written in a query language other than EQL, the one translated.
+  // It is written in a query language, or is a rule of a type, that is not translated.
   UNEVALUATED_REASON_NOT_EQL = 8;
   // A part it cannot do without holds a backslash in a wildcard pattern, whose meaning in
   // Elasticsearch is not documented.
