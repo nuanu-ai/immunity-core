@@ -629,7 +629,7 @@ fn covered(
         FAILING => (
             "none",
             Some(
-                "the event level printed an error after its last line, so no event is recorded"
+                "the collector reported an error after its last event, so recording is unconfirmed"
                     .into(),
             ),
             Some(Cause::NotGiven),

@@ -159,6 +159,9 @@ for line; do
     size=${line%% *}
     f=${line#* }
     if [ "$size" -gt 65536 ]; then
-        /usr/bin/tail -c 16384 "$f" >"$f.new" && /bin/mv -f "$f.new" "$f"
+        # A trim must not make an old diagnostic newer than the last event.
+        /usr/bin/tail -c 16384 "$f" >"$f.new" &&
+            /usr/bin/touch -r "$f" "$f.new" &&
+            /bin/mv -f "$f.new" "$f"
     fi
 done

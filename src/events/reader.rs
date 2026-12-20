@@ -2,7 +2,7 @@
 //! it is written in.
 
 use super::arrivals::{Arrivals, Lacked};
-use super::collector::{Awake, TidyJob, judge, put_awake, tidy_job};
+use super::collector::{Awake, TidyJob, judge, last_write, put_awake, tidy_job};
 use super::counts::{
     FileTally, Parents, Tally, conclude_level, give_gone, left, put_arrivals, put_cap, put_counts,
     put_failed, put_files, put_level, state,
@@ -186,7 +186,9 @@ pub struct Reader {
     /// file events, and when each log file was last written to, as the latest look found them.
     installed_at: Option<i64>,
     collects: FileCollects,
-    times: BTreeMap<String, i64>,
+    /// Latest modification times in listing order. Keep the original times in `listed` for
+    /// deciding which files can share a line across a rotation.
+    times: Vec<(i64, i64)>,
     /// The cleanup job's cap of the log and the limit in force (`tidy_job`), read before the store
     /// is taken: at each look of the evaluator (`relist`), and by a full check before its run lock
     /// (`read`).
@@ -251,7 +253,7 @@ impl Reader {
             found: Found::NotLooked,
             installed_at: None,
             collects: FileCollects::default(),
-            times: BTreeMap::new(),
+            times: Vec::new(),
             tidy: TidyJob::default(),
             writing: None,
             more: false,
@@ -382,7 +384,7 @@ impl Reader {
         } = opened;
         self.installed_at = installed_at;
         self.collects = collects;
-        self.times = files.iter().map(|f| (f.name.clone(), f.mtime.0)).collect();
+        self.times = files.iter().map(|f| f.mtime).collect();
         let left = &self.left;
         let place = |f: &LogFile| left.files.get(&f.name).map(|p| (p.inode, p.offset));
         let told = self.writing.as_ref().map(|(k, _)| *k);
@@ -569,14 +571,14 @@ impl Reader {
         };
         let next = next_of(listed, k).map(|g| (g, left.files.get(&g.name)));
         let read = read_file(&listed[k], left.files.get(name), next, over, &mut into)?;
-        self.times.insert(name.to_string(), read.mtime);
+        self.times[k] = read.mtime;
         self.left.files.insert(
             name.to_string(),
             FileAt::of(read.inode, &read.head, read.to, read.ended),
         );
         self.listed[k].len = listed_len(read.len, read.to, read.more);
         if let Some(n) = read.next {
-            self.times.insert(n.name.clone(), n.mtime);
+            self.times[k + 1] = n.mtime;
             self.left
                 .files
                 .insert(n.name, FileAt::of(n.inode, &n.head, n.to, n.ended));
@@ -634,7 +636,6 @@ impl Reader {
             WriteMode::Finish(_) => true,
         };
         let awake = Awake::read(tx)?;
-        let times: Vec<i64> = self.times.values().copied().collect();
         let dir = self.root.join(LOG);
         let mut out = Outcome {
             caught_up: self.caught_up(),
@@ -692,15 +693,22 @@ impl Reader {
                 };
                 let (state, written, said, kept) = match self.installed_at {
                     Some(installed_at) => {
+                        let last = last_write(
+                            self.listed
+                                .iter()
+                                .map(|f| f.len)
+                                .zip(self.times.iter().copied()),
+                            now,
+                        );
                         let (state, said, kept) = judge(
                             &dir,
                             installed_at,
-                            &times,
+                            last,
                             now,
                             &awake,
                             self.tidy.silent_after,
                         );
-                        (state, times.iter().copied().max(), said, kept)
+                        (state, last.map(|t| t.0), said, kept)
                     }
                     // Paused with `uninstall --keep-log`: the kept log is read, nothing records.
                     None => (PAUSED, None, None, None),

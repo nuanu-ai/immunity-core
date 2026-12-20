@@ -797,21 +797,17 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
             now,
         )?),
     };
-    // A collector that is installed and records nothing (refused, failing or silent), or that
-    // runs and lost part of what it was to record (a gap in its numbering, a restart it cannot
-    // account for, lines it could not read, log files the cap or the tidy job deleted before
-    // they were read), leaves a place of this Mac read in part, as a reading that failed does:
-    // never the calm of a Mac watched whole. A loss holds it until a full check that read this
-    // Mac after the loss was read has finished, which read again what the unseen moment could
-    // have left; the day's caveats and `rules.judged` still say the loss. Such coverage names
-    // the cause `not_given`, which the test of a failed reading does not count, so it is said
-    // here. A log file the cap deleted after it was read is no loss. Not installed is a limit
-    // the person can lift, and `not_covered` says it.
+    // A collector that cannot be read, records nothing, or lost events since the latest
+    // full check leaves this Mac watched in part. A later full check reads what the unseen
+    // moment could have left. The day's caveats and `rules.judged` still report the loss.
+    // Deleting a log file after it was read is no loss. An uninstalled or paused collector
+    // is a limit that `not_covered` reports.
     if this_mac.state == "watched"
         && (events_failed
             || full_check_failed
             || event_level.as_ref().is_some_and(|l| {
                 [
+                    crate::events::FAILED,
                     crate::events::REFUSED,
                     crate::events::FAILING,
                     crate::events::SILENT,
@@ -1686,7 +1682,7 @@ pub(crate) fn rules_now_of(
     let watching = level.filter(|l| l.state == crate::events::RUNNING);
     let files = watching.is_some_and(|l| l.files_watched());
     let starts_whole = watching.is_none_or(|l| l.last_day.whole());
-    let files_whole = !files || watching.is_none_or(|l| l.files_whole());
+    let files_whole = watching.is_none_or(crate::events::Level::files_whole);
     let (judged, note) = match watching {
         None => (
             v1::Judged::None,

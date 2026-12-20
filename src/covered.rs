@@ -740,12 +740,12 @@ pub const EVENTS_FAILING: Cause = Cause {
     who: YOU,
     class: store::Cause::Failed,
     scope: "this_mac",
-    kind: "event level stopped with an error",
+    kind: "event collector error",
     title: [
-        "Events are not seen: the event level stopped with an error.",
-        "Events are not seen: the event level stopped with an error.",
+        "The event collector reported an error.",
+        "The event collector reported an error.",
     ],
-    meaning: "The event level is installed, but it printed an error after the last event it wrote, so events are not being recorded. What it said is listed with it.",
+    meaning: "An error was logged after the last event. Recording is unconfirmed until the log advances. The message is listed here.",
     meaning_none: None,
     advice: "Ask your agent to look at what it said. Running the event level's install command again may help.",
 };

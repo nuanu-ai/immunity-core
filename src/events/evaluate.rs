@@ -461,7 +461,7 @@ fn read_from(file: &std::fs::File, from: u64, into: &mut Into) -> Result<Upto, S
 /// its end continued there.
 pub(super) struct FileRead {
     pub(super) inode: u64,
-    pub(super) mtime: i64,
+    pub(super) mtime: (i64, i64),
     /// Its first bytes, at most `HEAD`, of those read.
     pub(super) head: Vec<u8>,
     /// Every byte before this was read.
@@ -482,7 +482,7 @@ pub(super) struct FileRead {
 pub(super) struct NextRead {
     pub(super) name: String,
     pub(super) inode: u64,
-    pub(super) mtime: i64,
+    pub(super) mtime: (i64, i64),
     pub(super) head: Vec<u8>,
     pub(super) to: u64,
     /// Its length as the join saw it through its handle.
@@ -619,7 +619,7 @@ pub(super) fn read_file(
                     next_read = Some(NextRead {
                         name: g.name.clone(),
                         inode: next_meta.ino(),
-                        mtime: next_meta.mtime(),
+                        mtime: (next_meta.mtime(), next_meta.mtime_nsec()),
                         head: next_head,
                         to: tail,
                         len: next_meta.len(),
@@ -644,7 +644,7 @@ pub(super) fn read_file(
     head.truncate(to.min(HEAD as u64) as usize);
     Ok(FileRead {
         inode: meta.ino(),
-        mtime: meta.mtime(),
+        mtime: (meta.mtime(), meta.mtime_nsec()),
         head,
         to,
         len: meta.len(),

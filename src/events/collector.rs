@@ -184,6 +184,18 @@ fn valid_tidy_args(args: &[String]) -> bool {
         && bytes_of(&args[3]).is_some_and(|n| n <= CAP_CEILING)
 }
 
+/// Only a nonempty log can establish that the collector wrote something. Discard timestamps
+/// beyond the allowance for a clock change, both for health and for the time we report.
+pub(super) fn last_write(
+    files: impl Iterator<Item = (u64, (i64, i64))>,
+    now: i64,
+) -> Option<(i64, i64)> {
+    files
+        .filter(|(len, time)| *len > 0 && crate::store::age(time.0, now).is_some())
+        .map(|(_, time)| time)
+        .max()
+}
+
 /// The state the root side's own evidence gives: refused or failing when `eslogger` or the
 /// scripts printed something after the log was last written to, silent when the Mac has been
 /// awake for more than `silent_after`, the limit in force (`tidy_job`), with nothing
@@ -191,23 +203,16 @@ fn valid_tidy_args(args: &[String]) -> bool {
 /// count of awake time does not depend on the limit, so a limit that changed since the reading
 /// before, as when a collector is updated, is applied to the whole count. With it, what the next
 /// reading counts from, when the clocks can be read and the time has an age.
-/// `times` is when each log file was last written to. A time ahead of `now` by more than
-/// the clock's allowance (`store::age`) is no sign of life: a file's time can be set ahead, and
-/// a clock set back leaves the times written before ahead of it. A time ahead by less is the
-/// collector writing while this reading went on, since `now` is when the reading began.
+/// Compare diagnostics at file system precision. The store counts awake time in seconds.
 pub(super) fn judge(
     dir: &Path,
     installed_at: i64,
-    times: &[i64],
+    last: Option<(i64, i64)>,
     now: i64,
     awake: &Awake,
     silent_after: i64,
 ) -> (&'static str, Option<(&'static str, String)>, Option<Before>) {
-    let written = times
-        .iter()
-        .copied()
-        .filter(|w| crate::store::age(*w, now).is_some())
-        .max();
+    let written = last.map(|t| t.0);
     let quiet = quiet_awake(
         written.unwrap_or(installed_at),
         written,
@@ -232,7 +237,7 @@ pub(super) fn judge(
         let Ok(meta) = std::fs::metadata(&path) else {
             continue;
         };
-        if meta.len() == 0 || written.is_some_and(|w| meta.mtime() <= w) {
+        if meta.len() == 0 || last.is_some_and(|w| (meta.mtime(), meta.mtime_nsec()) <= w) {
             continue;
         }
         let tail = tail(&path).unwrap_or_default();
@@ -461,7 +466,7 @@ pub struct Looked {
     pub collects: bool,
     /// Whether the collector's record as it is now establishes that each kind in `FILE_KINDS`
     /// is collected, and why not when it does not.
-    pub kinds: [Result<(), String>; FILE_KINDS.len()],
+    pub(crate) kinds: [Result<(), crate::event_log::files::NotCollected>; FILE_KINDS.len()],
     /// Whether a whole line waits past where the store says its file was read: a file the store
     /// holds no place for, or holds one for another generation of, from its start.
     pub waiting: bool,
@@ -505,16 +510,16 @@ pub fn source_now(conn: &Connection, root: &Path, now: i64) -> rusqlite::Result<
     let Some(installed_at) = opened.installed_at else {
         return Ok(Source::Paused { waiting });
     };
-    let times: Vec<i64> = opened.files.iter().map(|f| f.mtime.0).collect();
+    let last = last_write(opened.files.iter().map(|f| (f.len, f.mtime)), now);
     let awake = Awake::read(conn)?;
-    let (state, said, _) = judge(&opened.dir, installed_at, &times, now, &awake, silent_after);
+    let (state, said, _) = judge(&opened.dir, installed_at, last, now, &awake, silent_after);
     let collects = opened.collects.create_rename().is_ok();
-    let kinds = opened.collects.0.map(|r| r.map_err(|n| n.reason()));
+    let kinds = opened.collects.0;
     Ok(Source::Read(Box::new(Looked {
         state,
         silent_after,
         said: said.map(|(by, text)| (by, crate::secrets::Text::source(&text))),
-        written: times.iter().copied().max(),
+        written: last.map(|t| t.0),
         collects,
         kinds,
         waiting,

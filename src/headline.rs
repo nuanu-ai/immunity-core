@@ -462,10 +462,10 @@ fn event_conditions<'a>(
 }
 
 /// Whether any worded loss span holds a loss of the last day before the latest check
-/// (`last_day > since_check`), checking file events only while collected.
+/// (`last_day > since_check`), including losses before a change in collection.
 fn event_loss_before_check(l: &v1::EventLevel) -> bool {
     let before = |s: &Option<v1::Span>| s.as_ref().is_some_and(|s| s.last_day > s.since_check);
-    let file_events = l.file_events.as_ref().filter(|f| f.collected);
+    let file_events = l.file_events.as_ref();
     before(&l.lost)
         || before(&l.unknown_losses)
         || before(&l.unreadable_lines)
@@ -478,7 +478,7 @@ fn event_loss_before_check(l: &v1::EventLevel) -> bool {
 /// Each non-zero loss since the latest full check, in the terminal's present wording.
 fn event_losses(l: &v1::EventLevel) -> Vec<String> {
     let since = |s: &Option<v1::Span>| s.as_ref().map_or(0, |s| s.since_check);
-    let file_events = l.file_events.as_ref().filter(|f| f.collected);
+    let file_events = l.file_events.as_ref();
     let unreadable = l.unreadable_lines.unwrap_or_default();
     let counted = |n: u64, one: &str, many: &str| {
         format!(
@@ -1924,8 +1924,8 @@ pub(crate) mod tests {
 
     /// Events lost since the latest check pass with `check_now` only when no worded loss span of
     /// the last day lies before the latest check (`last_day <= since_check`), and stand with no
-    /// recovery when any does; file events are checked only while collected, and cap deletions
-    /// after reading do not count as losses.
+    /// recovery when any does, even after a change in collection. Cap deletions after
+    /// reading do not count as losses.
     #[test]
     fn events_lost_since_check_passes_when_no_loss_lies_before_check_and_stands_when_one_does() {
         fn span(since_check: u64, last_day: u64) -> Option<v1::Span> {
@@ -1938,13 +1938,7 @@ pub(crate) mod tests {
         let l = base.event_level.as_mut().unwrap();
         l.lost = span(2, 2);
         l.files_removed_by_cap = span(0, 5);
-        l.file_events = Some(v1::FileEvents {
-            collected: false,
-            lost: span(0, 4),
-            unreadable_events: span(0, 4),
-            unknown_losses: span(0, 4),
-            ..Default::default()
-        });
+        l.file_events = Some(v1::FileEvents::default());
         let passing = headed(base.clone());
         assert_eq!(passing.headline, Headline::CatchingUp as i32);
         assert_eq!(passing.conditions[0].course, Course::Passing as i32);
@@ -1973,14 +1967,16 @@ pub(crate) mod tests {
             |f| f.unreadable_events = span(0, 1),
             |f| f.unknown_losses = span(0, 1),
         ] {
-            let mut f = v1::FileEvents {
-                collected: true,
-                ..Default::default()
-            };
-            set(&mut f);
-            let mut l = base.event_level.clone().unwrap();
-            l.file_events = Some(f);
-            cases.push(l);
+            for collected in [false, true] {
+                let mut f = v1::FileEvents {
+                    collected,
+                    ..Default::default()
+                };
+                set(&mut f);
+                let mut l = base.event_level.clone().unwrap();
+                l.file_events = Some(f);
+                cases.push(l);
+            }
         }
         for (i, l) in cases.into_iter().enumerate() {
             let mut s = base.clone();
