@@ -203,9 +203,10 @@ fn every_sigmahq_sample_answers_alike_with_its_parent_found_at_its_fork_or_by_it
 
 #[test]
 fn with_nothing_unknown_three_values_are_the_plain_evaluator() {
-    // A start whose parent is known whole, program and arguments, is asked once per rule, as
-    // before: the matches are exactly the evaluator's, and nothing is not judged but a rule that
-    // reads the effective parent, for every rule shipped or invented and every sample.
+    // A start whose parent is known whole, program and arguments, and whose signer is known, is
+    // asked once per rule, as before: the matches are exactly the evaluator's, and nothing is not
+    // judged but a rule that reads the effective parent, for every rule shipped or invented and
+    // every sample.
     let sets = invented_rules();
     let shipped = Rules::shipped();
     let mut checked = 0;
@@ -213,15 +214,20 @@ fn with_nothing_unknown_three_values_are_the_plain_evaluator() {
         let Some(program) = s.parent_executable.clone() else {
             continue;
         };
-        for args in [
-            texts(&["sh", "-c", "x"]),
-            texts(&["InstallerTool", "--login"]),
+        for (args, signer) in [
+            (texts(&["sh", "-c", "x"]), APPLE),
+            (texts(&["InstallerTool", "--login"]), NOT_SIGNED),
         ] {
             let known = with_parent(&s, Found::OwnStart, Some(&program), Some(args));
             // The responsible process is known too: the sample's own stand-in, or an app's.
             let responsible = (s.responsible_program.as_deref())
                 .unwrap_or("/Applications/Example.app/Contents/MacOS/Example");
-            let known = with_responsible(&known, Some(responsible));
+            let mut known = with_responsible(&known, Some(responsible));
+            // And the signer: the sample's own where it is known, else one signed by Apple or none.
+            let own = known.signature();
+            if own.exists.is_none() || own.trusted.is_none() {
+                known = with_signer(&known, signer);
+            }
             assert_eq!(of(&known).sure, 0);
             for rules in std::iter::once(shipped).chain(&sets) {
                 let j = rules.judge(&known);
@@ -699,7 +705,7 @@ fn every_shipped_rule_that_reads_the_parent_s_arguments_is_marked_so_and_no_othe
     }
     assert_eq!(
         read,
-        BTreeMap::from([("elastic", 12), ("elastic-behaviour", 6)])
+        BTreeMap::from([("elastic", 12), ("elastic-behaviour", 7)])
     );
     assert_eq!(
         marked(&touch_rule()).into_values().collect::<Vec<_>>(),
@@ -748,35 +754,29 @@ fn every_shipped_rule_that_reads_the_effective_parent_is_marked_so_and_no_other(
     }
     assert_eq!(
         read,
-        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 19)])
+        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 20)])
     );
 }
 
 #[test]
 fn not_judged_cause_is_parent_when_a_parent_field_the_rule_reads_is_unknown_and_effective_parent_otherwise()
  {
-    assert_eq!(why(EFFECTIVE_PARENT, 0), Why::EffectiveParentNotKnown);
+    assert_eq!(why(EFFECTIVE_PARENT, 0), Why::EffectiveParent);
     assert_eq!(
         why(EFFECTIVE_PARENT, EFFECTIVE_PARENT),
-        Why::EffectiveParentNotKnown
+        Why::EffectiveParent
     );
-    assert_eq!(
-        why(EFFECTIVE_PARENT, PROGRAM | ARGS),
-        Why::EffectiveParentNotKnown
-    );
-    assert_eq!(why(ARGS, ARGS), Why::ParentNotKnown);
-    assert_eq!(why(PROGRAM, PROGRAM), Why::ParentNotKnown);
-    assert_eq!(
-        why(PROGRAM | EFFECTIVE_PARENT, PROGRAM),
-        Why::ParentNotKnown
-    );
-    assert_eq!(why(ARGS | EFFECTIVE_PARENT, ARGS), Why::ParentNotKnown);
+    assert_eq!(why(EFFECTIVE_PARENT, PROGRAM | ARGS), Why::EffectiveParent);
+    assert_eq!(why(ARGS, ARGS), Why::Parent);
+    assert_eq!(why(PROGRAM, PROGRAM), Why::Parent);
+    assert_eq!(why(PROGRAM | EFFECTIVE_PARENT, PROGRAM), Why::Parent);
+    assert_eq!(why(ARGS | EFFECTIVE_PARENT, ARGS), Why::Parent);
     assert_eq!(
         why(PROGRAM | ARGS | EFFECTIVE_PARENT, EFFECTIVE_PARENT),
-        Why::EffectiveParentNotKnown
+        Why::EffectiveParent
     );
     // A rule that does not read the effective parent never gets `effective_parent_not_known`.
-    assert_eq!(why(0, 0), Why::ParentNotKnown);
+    assert_eq!(why(0, 0), Why::Parent);
 }
 
 #[test]
@@ -860,7 +860,7 @@ fn every_shipped_rule_that_reads_the_effective_parent_reads_it_only_to_exclude()
     }
     assert_eq!(
         read,
-        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 19)])
+        BTreeMap::from([("elastic", 4), ("elastic-behaviour", 20)])
     );
 }
 
@@ -1085,4 +1085,165 @@ fn a_rule_reading_effective_parent_requires_identity_and_wants_parent_args_when_
     old.kept = 0;
     let j = rules.judge(&old);
     assert!(j.matched.is_empty() && j.not_judged.is_empty());
+}
+
+/// The signers a process can have, as the kernel and Endpoint Security give them: its team id,
+/// whether it is a platform binary, and its code-signing flags (`kern/cs_blobs.h`).
+const NOT_SIGNED: (Option<&str>, bool, i64) = (None, false, 0x300);
+const AD_HOC: (Option<&str>, bool, i64) = (None, false, 0x2000_0303);
+const APPLE: (Option<&str>, bool, i64) = (None, true, 0x2400_0301);
+const TEAM: (Option<&str>, bool, i64) = (Some("EXAMPLE123"), false, 0x2000_0301);
+
+/// A start of `/Users/example/bin/tool` whose program has the signer `signer`.
+fn signed_start(signer: (Option<&str>, bool, i64)) -> ProcessStart {
+    with_signer(
+        &start("/Users/example/bin/tool", &["tool"], "/bin/zsh"),
+        signer,
+    )
+}
+
+/// `s` whose program has the signer `signer`; a program with no signature has no signing id.
+fn with_signer(s: &ProcessStart, signer: (Option<&str>, bool, i64)) -> ProcessStart {
+    let mut s = s.clone();
+    s.team_id = signer.0.map(Into::into);
+    s.platform_binary = Some(signer.1);
+    s.who.codesigning_flags = Some(signer.2);
+    if signer == NOT_SIGNED {
+        s.signing_id = None;
+    }
+    s
+}
+
+/// A file created by `/Users/example/bin/tool` signed as `signing_id` with the signer `signer`,
+/// as a collector that keeps who acted and its signer writes it.
+fn signed_file(signing_id: &str, signer: (Option<&str>, bool, i64)) -> FileEvent {
+    FileEvent {
+        timestamp: "2026-10-04T00:00:03.000003Z".into(),
+        action: "create",
+        path: "/Users/example/Library/LaunchAgents/com.example.tool.plist".into(),
+        executable: "/Users/example/bin/tool".into(),
+        // A process with no signature has no signing id.
+        signing_id: (signer != NOT_SIGNED).then(|| signing_id.into()),
+        team_id: signer.0.map(Into::into),
+        platform_binary: Some(signer.1),
+        codesigning_flags: Some(signer.2),
+        kept: crate::events::ALL_KEPT,
+        ..FileEvent::default()
+    }
+}
+
+/// An invented rule of Elastic's set about `category`.
+fn elastic_about(category: &str, detection: &str) -> Rules {
+    Rules::load_as(
+        &ELASTIC,
+        &[("invented.yml", translated(detection, category, ""))],
+    )
+}
+
+/// What the one rule of `rules` answers of `subject`, and why where it does not judge it.
+fn answered<'e>(rules: &Rules, subject: impl Into<Subject<'e>>) -> (Answer, Option<Why>) {
+    let subject = subject.into();
+    let j = rules.judge(subject);
+    let answer = answer_of(&j, name(&rules.rules[0]));
+    let sure = match subject {
+        Subject::Start(s) => of(s).sure,
+        Subject::File(f) => of_file(f).sure,
+    };
+    let why = (answer == Answer::NotJudged).then(|| why(rules.rules[0].reads(), sure));
+    (answer, why)
+}
+
+#[test]
+fn an_unsigned_or_untrusted_process_is_judged_and_a_team_s_signature_is_not_judged_for_its_signer()
+{
+    // `trusted == false or exists == false`, Elastic's "unsigned or untrusted": a match for code
+    // not signed and for code signed ad hoc, no match for Apple's own, and not judged for a team's
+    // signature, whose chain the log does not give, never no match. On a program start and on the
+    // process that wrote a file alike.
+    let detection = "  s1: {\"process.code_signature.trusted\": [false]}\n  \
+                     s2: {\"process.code_signature.exists\": [false]}\n  \
+                     condition: \"s1 or s2\"\n";
+    let starts = elastic_about(CATEGORY, detection);
+    let files = elastic_about(crate::sigma::FILE_CATEGORY, detection);
+    assert_eq!(starts.rules[0].reads(), SIGNER);
+    let not_judged = (Answer::NotJudged, Some(Why::Signer));
+    for (signer, expected) in [
+        (NOT_SIGNED, (Answer::Match, None)),
+        (AD_HOC, (Answer::Match, None)),
+        (APPLE, (Answer::No, None)),
+        (TEAM, not_judged),
+    ] {
+        assert_eq!(
+            answered(&starts, &signed_start(signer)),
+            expected,
+            "{signer:?}"
+        );
+        assert_eq!(
+            answered(&files, &signed_file("com.example.tool", signer)),
+            expected,
+            "{signer:?}"
+        );
+    }
+}
+
+#[test]
+fn an_exclusion_by_a_signing_id_and_trust_is_settled_by_the_signing_id_where_it_differs() {
+    // `not (signing_id == X and trusted == true)`: the exclusion is false for any other signing
+    // id whatever `trusted` is, so a team's writer signed otherwise is judged and fires; signed as
+    // X it is not judged; Apple's own signed as X is excluded. `true` written as text reads as the
+    // boolean does.
+    let rules = elastic_about(
+        crate::sigma::FILE_CATEGORY,
+        "  s1: {\"process.name|cased\": [\"tool\"]}\n  \
+         s2: {\"process.code_signature.signing_id|cased\": [\"com.example.updater\"], \"process.code_signature.trusted\": [\"true\"]}\n  \
+         condition: \"s1 and not s2\"\n",
+    );
+    assert_eq!(rules.rules[0].reads(), TRUSTED);
+    assert_eq!(
+        answered(&rules, &signed_file("com.example.tool", TEAM)),
+        (Answer::Match, None)
+    );
+    assert_eq!(
+        answered(&rules, &signed_file("com.example.updater", TEAM)),
+        (Answer::NotJudged, Some(Why::Signer))
+    );
+    assert_eq!(
+        answered(&rules, &signed_file("com.example.updater", APPLE)),
+        (Answer::No, None)
+    );
+}
+
+#[test]
+fn a_signer_without_flags_leaves_a_rule_that_reads_whether_it_is_signed_not_judged() {
+    // A line that keeps the signer and gives no flags: neither field is known, so a rule that
+    // reads only `exists` is not judged where it could match, and judged where the rest settles it.
+    let rules = elastic_about(
+        CATEGORY,
+        "  s1: {\"process.name|cased\": [\"tool\"]}\n  \
+         s2: {\"process.code_signature.exists\": [true]}\n  \
+         condition: \"s1 and not s2\"\n",
+    );
+    assert_eq!(rules.rules[0].reads(), SIGNED);
+    let mut s = signed_start(AD_HOC);
+    s.who.codesigning_flags = None;
+    assert_eq!(answered(&rules, &s), (Answer::NotJudged, Some(Why::Signer)));
+    s.executable = "/usr/bin/other".into();
+    assert_eq!(answered(&rules, &s), (Answer::No, None));
+    // A team's signature is known to exist, so the rule that reads only `exists` judges it.
+    assert_eq!(answered(&rules, &signed_start(TEAM)), (Answer::No, None));
+}
+
+#[test]
+fn not_judged_for_the_signer_is_told_unless_a_parent_field_the_rule_reads_is_not_known() {
+    assert_eq!(why(TRUSTED, TRUSTED | EFFECTIVE_PARENT), Why::Signer);
+    assert_eq!(
+        why(TRUSTED | EFFECTIVE_PARENT, TRUSTED | EFFECTIVE_PARENT),
+        Why::Signer
+    );
+    assert_eq!(why(SIGNED | ARGS, SIGNED | ARGS), Why::Parent);
+    // A signer the event knows is not why.
+    assert_eq!(
+        why(TRUSTED | EFFECTIVE_PARENT, EFFECTIVE_PARENT),
+        Why::EffectiveParent
+    );
 }

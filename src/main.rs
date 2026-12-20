@@ -1316,9 +1316,8 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
                 .map(|(meta, count)| (meta, n(count)))
                 .collect();
             hits.sort_by_key(|(meta, count)| order(meta, *count));
-            let mut undecided: Vec<(&'static sigma::Meta, u64)> =
-                not_judged.into_values().collect();
-            undecided.sort_by_key(|(meta, c)| order(meta, *c));
+            let mut undecided: Vec<_> = not_judged.into_values().collect();
+            undecided.sort_by_key(|(meta, c)| order(meta, c.rows()));
             let file_of = |meta: &sigma::Meta| {
                 sigma::Rules::shipped()
                     .by_name(&meta.name)
@@ -1341,13 +1340,14 @@ fn replay_cmd(root: &Path, form: answer::Form) -> ExitCode {
                     matches: *count,
                 })
                 .collect();
-            m.not_judged_total = Some(undecided.iter().map(|(_, c)| *c).sum());
+            m.not_judged_total = Some(undecided.iter().map(|(_, c)| c.rows()).sum());
             m.not_judged = undecided
                 .iter()
-                .map(|(meta, starts)| v1::ReplayNotJudged {
+                .map(|(meta, c)| v1::ReplayNotJudged {
                     rule: Some(sigma::rule(file_of(meta), meta)),
                     status: meta.status.as_str().to_string(),
-                    starts: *starts,
+                    starts: c.starts,
+                    file_events: c.file_events,
                 })
                 .collect();
         }
