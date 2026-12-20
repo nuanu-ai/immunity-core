@@ -1,7 +1,0 @@
-macOS 26.6.2 (25G83), a disposable guest, 20 December 2026
-
-es-root.out comes from sudo eslogger --list-events followed by echo "exit $?".
-The last line records the exit status.
-exec.jsonl, create.jsonl, rename.jsonl and deleteextattr.jsonl each hold one
-line from sudo eslogger exec create rename deleteextattr > events.jsonl.
-The guest account name admin is replaced with example.

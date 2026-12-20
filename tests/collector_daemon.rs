@@ -14,6 +14,7 @@ use std::fs::{self, Permissions};
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,10 +27,9 @@ const SENSOR: &str = r#"#!/usr/bin/perl
 use strict;
 use warnings;
 $SIG{TERM} = 'IGNORE';
-if ($ARGV[0] eq '--list-events' && !-e 'hold-list') {
+if ($ARGV[0] eq '--list-events') {
     open my $list, '<', 'list' or die $!;
     while (<$list>) {
-        last if /^exit 0$/;
         next if -e 'subset' && /^gatekeeper_user_override$/;
         print;
     }
@@ -83,16 +83,13 @@ impl Stand {
         fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
         fs::write(dir.join("sensor"), SENSOR).unwrap();
         fs::set_permissions(dir.join("sensor"), Permissions::from_mode(0o700)).unwrap();
-        fs::write(
-            dir.join("list"),
-            include_bytes!("answers/collector/es-root.out"),
-        )
-        .unwrap();
+        fs::copy(common::answer("eslogger/es-root.out"), dir.join("list")).unwrap();
         Self { dir, child: None }
     }
 
     fn start(&mut self, extra: &[&str]) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_immunity-collector"))
+            .process_group(0)
             .env_clear()
             .current_dir(&self.dir)
             .arg("--dir")
@@ -143,7 +140,8 @@ impl Stand {
         let starts = self.starts();
         let mut fields = starts.lines().nth(index).unwrap().split_whitespace();
         let pid = fields.next().unwrap();
-        assert_eq!(fields.next(), Some(pid));
+        let daemon = self.child.as_ref().unwrap().id().to_string();
+        assert_eq!(fields.next(), Some(daemon.as_str()));
         pid.to_owned()
     }
 
@@ -179,7 +177,8 @@ fn off_waits_for_the_child_survives_restart_and_on_respects_a_persons_pause() {
     assert!(gone(&first));
     stand.end("-TERM");
     stand.start(&[]);
-    assert_eq!(stand.switch(b"0"), "not_recording");
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(stand.starts().lines().count(), 1);
     assert_eq!(stand.switch(b"1"), "started");
     stand.pid(1);
     stand.end("-TERM");
@@ -198,16 +197,12 @@ fn off_waits_for_the_child_survives_restart_and_on_respects_a_persons_pause() {
 }
 
 #[test]
-fn termination_reaps_the_sensor_even_with_a_silent_pipe_and_an_idle_switch_client() {
-    for (signal, listing) in [("-TERM", false), ("-INT", false), ("-TERM", true)] {
+fn termination_reaps_the_sensor_even_with_a_silent_pipe() {
+    for signal in ["-TERM", "-INT"] {
         let mut stand = Stand::new();
-        if listing {
-            fs::write(stand.dir.join("hold-list"), []).unwrap();
-        }
         stand.start(&[]);
         let pid = stand.pid(0);
         assert!(!gone(&pid));
-        let _client = UnixStream::connect(stand.dir.join("switch/sock")).unwrap();
         stand.end(signal);
         assert!(gone(&pid));
     }
@@ -223,8 +218,8 @@ fn repeated_failed_starts_never_make_a_log() {
 }
 
 #[test]
-fn eof_bound_and_log_failure_stop_the_child_before_the_restart_delay() {
-    for cause in ["eof", "bound", "log"] {
+fn eof_bound_log_failure_and_the_switch_stop_the_child_before_the_restart_delay() {
+    for cause in ["eof", "bound", "log", "switch"] {
         let mut stand = Stand::new();
         fs::write(stand.dir.join("wait"), []).unwrap();
         fs::write(
@@ -248,13 +243,19 @@ fn eof_bound_and_log_failure_stop_the_child_before_the_restart_delay() {
             fs::set_permissions(&log, Permissions::from_mode(0o500)).unwrap();
         }
         let release = Instant::now();
-        fs::remove_file(stand.dir.join("wait")).unwrap();
-        until(|| gone(&pid));
-        if cause == "log" {
-            fs::set_permissions(&log, Permissions::from_mode(0o700)).unwrap();
-            assert!(stand.logs().is_empty());
+        if cause == "switch" {
+            assert_eq!(stand.switch(b"0"), "stopped");
+            assert_eq!(stand.switch(b"1"), "started");
+            assert!(gone(&pid));
         } else {
-            assert_eq!(sensor::runs_in_log(&log)[0].last, 7);
+            fs::remove_file(stand.dir.join("wait")).unwrap();
+            until(|| gone(&pid));
+            if cause == "log" {
+                fs::set_permissions(&log, Permissions::from_mode(0o700)).unwrap();
+                assert!(stand.logs().is_empty());
+            } else {
+                assert_eq!(sensor::runs_in_log(&log)[0].last, 7);
+            }
         }
         stand.pid(1);
         assert!(release.elapsed() >= Duration::from_millis(400), "{cause}");
@@ -330,19 +331,18 @@ fn each_run_keeps_sequence_gaps_and_discovers_the_kinds_again() {
 }
 
 #[test]
-fn a_slow_switch_client_cannot_delay_the_four_filtered_guest_events() {
+fn the_four_real_events_match_immunity_filter_in_files_only_the_owner_can_read() {
     let mut stand = Stand::new();
     let input = concat!(
-        include_str!("answers/collector/exec.jsonl"),
-        include_str!("answers/collector/create.jsonl"),
-        include_str!("answers/collector/rename.jsonl"),
-        include_str!("answers/collector/deleteextattr.jsonl"),
+        include_str!("answers/eslogger/exec.jsonl"),
+        include_str!("answers/eslogger/create.jsonl"),
+        include_str!("answers/eslogger/rename.jsonl"),
+        include_str!("answers/eslogger/deleteextattr.jsonl"),
     );
     fs::write(stand.dir.join("emit"), input).unwrap();
     fs::write(stand.dir.join("wait"), []).unwrap();
     stand.start(&[]);
     stand.pid(0);
-    let _client = UnixStream::connect(stand.dir.join("switch/sock")).unwrap();
     assert!(stand.logs().is_empty());
     fs::remove_file(stand.dir.join("wait")).unwrap();
     until(|| {
@@ -373,4 +373,17 @@ fn a_slow_switch_client_cannot_delay_the_four_filtered_guest_events() {
         first["event"]["exec"]["target"]["executable"]["path"],
         "/usr/bin/true"
     );
+}
+
+#[test]
+fn off_stops_and_reports_a_failure_to_read_or_save_the_recording_state() {
+    for blocked in ["recording", "recording.new"] {
+        let mut stand = Stand::new();
+        stand.start(&[]);
+        let pid = stand.pid(0);
+        fs::create_dir(stand.dir.join(blocked)).unwrap();
+        assert_eq!(stand.switch(b"0"), "stopped");
+        assert!(gone(&pid));
+        assert!(stand.dir.join("log/scripts.err").metadata().unwrap().len() > 0);
+    }
 }

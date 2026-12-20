@@ -8,7 +8,7 @@
 mod filter;
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, IntoRawFd};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -127,33 +127,32 @@ fn replace(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
 struct Control {
     enabled: bool,
     ending: bool,
-    group: Option<libc::pid_t>,
+    pid: Option<libc::pid_t>,
 }
 
 static CONTROL: Mutex<Control> = Mutex::new(Control {
     enabled: false,
     ending: false,
-    group: None,
+    pid: None,
 });
 static CHANGED: Condvar = Condvar::new();
 
 #[allow(unsafe_code)]
-fn stop_group(group: libc::pid_t) {
-    // SAFETY: the positive id belongs to our own unreaped child, started as
-    // group leader. The caller holds CONTROL until the signal has been sent.
+fn stop_sensor(pid: libc::pid_t) {
+    // SAFETY: CONTROL keeps our child unreaped until we signal its positive pid.
     // Stop even a sensor that ignores TERM or has closed stdout but stayed alive.
-    unsafe { libc::kill(-group, libc::SIGKILL) };
+    unsafe { libc::kill(pid, libc::SIGKILL) };
 }
 
 fn stop(ending: bool) {
     let mut state = CONTROL.lock().unwrap();
     state.enabled = false;
     state.ending |= ending;
-    if let Some(group) = state.group {
-        stop_group(group);
+    if let Some(pid) = state.pid {
+        stop_sensor(pid);
     }
     CHANGED.notify_all();
-    while state.group.is_some() {
+    while state.pid.is_some() {
         state = CHANGED.wait(state).unwrap();
     }
 }
@@ -202,42 +201,31 @@ impl Sensor {
         if !state.enabled || state.ending {
             return Err(io::ErrorKind::Interrupted.into());
         }
+        // eslogger(1): "eslogger automatically suppresses events for all processes
+        // that are part of its process group." Share ours so it ignores our log
+        // writes and launchd can end it with the job even if we are killed.
         let child = Command::new(&settings.eslogger)
             .args(args)
-            .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(errors)
             .spawn()?;
-        state.group = Some(child.id() as libc::pid_t);
+        state.pid = Some(child.id() as libc::pid_t);
         Ok(Self(child))
     }
 
     fn kinds(settings: &Settings) -> io::Result<Vec<&'static str>> {
-        let mut sensor = Self::start(settings, &["--list-events"])?;
-        let mut list = String::new();
-        sensor
-            .0
-            .stdout
-            .as_mut()
-            .unwrap()
-            .read_to_string(&mut list)?;
-        // EOF may precede exit. Keep the switch able to stop this child too.
-        loop {
-            let mut state = CONTROL.lock().unwrap();
-            if let Some(status) = sensor.0.try_wait()? {
-                state.group = None;
-                CHANGED.notify_all();
-                if !status.success() {
-                    return Err(io::Error::other(format!(
-                        "eslogger --list-events: {status}"
-                    )));
-                }
-                break;
-            }
-            drop(state);
-            thread::sleep(Duration::from_millis(10));
+        let output = Command::new(&settings.eslogger)
+            .arg("--list-events")
+            .stderr(append(&settings.log.join("eslogger.err"))?)
+            .output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "eslogger --list-events: {}",
+                output.status
+            )));
         }
+        let list = String::from_utf8(output.stdout).map_err(io::Error::other)?;
         let kinds: Vec<_> = KINDS
             .into_iter()
             .filter(|k| list.lines().any(|line| line == *k))
@@ -252,12 +240,10 @@ impl Sensor {
 impl Drop for Sensor {
     fn drop(&mut self) {
         let mut state = CONTROL.lock().unwrap();
-        if let Some(group) = state.group {
-            stop_group(group);
-            let _ = self.0.wait();
-            state.group = None;
-            CHANGED.notify_all();
-        }
+        stop_sensor(self.0.id() as libc::pid_t);
+        let _ = self.0.wait();
+        state.pid = None;
+        CHANGED.notify_all();
         // Only now does Child drop the pipe, including on a filter or log error.
     }
 }
@@ -274,34 +260,33 @@ fn recording(path: &Path) -> io::Result<&'static str> {
     }
 }
 
-fn change(path: &Path, byte: u8) -> io::Result<&'static str> {
-    match (byte, recording(path)?) {
-        (b'0', "on") => {
-            replace(path, b"off\n", 0o600)?;
-            stop(false);
-            Ok("stopped")
+fn change(path: &Path, log: &Path, byte: u8) -> io::Result<&'static str> {
+    if byte == b'0' {
+        stop(false);
+        let saved = match recording(path) {
+            Ok("on") => replace(path, b"off\n", 0o600),
+            Ok(_) => return Ok("not_recording"),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = saved {
+            report(log, e);
         }
-        (b'0', _) => {
-            stop(false);
-            Ok("not_recording")
-        }
-        (b'1', "paused") => Ok("left_paused"),
-        (b'1', word) => {
-            if word == "off" {
-                fs::remove_file(path)?;
-            }
-            let mut state = CONTROL.lock().unwrap();
-            let already = state.enabled;
-            state.enabled = true;
-            CHANGED.notify_all();
-            Ok(if already {
-                "already_recording"
-            } else {
-                "started"
-            })
-        }
-        _ => Ok("refused"),
+        return Ok("stopped");
     }
+    match recording(path)? {
+        "paused" => return Ok("left_paused"),
+        "off" => fs::remove_file(path)?,
+        _ => {}
+    }
+    let mut state = CONTROL.lock().unwrap();
+    let already = state.enabled;
+    state.enabled = true;
+    CHANGED.notify_all();
+    Ok(if already {
+        "already_recording"
+    } else {
+        "started"
+    })
 }
 
 fn serve(listener: UnixListener, path: PathBuf, log: PathBuf) {
@@ -316,7 +301,7 @@ fn serve(listener: UnixListener, path: PathBuf, log: PathBuf) {
         {
             "refused"
         } else {
-            change(&path, byte[0]).unwrap_or_else(|e| {
+            change(&path, &log, byte[0]).unwrap_or_else(|e| {
                 report(&log, e);
                 "failed"
             })
@@ -367,8 +352,8 @@ fn stamp(second: u64) -> String {
 
 // Two starts in one second, including across a daemon restart, must never
 // share a run. Check all segments, since retention may have taken the first.
-fn run_name(log: &Path, last: &mut u64) -> io::Result<String> {
-    let mut second = now().max(*last + 1);
+fn run_name(log: &Path, at: u64, last: &mut u64) -> io::Result<String> {
+    let mut second = at.max(*last + 1);
     let mut names = Vec::new();
     for entry in fs::read_dir(log)? {
         names.push(entry?.file_name());
@@ -443,8 +428,8 @@ impl Write for Log<'_> {
     }
 }
 
-// Trim in place so the sensor's open append descriptor still reaches the file.
-// Leave a growing file for the next pass and keep the original error time.
+// Only the sensor keeps an append descriptor open. Replace the others so
+// a reader of removed sees either the old file or the complete tail.
 fn trim(path: &Path) -> io::Result<()> {
     let mut file = match OpenOptions::new()
         .read(true)
@@ -460,8 +445,11 @@ fn trim(path: &Path) -> io::Result<()> {
         let mut tail = [0; 16 << 10];
         file.seek(SeekFrom::End(-(tail.len() as i64)))?;
         file.read_exact(&mut tail)?;
-        file.rewind()?;
         if file.metadata()?.len() == meta.len() {
+            if !path.ends_with("eslogger.err") {
+                return replace(path, &tail, 0o600);
+            }
+            file.rewind()?;
             file.write_all(&tail)?;
             file.set_len(tail.len() as u64)?;
             file.set_modified(meta.modified()?)?;
@@ -555,10 +543,11 @@ fn heartbeat(log: PathBuf) {
         if state.ending {
             return;
         }
-        if state.group.is_none() {
+        if state.pid.is_none() {
             continue;
         }
         drop(state);
+        // Give the heartbeat its own group so eslogger sees its start.
         if let Err(e) = Command::new("/usr/bin/true").process_group(0).status() {
             report(&log, e);
         }
@@ -575,9 +564,9 @@ fn collect(settings: &Settings, rotated: &SyncSender<()>, last: &mut u64) -> io:
         &serde_json::to_vec(&args)?,
         0o644,
     )?;
-    let mut log = Log {
+    let log = Log {
         dir: &settings.log,
-        run: run_name(&settings.log, last)?,
+        run: run_name(&settings.log, now(), last)?,
         rotated,
         file: None,
         start: 0,
@@ -586,7 +575,10 @@ fn collect(settings: &Settings, rotated: &SyncSender<()>, last: &mut u64) -> io:
     let mut sensor = Sensor::start(settings, &kinds)?;
     let pid = sensor.0.id() as libc::pid_t;
     let mut input = BufReader::with_capacity(filter::BUFFER, sensor.0.stdout.as_mut().unwrap());
-    filter::run(&mut input, &mut log, settings.bound, || {
+    // run gives write_all one whole line. BufWriter flushes before a line
+    // that won't fit, and Log accepts the whole batch or returns an error.
+    let mut output = BufWriter::with_capacity(filter::BUFFER, log);
+    filter::run(&mut input, &mut output, settings.bound, || {
         filter::footprint(pid)
     })
     .map_err(|e| match e {
@@ -598,11 +590,14 @@ fn collect(settings: &Settings, rotated: &SyncSender<()>, last: &mut u64) -> io:
 fn main() -> io::Result<()> {
     let settings = settings()?;
     let dir = settings.dir.symlink_metadata()?;
-    if !dir.is_dir() || dir.mode() & 0o022 != 0 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    #[allow(unsafe_code)]
+    let owner = unsafe { libc::geteuid() };
+    if !dir.is_dir() || dir.uid() != owner || dir.mode() & 0o022 != 0 {
         return Err(io::Error::other("expected a trusted collector folder"));
     }
-    private(&settings.log, dir.uid())?;
-    private(&settings.switch, dir.uid())?;
+    private(&settings.log, owner)?;
+    private(&settings.switch, owner)?;
     let path = settings.dir.join("recording");
     CONTROL.lock().unwrap().enabled = recording(&path)? == "on";
     on_signals().map_err(|e| io::Error::other(format!("setting up signals: {e}")))?;
@@ -658,6 +653,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_restart_in_the_same_second_skips_a_run_with_only_a_later_segment_left() {
+        let dir = common::Scratch::new("restart");
+        let at = 1_709_251_198;
+        let mut last = 0;
+        let first = run_name(&dir, at, &mut last).unwrap();
+        assert_eq!(run_name(&dir, at, &mut last).unwrap(), stamp(at + 1));
+        let later = format!("exec-{first}-{}.jsonl", stamp(at + 2));
+        File::create(dir.join(later)).unwrap();
+        assert_eq!(run_name(&dir, at, &mut 0).unwrap(), stamp(at + 1));
+    }
+
+    #[test]
     fn rotation_keeps_whole_lines_in_one_run_and_wakes_retention_at_size_and_hour() {
         let dir = common::Scratch::new("rotation");
         let (tx, rx) = mpsc::sync_channel(1);
@@ -692,7 +699,15 @@ mod tests {
         let old = "exec-20261212T18.jsonl";
         let large = "exec-20261212T180000-20261212T180000.jsonl";
         let newest = "exec-20261212T170000-20261212T170000.jsonl";
-        for (name, age, bytes) in [(old, 86401, 2), (large, 60, 5), (newest, 1, 7)] {
+        let short = "exec-20261212T180000.jsonl";
+        let other = "exec-20261212T180000-20261212T18000x.jsonl";
+        for (name, age, bytes) in [
+            (old, 86401, 2),
+            (large, 60, 5),
+            (newest, 1, 7),
+            (short, 86402, 3),
+            (other, 86402, 3),
+        ] {
             let file = File::create(dir.join(name)).unwrap();
             file.set_len(bytes).unwrap();
             file.set_modified(SystemTime::now() - Duration::from_secs(age))
@@ -700,6 +715,9 @@ mod tests {
         }
         retain(&dir, 6).unwrap();
         assert!(!dir.join(old).exists() && !dir.join(large).exists());
+        for name in [short, other] {
+            assert_eq!(dir.join(name).metadata().unwrap().len(), 3);
+        }
         assert_eq!(dir.join(newest).metadata().unwrap().len(), 7);
         let notes = fs::read_to_string(dir.join("removed")).unwrap();
         let notes: Vec<_> = notes
@@ -711,6 +729,21 @@ mod tests {
             })
             .collect();
         assert_eq!(notes, [format!("{old} 2 age"), format!("{large} 5 cap")]);
+    }
+
+    #[test]
+    fn trimming_replaces_removed_and_scripts_err_and_leaves_open_readers_the_old_file() {
+        let dir = common::Scratch::new("trim");
+        for name in ["removed", "scripts.err"] {
+            let path = dir.join(name);
+            trim(&path).unwrap();
+            let mut old = append(&path).unwrap();
+            old.set_len(65536).unwrap();
+            old.write_all(&[2; 16384]).unwrap();
+            trim(&path).unwrap();
+            assert_eq!(old.metadata().unwrap().len(), 65536 + 16384);
+            assert_eq!(fs::read(path).unwrap(), [2; 16384]);
+        }
     }
 
     #[test]
