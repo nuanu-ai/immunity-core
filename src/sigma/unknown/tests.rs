@@ -1376,6 +1376,12 @@ fn a_parent_s_trust_is_judged_from_its_own_signer_or_left_open_with_the_cause() 
         answered(&rules, &child),
         (Answer::NotJudged, Some(Why::Parent))
     );
+    // A parent that was not found at all has a signer as little known as its program.
+    let lost = with_parent(&child, Found::Nothing, None, None);
+    assert_eq!(
+        answered(&rules, &lost),
+        (Answer::NotJudged, Some(Why::Parent))
+    );
     let mut child = own_start(&child, &["tool"]);
     let unknown = (Answer::NotJudged, Some(Why::Signer));
     assert_eq!(answered(&rules, &child), unknown);
