@@ -1,6 +1,6 @@
 //! End-to-end promises for keeping and telling the responsible process stand-in, splitting
 //! `effective_parent_not_known` from `parent_not_known`, reporting not-judged starts in
-//! `immunity rules --over-log`, and migrating a format 11 store to format 12 through commands.
+//! `immunity rules --over-log`, and migrating a format 11 store to format 15 through commands.
 
 mod common;
 
@@ -776,7 +776,7 @@ fn replay_over_log_reports_not_judged_starts_and_names_their_rules_when_nothing_
 }
 
 #[test]
-fn a_format_11_store_migrates_to_format_12_on_immunity_status_and_immunity_run_keeping_what_it_held()
+fn a_format_11_store_migrates_to_format_15_on_immunity_status_and_immunity_run_keeping_what_it_held()
  {
     const FORMAT_11: &str = include_str!("stores/format-11.sql");
     let load_11 = |path: &Path| {
@@ -798,7 +798,7 @@ fn a_format_11_store_migrates_to_format_12_on_immunity_status_and_immunity_run_k
             .unwrap()
     };
 
-    // 1. Read-only command (`immunity status`) migrates format 11 -> 12 in place, keeps everything,
+    // 1. Read-only command (`immunity status`) migrates format 11 -> 15 in place, keeps everything,
     //    sets the new columns to NULL on carried rows, and a second open changes nothing.
     let status_env = Env::new("migrate-status");
     load_11(&status_env.store());
@@ -808,7 +808,7 @@ fn a_format_11_store_migrates_to_format_12_on_immunity_status_and_immunity_run_k
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    assert_eq!(format_of(&status_env.store()), "14");
+    assert_eq!(format_of(&status_env.store()), "15");
     {
         let conn = common::open_store(&status_env.store());
         let counts: (i64, i64, i64, i64) = conn
@@ -835,11 +835,11 @@ fn a_format_11_store_migrates_to_format_12_on_immunity_status_and_immunity_run_k
         .unwrap();
     assert_eq!(migrations, 1);
 
-    // 2. Write command (`immunity run`) migrates format 11 -> 12 and keeps what the store held.
+    // 2. Write command (`immunity run`) migrates format 11 -> 15 and keeps what the store held.
     let run_env = Env::new("migrate-run");
     load_11(&run_env.store());
     run_env.run();
-    assert_eq!(format_of(&run_env.store()), "14");
+    assert_eq!(format_of(&run_env.store()), "15");
     let conn = common::open_store(&run_env.store());
     let kept: (i64, i64, i64, i64) = conn
         .query_row(

@@ -12,12 +12,12 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The store's format. This build reads only what a build of format 14 wrote, with every table
+/// The store's format. This build reads only what a build of format 15 wrote, with every table
 /// and column this build reads, text from a source kept cut, in the store's form (see `secrets`),
 /// and every match of every rule kept by the place of its line (`schema::EVENTS`, `rule_line`). A
 /// store of an older format a release carried is migrated to it in place (`migrate`); a store of
 /// any other format is refused and left as it is.
-pub const FORMAT_VERSION: &str = "14";
+pub const FORMAT_VERSION: &str = "15";
 
 /// The store's folder inside the home folder, where every default path points.
 pub const STORE_FOLDER: &str = "Library/Application Support/ai.nuanu.immunity.core";
@@ -458,7 +458,12 @@ INSERT OR IGNORE INTO unread_how (name) VALUES ('looked_for'), ('only_given');
 /// `coverage_reading`, `coverage_full` answers the second in one look-up and `coverage_run`
 /// the third; `coverage_lack_of` and `coverage_unread_of` find what a latest reading names as not read. Without them `immunity status` took 8 ms after ten watcher readings and 325 ms after
 /// ten thousand, and `immunity view` 9 ms and 589 ms.
+///
+/// When a watched file goes away, its scope alone finds its facts and readings. A checkout
+/// going away also retracts the live facts of each thing inside it.
 const INDEXES: &str = "
+CREATE INDEX assertion_scope ON assertion (scope, layer);
+CREATE INDEX coverage_scope ON coverage (scope);
 CREATE INDEX coverage_reading ON coverage (reader, scope, kind);
 CREATE INDEX coverage_latest_of_kind ON coverage (reader, kind);
 CREATE INDEX coverage_full ON coverage (reader, scope, kind, completeness, observed_at);
@@ -481,9 +486,11 @@ CREATE INDEX finding_basis_finding ON finding_basis (finding);
 /// (`run_started`, `run_finished`, `run_narrowed`, `advisories_read`, `migrated`) without
 /// scanning every `matched` row in the journal; bulk passes over `added` and `changed` rows use
 /// unary `+entry` where primary-key order is faster.
+/// A finding takes its evidence from one subject within the run, through `journal_run_subject`.
 const JOURNAL_INDEXES: &str = "
 CREATE INDEX journal_run ON journal (run_id, entry);
 CREATE INDEX journal_entry_seq ON journal (entry, seq);
+CREATE INDEX journal_run_subject ON journal (run_id, subject);
 ";
 
 /// The start of a query that names two tables: `reading (reader, scope, kind)`, one row for
@@ -2878,9 +2885,9 @@ pub(crate) mod tests {
                 older_note.as_str(),
             ),
             (
-                "15",
+                "16",
                 Code::NewerFormat,
-                "is from a newer format (15)",
+                "is from a newer format (16)",
                 "Use the version of Immunity Core that made it",
             ),
             (
@@ -3596,8 +3603,12 @@ pub(crate) mod tests {
         }
         let path = k.dir.join("store.db");
         let size = || std::fs::metadata(&path).unwrap().len();
-        let before = size();
         k.fold();
+        // Include the fold's last pages even when they are still in the WAL.
+        k.conn
+            .execute_batch("PRAGMA wal_checkpoint(PASSIVE)")
+            .unwrap();
+        let before = size();
         let reader = Connection::open(&path).unwrap();
         reader
             .execute_batch("BEGIN; SELECT COUNT(*) FROM coverage;")
