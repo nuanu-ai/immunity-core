@@ -175,12 +175,18 @@ pub fn counts(conn: &rusqlite::Connection) -> rusqlite::Result<Counts> {
     // file once across kinds and once in each live kind. The last kind by id wins for the
     // journal. Presence is a fact, but attributes alone must be the latest content reading:
     // a failed reading leaves the fact live and takes the file out of that count.
+    // Both are asked only of a kind that is live: a store with a long history holds many
+    // more kinds that were withdrawn, which need neither.
     let mut stmt = conn.prepare(&format!(
         "SELECT w.subject, w.object, MAX(w.layer = 'live'),
+                CASE WHEN MAX(w.layer = 'live') THEN
                 EXISTS (SELECT 1 FROM assertion c
                         WHERE c.subject = w.subject AND c.predicate = 'has_content'
-                          AND +c.layer = 'live' AND c.reader = ?1 AND substr(c.object, 1, ?2) = ?3),
+                          AND +c.layer = 'live' AND c.reader = ?1 AND substr(c.object, 1, ?2) = ?3)
+                END,
+                CASE WHEN MAX(w.layer = 'live') THEN
                 EXISTS (SELECT 1 FROM coverage c WHERE c.id = {} AND c.reason = ?5)
+                END
          FROM assertion w
          WHERE w.layer IN ('live', 'retracted') AND w.reader = ?1 AND w.predicate = 'watched_as'
          GROUP BY w.subject, w.object ORDER BY w.subject, MAX(w.id)",
@@ -204,10 +210,10 @@ pub fn counts(conn: &rusqlite::Connection) -> rusqlite::Result<Counts> {
                 last = Some(subject.clone());
             }
             *counts.by_kind.entry(kind.clone()).or_default() += 1;
-            if row.get::<_, bool>(3)? {
+            if row.get::<_, Option<bool>>(3)? == Some(true) {
                 *counts.presence_only.entry(kind.clone()).or_default() += 1;
             }
-            if row.get::<_, bool>(4)? {
+            if row.get::<_, Option<bool>>(4)? == Some(true) {
                 *counts.attributes_only.entry(kind.clone()).or_default() += 1;
             }
         }
