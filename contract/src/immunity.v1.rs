@@ -531,6 +531,19 @@ pub struct ParentSeen {
         deserialize_with = "crate::optional_enum_from_name::<ParentCause, _>"
     )]
     pub cause: ::core::option::Option<i32>,
+    /// Who signed its program: `signing_id`, `team_id` and `is_platform_binary`. These and
+    /// the flags are given only when the parent's own start is read again for `args_text`
+    /// and keeps the signature. Absent in stored findings. Since 1.69.0.
+    #[prost(string, optional, tag = "6")]
+    pub signing_id_text: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "7")]
+    pub team_id_text: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(bool, optional, tag = "8")]
+    pub platform_binary: ::core::option::Option<bool>,
+    /// Its code-signing flags, eslogger's `codesigning_flags`, as the kernel's `CS_*` bits.
+    /// Absent unless given as a whole number that fits in 32 bits. Since 1.69.0.
+    #[prost(uint32, optional, tag = "9")]
+    pub codesigning_flags: ::core::option::Option<u32>,
 }
 /// A piece of an argument cut out because it holds a secret, or an argument withheld whole.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1824,6 +1837,8 @@ pub enum NotJudgedReason {
     /// `process.code_signature.exists` and `.trusted`, and its code-signing flags do not settle it:
     /// a team's signature, whose chain the log does not say is trusted, flags that contradict each
     /// other, or flags not given. What it reads of the rest does not settle it either. Since 1.68.0.
+    /// Since 1.69.0 also when the parent's own start keeps no signer or the rule needs to
+    /// know whether the parent's team signature is trusted.
     #[serde(rename = "signer_not_known")]
     SignerNotKnown = 3,
 }
@@ -2140,9 +2155,10 @@ pub enum UnevaluatedReason {
     /// `Matches.not_judged`. Since 1.48.0.
     #[serde(rename = "effective_parent_not_known")]
     EffectiveParentNotKnown = 16,
-    /// It could not judge events after `after`, program starts or file events, as many as `starts`
-    /// says, because it reads whether the process is signed or trusted and its code-signing flags
-    /// did not settle it: they are in `Matches.not_judged`. Since 1.68.0.
+    /// It could not judge the events counted in `events` because the process's flags did not
+    /// settle whether it is signed or trusted. See `Matches.not_judged`. Since 1.68.0.
+    /// Since 1.69.0 also when the parent's own start keeps no signer or the rule needs to
+    /// know whether the parent's team signature is trusted.
     #[serde(rename = "signer_not_known")]
     SignerNotKnown = 17,
 }
@@ -6407,6 +6423,10 @@ pub struct ShippedRule {
     /// judged, and `immunity matches` gives it in `not_judged`. Since 1.43.0.
     #[prost(bool, tag = "16")]
     pub reads_parent_args: bool,
+    /// It reads the signer of a program start's parent, known only where the parent's own
+    /// start is in the log and keeps the signer. Since 1.69.0.
+    #[prost(bool, tag = "19")]
+    pub reads_parent_signer: bool,
     /// It reads Elastic's effective parent (`process.Ext.effective_parent.executable` or `.name`),
     /// which the log does not give. macOS's responsible process stands in for it and never produces
     /// no match: a start it could match where the responsible process is not found or is excluded is

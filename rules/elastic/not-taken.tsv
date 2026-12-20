@@ -16,7 +16,6 @@ macos/credential_access_potential_macos_ssh_bruteforce.toml	ace1e989-a541-44df-9
 macos/credential_access_python_sensitive_file_access_first_occurrence.toml	03b150d9-9280-4eb8-9906-38cfb6184666	First Time Python Accessed Sensitive Credential Files	medium	not_eql	language kuery, type new_terms
 macos/credential_access_suspicious_web_browser_sensitive_file_access.toml	20457e4f-d1de-4b92-ae69-142e27a4342a	Suspicious Web Browser Sensitive File Access	high	needs_events	file: open
 macos/defense_evasion_dylib_injection_via_env_vars.toml	fb8790fc-d485-45e2-8d6e-2fb813f4af95	Dylib Injection via Process Environment Variables	high	sequence	step 1 needs_fields process.env_vars; step 2 needs_events library: load
-macos/defense_evasion_modify_environment_launchctl.toml	7453e19e-3dbf-4e4e-9ae0-33d6c6ed15e1	Modification of Environment Variable via Unsigned or Untrusted Parent	medium	needs_fields	needs_fields process.parent.code_signature.exists; needs_fields process.parent.code_signature.trusted
 macos/defense_evasion_suspicious_tcc_access_granted.toml	ffd8b5e9-aa63-42b3-aead-6fdb170da9a3	Suspicious TCC Access Granted for User Folders	high	not_eql	language esql, type esql
 macos/discovery_dns_request_for_ip_lookup_service.toml	47e46d85-3963-44a0-b856-bccff48f8676	DNS Request for IP Lookup Service via Unsigned Binary	medium	needs_events	network: lookup_result
 macos/discovery_full_disk_access_check.toml	e26c0f76-2e80-445b-9e98-ab5532ccc46f	Full Disk Access Permission Check	medium	needs_events	file: open
@@ -40,7 +39,6 @@ macos/persistence_screensaver_plist_file_modification.toml	e6e8912f-283f-4d0d-84
 macos/persistence_ssfilecopyreceiver_file_writes.toml	5773cef4-11a5-4d51-a40b-0e0a79d68432	SSFileCopyReceiver Writing to Common Persistence Locations	high	not_eql	language esql, type esql
 macos/persistence_suspicious_calendar_modification.toml	cb71aa62-55c8-42f0-b0dd-afb0bb0b1f51	Suspicious Calendar File Modification	medium	needs_events	file: modification
 macos/persistence_via_atom_init_file_modification.toml	b4449455-f986-4b5a-82ed-e36b129331f7	Potential Persistence via Atom Init Script Modification	low	needs_events	file: modification
-macos/privilege_escalation_applescript_with_admin_privs.toml	827f8d8f-4117-4ae4-b551-f56d54b9da6b	Apple Scripting Execution with Administrator Privileges	medium	needs_fields	needs_fields process.Ext.effective_parent.executable; needs_fields process.parent.code_signature.exists; needs_fields process.parent.code_signature.trusted
 macos/privilege_escalation_parallels_appliance_tar_arg_injection_esql.toml	448dbe05-07b1-46bb-b3e3-ac9790387948	Privilege Escalation via Parallels Appliance Extract Argument Injection	high	not_eql	language esql, type esql
 macos/privilege_escalation_root_crontab_filemod.toml	0ff84c42-873d-41a2-a4ed-08d74d352d01	Privilege Escalation via Root Crontab File Modification	high	needs_events	file: modification
 macos/privilege_escalation_user_added_to_admin_group.toml	04e65517-16e9-4fc4-b7f1-94dc21ecea0d	User Added to the Admin Group	low	needs_events	configuration: change, od_group_add

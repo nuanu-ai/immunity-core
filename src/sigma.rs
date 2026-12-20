@@ -179,6 +179,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/defense_evasion_attempt_to_disable_gatekeeper.yml",
     "macos/defense_evasion_gatekeeper_override_and_execution.yml",
     "macos/defense_evasion_install_root_certificate.yml",
+    "macos/defense_evasion_modify_environment_launchctl.yml",
     "macos/defense_evasion_privacy_controls_tcc_database_modification.yml",
     "macos/defense_evasion_privilege_escalation_privacy_pref_sshd_fulldiskaccess.yml",
     "macos/defense_evasion_safari_config_change.yml",
@@ -215,6 +216,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/persistence_startup_item_plist_creation.yml",
     "macos/persistence_suspicious_file_creation_via_pkg_install_script.yml",
     "macos/persistence_suspicious_launch_agent_or_launch_daemon.yml",
+    "macos/privilege_escalation_applescript_with_admin_privs.yml",
     "macos/privilege_escalation_explicit_creds_via_scripting.yml",
     "macos/privilege_escalation_exploit_adobe_acrobat_updater.yml",
     "macos/privilege_escalation_local_user_added_to_admin.yml",
@@ -228,16 +230,19 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "rules/elastic-behaviour";
     "macos/collection_data_encrypted_and_archived.yml",
     "macos/collection_sensitive_file_copy_via_ditto.yml",
+    "macos/collection_suspicious_archive_creation_via_ditto.yml",
     "macos/command_and_control_curl_download_and_osascript_payload_execution_via_node.yml",
     "macos/command_and_control_curl_execution_via_automator_application.yml",
     "macos/command_and_control_curl_execution_via_env_binary.yml",
     "macos/command_and_control_curl_local_file_read_or_write_via_osascript.yml",
     "macos/command_and_control_malicious_homebrew_initial_access.yml",
     "macos/command_and_control_potential_payload_download_via_applescript_applet.yml",
+    "macos/command_and_control_potential_wizardupdate_malware_infection.yml",
     "macos/command_and_control_potential_xcsset_malware_infection.yml",
     "macos/command_and_control_shlayer_malware_infection.yml",
     "macos/command_and_control_suspicious_curl_to_oast_domain.yml",
     "macos/command_and_control_suspicious_curl_user_agent.yml",
+    "macos/command_and_control_suspicious_vscode_extension_child_process.yml",
     "macos/credential_access_crypto_wallet_file_access_via_commandline.yml",
     "macos/credential_access_dumping_account_hashes_via_built_in_commands.yml",
     "macos/credential_access_keychain_credential_files_collected_via_archive_utility.yml",
@@ -257,12 +262,14 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/defense_evasion_elastic_endpoint_security_kernel_extension_unload.yml",
     "macos/defense_evasion_execution_of_a_file_dropped_by_openssl.yml",
     "macos/defense_evasion_execution_of_non_executable_file_via_shell.yml",
+    "macos/defense_evasion_file_hidden_via_chflags.yml",
     "macos/defense_evasion_file_hidden_via_setfile.yml",
     "macos/defense_evasion_killall_execution_via_python.yml",
     "macos/defense_evasion_launchpad_hijack.yml",
     "macos/defense_evasion_malicious_ledger_live_execution.yml",
     "macos/defense_evasion_modification_of_safari_settings_via_defaults_command.yml",
     "macos/defense_evasion_multi_layered_deobfuscation_via_unusual_parent.yml",
+    "macos/defense_evasion_network_file_unzipped_via_unsigned_or_untrusted_binary.yml",
     "macos/defense_evasion_operating_system_security_updates_disabled.yml",
     "macos/defense_evasion_payload_decoded_and_decrypted_via_built_in_utilities.yml",
     "macos/defense_evasion_potential_masquerading_as_system_binary.yml",
@@ -270,6 +277,7 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/defense_evasion_potential_tcc_bypass_via_electron_web_inspector_api.yml",
     "macos/defense_evasion_quarantine_attribute_removal_via_textedit.yml",
     "macos/defense_evasion_quarantine_cleared_via_xattr_followed_by_ad_hoc_codesign.yml",
+    "macos/defense_evasion_reading_or_modifying_downloaded_files_database_via_sqlite_utility.yml",
     "macos/defense_evasion_suspicious_crypto_wallet_process_termination.yml",
     "macos/defense_evasion_suspicious_dmg_file_creation_in_tmp_directory.yml",
     "macos/defense_evasion_suspicious_openssl_execution_via_macos_application.yml",
@@ -283,6 +291,7 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/execution_cocoa_applet_binary_execution.yml",
     "macos/execution_command_execution_via_screen_session.yml",
     "macos/execution_curl_output_piped_to_osascript.yml",
+    "macos/execution_cursor_arbitrary_code_execution_via_php.yml",
     "macos/execution_disown_execution_via_shell_command_from_volume_mount.yml",
     "macos/execution_dscl_execution_via_osascript.yml",
     "macos/execution_execution_of_javascript_payload_via_osascript.yml",
@@ -296,6 +305,7 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/execution_payload_piped_to_script_interpreter.yml",
     "macos/execution_potential_decoy_document_via_open.yml",
     "macos/execution_potential_reverse_shell_activity_via_terminal.yml",
+    "macos/execution_powershell_encoded_command.yml",
     "macos/execution_shell_command_curl_execution_via_osascript.yml",
     "macos/execution_shell_script_execution_from_abnormal_volume_mount_path.yml",
     "macos/execution_suspicious_apple_script_execution.yml",
@@ -306,9 +316,11 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/execution_suspicious_electron_command_execution.yml",
     "macos/execution_suspicious_elevated_command_execution.yml",
     "macos/execution_suspicious_installer_remote_plugin_service_child_process.yml",
+    "macos/execution_suspicious_powershell_child_process.yml",
     "macos/execution_suspicious_python_package_child_process_execution.yml",
     "macos/execution_suspicious_terminal_child_process_execution.yml",
     "macos/execution_suspicious_unsigned_application_execution_via_shell.yml",
+    "macos/execution_suspicious_xpc_service_child_process.yml",
     "macos/execution_temporary_binary_execution_via_osascript.yml",
     "macos/execution_unsigned_or_untrusted_application_launch_via_xpc.yml",
     "macos/execution_untrusted_or_unsigned_binary_execution_via_osascript.yml",
@@ -322,12 +334,15 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/lateral_movement_potential_kerberos_attack_via_bifrost.yml",
     "macos/persistence_at_job_creation_or_modification_via_shell_command.yml",
     "macos/persistence_cron_tab_creation_or_modification_via_shell_command.yml",
+    "macos/persistence_default_application_hijacking.yml",
     "macos/persistence_new_system_kext_file_and_immediate_load_via_kextload.yml",
     "macos/persistence_persistence_via_a_masqueraded_plist_filename.yml",
     "macos/persistence_potential_persistence_via_emond.yml",
     "macos/persistence_unexpected_child_process_of_macos_screensaver_engine.yml",
     "macos/privilege_escalation_potential_privilege_escalation_via_root_crontab_file_modification.yml",
+    "macos/privilege_escalation_potential_privilege_escalation_via_tcc_bypass_with_fake_tcc.db.yml",
     "macos/privilege_escalation_potential_sip_bypass_via_the_shoveservice.yml",
+    "macos/privilege_escalation_suspicious_privilegedhelpertool_activity.yml",
 ];
 
 /// One program start: the event level's, `crate::events::ProcessStart`, read from
@@ -432,6 +447,8 @@ pub static ECS: Schema = Schema {
     booleans: &[
         "process.code_signature.exists",
         "process.code_signature.trusted",
+        "process.parent.code_signature.exists",
+        "process.parent.code_signature.trusted",
     ],
     links: false,
     folded: Some("immunity.folded."),
@@ -731,7 +748,10 @@ impl Layout {
         };
         let file_at = kind(schema.process.iter().map(|(n, _)| *n).collect());
         kind(schema.file.iter().map(|(n, _)| *n).collect());
-        assert!(names.len() <= 64, "layout exceeds 64-field bitmask");
+        assert!(
+            file_at <= 64 && names.len() - file_at <= 64,
+            "event exceeds 64-field bitmask"
+        );
         let parent = names.iter().map(|n| unknown::group(schema, n)).collect();
         Layout {
             schema,
@@ -796,8 +816,8 @@ impl Layout {
     /// `needed`: base fields are extracted lazily and folded companions are folded on demand.
     fn event_for(&self, kind: Kind, form: &mut Form, needed: u64) -> sigma_rust::Event {
         let mut event = sigma_rust::Event::new();
-        for i in self.range(kind) {
-            if needed & (1u64 << i) == 0 {
+        for (bit, i) in self.range(kind).enumerate() {
+            if needed & (1u64 << bit) == 0 {
                 continue;
             }
             let base_idx = self.folded_of[i].unwrap_or(i);
@@ -1305,7 +1325,7 @@ pub struct Loaded {
     layout: usize,
     /// What an event must hold for the rule to be able to match it.
     need: Need,
-    /// Bitmask of layout field indices named in the rule's detection.
+    /// Bitmask of field indices within the event kind named in the rule's detection.
     fields: u64,
     /// What of `crate::events::KEEPS` the fields it reads need its collector to have kept, and
     /// those fields: it is not asked about a line whose collector did not keep them.
@@ -1378,6 +1398,11 @@ impl Loaded {
         self.open.reads & unknown::ARGS != 0
     }
 
+    /// The parent's arguments and signer come from the same line.
+    fn reads_parent_line(&self) -> bool {
+        self.open.reads & (unknown::ARGS | unknown::PARENT_SIGNER) != 0
+    }
+
     /// Reads Elastic's effective parent (`process.Ext.effective_parent.executable` or `.name`),
     /// stood in for by macOS's responsible process.
     pub fn reads_effective_parent(&self) -> bool {
@@ -1416,8 +1441,8 @@ pub struct Rules {
     pub steps: Vec<Loaded>,
     /// One for each schema the rules use, in the order first used.
     layouts: Vec<Layout>,
-    /// Whether any rule or step reads the arguments of a program start's parent.
-    has_parent_args: bool,
+    /// Whether any rule or step reads the arguments or signer of a program start's parent.
+    has_parent_line: bool,
     /// The sequence rules, by their place among `rules`.
     sequences: Vec<usize>,
     /// The longest `maxspan` of the sequence rules plus τ, in milliseconds; `None` without one.
@@ -1527,9 +1552,8 @@ impl Rules {
         self.judged_from(subject.into(), true)
     }
 
-    /// Like `judge`, for a program start whose parent's arguments may still be read from its own
-    /// line (`unknown::readable`): runs the prefilter once, calls `load_parent_args` only when
-    /// an asked rule reads them, and re-runs the prefilter only when it did.
+    /// Like `judge`, reading the parent's line only when an asked rule needs its
+    /// arguments or signer to settle its answer.
     pub fn judge_start<E>(
         &self,
         start: &mut ProcessStart,
@@ -1538,7 +1562,7 @@ impl Rules {
         self.judge_start_from(start, false, load_parent_args)
     }
 
-    /// Like `judge_steps`, loading the parent's arguments only when an asked step reads them.
+    /// Like `judge_steps`, reading the parent's line only for an undecided step that reads it.
     pub fn judge_steps_start<E>(
         &self,
         start: &mut ProcessStart,
@@ -1553,44 +1577,26 @@ impl Rules {
         steps_only: bool,
         load_parent_args: impl FnOnce(&mut ProcessStart) -> Result<(), E>,
     ) -> Result<Judgement<'_>, E> {
-        if !self.has_parent_args || !unknown::readable(start) {
-            return Ok(self.judged_from(Subject::Start(start), steps_only));
-        }
-        let unknown = unknown::of(start);
-        let mut prepared = Vec::with_capacity(self.layouts.len());
-        let mut need_args = false;
-        for (n, layout) in self.layouts.iter().enumerate() {
-            if layout.candidates(Kind::Process, steps_only).is_empty() {
-                continue;
-            }
-            let mut form = layout.eval_start(start);
-            let asked = self.asked(
-                n,
-                Kind::Process,
-                0,
-                start.kept,
-                &mut form,
-                unknown.possible,
-                steps_only,
-            );
-            if !asked.is_empty() {
-                need_args |= asked.iter().any(|&i| self.loaded(i).reads_parent_args());
-                prepared.push((n, form, asked));
-            }
-        }
-        if need_args {
+        let answers = self.answers(Subject::Start(start), steps_only);
+        if self.has_parent_line
+            && unknown::readable(start)
+            && answers
+                .iter()
+                .enumerate()
+                .any(|(i, a)| *a == Answer::NotJudged && self.loaded(i).reads_parent_line())
+        {
             load_parent_args(start)?;
             return Ok(self.judged_from(Subject::Start(start), steps_only));
-        }
-        let mut answers = vec![Answer::No; self.rules.len() + self.steps.len()];
-        for (n, mut form, asked) in prepared {
-            self.evaluate_asked(n, Kind::Process, &mut form, &asked, unknown, &mut answers);
         }
         Ok(self.judged(&answers))
     }
 
     /// `judge`, asking either every evaluated rule and step (`!steps_only`) or steps alone.
     fn judged_from(&self, subject: Subject, steps_only: bool) -> Judgement<'_> {
+        self.judged(&self.answers(subject, steps_only))
+    }
+
+    fn answers(&self, subject: Subject, steps_only: bool) -> Vec<Answer> {
         let (kind, unknown) = (subject.kind(), subject.unknown());
         let mut answers = vec![Answer::No; self.rules.len() + self.steps.len()];
         for (n, layout) in self.layouts.iter().enumerate() {
@@ -1613,7 +1619,7 @@ impl Rules {
                 }
             }
         }
-        self.judged(&answers)
+        answers
     }
 
     fn evaluate_asked(
@@ -1729,7 +1735,7 @@ impl Rules {
     /// set in which no rule reads them, so a start costs nothing more there.
     #[cfg(test)]
     pub fn wants_parent_args(&self, s: &ProcessStart) -> bool {
-        if !self.has_parent_args || !unknown::readable(s) {
+        if !self.has_parent_line || !unknown::readable(s) {
             return false;
         }
         let possible = unknown::of(s).possible;
@@ -1740,7 +1746,7 @@ impl Rules {
             let mut form = layout.eval_start(s);
             self.asked(n, Kind::Process, 0, s.kept, &mut form, possible, false)
                 .into_iter()
-                .any(|i| self.loaded(i).reads_parent_args())
+                .any(|i| self.loaded(i).reads_parent_line())
         })
     }
 
@@ -1831,6 +1837,7 @@ impl Rules {
                     .map(|m| wholes(&m.false_positives))
                     .unwrap_or_default(),
                 reads_parent_args: l.reads_parent_args(),
+                reads_parent_signer: l.reads() & unknown::PARENT_SIGNER != 0,
                 reads_effective_parent: l.reads_effective_parent(),
                 ..Default::default()
             };
@@ -2149,11 +2156,11 @@ impl Loading {
                 l.need.remap(&map);
             }
         }
-        let has_parent_args = self
+        let has_parent_line = self
             .rules
             .iter()
             .chain(&self.steps)
-            .any(Loaded::reads_parent_args);
+            .any(Loaded::reads_parent_line);
         let sequences: Vec<usize> = (self.rules.iter().enumerate())
             .filter(|(_, l)| l.sequence.is_some())
             .map(|(i, _)| i)
@@ -2175,7 +2182,7 @@ impl Loading {
             rules: self.rules,
             steps: self.steps,
             layouts: self.layouts,
-            has_parent_args,
+            has_parent_line,
             sequences,
             window,
             shortest_window,
@@ -2605,7 +2612,7 @@ fn detection_keys(yaml: &Value) -> Vec<&str> {
     keys
 }
 
-/// Bitmask of layout field indices of `kind` named in `yaml["detection"]` (all fields if any key
+/// Bitmask of field indices within `kind` named in `yaml["detection"]` (all fields if any key
 /// compares another field via `fieldref`).
 fn detection_fields(yaml: &Value, layout: &Layout, kind: Kind) -> u64 {
     let mut mask = 0u64;
@@ -2616,7 +2623,7 @@ fn detection_fields(yaml: &Value, layout: &Layout, kind: Kind) -> u64 {
             return u64::MAX;
         }
         if let Some(i) = layout.field(kind, name) {
-            mask |= 1u64 << i;
+            mask |= 1u64 << (i - layout.range(kind).start);
         }
     }
     mask
@@ -3505,6 +3512,7 @@ mod tests {
             cause: Some(Cause::ParentStartNotInLog),
             at: None,
             args: None,
+            signer: None,
         }));
         s
     }
@@ -3678,7 +3686,7 @@ mod tests {
         );
         // The shipped categories below pin the evaluated counts independently of the
         // reported totals. In-part placements must also remain visible.
-        assert_eq!(s.in_part.len(), 34);
+        assert_eq!(s.in_part.len(), 25);
         let ids = |key: &str, source: &str, events: &str| -> Vec<String> {
             let list = match key {
                 "evaluated" => &s.evaluated,
@@ -3698,16 +3706,16 @@ mod tests {
         // The five rules for file events, each evaluated in full over files created or renamed.
         assert_eq!(ids("evaluated", "sigma", FILE_CATEGORY), FILE_RULES);
         // A sequence with a step over file events is listed with the rules for file events.
-        assert_eq!(ids("evaluated", "elastic", CATEGORY).len(), 66);
+        assert_eq!(ids("evaluated", "elastic", CATEGORY).len(), 74);
         assert_eq!(ids("evaluated", "elastic", FILE_CATEGORY).len(), 10);
-        assert_eq!(ids("evaluated", "elastic-behaviour", CATEGORY).len(), 80);
+        assert_eq!(ids("evaluated", "elastic-behaviour", CATEGORY).len(), 95);
         assert_eq!(
             ids("evaluated", "elastic-behaviour", FILE_CATEGORY).len(),
-            7
+            8
         );
         assert_eq!(
             (rules.evaluated(Kind::Process), rules.evaluated(Kind::File)),
-            (69 + 66 + 80, 5 + 10 + 7)
+            (69 + 74 + 95, 5 + 10 + 8)
         );
         // No two rules share an id: the store counts matches by a rule's id.
         let all: Vec<&str> = rules
@@ -3805,7 +3813,20 @@ mod tests {
                         ..ProcessStart::default()
                     });
                     Sample::Start(match texts("parent_args") {
-                        Some(a) => own_start(&s, &a.iter().map(String::as_str).collect::<Vec<_>>()),
+                        Some(a) => {
+                            let mut s =
+                                own_start(&s, &a.iter().map(String::as_str).collect::<Vec<_>>());
+                            // Read with its arguments from its own start; not known without it.
+                            let p = &e["parent_signer"];
+                            s.parent_seen.as_deref_mut().unwrap().signer =
+                                p.is_object().then(|| crate::event_log::parent::Signer {
+                                    signing_id: p["signing_id"].as_str().map(str::to_string),
+                                    team_id: p["team_id"].as_str().map(str::to_string),
+                                    platform_binary: p["platform_binary"].as_bool(),
+                                    codesigning_flags: p["codesigning_flags"].as_i64(),
+                                });
+                            s
+                        }
                         None => s,
                     })
                 }
@@ -3839,9 +3860,9 @@ mod tests {
         let starts = samples_match_as_the_reference_said(
             &ELASTIC,
             include_str!("../tests/elastic/samples.jsonl"),
-            87,
+            89,
         );
-        assert_eq!(starts, (450, 9, 53));
+        assert_eq!(starts, (510, 12, 116));
     }
 
     #[test]
@@ -3852,9 +3873,9 @@ mod tests {
         let starts = samples_match_as_the_reference_said(
             &ELASTIC_BEHAVIOUR,
             include_str!("../tests/elastic-behaviour/samples.jsonl"),
-            82,
+            95,
         );
-        assert_eq!(starts, (469, 11, 49));
+        assert_eq!(starts, (568, 15, 158));
     }
 
     #[test]
@@ -3999,7 +4020,10 @@ mod tests {
     /// rule is but by a stand-in or arguments not known; every rule that reads the signer is held
     /// to one such sample. Where it names none and its signer is not known, a rule that reads the
     /// signer may be not judged, and is never a match where the reference said no match nor no
-    /// match where it said match; with its signer known, nothing is left not judged by it. Returns
+    /// match where it said match; with its signer known, nothing is left not judged by it. The
+    /// parent's signer is read with the parent's arguments (`parent_signer` beside `parent_args`):
+    /// a rule that reads it is held as one that reads them, and where the sample gives none, as
+    /// one that reads a signer not known; it need not be held to a sample left not judged. Returns
     /// how many starts were judged with a parent found, how many with none, and how many samples
     /// name what the reference left not judged.
     fn samples_match_as_the_reference_said(
@@ -4030,13 +4054,15 @@ mod tests {
                 .map(|m| m.as_str().unwrap().to_string())
                 .collect()
         };
-        let reads = names(&|l| l.reads_parent_args());
+        let reads = names(&|l| l.reads_parent_line());
         // A rule that reads the effective parent can never say "no match" by its stand-in: where
         // the reference says no match, it says no match or not judged, and it matches exactly
         // where the reference says it does.
         let effective = names(&|l| l.open.reads & unknown::EFFECTIVE_PARENT != 0);
         // The rules over one event that read whether the process is signed or trusted.
         let signer = names(&|l| l.open.reads & unknown::SIGNER != 0 && l.sequence.is_none());
+        // And those that read whether the parent is signed or trusted, or its ids.
+        let parent_signer = names(&|l| l.open.reads & unknown::PARENT_SIGNER != 0);
         // What a judgement must say of the rules, by what it knows of the parent's arguments:
         // `open_by_signer` is what it may leave not judged by the signer, and `said` what it must.
         let agrees = |s: &ProcessStart,
@@ -4093,6 +4119,11 @@ mod tests {
                 (Some(_), _) => said.clone(),
                 (None, false) => signer.clone(),
                 (None, true) => BTreeSet::new(),
+            };
+            // The same for the parent's signer, where the sample does not give it.
+            let open_by_signer = match sample["event"].get("parent_signer") {
+                None if sample.get("not_judged").is_none() => &open_by_signer | &parent_signer,
+                _ => open_by_signer,
             };
             let kind = match &event {
                 Sample::Start(s) if s.parent_executable.is_some() => {
@@ -4158,8 +4189,8 @@ mod tests {
         }
         assert!(differ.is_empty(), "{}", differ.join("\n"));
         // Every rule that reads the signer is held to a sample the reference left not judged by
-        // it, and the reference left no other rule so.
-        assert_eq!(left_open, signer);
+        // it, and the reference left no other rule so but one that reads the parent's signer.
+        assert_eq!(&left_open - &(&parent_signer - &signer), signer);
         // Every translated rule over one event is held to a sample it must match and one of its
         // kind it must not; a sequence, to its own (`sequences_complete_as_the_model_said`).
         let all: BTreeSet<String> = rules
@@ -4222,9 +4253,7 @@ mod tests {
             "",
         );
         let needs = translated(
-            &format!(
-                "{curl}  s2: {{\"process.parent.code_signature.trusted\": [\"x\"]}}\n  condition: s1 and s2\n"
-            ),
+            &format!("{curl}  s2: {{\"process.env_vars\": [\"x\"]}}\n  condition: s1 and s2\n"),
             CATEGORY,
             "",
         );
@@ -4261,9 +4290,7 @@ mod tests {
         );
         assert_eq!(
             rules.rules[1].placement,
-            Placement::NotEvaluated(Reason::NeedsFields(vec![
-                "process.parent.code_signature.trusted".into()
-            ]))
+            Placement::NotEvaluated(Reason::NeedsFields(vec!["process.env_vars".into()]))
         );
         assert_eq!(
             rules.rules[2].placement,
@@ -4465,7 +4492,7 @@ mod tests {
         // trusted, as two booleans with no folded copy.
         s.platform_binary = Some(true);
         s.who.codesigning_flags = Some(637606673);
-        let want: BTreeMap<String, Option<String>> = [
+        let mut want: BTreeMap<String, Option<String>> = [
             ("event.type", "start"),
             ("event.action", "exec"),
             ("process.executable", "/usr/bin/Curl"),
@@ -4498,6 +4525,16 @@ mod tests {
                 .chain(folded)
         })
         .collect();
+        for prefix in ["process", "process.parent"] {
+            for id in ["team_id", "signing_id"] {
+                let field = format!("{prefix}.code_signature.{id}");
+                want.insert(format!("immunity.folded.{field}"), None);
+                want.insert(field, None);
+            }
+        }
+        for field in ["exists", "trusted"] {
+            want.insert(format!("process.parent.code_signature.{field}"), None);
+        }
         assert_eq!(given(Subject::Start(&s), Kind::Process), want);
         let bare = ProcessStart {
             executable: "/bin/x".into(),
@@ -4609,7 +4646,7 @@ mod tests {
         want[10] = None;
         want[11] = None;
         assert_eq!(pick(&renamed, &names), want);
-        assert_eq!(created.len(), 11 + 9);
+        assert_eq!(created.len(), 12 + 10);
         for (path, extension) in [
             ("/tmp/notes.", None),
             ("/tmp/a.tar.gz", Some("gz")),
@@ -4760,6 +4797,7 @@ mod tests {
             assert_eq!(both(&rules, &signed(None, now)), 1, "{s2}");
             // A line of a collector that did not keep it: never asked.
             assert_eq!(both(&rules, &signed(None, IDENTITY)), 0, "{s2}");
+            assert!(rules.judge(&signed(None, IDENTITY)).not_judged.is_empty());
         }
         // A selection that is a list of maps names its fields as much as one map does.
         let listed = Rules::load_as(
@@ -6661,7 +6699,8 @@ mod tests {
             .map(|l| l.file)
             .filter(|f| !rules_matched.contains(f))
             .collect();
-        assert!(matched > corpus.len() / 4, "{matched} of {}", corpus.len());
+        // Guard against mostly misses: a fifth allows for signer rules left unjudged without the parent's line.
+        assert!(matched > corpus.len() / 5, "{matched} of {}", corpus.len());
         assert!(
             file_matched > file_corpus.len() / 8,
             "{file_matched} of {}",
@@ -7081,8 +7120,6 @@ mod tests {
         assert_eq!(fieldref.judge(&same).matched.len(), 1);
     }
 
-    /// `Rules::judge_start` runs the prefilter once and invokes the parent-argument loader only
-    /// when the parent's own start is readable and an asked rule reads parent arguments.
     #[test]
     fn judge_start_loads_parent_args_only_when_readable_and_needed() {
         let elastic = Rules::load_as(
@@ -7137,6 +7174,46 @@ mod tests {
             .unwrap();
         assert_eq!(calls, 0);
         assert!(judged.matched.is_empty());
+
+        // The regex gives the prefilter no text. Both starts ask the rule, but
+        // only curl needs the parent's signer before the rule can answer.
+        let signer = Rules::load_as(
+            &ELASTIC,
+            &[(
+                "parent_signer.yml",
+                translated(
+                    "  s1: {\"process.name|re\": [\"^curl$\"]}\n  \
+                     s2: {\"process.parent.code_signature.signing_id|cased\": [\"com.example.tool\"]}\n  \
+                     condition: s1 and s2\n",
+                    CATEGORY,
+                    "",
+                ),
+            )],
+        );
+        let listed = signer.message(None);
+        assert!(!listed.evaluated[0].reads_parent_args);
+        assert!(listed.evaluated[0].reads_parent_signer);
+        for (image, expected) in [("/bin/ls", 0), ("/usr/bin/curl", 1)] {
+            let mut calls = 0;
+            let mut s = make_readable(image);
+            assert!(signer.wants_parent_args(&s));
+            let judged = signer
+                .judge_start(&mut s, |s| -> Result<(), ()> {
+                    calls += 1;
+                    let p = s.parent_seen.as_mut().unwrap();
+                    p.args = Some(vec![]);
+                    p.signer = Some(crate::event_log::parent::Signer {
+                        signing_id: Some("com.example.tool".into()),
+                        team_id: None,
+                        platform_binary: None,
+                        codesigning_flags: None,
+                    });
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!((calls, judged.matched.len()), (expected, expected));
+            assert!(judged.not_judged.is_empty());
+        }
 
         // 3. Not readable (`AtFork`), even when rule matches prefilter -> loader is not called.
         let mut at_fork = start("/usr/bin/curl", &["curl"], "/bin/zsh");
@@ -7296,9 +7373,9 @@ mod tests {
             }
         }
         // The TextEdit rule, Quarantine Attrib Removed by Unsigned or Untrusted Process, and
-        // fifteen rules that also match deleteextattr; and the Gatekeeper Override rule alone for
+        // sixteen rules that also match deleteextattr; and the Gatekeeper Override rule alone for
         // gatekeeper_user_override.
-        assert_eq!(with_deleteextattr, 17);
+        assert_eq!(with_deleteextattr, 18);
         assert_eq!(with_gatekeeper, 1);
 
         // A rule that does not name a rare kind is never asked or matched on it: paths that match

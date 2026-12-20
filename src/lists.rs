@@ -876,7 +876,7 @@ fn drill_said(m: &v1::Rules) -> Option<String> {
 }
 
 /// A rule's state in the full list, its style, and why: in full; in part, with what never
-/// matches; or not evaluated, with the reason. A rule that reads the parent's arguments or
+/// matches; or not evaluated, with the reason. A rule that reads the parent's arguments, its signer or
 /// Elastic's effective parent says so.
 fn state_said(r: &v1::ShippedRule, part: Part) -> (&'static str, Style, String) {
     let (state, style, said) = state_of(r, part);
@@ -886,6 +886,9 @@ fn state_said(r: &v1::ShippedRule, part: Part) -> (&'static str, Style, String) 
     }
     if r.reads_parent_args {
         notes.push("it judges a program start only where its parent's own start is in the log");
+    }
+    if r.reads_parent_signer {
+        notes.push("it reads the parent's signer from the parent's own start in the log");
     }
     if r.reads_effective_parent {
         notes.push(
