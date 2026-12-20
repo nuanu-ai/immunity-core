@@ -2,7 +2,7 @@
 //! reports when one, two or all three of them are removed.
 
 use super::*;
-use crate::contract::v1::{CollectorState, Headline};
+use crate::contract::v1::{CollectorState, Headline, NotWatchingReason, ThisMacState};
 use crate::unit::Unit;
 use crate::watched::{Content, Entry};
 use std::path::PathBuf;
@@ -647,10 +647,29 @@ fn a_level_stored_paused_over_a_collector_installed_again_is_served_as_not_yet_r
         std::fs::write(mac.root.join(rel), bytes).unwrap();
     }
     assert_eq!(mac.status().event_level, None);
+
+    let said = mac.root.join(LOG).join(ESLOGGER_SAID);
+    std::fs::write(&said, crate::events::NOT_PERMITTED).unwrap();
+    let event = mac
+        .root
+        .join(LOG)
+        .join("exec-20261004T000000-20261004T000000.jsonl");
+    at(&event, mac.now - 1);
+    at(&said, mac.now);
+    let msg = mac.status();
+    assert_eq!(
+        msg.event_level.as_ref().unwrap().state(),
+        CollectorState::Refused
+    );
+    assert_eq!(
+        msg.this_mac.as_ref().unwrap().state(),
+        ThisMacState::WatchedInPart
+    );
+    assert_ne!(msg.headline(), Headline::Calm);
 }
 
 #[test]
-fn a_look_that_failed_serves_failed_and_not_the_stored_running() {
+fn a_look_that_failed_serves_failed_and_this_mac_watched_in_part() {
     // The store's latest reading says the collector runs; one recording list is gone since, with
     // no reading after it and no watcher to record one. The look that cannot read the collector
     // serves the level failed with its reason, never the stored running.
@@ -664,6 +683,144 @@ fn a_look_that_failed_serves_failed_and_not_the_stored_running() {
         level.reason_text.as_deref(),
         Some(crate::event_log::files::PARTWAY)
     );
+    assert_eq!(
+        msg.this_mac.unwrap().state,
+        ThisMacState::WatchedInPart as i32
+    );
+    assert!(
+        msg.not_covered
+            .iter()
+            .any(|item| item.id == crate::covered::READING_FAILED.id && item.fault)
+    );
+}
+
+#[test]
+fn a_look_that_loses_the_record_of_file_events_withdraws_their_rules_and_calm() {
+    use crate::covered::FILES_NOT_COLLECTED;
+    use crate::event_log::files::{NOT_A_LIST, UNREAD_RECORD, missing_kind_why};
+
+    let mut mac = Mac::running("own-daemons-collects-lost");
+    let before = mac.status();
+    let read_at = before.event_level.unwrap().read_at;
+    assert!(before.rules.unwrap().watching_file_rules.unwrap() > 0);
+    mac.now += 1;
+    let collects = mac.root.join(COLLECTS);
+    let check = |reason| {
+        let msg = mac.status();
+        let level = msg.event_level.unwrap();
+        assert_eq!(level.state, CollectorState::Running as i32);
+        assert_eq!(level.read_at, read_at);
+        let files = level.file_events.unwrap();
+        assert!(!files.collected, "{reason}");
+        assert_eq!(files.not_collected_reason.as_deref(), Some(reason));
+        assert!(files.kinds.is_empty());
+        assert_eq!(files.kinds_not_collected.len(), FILE_KINDS.len());
+        assert_eq!(files.kinds_not_collected[0].reason, reason);
+        let rules = msg.rules.unwrap();
+        assert_eq!(rules.watching_file_rules, Some(0));
+        assert_eq!(rules.file_events_collected, Some(false));
+        assert!(
+            rules
+                .not_watching
+                .iter()
+                .any(|rule| { rule.reason == NotWatchingReason::FileEventsNotCollected as i32 })
+        );
+        assert_eq!(msg.headline, Headline::InPart as i32);
+        assert!(msg.not_covered.iter().any(|item| {
+            item.id == FILES_NOT_COLLECTED.id && item.fault && item.since_at == Some(mac.now)
+        }));
+    };
+    at(&collects, mac.now - 60);
+    check(crate::event_log::files::REPLACED);
+    std::fs::remove_file(&collects).unwrap();
+    check(missing_kind_why(0));
+    std::fs::write(&collects, "{}").unwrap();
+    check(NOT_A_LIST);
+    std::fs::remove_file(&collects).unwrap();
+    std::fs::create_dir(&collects).unwrap();
+    check(UNREAD_RECORD);
+}
+
+#[test]
+fn a_look_can_withdraw_a_file_event_kind_and_a_reading_can_restore_it() {
+    use crate::covered::FILE_KINDS_NOT_COLLECTED;
+    use crate::event_log::files::KIND_NOT_COLLECTED;
+
+    let mut mac = Mac::running("own-daemons-collects-kind");
+    let collects = mac.root.join(COLLECTS);
+    let full = std::fs::read(&collects).unwrap();
+    let before = mac.status();
+    std::fs::write(&collects, br#"["exec","create","rename","deleteextattr"]"#).unwrap();
+    let msg = mac.status();
+    let files = msg.event_level.unwrap().file_events.unwrap();
+    assert!(files.collected);
+    assert_eq!(files.kinds, ["create", "rename", "deleteextattr"]);
+    assert_eq!(files.kinds_not_collected.len(), 1);
+    assert_eq!(
+        files.kinds_not_collected[0].kind,
+        "gatekeeper_user_override"
+    );
+    assert_eq!(files.kinds_not_collected[0].reason, KIND_NOT_COLLECTED);
+    assert!(msg.rules.unwrap().watching_file_rules < before.rules.unwrap().watching_file_rules);
+    assert_eq!(msg.headline, Headline::Calm as i32);
+    assert!(
+        msg.not_covered
+            .iter()
+            .any(|item| item.id == FILE_KINDS_NOT_COLLECTED.id && !item.fault)
+    );
+
+    // A status request never changes the stored reading.
+    std::fs::write(&collects, &full).unwrap();
+    assert_eq!(
+        mac.status().event_level.unwrap().file_events.unwrap().kinds,
+        FILE_KINDS
+    );
+    std::fs::write(&collects, br#"["exec","create","rename","deleteextattr"]"#).unwrap();
+    mac.read();
+    std::fs::write(&collects, full).unwrap();
+    assert_eq!(
+        mac.status().event_level.unwrap().file_events.unwrap().kinds,
+        ["create", "rename", "deleteextattr"]
+    );
+    mac.read();
+    assert_eq!(
+        mac.status().event_level.unwrap().file_events.unwrap().kinds,
+        FILE_KINDS
+    );
+}
+
+#[test]
+fn a_look_that_withdraws_collection_keeps_the_file_losses_already_read() {
+    use crate::contract::v1::Judged;
+    use std::io::Write;
+
+    let mut mac = Mac::running("own-daemons-file-loss");
+    let log = mac
+        .root
+        .join(LOG)
+        .join("exec-20261004T000000-20261004T000000.jsonl");
+    let mut log = std::fs::OpenOptions::new().append(true).open(log).unwrap();
+    writeln!(log, "{}", created(1, "/tmp/example-a")).unwrap();
+    writeln!(log, "{}", created(3, "/tmp/example-b")).unwrap();
+    mac.read();
+    let before = mac.status();
+    assert_eq!(before.rules.unwrap().judged, Judged::Part as i32);
+
+    std::fs::remove_file(mac.root.join(COLLECTS)).unwrap();
+    for stored in [false, true] {
+        if stored {
+            mac.read();
+        }
+        let after = mac.status();
+        let files = after.event_level.unwrap().file_events.unwrap();
+        assert!(!files.collected);
+        assert_eq!(files.lost.unwrap().since_check, 1);
+        assert_eq!(after.rules.unwrap().judged, Judged::Part as i32);
+        assert_eq!(
+            after.this_mac.unwrap().state,
+            ThisMacState::WatchedInPart as i32
+        );
+    }
 }
 
 #[test]
@@ -699,4 +856,49 @@ fn a_look_that_finds_the_collector_running_leaves_the_level_as_old_as_its_readin
     let after = mac.status().event_level.unwrap();
     assert_eq!(after.state, CollectorState::Running as i32);
     assert_eq!(after.read_at, before.read_at);
+}
+
+fn at(path: &std::path::Path, second: i64) {
+    use std::time::{Duration, UNIX_EPOCH};
+    std::fs::File::open(path)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(second as u64))
+        .unwrap();
+}
+
+#[test]
+fn an_empty_rotation_cannot_end_silence_or_advance_the_last_write() {
+    let mut mac = Mac::running("empty-rotation");
+    let log = mac.root.join(LOG);
+    let old = mac.now - 3600;
+    at(&log.join("exec-20261004T000000-20261004T000000.jsonl"), old);
+    // Count from the last write as on the first reading after a boot.
+    mac.conn
+        .execute("DELETE FROM meta WHERE key = 'event_level_awake'", [])
+        .unwrap();
+    std::fs::write(log.join("exec-20261004T000000-20261004T010000.jsonl"), []).unwrap();
+    let future = log.join("exec-20261004T000000-20261004T020000.jsonl");
+    std::fs::write(&future, format!("{}\n", created(1, "/tmp/example"))).unwrap();
+    at(&future, mac.now + 7200);
+    let said = log.join(ESLOGGER_SAID);
+    std::fs::write(&said, "diagnostic\n").unwrap();
+    at(&said, old);
+    for stored in [false, true] {
+        if stored {
+            mac.read();
+        }
+        let msg = mac.status();
+        let level = msg.event_level.unwrap();
+        assert_eq!(level.state(), CollectorState::Silent);
+        assert_eq!(level.written_at, Some(old));
+        assert_ne!(msg.headline, Headline::Calm as i32);
+    }
+
+    // The empty rotation must not hide an error after the last actual write.
+    at(&said, old + 1);
+    mac.read();
+    let level = mac.status().event_level.unwrap();
+    assert_eq!(level.state(), CollectorState::Failing);
+    assert_eq!(level.said_by.as_deref(), Some("eslogger"));
+    assert_eq!(level.written_at, Some(old));
 }

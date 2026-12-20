@@ -1062,11 +1062,35 @@ fn the_watcher_never_runs_while_the_recording_is_switched_and_off_then_records_a
     assert_eq!(off_msg.recording, Some(v1::Recording::Stopped as i32));
     assert_eq!(turned_off(&store_path), 1);
 
-    // A failure removing the installed copy after the switch was asked still carries what
-    // became of the recording.
+    // A failure removing the installed copy still reports the recording outcome and
+    // records the stop. A retry removes the copy without recording a second stop.
+    // Date the synthetic starts earlier than the stops to check journal sequence order.
+    let note_started = || {
+        let mut conn = rusqlite::Connection::open(&store_path).unwrap();
+        let tx = conn.transaction().unwrap();
+        let inserted = note_on(&tx, 0).unwrap();
+        tx.commit().unwrap();
+        inserted
+    };
+    let history = || {
+        let conn = rusqlite::Connection::open(&store_path).unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT entry FROM journal
+                 WHERE run_id = ?1 AND entry IN ('turned_on', 'turned_off') ORDER BY seq",
+            )
+            .unwrap();
+        stmt.query_map([JOURNAL_RUN], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
     let on = answer(b"started\n", Box::new(|_| {}));
     done(|| on_with(answering(&launchctl), Some(&home), &sw, |_| false));
     on.join().unwrap();
+    assert_eq!(note_started(), 1);
+    // launchd already unloaded the job. Its property list still establishes a stop.
+    fs::remove_file(&loaded_marker).unwrap();
     let bin = home.join(crate::store::STORE_FOLDER).join(BIN);
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o500)).unwrap();
     let off = answer(b"stopped\n", Box::new(|_| {}));
@@ -1081,4 +1105,39 @@ fn the_watcher_never_runs_while_the_recording_is_switched_and_off_then_records_a
         "{}",
         err.message
     );
+    assert!(!loaded_marker.exists() && !plist_path.exists());
+    assert!(bin.join(PROGRAM).is_file());
+    assert_eq!(history(), ["turned_off", "turned_on", "turned_off"]);
+
+    let off = answer(b"not_recording\n", Box::new(|_| {}));
+    let retry = done(|| off_with(answering(&launchctl), Some(&home), &sw, |_| false));
+    off.join().unwrap();
+    assert!(!retry.installed && !retry.loaded && !bin.join(PROGRAM).exists());
+    assert_eq!(history(), ["turned_off", "turned_on", "turned_off"]);
+
+    let on = answer(b"started\n", Box::new(|_| {}));
+    done(|| on_with(answering(&launchctl), Some(&home), &sw, |_| false));
+    on.join().unwrap();
+    assert_eq!(note_started(), 1);
+    assert_eq!(
+        history(),
+        ["turned_off", "turned_on", "turned_off", "turned_on"]
+    );
+
+    // A busy store and a failed removal must both be reported. Once only the copy
+    // remains, a retry has no evidence of a stop to date.
+    let held = crate::store::lock_run(&store_path).unwrap().unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o500)).unwrap();
+    let off = answer(b"stopped\n", Box::new(|_| {}));
+    let err = refused(|| off_with(answering(&launchctl), Some(&home), &sw, |_| false));
+    off.join().unwrap();
+    crate::common::release(held);
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(err.code, "not_removed");
+    assert!(
+        err.detail
+            .lines()
+            .any(|field| field == v1::NotRecorded::Busy.as_str_name())
+    );
+    assert_eq!(turned_off(&store_path), 2);
 }

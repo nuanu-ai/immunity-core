@@ -246,6 +246,7 @@ fn walk_code(
     names.sort();
     let base = rel.len();
     for name in names {
+        crate::progress::mark(crate::progress::Place::Entry);
         dir.push(&name);
         let m = std::fs::symlink_metadata(&*dir)?;
         let bytes = name.as_bytes();
@@ -605,6 +606,7 @@ fn walk(dir: &mut PathBuf, rel: &mut Vec<u8>, out: &mut impl Write) -> std::io::
     names.sort();
     let base = rel.len();
     for name in names {
+        crate::progress::mark(crate::progress::Place::Entry);
         dir.push(&name);
         let m = std::fs::symlink_metadata(&*dir)?;
         if m.is_dir() {
@@ -795,6 +797,7 @@ fn find_bundles(roots: &Roots, kind: &mut Kind) -> Vec<Found> {
         };
         kind.listed(&shown);
         for name in names {
+            crate::progress::mark(crate::progress::Place::Entry);
             let path = dir.join(&name);
             let text = name.to_string_lossy();
             if !real_folder(&path) {
@@ -875,6 +878,7 @@ struct Prepared {
 /// framework on several threads: verifying seals is most of this reader's time, and one call
 /// takes one bundle. Each thread makes and drops its own code objects.
 fn examine_all(prepared: &[Prepared]) -> Vec<(Option<String>, Option<String>)> {
+    let marks = crate::progress::handle();
     let next = AtomicUsize::new(0);
     let results = Mutex::new(vec![(None, None); prepared.len()]);
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
@@ -889,6 +893,9 @@ fn examine_all(prepared: &[Prepared]) -> Vec<(Option<String>, Option<String>)> {
                         Ok(code) => (code.signer(), verify.then(|| code.seal())),
                         Err(status) => (None, verify.then(|| codesign::does_not_verify(status))),
                     };
+                    if let Some(marks) = &marks {
+                        marks.mark(crate::progress::Place::Step);
+                    }
                     if let Ok(mut all) = results.lock() {
                         all[i] = result;
                     }
@@ -905,6 +912,7 @@ fn bundles(conn: &Connection, roots: &Roots, machine: &str) -> rusqlite::Result<
     let mut names = BTreeSet::new();
     let mut prepared = Vec::new();
     for f in found {
+        crate::progress::mark(crate::progress::Place::Entry);
         let digest = match digest(&f.path) {
             Ok(d) => d,
             Err(e) => {
@@ -1018,6 +1026,7 @@ fn kegs(roots: &Roots, machine: &str) -> Kind {
         };
         kind.listed(&shown);
         for name in names {
+            crate::progress::mark(crate::progress::Place::Entry);
             let formula = cellar.join(&name);
             let here = format!("{shown}/{}", name.to_string_lossy());
             if !real_folder(&formula) {

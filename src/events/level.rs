@@ -7,7 +7,7 @@ use super::{
     GATEKEEPER_NOT_SEEN, HOUR, KEEP_MATCHES, KIND, LEVEL, NOT_INSTALLED, PAUSED, READER, REFUSED,
     RUNNING, SILENT, SILENT_AFTER,
 };
-use crate::event_log::files::{KIND_NOT_COLLECTED, missing_kind_why};
+use crate::event_log::files::{KIND_NOT_COLLECTED, NotCollected, missing_kind_why};
 use crate::event_log::{FILE_KINDS, Keeps};
 use crate::store::Cause;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -62,7 +62,8 @@ pub struct KindCollected {
     pub why: Option<String>,
 }
 
-/// File events, as the latest reading left them.
+/// File event counts and collection as the latest reading left them, with collection claims
+/// withdrawn when a look can no longer establish them.
 #[derive(Debug, Default)]
 pub struct Files {
     /// The collector installed here is established to record files created and renamed.
@@ -71,11 +72,33 @@ pub struct Files {
     pub why: Option<String>,
     /// Whether each kind in `FILE_KINDS` is collected, and why not.
     pub kinds: [KindCollected; FILE_KINDS.len()],
+    /// When a look could no longer establish collection of both create and rename, after
+    /// the reading established it. It does not change what was collected at that reading.
+    pub(crate) required_revoked_at: Option<i64>,
     pub since_check: FileTally,
     pub last_day: FileTally,
 }
 
 impl Files {
+    /// A look can withdraw a claim for a kind. Only a reading can establish a new one.
+    fn withdraw_unconfirmed(
+        &mut self,
+        kinds: &[Result<(), NotCollected>; FILE_KINDS.len()],
+        now: i64,
+    ) {
+        for (kind, live) in self.kinds.iter_mut().zip(kinds) {
+            if let Err(not_collected) = live {
+                kind.collected = false;
+                kind.why = Some(not_collected.why.to_string());
+            }
+        }
+        if let Some(reason) = self.kinds[..2].iter().find(|kind| !kind.collected) {
+            self.required_revoked_at = self.collected.then_some(now);
+            self.collected = false;
+            self.why.clone_from(&reason.why);
+        }
+    }
+
     /// The bitmask of kinds in `FILE_KINDS` established as collected.
     pub fn collected_mask(&self) -> FileKinds {
         self.kinds
@@ -101,10 +124,12 @@ impl Files {
 
 impl Level {
     /// Since when file events are not seen while the store says the level runs: the collector
-    /// installed records less than this build reads. Decided by the store's state, so a failed
-    /// reading by the watcher (`served`) never hides it.
+    /// installed records less than this build reads. A failed reading by the watcher (`served`)
+    /// never hides this. If the latest reading held the claim, the time is that of the look
+    /// that withdrew it.
     pub fn files_not_collected(&self) -> Option<i64> {
-        (self.stored.0 == RUNNING && !self.files.collected).then_some(self.stored.1)
+        (self.stored.0 == RUNNING && !self.files.collected)
+            .then_some(self.files.required_revoked_at.unwrap_or(self.stored.1))
     }
 
     /// The file event kinds beyond `create` and `rename` not recorded here while the collector
@@ -141,7 +166,8 @@ impl Level {
     /// Every file event the log held over the last day was read: none lost, none that could
     /// not be made out, no line unreadable and no file deleted before it was read.
     pub fn files_whole(&self) -> bool {
-        self.files.last_day.gaps().is_empty() && self.last_day.shared_whole()
+        self.files.last_day.gaps().is_empty()
+            && (!self.files.collected || self.last_day.shared_whole())
     }
 
     /// A program start, or a file event where they are collected, was lost, could not be read
@@ -154,7 +180,7 @@ impl Level {
     /// read to its end is no loss (`Tally::gaps`).
     pub fn lost_since_check(&self) -> bool {
         !self.since_check.whole()
-            || (self.files_watched() && !self.files.since_check.gaps().is_empty())
+            || (self.state == RUNNING && !self.files.since_check.gaps().is_empty())
     }
 }
 
@@ -315,6 +341,7 @@ pub fn level(conn: &Connection, now: i64) -> rusqlite::Result<Option<Level>> {
         collected,
         why,
         kinds,
+        required_revoked_at: None,
         since_check: since_check.1,
         last_day: last_day.1,
     };
@@ -358,9 +385,10 @@ pub fn served(
 /// gives one; a reading gives it.
 /// - The look found the collector paused or not installed: that state (`stopped`).
 /// - The look failed: `failed` at `now` with the look's reason (`failed_look`).
-/// - The look read the collector over a level stored paused or not installed: no level.
-/// - The look judged it anything but running over a level stored running: the look's state at
+/// - A running collector over a level stored paused or not installed awaits its first reading.
+/// - A fault over a running, paused or absent collector gives the look's state at
 ///   `now` with what the collector said (`judged`).
+/// - A kind the look could no longer establish as collected is withdrawn from the level.
 /// - Otherwise the level as stored; with no look, too, and none before any reading of it.
 ///
 /// Then a level served running whose latest reading by the watcher failed is served failed, with
@@ -373,17 +401,18 @@ pub fn serve(
     now: i64,
 ) -> Option<Level> {
     let mut level = level?;
-    if let Some(super::Source::Read(l)) = live {
-        level.silent_after = l.silent_after;
-    }
     let stopped_stored = [PAUSED, NOT_INSTALLED].contains(&level.stored.0.as_str());
     match live {
         Some(super::Source::Paused { .. }) => return Some(stopped(level, PAUSED, now)),
         Some(super::Source::NotInstalled) => return Some(stopped(level, NOT_INSTALLED, now)),
         Some(super::Source::Failed(why)) => level = failed_look(level, why, now),
-        Some(super::Source::Read(_)) if stopped_stored => return None,
-        Some(super::Source::Read(l)) if l.state != RUNNING && level.state == RUNNING => {
-            level = judged(level, l, now)
+        Some(super::Source::Read(l)) if stopped_stored && l.state == RUNNING => return None,
+        Some(super::Source::Read(l)) => {
+            level.silent_after = l.silent_after;
+            level.files.withdraw_unconfirmed(&l.kinds, now);
+            if l.state != RUNNING && (level.state == RUNNING || stopped_stored) {
+                level = judged(level, l, now);
+            }
         }
         _ => {}
     }

@@ -275,6 +275,7 @@ fn subfolders(dir: &Path, in_home: bool) -> std::io::Result<Listed> {
     let mut folders = Vec::new();
     let mut missed = None;
     for entry in std::fs::read_dir(dir)? {
+        crate::progress::mark(crate::progress::Place::Entry);
         // Symbolic links are not followed: they lead out of the tree or into a loop.
         let (entry, file_type) = match entry.and_then(|e| e.file_type().map(|t| (e, t))) {
             Ok(found) => found,

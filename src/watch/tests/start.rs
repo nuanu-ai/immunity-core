@@ -1,8 +1,76 @@
-//! The marks of progress of a watcher's start and of a reading in its loop.
+//! The watcher's start, its first reading and its marks of progress.
 
 use super::super::*;
 use super::{args_in, held, watched_for_a_while};
 use rusqlite::Connection;
+
+#[test]
+fn the_first_reading_drops_the_previous_watchers_failures_even_if_its_clock_was_ahead() {
+    for difference in [0, 60] {
+        let (dir, lock) = held("watch-restart-failures");
+        let mut args = args_in(&dir);
+        args.standalone = true;
+        let since = crate::figures::now_secs();
+        let conn = store::open(&args.store).unwrap();
+        for what in [READ, SAMPLED, RESUBSCRIBE, PLACES, EVENTS, FULL_CHECK] {
+            conn.execute(
+                "INSERT INTO watcher_failed (what, at, detail) VALUES (?1, ?2, 'previous watcher')",
+                params![what, since + difference],
+            )
+            .unwrap();
+        }
+        let (tx, _rx) = mpsc::channel();
+        let (mut w, _) = begin(&args, &lock, (since, STALLED), tx, (1, None)).unwrap();
+        assert!(w.read(&Changed::EveryPlace).unwrap().is_some());
+        w.heartbeat.read().unwrap();
+        w.heartbeat.caught_up().unwrap();
+        let current = Lock::read(&dir);
+        let failed = watcher::failures(&conn, &current).unwrap();
+        assert!(failed.is_empty(), "previous watcher at {difference:+} s");
+        assert!(current.live(&failed));
+    }
+}
+
+#[test]
+fn a_busy_store_on_restart_keeps_the_watcher_unready_and_a_retry_drops_only_old_failures() {
+    let (dir, lock) = held("watch-restart-busy");
+    let mut args = args_in(&dir);
+    args.standalone = true;
+    let since = crate::figures::now_secs();
+    let conn = Connection::open(&args.store).unwrap();
+    conn.execute(
+        "INSERT INTO watcher_failed (what, at, detail) VALUES (?1, ?2, 'previous watcher')",
+        params![READ, since],
+    )
+    .unwrap();
+    conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (tx, _rx) = mpsc::channel();
+    let (mut w, _) = begin(&args, &lock, (since, STALLED), tx, (1, None)).unwrap();
+    assert!(is_skip(&*w.read(&Changed::EveryPlace).unwrap_err()));
+    let current = Lock::read(&dir);
+    let failures = watcher::failures(&conn, &current).unwrap();
+    assert!(!current.live(&failures));
+    assert_eq!(
+        failures.iter().map(|f| f.what.as_str()).collect::<Vec<_>>(),
+        [watcher::STORE]
+    );
+    conn.execute_batch("ROLLBACK").unwrap();
+
+    // A new failure was also found during subscription, before the first run lock.
+    let path = args.home.join("unwatched");
+    w.left_unwatched(BTreeMap::from([(path, "invented failure".into())]));
+    // The first run lock records the new failure. Later locks leave it alone.
+    for _ in 0..2 {
+        drop(w.lock().unwrap().unwrap());
+        let failed = watcher::failures(&conn, &Lock::read(&dir)).unwrap();
+        let kinds: Vec<_> = failed.iter().map(|f| f.what.as_str()).collect();
+        assert_eq!(kinds, [PLACES, watcher::STORE]);
+    }
+    assert!(w.read(&Changed::EveryPlace).unwrap().is_some());
+    let failed = watcher::failures(&conn, &Lock::read(&dir)).unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].what, PLACES);
+}
 
 /// A start, and a reading of every place, over many checkouts and a folder with many entries:
 /// at least one mark for each checkout and each entry, so that no walk over them, however
@@ -113,4 +181,42 @@ fn a_wait_for_the_run_lock_marks_progress_as_it_waits() {
     assert!(waited.is_none());
     assert!(marks.count() > before + 1);
     assert_eq!(marks.place(), crate::progress::Place::Wait);
+}
+
+#[test]
+fn only_a_failed_full_check_emits_a_problem() {
+    for (case, tag, expected) in [
+        (
+            "a_full_check_that_failed_stands_in_the_status_with_the_reason_it_printed",
+            "watch-check-reason",
+            1,
+        ),
+        (
+            "a_full_check_that_committed_and_could_not_read_its_answer_back_is_no_failed_check",
+            "watch-check-committed",
+            0,
+        ),
+    ] {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("watch::tests::{case}"),
+                "--nocapture",
+                "--quiet",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let lines: Vec<_> = out
+            .stdout
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+            .collect();
+        assert!(lines.iter().any(|line| line["completed"] == tag), "{out:?}");
+        let problems = lines
+            .iter()
+            .filter(|line| line["event"] == "problem" && line["code"] == "full_check_failed")
+            .count();
+        assert_eq!(problems, expected, "{out:?}");
+    }
 }

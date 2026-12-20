@@ -150,8 +150,7 @@ pub fn here() -> bool {
     HANDLE.with(|h| h.borrow().is_some())
 }
 
-/// The handle this thread's marks go to.
-#[cfg(test)]
+/// The handle this thread's marks go to, also used by workers it waits for.
 pub fn handle() -> Option<Handle> {
     HANDLE.with(|h| h.borrow().clone())
 }
@@ -174,6 +173,12 @@ pub enum Turn {
     Wait { touch: bool, sleep: Duration },
 }
 
+/// Time left for a worker to make another mark. A mark can come between the two clock reads.
+pub fn until_stall(last: u64, now: u64, limit: Duration) -> Option<Duration> {
+    let since = Duration::from_nanos(now.saturating_sub(last));
+    limit.checked_sub(since).filter(|left| !left.is_zero())
+}
+
 /// The turn at `now`, with the latest mark at `last`, the mark the latest touch stood for at
 /// `touched`, `until_touch` before a touch is due by the calendar (zero when it is due), and a
 /// touch due `every` after the one before. A stall is `limit` since the latest mark, however
@@ -188,8 +193,7 @@ pub fn turn(
     touched: Option<u64>,
     (until_touch, every): (Duration, Duration),
 ) -> Turn {
-    let since = Duration::from_nanos(now.saturating_sub(last));
-    let Some(left) = limit.checked_sub(since).filter(|left| !left.is_zero()) else {
+    let Some(left) = until_stall(last, now, limit) else {
         return Turn::Stalled;
     };
     let new = touched.is_none_or(|t| last > t);

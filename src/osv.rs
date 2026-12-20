@@ -59,9 +59,7 @@ pub struct Feed {
 /// crates.io and the CISA catalogue (`threats::CURRENT_FOR`) are both asked for at every check.
 pub const CURRENT_FOR_EVERY_CHECK: i64 = 2 * crate::store::CHECK_EVERY;
 
-// The time limits of one background check, which has 30 minutes in all: crates.io 120 s, npm
-// 900 s, PyPI 180 s, the catalogue 300 s and a watcher's reading waited out for up to 60 s.
-// That is 1,560 s, and leaves 240 s for the check's readers.
+// Each download has its own wait, shorter than the stall limit of a background check.
 pub const FEEDS: [Feed; 3] = [
     // About 4 MB in 2026.
     Feed {
@@ -281,6 +279,7 @@ impl Check {
 
     /// Notes that the run entered `stage` at `at`, keeping whether it holds the store.
     pub fn stage(&mut self, stage: CheckStage, at: i64) {
+        crate::progress::mark(crate::progress::Place::Step);
         let prev = self.current.map_or(0, |(s, _)| s as i32);
         debug_assert_eq!(stage as i32, prev + 1, "a check notes its stages in order");
         self.current = Some((stage, at));
@@ -536,6 +535,7 @@ pub fn prepare_all(
     #[cfg(debug_assertions)]
     let mut waited = false;
     for (feed, got) in FEEDS.iter().zip(feeds) {
+        crate::progress::mark(crate::progress::Place::Step);
         let Got::Archive {
             path,
             downloaded: true,

@@ -390,6 +390,7 @@ impl Walk<'_> {
         self.out.look.listed(Unit::whole(dir.display().to_string()));
         let mut below = Vec::new();
         for entry in entries {
+            crate::progress::mark(crate::progress::Place::Entry);
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(e) => {
@@ -797,6 +798,9 @@ fn read_line(
         };
         let start = into.len();
         let n = Read::take(&mut *reader, bound).read_until(b'\n', into)? as u64;
+        if n > 0 {
+            crate::progress::mark(crate::progress::Place::Entry);
+        }
         seen(&into[start..]);
         read.len += n;
         read.ends = into.last() == Some(&b'\n');

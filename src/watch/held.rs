@@ -8,6 +8,19 @@ use rusqlite::Connection;
 use super::WatchArgs;
 use crate::{checkouts, store, watched};
 
+/// In the same snapshot as the store id, check whether the start time alone can
+/// distinguish this watcher's failures from those of the previous one.
+pub(super) fn at_start(path: &Path, since: i64) -> Result<(String, bool), crate::outcome::Outcome> {
+    store::read(path, |c| {
+        let previous = c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM watcher_failed WHERE at >= ?1)",
+            [since],
+            |row| row.get(0),
+        )?;
+        Ok((store::id(c)?, previous))
+    })
+}
+
 /// This machine's id and the checkouts the store holds on it, before checking whether any path
 /// leads into a guarded folder (`roots::derive_unguarded` checks each checkout once as it walks).
 pub(super) fn holds_raw(
