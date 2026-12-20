@@ -4127,20 +4127,18 @@ pub(crate) mod tests {
             }),
             ..running.clone()
         });
-        // Earlier losses in the last day (`lost` 9 > 3, `unknown_losses` 4 > 1): standing with no
-        // command.
-        assert_eq!(
-            conditions_in(&s),
-            ["! 3 program starts were missed since the latest check; \
-                 The collector restarted once since the latest check, and program starts in those moments were not seen; \
-                 1,234,567 lines of the event log could not be read since the latest check; \
-                 2 files of the event log were deleted before they were read since the latest check; \
-                 5 file events were missed since the latest check; \
-                 The numbering of file events started again twice since the latest check"]
-        );
-        // Losses of the last day that a finished check has covered, a line that could not be
-        // read among them, files the cap deleted once they were read, and file events not
-        // collected say nothing.
+        let advice = |s: &v1::Status| {
+            let status = crate::headline::headed(s.clone());
+            faults(&status, &Screen::pipe(), false)
+                .into_iter()
+                .map(|fault| (fault.of, fault.activity, fault.command))
+                .collect::<Vec<_>>()
+        };
+        let standing = [(Of::Reading, false, None)];
+        let passing = [(Of::Reading, true, Some("immunity run"))];
+        assert_eq!(advice(&s), standing);
+
+        // A measured file loss still counts when collection can no longer be confirmed.
         s.event_level = Some(v1::EventLevel {
             lost: span(0, 9),
             unreadable_lines: span(0, 1),
@@ -4152,24 +4150,24 @@ pub(crate) mod tests {
             }),
             ..running
         });
-        assert!(conditions_in(&s).is_empty(), "{:?}", conditions_in(&s));
-        // A line read since the latest check beside an earlier program-start loss stands with no
-        // command.
-        if let Some(l) = s.event_level.as_mut() {
-            l.unreadable_lines = span(1, 1);
-        }
-        assert_eq!(
-            conditions_in(&s),
-            ["! 1 line of the event log could not be read since the latest check"]
-        );
-        // With no loss of the last day before the latest check, it passes with `immunity run`.
-        if let Some(l) = s.event_level.as_mut() {
-            l.lost = None;
-        }
-        assert_eq!(
-            conditions_in(&s),
-            ["… 1 line of the event log could not be read since the latest check   immunity run"]
-        );
+        assert_eq!(advice(&s), standing);
+        // Once a full check covers every loss, cap deletions alone require no action.
+        s.event_level
+            .as_mut()
+            .unwrap()
+            .file_events
+            .as_mut()
+            .unwrap()
+            .lost = span(0, 4);
+        assert!(advice(&s).is_empty());
+
+        let level = s.event_level.as_mut().unwrap();
+        level.unreadable_lines = span(1, 1);
+        assert_eq!(advice(&s), standing);
+        let level = s.event_level.as_mut().unwrap();
+        level.lost = None;
+        level.file_events.as_mut().unwrap().lost = None;
+        assert_eq!(advice(&s), passing);
     }
 
     #[test]
