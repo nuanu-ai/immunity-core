@@ -4,7 +4,7 @@
 //!
 //! The rules read the parent and the responsible process the memory of processes found
 //! (`crate::parents`). The parent's program is known unless it was not found, and its arguments
-//! only when its own start is in the log and was read again (`of`). A field not known is not the
+//! and signer only when its own start is in the log and was read again (`of`). A field not known is not the
 //! same as a field absent: absent, a comparison with it is false; not known, it may be anything,
 //! absent included. Elasticsearch, whose meaning the translated rules were checked against, gives
 //! a comparison with a missing field neither true nor false and its negation the same, which is
@@ -23,7 +23,7 @@
 //! event, are taken from the process's code-signing flags (`crate::events::signature`). `trusted`
 //! is Elastic's verified signing chain, which the log does not give: it is known only where the
 //! kernel's flags settle it, and not known for a team's signature. Where the flags are not given,
-//! neither field is known.
+//! neither field is known. The same holds for the parent.
 //!
 //! The promise, the first invariant of the core (no false calm): for a rule that reads a field not
 //! known, the answer is a match only when the rule matches whatever the field holds, no match only
@@ -64,14 +64,15 @@ pub const ARGS: Unknown = 2;
 pub const EFFECTIVE_PARENT: Unknown = 4;
 pub const SIGNED: Unknown = 8;
 pub const TRUSTED: Unknown = 16;
-/// The process's signer, both its fields.
+const PARENT_SIGNED: Unknown = 32;
+const PARENT_TRUSTED: Unknown = 64;
+const PARENT_IDS: Unknown = 128;
 pub const SIGNER: Unknown = SIGNED | TRUSTED;
-/// Every field that may be not known.
-const ALL: Unknown = PROGRAM | ARGS | EFFECTIVE_PARENT | SIGNER;
+pub const PARENT_SIGNER: Unknown = PARENT_SIGNED | PARENT_TRUSTED | PARENT_IDS;
 
 /// The fields a program start's parent and responsible process fill, and the process's signer,
 /// under either schema's names, and which they are.
-const FIELDS: [(&str, Unknown); 10] = [
+const FIELDS: [(&str, Unknown); 14] = [
     ("ParentImage", PROGRAM),
     ("process.parent.executable", PROGRAM),
     ("process.parent.name", PROGRAM),
@@ -80,6 +81,10 @@ const FIELDS: [(&str, Unknown); 10] = [
     ("process.parent.command_line", ARGS),
     ("process.Ext.effective_parent.executable", EFFECTIVE_PARENT),
     ("process.Ext.effective_parent.name", EFFECTIVE_PARENT),
+    ("process.parent.code_signature.exists", PARENT_SIGNED),
+    ("process.parent.code_signature.trusted", PARENT_TRUSTED),
+    ("process.parent.code_signature.team_id", PARENT_IDS),
+    ("process.parent.code_signature.signing_id", PARENT_IDS),
     ("process.code_signature.exists", SIGNED),
     ("process.code_signature.trusted", TRUSTED),
 ];
@@ -122,11 +127,15 @@ pub struct Sides {
 /// of the program started is not known on both sides (`signer`).
 pub fn of(s: &ProcessStart) -> Sides {
     let parent = match s.parent_seen.as_deref() {
-        Some(p) if p.program.is_some() && p.args.is_some() => 0,
-        Some(p) if p.program.is_some() => ARGS,
-        _ => PROGRAM | ARGS,
+        Some(p) if p.program.is_some() && p.args.is_some() => {
+            s.parent_signature().map_or(PARENT_SIGNER, |sig| {
+                signer(sig, PARENT_SIGNED, PARENT_TRUSTED)
+            })
+        }
+        Some(p) if p.program.is_some() => ARGS | PARENT_SIGNER,
+        _ => PROGRAM | ARGS | PARENT_SIGNER,
     };
-    let parent = parent | signer(s.signature());
+    let parent = parent | signer(s.signature(), SIGNED, TRUSTED);
     let sure = match s.responsible_program {
         Some(_) => parent,
         None => parent | EFFECTIVE_PARENT,
@@ -140,7 +149,7 @@ pub fn of(s: &ProcessStart) -> Sides {
 /// What a file event does not know: what its signer leaves not known of the process that acted,
 /// on both sides. A file event that gives rules no process knows everything it gives.
 pub fn of_file(f: &FileEvent) -> Sides {
-    let open = f.signature().map_or(0, signer);
+    let open = f.signature().map_or(0, |sig| signer(sig, SIGNED, TRUSTED));
     Sides {
         sure: open,
         possible: open,
@@ -148,12 +157,12 @@ pub fn of_file(f: &FileEvent) -> Sides {
 }
 
 /// Which of the signer's fields a signature leaves not known.
-fn signer(s: Signature) -> Unknown {
+fn signer(s: Signature, signed: Unknown, trusted: Unknown) -> Unknown {
     let not_known = |v: Option<bool>, group| match v {
         Some(_) => 0,
         None => group,
     };
-    not_known(s.exists, SIGNED) | not_known(s.trusted, TRUSTED)
+    not_known(s.exists, signed) | not_known(s.trusted, trusted)
 }
 
 /// Whether the arguments of a start's parent can still be read from its own line: it was found
@@ -217,9 +226,11 @@ impl Why {
 /// know; else `EffectiveParent` when it reads the effective parent; else `Parent`.
 pub fn why(reads: Unknown, sure: Unknown) -> Why {
     let open = reads & sure;
-    if open & (PROGRAM | ARGS) != 0 {
+    // A missing parent line also leaves its arguments unknown, even for a rule that
+    // reads only its signer. With the line read, the signer itself is why.
+    if open & (PROGRAM | ARGS) != 0 || (open & PARENT_SIGNER != 0 && sure & ARGS != 0) {
         Why::Parent
-    } else if open & SIGNER != 0 {
+    } else if open & (SIGNER | PARENT_SIGNER) != 0 {
         Why::Signer
     } else if reads & EFFECTIVE_PARENT != 0 {
         Why::EffectiveParent
@@ -241,9 +252,9 @@ pub(super) struct Bounds {
 pub(super) struct Open {
     pub reads: Unknown,
     text: &'static str,
-    /// By the non-empty subset of `ALL` not known, less one. `None` in a cell is a rule not
-    /// judged wherever those fields are not known.
-    bounds: [OnceLock<Option<Bounds>>; ALL as usize],
+    /// One cell per non-empty subset of the groups this rule reads. A full table
+    /// would reserve 255 cells even for a rule that reads none.
+    bounds: BTreeMap<Unknown, OnceLock<Option<Bounds>>>,
 }
 
 impl Open {
@@ -261,12 +272,17 @@ impl Open {
         Open {
             reads,
             text,
-            bounds: Default::default(),
+            bounds: std::iter::successors(Some(reads), |&set| {
+                set.checked_sub(1).map(|n| n & reads)
+            })
+            .take_while(|&set| set != 0)
+            .map(|set| (set, OnceLock::new()))
+            .collect(),
         }
     }
 
     fn bounds_of(&self, open: Unknown, schema: &Schema) -> Option<&Bounds> {
-        self.bounds[usize::from(open) - 1]
+        self.bounds[&open]
             .get_or_init(|| bounds(self.text, schema, open))
             .as_ref()
     }

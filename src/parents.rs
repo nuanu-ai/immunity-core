@@ -22,8 +22,8 @@
 //!    lie between that fork and the child's line. Its program only.
 //! 4. `Nothing`, with a cause.
 //!
-//! The arguments can be known only by the first way, and an answer reads them again from the
-//! parent's own line only while that line is its start (`arguments`); every other way, and a line
+//! The arguments and signer can be known only by the first way, and an answer reads them again from the
+//! parent's own line only while that line is its start (`own_start`); every other way, and a line
 //! gone or another at its place, says why not (`Cause`).
 //!
 //! Where the memory lives. In memory, one entry per pid, the latest image of that pid, since a
@@ -85,6 +85,7 @@ impl Parent {
             cause: Some(cause),
             at: None,
             args: None,
+            signer: None,
         }
     }
 }
@@ -489,6 +490,7 @@ impl Table {
                 cause: at.is_none().then_some(Cause::LineGone),
                 at,
                 args: None,
+                signer: None,
             };
         }
         // macOS gives an orphan to launchd, pid 1, and launchd starts a launch job through an
@@ -501,6 +503,7 @@ impl Table {
                 cause: Some(Cause::ParentIsLaunchd),
                 at: None,
                 args: None,
+                signer: None,
             };
         }
         let (Some(_), Some(version)) = (pid, version) else {
@@ -520,6 +523,7 @@ impl Table {
                 cause: Some(Cause::ParentStartNotInLog),
                 at: None,
                 args: None,
+                signer: None,
             },
             Some((_, at)) if *at > self.order.mark.at => Parent::nothing(Cause::Lost),
             _ => Parent::nothing(self.order.mark.why),
@@ -527,7 +531,7 @@ impl Table {
     }
 }
 
-/// The arguments of the parent the child's line names by `token`, its parent's audit token, read
+/// The start of the parent the child's line names by `token`, its parent's audit token, read
 /// again from the parent's own line at `at` in the log under `root`. Given only when that line is
 /// shown to be the parent's start: a program start whose own pid and pid version are the token's.
 /// Its file gone from the log, or another file under its name now, is `LineGone`; any other line
@@ -535,11 +539,11 @@ impl Table {
 /// comes the length of the line read, its newline counted, as `events::at_line` gives a match's,
 /// so that an answer counts both against its budget. A failure to read is the reason, in the
 /// program's words.
-pub fn arguments(
+fn own_start(
     root: &std::path::Path,
     at: &LinePlace,
     token: &crate::events::Identity,
-) -> Result<Result<(Vec<String>, usize), Cause>, String> {
+) -> Result<Result<(Box<ProcessStart>, usize), Cause>, String> {
     use crate::events::Held;
     let bytes = match crate::events::line_at(root, &at.file, at.inode, at.offset)? {
         Held::Gone => return Ok(Err(Cause::LineGone)),
@@ -553,32 +557,41 @@ pub fn arguments(
                 && token.pid_version.is_some()
                 && token.pid_version == start.who.pid_version =>
         {
-            Ok((start.args, n))
+            Ok((start, n))
         }
         _ => Err(Cause::NotItsStart),
     })
 }
 
-/// Reads the arguments of `p`, the parent the child's line names by `token`, again from its own
-/// line under `root` (`arguments`), when it was found by its own start: into `p.args`, or, when
-/// they cannot be given, why into `p.cause`, a start
-/// whose place was not kept as `LineGone`. The length of the line read, its newline counted, or 0
-/// when none was. A failure to read is the reason, in the program's words.
+/// Reads the parent's arguments and, when asked, its signer from the one verified
+/// start. Returns the length including the newline, or zero with the cause in `p`
+/// when the line cannot be given. A failure to read is an error.
 pub fn read_args(
     root: &std::path::Path,
     p: &mut Parent,
     token: &crate::events::Identity,
+    signer: bool,
 ) -> Result<usize, String> {
     if p.found != Found::OwnStart {
         return Ok(0);
     }
     let read = match &p.at {
-        Some(at) => arguments(root, at, token)?,
+        Some(at) => own_start(root, at, token)?,
         None => Err(Cause::LineGone),
     };
     Ok(match read {
-        Ok((args, n)) => {
-            p.args = Some(args);
+        Ok((start, n)) => {
+            p.args = Some(start.args);
+            p.signer = if signer && start.kept & crate::event_log::SIGNATURE != 0 {
+                Some(crate::event_log::parent::Signer {
+                    signing_id: start.signing_id,
+                    team_id: start.team_id,
+                    platform_binary: start.platform_binary,
+                    codesigning_flags: start.who.codesigning_flags,
+                })
+            } else {
+                None
+            };
             n
         }
         Err(cause) => {

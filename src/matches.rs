@@ -753,7 +753,7 @@ pub(crate) fn rehydrate_start(
     let mut len = 0;
     if let Some(p) = parent {
         let mut p = p.clone();
-        len = crate::parents::read_args(root, &mut p, &s.who.parent)?;
+        len = crate::parents::read_args(root, &mut p, &s.who.parent, false)?;
         s.parent_seen = Some(Box::new(p));
     }
     s.responsible_program = responsible.cloned();

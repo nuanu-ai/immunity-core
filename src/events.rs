@@ -633,11 +633,29 @@ mod tests {
         // told in `immunity matches`, never no match (`crate::sigma::unknown`). Whether the process
         // is signed and trusted is the same on a line that keeps its code-signing details: its
         // flags not given leave both not known.
-        let marked_by_itself = [(
-            crate::sigma::Kind::File,
-            "process.code_signature.signing_id",
-            SIGNATURE,
-        )];
+        // The process's team and signing ids are each given by their own key.
+        let marked_by_itself = [
+            (
+                crate::sigma::Kind::File,
+                "process.code_signature.signing_id",
+                SIGNATURE,
+            ),
+            (
+                crate::sigma::Kind::File,
+                "process.code_signature.team_id",
+                SIGNATURE,
+            ),
+            (
+                crate::sigma::Kind::Process,
+                "process.code_signature.signing_id",
+                SIGNATURE,
+            ),
+            (
+                crate::sigma::Kind::Process,
+                "process.code_signature.team_id",
+                SIGNATURE,
+            ),
+        ];
         let filled_on_every_line = |kind, keep| {
             MARKS
                 .iter()

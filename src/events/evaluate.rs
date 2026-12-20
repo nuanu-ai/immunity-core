@@ -192,13 +192,12 @@ impl Into<'_> {
     }
 }
 
-/// Reads the arguments of the parent of `s` again from its own line under `root`
-/// (`parents::read_args`). Nothing of them is kept past the line's judgement but in a finding's
-/// evidence, cut.
-fn load_parent_args(root: &Path, s: &mut ProcessStart) -> std::io::Result<()> {
+/// Reads the parent's arguments and, when asked, its signer from the same line.
+/// Only the arguments can be kept in a finding's evidence, cut.
+fn load_parent_args(root: &Path, s: &mut ProcessStart, signer: bool) -> std::io::Result<()> {
     let token = s.who.parent.clone();
     if let Some(p) = s.parent_seen.as_deref_mut() {
-        crate::parents::read_args(root, p, &token).map_err(std::io::Error::other)?;
+        crate::parents::read_args(root, p, &token, signer).map_err(std::io::Error::other)?;
     }
     Ok(())
 }
@@ -304,7 +303,7 @@ impl<'a> Walk<'a> {
                 start.responsible_program = responsible(&start, resolved.responsible);
                 let root = self.root;
                 let steps = rules
-                    .judge_steps_start(&mut start, |s| load_parent_args(root, s))?
+                    .judge_steps_start(&mut start, |s, signer| load_parent_args(root, s, signer))?
                     .steps;
                 state.steps(
                     w,
@@ -357,7 +356,7 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
             let root = into.root;
             let judged = into
                 .rules
-                .judge_start(&mut start, |s| load_parent_args(root, s))
+                .judge_start(&mut start, |s, signer| load_parent_args(root, s, signer))
                 .map_err(Stop::Io)?;
             let t = &mut into.batch.tally;
             let counts = (&mut t.lost, &mut t.unknown_gaps);
@@ -371,7 +370,7 @@ fn judge_line(into: &mut Into, begins: u64, len: u64, bytes: &[u8]) -> Result<()
             let raises = judged.matched.iter().any(|m| m.meta.raises())
                 || into.rules.may_complete_raising(&judged.steps);
             if raises && crate::sigma::unknown::readable(&start) {
-                load_parent_args(into.root, &mut start).map_err(Stop::Io)?;
+                load_parent_args(into.root, &mut start, false).map_err(Stop::Io)?;
             }
             into.add(
                 judged,

@@ -43,7 +43,42 @@ pub const MARKS: [(crate::sigma::Kind, Keeps, u64); 5] = [
 /// known (`crate::sigma::unknown`). Whether the process is signed and trusted comes from its
 /// code-signing flags, which only a collector that keeps `SIGNATURE` writes; where a line that
 /// keeps it gives none, both are not known (`signature`).
-pub const ECS_KEPT: [(crate::sigma::Kind, &str, Keeps); 12] = [
+pub const ECS_KEPT: [(crate::sigma::Kind, &str, Keeps); 19] = [
+    (
+        crate::sigma::Kind::File,
+        "process.code_signature.team_id",
+        SIGNATURE,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.code_signature.team_id",
+        SIGNATURE,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.code_signature.signing_id",
+        SIGNATURE,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.parent.code_signature.team_id",
+        IDENTITY,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.parent.code_signature.signing_id",
+        IDENTITY,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.parent.code_signature.exists",
+        IDENTITY,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.parent.code_signature.trusted",
+        IDENTITY,
+    ),
     (
         crate::sigma::Kind::File,
         "process.code_signature.signing_id",
@@ -198,7 +233,7 @@ fn extension(name: &str) -> Option<&str> {
 /// on macOS is not documented, and these are assumptions, said in `docs/event-level.md`. Every
 /// text is also given folded (`crate::sigma::ECS`). `process.args_count` is a number, and
 /// `process.code_signature.exists` and `.trusted` are booleans.
-pub const ECS_FIELDS: [(&str, Take); 19] = [
+pub const ECS_FIELDS: [(&str, Take); 25] = [
     // What Elastic Defend writes for every program start on macOS, as Elastic's rules ask for
     // it: `event.type == "start" and event.action == "exec"`.
     ("event.type", |_| Some("start".into())),
@@ -228,6 +263,18 @@ pub const ECS_FIELDS: [(&str, Take); 19] = [
     ("process.parent.command_line", |s| {
         parent_args(s).and_then(joined)
     }),
+    ("process.parent.code_signature.team_id", |s| {
+        s.parent_seen.as_ref()?.signer.as_ref()?.team_id.clone()
+    }),
+    ("process.parent.code_signature.signing_id", |s| {
+        s.parent_seen.as_ref()?.signer.as_ref()?.signing_id.clone()
+    }),
+    ("process.parent.code_signature.exists", |s| {
+        boolean(s.parent_signature()?.exists)
+    }),
+    ("process.parent.code_signature.trusted", |s| {
+        boolean(s.parent_signature()?.trusted)
+    }),
     // The program of the process macOS holds responsible (`who.responsible`), as a stand-in for
     // Elastic's `process.Ext.effective_parent`: used only where a wrong value cannot silence a
     // rule (`crate::sigma::unknown`).
@@ -243,6 +290,11 @@ pub const ECS_FIELDS: [(&str, Take); 19] = [
     ("user.id", |s| s.user_id.map(|u| u.to_string())),
     // The name of the same user, `user.id`'s, looked up when the line is read.
     ("user.name", |s| s.user_id.and_then(user_name)),
+    // The identifiers are given even where the flags leave trust unknown.
+    ("process.code_signature.team_id", |s| s.team_id.clone()),
+    ("process.code_signature.signing_id", |s| {
+        s.signing_id.clone()
+    }),
     // Whether the program started is signed, and signed by Apple as part of macOS, from its
     // signer as the kernel gave it (`signature`); absent, and not known, where it says.
     ("process.code_signature.exists", |s| {
@@ -329,6 +381,17 @@ pub fn signature(
 }
 
 impl ProcessStart {
+    /// From the parent's own start alone, never the process before this exec.
+    pub fn parent_signature(&self) -> Option<Signature> {
+        let p = self.parent_seen.as_ref()?.signer.as_ref()?;
+        Some(signature(
+            p.signing_id.as_deref(),
+            p.team_id.as_deref(),
+            p.platform_binary,
+            p.codesigning_flags,
+        ))
+    }
+
     /// The signer of the program started (`signature`).
     pub fn signature(&self) -> Signature {
         signature(
@@ -402,7 +465,7 @@ pub const FILE_SIGMA_FIELDS: [(&str, FileTake); 2] = [
 /// and `gatekeeper_override`; a rule of theirs takes `extended_attributes_delete` out of
 /// `event.type:change`; and no rule shows an `event.type`, an outcome or a process for a
 /// Gatekeeper override, so none is given. The removed attribute's name is not given to rules.
-pub const FILE_ECS_FIELDS: [(&str, FileTake); 11] = [
+pub const FILE_ECS_FIELDS: [(&str, FileTake); 12] = [
     ("event.type", |f, _| match f.action {
         "create" => Some("creation".into()),
         "rename" | "deleteextattr" => Some("change".into()),
@@ -434,9 +497,11 @@ pub const FILE_ECS_FIELDS: [(&str, FileTake); 11] = [
         "create" | "rename" | "deleteextattr" => Some(basename(&f.executable).to_string()),
         _ => None,
     }),
-    // The signing id of the program that did it, as Endpoint Security gives it: Elastic's
-    // `process.code_signature.signing_id`, "the identifier used to sign the process", on a
-    // file event. Only a collector that keeps `SIGNATURE` writes it (`ECS_KEPT`).
+    // The identifiers of the process that acted, as Endpoint Security gives them.
+    ("process.code_signature.team_id", |f, _| match f.action {
+        "create" | "rename" | "deleteextattr" => f.team_id.clone(),
+        _ => None,
+    }),
     ("process.code_signature.signing_id", |f, _| match f.action {
         "create" | "rename" | "deleteextattr" => f.signing_id.clone(),
         _ => None,

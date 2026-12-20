@@ -27,6 +27,7 @@ fn with_parent(
         cause,
         at: None,
         args,
+        signer: None,
     }));
     s
 }
@@ -228,6 +229,7 @@ fn with_nothing_unknown_three_values_are_the_plain_evaluator() {
             if own.exists.is_none() || own.trusted.is_none() {
                 known = with_signer(&known, signer);
             }
+            known.parent_seen.as_mut().unwrap().signer = Some(parent_signer(signer));
             assert_eq!(of(&known).sure, 0);
             for rules in std::iter::once(shipped).chain(&sets) {
                 let j = rules.judge(&known);
@@ -519,13 +521,13 @@ fn bounds_are_made_at_first_use_and_only_for_the_fields_a_start_does_not_know() 
     let rules = sel_a_and_sel_p("sel_a and not sel_p");
     let bounds = &rules.rules[0].open.bounds;
     let s = start("/bin/x", &["x"], "/bin/zsh");
-    assert!(bounds.iter().all(|b| b.get().is_none()));
+    assert!(bounds.values().all(|b| b.get().is_none()));
     assert_eq!(rules.judge(&s).matched.len(), 0);
-    assert!(bounds.iter().all(|b| b.get().is_none()));
+    assert!(bounds.values().all(|b| b.get().is_none()));
     let not_found = with_parent(&s, Found::Nothing, None, None);
     assert_eq!(rules.judge(&not_found).not_judged.len(), 1);
-    assert!(bounds[usize::from(PROGRAM) - 1].get().is_some());
-    assert!(bounds[usize::from(ARGS) - 1].get().is_none());
+    assert!(bounds[&PROGRAM].get().is_some());
+    assert!(!bounds.contains_key(&ARGS));
 }
 
 #[test]
@@ -1094,6 +1096,17 @@ const AD_HOC: (Option<&str>, bool, i64) = (None, false, 0x2000_0303);
 const APPLE: (Option<&str>, bool, i64) = (None, true, 0x2400_0301);
 const TEAM: (Option<&str>, bool, i64) = (Some("EXAMPLE123"), false, 0x2000_0301);
 
+fn parent_signer(
+    (team, platform, flags): (Option<&str>, bool, i64),
+) -> crate::event_log::parent::Signer {
+    crate::event_log::parent::Signer {
+        signing_id: (flags != NOT_SIGNED.2).then(|| "com.example.tool".into()),
+        team_id: team.map(Into::into),
+        platform_binary: Some(platform),
+        codesigning_flags: Some(flags),
+    }
+}
+
 /// A start of `/Users/example/bin/tool` whose program has the signer `signer`.
 fn signed_start(signer: (Option<&str>, bool, i64)) -> ProcessStart {
     with_signer(
@@ -1246,4 +1259,77 @@ fn not_judged_for_the_signer_is_told_unless_a_parent_field_the_rule_reads_is_not
         why(TRUSTED | EFFECTIVE_PARENT, EFFECTIVE_PARENT),
         Why::EffectiveParent
     );
+}
+
+#[test]
+fn a_parent_s_trust_is_judged_from_its_own_signer_or_left_open_with_the_cause() {
+    let rules = elastic_about(
+        CATEGORY,
+        "  s1: {\"process.parent.code_signature.trusted\": [false]}\n  \
+         s2: {\"process.parent.code_signature.exists\": [false]}\n  \
+         condition: s1 or s2\n",
+    );
+    let child = signed_start(APPLE);
+    assert_eq!(
+        answered(&rules, &child),
+        (Answer::NotJudged, Some(Why::Parent))
+    );
+    let mut child = own_start(&child, &["tool"]);
+    let unknown = (Answer::NotJudged, Some(Why::Signer));
+    assert_eq!(answered(&rules, &child), unknown);
+    for (signer, expected) in [
+        (NOT_SIGNED, (Answer::Match, None)),
+        (AD_HOC, (Answer::Match, None)),
+        (APPLE, (Answer::No, None)),
+        (TEAM, unknown),
+    ] {
+        child.parent_seen.as_mut().unwrap().signer = Some(parent_signer(signer));
+        assert_eq!(answered(&rules, &child), expected, "{signer:?}");
+    }
+}
+
+#[test]
+fn an_exclusion_by_parent_team_distinguishes_no_team_from_an_unknown_signer() {
+    let rules = elastic_about(
+        CATEGORY,
+        "  s1: {\"process.name|cased\": [\"tool\"]}\n  \
+         s2: {\"process.parent.code_signature.team_id|cased\": [\"EXAMPLE123\"]}\n  \
+         condition: s1 and not s2\n",
+    );
+    let mut child = signed_start(TEAM);
+    assert_eq!(
+        answered(&rules, &child),
+        (Answer::NotJudged, Some(Why::Parent))
+    );
+    child = own_start(&child, &["tool"]);
+    assert_eq!(
+        answered(&rules, &child),
+        (Answer::NotJudged, Some(Why::Signer))
+    );
+    for (signer, expected) in [
+        (TEAM, Answer::No),
+        ((Some("EXAMPLE456"), false, TEAM.2), Answer::Match),
+        (NOT_SIGNED, Answer::Match),
+    ] {
+        child.parent_seen.as_mut().unwrap().signer = Some(parent_signer(signer));
+        assert_eq!(answered(&rules, &child), (expected, None));
+    }
+}
+
+#[test]
+fn a_team_id_matches_on_starts_and_file_events_and_an_absent_one_does_not() {
+    let detection =
+        "  s1: {\"process.code_signature.team_id|cased\": [\"EXAMPLE123\"]}\n  condition: s1\n";
+    let starts = elastic_about(CATEGORY, detection);
+    let files = elastic_about(crate::sigma::FILE_CATEGORY, detection);
+    let mut s = signed_start(TEAM);
+    let mut f = signed_file("com.example.tool", TEAM);
+    let check = |s: &ProcessStart, f: &FileEvent, expected| {
+        assert_eq!(answered(&starts, s), expected);
+        assert_eq!(answered(&files, f), expected);
+    };
+    check(&s, &f, (Answer::Match, None));
+    s.team_id = None;
+    f.team_id = None;
+    check(&s, &f, (Answer::No, None));
 }

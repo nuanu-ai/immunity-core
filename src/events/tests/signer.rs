@@ -4,13 +4,16 @@ use super::*;
 /// keys `signing_id`, `team_id`, `is_platform_binary` and `codesigning_flags` of
 /// `event.exec.target`, as JSON members, or none of them.
 fn start_signed(signer: &str) -> ProcessStart {
-    let line = format!(
-        r#"{{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":1,"time":"2026-10-04T00:00:02.000002Z","process":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{{"pid":401,"pidversion":9401}},"start_time":"2026-10-04T00:00:01.900000Z","signing_id":"com.apple.zsh","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385}},"event":{{"exec":{{"args":["tool"],"cwd":{{"path":"/Users/example"}},"script":null,"target":{{"executable":{{"path":"/Users/example/bin/tool"}},"audit_token":{{"pid":402,"euid":501,"pidversion":9402}},"start_time":"2026-10-04T00:00:01.900000Z","parent_audit_token":{{"pid":401,"pidversion":9401}},"ppid":401{signer}}}}}}}}}"#
-    );
-    match line_of(&line) {
+    match line_of(&start_line(signer)) {
         Line::Exec { start, .. } => *start,
         other => panic!("{other:?}"),
     }
+}
+
+fn start_line(signer: &str) -> String {
+    format!(
+        r#"{{"schema_version":1,"version":10,"seq_num":1,"global_seq_num":1,"time":"2026-10-04T00:00:02.000002Z","process":{{"executable":{{"path":"/bin/zsh"}},"audit_token":{{"pid":401,"pidversion":9401}},"start_time":"2026-10-04T00:00:01.900000Z","signing_id":"com.apple.zsh","team_id":null,"is_platform_binary":true,"codesigning_flags":570522385}},"event":{{"exec":{{"args":["tool"],"cwd":{{"path":"/Users/example"}},"script":null,"target":{{"executable":{{"path":"/Users/example/bin/tool"}},"audit_token":{{"pid":402,"euid":501,"pidversion":9402}},"start_time":"2026-10-04T00:00:01.900000Z","parent_audit_token":{{"pid":401,"pidversion":9401}},"ppid":401{signer}}}}}}}}}"#
+    )
 }
 
 /// A file created by a process with the signer `signer`, as `start_signed` gives one, in the
@@ -269,4 +272,84 @@ fn a_replay_counts_a_file_event_a_rule_could_not_judge_apart_from_the_program_st
         file_events: 1,
     };
     assert_eq!(both.rows(), 3);
+}
+
+#[test]
+fn a_parent_s_own_line_gives_the_same_signer_fields_as_a_start() {
+    use crate::parents::{Found, LinePlace, Parent, read_args};
+    let root = installed("parent-signer");
+    let file = "exec-20261004T000013-20261004T000000.jsonl";
+    let mut offset = 0;
+    let id = r#""com.example.tool""#;
+    for (members, signing, team) in [
+        (
+            signer(id, r#""EXAMPLE123""#, "false", "570495761"),
+            Some("com.example.tool"),
+            Some("EXAMPLE123"),
+        ),
+        (
+            signer(r#""com.apple.ls""#, "null", "true", "637606673"),
+            Some("com.apple.ls"),
+            None,
+        ),
+        (
+            signer(id, "null", "false", "570425859"),
+            Some("com.example.tool"),
+            None,
+        ),
+        (signer("null", "null", "false", "0"), None, None),
+        (
+            signer(id, r#""EXAMPLE123""#, "false", "0"),
+            Some("com.example.tool"),
+            Some("EXAMPLE123"),
+        ),
+        (String::new(), None, None),
+    ] {
+        let line = start_line(&members) + "\n";
+        write_at(&root, file, &line, 1_791_090_000);
+        let start = start_signed(&members);
+        let mut child = start_signed("");
+        let mut parent = Parent {
+            found: Found::OwnStart,
+            program: Some(start.executable.as_str().into()),
+            cause: None,
+            at: Some(LinePlace {
+                file: file.into(),
+                inode: root.join(LOG).join(file).metadata().unwrap().ino(),
+                offset,
+            }),
+            args: None,
+            signer: None,
+        };
+        let token = Identity {
+            pid: Some(start.pid),
+            pid_version: start.who.pid_version,
+            ..Default::default()
+        };
+        assert_eq!(
+            read_args(&root, &mut parent, &token, true).unwrap(),
+            line.len()
+        );
+        assert_eq!(parent.args.as_ref(), Some(&start.args));
+        assert_eq!(parent.signer.is_some(), !members.is_empty());
+        child.parent_seen = Some(Box::new(parent));
+        let take = |s, field: &str| (ECS_FIELDS.iter().find(|(n, _)| *n == field).unwrap().1)(s);
+        let [exists, trusted] = given_start(&start);
+        for (field, expected) in [
+            ("team_id", team.map(String::from)),
+            ("signing_id", signing.map(String::from)),
+            ("exists", exists),
+            ("trusted", trusted),
+        ] {
+            assert_eq!(
+                take(&start, &format!("process.code_signature.{field}")),
+                expected
+            );
+            assert_eq!(
+                take(&child, &format!("process.parent.code_signature.{field}")),
+                expected
+            );
+        }
+        offset += line.len() as u64;
+    }
 }

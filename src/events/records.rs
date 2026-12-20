@@ -823,6 +823,7 @@ fn recorded_row(r: &rusqlite::Row) -> rusqlite::Result<Recorded> {
             _ => None,
         },
         args: None,
+        signer: None,
     });
     Ok(Recorded {
         seq: r.get(0)?,

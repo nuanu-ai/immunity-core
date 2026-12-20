@@ -429,6 +429,8 @@ pub static ECS: Schema = Schema {
     booleans: &[
         "process.code_signature.exists",
         "process.code_signature.trusted",
+        "process.parent.code_signature.exists",
+        "process.parent.code_signature.trusted",
     ],
     links: false,
     folded: Some("immunity.folded."),
@@ -728,7 +730,10 @@ impl Layout {
         };
         let file_at = kind(schema.process.iter().map(|(n, _)| *n).collect());
         kind(schema.file.iter().map(|(n, _)| *n).collect());
-        assert!(names.len() <= 64, "layout exceeds 64-field bitmask");
+        assert!(
+            file_at <= 64 && names.len() - file_at <= 64,
+            "event exceeds 64-field bitmask"
+        );
         let parent = names.iter().map(|n| unknown::group(schema, n)).collect();
         Layout {
             schema,
@@ -793,8 +798,8 @@ impl Layout {
     /// `needed`: base fields are extracted lazily and folded companions are folded on demand.
     fn event_for(&self, kind: Kind, form: &mut Form, needed: u64) -> sigma_rust::Event {
         let mut event = sigma_rust::Event::new();
-        for i in self.range(kind) {
-            if needed & (1u64 << i) == 0 {
+        for (bit, i) in self.range(kind).enumerate() {
+            if needed & (1u64 << bit) == 0 {
                 continue;
             }
             let base_idx = self.folded_of[i].unwrap_or(i);
@@ -1302,7 +1307,7 @@ pub struct Loaded {
     layout: usize,
     /// What an event must hold for the rule to be able to match it.
     need: Need,
-    /// Bitmask of layout field indices named in the rule's detection.
+    /// Bitmask of field indices within the event kind named in the rule's detection.
     fields: u64,
     /// What of `crate::events::KEEPS` the fields it reads need its collector to have kept, and
     /// those fields: it is not asked about a line whose collector did not keep them.
@@ -1375,6 +1380,11 @@ impl Loaded {
         self.open.reads & unknown::ARGS != 0
     }
 
+    /// The same reading brings both, but only argument readers say `reads_parent_args`.
+    fn reads_parent_line(&self) -> bool {
+        self.open.reads & (unknown::ARGS | unknown::PARENT_SIGNER) != 0
+    }
+
     /// Reads Elastic's effective parent (`process.Ext.effective_parent.executable` or `.name`),
     /// stood in for by macOS's responsible process.
     pub fn reads_effective_parent(&self) -> bool {
@@ -1413,8 +1423,8 @@ pub struct Rules {
     pub steps: Vec<Loaded>,
     /// One for each schema the rules use, in the order first used.
     layouts: Vec<Layout>,
-    /// Whether any rule or step reads the arguments of a program start's parent.
-    has_parent_args: bool,
+    /// Whether any rule or step reads the arguments or signer of a program start's parent.
+    has_parent_line: bool,
     /// The sequence rules, by their place among `rules`.
     sequences: Vec<usize>,
     /// The longest `maxspan` of the sequence rules plus τ, in milliseconds; `None` without one.
@@ -1524,13 +1534,12 @@ impl Rules {
         self.judged_from(subject.into(), true)
     }
 
-    /// Like `judge`, for a program start whose parent's arguments may still be read from its own
-    /// line (`unknown::readable`): runs the prefilter once, calls `load_parent_args` only when
-    /// an asked rule reads them, and re-runs the prefilter only when it did.
+    /// Like `judge`, reading the parent's line only when an asked rule needs its
+    /// arguments or signer. The loader takes the signer only when a rule needs it.
     pub fn judge_start<E>(
         &self,
         start: &mut ProcessStart,
-        load_parent_args: impl FnOnce(&mut ProcessStart) -> Result<(), E>,
+        load_parent_args: impl FnOnce(&mut ProcessStart, bool) -> Result<(), E>,
     ) -> Result<Judgement<'_>, E> {
         self.judge_start_from(start, false, load_parent_args)
     }
@@ -1539,7 +1548,7 @@ impl Rules {
     pub fn judge_steps_start<E>(
         &self,
         start: &mut ProcessStart,
-        load_parent_args: impl FnOnce(&mut ProcessStart) -> Result<(), E>,
+        load_parent_args: impl FnOnce(&mut ProcessStart, bool) -> Result<(), E>,
     ) -> Result<Judgement<'_>, E> {
         self.judge_start_from(start, true, load_parent_args)
     }
@@ -1548,14 +1557,14 @@ impl Rules {
         &self,
         start: &mut ProcessStart,
         steps_only: bool,
-        load_parent_args: impl FnOnce(&mut ProcessStart) -> Result<(), E>,
+        load_parent_args: impl FnOnce(&mut ProcessStart, bool) -> Result<(), E>,
     ) -> Result<Judgement<'_>, E> {
-        if !self.has_parent_args || !unknown::readable(start) {
+        if !self.has_parent_line || !unknown::readable(start) {
             return Ok(self.judged_from(Subject::Start(start), steps_only));
         }
         let unknown = unknown::of(start);
         let mut prepared = Vec::with_capacity(self.layouts.len());
-        let mut need_args = false;
+        let mut reads = 0;
         for (n, layout) in self.layouts.iter().enumerate() {
             if layout.candidates(Kind::Process, steps_only).is_empty() {
                 continue;
@@ -1571,12 +1580,14 @@ impl Rules {
                 steps_only,
             );
             if !asked.is_empty() {
-                need_args |= asked.iter().any(|&i| self.loaded(i).reads_parent_args());
+                for &i in &asked {
+                    reads |= self.loaded(i).reads();
+                }
                 prepared.push((n, form, asked));
             }
         }
-        if need_args {
-            load_parent_args(start)?;
+        if reads & (unknown::ARGS | unknown::PARENT_SIGNER) != 0 {
+            load_parent_args(start, reads & unknown::PARENT_SIGNER != 0)?;
             return Ok(self.judged_from(Subject::Start(start), steps_only));
         }
         let mut answers = vec![Answer::No; self.rules.len() + self.steps.len()];
@@ -1726,7 +1737,7 @@ impl Rules {
     /// set in which no rule reads them, so a start costs nothing more there.
     #[cfg(test)]
     pub fn wants_parent_args(&self, s: &ProcessStart) -> bool {
-        if !self.has_parent_args || !unknown::readable(s) {
+        if !self.has_parent_line || !unknown::readable(s) {
             return false;
         }
         let possible = unknown::of(s).possible;
@@ -1737,7 +1748,7 @@ impl Rules {
             let mut form = layout.eval_start(s);
             self.asked(n, Kind::Process, 0, s.kept, &mut form, possible, false)
                 .into_iter()
-                .any(|i| self.loaded(i).reads_parent_args())
+                .any(|i| self.loaded(i).reads_parent_line())
         })
     }
 
@@ -2146,11 +2157,11 @@ impl Loading {
                 l.need.remap(&map);
             }
         }
-        let has_parent_args = self
+        let has_parent_line = self
             .rules
             .iter()
             .chain(&self.steps)
-            .any(Loaded::reads_parent_args);
+            .any(Loaded::reads_parent_line);
         let sequences: Vec<usize> = (self.rules.iter().enumerate())
             .filter(|(_, l)| l.sequence.is_some())
             .map(|(i, _)| i)
@@ -2172,7 +2183,7 @@ impl Loading {
             rules: self.rules,
             steps: self.steps,
             layouts: self.layouts,
-            has_parent_args,
+            has_parent_line,
             sequences,
             window,
             shortest_window,
@@ -2602,7 +2613,7 @@ fn detection_keys(yaml: &Value) -> Vec<&str> {
     keys
 }
 
-/// Bitmask of layout field indices of `kind` named in `yaml["detection"]` (all fields if any key
+/// Bitmask of field indices within `kind` named in `yaml["detection"]` (all fields if any key
 /// compares another field via `fieldref`).
 fn detection_fields(yaml: &Value, layout: &Layout, kind: Kind) -> u64 {
     let mut mask = 0u64;
@@ -2613,7 +2624,7 @@ fn detection_fields(yaml: &Value, layout: &Layout, kind: Kind) -> u64 {
             return u64::MAX;
         }
         if let Some(i) = layout.field(kind, name) {
-            mask |= 1u64 << i;
+            mask |= 1u64 << (i - layout.range(kind).start);
         }
     }
     mask
@@ -3502,6 +3513,7 @@ mod tests {
             cause: Some(Cause::ParentStartNotInLog),
             at: None,
             args: None,
+            signer: None,
         }));
         s
     }
@@ -4219,9 +4231,7 @@ mod tests {
             "",
         );
         let needs = translated(
-            &format!(
-                "{curl}  s2: {{\"process.parent.code_signature.trusted\": [\"x\"]}}\n  condition: s1 and s2\n"
-            ),
+            &format!("{curl}  s2: {{\"process.env_vars\": [\"x\"]}}\n  condition: s1 and s2\n"),
             CATEGORY,
             "",
         );
@@ -4258,9 +4268,7 @@ mod tests {
         );
         assert_eq!(
             rules.rules[1].placement,
-            Placement::NotEvaluated(Reason::NeedsFields(vec![
-                "process.parent.code_signature.trusted".into()
-            ]))
+            Placement::NotEvaluated(Reason::NeedsFields(vec!["process.env_vars".into()]))
         );
         assert_eq!(
             rules.rules[2].placement,
@@ -4462,7 +4470,7 @@ mod tests {
         // trusted, as two booleans with no folded copy.
         s.platform_binary = Some(true);
         s.who.codesigning_flags = Some(637606673);
-        let want: BTreeMap<String, Option<String>> = [
+        let mut want: BTreeMap<String, Option<String>> = [
             ("event.type", "start"),
             ("event.action", "exec"),
             ("process.executable", "/usr/bin/Curl"),
@@ -4495,6 +4503,16 @@ mod tests {
                 .chain(folded)
         })
         .collect();
+        for prefix in ["process", "process.parent"] {
+            for id in ["team_id", "signing_id"] {
+                let field = format!("{prefix}.code_signature.{id}");
+                want.insert(format!("immunity.folded.{field}"), None);
+                want.insert(field, None);
+            }
+        }
+        for field in ["exists", "trusted"] {
+            want.insert(format!("process.parent.code_signature.{field}"), None);
+        }
         assert_eq!(given(Subject::Start(&s), Kind::Process), want);
         let bare = ProcessStart {
             executable: "/bin/x".into(),
@@ -4606,7 +4624,7 @@ mod tests {
         want[10] = None;
         want[11] = None;
         assert_eq!(pick(&renamed, &names), want);
-        assert_eq!(created.len(), 11 + 9);
+        assert_eq!(created.len(), 12 + 10);
         for (path, extension) in [
             ("/tmp/notes.", None),
             ("/tmp/a.tar.gz", Some("gz")),
@@ -4757,6 +4775,7 @@ mod tests {
             assert_eq!(both(&rules, &signed(None, now)), 1, "{s2}");
             // A line of a collector that did not keep it: never asked.
             assert_eq!(both(&rules, &signed(None, IDENTITY)), 0, "{s2}");
+            assert!(rules.judge(&signed(None, IDENTITY)).not_judged.is_empty());
         }
         // A selection that is a list of maps names its fields as much as one map does.
         let listed = Rules::load_as(
@@ -7112,7 +7131,8 @@ mod tests {
         let mut s = make_readable("/usr/bin/curl");
         let mut calls = 0;
         let judged = elastic
-            .judge_start(&mut s, |s| -> Result<(), ()> {
+            .judge_start(&mut s, |s, signer| -> Result<(), ()> {
+                assert!(!signer);
                 calls += 1;
                 s.parent_seen.as_deref_mut().unwrap().args =
                     Some(vec!["zsh".into(), "secret".into()]);
@@ -7127,7 +7147,7 @@ mod tests {
         let mut ls = make_readable("/bin/ls");
         let mut calls = 0;
         let judged = elastic
-            .judge_start(&mut ls, |_| -> Result<(), ()> {
+            .judge_start(&mut ls, |_, _| -> Result<(), ()> {
                 calls += 1;
                 Ok(())
             })
@@ -7135,11 +7155,47 @@ mod tests {
         assert_eq!(calls, 0);
         assert!(judged.matched.is_empty());
 
+        // A signer alone needs the same read, without claiming to read arguments.
+        let signer = Rules::load_as(
+            &ELASTIC,
+            &[(
+                "parent_signer.yml",
+                translated(
+                    "  s1: {\"process.name|cased\": [\"curl\"]}\n  \
+                     s2: {\"process.parent.code_signature.signing_id|cased\": [\"com.example.tool\"]}\n  \
+                     condition: s1 and s2\n",
+                    CATEGORY,
+                    "",
+                ),
+            )],
+        );
+        assert!(!signer.rules[0].reads_parent_args());
+        for (image, expected) in [("/bin/ls", 0), ("/usr/bin/curl", 1)] {
+            let mut calls = 0;
+            let judged = signer
+                .judge_start(&mut make_readable(image), |s, signer| -> Result<(), ()> {
+                    assert!(signer);
+                    calls += 1;
+                    let p = s.parent_seen.as_mut().unwrap();
+                    p.args = Some(vec![]);
+                    p.signer = Some(crate::event_log::parent::Signer {
+                        signing_id: Some("com.example.tool".into()),
+                        team_id: None,
+                        platform_binary: None,
+                        codesigning_flags: None,
+                    });
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!((calls, judged.matched.len()), (expected, expected));
+            assert!(judged.not_judged.is_empty());
+        }
+
         // 3. Not readable (`AtFork`), even when rule matches prefilter -> loader is not called.
         let mut at_fork = start("/usr/bin/curl", &["curl"], "/bin/zsh");
         let mut calls = 0;
         let judged = elastic
-            .judge_start(&mut at_fork, |_| -> Result<(), ()> {
+            .judge_start(&mut at_fork, |_, _| -> Result<(), ()> {
                 calls += 1;
                 Ok(())
             })
@@ -7155,7 +7211,7 @@ mod tests {
         let mut s = make_readable("/usr/bin/curl");
         let mut calls = 0;
         let judged = sigma_only
-            .judge_start(&mut s, |_| -> Result<(), ()> {
+            .judge_start(&mut s, |_, _| -> Result<(), ()> {
                 calls += 1;
                 Ok(())
             })

@@ -136,7 +136,7 @@ The parent of a program start is the process named by `event.exec.target.parent_
 
 The reader resolves each start's parent in order:
 
-1. `own_start`: the parent's `exec` line in the same segment, matched by `(pid, pidversion)` before the child. Only this supplies parent arguments, re-read on demand while that line still holds the parent's `(pid, pidversion)`.
+1. `own_start`: the parent's `exec` line in the same segment, matched by `(pid, pidversion)` before the child. Only this supplies the parent's arguments and signer, re-read on demand while that line still holds the parent's `(pid, pidversion)`.
 2. `launchd`: `parent_audit_token` names pid `1` (`/sbin/launchd`), ignoring `ppid` (macOS gives orphans to `launchd` and starts launch jobs via `xpcproxy`).
 3. `image_at_fork`: the child's pre-`exec` image inherited at fork, used only when `pidversion` order shows neither a parent `exec` nor a loss occurred since fork.
 4. `not_found`: recorded with a `ParentCause`.
@@ -238,10 +238,11 @@ Translated Elastic rules receive ECS fields (no `/private` aliasing; case-folded
 | `event.type`, `event.action` | `start`/`exec` on `exec`; `creation`/`creation` on `create`; `change`/`rename` on `rename`; `change`/`extended_attributes_delete` on `deleteextattr`; no `event.type` and `gatekeeper_override` on `gatekeeper_user_override` |
 | `event.outcome` | `success` on `create`, `rename` and `deleteextattr`; absent on `gatekeeper_user_override` |
 | `file.path`, `file.name`, `file.extension` | Target path, basename, and extension |
-| `process.code_signature.signing_id` | On `create`, `rename` and `deleteextattr`, acting process's `signing_id` (requires `signature`); absent on `gatekeeper_user_override`. Not exposed on starts (kept for `immunity matches`) |
+| `process.code_signature.team_id`, `process.code_signature.signing_id` | The identifiers as recorded, regardless of validity, for the program started or the acting process on `create`, `rename` and `deleteextattr`. Absent on `gatekeeper_user_override` |
+| `process.parent.code_signature.team_id`, `process.parent.code_signature.signing_id`, `process.parent.code_signature.exists`, `process.parent.code_signature.trusted` | On starts, the same identifiers and booleans as for the program started, from the parent's own start line |
 | `process.code_signature.exists`, `process.code_signature.trusted` | Booleans from the signer's `codesigning_flags`, `signing_id`, `team_id` and `is_platform_binary` (requires `signature`): of the program started, and on `create`, `rename` and `deleteextattr` of the acting process; absent on `gatekeeper_user_override`. Not signed (`CS_SIGNED` off): `false`, `false`. Ad hoc or linker-signed (`CS_ADHOC`), no team, not a platform binary: `true`, `false`. A platform binary the kernel holds valid (`CS_PLATFORM_BINARY`, `CS_VALID`), no team, not ad hoc: `true`, `true`. A team's signature, a certificate with no team, a platform binary not valid, or values that contradict each other: `trusted` not known, and `exists` too where `CS_SIGNED` is off. Flags not given: both not known ([When a field is not known](#when-a-field-is-not-known)) |
 
-Why 34 rules evaluate in part: 1 SigmaHQ rule reads Windows-only `OriginalFileName` in an OR branch; 18 Elastic detection and 15 Elastic behaviour rules omit branches needing unavailable fields (`process.parent.code_signature.*`, `process.code_signature.signing_id` on starts, `process.Ext.effective_parent.*`, `file.Ext.header_bytes`), unrecorded events (file modify/open/overwrite, `fork`), wildcard backslashes, EQL regexes, or `descendant of` (4 of them sequences).
+Why 34 rules evaluate in part: 1 SigmaHQ rule reads Windows-only `OriginalFileName` in an OR branch; 18 Elastic detection and 15 Elastic behaviour rules omit branches for fields left out of the translation (`process.parent.code_signature.*`, `process.code_signature.signing_id` on starts, `process.Ext.effective_parent.*`, `file.Ext.header_bytes`), unrecorded events (file modify/open/overwrite, `fork`), wildcard backslashes, EQL regexes, or `descendant of` (4 of them sequences).
 
 What a match does:
 
@@ -265,11 +266,13 @@ The "As it happens" section of `immunity view` shows watching rules, weekly matc
 
 Parent executables are unknown when not found; parent arguments are known only when the parent's `own_start` line is in the log and re-read on demand (19 shipped rules read them: 12 Elastic detection, 7 behaviour, two via sequence steps).
 
+A missing parent line leaves the parent's signer unknown for the same reason as its arguments (`parent_not_known`). A line from a collector that did not keep `signature` leaves its signer unknown (`signer_not_known`). On a line that keeps it, a missing team or signing ID is absent.
+
 Rules reading unknown fields evaluate under three-valued Kleene logic (matching Elasticsearch for missing fields): match only if true for every value, no match only if false for every value, and `not_judged` otherwise. Immunity Core keeps `sigma-rust` unchanged by building a lower-bound rule (pruning branches with unknown fields) and an upper-bound rule (dropping unknown-field constraints), swapped under `not`.
 
 `process.Ext.effective_parent.executable` and `.name` use macOS's responsible process as a one-sided stand-in: the lower rule reads it while the upper rule treats it as unknown, so an excluded or missing stand-in yields `not_judged` instead of "no match". Shipped rules read effective parent only in exclusions (4 detection, 20 behaviour, 4 of them sequences).
 
-`process.code_signature.trusted` is Elastic's verified signing chain, which `eslogger` does not give. It is taken only from the kernel's flags, true only for Apple's platform code, and not known for a team's signature, so a rule that reads it and is not settled by the rest yields `not_judged` for such a process, on a start or a file event. `exists` and `trusted` are both not known on a line that keeps `signature` without flags. 12 shipped rules read them: 5 Elastic detection rules and 7 behaviour rules. A sequence a step of which reads either is not taken, since the sequence matcher holds no step that is not judged (`signer_not_judged` in the detail of `rules/elastic-behaviour/not-taken.tsv`).
+`process.code_signature.trusted` and `process.parent.code_signature.trusted` use Elastic's verified signing chain, which `eslogger` does not give. It is taken only from the kernel's flags, true only for Apple's platform code, and not known for a team's signature, so a rule that reads it and is not settled by the rest yields `not_judged` for such a process, on a start or a file event. `exists` and `trusted` are both not known on a line that keeps `signature` without flags. 12 shipped rules read them: 5 Elastic detection rules and 7 behaviour rules. A sequence a step of which reads either is not taken, since the sequence matcher holds no step that is not judged (`signer_not_judged` in the detail of `rules/elastic-behaviour/not-taken.tsv`).
 
 Unjudged events raise no finding, never count as matches, and are recorded with `parent_not_known`, `effective_parent_not_known` or `signer_not_known`. See `contract/immunity/v1/matches.proto` (`NotJudged`, `NotJudgedReason`) and `contract/immunity/v1/rules.proto` (`reads_parent_args`, `reads_effective_parent`).
 
@@ -289,7 +292,7 @@ Main gaps across SigmaHQ (`d7c9da1`), Elastic detection (`032ac5e`), and Elastic
 
 - Network connections (`eslogger` has none; requires an Apple-entitled network extension).
 - Matchable `process.entity_id` (`(pid, start_time)` is used only for sequence keys).
-- Certificate trust for a team's signature (`code_signature.trusted`; `eslogger` gives signing IDs and `CS_*` flags, not chain trust), and the parent's signer (`process.parent.code_signature.*`).
+- Certificate trust for a team's signature (`code_signature.trusted`; `eslogger` gives signing IDs and `CS_*` flags, not chain trust).
 - Unrecorded events: `fork`, library loads, and files modified, opened, closed, or deleted.
 - KQL, ES|QL, EQL regexes, cross-field/cross-step comparisons, `descendant of`, and wildcard backslashes.
 
@@ -308,7 +311,7 @@ Upstream Elastic rules not taken (`rules/elastic/not-taken.tsv`, `rules/elastic-
 | `spans_kinds` | 1 | 1 |
 | `function` | 0 | 1 |
 
-The 4 `needs_fields` detection rules need `process.Ext.effective_parent.executable` outside exclusions (2), `process.parent.code_signature.exists` and `.trusted` (2), or `process.env_vars` (1).
+The 4 `needs_fields` detection rules list `process.Ext.effective_parent.executable` outside exclusions (2), `process.parent.code_signature.exists` and `.trusted` (2), or `process.env_vars` (1).
 
 Assumptions the 193 translated Elastic rules rely on beyond verified translation:
 
@@ -318,9 +321,9 @@ Assumptions the 193 translated Elastic rules rely on beyond verified translation
 - `effective_parent` exclusions use macOS's responsible process as a one-sided stand-in.
 - Behaviour rules carry no severity and their process-kill actions are ignored.
 
-### Parent arguments
+### Parent arguments and signer
 
-`process.parent.args`, `process.parent.args_count`, and `process.parent.command_line` come from the parent's `own_start` line via `event.exec.target.parent_audit_token` `(pid, pidversion)` within one collector run, not from `process.executable.path` (which holds the wrapper after an in-place `exec`). See Apple's [es_event_exec_t](https://developer.apple.com/documentation/endpointsecurity/es_event_exec_t) and [parent_audit_token](https://developer.apple.com/documentation/endpointsecurity/es_process_t/parent_audit_token).
+`process.parent.args`, `process.parent.args_count`, `process.parent.command_line` and `process.parent.code_signature.*` come from the parent's `own_start` line via `event.exec.target.parent_audit_token` `(pid, pidversion)` within one collector run, not from `process.executable.path` (which holds the wrapper after an in-place `exec`). See Apple's [es_event_exec_t](https://developer.apple.com/documentation/endpointsecurity/es_event_exec_t) and [parent_audit_token](https://developer.apple.com/documentation/endpointsecurity/es_process_t/parent_audit_token).
 
 They are populated only while the parent's `exec` line remains in the same run's log; parents started before collection, rotated out, forked without `exec`, or separated by a restart or boot leave them unknown, evaluated under three-valued logic ([When a field is not known](#when-a-field-is-not-known)). Exclusions evaluate unredacted arguments in memory while evidence and printed matches are redacted. Elastic Defend's macOS filtering is undocumented ([Elastic Common Schema process fields](https://www.elastic.co/docs/reference/ecs/ecs-process)). For a saved-log measurement, see [Attack simulations](atomic.md#parent-arguments-in-the-saved-log).
 

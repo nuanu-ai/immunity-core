@@ -1004,9 +1004,12 @@ fn a_parent_s_arguments_come_with_the_length_of_its_line() {
     let child = exec(3, 402, 9403, "/usr/bin/git").by(401, 9401);
     log.add(F1, &lines(&[earlier(1), zsh(2), child.clone()]));
     let token = read_start(&child).who.parent;
-    let given = arguments(&log.root, &log.at(F1, 1), &token).unwrap();
+    let given = own_start(&log.root, &log.at(F1, 1), &token).unwrap();
     let args = vec!["-zsh".to_string(), "-l".to_string()];
-    assert_eq!(given, Ok((args, zsh(2).line().len() + 1)));
+    assert_eq!(
+        given.map(|(s, n)| (s.args, n)),
+        Ok((args, zsh(2).line().len() + 1))
+    );
 }
 
 /// A parent's line in a log file that is there and cannot be read is a failure, never a line
@@ -1020,7 +1023,7 @@ fn a_parent_s_line_that_cannot_be_read_fails_and_is_never_gone() {
     let (at, token) = (log.at(F1, 1), read_start(&child).who.parent);
     let mode = |m| std::fs::set_permissions(log.dir().join(F1), std::fs::Permissions::from_mode(m));
     mode(0o000).unwrap();
-    let given = arguments(&log.root, &at, &token);
+    let given = own_start(&log.root, &at, &token);
     mode(0o644).unwrap();
     assert!(given.is_err(), "{given:?}");
 }
@@ -1422,7 +1425,7 @@ fn oldest_files_leaving_keep_the_table_and_sequence_state_without_rereading_the_
         )
     );
     assert_eq!(
-        read_args(&log.root, &mut p1, &read_start(&c1).who.parent).unwrap(),
+        read_args(&log.root, &mut p1, &read_start(&c1).who.parent, false).unwrap(),
         0
     );
     assert_eq!((p1.args, p1.cause), (None, Some(Cause::LineGone)));
@@ -1436,27 +1439,27 @@ fn oldest_files_leaving_keep_the_table_and_sequence_state_without_rereading_the_
             &Some(log.at(F2, 0))
         )
     );
-    let (args2, _) = arguments(
+    let (args2, _) = own_start(
         &log.root,
         p2.at.as_ref().unwrap(),
         &read_start(&c2).who.parent,
     )
     .unwrap()
     .unwrap();
-    assert_eq!(args2, vec!["bash", "-eu"]);
+    assert_eq!(args2.args, vec!["bash", "-eu"]);
 
     assert_eq!(
         (p3.found, program(&p3), p3.cause, &p3.at),
         (Found::OwnStart, Some("/bin/sh"), None, &Some(log.at(F3, 0)))
     );
-    let (args3, _) = arguments(
+    let (args3, _) = own_start(
         &log.root,
         p3.at.as_ref().unwrap(),
         &read_start(&c3).who.parent,
     )
     .unwrap()
     .unwrap();
-    assert_eq!(args3, vec!["sh", "-x"]);
+    assert_eq!(args3.args, vec!["sh", "-x"]);
 
     // Advance into F4, then expire two oldest files at once (F2 and F3, d = 2).
     let dash = exec(10, 404, 9420, "/bin/dash").args(&["dash", "-v"]);
@@ -1499,14 +1502,14 @@ fn oldest_files_leaving_keep_the_table_and_sequence_state_without_rereading_the_
             &Some(log.at(F4, 0))
         )
     );
-    let (args4, _) = arguments(
+    let (args4, _) = own_start(
         &log.root,
         q3.at.as_ref().unwrap(),
         &read_start(&d3).who.parent,
     )
     .unwrap()
     .unwrap();
-    assert_eq!(args4, vec!["dash", "-v"]);
+    assert_eq!(args4.args, vec!["dash", "-v"]);
 
     // A pending two-step sequence in F2 survives an older front file F1 (> `rules.window()`
     // earlier) leaving the log, evicts any unswept pending entry started in F1, and completes on
