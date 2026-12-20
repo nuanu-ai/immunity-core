@@ -105,6 +105,7 @@ pub(crate) struct Cache<'a> {
     pub standing: &'a [owner::Standing],
     pub standing_entities: &'a [String],
     pub known_as: &'a [crate::resolver::Known],
+    pub shared: &'a known::Shared,
 }
 
 /// The answer of `immunity machine` for `asked`, as given on the command line, or for this Mac
@@ -120,8 +121,8 @@ pub fn answer(
     answer_with_cache(conn, asked_text, home, files_anywhere, None, now)
 }
 
-/// As `answer`, reusing preloaded finding references, machine groups, standing statements and
-/// `live_known_as` when given.
+/// As `answer`, reusing preloaded finding references, machine groups, standing statements,
+/// `live_known_as` and what the answers share (`known::Shared`) when given.
 pub(crate) fn answer_with_cache(
     conn: &Connection,
     asked_text: Option<&str>,
@@ -193,7 +194,14 @@ pub(crate) fn answer_with_cache(
         inside: &[],
         files_anywhere,
     };
-    let mut known = known::known_of_with_refs(conn, &q, home, cache.map(|c| c.finding_refs), now)?;
+    let mut known = known::known_of_with_refs(
+        conn,
+        &q,
+        home,
+        cache.map(|c| c.finding_refs),
+        cache.map(|c| c.shared),
+        now,
+    )?;
     if let Some(id) = &id {
         // Without it a server known only by its name would be answered with every reading
         // full, and nothing on it read: false calm.

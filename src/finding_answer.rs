@@ -655,6 +655,10 @@ pub(crate) fn evidence_with(
                     },
                 })
             }
+            Some("accounts") => Body::AccountChanged(v1::AccountChanged {
+                entry_text: whole(crate::accounts::named(&f.about).unwrap_or(&f.about)),
+                lists: crate::accounts::lists(conn, &f.about)?,
+            }),
             _ => return Ok(None),
         },
     ))

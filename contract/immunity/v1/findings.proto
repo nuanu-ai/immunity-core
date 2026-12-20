@@ -291,6 +291,9 @@ message Evidence {
     // `verdict.suspicious`: what the responder judged suspicious. Its verdicts are in
     // `Finding.verdicts`.
     VerdictGiven verdict_given = 7;
+    // `accounts.*`: an account of this Mac, or an entry of its administrators' group, that
+    // changed. Since 1.67.0.
+    AccountChanged account_changed = 8;
   }
 }
 
@@ -728,6 +731,19 @@ message VerdictGiven {
   // For verdicts about matches, the events at those lines, newest first, at most six: the
   // first one kept and the latest five, as `immunity matches` gives an event. Since 1.30.0.
   repeated Event events = 2;
+}
+
+// An account of this Mac or an entry of its administrators' group, as the directory gives it.
+// What was read of it before and after is in `rests_on`. Since 1.67.0.
+message AccountChanged {
+  // The account's name, or the identifier of an entry of the administrators' group that names
+  // no local account, as the directory gives it: text from the Mac.
+  string entry_text = 1;
+  // The lists of the administrators' group it was in as last read, at the latest whole reading
+  // of the accounts, which a reading that failed since does not change; not a look now. As
+  // `dscl` names them: `GroupMembership` (by name), `GroupMembers` (by identifier),
+  // `NestedGroups` (a group). Empty when it was in none.
+  repeated string lists = 2;
 }
 
 // One entry of the journal, which only grows.

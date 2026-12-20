@@ -1836,6 +1836,7 @@ fn reader_args(args: &WatchArgs) -> crate::check::Args {
         checkouts_root: None,
         sessions_root: None,
         tailscale: None,
+        dscl: None,
         threats_input: None,
         osv_crates_input: None,
         osv_npm_input: None,

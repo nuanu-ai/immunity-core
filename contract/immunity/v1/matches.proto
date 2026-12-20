@@ -422,7 +422,9 @@ enum CollectorState {
   COLLECTOR_STATE_RUNNING = 2;
   // macOS refuses eslogger Full Disk Access.
   COLLECTOR_STATE_REFUSED = 3;
-  // Its scripts print errors.
+  // Nothing was written for as long as makes it silent, and `eslogger` or its scripts printed
+  // something after the last write; or it has written nothing yet and they printed something. A
+  // line printed while the log is still written to leaves it running.
   COLLECTOR_STATE_FAILING = 4;
   // Nothing was written while the Mac was awake for longer than `EventLevel.silent_after_seconds`
   // in the status: 3 minutes for a collector whose cleanup job runs every minute, and at most 15.

@@ -1160,6 +1160,15 @@ fn evidence_lines(s: &Screen, f: &v1::Finding) -> Vec<String> {
             out.extend(events_lines(s, &v.events, f.answered_at));
             out
         }
+        // The name or identifier as the directory gives it, and the lists it is in, by their
+        // names in the directory.
+        Body::AccountChanged(a) => {
+            let mut out = e("Entry", &[(&Said::given(&a.entry_text).bare(), PLAIN)]);
+            if !a.lists.is_empty() {
+                out.extend(e("Administrators", &[(&a.lists.join(", "), PLAIN)]));
+            }
+            out
+        }
     };
     let mut out = vec![head(s, "Evidence")];
     out.extend(lines);

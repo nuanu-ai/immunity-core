@@ -10,6 +10,7 @@
 //! fetched whole with the system curl.
 
 mod account;
+mod accounts;
 mod after_run;
 mod agent_folders;
 mod ancestors;
@@ -289,7 +290,7 @@ fn parse_args_with(
             let (mut machine, mut brew, mut brew_input) = (None, None, None);
             let (mut servers_input, mut checkouts_root, mut tailscale) = (None, None, None);
             let (mut sessions_root, mut threats_input, mut curl) = (None, None, None);
-            let (mut system_root, mut indicators) = (None, None);
+            let (mut system_root, mut indicators, mut dscl) = (None, None, None);
             let (mut osv_crates_input, mut osv_npm_input, mut osv_pypi_input) = (None, None, None);
             #[cfg(debug_assertions)]
             let mut test_gate = None;
@@ -301,6 +302,7 @@ fn parse_args_with(
                     "--osv-npm-input" => osv_npm_input = Some(answer::value(it, &arg)?.into()),
                     "--osv-pypi-input" => osv_pypi_input = Some(answer::value(it, &arg)?.into()),
                     "--tailscale" => tailscale = Some(answer::value(it, &arg)?.into()),
+                    "--dscl" => dscl = Some(answer::value(it, &arg)?.into()),
                     "--machine-name" => machine = Some(answer::value(it, &arg)?),
                     "--brew" => brew = Some(answer::value(it, &arg)?.into()),
                     "--brew-input" => brew_input = Some(answer::value(it, &arg)?.into()),
@@ -332,6 +334,7 @@ fn parse_args_with(
                 sessions_root,
                 home: user_home()?,
                 tailscale,
+                dscl,
                 threats_input,
                 osv_crates_input,
                 osv_npm_input,
@@ -1993,12 +1996,14 @@ fn write_view_with(
             .map(|s| s.word.entity.clone())
             .collect();
         let known_as = store::live_known_as(tx)?;
+        let shared = known::Shared::default();
         let machine_cache = machine::Cache {
             finding_refs: &finding_refs,
             groups,
             standing: &state.standing,
             standing_entities: &standing_entities,
             known_as: &known_as,
+            shared: &shared,
         };
         let level = state.event_level.as_ref();
         // Where every page is written, `immunity vulnerabilities --all` too: a page lists every row.

@@ -1009,7 +1009,14 @@ pub fn read_by_the_core(root: &Path) -> Value {
     let run = Command::new(env!("CARGO_BIN_EXE_immunity"))
         .env("HOME", &home)
         .current_dir(&home)
-        .args(["run", "--machine-name", "mac", "--store"])
+        .args([
+            "run",
+            "--dscl",
+            common::DSCL,
+            "--machine-name",
+            "mac",
+            "--store",
+        ])
         .arg(&store)
         .arg("--brew-input")
         .arg(&brew)
