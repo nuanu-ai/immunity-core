@@ -624,21 +624,9 @@ mod tests {
         plist(&format!("<array>{ROOT_RECORD}{}</array>", records.concat()))
     }
 
-    /// The usual answers: root and two accounts, one of them hidden, one administrator, root
-    /// closed.
     fn answers() -> [String; 3] {
-        [
-            users(&[
-                dict(&[("RecordName", &["example-person"]), ("UniqueID", &["501"])]),
-                dict(&[
-                    ("RecordName", &["example-hidden"]),
-                    ("UniqueID", &["502"]),
-                    ("IsHidden", &["1"]),
-                ]),
-            ]),
-            plist(&dict(&[("GroupMembership", &["root", "example-person"])])),
-            plist(&dict(&[("Password", &["*"])])),
-        ]
+        ["dscl/users.out", "dscl/admin.out", "dscl/root.out"]
+            .map(|name| std::fs::read_to_string(crate::common::answer(name)).unwrap())
     }
 
     /// A stand-in for `dscl` in `dir` that prints `answers` for the list of accounts, the
@@ -663,10 +651,50 @@ mod tests {
     }
 
     #[test]
+    fn all_local_accounts_and_both_lists_of_administrators_are_read_from_the_guest() {
+        let Found::Read(seen) = read_answers(&answers()) else {
+            panic!("not read")
+        };
+        assert_eq!(seen.accounts.len(), 133);
+        let account = |name: &str| seen.accounts.iter().find(|a| a.name == name).unwrap();
+        let guid = "11111111-2222-3333-4444-555555555555";
+        assert_eq!(account("example").uid.as_deref(), Some("501"));
+        assert_eq!(account("example").guid.as_deref(), Some(guid));
+        assert!(!account("example").hidden);
+        assert!(account("_mbsetupuser").hidden);
+        assert_eq!(account("root").uid.as_deref(), Some("0"));
+        assert_eq!(seen.membership, ["_mbsetupuser", "example", "root"]);
+        assert_eq!(
+            seen.members,
+            [
+                guid,
+                "FFFFEEEE-DDDD-CCCC-BBBB-AAAA00000000",
+                "FFFFEEEE-DDDD-CCCC-BBBB-AAAA000000F8",
+            ]
+        );
+        assert!(seen.nested.is_empty());
+        assert_eq!(seen.password, Some(vec!["*".to_string()]));
+        assert_eq!(seen.authority, None);
+    }
+
+    #[test]
     fn the_accounts_their_hiding_the_administrators_root_and_the_guest_are_read_as_dscl_gives_them()
     {
         let dir = Scratch::new("accounts-read");
-        let dscl = stand_in(&dir.0, &answers(), "");
+        let [_, _, root] = answers();
+        let invented = [
+            users(&[
+                dict(&[("RecordName", &["example-person"]), ("UniqueID", &["501"])]),
+                dict(&[
+                    ("RecordName", &["example-hidden"]),
+                    ("UniqueID", &["502"]),
+                    ("IsHidden", &["1"]),
+                ]),
+            ]),
+            plist(&dict(&[("GroupMembership", &["root", "example-person"])])),
+            root,
+        ];
+        let dscl = stand_in(&dir.0, &invented, "");
         let prefs = dir.0.join("Library/Preferences");
         std::fs::create_dir_all(&prefs).unwrap();
         std::fs::write(

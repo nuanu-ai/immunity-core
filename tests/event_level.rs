@@ -13,7 +13,7 @@ mod common;
 #[path = "event_level/switch.rs"]
 mod switch;
 
-use common::looks;
+use common::{answer, looks};
 
 use collector::{
     CAP, CWD, FILTER, INSTALLED, LIB, SCRIPTS, SENSORS_STARTED, Scripts, TIDY, checked_text,
@@ -2075,6 +2075,69 @@ const KEPT_FILE: [(&str, &str); 13] = [
 ];
 
 #[test]
+fn the_reader_takes_a_program_start_and_three_file_events_from_eslogger() {
+    // The reader takes the filter's lines. Only the filter sees eslogger's nested file paths.
+    let dir = Dir::new("eslogger-lines");
+    let sent = ["exec", "create", "rename", "deleteextattr"].map(|kind| {
+        let mut line = std::fs::read(answer(&format!("eslogger/{kind}.jsonl"))).unwrap();
+        assert_eq!(line.pop(), Some(b'\n'));
+        line
+    });
+    let written = filtered(&sent);
+    let lines: Vec<Value> = written
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), sent.len());
+    for (raw, kept) in sent.iter().zip(&lines) {
+        let raw: Value = serde_json::from_slice(raw).unwrap();
+        let fields = if raw["event"]["exec"].is_object() {
+            &KEPT_EXEC[..]
+        } else {
+            &KEPT_FILE[..]
+        };
+        for &(path, _) in fields {
+            assert_eq!(kept.pointer(path), raw.pointer(path), "{path}");
+        }
+        for path in ["/process/executable/path", "/process/codesigning_flags"] {
+            assert_eq!(kept.pointer(path), raw.pointer(path), "{path}");
+        }
+    }
+    let exec = &lines[0]["event"]["exec"];
+    assert_eq!(exec["target"]["codesigning_flags"], 637601793);
+    assert_eq!(exec.get("script"), Some(&Value::Null));
+    assert_eq!(
+        lines[1]["event"]["create"]["destination"],
+        "/private/tmp/es-probe"
+    );
+    assert_eq!(
+        lines[2]["event"]["rename"],
+        json!({
+            "source": "/private/tmp/es-probe", "destination": "/private/tmp/es-probe2"
+        })
+    );
+    assert_eq!(
+        lines[3]["event"]["deleteextattr"],
+        json!({
+            "target": "/private/tmp/es-probe2", "extattr": "invented.name"
+        })
+    );
+
+    dir.install();
+    dir.append("exec-20261220T14.jsonl", &(written.join("\n") + "\n"));
+    dir.run();
+    let level = &dir.status()["event_level"];
+    assert_eq!(
+        since_check(level, &["program_starts", "unreadable_lines"]),
+        [1, 0]
+    );
+    assert_eq!(
+        since_check(&level["file_events"], &["events", "unreadable_events"]),
+        [3, 0]
+    );
+}
+
+#[test]
 fn every_kept_field_in_a_shape_eslogger_does_not_write_is_null_and_nothing_rides_under_it() {
     // The filter keeps each value only in its own shape: a text, a whole number the reader
     // holds exactly, true or false, or a list of texts. Every kept field is given in turn each
@@ -3763,7 +3826,7 @@ fn the_tidy_job_stops_only_a_running_sensor_whose_filter_is_not_running() {
     for (sensor, filter, expected) in [
         ("running", "running", BothRunning),
         ("not_running", "running", SensorOnly),
-        ("waiting", "not_running", SensorOnly),
+        ("spawn_scheduled", "not_running", SensorOnly),
         ("not_loaded", "not_running", SensorOnly),
         ("unreadable", "not_running", SensorUnknown),
         ("garbled", "not_running", SensorUnknown),
@@ -3772,7 +3835,7 @@ fn the_tidy_job_stops_only_a_running_sensor_whose_filter_is_not_running() {
         ("duplicate", "not_running", SensorUnknown),
         ("punct", "not_running", SensorUnknown),
         ("running", "not_running", Stop),
-        ("running", "waiting", Stop),
+        ("running", "spawn_scheduled", Stop),
         ("running", "not_loaded", Stop),
         ("running", "unreadable", FilterUnknown),
         ("running", "garbled", FilterUnknown),
@@ -6733,17 +6796,19 @@ tmutil_() {{
     echo "/usr/bin/tmutil $*" >>"$T/log"
     case "$1:${{TM:-excluded}}" in
     addexclusion:refused) printf 'no such\nitem\n'; return 5 ;;
-    isexcluded:included) printf '[Included]    %s\n' "$2" ;;
+    # Change only the path, to the requested folder or a child of it.
+    isexcluded:included) /usr/bin/sed "s|/private/tmp$|$2|" '{tm}/tm-tmp.out' ;;
     isexcluded:silent) ;;
     isexcluded:fails) echo 'cannot tell'; return 3 ;;
-    isexcluded:another) printf '[Excluded]    %s/other\n' "$2" ;;
-    isexcluded:*) printf '[Excluded]    %s\n' "$2" ;;
+    isexcluded:another) /usr/bin/sed "s|/Users/example/tm-probe$|$2/other|" '{tm}/tm-home.out' ;;
+    isexcluded:*) /usr/bin/sed "s|/Users/example/tm-probe$|$2|" '{tm}/tm-home.out' ;;
     esac
 }}
 {steps}
 echo "left=[$left]" >>"$T/log"
 "#,
         t = t.display(),
+        tm = answer("tmutil").display(),
         recording = recording_at.display(),
         running = u8::from(running),
         files = install_files(),
@@ -6987,27 +7052,49 @@ fn every_file_here(dir: &Dir) -> (PathBuf, Vec<String>) {
 
 /// The install from where it checks the account to where it has started every launch daemon,
 /// run by `run_steps` over a collector that runs, from the folder of scripts `here`, with the
-/// arguments `args` and every check of the system passing.
-fn install_from(dir: &Dir, here: &Path, args: &str) -> (i32, String, String) {
+/// arguments `args` and the captured access list `acl` on root-owned folders of mode 755.
+fn install_from(dir: &Dir, here: &Path, args: &str, acl: &str) -> (i32, String, String) {
     // Run the account and file checks through the actual stop and start sequence in
     // one shell. The stand records each step and substitutes the system services.
     let setup = format!(
         r#"{parse}
 parse_args {args}
 here='{here}'
+/bin/mkdir -p "$DAEMONS"
+stat_() {{ case $2 in %u) echo 0 ;; %Lp) echo 755 ;; esac; }}
+ls_() {{ /bin/cat '{acl}'; }}
 SUDO_USER=someone
 SUDO_UID=501
 id_() {{ echo 501; }}
 cat() {{ /bin/cat; }}
 "#,
         parse = install_part("# BEGIN the arguments\n", "# END the arguments\n"),
-        here = here.display()
+        here = here.display(),
+        acl = answer(acl).display(),
     );
     let steps = install_part("\nname_ok() {", "\n# The verdict")
         .replace("/usr/bin/id", "id_")
-        .replace("/usr/bin/eslogger --list-events", "echo exec create rename")
-        .replace("root_only() {", "root_only() { return 0;");
+        .replace(
+            "/usr/bin/eslogger --list-events",
+            &format!("/bin/cat '{}'", answer("eslogger/es-root.out").display()),
+        )
+        .replace("/usr/bin/stat -f %u", "stat_ -f %u")
+        .replace("/usr/bin/stat -f %Lp", "stat_ -f %Lp")
+        .replace("/bin/ls -led", "ls_ -led");
     run_steps(dir, "nothing fails", true, &setup, &steps)
+}
+
+#[test]
+fn the_install_accepts_deny_entries_and_refuses_everyone_write_access_before_stopping_jobs() {
+    let dir = Dir::new("install-acl");
+    let (here, _) = every_file_here(&dir);
+    let args = format!("--filter '{FILTER}'");
+    let (code, err, log) = install_from(&dir, &here, &args, "ls/acl.out");
+    assert_eq!(code, 0, "{err}");
+    assert!(log.contains("launchctl_ bootout"), "{log}");
+    let (code, err, log) = install_from(&dir, &here, &args, "ls/acl-probe.out");
+    assert_eq!(code, 1, "{err}");
+    assert!(log.is_empty(), "{log}");
 }
 
 #[test]
@@ -7016,7 +7103,7 @@ fn a_scripts_folder_without_a_file_the_install_copies_is_refused_before_the_coll
     // job names is refused up front, before the collector that runs is stopped.
     let dir = Dir::new("install-files");
     let (here, names) = every_file_here(&dir);
-    let run = || install_from(&dir, &here, &format!("--filter '{FILTER}'"));
+    let run = || install_from(&dir, &here, &format!("--filter '{FILTER}'"), "ls/acl.out");
     let (code, err, log) = run();
     assert_eq!(code, 0, "{err}: {log}");
     assert!(log.contains("launchctl_ bootout"), "{log}");
@@ -7054,7 +7141,7 @@ fn an_install_with_no_built_filter_to_copy_stops_before_it_changes_anything_and_
         format!("--filter '{}'", plain.display()),
         format!("--filter '{}'", folder.display()),
     ] {
-        let (code, err, log) = install_from(&dir, &here, &args);
+        let (code, err, log) = install_from(&dir, &here, &args, "ls/acl.out");
         assert_eq!(code, 1, "{args}: {err}");
         assert!(log.is_empty(), "{args}: {log}");
         assert!(
@@ -7067,7 +7154,7 @@ fn an_install_with_no_built_filter_to_copy_stops_before_it_changes_anything_and_
     let built = dir.0.join("checkout/target/release/immunity-filter");
     std::fs::create_dir_all(built.parent().unwrap()).unwrap();
     std::fs::copy(FILTER, &built).unwrap();
-    let (code, err, log) = install_from(&dir, &here, "--filter ''");
+    let (code, err, log) = install_from(&dir, &here, "--filter ''", "ls/acl.out");
     assert_ne!(code, 0, "{err}");
     assert!(log.is_empty(), "{log}");
     // The filter installed now is not taken for the one to install: copying it onto itself
@@ -7075,11 +7162,15 @@ fn an_install_with_no_built_filter_to_copy_stops_before_it_changes_anything_and_
     let installed = dir.0.join("steps/top/event-level/immunity-filter");
     std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
     std::fs::copy(FILTER, &installed).unwrap();
-    let (code, err, log) =
-        install_from(&dir, &here, &format!("--filter '{}'", installed.display()));
+    let (code, err, log) = install_from(
+        &dir,
+        &here,
+        &format!("--filter '{}'", installed.display()),
+        "ls/acl.out",
+    );
     assert_eq!(code, 1, "{err}");
     assert!(log.is_empty(), "{log}");
-    let (code, err, log) = install_from(&dir, &here, "");
+    let (code, err, log) = install_from(&dir, &here, "", "ls/acl.out");
     assert_eq!(code, 0, "{err}: {log}");
     assert!(
         log.contains(&format!(
@@ -7930,11 +8021,8 @@ step() {{
 /// scripts as the checkout and `given` as its arguments: each step runs as written, but for who
 /// owns what it writes, which only root can set. Its exit code and stderr.
 fn placed(root: &Path, given: &str) -> (i32, String) {
-    placed_with_events(
-        root,
-        given,
-        "exec\ncreate\nrename\ndeleteextattr\ngatekeeper_user_override\n",
-    )
+    let listed = std::fs::read_to_string(answer("eslogger/es-root.out")).unwrap();
+    placed_with_events(root, given, &listed)
 }
 
 fn placed_with_events(root: &Path, given: &str, listed_events: &str) -> (i32, String) {
@@ -8541,10 +8629,11 @@ fn the_filter_keeps_deleteextattr_and_gatekeeper_user_override_in_accepted_shape
 #[test]
 fn installer_chooses_the_optional_kinds_eslogger_names_and_only_the_required_ones_when_it_cannot_tell()
  {
-    // All five named.
-    let (code, out, err) = cap_code(
-        "printf 'exec\\ncreate\\nrename\\ndeleteextattr\\ngatekeeper_user_override\\n' | choose_events",
-    );
+    // Both optional kinds are in the captured listing.
+    let (code, out, err) = cap_code(&format!(
+        "/bin/cat '{}' | choose_events",
+        answer("eslogger/es-root.out").display()
+    ));
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(
         out.trim(),

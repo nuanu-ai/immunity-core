@@ -1,0 +1,5 @@
+macOS 26.6.2 (25G83), a disposable guest, 20 December 2026
+The guest's account, its identifier and its network addresses are replaced by invented ones; nothing else is changed.
+
+acl.out    ls -led ~ ~/Library /Library '/Library/Application Support' /Library/LaunchDaemons
+acl-probe.out    ls -led /tmp/acl-probe
