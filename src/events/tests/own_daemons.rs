@@ -943,6 +943,46 @@ fn trimming_old_diagnostics_does_not_report_a_new_failure() {
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(std::fs::metadata(err).unwrap().len(), 16384);
+    assert_eq!(std::fs::metadata(&err).unwrap().len(), 16384);
     assert_eq!(mac.status().headline(), Headline::Calm);
+
+    // An event just before the original diagnostic must still leave it visible.
+    let events = mac
+        .root
+        .join(LOG)
+        .join("exec-20261004T000000-20261004T000000.jsonl");
+    at(&events, mac.now - 5, 498);
+    assert_eq!(
+        mac.status().event_level.unwrap().state(),
+        CollectorState::Failing
+    );
+    at(&events, mac.now - 5, 500);
+    // A broken note cannot make a fresh diagnostic look old.
+    let note = err.with_extension("err.trim");
+    let valid = std::fs::read_to_string(&note).unwrap();
+    let (copy, _) = valid.rsplit_once(' ').unwrap();
+    for invalid in ["1.0", "1.+00000001"] {
+        std::fs::write(&note, format!("{copy} {invalid}\n")).unwrap();
+        assert_eq!(
+            mac.status().event_level.unwrap().state(),
+            CollectorState::Failing
+        );
+    }
+    std::fs::write(&note, valid).unwrap();
+    // A changed length alone is enough, even with the same timestamp.
+    let time = std::fs::metadata(&err).unwrap().modified().unwrap();
+    let changed = std::fs::File::options().write(true).open(&err).unwrap();
+    changed.set_len(16385).unwrap();
+    changed.set_modified(time).unwrap();
+    assert_eq!(
+        mac.status().event_level.unwrap().state(),
+        CollectorState::Failing
+    );
+    // Even a rewrite of exactly the retained size invalidates the note.
+    std::fs::write(&err, vec![b'x'; 16384]).unwrap();
+    at(&err, mac.now - 1, 0);
+    assert_eq!(
+        mac.status().event_level.unwrap().state(),
+        CollectorState::Failing
+    );
 }

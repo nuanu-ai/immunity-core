@@ -3526,6 +3526,7 @@ fn a_log_file_is_kept_one_day_and_what_the_root_side_prints_stays_small() {
         files(&log),
         [
             "eslogger.err",
+            "eslogger.err.trim",
             "exec-20261001T03.jsonl",
             "notes.txt",
             "removed",

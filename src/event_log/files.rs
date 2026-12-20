@@ -518,8 +518,15 @@ impl Key {
 
 /// The files the root side writes in the log folder beside the log: what eslogger and the
 /// scripts print, and the notes of deletions. tidy.sh shortens each through a copy named with
-/// `.new` added.
-const SIDE_FILES: [&str; 4] = [ESLOGGER_SAID, SCRIPTS_SAID, REMOVED, "tidy.lock"];
+/// `.new` added. A diagnostic's `.trim` note dates its last message.
+const SIDE_FILES: [&str; 6] = [
+    ESLOGGER_SAID,
+    SCRIPTS_SAID,
+    REMOVED,
+    "tidy.lock",
+    "eslogger.err.trim",
+    "scripts.err.trim",
+];
 
 /// The number the digits of `b` write, for bytes that are digits but for a `T` at `t`; `None`
 /// for any others.

@@ -1783,7 +1783,13 @@ fn only_the_collector_s_own_files_are_read_and_the_others_are_counted() {
     for name in [marker, "exec-2026100400.jsonl", "notes.txt"] {
         dir.append(name, &dd(2));
     }
-    for side in ["eslogger.err", "removed", "removed.new"] {
+    for side in [
+        "eslogger.err",
+        "eslogger.err.trim",
+        "scripts.err.trim",
+        "removed",
+        "removed.new",
+    ] {
         dir.append(side, "");
     }
     // tidy.sh's lock, a folder, is the collector's own too.

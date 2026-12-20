@@ -8,7 +8,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
-- `immunity status` withdraws file rules as soon as their event kinds can no longer be confirmed. A failed inspection of the collector leaves the Mac watched in part. A change in collection no longer hides earlier losses. An empty log no longer counts as a new event. The collector preserves the original time when trimming diagnostics, and the core distinguishes writes within the same second.
+- `immunity status` withdraws file rules as soon as their event kinds can no longer be confirmed. A failed inspection of the collector leaves the Mac watched in part. A change in collection no longer hides earlier losses. An empty log no longer counts as a new event. The collector records the original time when trimming diagnostics, and the core distinguishes writes within the same second.
 - A scheduled check can run for more than 30 minutes while it makes progress. A watcher leaves out failures from a previous watcher even when both started in the same second. A check that committed but could not read its answer back no longer emits `full_check_failed`.
 - `immunity off` tries to record the stop before removing the installed copy. If both steps fail, the error reports both failures.
 

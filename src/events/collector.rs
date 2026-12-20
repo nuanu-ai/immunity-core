@@ -196,6 +196,30 @@ pub(super) fn last_write(
         .max()
 }
 
+/// A trim writes a new file. Use the last diagnostic's time only while this is
+/// exactly that copy. Missing or damaged notes leave the newer file time in force.
+fn trimmed_at(path: &Path, meta: &std::fs::Metadata) -> Option<(i64, i64)> {
+    if meta.len() != 16_384 {
+        return None;
+    }
+    let note = crate::open::read(
+        &path.with_extension("err.trim"),
+        crate::open::Reach::Own,
+        96,
+    )
+    .ok()?;
+    let prefix = format!("{} {}.{:09} ", meta.ino(), meta.mtime(), meta.mtime_nsec());
+    let stamp = std::str::from_utf8(&note)
+        .ok()?
+        .strip_prefix(&prefix)?
+        .strip_suffix('\n')?;
+    let (secs, nanos) = stamp.split_once('.')?;
+    if nanos.len() != 9 || !stamp.bytes().all(|b| b == b'.' || b.is_ascii_digit()) {
+        return None;
+    }
+    Some((secs.parse().ok()?, nanos.parse().ok()?))
+}
+
 /// The state the root side's own evidence gives: refused or failing when `eslogger` or the
 /// scripts printed something after the log was last written to, silent when the Mac has been
 /// awake for more than `silent_after`, the limit in force (`tidy_job`), with nothing
@@ -237,7 +261,11 @@ pub(super) fn judge(
         let Ok(meta) = std::fs::metadata(&path) else {
             continue;
         };
-        if meta.len() == 0 || last.is_some_and(|w| (meta.mtime(), meta.mtime_nsec()) <= w) {
+        if meta.len() == 0
+            || last.is_some_and(|w| {
+                trimmed_at(&path, &meta).unwrap_or((meta.mtime(), meta.mtime_nsec())) <= w
+            })
+        {
             continue;
         }
         let tail = tail(&path).unwrap_or_default();
