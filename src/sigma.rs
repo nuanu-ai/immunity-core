@@ -163,6 +163,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "cross-platform/privilege_escalation_trap_execution.yml",
     "macos/collection_pbpaste_execution_via_unusual_parent.yml",
     "macos/command_and_control_etherhiding_c2_via_blockchain_rpc_request.yml",
+    "macos/credential_access_credentials_keychains.yml",
     "macos/credential_access_dumping_hashes_bi_cmds.yml",
     "macos/credential_access_dumping_keychain_security.yml",
     "macos/credential_access_high_volume_of_pbpaste.yml",
@@ -172,6 +173,7 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/credential_access_promt_for_pwd_via_osascript.yml",
     "macos/credential_access_systemkey_dumping.yml",
     "macos/defense_evasion_apple_softupdates_modification.yml",
+    "macos/defense_evasion_attempt_del_quarantine_attrib.yml",
     "macos/defense_evasion_attempt_to_disable_gatekeeper.yml",
     "macos/defense_evasion_gatekeeper_override_and_execution.yml",
     "macos/defense_evasion_install_root_certificate.yml",
@@ -207,7 +209,9 @@ pub const ELASTIC_SHIPPED: &[(&str, &str)] = shipped![
     "macos/persistence_login_logout_hooks_defaults.yml",
     "macos/persistence_manual_chromium_extension_loading.yml",
     "macos/persistence_screensaver_engine_unexpected_child_process.yml",
+    "macos/persistence_startup_item_plist_creation.yml",
     "macos/persistence_suspicious_file_creation_via_pkg_install_script.yml",
+    "macos/persistence_suspicious_launch_agent_or_launch_daemon.yml",
     "macos/privilege_escalation_explicit_creds_via_scripting.yml",
     "macos/privilege_escalation_exploit_adobe_acrobat_updater.yml",
     "macos/privilege_escalation_local_user_added_to_admin.yml",
@@ -253,6 +257,7 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/defense_evasion_file_hidden_via_setfile.yml",
     "macos/defense_evasion_killall_execution_via_python.yml",
     "macos/defense_evasion_launchpad_hijack.yml",
+    "macos/defense_evasion_malicious_ledger_live_execution.yml",
     "macos/defense_evasion_modification_of_safari_settings_via_defaults_command.yml",
     "macos/defense_evasion_multi_layered_deobfuscation_via_unusual_parent.yml",
     "macos/defense_evasion_operating_system_security_updates_disabled.yml",
@@ -300,7 +305,10 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/execution_suspicious_installer_remote_plugin_service_child_process.yml",
     "macos/execution_suspicious_python_package_child_process_execution.yml",
     "macos/execution_suspicious_terminal_child_process_execution.yml",
+    "macos/execution_suspicious_unsigned_application_execution_via_shell.yml",
     "macos/execution_temporary_binary_execution_via_osascript.yml",
+    "macos/execution_unsigned_or_untrusted_application_launch_via_xpc.yml",
+    "macos/execution_untrusted_or_unsigned_binary_execution_via_osascript.yml",
     "macos/execution_user_discovery_command_execution_from_volume_mount.yml",
     "macos/execution_volume_muted_via_osascript.yml",
     "macos/execution_vscode_extension_install_via_uri_handler.yml",
@@ -312,6 +320,7 @@ pub const ELASTIC_BEHAVIOUR_SHIPPED: &[(&str, &str)] = shipped![
     "macos/persistence_at_job_creation_or_modification_via_shell_command.yml",
     "macos/persistence_cron_tab_creation_or_modification_via_shell_command.yml",
     "macos/persistence_new_system_kext_file_and_immediate_load_via_kextload.yml",
+    "macos/persistence_persistence_via_a_masqueraded_plist_filename.yml",
     "macos/persistence_potential_persistence_via_emond.yml",
     "macos/persistence_unexpected_child_process_of_macos_screensaver_engine.yml",
     "macos/privilege_escalation_potential_privilege_escalation_via_root_crontab_file_modification.yml",
@@ -381,6 +390,9 @@ pub struct Schema {
     /// The fields whose value is a number, given to the evaluator as one, so that a rule can
     /// compare it.
     pub numbers: &'static [&'static str],
+    /// The fields whose value is `true` or `false`, given to the evaluator as a boolean, which a
+    /// rule's `false` and `'false'` alike match.
+    pub booleans: &'static [&'static str],
     /// Whether a file under one of macOS's links into `/private` is also given under its short
     /// name, as a second event (`FileEvent::names`). A rule matches the event when it matches
     /// either.
@@ -401,6 +413,7 @@ pub static SIGMA_TAXONOMY: Schema = Schema {
     process: &FIELDS,
     file: &FILE_FIELDS,
     numbers: &[],
+    booleans: &[],
     links: true,
     folded: None,
     kept: &crate::events::SIGMA_KEPT,
@@ -413,6 +426,10 @@ pub static ECS: Schema = Schema {
     process: &crate::events::ECS_FIELDS,
     file: &crate::events::FILE_ECS_FIELDS,
     numbers: &["process.args_count", "process.parent.args_count"],
+    booleans: &[
+        "process.code_signature.exists",
+        "process.code_signature.trusted",
+    ],
     links: false,
     folded: Some("immunity.folded."),
     kept: &crate::events::ECS_KEPT,
@@ -635,12 +652,15 @@ struct Layout {
     names: Vec<String>,
     /// Which of `names` are numbers.
     numbers: Vec<bool>,
+    /// Which of `names` are booleans.
+    booleans: Vec<bool>,
     /// Where a file event's fields begin.
     file_at: usize,
     /// For each field in `names`, the index of its base field when it is a folded companion, or
     /// `None` when it is a base field.
     folded_of: Vec<Option<usize>>,
-    /// Which of a parent's fields each field is, a folded copy as its field (`unknown::group`).
+    /// Which of the fields that may be not known each field is, a folded copy as its field
+    /// (`unknown::group`).
     parent: Vec<Unknown>,
     /// Which texts the rules of this schema need in each field, numbered.
     wanted: Wanted,
@@ -680,16 +700,19 @@ impl Layout {
     fn new(schema: &'static Schema) -> Layout {
         let mut names = Vec::new();
         let mut numbers = Vec::new();
+        let mut booleans = Vec::new();
         let mut folded_of = Vec::new();
         let mut kind = |base: Vec<&str>| {
             let start = names.len();
             let mut texts = Vec::new();
             for (j, n) in base.iter().enumerate() {
                 let is_num = schema.numbers.contains(n);
+                let is_bool = schema.booleans.contains(n);
                 names.push((*n).to_string());
                 numbers.push(is_num);
+                booleans.push(is_bool);
                 folded_of.push(None);
-                if !is_num {
+                if !is_num && !is_bool {
                     texts.push((start + j, *n));
                 }
             }
@@ -697,6 +720,7 @@ impl Layout {
                 for (base_idx, n) in texts {
                     names.push(format!("{p}{n}"));
                     numbers.push(false);
+                    booleans.push(false);
                     folded_of.push(Some(base_idx));
                 }
             }
@@ -705,16 +729,12 @@ impl Layout {
         let file_at = kind(schema.process.iter().map(|(n, _)| *n).collect());
         kind(schema.file.iter().map(|(n, _)| *n).collect());
         assert!(names.len() <= 64, "layout exceeds 64-field bitmask");
-        let parent = (names.iter().enumerate())
-            .map(|(i, n)| match i < file_at {
-                true => unknown::group(schema, n),
-                false => 0,
-            })
-            .collect();
+        let parent = names.iter().map(|n| unknown::group(schema, n)).collect();
         Layout {
             schema,
             names,
             numbers,
+            booleans,
             file_at,
             folded_of,
             parent,
@@ -788,6 +808,10 @@ impl Layout {
                 && let Ok(n) = value.parse::<i64>()
             {
                 event.insert(name, n);
+            } else if self.booleans[i]
+                && let Ok(b) = value.parse::<bool>()
+            {
+                event.insert(name, b);
             } else {
                 event.insert(name, value.to_string());
             }
@@ -824,20 +848,23 @@ impl Layout {
     #[cfg(test)]
     fn forms(&self, subject: Subject) -> Vec<Vec<Option<String>>> {
         let schema = self.schema;
-        let with_folded = |base: Vec<Option<String>>, numbers: &[bool]| -> Vec<Option<String>> {
+        let texts: Vec<bool> = (self.numbers.iter().zip(&self.booleans))
+            .map(|(n, b)| !n && !b)
+            .collect();
+        let with_folded = |base: Vec<Option<String>>, texts: &[bool]| -> Vec<Option<String>> {
             let mut values = base.clone();
             if schema.folded.is_some() {
                 values.extend(
                     base.iter()
-                        .zip(numbers)
-                        .filter(|(_, number)| !**number)
+                        .zip(texts)
+                        .filter(|(_, text)| **text)
                         .map(|(v, _)| v.as_deref().map(fold)),
                 );
             }
             values
         };
-        let process_numbers = &self.numbers[..schema.process.len()];
-        let file_numbers = &self.numbers[self.file_at..self.file_at + schema.file.len()];
+        let process_numbers = &texts[..schema.process.len()];
+        let file_numbers = &texts[self.file_at..self.file_at + schema.file.len()];
         match subject {
             Subject::Start(s) => {
                 let base = schema.process.iter().map(|(_, take)| take(s)).collect();
@@ -876,6 +903,10 @@ impl Layout {
                 && let Ok(n) = value.parse::<i64>()
             {
                 event.insert(name, n);
+            } else if self.booleans[i]
+                && let Ok(b) = value.parse::<bool>()
+            {
+                event.insert(name, b);
             } else {
                 event.insert(name, value.clone());
             }
@@ -911,12 +942,12 @@ impl Subject<'_> {
         }
     }
 
-    /// What it does not know of a program start's parent and effective parent; a file event has
-    /// none.
+    /// What it does not know: of a program start, its parent, effective parent and signer; of a
+    /// file event, the signer of the process that acted.
     fn unknown(&self) -> Sides {
         match self {
             Subject::Start(s) => unknown::of(s),
-            Subject::File(_) => Sides::default(),
+            Subject::File(f) => unknown::of_file(f),
         }
     }
 
@@ -3376,8 +3407,8 @@ fn place(yaml: &Value, layout: &Layout, left: Vec<Branch>) -> Placement {
     }
 }
 
-/// No field of a program start needs a keep today, so a set whose schema says one does stands
-/// in for one in tests.
+/// No field of a program start needs the script kept today, so a set whose schema says one does
+/// stands in for one in tests.
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
@@ -3386,6 +3417,7 @@ pub(crate) mod testing {
         process: &crate::events::ECS_FIELDS,
         file: &crate::events::FILE_ECS_FIELDS,
         numbers: &[],
+        booleans: &[],
         links: false,
         folded: None,
         kept: &[(
@@ -3643,7 +3675,7 @@ mod tests {
         );
         // The shipped categories below pin the evaluated counts independently of the
         // reported totals. In-part placements must also remain visible.
-        assert_eq!(s.in_part.len(), 35);
+        assert_eq!(s.in_part.len(), 34);
         let ids = |key: &str, source: &str, events: &str| -> Vec<String> {
             let list = match key {
                 "evaluated" => &s.evaluated,
@@ -3664,15 +3696,15 @@ mod tests {
         assert_eq!(ids("evaluated", "sigma", FILE_CATEGORY), FILE_RULES);
         // A sequence with a step over file events is listed with the rules for file events.
         assert_eq!(ids("evaluated", "elastic", CATEGORY).len(), 64);
-        assert_eq!(ids("evaluated", "elastic", FILE_CATEGORY).len(), 6);
-        assert_eq!(ids("evaluated", "elastic-behaviour", CATEGORY).len(), 74);
+        assert_eq!(ids("evaluated", "elastic", FILE_CATEGORY).len(), 9);
+        assert_eq!(ids("evaluated", "elastic-behaviour", CATEGORY).len(), 80);
         assert_eq!(
             ids("evaluated", "elastic-behaviour", FILE_CATEGORY).len(),
-            6
+            7
         );
         assert_eq!(
             (rules.evaluated(Kind::Process), rules.evaluated(Kind::File)),
-            (69 + 64 + 74, 5 + 6 + 6)
+            (69 + 64 + 80, 5 + 9 + 7)
         );
         // No two rules share an id: the store counts matches by a rule's id.
         let all: Vec<&str> = rules
@@ -3759,6 +3791,12 @@ mod tests {
                         user_id: number("user_id"),
                         signing_id: text("signing_id"),
                         team_id: text("team_id"),
+                        platform_binary: e["platform_binary"].as_bool(),
+                        // The flags its signer is judged by; without them it is not known.
+                        who: Box::new(crate::events::Who {
+                            codesigning_flags: number("codesigning_flags"),
+                            ..Default::default()
+                        }),
                         // The stand-in for Elastic's effective parent; not known when absent.
                         responsible_program: text("effective_parent").map(Into::into),
                         ..ProcessStart::default()
@@ -3776,6 +3814,11 @@ mod tests {
                     path: text("path").unwrap(),
                     source: text("source"),
                     executable: text("executable").unwrap(),
+                    signing_id: text("signing_id"),
+                    team_id: text("team_id"),
+                    platform_binary: e["platform_binary"].as_bool(),
+                    codesigning_flags: number("codesigning_flags"),
+                    kept: crate::events::ALL_KEPT,
                     ..FileEvent::default()
                 }),
             }
@@ -3793,9 +3836,9 @@ mod tests {
         let starts = samples_match_as_the_reference_said(
             &ELASTIC,
             include_str!("../tests/elastic/samples.jsonl"),
-            80,
+            84,
         );
-        assert_eq!(starts, (424, 9));
+        assert_eq!(starts, (438, 9, 35));
     }
 
     #[test]
@@ -3806,9 +3849,9 @@ mod tests {
         let starts = samples_match_as_the_reference_said(
             &ELASTIC_BEHAVIOUR,
             include_str!("../tests/elastic-behaviour/samples.jsonl"),
-            77,
+            82,
         );
-        assert_eq!(starts, (428, 10));
+        assert_eq!(starts, (469, 11, 49));
     }
 
     #[test]
@@ -3945,68 +3988,109 @@ mod tests {
     /// reads them never says match where the reference said no match, nor no match where it said
     /// match. Where the sample names none, the rules that do not read them answer the same, at its
     /// fork and by its own start with invented arguments. One that names no parent has it not
-    /// found, and answers the same way as arguments not known. Returns how many starts were
-    /// judged with a parent found, and how many with none.
+    /// found, and answers the same way as arguments not known.
+    ///
+    /// Whether the process is signed and trusted is the sample's signer as the reader gives it
+    /// (`Sample`). Where the sample names the rules the reference left not judged for the signer
+    /// (`not_judged`), each of them is not judged, on a start and on a file event, and no other
+    /// rule is but by a stand-in or arguments not known; every rule that reads the signer is held
+    /// to one such sample. Where it names none and its signer is not known, a rule that reads the
+    /// signer may be not judged, and is never a match where the reference said no match nor no
+    /// match where it said match; with its signer known, nothing is left not judged by it. Returns
+    /// how many starts were judged with a parent found, how many with none, and how many samples
+    /// name what the reference left not judged.
     fn samples_match_as_the_reference_said(
         source: &'static Source,
         samples: &str,
         translated: usize,
-    ) -> (usize, usize) {
+    ) -> (usize, usize, usize) {
         let rules = Rules::shipped();
         let mut differ = Vec::new();
         let mut matched: BTreeSet<String> = BTreeSet::new();
         let mut missed: BTreeSet<String> = BTreeSet::new();
-        let (mut found, mut not_found) = (0, 0);
+        let mut left_open: BTreeSet<String> = BTreeSet::new();
+        let (mut found, mut not_found, mut named) = (0, 0, 0);
         let mine = |m: &[Match]| -> BTreeSet<String> {
             m.iter()
                 .filter(|m| std::ptr::eq(m.meta.source, source))
                 .map(|m| m.meta.name.clone())
                 .collect()
         };
-        let reads: BTreeSet<String> = rules
-            .rules
-            .iter()
-            .filter(|l| std::ptr::eq(l.source, source) && l.reads_parent_args())
-            .map(|l| l.meta.as_ref().unwrap().name.clone())
-            .collect();
+        let names = |of: &dyn Fn(&Loaded) -> bool| -> BTreeSet<String> {
+            (rules.rules.iter())
+                .filter(|l| std::ptr::eq(l.source, source) && of(l))
+                .map(|l| l.meta.as_ref().unwrap().name.clone())
+                .collect()
+        };
+        let texts = |v: &Json| -> BTreeSet<String> {
+            (v.as_array().unwrap().iter())
+                .map(|m| m.as_str().unwrap().to_string())
+                .collect()
+        };
+        let reads = names(&|l| l.reads_parent_args());
         // A rule that reads the effective parent can never say "no match" by its stand-in: where
         // the reference says no match, it says no match or not judged, and it matches exactly
         // where the reference says it does.
-        let effective: BTreeSet<String> = (rules.rules.iter())
-            .filter(|l| std::ptr::eq(l.source, source))
-            .filter(|l| l.open.reads & unknown::EFFECTIVE_PARENT != 0)
-            .map(|l| l.meta.as_ref().unwrap().name.clone())
-            .collect();
-        // What a judgement must say of the rules, by what it knows of the parent's arguments.
-        let agrees = |s: &ProcessStart, args: Args, expected: &BTreeSet<String>| {
+        let effective = names(&|l| l.open.reads & unknown::EFFECTIVE_PARENT != 0);
+        // The rules over one event that read whether the process is signed or trusted.
+        let signer = names(&|l| l.open.reads & unknown::SIGNER != 0 && l.sequence.is_none());
+        // What a judgement must say of the rules, by what it knows of the parent's arguments:
+        // `open_by_signer` is what it may leave not judged by the signer, and `said` what it must.
+        let agrees = |s: &ProcessStart,
+                      args: Args,
+                      expected: &BTreeSet<String>,
+                      open_by_signer: &BTreeSet<String>,
+                      said: &BTreeSet<String>| {
             let j = rules.judge(s);
             let (got, open) = (mine(&j.matched), mine(&j.not_judged));
             let others = |x: &BTreeSet<String>| x - &reads;
-            let stand_in = open.is_subset(&effective) && open.is_disjoint(expected);
+            let may = &effective | open_by_signer;
+            let stand_in = open.is_subset(&may) && open.is_disjoint(expected);
             let ok = match args {
-                Args::Known => got == *expected && stand_in,
+                Args::Known => got == *expected && stand_in && said.is_subset(&open),
                 Args::NotKnown => {
                     others(&got) == others(expected)
-                        && (&open - &reads).is_subset(&effective)
+                        && (&open - &reads).is_subset(&may)
                         && (&open - &reads).is_disjoint(expected)
                         && got.is_subset(expected)
                         && expected.is_subset(&(&got | &open))
+                        && said.is_subset(&open)
                 }
-                Args::Invented => others(&got) == others(expected) && stand_in,
+                Args::Invented => {
+                    others(&got) == others(expected) && stand_in && others(said).is_subset(&open)
+                }
             };
             (!ok).then(|| {
-                format!("{args:?}: expected {expected:?}, matched {got:?}, not judged {open:?}")
+                format!(
+                    "{args:?}: expected {expected:?}, not judged by the reference {said:?}, \
+                     matched {got:?}, not judged {open:?}"
+                )
             })
         };
         for line in samples.lines() {
             let sample: Json = serde_json::from_str(line).unwrap();
-            let expected: BTreeSet<String> = sample["matches"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|m| m.as_str().unwrap().to_string())
-                .collect();
+            let expected = texts(&sample["matches"]);
             let event = Sample::of(&sample["event"]);
+            let signature = match &event {
+                Sample::Start(s) => Some(s.signature()),
+                Sample::File(f) => f.signature(),
+            };
+            let signer_known = signature.is_none_or(|s| s.exists.is_some() && s.trusted.is_some());
+            // What the reference left not judged, where the sample says; otherwise every rule
+            // that reads the signer may be, when the sample's signer is not known.
+            let said = match sample.get("not_judged") {
+                Some(v) => {
+                    named += 1;
+                    texts(v)
+                }
+                None => BTreeSet::new(),
+            };
+            left_open.extend(said.iter().cloned());
+            let open_by_signer = match (sample.get("not_judged"), signer_known) {
+                (Some(_), _) => said.clone(),
+                (None, false) => signer.clone(),
+                (None, true) => BTreeSet::new(),
+            };
             let kind = match &event {
                 Sample::Start(s) if s.parent_executable.is_some() => {
                     found += 1;
@@ -4022,7 +4106,7 @@ mod tests {
                         ]
                     };
                     for (s, args) in judged {
-                        if let Some(d) = agrees(&s, args, &expected) {
+                        if let Some(d) = agrees(&s, args, &expected, &open_by_signer, &said) {
                             differ.push(format!("{}: {d}", sample["event"]));
                         }
                     }
@@ -4032,19 +4116,26 @@ mod tests {
                     not_found += 1;
                     let j = rules.judge(s);
                     let (got, open) = (mine(&j.matched), mine(&j.not_judged));
-                    if !got.is_subset(&expected) || !expected.is_subset(&(&got | &open)) {
+                    if !got.is_subset(&expected)
+                        || !expected.is_subset(&(&got | &open))
+                        || !said.is_subset(&open)
+                    {
                         differ.push(format!(
-                            "{}: expected {expected:?}, matched {got:?}, not judged {open:?}",
+                            "{}: expected {expected:?}, not judged by the reference {said:?}, \
+                             matched {got:?}, not judged {open:?}",
                             sample["event"]
                         ));
                     }
                     Kind::Process
                 }
                 Sample::File(f) => {
-                    let got = mine(&rules.evaluate(f));
-                    if got != expected {
+                    let j = rules.judge(f);
+                    let (got, open) = (mine(&j.matched), mine(&j.not_judged));
+                    if got != expected || !open.is_subset(&open_by_signer) || !said.is_subset(&open)
+                    {
                         differ.push(format!(
-                            "{}: expected {expected:?}, matched {got:?}",
+                            "{}: expected {expected:?}, not judged by the reference {said:?}, \
+                             matched {got:?}, not judged {open:?}",
                             sample["event"]
                         ));
                     }
@@ -4063,6 +4154,9 @@ mod tests {
             }
         }
         assert!(differ.is_empty(), "{}", differ.join("\n"));
+        // Every rule that reads the signer is held to a sample the reference left not judged by
+        // it, and the reference left no other rule so.
+        assert_eq!(left_open, signer);
         // Every translated rule over one event is held to a sample it must match and one of its
         // kind it must not; a sequence, to its own (`sequences_complete_as_the_model_said`).
         let all: BTreeSet<String> = rules
@@ -4074,7 +4168,7 @@ mod tests {
         assert_eq!(all.len(), translated);
         assert_eq!(matched, all);
         assert_eq!(missed, all);
-        (found, not_found)
+        (found, not_found, named)
     }
 
     /// What a judgement of a sample knows of its parent's arguments: the sample's, none, or
@@ -4364,6 +4458,10 @@ mod tests {
         s.who.instigator_team_id = Some("EXAMPLE123".into());
         s.who.instigator_platform_binary = Some(true);
         s.who.instigator_codesigning_flags = Some(570522385);
+        // The program started is Apple's, as `eslogger` gives a program of macOS: signed, and
+        // trusted, as two booleans with no folded copy.
+        s.platform_binary = Some(true);
+        s.who.codesigning_flags = Some(637606673);
         let want: BTreeMap<String, Option<String>> = [
             ("event.type", "start"),
             ("event.action", "exec"),
@@ -4385,10 +4483,12 @@ mod tests {
             ("process.working_directory", "/Users/example"),
             ("user.id", "0"),
             ("user.name", "root"),
+            ("process.code_signature.exists", "true"),
+            ("process.code_signature.trusted", "true"),
         ]
         .into_iter()
         .flat_map(|(n, v)| {
-            let folded = (!n.ends_with("args_count"))
+            let folded = (!n.ends_with("args_count") && !n.starts_with("process.code_signature"))
                 .then(|| (format!("immunity.folded.{n}"), Some(fold(v))));
             [(n.to_string(), Some(v.to_string()))]
                 .into_iter()
@@ -4436,7 +4536,8 @@ mod tests {
         assert_eq!(count("\"process.args_count|lt\": 3"), 0);
         assert_eq!(count("\"process.args_count\": 3"), 1);
         // A file created, and one renamed; the signing id of the program that did it only
-        // where the line gives it. The rest of its signer is given to no rule.
+        // where the line gives it, and whether it is signed and trusted only where its flags
+        // say: a team's signature is signed, and its trust not known.
         let created = given(
             Subject::File(&FileEvent {
                 signing_id: Some("com.example.Java".into()),
@@ -4465,24 +4566,27 @@ mod tests {
             "process.name",
             "immunity.folded.file.name",
             "process.code_signature.signing_id",
+            "process.code_signature.exists",
+            "process.code_signature.trusted",
         ];
         let some =
             |v: &[&str]| -> Vec<Option<String>> { v.iter().map(|s| Some(s.to_string())).collect() };
-        assert_eq!(
-            pick(&created, &names),
-            some(&[
-                "creation",
-                "creation",
-                "success",
-                "/opt/a/B.Class",
-                "B.Class",
-                "Class",
-                "/usr/bin/Java",
-                "Java",
-                "b.class",
-                "com.example.Java"
-            ])
-        );
+        let mut want = some(&[
+            "creation",
+            "creation",
+            "success",
+            "/opt/a/B.Class",
+            "B.Class",
+            "Class",
+            "/usr/bin/Java",
+            "Java",
+            "b.class",
+            "com.example.Java",
+            "true",
+            "",
+        ]);
+        want[11] = None;
+        assert_eq!(pick(&created, &names), want);
         let mut want = some(&[
             "change",
             "rename",
@@ -4494,11 +4598,15 @@ mod tests {
             "mv",
             ".bashrc",
             "",
+            "",
+            "",
         ]);
         want[5] = None;
         want[9] = None;
+        want[10] = None;
+        want[11] = None;
         assert_eq!(pick(&renamed, &names), want);
-        assert_eq!(created.len(), 9 + 9);
+        assert_eq!(created.len(), 11 + 9);
         for (path, extension) in [
             ("/tmp/notes.", None),
             ("/tmp/a.tar.gz", Some("gz")),
@@ -4665,7 +4773,7 @@ mod tests {
         assert_eq!(listed.rules[0].needs, SIGNATURE);
         // A rule that judges nothing here anyway is not said to be silenced by the collector.
         let never = load(
-            "\"process.code_signature.signing_id|cased\": [\"com.apple.shove\"], \"process.code_signature.trusted\": true",
+            "\"process.code_signature.signing_id|cased\": [\"com.apple.shove\"], \"process.code_signature.subject_name\": [\"Example\"]",
         );
         assert!(matches!(
             never.rules[0].placement,
@@ -6566,10 +6674,13 @@ mod tests {
     fn a_start_asks_only_the_rules_whose_texts_it_holds() {
         let rules = Rules::shipped();
         let asked = |s: &ProcessStart| -> Vec<&str> { asked_of(rules, s) };
-        // Three steps of two behaviour sequences hold no text and are asked about every start:
-        // the first of Suspicious Electron Command Execution is a regular expression, and its
-        // second and the second of Execution of a File Dropped by OpenSSL take any program.
+        // A rule and three steps of two behaviour sequences hold no text and are asked about
+        // every start: Keychain CommandLine Interaction via Unsigned or Untrusted Process and the
+        // first step of Suspicious Electron Command Execution have a regular expression as an
+        // alternative, and its second and the second of Execution of a File Dropped by OpenSSL
+        // take any program.
         let always = [
+            "macos/credential_access_credentials_keychains.yml",
             "macos/defense_evasion_execution_of_a_file_dropped_by_openssl.yml",
             "macos/execution_suspicious_electron_command_execution.yml",
             "macos/execution_suspicious_electron_command_execution.yml",
@@ -7181,9 +7292,10 @@ mod tests {
                 }
             }
         }
-        // The TextEdit rule and eleven rules that also match deleteextattr; and the Gatekeeper
-        // Override rule alone for gatekeeper_user_override.
-        assert_eq!(with_deleteextattr, 12);
+        // The TextEdit rule, Quarantine Attrib Removed by Unsigned or Untrusted Process, and
+        // fourteen rules that also match deleteextattr; and the Gatekeeper Override rule alone for
+        // gatekeeper_user_override.
+        assert_eq!(with_deleteextattr, 16);
         assert_eq!(with_gatekeeper, 1);
 
         // A rule that does not name a rare kind is never asked or matched on it: paths that match
@@ -7230,8 +7342,13 @@ mod tests {
                 "create/rename-only rule asked about {action} on {path}"
             );
             assert!(
-                shipped.judge(&ev).matched.is_empty(),
-                "shipped rule matched {action} on {path}"
+                (shipped.judge(&ev).matched.iter()).all(|m| shipped
+                    .by_name(&m.meta.name)
+                    .unwrap()
+                    .file_kinds
+                    & rare
+                    != 0),
+                "a create/rename-only rule matched {action} on {path}"
             );
         }
 

@@ -282,11 +282,11 @@ message Replay {
   optional uint64 matches_total = 12;
   // The most severe first, then by count; the rules of a set that states no level after them.
   repeated ReplayMatch matched = 13;
-  // How many rows were not judged in the log read, one for each start and rule. Absent unless
-  // `outcome` is `read`. Since 1.48.0.
+  // How many rows were not judged in the log read, one for each event and rule: a program start,
+  // or since 1.68.0 a file event too. Absent unless `outcome` is `read`. Since 1.48.0.
   optional uint64 not_judged_total = 14;
-  // The rules that could not judge some program start, in the same order as `matched`. Since
-  // 1.48.0.
+  // The rules that could not judge some program start, or since 1.68.0 some file event, in the
+  // same order as `matched`. Since 1.48.0.
   repeated ReplayNotJudged not_judged = 15;
 }
 
@@ -304,10 +304,13 @@ message ReplayMatch {
   uint64 matches = 3;
 }
 
-// One rule that could not judge some program starts in the log replayed. Since 1.48.0.
+// One rule that could not judge some program starts or file events in the log replayed. Since
+// 1.48.0.
 message ReplayNotJudged {
   Rule rule = 1;
   string status = 2;
   // How many program starts it could not judge.
   uint64 starts = 3;
+  // How many file events it could not judge. Since 1.68.0.
+  uint64 file_events = 4;
 }

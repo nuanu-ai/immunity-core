@@ -609,14 +609,18 @@ fn replay_over_log_gives_the_same_answer_over_many_pieces_as_over_one_and_bounds
             .map(|(k, (meta, c))| (*k, meta.name.as_str(), *c))
             .collect::<Vec<_>>()
     };
-    let nj_summary = |m: &BTreeMap<&'static str, (&'static Meta, u64)>| {
+    let nj_summary = |m: &BTreeMap<&'static str, (&'static Meta, NotJudged)>| {
         m.iter()
             .map(|(k, (meta, c))| (*k, meta.id.as_str(), *c))
             .collect::<Vec<_>>()
     };
     assert_eq!(m2["ra"].1, 30);
     assert_eq!(matched_summary(&m2), matched_summary(&m1));
-    assert_eq!(nj2["elastic:rn"].1, 1);
+    let one_start = NotJudged {
+        starts: 1,
+        file_events: 0,
+    };
+    assert_eq!(nj2["elastic:rn"].1, one_start);
     assert_eq!(nj_summary(&nj2), nj_summary(&nj1));
 
     // A failing later file fails the replay even after earlier batches were drained.

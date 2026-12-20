@@ -40,11 +40,33 @@ pub const MARKS: [(crate::sigma::Kind, Keeps, u64); 5] = [
 /// The parent's fields come from the parent's audit token, and the effective parent's from the
 /// responsible process's audit token, both of which only a collector that keeps `IDENTITY` writes;
 /// where a line that keeps it gives no token, the process is not found and its fields are not
-/// known (`crate::sigma::unknown`).
-pub const ECS_KEPT: [(crate::sigma::Kind, &str, Keeps); 8] = [
+/// known (`crate::sigma::unknown`). Whether the process is signed and trusted comes from its
+/// code-signing flags, which only a collector that keeps `SIGNATURE` writes; where a line that
+/// keeps it gives none, both are not known (`signature`).
+pub const ECS_KEPT: [(crate::sigma::Kind, &str, Keeps); 12] = [
     (
         crate::sigma::Kind::File,
         "process.code_signature.signing_id",
+        SIGNATURE,
+    ),
+    (
+        crate::sigma::Kind::File,
+        "process.code_signature.exists",
+        SIGNATURE,
+    ),
+    (
+        crate::sigma::Kind::File,
+        "process.code_signature.trusted",
+        SIGNATURE,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.code_signature.exists",
+        SIGNATURE,
+    ),
+    (
+        crate::sigma::Kind::Process,
+        "process.code_signature.trusted",
         SIGNATURE,
     ),
     (
@@ -174,8 +196,9 @@ fn extension(name: &str) -> Option<&str> {
 /// Each is filled from what the event level records, as far as Elastic's own rules for macOS
 /// show how Elastic Defend fills it; how Elastic fills `process.name` and `process.command_line`
 /// on macOS is not documented, and these are assumptions, said in `docs/event-level.md`. Every
-/// text is also given folded (`crate::sigma::ECS`). `process.args_count` is a number.
-pub const ECS_FIELDS: [(&str, Take); 17] = [
+/// text is also given folded (`crate::sigma::ECS`). `process.args_count` is a number, and
+/// `process.code_signature.exists` and `.trusted` are booleans.
+pub const ECS_FIELDS: [(&str, Take); 19] = [
     // What Elastic Defend writes for every program start on macOS, as Elastic's rules ask for
     // it: `event.type == "start" and event.action == "exec"`.
     ("event.type", |_| Some("start".into())),
@@ -220,7 +243,102 @@ pub const ECS_FIELDS: [(&str, Take); 17] = [
     ("user.id", |s| s.user_id.map(|u| u.to_string())),
     // The name of the same user, `user.id`'s, looked up when the line is read.
     ("user.name", |s| s.user_id.and_then(user_name)),
+    // Whether the program started is signed, and signed by Apple as part of macOS, from its
+    // signer as the kernel gave it (`signature`); absent, and not known, where it says.
+    ("process.code_signature.exists", |s| {
+        boolean(s.signature().exists)
+    }),
+    ("process.code_signature.trusted", |s| {
+        boolean(s.signature().trusted)
+    }),
 ];
+
+/// A boolean as the evaluator is given one (`crate::sigma::Schema::booleans`).
+fn boolean(b: Option<bool>) -> Option<String> {
+    b.map(|b| b.to_string())
+}
+
+/// The kernel's code-signing flags a signer is judged by, copied from Apple's `kern/cs_blobs.h`
+/// in the macOS SDK.
+const CS_VALID: u32 = 0x0000_0001;
+const CS_ADHOC: u32 = 0x0000_0002;
+const CS_PLATFORM_BINARY: u32 = 0x0400_0000;
+const CS_SIGNED: u32 = 0x2000_0000;
+
+/// Elastic's `process.code_signature.exists` and `.trusted` for one process, each `None` where
+/// it is not known (`crate::sigma::unknown`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signature {
+    pub exists: Option<bool>,
+    pub trusted: Option<bool>,
+}
+
+/// What a process's signer says of `exists` and `trusted`, from its signing id, its team id,
+/// whether Endpoint Security calls it a platform binary, and its code-signing flags. Elastic's `trusted`
+/// is the signing chain verified, which `eslogger` does not give; it is taken here only from
+/// the kernel's own word:
+/// - `CS_SIGNED` off: not signed, neither exists nor trusted;
+/// - ad hoc (`CS_ADHOC`), which the linker's signature also is, with no team and not a platform
+///   binary: it exists and is not trusted, since no chain stands behind it;
+/// - a platform binary (`CS_PLATFORM_BINARY`) the kernel holds valid (`CS_VALID`), with no team
+///   and not ad hoc: Apple's own code, trusted;
+/// - a team's signature, valid or not, a signature by a certificate with no team, and a platform
+///   binary not valid: it exists, and whether its chain verifies is not known.
+///
+/// Values that contradict each other, as ad hoc with a team, a signing id, a team or a platform
+/// binary without `CS_SIGNED`, or the two words for a platform binary disagreeing, leave
+/// `trusted` not known, and `exists` too where `CS_SIGNED` is off. Flags not given leave both not known.
+/// `trusted` is never true but on the kernel's word that the code is Apple's.
+pub fn signature(
+    signing_id: Option<&str>,
+    team_id: Option<&str>,
+    platform_binary: Option<bool>,
+    flags: Option<i64>,
+) -> Signature {
+    const NOT_KNOWN: Signature = Signature {
+        exists: None,
+        trusted: None,
+    };
+    let Some(f) = flags.and_then(|f| u32::try_from(f).ok()) else {
+        return NOT_KNOWN;
+    };
+    let named = signing_id.is_some_and(|i| !i.is_empty());
+    let team = team_id.is_some_and(|t| !t.is_empty());
+    let kernel_platform = f & CS_PLATFORM_BINARY != 0;
+    let platform = kernel_platform || platform_binary == Some(true);
+    let disagree = platform_binary.is_some_and(|p| p != kernel_platform);
+    let adhoc = f & CS_ADHOC != 0;
+    if f & CS_SIGNED == 0 {
+        return match named || team || platform || adhoc {
+            true => NOT_KNOWN,
+            false => Signature {
+                exists: Some(false),
+                trusted: Some(false),
+            },
+        };
+    }
+    let trusted = match (platform, adhoc, team) {
+        (true, false, false) if !disagree && f & CS_VALID != 0 => Some(true),
+        (false, true, false) => Some(false),
+        _ => None,
+    };
+    Signature {
+        exists: Some(true),
+        trusted,
+    }
+}
+
+impl ProcessStart {
+    /// The signer of the program started (`signature`).
+    pub fn signature(&self) -> Signature {
+        signature(
+            self.signing_id.as_deref(),
+            self.team_id.as_deref(),
+            self.platform_binary,
+            self.who.codesigning_flags,
+        )
+    }
+}
 
 /// The short name of the account with user id `uid`, as Elastic's `user.name` gives it:
 /// `pw_name` in the system's user database, looked up when the log is read, so an account
@@ -249,6 +367,20 @@ impl FileEvent {
         }
         names
     }
+
+    /// The signer of the process that acted (`signature`), on the kinds of file event that name
+    /// one: none on a Gatekeeper override, where no process is given to rules.
+    pub fn signature(&self) -> Option<Signature> {
+        match self.action {
+            "create" | "rename" | "deleteextattr" => Some(signature(
+                self.signing_id.as_deref(),
+                self.team_id.as_deref(),
+                self.platform_binary,
+                self.codesigning_flags,
+            )),
+            _ => None,
+        }
+    }
 }
 
 /// How a Sigma field's value is taken from a file event under one of its names.
@@ -270,7 +402,7 @@ pub const FILE_SIGMA_FIELDS: [(&str, FileTake); 2] = [
 /// and `gatekeeper_override`; a rule of theirs takes `extended_attributes_delete` out of
 /// `event.type:change`; and no rule shows an `event.type`, an outcome or a process for a
 /// Gatekeeper override, so none is given. The removed attribute's name is not given to rules.
-pub const FILE_ECS_FIELDS: [(&str, FileTake); 9] = [
+pub const FILE_ECS_FIELDS: [(&str, FileTake); 11] = [
     ("event.type", |f, _| match f.action {
         "create" => Some("creation".into()),
         "rename" | "deleteextattr" => Some("change".into()),
@@ -308,5 +440,13 @@ pub const FILE_ECS_FIELDS: [(&str, FileTake); 9] = [
     ("process.code_signature.signing_id", |f, _| match f.action {
         "create" | "rename" | "deleteextattr" => f.signing_id.clone(),
         _ => None,
+    }),
+    // Whether that program is signed, and signed by Apple as part of macOS, as on a program
+    // start (`ECS_FIELDS`).
+    ("process.code_signature.exists", |f, _| {
+        f.signature().and_then(|s| boolean(s.exists))
+    }),
+    ("process.code_signature.trusted", |f, _| {
+        f.signature().and_then(|s| boolean(s.trusted))
     }),
 ];

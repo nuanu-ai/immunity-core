@@ -15686,15 +15686,18 @@ fn every_published_rule_is_listed_once_and_as_it_happens_draws_watching_matches_
     let status = status_json_at(&w.store(), &w.sys);
     let r = &status["rules"];
     let e = &status["event_level"];
-    // Beside the rules for files, the rules that read a program start's parent, or key a
-    // sequence by who a process is, do not watch: this earlier collector's line does not keep
-    // who each process is.
+    // Beside the rules for files, the rules that read a program start's parent or a signer, or
+    // key a sequence by who a process is, do not watch: this earlier collector's line does not
+    // keep who each process is or its signer.
     let not_watching = r["not_watching"].as_array().unwrap();
+    let identity_or_signer = |names: &serde_json::Value| {
+        let names = names.as_array().unwrap();
+        !names.is_empty() && names.iter().all(|n| n == "identity" || n == "signature")
+    };
     let not_kept = not_watching
         .iter()
         .filter(|w| {
-            w["reason"] == "collector_does_not_keep"
-                && w["not_arriving"] == serde_json::json!(["identity"])
+            w["reason"] == "collector_does_not_keep" && identity_or_signer(&w["not_arriving"])
         })
         .count();
     assert!(not_kept > 0, "{r}");

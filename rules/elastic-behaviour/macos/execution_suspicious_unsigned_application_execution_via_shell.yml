@@ -1,0 +1,20 @@
+title: "Suspicious Unsigned Application Execution via Shell"
+id: "e9aa04eb-7d71-4c6e-aa86-f1f7c3003b67"
+status: "test"
+description: "Detects when an unsigned binary is executed within the Applications directory via a shell with no command line\narguments. Recent Geacon samples have been observed executing second stage payloads in this way via the .zshrc\npersistence mechanism."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_suspicious_unsigned_application_execution_via_shell.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.004"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.executable|cased": ["/Applications/*"]}
+  s2: {"process.code_signature.exists": false}
+  s3: {"process.args|contains|cased": ["\u0000/Applications/"]}
+  s4: {"process.args_count": 1}
+  s5: {"process.parent.name|cased": ["bash", "zsh", "sh"]}
+  s6: {"process.parent.args_count": 0}
+  s7: {"immunity.folded.process.args|re": ["(?s)\\x00/applications/[^\\x00]*\\.app/[^\\x00]*\\x00"]}
+  s8: {"process.args|exists": true}
+  s9: {"process.executable|cased": ["/Applications/phits/bin/phits334_mac.exe"]}
+  condition: "(s1 and s2 and s3 and s4 and s5 and s6 and (s8 and not s7) and not s9)"
+elastic: {"rule_id": "e9aa04eb-7d71-4c6e-aa86-f1f7c3003b67", "severity": null, "risk_score": null, "query_sha256": "e48f948733faefe9da0edde6f7f34e46eed508bc734d73656f05d85136136812", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.args"], "folded_fields": ["process.args"], "version": "1.0.5", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": []}

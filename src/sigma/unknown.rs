@@ -1,5 +1,6 @@
 //! What a rule says of a program start whose parent is not wholly known, or whose effective parent
-//! is stood in for by macOS's responsible process: match, no match, or not judged.
+//! is stood in for by macOS's responsible process, and of an event whose process's signer does
+//! not settle whether it is signed or trusted: match, no match, or not judged.
 //!
 //! The rules read the parent and the responsible process the memory of processes found
 //! (`crate::parents`). The parent's program is known unless it was not found, and its arguments
@@ -17,6 +18,12 @@
 //! When the stand-in is not found, both sides treat it as not known. So a match may come from the
 //! stand-in, "no match" holds only when the rule matches for no value of the field, and anything
 //! else is not judged.
+//!
+//! Elastic's `process.code_signature.exists` and `.trusted`, on a program start and on a file
+//! event, are taken from the process's code-signing flags (`crate::events::signature`). `trusted`
+//! is Elastic's verified signing chain, which the log does not give: it is known only where the
+//! kernel's flags settle it, and not known for a team's signature. Where the flags are not given,
+//! neither field is known.
 //!
 //! The promise, the first invariant of the core (no false calm): for a rule that reads a field not
 //! known, the answer is a match only when the rule matches whatever the field holds, no match only
@@ -42,22 +49,29 @@
 //! nothing of the prefilter, so the rule is asked wherever it could be.
 
 use super::{Condition, Logic, Schema};
-use crate::events::ProcessStart;
+use crate::events::{FileEvent, ProcessStart, Signature};
 use crate::parents::Found;
 use serde_norway::{Mapping, Value};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-/// Which fields of a program start an event does not know, or a rule reads: the parent's program,
-/// its arguments, and the effective parent (stood in for by macOS's responsible process).
+/// Which fields an event does not know, or a rule reads: the parent's program, its arguments, and
+/// the effective parent (stood in for by macOS's responsible process), of a program start; and
+/// whether the process is signed and whether it is trusted, of a program start or a file event.
 pub type Unknown = u8;
 pub const PROGRAM: Unknown = 1;
 pub const ARGS: Unknown = 2;
 pub const EFFECTIVE_PARENT: Unknown = 4;
+pub const SIGNED: Unknown = 8;
+pub const TRUSTED: Unknown = 16;
+/// The process's signer, both its fields.
+pub const SIGNER: Unknown = SIGNED | TRUSTED;
+/// Every field that may be not known.
+const ALL: Unknown = PROGRAM | ARGS | EFFECTIVE_PARENT | SIGNER;
 
-/// The fields a program start's parent and responsible process fill, under either schema's names,
-/// and which they are.
-const FIELDS: [(&str, Unknown); 8] = [
+/// The fields a program start's parent and responsible process fill, and the process's signer,
+/// under either schema's names, and which they are.
+const FIELDS: [(&str, Unknown); 10] = [
     ("ParentImage", PROGRAM),
     ("process.parent.executable", PROGRAM),
     ("process.parent.name", PROGRAM),
@@ -66,11 +80,25 @@ const FIELDS: [(&str, Unknown); 8] = [
     ("process.parent.command_line", ARGS),
     ("process.Ext.effective_parent.executable", EFFECTIVE_PARENT),
     ("process.Ext.effective_parent.name", EFFECTIVE_PARENT),
+    ("process.code_signature.exists", SIGNED),
+    ("process.code_signature.trusted", TRUSTED),
 ];
 
-/// Whether `name` is a field of a program start that may be not known (`FIELDS`).
+/// Whether `name` is a field of an event that may be not known (`FIELDS`).
 pub fn may_be_not_known(name: &str) -> bool {
     FIELDS.iter().any(|(n, _)| *n == name)
+}
+
+/// Which of `KEEPS` a field that may be not known (`FIELDS`) rests on, the group whose mark tells
+/// whether its collector keeps it: who each process is for the parent and the effective parent,
+/// the code-signing details for the signer. `None` for any other field.
+#[cfg(test)]
+pub fn kept_by(name: &str) -> Option<crate::event_log::Keeps> {
+    let (_, group) = FIELDS.iter().find(|(n, _)| *n == name)?;
+    Some(match group & SIGNER {
+        0 => crate::event_log::IDENTITY,
+        _ => crate::event_log::SIGNATURE,
+    })
 }
 
 /// A field the evaluator is given in every event a bound is asked about, and one it is never
@@ -90,13 +118,15 @@ pub struct Sides {
 /// What a start does not know of its parent and effective parent: the parent's program when it
 /// was not found, its arguments unless they were read from its own line, and the effective parent
 /// always on the possible side and on the sure side when no responsible process was found. A start
-/// that carries no parent knows neither of its parent's fields.
+/// that carries no parent knows neither of its parent's fields. What it does not know of the signer
+/// of the program started is not known on both sides (`signer`).
 pub fn of(s: &ProcessStart) -> Sides {
     let parent = match s.parent_seen.as_deref() {
         Some(p) if p.program.is_some() && p.args.is_some() => 0,
         Some(p) if p.program.is_some() => ARGS,
         _ => PROGRAM | ARGS,
     };
+    let parent = parent | signer(s.signature());
     let sure = match s.responsible_program {
         Some(_) => parent,
         None => parent | EFFECTIVE_PARENT,
@@ -107,6 +137,25 @@ pub fn of(s: &ProcessStart) -> Sides {
     }
 }
 
+/// What a file event does not know: what its signer leaves not known of the process that acted,
+/// on both sides. A file event that gives rules no process knows everything it gives.
+pub fn of_file(f: &FileEvent) -> Sides {
+    let open = f.signature().map_or(0, signer);
+    Sides {
+        sure: open,
+        possible: open,
+    }
+}
+
+/// Which of the signer's fields a signature leaves not known.
+fn signer(s: Signature) -> Unknown {
+    let not_known = |v: Option<bool>, group| match v {
+        Some(_) => 0,
+        None => group,
+    };
+    not_known(s.exists, SIGNED) | not_known(s.trusted, TRUSTED)
+}
+
 /// Whether the arguments of a start's parent can still be read from its own line: it was found
 /// by its own start, at a place, and they were not read, nor tried and refused with a cause.
 pub fn readable(s: &ProcessStart) -> bool {
@@ -115,16 +164,18 @@ pub fn readable(s: &ProcessStart) -> bool {
     })
 }
 
-/// Which of a parent's fields the field a rule's key names is, under `schema`, a folded copy as its
-/// field; 0 for any other, and for a parent's field the schema does not give, which is absent on
-/// every event and so known.
+/// Which of the fields that may be not known the field a rule's key names is, under `schema`, a
+/// folded copy as its field; 0 for any other, and for such a field the schema does not give, which
+/// is absent on every event and so known.
 pub(super) fn group(schema: &Schema, key: &str) -> Unknown {
     let name = key.split('|').next().unwrap_or_default();
     let base = schema
         .folded
         .and_then(|p| name.strip_prefix(p))
         .unwrap_or(name);
-    let given = schema.process.iter().any(|(n, _)| *n == base);
+    let given = (schema.process.iter().map(|(n, _)| *n))
+        .chain(schema.file.iter().map(|(n, _)| *n))
+        .any(|n| n == base);
     FIELDS
         .iter()
         .find(|(n, _)| given && *n == base)
@@ -139,32 +190,41 @@ pub enum Answer {
     Match,
 }
 
-/// Why a rule could not judge a program start: a field of the parent that it reads is not known
-/// for the start, or the stand-in for Elastic's effective parent did not settle it.
+/// Why a rule could not judge an event: a field of the parent that it reads is not known for the
+/// start, the stand-in for Elastic's effective parent did not settle it, or whether the process is
+/// signed or trusted is not known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Why {
-    ParentNotKnown,
-    EffectiveParentNotKnown,
+    Parent,
+    EffectiveParent,
+    Signer,
 }
 
 impl Why {
     /// The store's word for it, which is also the contract's (`NotJudgedReason`).
     pub fn word(self) -> &'static str {
         match self {
-            Why::ParentNotKnown => crate::events::PARENT_NOT_KNOWN,
-            Why::EffectiveParentNotKnown => crate::events::EFFECTIVE_PARENT_NOT_KNOWN,
+            Why::Parent => crate::events::PARENT_NOT_KNOWN,
+            Why::EffectiveParent => crate::events::EFFECTIVE_PARENT_NOT_KNOWN,
+            Why::Signer => crate::events::SIGNER_NOT_KNOWN,
         }
     }
 }
 
-/// Why a rule reading `reads` could not judge a start whose unknown bits on the sure side are
-/// `sure`: `ParentNotKnown` when the rule reads a field of the parent (`PROGRAM` or `ARGS`) that
-/// the start does not know, or does not read the effective parent; otherwise
-/// `EffectiveParentNotKnown`.
+/// Why a rule reading `reads` could not judge an event whose unknown bits on the sure side are
+/// `sure`: `Parent` when the rule reads a field of the parent (`PROGRAM` or `ARGS`) that
+/// the start does not know; else `Signer` when it reads a field of the signer the event does not
+/// know; else `EffectiveParent` when it reads the effective parent; else `Parent`.
 pub fn why(reads: Unknown, sure: Unknown) -> Why {
-    match reads & EFFECTIVE_PARENT != 0 && reads & sure & (PROGRAM | ARGS) == 0 {
-        true => Why::EffectiveParentNotKnown,
-        false => Why::ParentNotKnown,
+    let open = reads & sure;
+    if open & (PROGRAM | ARGS) != 0 {
+        Why::Parent
+    } else if open & SIGNER != 0 {
+        Why::Signer
+    } else if reads & EFFECTIVE_PARENT != 0 {
+        Why::EffectiveParent
+    } else {
+        Why::Parent
     }
 }
 
@@ -175,19 +235,20 @@ pub(super) struct Bounds {
     upper: Vec<sigma_rust::Rule>,
 }
 
-/// What a rule reads of a parent or effective parent, and its bounds for each set of those fields
-/// not known, each made at its first use.
+/// What a rule reads of the fields that may be not known, and its bounds for each set of those
+/// fields not known, each made at its first use.
 #[derive(Default)]
 pub(super) struct Open {
     pub reads: Unknown,
     text: &'static str,
-    /// By the non-empty subset of `{PROGRAM, ARGS, EFFECTIVE_PARENT}` not known, less one (1..=7).
-    /// `None` in a cell is a rule not judged wherever those fields are not known.
-    bounds: [OnceLock<Option<Bounds>>; 7],
+    /// By the non-empty subset of `ALL` not known, less one. `None` in a cell is a rule not
+    /// judged wherever those fields are not known.
+    bounds: [OnceLock<Option<Bounds>>; ALL as usize],
 }
 
 impl Open {
-    /// What the rule `text`, read as `yaml` under `schema`, reads of a parent or effective parent.
+    /// What the rule `text`, read as `yaml` under `schema`, reads of the fields that may be not
+    /// known.
     pub fn of(yaml: &Value, schema: &Schema, text: &'static str) -> Open {
         let reads = yaml["detection"]
             .as_mapping()
@@ -210,8 +271,7 @@ impl Open {
             .as_ref()
     }
 
-    /// What the rule `rule` answers of `event`, which does not know `sides` of its parent and
-    /// effective parent.
+    /// What the rule `rule` answers of `event`, which does not know `sides`.
     pub fn answer(
         &self,
         rule: &sigma_rust::Rule,

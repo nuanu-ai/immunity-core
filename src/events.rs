@@ -136,7 +136,7 @@ pub use counts::{Counted, FileTally, TOTALS, Tally, basis, counted_between, tota
 pub(crate) use evaluate::{Walk, scan};
 pub use fields::{
     ECS_FIELDS, ECS_KEPT, FILE_ECS_FIELDS, FILE_SIGMA_FIELDS, FileTake, SIGMA_FIELDS, SIGMA_KEPT,
-    Take,
+    Signature, Take,
 };
 #[cfg(test)]
 pub use level::{Files, HOURS, KindCollected, MINUTES};
@@ -150,8 +150,8 @@ pub use reader::{Outcome, Reader, Replay, read, replay};
 pub(crate) use records::line_hash;
 pub use records::{
     AtLine, EFFECTIVE_PARENT_NOT_KNOWN, Evidence, Generation, Kept, LineAt, PARENT_NOT_KNOWN,
-    at_line, evaluated_at, evaluator, generation, keep, marks, not_judged_after, raised_first,
-    recorded, recorded_after, steps_of,
+    SIGNER_NOT_KNOWN, at_line, evaluated_at, evaluator, generation, keep, marks, not_judged_after,
+    raised_first, recorded, recorded_after, steps_of,
 };
 
 /// The reader's name in coverage.
@@ -337,6 +337,7 @@ mod tests {
     mod run_boundary;
     mod sequences;
     mod served;
+    mod signer;
     mod steps;
 
     /// Run a test that changes RLIMIT_NOFILE in its own process. A stale filter
@@ -629,7 +630,9 @@ mod tests {
         // The parent's and effective parent's fields are not the mark either, and need no more: a
         // line that keeps who each process is and gives no parent or responsible token has that
         // process not found, and a field not known leaves a rule that reads it not judged, a row
-        // told in `immunity matches`, never no match (`crate::sigma::unknown`).
+        // told in `immunity matches`, never no match (`crate::sigma::unknown`). Whether the process
+        // is signed and trusted is the same on a line that keeps its code-signing details: its
+        // flags not given leave both not known.
         let marked_by_itself = [(
             crate::sigma::Kind::File,
             "process.code_signature.signing_id",
@@ -644,7 +647,7 @@ mod tests {
             for &(kind, field, keep) in source.schema.kept {
                 assert!(
                     marked_by_itself.contains(&(kind, field, keep))
-                        || (crate::sigma::unknown::may_be_not_known(field) && keep == IDENTITY),
+                        || crate::sigma::unknown::kept_by(field) == Some(keep),
                     "{field} of {} is not its group's mark",
                     source.name
                 );

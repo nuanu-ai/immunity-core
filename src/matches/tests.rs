@@ -1978,4 +1978,5 @@ fn a_rule_for_a_file_kind_dropped_from_the_collector_since_the_last_reading_is_n
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+mod signer;
 mod status;
