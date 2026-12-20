@@ -1,0 +1,17 @@
+title: "Unsigned or Untrusted Application Launch via XPC"
+id: "88d5495f-f1fa-4137-bc5d-e96abd7d199b"
+status: "test"
+description: "Detects when the xpcproxy process starts an application within the /Applications directory, and the parent process is\n/sbin/launchd. If an application is being launched via xpcproxy with launchd as its parent process, it generally means\nthe application is being started as an XPC service. An application being executed in this specific manner is not normal\nand based on testing can indicate a malicious application being launched."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/execution_unsigned_or_untrusted_application_launch_via_xpc.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1059.004", "attack.t1559.003"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.executable|cased": ["/Applications/*"]}
+  s2: {"process.args|contains|cased": ["\u0000xpcproxy\u0000"]}
+  s3: {"process.args|contains": ["\u0000application.com."]}
+  s4: {"process.parent.executable|cased": ["/sbin/launchd"]}
+  s5: {"process.code_signature.trusted": false}
+  s6: {"process.code_signature.exists": false}
+  condition: "(s1 and s2 and s3 and s4 and (s5 or s6))"
+elastic: {"rule_id": "88d5495f-f1fa-4137-bc5d-e96abd7d199b", "severity": null, "risk_score": null, "query_sha256": "1c608caeb0c41405bf71980a69ff7873b6eed0fe590ff0d94fe700fedb22be4c", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "version": "1.0.16", "actions_ignored": ["kill_process process.entity_id"], "elastic_also_evaluates_on": ["fork"]}

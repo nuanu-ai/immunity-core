@@ -1,0 +1,13 @@
+title: "Malicious Ledger Live Execution"
+id: "49c1f843-2461-4714-bdb1-ec8f0d930afb"
+status: "test"
+description: "Detects unsigned binaries masquerading as \"Ledger Live\" cryptocurrency wallet software. These fake applications steal\nwallet seed phrases and private keys from victims through social engineering."
+references: ["https://github.com/elastic/protections-artifacts/blob/a87715d87a2babd51b37ff6c55f104fe7e567911/behavior/rules/macos/defense_evasion_malicious_ledger_live_execution.toml"]
+license: "Elastic License v2"
+tags: ["attack.t1036.005"]
+logsource: {"product": "macos", "category": "process_creation"}
+detection:
+  s1: {"process.name": ["ledger live"]}
+  s2: {"process.code_signature.trusted": false}
+  condition: "(s1 and s2)"
+elastic: {"rule_id": "49c1f843-2461-4714-bdb1-ec8f0d930afb", "severity": null, "risk_score": null, "query_sha256": "1912c42bc6a665dd57b9a8461711180523fc8720c5de21ab28648c62646a3b6d", "kinds": ["start"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": [], "folded_fields": [], "version": "1.0.4", "actions_ignored": ["kill_process process.entity_id", "kill_process process.parent.entity_id"], "elastic_also_evaluates_on": []}

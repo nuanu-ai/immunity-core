@@ -1,0 +1,22 @@
+title: "Suspicious StartupItem Plist Creation"
+id: "15606250-449d-46a8-aaff-4043e42aefb9"
+status: "test"
+description: "Detects the creation or modification of a StartupParameters.plist file, indicating the presence of a \nStartupItem on the system. StartupItems have been deprecated on modern macOS systems (post Mavericks) \nin favor of Launch Daemons but still function. Creation of a StartupItem should be highly suspicious \nas legitimate applications no longer use this method for persistence."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_startup_item_plist_creation.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2026-01-30"
+modified: "2026-09-18"
+tags: ["attack.t1037.005"]
+logsource: {"product": "macos", "category": "file_event"}
+detection:
+  s1: {"event.type|cased": ["deletion"]}
+  s2: {"file.name|cased": ["StartupParameters.plist"]}
+  s3: {"file.path|cased": ["/System/Library/StartupItems/*/StartupParameters.plist", "/Library/StartupItems/*/StartupParameters.plist"]}
+  s4: {"process.code_signature.signing_id|cased": ["com.apple.shove"]}
+  s5: {"process.code_signature.signing_id|exists": true}
+  s6: {"process.code_signature.trusted": true}
+  s7: {"process.code_signature.trusted|exists": true}
+  condition: "(not s1 and s2 and s3 and ((s5 and not s4) or (s7 and not s6)))"
+level: "high"
+elastic: {"rule_id": "15606250-449d-46a8-aaff-4043e42aefb9", "severity": "high", "risk_score": 73, "query_sha256": "f54aa6a978d50ecd53468126ceb101ac5095caacbbf2216c2d76226268e98fcc", "kinds": ["create", "rename", "deleteextattr"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.code_signature.signing_id", "process.code_signature.trusted"], "folded_fields": []}

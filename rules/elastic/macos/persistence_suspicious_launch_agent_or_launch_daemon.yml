@@ -1,0 +1,27 @@
+title: "Persistence via Suspicious Launch Agent or Launch Daemon"
+id: "62ba8542-1246-4647-9b84-98aa1bc0760a"
+status: "test"
+description: "Identifies the creation of a launch agent or daemon property list file containing abnormal or suspicious \nvalues. An adversary may establish persistence by installing a new launch agent or daemon which executes \nat login. This rule looks for plist files created in LaunchAgents/LaunchDaemons directories with paths \ncommonly used by malware."
+references: ["https://github.com/elastic/detection-rules/blob/032ac5ecb0b4035a12b03dd25164e2fbcfae9fad/rules/macos/persistence_suspicious_launch_agent_or_launch_daemon.toml"]
+author: "Elastic"
+license: "Elastic License v2"
+date: "2026-01-30"
+modified: "2026-10-26"
+tags: ["attack.t1543.001", "attack.t1543.004", "attack.t1547", "attack.t1647"]
+logsource: {"product": "macos", "category": "file_event"}
+detection:
+  s1: {"event.type|cased": ["deletion"]}
+  s2: {"file.extension|cased": ["plist"]}
+  s3: {"file.path|cased": ["/Library/LaunchAgents/*", "/Library/LaunchDaemons/*", "/Users/*/Library/LaunchAgents/*", "/System/Library/LaunchAgents/*", "/System/Library/LaunchDaemons/*"]}
+  s4: {"process.executable|cased": ["/private/tmp/*", "/private/var/root/Library/*", "/var/tmp/*", "/tmp/*", "/var/folders/*", "/Users/Shared/*", "/var/root/*", "/Library/WebServer/*", "/Library/Graphics/*", "/Library/Fonts/*"]}
+  s5: {"process.name": ["python*", "osascript", "bash", "zsh", "sh", "curl", "nscurl", "wget", "java"]}
+  s6: {"process.executable|cased": ["/System/*", "/Library/PrivilegedHelperTools/*"]}
+  s7: {"process.code_signature.signing_id|cased": ["com.apple.vim", "com.apple.cat", "com.apple.cfprefsd", "com.jetbrains.toolbox", "com.apple.pico", "com.apple.shove", "com.sublimetext.4", "com.apple.ditto"]}
+  s8: {"process.code_signature.signing_id|exists": true}
+  s9: {"process.code_signature.trusted": true}
+  s10: {"process.code_signature.trusted|exists": true}
+  s11: {"file.path|cased": ["/Library/LaunchDaemons/com.jumpcloud.*", "/Library/LaunchAgents/com.jumpcloud.*", "/Library/LaunchDaemons/com.wazuh.*", "/Library/LaunchDaemons/com.zscaler.service.plist"]}
+  s12: {"process.executable|cased": ["/bin/bash"]}
+  condition: "(not s1 and s2 and s3 and (s4 or s5) and not s6 and ((s8 and not s7) or (s10 and not s9)) and (not s11 or not s12))"
+level: "high"
+elastic: {"rule_id": "62ba8542-1246-4647-9b84-98aa1bc0760a", "severity": "high", "risk_score": 73, "query_sha256": "d82d3ec0bbad33b046672a003f4569ac81fb8d220d8e83d8347a76de4ae0e0a3", "kinds": ["create", "rename", "deleteextattr"], "in_part_missing_fields": [], "also_asks_events": [], "null_sensitive": ["process.code_signature.signing_id", "process.code_signature.trusted"], "folded_fields": []}

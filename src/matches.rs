@@ -969,7 +969,7 @@ fn listed(l: &Loaded, why: v1::UnevaluatedReason) -> v1::Unevaluated {
     }
 }
 
-/// The rules that could not judge program starts after the caller's place, by the count of rows
+/// The rules that could not judge events after the caller's place, by the count of rows
 /// of each rule and reason (`events::not_judged_after`), in the order they are shipped, then any
 /// this build does not ship, by name, as the record names them. A rule can appear once for each
 /// reason.
@@ -986,28 +986,38 @@ fn not_judged_unevaluated(
             events::EFFECTIVE_PARENT_NOT_KNOWN,
             v1::UnevaluatedReason::EffectiveParentNotKnown,
         ),
+        (
+            events::SIGNER_NOT_KNOWN,
+            v1::UnevaluatedReason::SignerNotKnown,
+        ),
     ];
-    let starts = |c: &i64| Some(c.max(&0).unsigned_abs());
+    // The signer's reason counts starts and file events together, which the record does not
+    // tell apart; the parent's reasons are of starts alone.
+    let counted = |word: &str, c: &i64, mut u: v1::Unevaluated| {
+        let count = Some(c.max(&0).unsigned_abs());
+        match word == events::SIGNER_NOT_KNOWN {
+            true => u.events = count,
+            false => u.starts = count,
+        }
+        u
+    };
     let mut out = Vec::new();
     for l in &rules.rules {
         let Some(meta) = &l.meta else { continue };
         for (word, why) in reasons {
             if let Some(c) = counts.get(&(meta.name.clone(), word.to_string())) {
-                out.push(v1::Unevaluated {
-                    starts: starts(c),
-                    ..listed(l, why)
-                });
+                out.push(counted(word, c, listed(l, why)));
             }
         }
     }
     for ((name, word), c) in counts {
         if rules.by_name(name).is_none() {
-            out.push(v1::Unevaluated {
+            let named = v1::Unevaluated {
                 name: Some(name.clone()),
                 reason: value_of::<v1::UnevaluatedReason>(word),
-                starts: starts(c),
                 ..Default::default()
-            });
+            };
+            out.push(counted(word, c, named));
         }
     }
     out

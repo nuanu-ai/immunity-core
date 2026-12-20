@@ -918,7 +918,7 @@ pub(super) fn replay_with_budget(
     let mut tally = Tally::default();
     let mut file_tally = FileTally::default();
     let mut matched: BTreeMap<&'static str, (&'static Meta, i64)> = BTreeMap::new();
-    let mut not_judged: BTreeMap<&'static str, (&'static Meta, u64)> = BTreeMap::new();
+    let mut not_judged: BTreeMap<&'static str, (&'static Meta, NotJudged)> = BTreeMap::new();
     loop {
         r.read_listed(now, budget);
         match &r.found {
@@ -934,10 +934,13 @@ pub(super) fn replay_with_budget(
             matched.entry(id).or_insert((hits.meta, 0)).1 += hits.count;
         }
         for j in b.matched.order.iter().filter(|j| j.not_judged.is_some()) {
-            not_judged
+            let row = not_judged
                 .entry(j.meta.name.as_str())
-                .or_insert((j.meta, 0))
-                .1 += 1;
+                .or_insert((j.meta, NotJudged::default()));
+            match j.start {
+                true => row.1.starts += 1,
+                false => row.1.file_events += 1,
+            }
         }
         r.base = r.left.clone();
         if !r.more() {
@@ -1290,6 +1293,13 @@ pub enum Replay {
         tally: Tally,
         file_tally: FileTally,
         matched: BTreeMap<&'static str, (&'static Meta, i64)>,
-        not_judged: BTreeMap<&'static str, (&'static Meta, u64)>,
+        not_judged: BTreeMap<&'static str, (&'static Meta, NotJudged)>,
     },
+}
+
+/// How many events of the log replayed a rule could not judge, by their kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NotJudged {
+    pub starts: u64,
+    pub file_events: u64,
 }

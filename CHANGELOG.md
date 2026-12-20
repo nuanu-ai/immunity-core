@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Added
+
+- Elastic's rules can read whether a process is signed and trusted, `process.code_signature.exists` and `.trusted`, for the program started and for the process that wrote a file. Both come from the kernel's code-signing flags: `trusted` is true only for Apple's own platform code, false for code not signed or signed ad hoc, and not known for a team's signature, whose chain the log does not give. A rule that such a process could match then is not judged, and `immunity matches` gives it with the new reason `signer_not_known` in `NotJudged.reason` and `Unevaluated.reason`, counted in the new `Unevaluated.events`. A file event can now be not judged, as a program start could: `immunity rules --over-log` counts those in the new `ReplayNotJudged.file_events`. The two fields open 9 more of Elastic's rules: 4 detection rules, one of them evaluated in part, and 5 behaviour rules; and 2 behaviour rules evaluated in part are now evaluated in full. A sequence one of whose steps reads either field is not taken, since the sequence matcher holds no step that is not judged. Three of the new detection rules are of high severity: Suspicious StartupItem Plist Creation and Persistence via Suspicious Launch Agent or Launch Daemon, and Keychain CommandLine Interaction via Unsigned or Untrusted Process, which is evaluated in part. The contract crate is `1.68.0`.
+
 ## 0.4.9 (2026-12-19)
 
 `main` at `662c99b`. Contract 1.66.0, store format 14.

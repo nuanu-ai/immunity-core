@@ -5276,10 +5276,11 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
             &rules["watching_rules"],
             &rules["judged"]
         ),
-        // 207 for program starts and 17 for file events, which this install collects, less the
-        // 96 that wait for a line that keeps who each process is: the rules that read a parent or
-        // the responsible process, and the sequences keyed by who a process is.
-        (&json!(true), &json!(224 - 96), &json!("all")),
+        // 213 for program starts and 21 for file events, which this install collects, less the
+        // 106 that wait for a line that keeps who each process is or its signer: the rules that
+        // read a parent, the responsible process or a signer, and the sequences keyed by who a
+        // process is.
+        (&json!(true), &json!(234 - 106), &json!("all")),
         "{rules:#}"
     );
     common::assert_one_match(
@@ -5643,10 +5644,10 @@ const AXIOS: &str = "2db0458c-05c9-4069-a26f-77becd9c8c13";
 const AMOS: &str = "e710a880-1f18-4417-b6a0-b5afdf7e3023";
 /// "Python Path Configuration File Creation - MacOS", medium.
 const PTH: &str = "4f394635-13ef-4599-b677-3353e0f84f55";
-/// The rules for file events SigmaHQ ships for macOS, all five evaluated in full, and the five
-/// of Elastic's translated detection rules and three of its behaviour rules for file events
+/// The rules for file events SigmaHQ ships for macOS, all five evaluated in full, and the eight
+/// of Elastic's translated detection rules and four of its behaviour rules for file events
 /// evaluated in full.
-const FILE_RULES: [&str; 13] = [
+const FILE_RULES: [&str; 17] = [
     "23c43900-e732-45a4-8354-63e4a6c187ce",
     AXIOS,
     PTH,
@@ -5660,6 +5661,10 @@ const FILE_RULES: [&str; 13] = [
     "0c33446f-8d07-41c3-805f-885df2bc60ed",
     "ced79436-2518-4aac-8939-c775b4b4ccd5",
     "31151602-1de1-4301-9b75-215ac8902b75",
+    "f0b48bbc-549e-4bcf-8ee0-a7a72586c6a7",
+    "15606250-449d-46a8-aaff-4043e42aefb9",
+    "62ba8542-1246-4647-9b84-98aa1bc0760a",
+    "3da48cdd-262a-42a9-af2f-c82ef639b9e3",
 ];
 /// The sequences evaluated in full with a step over file events, by id: ROT Encoded Python Script
 /// Execution, At Job and Cron Tab Creation or Modification via Shell Command, and Execution of a
@@ -6262,7 +6267,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             &rules["file_events_collected"],
             &rules["not_watching"]
         ),
-        (&json!(224), &json!(true), &json!([])),
+        (&json!(234), &json!(true), &json!([])),
         "{rules:#}"
     );
     let l = &r["event_level"];
@@ -6336,9 +6341,10 @@ fn file_events_lost_or_unreadable_judge_files_in_part_and_leave_program_starts_w
             &rules["judged_note"]
         ),
         (
-            // The rules that read a parent or the responsible process, and the sequences keyed by
-            // who a process is, wait for a line that keeps who each process is.
-            &json!(224 - 96),
+            // The rules that read a parent, the responsible process or a signer, and the
+            // sequences keyed by who a process is, wait for a line that keeps who each process is
+            // and its signer.
+            &json!(234 - 106),
             &json!("part"),
             &json!(
                 "Over the last day some file events were lost, could not be read or were deleted before they were read, so the rules judged only those that were read."
