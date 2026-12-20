@@ -31,6 +31,7 @@ use crate::contract::{v1, value_of};
 use crate::escaped::whole;
 use crate::{checkouts, findings, guarded, status, store};
 use rusqlite::{Connection, OptionalExtension};
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 use std::path::{Component, Path, PathBuf};
 
@@ -243,16 +244,47 @@ pub fn known_of(
     home: &Path,
     now: i64,
 ) -> rusqlite::Result<v1::Known> {
-    known_of_with_refs(conn, q, home, None, now)
+    known_of_with_refs(conn, q, home, None, None, now)
 }
 
-/// As `known_of`, reusing pre-sorted finding references (`all_finding_refs`) when given so a
-/// caller answering for several machines does not re-read `findings::all` for each.
+/// What a command that answers for several machines in one read of the store reads once for all
+/// of them rather than once for each: how many things each thing holds, what is inside each
+/// machine, and what each id is tied to. It starts empty and is filled as the answers ask, so it
+/// serves one read of the store and is dropped with it.
+#[derive(Default)]
+pub(crate) struct Shared {
+    held: OnceCell<BTreeMap<String, i64>>,
+    inside_machines: OnceCell<BTreeMap<String, Parts>>,
+    links: RefCell<BTreeMap<String, Vec<String>>>,
+}
+
+impl Shared {
+    fn held(&self, conn: &Connection) -> rusqlite::Result<&BTreeMap<String, i64>> {
+        if self.held.get().is_none() {
+            let _ = self.held.set(parts_held(conn)?);
+        }
+        Ok(self.held.get().expect("set above"))
+    }
+
+    fn inside_machine(&self, conn: &Connection, id: &str) -> rusqlite::Result<Parts> {
+        if self.inside_machines.get().is_none() {
+            let _ = self.inside_machines.set(inside_machines(conn)?);
+        }
+        Ok((self.inside_machines.get())
+            .and_then(|all| all.get(id))
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+/// As `known_of`, reusing pre-sorted finding references (`all_finding_refs`) and what `shared`
+/// holds when given, so a caller answering for several machines does not re-read them for each.
 pub(crate) fn known_of_with_refs(
     conn: &Connection,
     q: &Question,
     home: &Path,
     preloaded_refs: Option<&[(String, v1::FindingRef)]>,
+    shared: Option<&Shared>,
     now: i64,
 ) -> rusqlite::Result<v1::Known> {
     let mut known = v1::Known {
@@ -285,7 +317,7 @@ pub(crate) fn known_of_with_refs(
         let mut with_parts = false;
         let machine = q.question == v1::Question::Machine;
         for own_id in own.keys() {
-            let (inside, in_folder) = parts(conn, own_id, q.folder)?;
+            let (inside, in_folder) = parts(conn, own_id, q.folder, shared)?;
             with_parts = with_parts || !inside.is_empty();
             all.extend(inside);
             all.extend(in_folder);
@@ -304,10 +336,14 @@ pub(crate) fn known_of_with_refs(
             .map(|(other, ty)| entity(other, ty))
             .collect();
         // Of a machine's parts, how many things each holds, such as a checkout's packages.
-        let held = if machine {
-            parts_held(conn)?
-        } else {
-            BTreeMap::new()
+        let read_here;
+        let held = match (machine, shared) {
+            (true, Some(s)) => s.held(conn)?,
+            (true, None) => {
+                read_here = parts_held(conn)?;
+                &read_here
+            }
+            (false, _) => &BTreeMap::new(),
         };
         known.parts = (all.iter())
             .map(|(id, ty)| v1::Entity {
@@ -359,7 +395,9 @@ pub(crate) fn known_of_with_refs(
     // Each way can only add: the store's links are its own word, and the names add what no
     // reading tied. A finding about a part that is gone stays the thing's, as it stays open until
     // it is answered.
-    let mut links = links(conn)?;
+    let mut links_here = BTreeMap::new();
+    let mut links_shared = shared.map(|s| s.links.borrow_mut());
+    let mut links = links(conn, links_shared.as_deref_mut().unwrap_or(&mut links_here))?;
     let at_place = |at: &str, machine: &str, rel: &str| {
         crate::unit::place_of(at).is_some_and(|(m, path)| m == machine && same_place(path, rel))
     };
@@ -477,22 +515,23 @@ fn presence<'a>(
 }
 
 /// What each entity was ever `part_of` or `located_on`, in force or retracted, looked up by its id
-/// on `assertion_subject` as a walk reaches it, each id once for the whole answer.
-struct Links<'c> {
+/// on `assertion_subject` as a walk reaches it, each id once for the whole answer, or for every
+/// answer that shares `known` (`Shared`).
+struct Links<'c, 'm> {
     of: rusqlite::Statement<'c>,
-    known: BTreeMap<String, Vec<String>>,
+    known: &'m mut BTreeMap<String, Vec<String>>,
 }
 
-fn links(conn: &Connection) -> rusqlite::Result<Links<'_>> {
+fn links<'c, 'm>(
+    conn: &'c Connection,
+    known: &'m mut BTreeMap<String, Vec<String>>,
+) -> rusqlite::Result<Links<'c, 'm>> {
     let of = conn.prepare(
         "SELECT DISTINCT object FROM assertion
          WHERE subject = ?1 AND predicate IN ('part_of', 'located_on')
            AND +layer IN ('live', 'retracted')",
     )?;
-    Ok(Links {
-        of,
-        known: BTreeMap::new(),
-    })
+    Ok(Links { of, known })
 }
 
 /// Whether `about`, or anything it is tied to through `links` at any depth, is one `theirs`
@@ -632,21 +671,26 @@ type Parts = BTreeMap<String, String>;
 /// The things inside `id` with facts in force: what is `part_of` or `located_on` it, one level,
 /// and apart, files whose path is in its folder. Nothing deeper is followed: in a project there
 /// is nothing deeper, since nothing is `part_of` a component or `located_on` a file, and a
-/// machine's checkouts and containers are asked about with their own question.
+/// machine's checkouts and containers are asked about with their own question. What is inside a
+/// machine comes from `shared` when given.
 fn parts(
     conn: &Connection,
     id: &str,
     folder: Option<(&str, &str)>,
+    shared: Option<&Shared>,
 ) -> rusqlite::Result<(Parts, Parts)> {
-    // One pass over the assertions: the store has no index by object.
-    let inside: Parts = conn
-        .prepare(
-            "SELECT DISTINCT a.subject, e.type FROM assertion a JOIN entity e ON e.id = a.subject
-             WHERE a.layer = 'live' AND a.predicate IN ('part_of', 'located_on')
-               AND a.object = ?1",
-        )?
-        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
+    let inside: Parts = match shared {
+        Some(s) if id.starts_with(MACHINES.0) => s.inside_machine(conn, id)?,
+        // One pass over the assertions: the store has no index by object.
+        _ => conn
+            .prepare(
+                "SELECT DISTINCT a.subject, e.type FROM assertion a JOIN entity e ON e.id = a.subject
+                 WHERE a.layer = 'live' AND a.predicate IN ('part_of', 'located_on')
+                   AND a.object = ?1",
+            )?
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?,
+    };
     let in_folder: Parts = match folder {
         // Every file id that begins with the folder's: from `file:<machine>/<path>/` up to,
         // not including, the same with `0`, the character after `/`. The `+` keeps SQLite on
@@ -679,6 +723,29 @@ fn watched_files_on(conn: &Connection, machine: &str) -> rusqlite::Result<Parts>
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?
     .collect()
+}
+
+/// The ids of machines: from `machine:` up to, not including, `machine;`, the character after
+/// `:`, as `store::put_entity` takes an id's type from what comes before its first colon.
+const MACHINES: (&str, &str) = ("machine:", "machine;");
+
+/// What is inside each machine, by its id, as `parts` reads it for one: one pass over the
+/// assertions for every machine.
+fn inside_machines(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Parts>> {
+    let mut all: BTreeMap<String, Parts> = BTreeMap::new();
+    let mut q = conn.prepare(
+        "SELECT DISTINCT a.object, a.subject, e.type FROM assertion a JOIN entity e ON e.id = a.subject
+         WHERE a.layer = 'live' AND a.predicate IN ('part_of', 'located_on')
+           AND a.object >= ?1 AND a.object < ?2",
+    )?;
+    let rows = q.query_map([MACHINES.0, MACHINES.1], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?;
+    for row in rows {
+        let (machine, id, ty): (String, String, String) = row?;
+        all.entry(machine).or_default().insert(id, ty);
+    }
+    Ok(all)
 }
 
 /// How many things with facts in force are `part_of` each thing, by its id, in one pass: no
@@ -1166,10 +1233,137 @@ mod tests {
         ] {
             let q = question(machine);
             let baseline = known_of(&conn, &q, home, now).unwrap();
-            let preloaded = known_of_with_refs(&conn, &q, home, Some(&refs), now).unwrap();
+            let preloaded = known_of_with_refs(&conn, &q, home, Some(&refs), None, now).unwrap();
             assert_eq!(preloaded, baseline, "{machine}");
             let ids: Vec<&str> = preloaded.findings.iter().map(|f| f.id.as_str()).collect();
             assert_eq!(ids, expected, "{machine}");
         }
+    }
+
+    #[test]
+    fn machines_answered_together_get_the_answers_each_gets_alone() {
+        let dir = crate::common::Scratch::new("known-shared");
+        let mut conn = store::open_or_make(&dir.join("store.db")).unwrap();
+        let now = 1_900_000_000;
+        let tx = conn.transaction().unwrap();
+        let shop = "checkout:machine:mac/dev/shop";
+        let app = "container:machine:web/app";
+        let ties = [
+            ("live", shop, "located_on", "machine:mac"),
+            (
+                "live",
+                "component:checkout:machine:mac/dev/shop/left-pad",
+                "part_of",
+                shop,
+            ),
+            (
+                "live",
+                "component:checkout:machine:mac/dev/shop/is-odd",
+                "part_of",
+                shop,
+            ),
+            (
+                "live",
+                "component:machine:mac/openssl",
+                "part_of",
+                "machine:mac",
+            ),
+            ("live", app, "part_of", "machine:web"),
+            (
+                "live",
+                "component:container:machine:web/app/curl",
+                "part_of",
+                app,
+            ),
+            (
+                "retracted",
+                "component:machine:web/old",
+                "part_of",
+                "machine:web",
+            ),
+        ];
+        for (_, subject, _, object) in ties {
+            store::put_entity(&tx, subject).unwrap();
+            store::put_entity(&tx, object).unwrap();
+        }
+        store::put_entity(&tx, "machine:idle").unwrap();
+        for (layer, subject, predicate, object) in ties {
+            tx.execute(
+                "INSERT INTO assertion (layer, subject, predicate, object, reader, scope, kind,
+                     source_ref, basis, observed_at, run_id, retracted_at, retracted_by)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'machine:mac', ?6, 'raw', 'observed', 0, 'run-0',
+                         CASE ?1 WHEN 'retracted' THEN 1 END,
+                         CASE ?1 WHEN 'retracted' THEN 'run-1' END)",
+                [
+                    layer,
+                    subject,
+                    predicate,
+                    object,
+                    checkouts::READER,
+                    checkouts::KIND,
+                ],
+            )
+            .unwrap();
+        }
+        tx.execute(
+            "INSERT INTO finding (id, rule, about, occurrence, state, change, first_seen_at,
+                 first_seen_run, last_seen_at, last_seen_run)
+             VALUES ('f-pad', 'rule', 'component:checkout:machine:mac/dev/shop/left-pad', 1,
+                     'open', 'changed', ?1, 'run-1', ?1, 'run-1'),
+                    ('f-old', 'rule', 'component:machine:web/old', 1, 'open', 'changed', ?1,
+                     'run-1', ?1, 'run-1')",
+            [now],
+        )
+        .unwrap();
+        store::journal_note(&tx, now, "run-1", "run_finished", "").unwrap();
+        tx.commit().unwrap();
+
+        let home = Path::new("/Users/example");
+        // The last is not a machine: asked with the same shared reading, it is read by itself.
+        let machines = ["machine:mac", "machine:web", "machine:idle", shop];
+        let question = |id| Question {
+            question: v1::Question::Machine,
+            asked: id,
+            id: Some(id),
+            also: &[],
+            folder: None,
+            place: None,
+            unread: None,
+            machine: Some("machine:mac"),
+            found_by: &[],
+            inside: &[],
+            places: &[],
+            files_anywhere: false,
+        };
+        let alone: Vec<v1::Known> = (machines.iter())
+            .map(|m| known_of(&conn, &question(m), home, now).unwrap())
+            .collect();
+        let shared = Shared::default();
+        let together: Vec<v1::Known> = (machines.iter())
+            .map(|m| known_of_with_refs(&conn, &question(m), home, None, Some(&shared), now))
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(together, alone);
+        // What is compared holds parts, their totals and findings reached through the links.
+        let parts = |k: &v1::Known| -> Vec<(String, Option<u64>)> {
+            (k.parts.iter())
+                .map(|p| (p.id_text.clone(), p.parts_total))
+                .collect()
+        };
+        let ids =
+            |k: &v1::Known| -> Vec<String> { k.findings.iter().map(|f| f.id.clone()).collect() };
+        assert_eq!(
+            parts(&together[0]),
+            [
+                (shop.to_string(), Some(2)),
+                ("component:machine:mac/openssl".to_string(), Some(0)),
+            ]
+        );
+        assert_eq!(parts(&together[1]), [(app.to_string(), Some(1))]);
+        assert_eq!(parts(&together[2]), []);
+        assert_eq!(parts(&together[3]).len(), 2);
+        assert_eq!(ids(&together[0]), ["f-pad"]);
+        assert_eq!(ids(&together[1]), ["f-old"]);
+        assert!(together[2].findings.is_empty());
     }
 }

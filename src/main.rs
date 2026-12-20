@@ -1992,12 +1992,14 @@ fn write_view_with(
             .map(|s| s.word.entity.clone())
             .collect();
         let known_as = store::live_known_as(tx)?;
+        let shared = known::Shared::default();
         let machine_cache = machine::Cache {
             finding_refs: &finding_refs,
             groups,
             standing: &state.standing,
             standing_entities: &standing_entities,
             known_as: &known_as,
+            shared: &shared,
         };
         let level = state.event_level.as_ref();
         // Where every page is written, `immunity vulnerabilities --all` too: a page lists every row.
