@@ -5351,7 +5351,8 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
                 // A finding keeps the parent the rule judged by: here none, since an earlier
                 // collector's line names no parent token.
                 "parent_seen": {"found": "not_found", "executable_text": null, "args_text": [],
-                    "cuts": [], "cause": "collector_does_not_keep"},
+                    "cuts": [], "cause": "collector_does_not_keep",
+                    "signing_id_text": null, "team_id_text": null, "platform_binary": null, "codesigning_flags": null},
             }}],
             "source": "https://github.com/SigmaHQ/sigma",
             "licence": "DRL-1.1",

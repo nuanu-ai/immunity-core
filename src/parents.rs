@@ -563,14 +563,13 @@ fn own_start(
     })
 }
 
-/// Reads the parent's arguments and, when asked, its signer from the one verified
+/// Reads the parent's arguments and signer from the one verified
 /// start. Returns the length including the newline, or zero with the cause in `p`
 /// when the line cannot be given. A failure to read is an error.
 pub fn read_args(
     root: &std::path::Path,
     p: &mut Parent,
     token: &crate::events::Identity,
-    signer: bool,
 ) -> Result<usize, String> {
     if p.found != Found::OwnStart {
         return Ok(0);
@@ -582,7 +581,7 @@ pub fn read_args(
     Ok(match read {
         Ok((start, n)) => {
             p.args = Some(start.args);
-            p.signer = if signer && start.kept & crate::event_log::SIGNATURE != 0 {
+            p.signer = if start.kept & crate::event_log::SIGNATURE != 0 {
                 Some(crate::event_log::parent::Signer {
                     signing_id: start.signing_id,
                     team_id: start.team_id,

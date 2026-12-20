@@ -326,10 +326,7 @@ fn a_parent_s_own_line_gives_the_same_signer_fields_as_a_start() {
             pid_version: start.who.pid_version,
             ..Default::default()
         };
-        assert_eq!(
-            read_args(&root, &mut parent, &token, true).unwrap(),
-            line.len()
-        );
+        assert_eq!(read_args(&root, &mut parent, &token).unwrap(), line.len());
         assert_eq!(parent.args.as_ref(), Some(&start.args));
         assert_eq!(parent.signer.is_some(), !members.is_empty());
         child.parent_seen = Some(Box::new(parent));

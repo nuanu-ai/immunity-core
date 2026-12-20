@@ -119,6 +119,9 @@ message ShippedRule {
   // own start is in the log: it judges a start only there. Elsewhere a start it could match is not
   // judged, and `immunity matches` gives it in `not_judged`. Since 1.43.0.
   bool reads_parent_args = 16;
+  // It reads the signer of a program start's parent, known only where the parent's own
+  // start is in the log and keeps the signer. Since 1.69.0.
+  bool reads_parent_signer = 19;
   // It reads Elastic's effective parent (`process.Ext.effective_parent.executable` or `.name`),
   // which the log does not give. macOS's responsible process stands in for it and never produces
   // no match: a start it could match where the responsible process is not found or is excluded is

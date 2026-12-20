@@ -33,6 +33,8 @@
 // `process.code_signature.exists` and `.trusted`, where its code-signing flags do not settle it,
 // as for a team's signature, whose chain the log does not say is trusted. Since 1.43.0;
 // `effective_parent_not_known` since 1.48.0; `signer_not_known` since 1.68.0.
+// Since 1.69.0 `signer_not_known` also covers a parent whose own start keeps no signer
+// or whose team signature leaves trust unknown when the rule needs it.
 //
 // When an answer is quiet. An answer with no matches says that nothing matched only when all of
 // these hold:
@@ -163,6 +165,8 @@ enum NotJudgedReason {
   // `process.code_signature.exists` and `.trusted`, and its code-signing flags do not settle it:
   // a team's signature, whose chain the log does not say is trusted, flags that contradict each
   // other, or flags not given. What it reads of the rest does not settle it either. Since 1.68.0.
+  // Since 1.69.0 also when the parent's own start keeps no signer or the rule needs to
+  // know whether the parent's team signature is trusted.
   NOT_JUDGED_REASON_SIGNER_NOT_KNOWN = 3;
 }
 
@@ -523,8 +527,9 @@ enum UnevaluatedReason {
   // Elastic's effective parent and macOS's responsible process did not settle it: they are in
   // `Matches.not_judged`. Since 1.48.0.
   UNEVALUATED_REASON_EFFECTIVE_PARENT_NOT_KNOWN = 16;
-  // It could not judge events after `after`, program starts or file events, as many as `starts`
-  // says, because it reads whether the process is signed or trusted and its code-signing flags
-  // did not settle it: they are in `Matches.not_judged`. Since 1.68.0.
+  // It could not judge the events counted in `events` because the process's flags did not
+  // settle whether it is signed or trusted. See `Matches.not_judged`. Since 1.68.0.
+  // Since 1.69.0 also when the parent's own start keeps no signer or the rule needs to
+  // know whether the parent's team signature is trusted.
   UNEVALUATED_REASON_SIGNER_NOT_KNOWN = 17;
 }

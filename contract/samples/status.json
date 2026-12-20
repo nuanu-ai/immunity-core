@@ -1395,9 +1395,13 @@
                   "parent_seen": {
                     "args_text": [],
                     "cause": "collector_does_not_keep",
+                    "codesigning_flags": null,
                     "cuts": [],
                     "executable_text": null,
-                    "found": "not_found"
+                    "found": "not_found",
+                    "platform_binary": null,
+                    "signing_id_text": null,
+                    "team_id_text": null
                   },
                   "process": {
                     "codesigning_flags": null,
@@ -1454,9 +1458,13 @@
                   "parent_seen": {
                     "args_text": [],
                     "cause": "collector_does_not_keep",
+                    "codesigning_flags": null,
                     "cuts": [],
                     "executable_text": null,
-                    "found": "not_found"
+                    "found": "not_found",
+                    "platform_binary": null,
+                    "signing_id_text": null,
+                    "team_id_text": null
                   },
                   "process": {
                     "codesigning_flags": null,

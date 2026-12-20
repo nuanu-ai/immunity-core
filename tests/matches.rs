@@ -906,10 +906,9 @@ fn spawned(
 /// `dd` given to launchd, which it matches too. No rule matches `deploy`.
 fn family(dir: &Dir) {
     let deploy = "/Users/example/bin/deploy";
-    dir.append(
-        H00,
-        &filtered(&[spawned(1, deploy, (401, 9401), &PARENT_ARGS, (300, 9000))]),
-    );
+    let mut parent = spawned(1, deploy, (401, 9401), &PARENT_ARGS, (300, 9000));
+    parent["event"]["exec"]["target"]["team_id"] = json!("EXAMPLE123");
+    dir.append(H00, &filtered(&[parent]));
     dir.append(
         H01,
         &filtered(&[
@@ -968,6 +967,10 @@ fn a_match_gives_the_parent_its_reader_found_and_its_arguments_only_while_its_li
     let m = dir.matches(&[]);
     assert_eq!(rules_of(&m), [PADDING, PADDING]);
     let own = parent_seen(&m, 0);
+    assert_eq!(own["signing_id_text"], "com.example.tool");
+    assert_eq!(own["team_id_text"], "EXAMPLE123");
+    assert_eq!(own["platform_binary"], false);
+    assert_eq!(own["codesigning_flags"], 570522385);
     assert_eq!(
         (&own["found"], &own["executable_text"], &own["cause"]),
         (
@@ -991,7 +994,8 @@ fn a_match_gives_the_parent_its_reader_found_and_its_arguments_only_while_its_li
     assert_eq!(
         *parent_seen(&m, 1),
         json!({"found": "launchd", "executable_text": "/sbin/launchd", "args_text": [],
-               "cuts": [], "cause": "parent_is_launchd"})
+               "cuts": [], "cause": "parent_is_launchd",
+               "signing_id_text": null, "team_id_text": null, "platform_binary": null, "codesigning_flags": null})
     );
     let answer = |dir: &Dir| -> Value {
         let out = dir.matches_unread(&["--json"]);
@@ -1008,7 +1012,8 @@ fn a_match_gives_the_parent_its_reader_found_and_its_arguments_only_while_its_li
     assert_eq!(
         *parent_seen(&m, 0),
         json!({"found": "own_start", "executable_text": "/Users/example/bin/deploy",
-               "args_text": [], "cuts": [], "cause": "not_its_start"})
+               "args_text": [], "cuts": [], "cause": "not_its_start",
+               "signing_id_text": null, "team_id_text": null, "platform_binary": null, "codesigning_flags": null})
     );
     // The parent's file gone from the log.
     dir.tidy_away(H00);
@@ -1016,7 +1021,8 @@ fn a_match_gives_the_parent_its_reader_found_and_its_arguments_only_while_its_li
     assert_eq!(
         *parent_seen(&m, 0),
         json!({"found": "own_start", "executable_text": "/Users/example/bin/deploy",
-               "args_text": [], "cuts": [], "cause": "line_gone"})
+               "args_text": [], "cuts": [], "cause": "line_gone",
+               "signing_id_text": null, "team_id_text": null, "platform_binary": null, "codesigning_flags": null})
     );
 }
 
@@ -1303,6 +1309,10 @@ fn a_match_says_which_finding_it_went_to_as_the_core_recorded_it_with_the_person
                     "args_text": [],
                     "cuts": [],
                     "cause": "collector_does_not_keep",
+                    "signing_id_text": null,
+                    "team_id_text": null,
+                    "platform_binary": null,
+                    "codesigning_flags": null,
                 },
             },
         })

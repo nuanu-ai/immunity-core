@@ -1425,7 +1425,7 @@ fn oldest_files_leaving_keep_the_table_and_sequence_state_without_rereading_the_
         )
     );
     assert_eq!(
-        read_args(&log.root, &mut p1, &read_start(&c1).who.parent, false).unwrap(),
+        read_args(&log.root, &mut p1, &read_start(&c1).who.parent).unwrap(),
         0
     );
     assert_eq!((p1.args, p1.cause), (None, Some(Cause::LineGone)));

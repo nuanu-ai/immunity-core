@@ -982,9 +982,12 @@ fn a_parent_start_on_a_cut_line_is_remembered_and_its_arguments_read_back_whole(
         pid_version: Some(10),
         ..Identity::default()
     };
-    let len = crate::parents::read_args(&root, &mut parent, &token, false).unwrap();
+    let len = crate::parents::read_args(&root, &mut parent, &token).unwrap();
     assert_eq!(len, parent_line.len());
-    assert!(parent.signer.is_none());
+    assert_eq!(
+        parent.signer.unwrap().signing_id.as_deref(),
+        Some("com.apple.sh")
+    );
     assert_eq!(
         parent.args.as_deref(),
         Some(&["/bin/sh".into(), "-c".into(), "echo parent-arg".into()][..])

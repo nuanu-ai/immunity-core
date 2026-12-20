@@ -1398,7 +1398,7 @@ impl Loaded {
         self.open.reads & unknown::ARGS != 0
     }
 
-    /// The same reading brings both, but only argument readers say `reads_parent_args`.
+    /// The parent's arguments and signer come from the same line.
     fn reads_parent_line(&self) -> bool {
         self.open.reads & (unknown::ARGS | unknown::PARENT_SIGNER) != 0
     }
@@ -1553,20 +1553,20 @@ impl Rules {
     }
 
     /// Like `judge`, reading the parent's line only when an asked rule needs its
-    /// arguments or signer. The loader takes the signer only when a rule needs it.
+    /// arguments or signer to settle its answer.
     pub fn judge_start<E>(
         &self,
         start: &mut ProcessStart,
-        load_parent_args: impl FnOnce(&mut ProcessStart, bool) -> Result<(), E>,
+        load_parent_args: impl FnOnce(&mut ProcessStart) -> Result<(), E>,
     ) -> Result<Judgement<'_>, E> {
         self.judge_start_from(start, false, load_parent_args)
     }
 
-    /// Like `judge_steps`, loading the parent's arguments only when an asked step reads them.
+    /// Like `judge_steps`, reading the parent's line only for an undecided step that reads it.
     pub fn judge_steps_start<E>(
         &self,
         start: &mut ProcessStart,
-        load_parent_args: impl FnOnce(&mut ProcessStart, bool) -> Result<(), E>,
+        load_parent_args: impl FnOnce(&mut ProcessStart) -> Result<(), E>,
     ) -> Result<Judgement<'_>, E> {
         self.judge_start_from(start, true, load_parent_args)
     }
@@ -1575,48 +1575,28 @@ impl Rules {
         &self,
         start: &mut ProcessStart,
         steps_only: bool,
-        load_parent_args: impl FnOnce(&mut ProcessStart, bool) -> Result<(), E>,
+        load_parent_args: impl FnOnce(&mut ProcessStart) -> Result<(), E>,
     ) -> Result<Judgement<'_>, E> {
-        if !self.has_parent_line || !unknown::readable(start) {
+        let answers = self.answers(Subject::Start(start), steps_only);
+        if self.has_parent_line
+            && unknown::readable(start)
+            && answers
+                .iter()
+                .enumerate()
+                .any(|(i, a)| *a == Answer::NotJudged && self.loaded(i).reads_parent_line())
+        {
+            load_parent_args(start)?;
             return Ok(self.judged_from(Subject::Start(start), steps_only));
-        }
-        let unknown = unknown::of(start);
-        let mut prepared = Vec::with_capacity(self.layouts.len());
-        let mut reads = 0;
-        for (n, layout) in self.layouts.iter().enumerate() {
-            if layout.candidates(Kind::Process, steps_only).is_empty() {
-                continue;
-            }
-            let mut form = layout.eval_start(start);
-            let asked = self.asked(
-                n,
-                Kind::Process,
-                0,
-                start.kept,
-                &mut form,
-                unknown.possible,
-                steps_only,
-            );
-            if !asked.is_empty() {
-                for &i in &asked {
-                    reads |= self.loaded(i).reads();
-                }
-                prepared.push((n, form, asked));
-            }
-        }
-        if reads & (unknown::ARGS | unknown::PARENT_SIGNER) != 0 {
-            load_parent_args(start, reads & unknown::PARENT_SIGNER != 0)?;
-            return Ok(self.judged_from(Subject::Start(start), steps_only));
-        }
-        let mut answers = vec![Answer::No; self.rules.len() + self.steps.len()];
-        for (n, mut form, asked) in prepared {
-            self.evaluate_asked(n, Kind::Process, &mut form, &asked, unknown, &mut answers);
         }
         Ok(self.judged(&answers))
     }
 
     /// `judge`, asking either every evaluated rule and step (`!steps_only`) or steps alone.
     fn judged_from(&self, subject: Subject, steps_only: bool) -> Judgement<'_> {
+        self.judged(&self.answers(subject, steps_only))
+    }
+
+    fn answers(&self, subject: Subject, steps_only: bool) -> Vec<Answer> {
         let (kind, unknown) = (subject.kind(), subject.unknown());
         let mut answers = vec![Answer::No; self.rules.len() + self.steps.len()];
         for (n, layout) in self.layouts.iter().enumerate() {
@@ -1639,7 +1619,7 @@ impl Rules {
                 }
             }
         }
-        self.judged(&answers)
+        answers
     }
 
     fn evaluate_asked(
@@ -1857,6 +1837,7 @@ impl Rules {
                     .map(|m| wholes(&m.false_positives))
                     .unwrap_or_default(),
                 reads_parent_args: l.reads_parent_args(),
+                reads_parent_signer: l.reads() & unknown::PARENT_SIGNER != 0,
                 reads_effective_parent: l.reads_effective_parent(),
                 ..Default::default()
             };
@@ -6718,6 +6699,7 @@ mod tests {
             .map(|l| l.file)
             .filter(|f| !rules_matched.contains(f))
             .collect();
+        // Guard against mostly misses: a fifth allows for signer rules left unjudged without the parent's line.
         assert!(matched > corpus.len() / 5, "{matched} of {}", corpus.len());
         assert!(
             file_matched > file_corpus.len() / 8,
@@ -7138,8 +7120,6 @@ mod tests {
         assert_eq!(fieldref.judge(&same).matched.len(), 1);
     }
 
-    /// `Rules::judge_start` runs the prefilter once and invokes the parent-argument loader only
-    /// when the parent's own start is readable and an asked rule reads parent arguments.
     #[test]
     fn judge_start_loads_parent_args_only_when_readable_and_needed() {
         let elastic = Rules::load_as(
@@ -7172,8 +7152,7 @@ mod tests {
         let mut s = make_readable("/usr/bin/curl");
         let mut calls = 0;
         let judged = elastic
-            .judge_start(&mut s, |s, signer| -> Result<(), ()> {
-                assert!(!signer);
+            .judge_start(&mut s, |s| -> Result<(), ()> {
                 calls += 1;
                 s.parent_seen.as_deref_mut().unwrap().args =
                     Some(vec!["zsh".into(), "secret".into()]);
@@ -7188,7 +7167,7 @@ mod tests {
         let mut ls = make_readable("/bin/ls");
         let mut calls = 0;
         let judged = elastic
-            .judge_start(&mut ls, |_, _| -> Result<(), ()> {
+            .judge_start(&mut ls, |_| -> Result<(), ()> {
                 calls += 1;
                 Ok(())
             })
@@ -7196,13 +7175,14 @@ mod tests {
         assert_eq!(calls, 0);
         assert!(judged.matched.is_empty());
 
-        // A signer alone needs the same read, without claiming to read arguments.
+        // The regex gives the prefilter no text. Both starts ask the rule, but
+        // only curl needs the parent's signer before the rule can answer.
         let signer = Rules::load_as(
             &ELASTIC,
             &[(
                 "parent_signer.yml",
                 translated(
-                    "  s1: {\"process.name|cased\": [\"curl\"]}\n  \
+                    "  s1: {\"process.name|re\": [\"^curl$\"]}\n  \
                      s2: {\"process.parent.code_signature.signing_id|cased\": [\"com.example.tool\"]}\n  \
                      condition: s1 and s2\n",
                     CATEGORY,
@@ -7210,12 +7190,15 @@ mod tests {
                 ),
             )],
         );
-        assert!(!signer.rules[0].reads_parent_args());
+        let listed = signer.message(None);
+        assert!(!listed.evaluated[0].reads_parent_args);
+        assert!(listed.evaluated[0].reads_parent_signer);
         for (image, expected) in [("/bin/ls", 0), ("/usr/bin/curl", 1)] {
             let mut calls = 0;
+            let mut s = make_readable(image);
+            assert!(signer.wants_parent_args(&s));
             let judged = signer
-                .judge_start(&mut make_readable(image), |s, signer| -> Result<(), ()> {
-                    assert!(signer);
+                .judge_start(&mut s, |s| -> Result<(), ()> {
                     calls += 1;
                     let p = s.parent_seen.as_mut().unwrap();
                     p.args = Some(vec![]);
@@ -7236,7 +7219,7 @@ mod tests {
         let mut at_fork = start("/usr/bin/curl", &["curl"], "/bin/zsh");
         let mut calls = 0;
         let judged = elastic
-            .judge_start(&mut at_fork, |_, _| -> Result<(), ()> {
+            .judge_start(&mut at_fork, |_| -> Result<(), ()> {
                 calls += 1;
                 Ok(())
             })
@@ -7252,7 +7235,7 @@ mod tests {
         let mut s = make_readable("/usr/bin/curl");
         let mut calls = 0;
         let judged = sigma_only
-            .judge_start(&mut s, |_, _| -> Result<(), ()> {
+            .judge_start(&mut s, |_| -> Result<(), ()> {
                 calls += 1;
                 Ok(())
             })

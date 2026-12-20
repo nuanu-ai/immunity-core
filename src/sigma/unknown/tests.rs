@@ -1,7 +1,7 @@
 use super::super::tests::{
     Sample, documents, high_samples, invented, own_start, start, translated,
 };
-use super::super::{CATEGORY, ELASTIC, Judgement, Kind, Loaded, Match, Rules, Subject};
+use super::super::{CATEGORY, ELASTIC, Judgement, Kind, Layout, Loaded, Match, Rules, Subject};
 use super::*;
 use crate::parents::{Cause, Found, LinePlace, Parent};
 use serde_json::Value as Json;
@@ -257,9 +257,16 @@ fn with_nothing_unknown_three_values_are_the_plain_evaluator() {
     assert!(checked > 0);
 }
 
-/// The values a completion tries for the parent's program and arguments under rule `l`: absent,
-/// each value the rule names for one of its fields, and one that no rule names.
-fn completions(l: &Loaded) -> (Vec<Option<String>>, Vec<Option<Vec<String>>>) {
+/// The possible values of the fields the rule reads, with each combination of the
+/// signer's fields that are not known, by their place in the layout.
+struct Completions {
+    programs: Vec<Option<String>>,
+    args: Vec<Option<Vec<String>>>,
+    signers: Vec<Vec<(usize, Option<String>)>>,
+}
+
+fn completions(l: &Loaded, layout: &Layout, unknown: Unknown) -> Completions {
+    let mut fields = BTreeMap::new();
     let none = "immunity-matches-none";
     let mut programs = vec![None, Some(format!("/x/{none}"))];
     let mut args = vec![None, Some(vec![none.to_string()])];
@@ -272,16 +279,41 @@ fn completions(l: &Loaded) -> (Vec<Option<String>>, Vec<Option<Vec<String>>>) {
         .flat_map(|(_, selection)| maps(selection).unwrap_or_default())
         .flatten()
     {
-        let Some(key) = key.as_str().filter(|k| group(schema, k) != 0) else {
+        let Some(key) = key.as_str() else {
             continue;
         };
-        let base = key.split('|').next().unwrap();
+        let field = group(schema, key);
+        if field & (PROGRAM | ARGS | (unknown & PARENT_SIGNER)) == 0 {
+            continue;
+        }
+        let base = key
+            .split('|')
+            .next()
+            .unwrap()
+            .trim_start_matches("immunity.folded.");
         let values: Vec<String> = match value {
             Value::Sequence(items) => items.iter().filter_map(text).collect(),
             v => text(v).into_iter().collect(),
         };
+        if field & PARENT_SIGNER != 0 {
+            let i = layout.field(Kind::Process, base).unwrap();
+            let choices = fields.entry(i).or_insert_with(|| BTreeSet::from([None]));
+            if field == PARENT_IDS {
+                choices.extend([Some(String::new()), Some(none.into())]);
+                if !key.ends_with("|exists") {
+                    for v in values {
+                        choices.extend([Some(v.to_uppercase()), Some(v.clone())]);
+                        let value = v.replace('*', "x");
+                        choices.extend([Some(value.to_uppercase()), Some(value)]);
+                    }
+                }
+            } else {
+                choices.extend([Some("true".into()), Some("false".into())]);
+            }
+            continue;
+        }
         for v in values.iter().map(|v| v.replace('*', "x")) {
-            match base.trim_start_matches("immunity.folded.") {
+            match base {
                 "process.parent.name" => programs.push(Some(format!("/x/{v}"))),
                 "process.parent.args" => args.push(Some(
                     v.split('\0')
@@ -299,7 +331,24 @@ fn completions(l: &Loaded) -> (Vec<Option<String>>, Vec<Option<Vec<String>>>) {
             }
         }
     }
-    (programs, args)
+    // Combinations differing only in a field the rule never reads give the same event.
+    let mut signers = vec![vec![]];
+    for (i, choices) in fields {
+        let mut next = Vec::new();
+        for signer in signers {
+            for value in &choices {
+                let mut completed = signer.clone();
+                completed.push((i, value.clone()));
+                next.push(completed);
+            }
+        }
+        signers = next;
+    }
+    Completions {
+        programs,
+        args,
+        signers,
+    }
 }
 
 fn text(v: &Value) -> Option<String> {
@@ -313,14 +362,25 @@ fn text(v: &Value) -> Option<String> {
 
 #[test]
 fn an_answer_holds_for_every_value_a_field_not_known_could_take() {
-    // No false calm. For each rule that reads a parent and each sample start whose parent is
-    // not found, or whose arguments are not known, the rule is tried with the field absent, as
-    // each value the rule names for it, and as a value no rule names. A match must match on
-    // every completion and a no match on none; where they differ the answer is not judged. Where
-    // every completion agrees and the answer is still not judged, precision is lost, and that
-    // is counted.
+    // A match must hold on every completion and a no match on none. Where all
+    // agree but the rule is not judged, count the loss of precision.
     let shipped = Rules::shipped();
-    let sets = invented_rules();
+    let mut sets = invented_rules();
+    for detection in [
+        "  a: {process.parent.code_signature.team_id|cased: [EXAMPLE123, example456]}\n  condition: not a",
+        "  a: {process.parent.code_signature.signing_id|cased: 'com.example.*'}\n  condition: a",
+        "  a: {process.parent.code_signature.signing_id: com.example.tool, process.parent.code_signature.trusted: true}\n  condition: not a",
+        "  a: [{process.code_signature.team_id: ABCDE12345}, {process.parent.code_signature.team_id: EXAMPLE123}]\n  condition: a",
+        "  a: {process.parent.code_signature.team_id|exists: false}\n  condition: a",
+        "  a: {process.parent.code_signature.exists: true}\n  b: {process.parent.code_signature.trusted: true}\n  condition: not a or not b",
+        "  a: {process.parent.code_signature.team_id: EXAMPLE123}\n  condition: a or not a",
+        "  a: {process.parent.code_signature.team_id: null}\n  condition: a",
+    ] {
+        let rule = elastic_rule(&format!("{detection}\n"));
+        assert!(rule.rules[0].asked_of(Kind::Process));
+        assert!(rule.rules[0].reads() & PARENT_SIGNER != 0, "{detection}");
+        sets.push(rule);
+    }
     let (mut judged, mut lost, mut open) = (0, 0, 0);
     let mut wrong = Vec::new();
     // The possible parent values come from the rule, independent of the sample start.
@@ -330,39 +390,80 @@ fn an_answer_holds_for_every_value_a_field_not_known_could_take() {
             .parent_executable
             .clone()
             .unwrap_or("/bin/zsh".to_string());
-        let variants = [
+        let mut variants = vec![
             with_parent(&s, Found::Nothing, None, None),
             with_parent(&s, Found::ImageAtFork, Some(&image), None),
         ];
+        let args = s
+            .parent_seen
+            .as_ref()
+            .unwrap()
+            .args
+            .clone()
+            .unwrap_or_default();
+        for signer in [
+            None,
+            Some(NOT_SIGNED),
+            Some(AD_HOC),
+            Some(APPLE),
+            Some(TEAM),
+            Some((Some("UBF8T346G9"), false, TEAM.2)),
+            Some((Some("OTHER12345"), false, TEAM.2)),
+        ] {
+            let mut own = with_parent(&s, Found::OwnStart, Some(&image), Some(args.clone()));
+            own.parent_seen.as_mut().unwrap().signer = signer.map(parent_signer);
+            variants.push(own);
+        }
         for variant in variants {
             let unknown = of(&variant).possible;
+            // Keep the original cases for an unknown program or arguments. With
+            // the line read, try every signer rule even when its fields are known.
+            let check = if unknown & ARGS != 0 {
+                unknown
+            } else {
+                PARENT_SIGNER
+            };
             for rules in std::iter::once(shipped).chain(&sets) {
                 let j = rules.judge(&variant);
-                for l in rules.rules.iter().filter(|l| l.open.reads & unknown != 0) {
+                let each = rules.judge_each(&variant);
+                assert_eq!(names(&j.matched), names(&each.matched));
+                assert_eq!(names(&j.not_judged), names(&each.not_judged));
+                assert_eq!(j.steps, each.steps);
+                for l in rules.rules.iter().filter(|l| l.open.reads & check != 0) {
                     if l.meta.is_none() || !l.asked_about(Subject::Start(&variant)) {
                         continue;
                     }
-                    let (programs, args) = by_rule
-                        .entry((l.source.name, l.open.text))
-                        .or_insert_with(|| completions(l));
-                    let programs = match unknown & l.open.reads & PROGRAM {
-                        0 => &[Some(image.clone())][..],
-                        _ => programs.as_slice(),
+                    let layout = &rules.layouts[l.layout];
+                    let missing = unknown & l.open.reads;
+                    let choices = by_rule
+                        .entry((l.source.name, l.open.text, missing & PARENT_SIGNER))
+                        .or_insert_with(|| completions(l, layout, missing));
+                    let parent = variant.parent_seen.as_ref().unwrap();
+                    let programs = match missing & PROGRAM {
+                        0 => &[parent.program.as_deref().map(String::from)][..],
+                        _ => choices.programs.as_slice(),
                     };
-                    let args = match unknown & l.open.reads & ARGS {
-                        0 => &[None][..],
-                        _ => args.as_slice(),
+                    let args = match missing & ARGS {
+                        0 => std::slice::from_ref(&parent.args),
+                        _ => choices.args.as_slice(),
                     };
                     let mut seen = BTreeSet::new();
+                    let mut c = variant.clone();
                     for program in programs {
                         for a in args {
-                            let c = with_parent(
-                                &variant,
-                                Found::OwnStart,
-                                program.as_deref(),
-                                a.clone(),
-                            );
-                            seen.insert(plain(rules, l, &c));
+                            let p = c.parent_seen.as_mut().unwrap();
+                            p.program = program.as_deref().map(Into::into);
+                            p.args.clone_from(a);
+                            // Complete the fields directly: flags cannot express independent
+                            // values of exists and trusted. The layout also fills folded copies.
+                            let mut form = layout.eval_start(&c);
+                            for signer in &choices.signers {
+                                for (i, value) in signer {
+                                    form.base[*i] = Some(value.clone());
+                                }
+                                let event = layout.event_for(Kind::Process, &mut form, l.fields);
+                                seen.insert(l.rule.as_ref().unwrap().is_match(&event));
+                            }
                         }
                     }
                     let answer = answer_of(&j, name(l));
@@ -385,7 +486,8 @@ fn an_answer_holds_for_every_value_a_field_not_known_could_take() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     println!(
-        "judged {judged}, not judged where completions differ {open}, where they agree {lost}"
+        "{} answers: judged {judged}, not judged where completions differ {open}, where they agree {lost}",
+        judged + open + lost
     );
     assert!(judged > 0 && open > 0);
 }
