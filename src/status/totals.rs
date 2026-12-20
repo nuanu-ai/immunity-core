@@ -38,8 +38,11 @@ pub fn totals(
     Ok(Totals {
         machines: groups.len() as i64,
         checkouts: store::checkouts(tx)?,
+        // `part_of` is said of a component, so its subjects are the range of ids of that type
+        // in `assertion_subject`; without the range every live fact is read.
         components: all("SELECT COUNT(DISTINCT subject) FROM assertion
-             WHERE layer = 'live' AND predicate = 'part_of'")?,
+             WHERE +layer = 'live' AND predicate = 'part_of'
+               AND subject >= 'component:' AND subject < 'component;'")?,
         // A partial reading that never made an assertion has nothing that could be removed.
         partial: one("SELECT COUNT(*) FROM coverage c
              WHERE run_id = ?1 AND completeness = 'partial'

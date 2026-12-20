@@ -2224,8 +2224,8 @@ pub fn unread_places(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Unread
         .prepare(&format!(
             "SELECT e.id, c.reason, c.run_id, c.observed_at FROM entity e
              LEFT JOIN coverage c ON c.id = {}
-             WHERE e.type = ?1 AND NOT {}
-               AND EXISTS (SELECT 1 FROM assertion a WHERE a.layer = 'live' AND a.subject = e.id)
+             WHERE e.type = ?1 AND e.id >= 'checkout:' AND e.id < 'checkout;' AND NOT {}
+               AND EXISTS (SELECT 1 FROM assertion a WHERE +a.layer = 'live' AND a.subject = e.id)
              ORDER BY e.id",
             crate::store::latest_id_of("?2", "e.id", "?3"),
             crate::store::gone_entity("e.id")

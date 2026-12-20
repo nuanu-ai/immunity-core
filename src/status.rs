@@ -242,7 +242,7 @@ pub(crate) struct SummaryCache<'a> {
     pub latest: &'a [Latest],
     pub groups: &'a [Vec<String>],
     pub standing: &'a [crate::owner::Standing],
-    pub presence_only: &'a BTreeMap<String, i64>,
+    pub counts: &'a watched::Counts,
     pub lacks: &'a [(String, String, Option<String>)],
     pub affecting: &'a [crate::vulnerabilities::Affecting],
 }
@@ -255,7 +255,7 @@ pub fn summary(conn: &Connection, run: store::RunMark, home: &Path, now: i64) ->
     let latest = crate::covered::latest_coverage(conn)?;
     let groups = store::machine_groups(conn)?;
     let standing = crate::owner::standing_with(conn, Some(&groups), None)?;
-    let presence_only = watched::presence_only_by_kind(conn)?;
+    let counts = watched::counts(conn)?;
     let lacks = crate::covered::lacks_of(conn, &latest)?;
     let affecting = crate::vulnerabilities::affecting(conn)?;
     summary_with(
@@ -267,7 +267,7 @@ pub fn summary(conn: &Connection, run: store::RunMark, home: &Path, now: i64) ->
             latest: &latest,
             groups: &groups,
             standing: &standing,
-            presence_only: &presence_only,
+            counts: &counts,
             lacks: &lacks,
             affecting: &affecting,
         },
@@ -284,7 +284,7 @@ pub(crate) fn summary_with(
     cache: SummaryCache<'_>,
 ) -> Res<Summary> {
     let base = baselines(conn)?;
-    let changes = file_changes(conn, &base)?;
+    let changes = file_changes(conn, &base, &cache.counts.kind_of)?;
     let machine = this_machine(conn, &run.id)?;
     let skip = crate::sweep::skip_list(&home.join("sweep"));
     Ok(Summary {
@@ -294,10 +294,17 @@ pub(crate) fn summary_with(
             |r| r.get(0),
         )?,
         totals: totals(conn, &run.id, cache.groups, cache.latest)?,
-        servers: beyond::server_counts(conn, &machine, &skip, cache.groups, cache.standing)?,
+        servers: beyond::server_counts(
+            conn,
+            &machine,
+            &skip,
+            cache.groups,
+            cache.standing,
+            cache.latest,
+        )?,
         since: since(conn, &run.id, &base)?,
         set_aside: crate::lifecycle::set_aside(conn, &run.id, None)?,
-        watched: watched_summary(conn, &run.id, &changes, cache.presence_only)?,
+        watched: watched_summary(conn, &run.id, &changes, cache.counts)?,
         catalogue: catalogue(conn)?,
         no_reader_for: no_reader_for_of(cache.lacks),
         integrity: crate::integrity::summary(conn, &run.id)?,
@@ -486,7 +493,11 @@ fn path_of(id: &str) -> &str {
 /// Every change of a watched place, oldest first. A file that appears is new, one that
 /// disappears is gone, and one whose content or link target was replaced is changed unless
 /// it is new in the same run.
-fn file_changes(conn: &Connection, base: &Baselines) -> rusqlite::Result<Vec<FileChange>> {
+fn file_changes(
+    conn: &Connection,
+    base: &Baselines,
+    kind_of: &HashMap<String, String>,
+) -> rusqlite::Result<Vec<FileChange>> {
     let mut events = journaled(conn, None, Some(watched::READER), base)?;
     events.retain(|e| !e.first && !e.hook_still_active);
     let new: HashSet<(&str, &str)> = events
@@ -494,17 +505,6 @@ fn file_changes(conn: &Connection, base: &Baselines) -> rusqlite::Result<Vec<Fil
         .filter(|e| e.entry == "added" && e.predicate == "watched_as")
         .map(|e| (e.run_id.as_str(), e.subject.as_str()))
         .collect();
-    // The kind of each file, from its latest `watched_as`, live or retracted.
-    let mut kind_of: HashMap<String, String> = HashMap::new();
-    let mut stmt = conn.prepare(
-        "SELECT subject, object FROM assertion
-         WHERE layer IN ('live', 'retracted') AND reader = ?1 AND predicate = 'watched_as'
-         ORDER BY id",
-    )?;
-    for row in stmt.query_map([watched::READER], |r| Ok((r.get(0)?, r.get(1)?)))? {
-        let (subject, object) = row?;
-        kind_of.insert(subject, object);
-    }
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for e in &events {
@@ -540,18 +540,12 @@ fn watched_summary(
     conn: &Connection,
     run_id: &str,
     changes: &[FileChange],
-    presence_only: &BTreeMap<String, i64>,
+    counts: &watched::Counts,
 ) -> rusqlite::Result<Option<Watched>> {
     if !store::read_any(conn, watched::READER)? {
         return Ok(None);
     }
     let first = !store::read_before_run(conn, watched::READER, run_id)?;
-    let files = conn.query_row(
-        "SELECT COUNT(DISTINCT subject) FROM assertion
-         WHERE layer = 'live' AND reader = ?1 AND predicate = 'watched_as'",
-        [watched::READER],
-        |r| r.get(0),
-    )?;
     let count = |change: &str| {
         changes
             .iter()
@@ -560,14 +554,14 @@ fn watched_summary(
     };
     let mut w = Watched {
         first,
-        files,
+        files: counts.files,
         new: count("new"),
         changed: count("changed"),
         gone: count("gone"),
         kinds_not_full: Vec::new(),
         hooks_not_full: BTreeMap::new(),
         unread: 0,
-        presence_only: presence_only.values().sum(),
+        presence_only: counts.presence_only.values().sum(),
     };
     let mut stmt = conn.prepare(
         "SELECT kind, completeness FROM coverage
@@ -723,17 +717,7 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
     let coverage = crate::covered::latest_coverage(conn)?;
     let problems = problems(conn, &coverage)?;
     let lost = crate::fault::lost(conn, &coverage)?;
-    let mut files = BTreeMap::new();
-    let mut stmt = conn.prepare(
-        "SELECT object, COUNT(DISTINCT subject) FROM assertion
-         WHERE layer = 'live' AND reader = ?1 AND predicate = 'watched_as' GROUP BY object",
-    )?;
-    for row in stmt.query_map([watched::READER], |r| Ok((r.get(0)?, r.get(1)?)))? {
-        let (kind, n): (String, i64) = row?;
-        files.insert(kind, n);
-    }
-    let presence_only = watched::presence_only_by_kind(conn)?;
-    let attributes_only = watched::attributes_only_by_kind(conn)?;
+    let counts = watched::counts(conn)?;
     let lacks = crate::covered::lacks_of(conn, &coverage)?;
     let affecting = crate::vulnerabilities::affecting(conn)?;
     let (groups, standing, summary) = match latest_done {
@@ -749,7 +733,7 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
                     latest: &coverage,
                     groups: &groups,
                     standing: &standing,
-                    presence_only: &presence_only,
+                    counts: &counts,
                     lacks: &lacks,
                     affecting: &affecting,
                 },
@@ -768,8 +752,13 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
     let failed = crate::watcher::failures(conn, &watcher)?;
     let events_failed = failed.iter().any(|f| f.what == crate::watcher::EVENTS);
     let full_check_failed = failed.iter().any(|f| f.what == crate::watcher::FULL_CHECK);
-    let mut this_mac =
-        crate::covered::this_mac_with(conn, &coverage, &lost, Some(&files), watcher.live(&failed))?;
+    let mut this_mac = crate::covered::this_mac_with(
+        conn,
+        &coverage,
+        &lost,
+        Some(&counts.by_kind),
+        watcher.live(&failed),
+    )?;
     // Nothing records while the collector is not installed or paused.
     let recording = |l: &&crate::events::Level| {
         ![crate::events::NOT_INSTALLED, crate::events::PAUSED].contains(&l.state.as_str())
@@ -861,9 +850,9 @@ pub fn state(conn: &Connection, home: &Path, root: &Path, now: i64) -> Res<State
         summary,
         problems,
         coverage,
-        files,
-        presence_only,
-        attributes_only,
+        files: counts.by_kind,
+        presence_only: counts.presence_only,
+        attributes_only: counts.attributes_only,
         needs,
         answered,
         found,

@@ -274,7 +274,7 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let latest = covered::latest_coverage(&tx)?;
     let groups = store::machine_groups(&tx)?;
     let standing = owner::standing_with(&tx, Some(&groups), None)?;
-    let presence_only = watched::presence_only_by_kind(&tx)?;
+    let counts = watched::counts(&tx)?;
     let lacks = covered::lacks_of(&tx, &latest)?;
     let affecting = vulnerabilities::affecting(&tx)?;
     let summary = status::summary_with(
@@ -286,7 +286,7 @@ pub(crate) fn run(args: &Args) -> Result<(), Box<dyn Error>> {
             latest: &latest,
             groups: &groups,
             standing: &standing,
-            presence_only: &presence_only,
+            counts: &counts,
             lacks: &lacks,
             affecting: &affecting,
         },

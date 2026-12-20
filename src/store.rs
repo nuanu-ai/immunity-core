@@ -2115,18 +2115,24 @@ fn machines_known(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
     let column = |sql: &str| -> rusqlite::Result<BTreeSet<String>> {
         conn.prepare(sql)?.query_map([], |r| r.get(0))?.collect()
     };
-    let entities = column("SELECT id FROM entity WHERE type = 'machine'")?;
-    let mut named = column(&format!("{LATEST} SELECT DISTINCT scope FROM reading"))?;
+    // Ask coverage_scope about each machine, including readings now gone from the status.
+    let entities = column(
+        "SELECT id FROM entity WHERE type = 'machine' AND id >= 'machine:' AND id < 'machine;'",
+    )?;
+    let mut named = column(
+        "SELECT id FROM entity WHERE id >= 'machine:' AND id < 'machine;'
+           AND EXISTS (SELECT 1 FROM coverage WHERE scope = entity.id)",
+    )?;
     named.extend(column(
-        // Every id from `machine:` up to, not including, the same with `;`, the character after
-        // `:`: a range of `assertion_subject`, where `LIKE` reads every live fact. It gives what
-        // `LIKE` would: an entity of the type `machine` has an id that begins with exactly that.
         "SELECT DISTINCT subject FROM assertion
          WHERE +layer = 'live' AND subject >= 'machine:' AND subject < 'machine;'",
     )?);
-    named.extend(column(
-        "SELECT DISTINCT object FROM assertion WHERE layer = 'live' AND object LIKE 'machine:%'",
-    )?);
+    // There is no index by object. Only a machine still missing can need that pass.
+    if !entities.is_subset(&named) {
+        named.extend(column(
+            "SELECT DISTINCT object FROM assertion WHERE layer = 'live' AND object LIKE 'machine:%'",
+        )?);
+    }
     Ok(entities.intersection(&named).cloned().collect())
 }
 
@@ -2135,7 +2141,10 @@ fn machines_known(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
 pub fn machine_groups(conn: &Connection) -> rusqlite::Result<Vec<Vec<String>>> {
     let links: Vec<(String, String)> = conn
         .prepare(
-            "SELECT subject, object FROM assertion WHERE layer = 'live' AND predicate = 'same_as'",
+            // `same_as` links a machine to a machine, so its subjects are the range of ids of
+            // that type in `assertion_subject`; without the range every live fact is read.
+            "SELECT subject, object FROM assertion WHERE +layer = 'live' AND predicate = 'same_as'
+               AND subject >= 'machine:' AND subject < 'machine;'",
         )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
@@ -2172,13 +2181,12 @@ pub fn live_subjects(conn: &Connection, reader: &str) -> rusqlite::Result<BTreeS
 }
 
 /// Scopes where the latest reading of some kind by this reader read something.
-pub fn scopes_read(conn: &Connection, reader: &str) -> rusqlite::Result<BTreeSet<String>> {
-    conn.prepare(&format!(
-        "{LATEST}
-         SELECT DISTINCT scope FROM latest WHERE reader = ?1 AND completeness != 'none'"
-    ))?
-    .query_map([reader], |r| r.get(0))?
-    .collect()
+pub fn scopes_read(latest: &[Latest], reader: &str) -> BTreeSet<String> {
+    latest
+        .iter()
+        .filter(|r| r.reader == reader && r.completeness != "none")
+        .map(|r| r.scope.clone())
+        .collect()
 }
 
 /// Whether a reading of this kind by this reader in an earlier run than `run_id` read
@@ -3288,8 +3296,10 @@ pub(crate) mod tests {
         }
         let answers = |k: &Kept| {
             let c = &k.conn;
-            let latest: Vec<_> = crate::store::latest_coverage(c)
-                .unwrap()
+            let readings = crate::store::latest_coverage(c).unwrap();
+            let read = scopes_read(&readings, crate::servers::READER);
+            let problems = crate::status::problems(c, &readings).unwrap();
+            let latest: Vec<_> = readings
                 .into_iter()
                 .map(|l| {
                     (
@@ -3304,8 +3314,6 @@ pub(crate) mod tests {
                     )
                 })
                 .collect();
-            let problems =
-                crate::status::problems(c, &crate::store::latest_coverage(c).unwrap()).unwrap();
             let unreached: Vec<_> = problems
                 .unreached
                 .iter()
@@ -3319,7 +3327,7 @@ pub(crate) mod tests {
                 read_before(c, "watched-places", MAC, PROFILES, run).unwrap(),
                 read_full_before(c, "watched-places", MAC, PROFILES, run).unwrap(),
                 read_full_before(c, crate::servers::READER, server, visit, run).unwrap(),
-                scopes_read(c, crate::servers::READER).unwrap(),
+                read,
                 c.query_row(&format!("{LATEST} SELECT COUNT(*) FROM latest"), [], |r| {
                     r.get::<_, i64>(0)
                 })
