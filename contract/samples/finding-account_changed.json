@@ -1,0 +1,82 @@
+{
+  "advice": "If nobody you know added it, open Users & Groups in System Settings, find the account named here, and remove it if it should not be there.",
+  "answer": null,
+  "answered_at": 1797706328,
+  "answered_together": [],
+  "answered_with": null,
+  "answers_note": "Answer a finding only after the owner has agreed in this conversation, having been told what it is and what the options are. Pass --via agent and the reason the owner agreed to. The app shows every answer given this way.",
+  "earlier": null,
+  "evidence": {
+    "account_changed": {
+      "entry_text": "example-new",
+      "lists": []
+    }
+  },
+  "finding": {
+    "about_text": "account:machine:mac/example-new",
+    "confidence": "low",
+    "id": "f1a5a40d3a1",
+    "rule": "accounts.new",
+    "severity": "medium",
+    "state": "open",
+    "urgent": false
+  },
+  "first_seen_at": 1797706327,
+  "folder_text": null,
+  "format": 1,
+  "group": null,
+  "journal_seq": 71,
+  "kind": "account added",
+  "kind_title": "Account",
+  "last_seen_at": 1797706327,
+  "meaning": "This is normal when you or whoever manages this Mac just added a person, or an installer added an account for its own service; an account someone else added lets them sign in to this Mac.",
+  "no_longer_found": null,
+  "no_longer_found_at": null,
+  "project_text": null,
+  "rests_on": [
+    {
+      "entry": "added",
+      "kind": "local accounts",
+      "new_value_text": "machine:mac",
+      "old_value_text": null,
+      "predicate": "account_on",
+      "reader": "accounts",
+      "recorded_at": 1797706327,
+      "run_id": "1797706327-444652000",
+      "seq": 58,
+      "subject_text": "account:machine:mac/example-new"
+    },
+    {
+      "entry": "added",
+      "kind": "local accounts",
+      "new_value_text": "503",
+      "old_value_text": null,
+      "predicate": "has_uid",
+      "reader": "accounts",
+      "recorded_at": 1797706327,
+      "run_id": "1797706327-444652000",
+      "seq": 59,
+      "subject_text": "account:machine:mac/example-new"
+    },
+    {
+      "entry": "added",
+      "kind": "local accounts",
+      "new_value_text": "no",
+      "old_value_text": null,
+      "predicate": "hidden_from_login_window",
+      "reader": "accounts",
+      "recorded_at": 1797706327,
+      "run_id": "1797706327-444652000",
+      "seq": 60,
+      "subject_text": "account:machine:mac/example-new"
+    }
+  ],
+  "short_title": "New account on this Mac",
+  "store_id": "70399dd7083eab6cd0652ee29dcaeb27",
+  "technique_text": "T1136.001",
+  "thing": null,
+  "title": "An account was added to this Mac.",
+  "value_text": null,
+  "verdicts": null,
+  "where_text": "example-new"
+}

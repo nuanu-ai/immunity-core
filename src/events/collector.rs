@@ -184,10 +184,15 @@ fn valid_tidy_args(args: &[String]) -> bool {
         && bytes_of(&args[3]).is_some_and(|n| n <= CAP_CEILING)
 }
 
-/// The state the root side's own evidence gives: refused or failing when `eslogger` or the
-/// scripts printed something after the log was last written to, silent when the Mac has been
-/// awake for more than `silent_after`, the limit in force (`tidy_job`), with nothing
-/// written since the last write or, before any, the install (`quiet_awake`), else running. The
+/// The state the root side's own evidence gives. Stopped is shown by the log alone: the Mac has
+/// been awake for more than `silent_after`, the limit in force (`tidy_job`), with nothing written
+/// since the last write or, before any, the install (`quiet_awake`). A collector so stopped is
+/// failing when `eslogger` or the scripts printed something after the last write, with the line
+/// as the reason, and silent when they did not. A line printed is no sign by itself that the
+/// recording stopped, since the scripts also note what they went on from, so before the limit
+/// it leaves the collector running; except that a collector that has written nothing yet and
+/// printed something is failing at once, and one `eslogger` says it may not run is refused at
+/// once, which that line means. The
 /// count of awake time does not depend on the limit, so a limit that changed since the reading
 /// before, as when a collector is updated, is applied to the whole count. With it, what the next
 /// reading counts from, when the clocks can be read and the time has an age.
@@ -227,6 +232,7 @@ pub(super) fn judge(
             written: latest,
             quiet,
         });
+    let stopped = quiet.is_none_or(|q| q > silent_after);
     for (by, name) in [("eslogger", ESLOGGER_SAID), ("scripts", SCRIPTS_SAID)] {
         let path = dir.join(name);
         let Ok(meta) = std::fs::metadata(&path) else {
@@ -236,6 +242,13 @@ pub(super) fn judge(
             continue;
         }
         let tail = tail(&path).unwrap_or_default();
+        let state = if by == "eslogger" && tail.contains(NOT_PERMITTED) {
+            REFUSED
+        } else if stopped || written.is_none() {
+            FAILING
+        } else {
+            continue;
+        };
         let last = tail
             .lines()
             .rev()
@@ -243,14 +256,9 @@ pub(super) fn judge(
             .unwrap_or_default()
             .trim()
             .to_string();
-        let state = if by == "eslogger" && tail.contains(NOT_PERMITTED) {
-            REFUSED
-        } else {
-            FAILING
-        };
         return (state, Some((by, last)), kept);
     }
-    match quiet.is_none_or(|q| q > silent_after) {
+    match stopped {
         true => (SILENT, None, kept),
         false => (RUNNING, None, kept),
     }

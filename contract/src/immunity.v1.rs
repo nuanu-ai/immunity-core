@@ -2004,7 +2004,9 @@ pub enum CollectorState {
     /// macOS refuses eslogger Full Disk Access.
     #[serde(rename = "refused")]
     Refused = 3,
-    /// Its scripts print errors.
+    /// Nothing was written for as long as makes it silent, and `eslogger` or its scripts printed
+    /// something after the last write; or it has written nothing yet and they printed something. A
+    /// line printed while the log is still written to leaves it running.
     #[serde(rename = "failing")]
     Failing = 4,
     /// Nothing was written while the Mac was awake for longer than `EventLevel.silent_after_seconds`
@@ -2501,7 +2503,7 @@ pub struct Answer {
 #[serde(default)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Evidence {
-    #[prost(oneof = "evidence::Body", tags = "1, 2, 3, 4, 5, 6, 7")]
+    #[prost(oneof = "evidence::Body", tags = "1, 2, 3, 4, 5, 6, 7, 8")]
     #[serde(flatten)]
     pub body: ::core::option::Option<evidence::Body>,
 }
@@ -2537,6 +2539,10 @@ pub mod evidence {
         /// `Finding.verdicts`.
         #[prost(message, tag = "7")]
         VerdictGiven(super::VerdictGiven),
+        /// `accounts.*`: an account of this Mac, or an entry of its administrators' group, that
+        /// changed. Since 1.67.0.
+        #[prost(message, tag = "8")]
+        AccountChanged(super::AccountChanged),
     }
 }
 /// A watched place that changed. What was read of it before and after is in `rests_on`, as
@@ -3028,6 +3034,23 @@ pub struct VerdictGiven {
     /// first one kept and the latest five, as `immunity matches` gives an event. Since 1.30.0.
     #[prost(message, repeated, tag = "2")]
     pub events: ::prost::alloc::vec::Vec<Event>,
+}
+/// An account of this Mac or an entry of its administrators' group, as the directory gives it.
+/// What was read of it before and after is in `rests_on`. Since 1.67.0.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AccountChanged {
+    /// The account's name, or the identifier of an entry of the administrators' group that names
+    /// no local account, as the directory gives it: text from the Mac.
+    #[prost(string, tag = "1")]
+    pub entry_text: ::prost::alloc::string::String,
+    /// The lists of the administrators' group it was in as last read, at the latest whole reading
+    /// of the accounts, which a reading that failed since does not change; not a look now. As
+    /// `dscl` names them: `GroupMembership` (by name), `GroupMembers` (by identifier),
+    /// `NestedGroups` (a group). Empty when it was in none.
+    #[prost(string, repeated, tag = "2")]
+    pub lists: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 /// One entry of the journal, which only grows.
 #[derive(serde::Serialize, serde::Deserialize)]

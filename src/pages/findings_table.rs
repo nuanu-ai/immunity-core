@@ -1048,6 +1048,12 @@ fn evidence(
                 quote: None,
             });
         }
+        Some(Body::AccountChanged(a)) => {
+            facts.push(("Entry", named(&a.entry_text)));
+            if !a.lists.is_empty() {
+                facts.push(("Administrators' lists", word(&a.lists.join(", "))));
+            }
+        }
         Some(Body::VerdictGiven(v)) => {
             facts.push((
                 "About the rule",

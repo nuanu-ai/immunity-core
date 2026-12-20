@@ -78,7 +78,14 @@ impl Estate {
             .env("HOME", self.home())
             .env("PATH", "/usr/bin:/bin")
             .current_dir(&self.0)
-            .args(["run", "--machine-name", "mac", "--store"])
+            .args([
+                "run",
+                "--dscl",
+                common::DSCL,
+                "--machine-name",
+                "mac",
+                "--store",
+            ])
             .arg(self.store())
             .arg("--system-root")
             .arg(self.system())

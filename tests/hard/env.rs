@@ -138,28 +138,35 @@ impl StandMac {
     ) -> Command {
         let absent = self.absent();
         let mut cmd = self.immunity_cmd(utility_qos);
-        cmd.args(["run", "--machine-name", "mac", "--store"])
-            .arg(store)
-            .arg("--brew-input")
-            .arg(self.scratch.join("brew.json"))
-            .arg("--servers-input")
-            .arg(&absent)
-            .arg("--tailscale")
-            .arg(&absent)
-            .arg("--sessions-root")
-            .arg(&absent)
-            .arg("--curl")
-            .arg("/usr/bin/false")
-            .arg("--threats-input")
-            .arg(feeds.threats.as_deref().unwrap_or(&absent))
-            .arg("--osv-crates-input")
-            .arg(feeds.crates.as_deref().unwrap_or(&absent))
-            .arg("--osv-npm-input")
-            .arg(feeds.npm.as_deref().unwrap_or(&absent))
-            .arg("--osv-pypi-input")
-            .arg(feeds.pypi.as_deref().unwrap_or(&absent))
-            .arg("--system-root")
-            .arg(sys_root);
+        cmd.args([
+            "run",
+            "--dscl",
+            common::DSCL,
+            "--machine-name",
+            "mac",
+            "--store",
+        ])
+        .arg(store)
+        .arg("--brew-input")
+        .arg(self.scratch.join("brew.json"))
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--tailscale")
+        .arg(&absent)
+        .arg("--sessions-root")
+        .arg(&absent)
+        .arg("--curl")
+        .arg("/usr/bin/false")
+        .arg("--threats-input")
+        .arg(feeds.threats.as_deref().unwrap_or(&absent))
+        .arg("--osv-crates-input")
+        .arg(feeds.crates.as_deref().unwrap_or(&absent))
+        .arg("--osv-npm-input")
+        .arg(feeds.npm.as_deref().unwrap_or(&absent))
+        .arg("--osv-pypi-input")
+        .arg(feeds.pypi.as_deref().unwrap_or(&absent))
+        .arg("--system-root")
+        .arg(sys_root);
         cmd
     }
 
@@ -175,28 +182,35 @@ impl StandMac {
     ) -> Command {
         let absent = self.absent();
         let mut cmd = self.immunity_cmd(utility_qos);
-        cmd.args(["run", "--machine-name", "mac", "--store"])
-            .arg(store)
-            .arg("--brew-input")
-            .arg(self.scratch.join("brew.json"))
-            .arg("--servers-input")
-            .arg(&absent)
-            .arg("--tailscale")
-            .arg(&absent)
-            .arg("--sessions-root")
-            .arg(sessions_root)
-            .arg("--curl")
-            .arg("/usr/bin/false")
-            .arg("--threats-input")
-            .arg(feeds.threats.as_deref().unwrap_or(&absent))
-            .arg("--osv-crates-input")
-            .arg(feeds.crates.as_deref().unwrap_or(&absent))
-            .arg("--osv-npm-input")
-            .arg(feeds.npm.as_deref().unwrap_or(&absent))
-            .arg("--osv-pypi-input")
-            .arg(feeds.pypi.as_deref().unwrap_or(&absent))
-            .arg("--system-root")
-            .arg(sys_root);
+        cmd.args([
+            "run",
+            "--dscl",
+            common::DSCL,
+            "--machine-name",
+            "mac",
+            "--store",
+        ])
+        .arg(store)
+        .arg("--brew-input")
+        .arg(self.scratch.join("brew.json"))
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--tailscale")
+        .arg(&absent)
+        .arg("--sessions-root")
+        .arg(sessions_root)
+        .arg("--curl")
+        .arg("/usr/bin/false")
+        .arg("--threats-input")
+        .arg(feeds.threats.as_deref().unwrap_or(&absent))
+        .arg("--osv-crates-input")
+        .arg(feeds.crates.as_deref().unwrap_or(&absent))
+        .arg("--osv-npm-input")
+        .arg(feeds.npm.as_deref().unwrap_or(&absent))
+        .arg("--osv-pypi-input")
+        .arg(feeds.pypi.as_deref().unwrap_or(&absent))
+        .arg("--system-root")
+        .arg(sys_root);
         cmd
     }
 
@@ -211,28 +225,35 @@ impl StandMac {
     ) -> Command {
         let absent = self.absent();
         let mut cmd = self.immunity_cmd(false);
-        cmd.args(["run", "--machine-name", "mac", "--store"])
-            .arg(store)
-            .arg("--brew")
-            .arg(brew_script)
-            .arg("--servers-input")
-            .arg(&absent)
-            .arg("--tailscale")
-            .arg(&absent)
-            .arg("--sessions-root")
-            .arg(&absent)
-            .arg("--curl")
-            .arg("/usr/bin/false")
-            .arg("--threats-input")
-            .arg(feeds.threats.as_deref().unwrap_or(&absent))
-            .arg("--osv-crates-input")
-            .arg(feeds.crates.as_deref().unwrap_or(&absent))
-            .arg("--osv-npm-input")
-            .arg(feeds.npm.as_deref().unwrap_or(&absent))
-            .arg("--osv-pypi-input")
-            .arg(feeds.pypi.as_deref().unwrap_or(&absent))
-            .arg("--system-root")
-            .arg(sys_root);
+        cmd.args([
+            "run",
+            "--dscl",
+            common::DSCL,
+            "--machine-name",
+            "mac",
+            "--store",
+        ])
+        .arg(store)
+        .arg("--brew")
+        .arg(brew_script)
+        .arg("--servers-input")
+        .arg(&absent)
+        .arg("--tailscale")
+        .arg(&absent)
+        .arg("--sessions-root")
+        .arg(&absent)
+        .arg("--curl")
+        .arg("/usr/bin/false")
+        .arg("--threats-input")
+        .arg(feeds.threats.as_deref().unwrap_or(&absent))
+        .arg("--osv-crates-input")
+        .arg(feeds.crates.as_deref().unwrap_or(&absent))
+        .arg("--osv-npm-input")
+        .arg(feeds.npm.as_deref().unwrap_or(&absent))
+        .arg("--osv-pypi-input")
+        .arg(feeds.pypi.as_deref().unwrap_or(&absent))
+        .arg("--system-root")
+        .arg(sys_root);
         cmd
     }
 

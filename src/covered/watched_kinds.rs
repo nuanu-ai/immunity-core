@@ -222,6 +222,9 @@ fn kinds_of_reading(reader: &str, kind: &str) -> Vec<&'static str> {
     if reader == crate::lockfiles::READER {
         return vec![DEPENDENCIES];
     }
+    if reader == crate::accounts::READER {
+        return vec![super::ACCOUNTS];
+    }
     if (PROJECTS_FOUND_BY.iter()).any(|(by, of)| reader == *by && kind == *of) {
         return (rows.filter(|c| in_projects(*c)))
             .filter_map(|c| match c {

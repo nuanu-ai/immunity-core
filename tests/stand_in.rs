@@ -103,7 +103,13 @@ impl Env {
 
     fn run(&self) {
         let out = self
-            .cmd(&["run", "--machine-name", "example-mac"])
+            .cmd(&[
+                "run",
+                "--dscl",
+                common::DSCL,
+                "--machine-name",
+                "example-mac",
+            ])
             .arg("--system-root")
             .arg(self.root())
             .arg("--brew-input")
