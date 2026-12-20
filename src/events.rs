@@ -146,7 +146,7 @@ pub use level::{
 };
 #[cfg(test)]
 pub(crate) use reader::replay_rows;
-pub use reader::{NotJudged, Outcome, Reader, Replay, read, replay};
+pub use reader::{Outcome, Reader, Replay, read, replay};
 pub(crate) use records::line_hash;
 pub use records::{
     AtLine, EFFECTIVE_PARENT_NOT_KNOWN, Evidence, Generation, Kept, LineAt, PARENT_NOT_KNOWN,
