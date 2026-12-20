@@ -2004,7 +2004,9 @@ pub enum CollectorState {
     /// macOS refuses eslogger Full Disk Access.
     #[serde(rename = "refused")]
     Refused = 3,
-    /// Its scripts print errors.
+    /// Nothing was written for as long as makes it silent, and `eslogger` or its scripts printed
+    /// something after the last write; or it has written nothing yet and they printed something. A
+    /// line printed while the log is still written to leaves it running.
     #[serde(rename = "failing")]
     Failing = 4,
     /// Nothing was written while the Mac was awake for longer than `EventLevel.silent_after_seconds`

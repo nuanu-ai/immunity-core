@@ -3081,7 +3081,19 @@ fn the_core_s_cut_output_quoted_as_a_person_s_reason_or_by_the_collector_keeps_i
             assert_ne!(said["said"]["reason_cuts"], json!([]), "{q}");
         }
     }
-    // What the collector printed is read on a run, one line at a time.
+    // What the collector printed is read on a run, one line at a time, and is told once the log
+    // shows that the recording stopped: here nothing was written for an hour.
+    let hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
+    for file in std::fs::read_dir(mac.log()).unwrap() {
+        let file = std::fs::File::options()
+            .append(true)
+            .open(file.unwrap().path());
+        file.unwrap().set_modified(hour_ago).unwrap();
+    }
+    rusqlite::Connection::open(mac.store())
+        .unwrap()
+        .execute("DELETE FROM meta WHERE key = 'event_level_awake'", [])
+        .unwrap();
     for (_, q) in quotes
         .iter()
         .filter(|(shape, q)| !loses(shape) && !q.contains('\n'))

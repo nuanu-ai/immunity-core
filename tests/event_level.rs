@@ -4680,6 +4680,32 @@ fn a_refusal_is_served_with_what_eslogger_said_as_data_and_a_quiet_level_as_sile
     dir.run();
     assert_eq!(dir.status()["event_level"]["state"], "running");
 
+    // A line printed after the last write, with the log written to seconds ago: nothing shows
+    // that the recording stopped, and the scripts also note what they went on from.
+    let modified = |name: &str, ago: u64| {
+        let at = SystemTime::now() - Duration::from_secs(ago);
+        let file = std::fs::File::options()
+            .append(true)
+            .open(dir.log().join(name));
+        file.unwrap().set_modified(at).unwrap();
+    };
+    modified("exec-20261004T00.jsonl", 10);
+    std::fs::write(dir.log().join("scripts.err"), "a note\n").unwrap();
+    dir.run();
+    let r = dir.status();
+    assert_eq!(r["event_level"]["state"], "running", "{r:#}");
+    assert!(not_covered(&r, "event-level-failing").is_none());
+    // The same line with nothing written after it for an hour: stopped, and the line is why.
+    modified("exec-20261004T00.jsonl", 3600);
+    modified("scripts.err", 1800);
+    dir.forget_awake();
+    dir.run();
+    let l = &dir.status()["event_level"];
+    assert_eq!(
+        (&l["state"], &l["said_by"], &l["said_text"]),
+        (&"failing".into(), &"scripts".into(), &"a note".into())
+    );
+
     // Nothing written for an hour, by a level installed long ago: silent.
     std::fs::remove_file(dir.log().join("scripts.err")).unwrap();
     let hour_ago = SystemTime::now() - Duration::from_secs(3600);
