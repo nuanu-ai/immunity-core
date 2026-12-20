@@ -52,10 +52,11 @@ fi
 # rustfmt closes at the first column), and src/event_log/files.rs, whose readers of what the collector
 # and its installer write (the log read by offset, the record of what is collected, the notes
 # of what was removed) are not yet moved and are their own change.
+# The collector is a program of its own that shares no module with the core.
 sources=$(git -c core.quotePath=false ls-files 'src/*.rs') ||
   fail "could not list the sources, whose reads of files are checked"
 if reads=$(printf '%s\n' "$sources" | /usr/bin/grep -vxE \
-  'src/(open|store|service|event_log/files)\.rs|src/.*/tests(\.rs|/.*)' | /usr/bin/tr '\n' '\0' |
+  'src/(open|store|service|event_log/files|bin/immunity-collector)\.rs|src/.*/tests(\.rs|/.*)' | /usr/bin/tr '\n' '\0' |
   /usr/bin/xargs -0 /usr/bin/awk '
   skip { if ($0 ~ /^}/) skip = 0; next }
   test { test = 0; if ($0 ~ /^(pub(\([a-z]+\))? )?mod [a-z0-9_]+ \{$/) { skip = 1; next } }
@@ -69,8 +70,9 @@ fi
 # Every tool the core starts and waits for goes through src/tools.rs, with a time limit and output
 # caps, staying in its caller's process group. Left out: src/background.rs (the long-lived hourly
 # full check, which has its own process group, awake time limit and lifetime pipe) and tests.
+# The collector is a program of its own that shares no module with the core.
 if tools=$(printf '%s\n' "$sources" | /usr/bin/grep -vxE \
-  'src/(tools|background)\.rs|src/.*/tests(\.rs|/.*)' | /usr/bin/tr '\n' '\0' |
+  'src/(tools|background|bin/immunity-collector)\.rs|src/.*/tests(\.rs|/.*)' | /usr/bin/tr '\n' '\0' |
   /usr/bin/xargs -0 /usr/bin/awk '
   skip { if ($0 ~ /^}/) skip = 0; next }
   test { test = 0; if ($0 ~ /^(pub(\([a-z]+\))? )?mod [a-z0-9_]+ \{$/) { skip = 1; next } }
