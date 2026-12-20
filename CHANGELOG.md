@@ -6,9 +6,9 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
-## 0.4.9 (2026-12-19)
+## 0.4.9 (2026-12-20)
 
-`main` at `662c99b`. Contract 1.66.0, store format 14.
+`main` at `d4b3c94`. Contract 1.67.0, store format 14.
 
 ### Added
 
@@ -22,6 +22,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
+- `immunity view` writes its page of machines beyond this Mac faster on a store that knows many machines: what is inside the machines, how many things each part holds and what each thing is tied to are read once for the whole view, where they were read again for every server and every machine set aside. The pages say the same.
 - `immunity watch` on a large store under load no longer stops itself before it is ready and starts again from nothing. Its limit of three minutes is now the time since its latest mark of progress, and every loop over checkouts, places, folders, their entries and the facts of the store, every wait for the store's lock and every statement SQLite runs for it marks progress, where a whole start had no mark. A watcher that stops on a stall says so in one line on standard error, with where its latest mark was made. `immunity status` and `immunity matches` take a watcher as gone when its lock file is four minutes old, where it was three, and during a long start say that it is starting. An evaluator silent while another writer holds the run lock is catching up for up to 30 minutes while the watcher makes its first reading and for four minutes after it, where it was three. The checkouts the store holds are read through the index: 0.09 s where it took 2.2 s, on an invented store of 1 GiB. `immunity watch` takes `--stall-limit <seconds>`.
 - `immunity on` and `immunity off` could answer that the recording's state is not known when the collector's switch had answered: on a busy Mac the switch could close its end before the command set the time limit for reading the reply, and macOS refuses to set one then. Both limits are now set before the request is sent.
 - The collector's check that runs every minute could not read the state of its own jobs on macOS 26, which prints a state for each of a job's coalitions too, so it wrote a line to the collector's error file each minute. `immunity status` then said for some seconds that the event level had stopped with an error (`event_level.state` `failing`) while events were being recorded, and the check never stopped a sensor left running without its filter. It now reads the job's own state.
