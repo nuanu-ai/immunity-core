@@ -1830,6 +1830,9 @@ pub fn put_draft(
             r.run_id
         ],
     )?;
+    // A row written is progress. Its statements are too short for the handler of `connect` to
+    // count, so a reading of many thousands of rows would otherwise mark nothing while it writes.
+    crate::progress::mark(crate::progress::Place::Row);
     Ok(())
 }
 
