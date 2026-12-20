@@ -178,9 +178,9 @@ fn intercepted(path: &Path) -> String {
 /// starts and waits is recorded.
 ///
 /// The stand-in for launchctl plays launchd and the sensor's job, as a launch daemon whose
-/// `StandardOutPath` is a pipe was seen to behave in one trial. `print` says `state = running`
-/// while the job runs, with `pid = ` and the stand-in sensor's pid, or `SENSOR_PID` when that is
-/// set, or with no pid line when `NO_PID` is set; and `state = not running` otherwise.
+/// `StandardOutPath` is a pipe was seen to behave in one trial. In the captured print answers
+/// only the label and the running job's pid change. The pid is the stand-in sensor's or
+/// `SENSOR_PID` when set. `NO_PID` deliberately omits that line.
 /// `kickstart` adds its arguments as a line to `lib/launchctl` and returns 0, and changes nothing
 /// while the job runs. Otherwise it starts the
 /// job only when a reader is on the pipe, which it finds by opening the pipe for writing without
@@ -244,7 +244,7 @@ launchctl_() {{
     print)
         if [ -n "${{RECORD_PRINTS:-}}" ]; then echo "$*" >>'{calls}'; fi
         if [ -n "${{UNREADABLE:-}}" ] || [ "$2" != system/ai.nuanu.immunity.core.eslogger ]; then
-            echo "Could not find service \"$2\" in domain for system" >&2
+            /usr/bin/sed "s/invented\.stand\.keeper/${{2#system/}}/g" '{answers}/removed.err' >&2
             return 113
         fi
         if [ -n "${{LIVE:-}}" ] && [ ! -e '{live_done}' ]; then
@@ -259,8 +259,10 @@ launchctl_() {{
             running_ "$gone_"
         elif [ -e '{state}' ]; then
             running_ "${{SENSOR_PID:-$(/bin/cat '{state}')}}"
+        elif [ -n "${{REFUSED:-}}" ]; then
+            /usr/bin/sed "s/invented\.stand\.failing/$SENSOR/g" '{answers}/failing.out'
         else
-            printf '%s\n' "system/$SENSOR = {{" '	state = not running' '}}'
+            /usr/bin/sed "s/invented\.stand\.interval/$SENSOR/g" '{answers}/interval.out'
         fi
         ;;
     kickstart)
@@ -310,9 +312,9 @@ launchctl_() {{
     esac
 }}
 running_() {{
-    printf '%s\n' "system/$SENSOR = {{" '	state = running'
-    [ -n "${{NO_PID:-}}" ] || printf '\tpid = %s\n' "$1"
-    echo '}}'
+    pid_edit="s/pid = 757$/pid = $1/"
+    [ -z "${{NO_PID:-}}" ] || pid_edit='/pid = 757$/d'
+    /usr/bin/sed -e "s/invented\.stand\.keeper/$SENSOR/g" -e "$pid_edit" '{answers}/keeper.out'
 }}
 writer_() {{
     /usr/bin/perl -MFcntl -e '
@@ -381,6 +383,7 @@ mkfifo_() {{
     /usr/bin/mkfifo "$@"
 }}
 "#,
+        answers = crate::common::answer("launchctl").display(),
         calls = lib.join("launchctl").display(),
         state = lib.join("running").display(),
         late = lib.join("running-late").display(),
@@ -394,6 +397,7 @@ mkfifo_() {{
 
 /// Makes tidy-job.sh in `lib` call a stand-in in place of /bin/launchctl, so no test ever runs
 /// launchctl and each test controls what `launchctl print` and `launchctl kill` answer.
+/// Only the job label changes in the captures. Malformed answers exercise the unknown state.
 pub fn stand_in_tidy(lib: &Path) {
     let path = lib.join("tidy-job.sh");
     let script = intercepted(&path);
@@ -408,25 +412,24 @@ launchctl_() {{
         system/ai.nuanu.immunity.core.event-filter) state="${{FILTER_STATE:-not_running}}" ;;
         *) state=not_loaded ;;
         esac
+        label=${{2#system/}}
         case $state in
-        running)
-            # As macOS 26 prints a running job: its own state, then a state in each coalition.
-            printf '%s\n' "$2 = {{" '	state = running' '	resource coalition = {{' '		state = active' '	}}' '	jetsam coalition = {{' '		state = active' '	}}' '}}'
+        running|unreadable)
+            /usr/bin/sed "s/invented\.stand\.keeper/$label/g" '{answers}/keeper.out'
+            if [ "$state" = unreadable ]; then
+                echo "launchctl: an invented failure" >&2
+                return 1
+            fi
             ;;
         not_running)
-            printf '%s\n' "$2 = {{" '	state = not running' '}}'
+            /usr/bin/sed "s/invented\.stand\.interval/$label/g" '{answers}/interval.out'
             ;;
-        waiting)
-            printf '%s\n' "$2 = {{" '	state = waiting' '}}'
+        spawn_scheduled)
+            /usr/bin/sed "s/invented\.stand\.failing/$label/g" '{answers}/failing.out'
             ;;
         not_loaded)
-            echo "Could not find service \"$2\" in domain for system" >&2
+            /usr/bin/sed "s/invented\.stand\.keeper/$label/g" '{answers}/removed.err' >&2
             return 113
-            ;;
-        unreadable)
-            printf '%s\n' "$2 = {{" '	state = running' '}}'
-            echo "launchctl: an invented failure" >&2
-            return 1
             ;;
         garbled)
             printf '%s\n' "$2 = {{" '	state = running (unexpected)' '	other state = running' '}}'
@@ -458,6 +461,7 @@ launchctl_() {{
     esac
 }}
 "#,
+        answers = crate::common::answer("launchctl").display(),
         calls = lib.join("launchctl-tidy").display(),
     );
     assert!(script.contains("umask 077\n"), "{script}");

@@ -59,6 +59,7 @@ One question decides: does it widen what published detection rules can be evalua
 - A test checks a result: a field, an exit code, a row of the store, what a script did to stand-in commands. No test compares a sentence written for a person, holds that something removed stays removed, or reads source text.
 - Changed code is checked with mutation testing before it is merged. A test that kills no mutant is deleted. A surviving mutant means either a test is missing or the code is not needed, and code that is not needed is deleted. One that survives in a text for a person asks for neither. A full mutation run happens now and then and blocks nothing.
 - Readers are tested on samples of the real formats they read. Content in tests and fixtures is invented. Data copied from another project is copied unchanged and carries a NOTICE beside it with its source and licence.
+- A stand-in for a system command prints an answer kept under `tests/answers/`, taken from the real command, with the macOS version in the `NOTICE` beside it; the names in it are invented and nothing else is changed.
 - A migration step is tested on a store of the format it starts from, kept as SQLite's text dump in `tests/stores/`, made once by a test of the build at that format's commit, with invented content, and never edited.
 - Each of Immunity Core's own rules has two samples: one it must fire on and one it must stay silent on.
 - Every pull request passes formatting, the linter and the tests on GitHub (`./check`, about ten minutes). While working, run the tests of what you change.

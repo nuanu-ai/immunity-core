@@ -1,0 +1,9 @@
+macOS 26.6.2 (25G83), a disposable guest, 20 December 2026
+The guest's account, its identifier and its network addresses are replaced by invented ones; nothing else is changed.
+
+keeper.out    sudo launchctl print system/invented.stand.keeper
+interval.out    sudo launchctl print system/invented.stand.interval
+failing.out    sudo launchctl print system/invented.stand.failing
+removed.err    sudo launchctl print system/invented.stand.keeper
+
+After bootout the same command wrote removed.err on stderr and exited with 113.

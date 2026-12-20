@@ -1,0 +1,2 @@
+drwxr-xr-x+ 2 example  wheel  64 Dec 20 14:49 /tmp/acl-probe
+ 0: group:everyone allow add_file,delete
