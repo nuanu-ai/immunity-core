@@ -19,7 +19,7 @@ use crate::findings::{self, This};
 use crate::secrets::{Name, Said};
 use crate::view::{self, Out, cell, when};
 use crate::{autorun, integrity, watched};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 /// What each kind of watched thing is, in a line.
@@ -111,7 +111,7 @@ struct Mac<'a> {
     /// This Mac's id and name, from the status.
     this: Option<This>,
     /// The facts of the answer by subject, each as the store names it.
-    facts: BTreeMap<String, Vec<&'a v1::Fact>>,
+    facts: HashMap<&'a str, Vec<&'a v1::Fact>>,
     /// The first coverage entry in `m.coverage` for each `(reader, scope_text, kind)`.
     coverage_by_key: HashMap<(&'a str, &'a str, &'a str), &'a v1::Coverage>,
     /// The first content coverage entry in `m.coverage` for each `scope_text`.
@@ -133,9 +133,9 @@ impl<'a> Mac<'a> {
         latest_run_id: Option<&'a str>,
         found: Option<&'a v1::ProjectsFound>,
     ) -> Mac<'a> {
-        let mut facts: BTreeMap<String, Vec<&'a v1::Fact>> = BTreeMap::new();
+        let mut facts: HashMap<&'a str, Vec<&'a v1::Fact>> = HashMap::new();
         for f in &m.facts {
-            facts.entry(f.subject_text.clone()).or_default().push(f);
+            facts.entry(&f.subject_text).or_default().push(f);
         }
         let mut coverage_by_key: HashMap<(&'a str, &'a str, &'a str), &'a v1::Coverage> =
             HashMap::new();
@@ -504,10 +504,13 @@ fn files(
     }
     out.push_str("<div class=\"scroll\"><table class=\"dense\">\n");
     view::thead(out, &["File", "First seen", "Last changed"]);
+    // A check can place many files in the same second. Format its local time once.
+    let mut times = HashMap::new();
+    let mut stamp = |at| times.entry(at).or_insert_with(|| when(at, now)).clone();
     for (id, first) in of_kind {
         out.push_str("<tr>");
         cell(out, "mono", &s.place(id))?;
-        cell(out, "nowrap", &when(first.observed_at, now))?;
+        cell(out, "nowrap", &stamp(first.observed_at))?;
         // Changed when its content or link target now was first read by a later run than the one
         // that first saw it, told by run and not by time, which two runs may share.
         let content = s.values(id, "has_content");
@@ -528,9 +531,7 @@ fn files(
                 .filter(|c| Some(contract::unescape(&c.path_text)) == path)
                 .map(|c| c.at)
                 .max();
-            seen.map_or(("", CONTENT_CLOSED.to_string()), |at| {
-                ("nowrap", when(at, now))
-            })
+            seen.map_or(("", CONTENT_CLOSED.to_string()), |at| ("nowrap", stamp(at)))
         });
         let (class, last) = match (content_now(s, id), presence, closed, since) {
             (Some(not_read), ..) => ("", not_read),
@@ -538,7 +539,7 @@ fn files(
             (None, false, Some(closed), _) => closed,
             (None, false, None, None) => ("", esc(watched::NEVER_READ)),
             (None, false, None, Some(t)) if t.run_id != first.run_id => {
-                ("nowrap", when(t.observed_at, now))
+                ("nowrap", stamp(t.observed_at))
             }
             (None, false, None, Some(_)) => ("nowrap", "not since first seen".to_string()),
         };
@@ -593,9 +594,8 @@ fn installed(out: &mut String, s: &Mac, kind: &str, gap: Head) -> Out {
         let of = |f: &&v1::Fact| {
             (f.assertions.iter()).any(|a| a.reader == integrity::READER && a.kind == kind)
         };
-        let facts: Vec<&v1::Fact> = (s.facts.get(&p.id_text).into_iter().flatten().copied())
-            .filter(of)
-            .collect();
+        let rows = s.facts.get(p.id_text.as_str());
+        let facts: Vec<&v1::Fact> = rows.into_iter().flatten().copied().filter(of).collect();
         if facts.is_empty() {
             continue;
         }

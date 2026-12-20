@@ -354,8 +354,8 @@ pub(crate) fn known_of_with_refs(
         subjects.extend(own);
         subjects.extend(all);
     }
-    known.facts = facts(conn, subjects.keys())?;
-    let read_by = reading_keys(conn, subjects.keys())?;
+    let (facts, read_by) = facts(conn, subjects.keys())?;
+    known.facts = facts;
     let guarded = q
         .folder
         .map(|(_, rel)| rel)
@@ -779,32 +779,37 @@ fn not_looked_into(r: &Reading, folder: &str) -> bool {
     (r.unread.iter()).any(|u| u.how == guarded::HOW && u.path.as_deref() == Some(folder))
 }
 
-/// The facts in force about these subjects, each with the assertions it rests on.
+/// The facts in force about these subjects, each with the assertions it rests on, and the
+/// readings, as reader, scope and kind, that wrote them: both from one reading of each subject's
+/// rows, which a second statement for the readings used to read again.
 fn facts<'a>(
     conn: &Connection,
     subjects: impl Iterator<Item = &'a String>,
-) -> rusqlite::Result<Vec<v1::Fact>> {
+) -> rusqlite::Result<(Vec<v1::Fact>, BTreeSet<ReadingKey>)> {
     let mut q = conn.prepare(
         "SELECT predicate, object, reader, basis, source_ref, observed_at, scope, kind, run_id
          FROM assertion WHERE layer = 'live' AND subject = ?1
          ORDER BY predicate, object, reader, id",
     )?;
     let mut out: Vec<v1::Fact> = Vec::new();
+    let mut read_by = BTreeSet::new();
     for subject in subjects {
         let mut last: Option<(String, String)> = None;
         let mut rows = q.query([subject])?;
         while let Some(r) = rows.next()? {
             let (predicate, object): (String, String) = (r.get(0)?, r.get(1)?);
+            let (reader, scope, kind): ReadingKey = (r.get(2)?, r.get(6)?, r.get(7)?);
             let basis: String = r.get(3)?;
             let assertion = v1::Assertion {
-                reader: r.get(2)?,
+                reader: reader.clone(),
                 basis: value_of::<v1::Basis>(&basis),
                 source_ref_text: whole(&r.get::<_, String>(4)?),
                 observed_at: r.get(5)?,
-                scope_text: whole(&r.get::<_, String>(6)?),
-                kind: r.get(7)?,
+                scope_text: whole(&scope),
+                kind: kind.clone(),
                 run_id: r.get(8)?,
             };
+            read_by.insert((reader, scope, kind));
             let key = Some((predicate.clone(), object.clone()));
             match out.last_mut() {
                 Some(fact) if last == key => fact.assertions.push(assertion),
@@ -820,26 +825,7 @@ fn facts<'a>(
             }
         }
     }
-    Ok(out)
-}
-
-/// The readings, as reader, scope and kind, that wrote the facts in force about these subjects.
-/// Looked up by subject: left to itself, SQLite takes the index by layer and goes through every
-/// live assertion once per subject, 2.7 s for a Mac of 3,600 packages instead of 0.1 s.
-fn reading_keys<'a>(
-    conn: &Connection,
-    subjects: impl Iterator<Item = &'a String>,
-) -> rusqlite::Result<BTreeSet<(String, String, String)>> {
-    let mut q = conn.prepare(
-        "SELECT DISTINCT reader, scope, kind FROM assertion WHERE +layer = 'live' AND subject = ?1",
-    )?;
-    let mut out = BTreeSet::new();
-    for subject in subjects {
-        for row in q.query_map([subject], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
-            out.insert(row?);
-        }
-    }
-    Ok(out)
+    Ok((out, read_by))
 }
 
 /// The latest reading of a reader, scope and kind, as the store keeps it.
