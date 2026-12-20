@@ -1,6 +1,7 @@
 //! The core's hourly full checks, alongside its watcher. launchd only supervises the process.
 //! Each check is the same binary's `run` command: the store remains the only seam.
 
+use crate::progress;
 use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -31,6 +32,10 @@ pub fn command(binary: &std::path::Path) -> Command {
 /// Arm the check before it can read anything. The write end of stdin belongs only to the
 /// watcher. launchd stops the watcher's group, so this separate group watches the pipe too.
 pub fn supervise(parent: &str) -> io::Result<()> {
+    supervise_for(parent, crate::watcher::CHECK_LIMIT)
+}
+
+fn supervise_for(parent: &str, limit: Duration) -> io::Result<()> {
     // SAFETY: these queries take no pointers and return the calling process's identity.
     let (pid, group, actual_parent) = unsafe { (libc::getpid(), libc::getpgrp(), libc::getppid()) };
     if group != pid || actual_parent == 1 || parent.parse() != Ok(actual_parent) {
@@ -56,13 +61,15 @@ pub fn supervise(parent: &str) -> io::Result<()> {
             "the full check's watcher has already stopped",
         ));
     }
+    // Only the check sees its own progress. Its parent keeps the pipe open while it runs.
+    let marks = progress::Handle::new();
+    progress::set(&marks);
     std::thread::Builder::new().spawn(move || {
-        let deadline = Instant::now() + crate::watcher::CHECK_LIMIT;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            let now = progress::now();
+            let Some(left) = progress::until_stall(marks.last(), now, limit) else {
                 break;
-            }
+            };
             // A timeout is only a moment to look at the awake time again: poll(2) does not say
             // whether its timeout counts the time the Mac slept.
             match poll(&mut stdin, left.as_millis() as i32) {
@@ -97,14 +104,13 @@ pub struct Checks {
     asked: Option<Instant>,
     /// What the latest check printed, up to `SAID_CAP`, sent once its output closes (`kept`).
     said: Option<Receiver<Vec<u8>>>,
-    /// How the latest check failed and when it started, while its reason may still come: a
+    /// How the latest check failed and when it ended, while its reason may still come: a
     /// tool that left its group can hold its output open after it ended.
     late: Option<(ExitStatus, Instant)>,
 }
 
 struct Running {
     child: Child,
-    since: Instant,
 }
 
 impl Checks {
@@ -126,9 +132,31 @@ impl Checks {
         }
     }
 
+    #[cfg(test)]
+    pub fn awaiting_output(&self) -> bool {
+        self.late.is_some()
+    }
+
+    /// Record an unsuccessful exit immediately, even if another process keeps stdout open.
+    /// Only publish a problem once the answer can no longer tell us the check committed.
+    pub fn update<'a>(
+        &mut self,
+        now: i64,
+        awake: Instant,
+        pending: &'a mut Option<Result<(), String>>,
+    ) -> Option<&'a str> {
+        let exit = self.tick(now, awake);
+        let result = self.late_reason(Some(awake)).or(exit)?;
+        *pending = Some(result);
+        if self.late.is_some() {
+            return None;
+        }
+        pending.as_ref()?.as_ref().err().map(String::as_str)
+    }
+
     /// Called by the watcher, also while it waits for the run lock. Wall time notices a
     /// missed hour after sleep; scheduling from now coalesces all missed hours into one.
-    /// `awake` is `Instant::now()`, which the limit of a running check is counted on.
+    /// `awake` starts the wait for output that outlives its check.
     pub fn tick(&mut self, now: i64, awake: Instant) -> Option<Result<(), String>> {
         if now < self.last {
             self.next = now;
@@ -137,21 +165,16 @@ impl Checks {
         if let Some(running) = &mut self.running {
             match running.finished() {
                 Ok(Some(status)) => {
-                    let (since, expired) = (running.since, expired(running.since, awake));
                     self.running = None;
                     if status.code() == Some(crate::outcome::EXIT_RUN_IN_PROGRESS.into()) {
                         self.next = self.next.min(now.saturating_add(RETRY));
                         return None;
                     }
-                    if status.success() || expired {
-                        return Some(if status.success() {
-                            Ok(())
-                        } else {
-                            Err("the full check exceeded 30 minutes and was stopped".into())
-                        });
+                    if status.success() {
+                        return Some(Ok(()));
                     }
                     // Said at once; its reason follows when what it printed comes (`late_reason`).
-                    self.late = Some((status, since));
+                    self.late = Some((status, awake));
                     return Some(Err(format!("the full check ended with {status}")));
                 }
                 Err(e) => {
@@ -160,13 +183,12 @@ impl Checks {
                 }
                 Ok(None) => {}
             }
-            if expired(running.since, awake) {
-                self.running = None;
-                return Some(Err(
-                    "the full check exceeded 30 minutes and was stopped".into()
-                ));
-            }
         } else if now >= self.next {
+            // Resolve the previous exit before replacing its output channel. The next
+            // check stays due for the following turn, even after a clock change.
+            if self.late.is_some() {
+                return self.late_reason(None);
+            }
             self.next = now.saturating_add(crate::store::CHECK_EVERY);
             match self.command.spawn() {
                 Ok(mut child) => {
@@ -177,10 +199,7 @@ impl Checks {
                     let _ = std::thread::Builder::new()
                         .spawn(move || sent.send(out.map(kept).unwrap_or_default()));
                     (self.said, self.late) = (Some(said), None);
-                    self.running = Some(Running {
-                        child,
-                        since: awake,
-                    });
+                    self.running = Some(Running { child });
                 }
                 Err(e) => return Some(Err(format!("the full check could not start: {e}"))),
             }
@@ -193,7 +212,7 @@ impl Checks {
     /// and changes nothing here. The status says this Mac is watched in part until a check that
     /// began after the loss finishes, so a loss brings the next full check forward to now,
     /// whenever the latest one ran. It does so once: a check that ends without clearing it, as one
-    /// stopped at its limit, is followed by the hourly one and not by another at once, and a new
+    /// stopped after a stall, is followed by the hourly one and not by another at once, and a new
     /// loss brings a check again only after the level was seen running without one. Nothing is
     /// brought while a check runs, which may be the one that clears it, nor within `SOON` of the
     /// last time.
@@ -214,21 +233,28 @@ impl Checks {
     /// The failure the latest check's tick said, in the check's own words once what it printed
     /// has come: the same failure, its text now with the reason, or none when the check said it
     /// committed (`reason`). Asked after every tick, it never waits, and stops expecting a
-    /// reason when the check's time is up.
-    pub fn late_reason(&mut self, awake: Instant) -> Option<Result<(), String>> {
+    /// reason after one check stall interval from the exit or when another check is due
+    /// (`None`).
+    fn late_reason(&mut self, awake: Option<Instant>) -> Option<Result<(), String>> {
         let (status, since) = self.late?;
         let said = match self.said.as_ref()?.try_recv() {
-            Err(TryRecvError::Empty) if !expired(since, awake) => return None,
+            Err(TryRecvError::Empty) if awake.is_some_and(|now| !expired(since, now)) => {
+                return None;
+            }
             said => said.ok().and_then(|said| reason(&said)),
         };
         (self.said, self.late) = (None, None);
-        Some(said?.map_err(|why| format!("the full check failed ({status}): {why}")))
+        Some(match said {
+            Some(answer) => {
+                answer.map_err(|why| format!("the full check failed ({status}): {why}"))
+            }
+            None => Err(format!("the full check ended with {status}")),
+        })
     }
 }
 
 /// Whether what began at `since` has gone on past `watcher::CHECK_LIMIT` at `awake`, both
-/// `Instant`s, which count awake time: a check's own run, and the watcher's wait for the lock a
-/// check holds.
+/// `Instant`s, which count awake time. Bounds a wait for a lock or a pipe.
 pub fn expired(since: Instant, awake: Instant) -> bool {
     awake.saturating_duration_since(since) >= crate::watcher::CHECK_LIMIT
 }
@@ -330,7 +356,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         };
         while checks.late.is_some() {
-            if let Some(late) = checks.late_reason(Instant::now()) {
+            if let Some(late) = checks.late_reason(Some(Instant::now())) {
                 return late;
             }
             assert!(
@@ -482,12 +508,12 @@ mod tests {
             let (_, result) = ended(late);
             let mut reason = None;
             while reason.is_none() {
-                reason = late.late_reason(Instant::now());
+                reason = late.late_reason(Some(Instant::now()));
                 std::thread::sleep(Duration::from_millis(10));
             }
-            let (start, endless_result) = ended(endless);
-            let early = endless.late_reason(Instant::now());
-            let given_up = endless.late_reason(start + crate::watcher::CHECK_LIMIT);
+            let (_, endless_result) = ended(endless);
+            let early = endless.late_reason(Some(Instant::now()));
+            let given_up = endless.late_reason(Some(Instant::now() + crate::watcher::CHECK_LIMIT));
             let _ = said.send((
                 result,
                 reason,
@@ -516,7 +542,7 @@ mod tests {
         let failed = "the full check failed (exit status: 1): run_failed: held";
         assert_eq!(reason, Some(Err(failed.to_string())));
         assert_eq!(endless_result, ended);
-        assert_eq!((early, given_up, late), (None, None, None));
+        assert_eq!((early, given_up, late), (None, Some(ended), None));
     }
 
     #[test]
@@ -537,6 +563,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(checks.late.is_some());
+        let mut pending = None;
+        assert!(checks.update(10, Instant::now(), &mut pending).is_some());
+        assert!(pending.unwrap().is_err());
         assert_eq!(finished(&mut checks, 10), Ok(()));
     }
 
@@ -579,27 +608,60 @@ mod tests {
     }
 
     #[test]
-    fn a_hung_check_is_stopped_after_thirty_minutes_awake_and_reaped_before_the_next_check() {
-        let mut checks = Checks::new(command("exec /bin/sleep 60"));
+    fn the_check_survives_while_it_advances_and_stops_when_it_stalls() {
+        use std::os::unix::process::ExitStatusExt;
+        const PARENT: &str = "IMMUNITY_TEST_SUPERVISOR";
+        let limit = Duration::from_secs(1);
+        if let Ok(parent) = std::env::var(PARENT) {
+            supervise_for(&parent, limit).unwrap();
+            let dir = std::env::current_dir().unwrap();
+            let start = Instant::now();
+            while start.elapsed() < limit * 2 {
+                crate::checkouts::walk(&dir, &dir);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::fs::write("advanced", []).unwrap();
+            std::thread::sleep(limit * 10);
+            return;
+        }
+
+        let dir = crate::common::Scratch::new("check-stall");
+        std::fs::write(dir.join("entry"), []).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("background::tests::the_check_survives_while_it_advances_and_stops_when_it_stalls")
+            .env(PARENT, std::process::id().to_string())
+            .current_dir(&*dir)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        // wait() closes stdin unless it is taken, which would tell the check its parent died.
+        let _lifetime = child.stdin.take().unwrap();
+        let status = child.wait().unwrap();
+        assert!(dir.join("advanced").exists(), "{status}");
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+    }
+
+    #[test]
+    fn a_check_still_making_progress_can_finish_after_thirty_minutes_awake() {
+        use std::io::Write;
+        let mut checks = Checks::new(command("read first && read second"));
         let start = Instant::now();
         checks.tick(10, start);
-        let pid = checks.running.as_ref().unwrap().child.id() as libc::pid_t;
-        let awake = |secs| start + Duration::from_secs(secs);
-        assert!(checks.tick(1809, awake(1799)).is_none());
-        assert_eq!(checks.running.as_ref().unwrap().child.id() as i32, pid);
+        let mut input = checks.running.as_mut().unwrap().child.stdin.take().unwrap();
+        writeln!(input, "first").unwrap();
         assert!(
             checks
-                .tick(1810, awake(1800))
-                .unwrap()
-                .unwrap_err()
-                .contains("30 minutes")
+                .tick(1810, start + crate::watcher::CHECK_LIMIT)
+                .is_none()
         );
+        writeln!(input, "second").unwrap();
+        finished(&mut checks, 1810).unwrap();
+        assert!(checks.tick(3609, Instant::now()).is_none());
         assert!(checks.running.is_none());
-        // SAFETY: signal 0 only asks whether the child still exists.
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
-        assert!(checks.tick(3609, awake(3599)).is_none());
-        assert!(checks.running.is_none());
-        assert!(checks.tick(3610, awake(3600)).is_none());
+        assert!(checks.tick(3610, Instant::now()).is_none());
         assert!(checks.running.is_some());
     }
 

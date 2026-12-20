@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use crate::secrets::Text;
 use crate::{status, store};
 
-/// How long a full check may run, in awake time: a sleep while it runs does not end it. The lock
-/// state `Waiting` is a wait for the run lock past it.
+/// How long a background check may go without progress in awake time. A watcher blocked on
+/// the run lock for this long reports `Waiting`, even while the check still makes progress.
 pub const CHECK_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// How often the watcher's evaluator concludes on the event level, see `--events-every`: the
 /// level's state, whether the collector fell silent, the coverage. What reads those, the
@@ -44,7 +44,7 @@ const UNRECORDED: &str = "unrecorded";
 /// The lock file's third line, with the time after it, while places are left unwatched.
 const UNWATCHED: &str = "unwatched";
 /// The lock file's third line, with when the wait began after it, while the watcher has waited
-/// for the run lock past the time a check may take (`CHECK_LIMIT`).
+/// for the run lock past the reporting limit (`CHECK_LIMIT`).
 const WAITING: &str = "waiting";
 /// The lock file's third line, with the time after it, of a watcher that left because the file it
 /// was started from was replaced.
@@ -115,14 +115,25 @@ pub enum LockState {
 /// runs now once one is started (`evaluator.rs`) and its system root when it is not `/` (omitted
 /// for `/` so the file stays readable by an earlier build's status), and the state on a third
 /// line, absent while starting, with what the store said on a fourth for `unrecorded`.
-pub fn lock_text(since: i64, evaluator: Option<i64>, root: &Path, state: &LockState) -> String {
+/// While recovering, a line before the state tells readers that the store still carries
+/// failures of the last watcher. Older readers see a watcher starting.
+pub fn lock_text(
+    since: i64,
+    evaluator: Option<i64>,
+    root: &Path,
+    state: &LockState,
+    recovering: bool,
+) -> String {
     let custom = (root != Path::new("/")).then(|| root.to_string_lossy());
-    let beat = match (evaluator, custom) {
+    let mut beat = match (evaluator, custom) {
         (None, None) => format!("{since}\n{HEARTBEAT}"),
         (Some(e), None) => format!("{since}\n{HEARTBEAT} {e}"),
         (None, Some(r)) => format!("{since}\n{HEARTBEAT} - {r}"),
         (Some(e), Some(r)) => format!("{since}\n{HEARTBEAT} {e} {r}"),
     };
+    if recovering {
+        beat.push_str("\nrecovering");
+    }
     match state {
         LockState::Starting => beat,
         LockState::Ready => format!("{beat}\n{READY}"),
@@ -165,6 +176,7 @@ fn lock_beat(line: &str) -> Option<(Option<i64>, PathBuf)> {
 /// none, as an earlier build wrote it).
 #[derive(Debug, PartialEq)]
 pub struct LockFile {
+    recovering: bool,
     pub since: i64,
     pub state: LockState,
     pub evaluator: Option<i64>,
@@ -183,8 +195,9 @@ pub fn read_lock(text: &str) -> Option<LockFile> {
     let stamped = |line: &str, word: &str| -> Option<i64> {
         line.strip_prefix(word)?.strip_prefix(' ')?.parse().ok()
     };
-    let state = match lines[2..] {
-        [READY] => LockState::Ready,
+    let recovering = lines.get(2) == Some(&"recovering");
+    let state = match lines[2 + usize::from(recovering)..] {
+        [READY] if !recovering => LockState::Ready,
         // An error that said nothing leaves no fourth line.
         [third, ref said @ ..] if said.len() <= 1 => {
             let stamp = |word| stamped(third, word);
@@ -201,6 +214,7 @@ pub fn read_lock(text: &str) -> Option<LockFile> {
         _ => LockState::Starting,
     };
     Some(LockFile {
+        recovering,
         since,
         state,
         evaluator,
@@ -330,6 +344,7 @@ pub fn basis(conn: &Connection, folder: &Path) -> rusqlite::Result<String> {
 pub struct Lock(Held);
 
 struct Heard {
+    recovering: bool,
     since: Option<i64>,
     state: LockState,
     evaluator: Option<i64>,
@@ -418,6 +433,7 @@ impl Lock {
 fn heard(path: &Path) -> Option<Heard> {
     let starting = || {
         Some(Heard {
+            recovering: true,
             since: None,
             state: LockState::Starting,
             evaluator: None,
@@ -441,6 +457,7 @@ fn heard(path: &Path) -> Option<Heard> {
     let text = String::from_utf8_lossy(&bytes);
     match read_lock(&text) {
         Some(f) => Some(Heard {
+            recovering: f.recovering,
             since: Some(f.since),
             state: f.state,
             evaluator: f.evaluator,
@@ -560,14 +577,15 @@ pub fn failures(conn: &Connection, lock: &Lock) -> rusqlite::Result<Vec<Failure>
     let Some((Some(since), state)) = lock.responsive() else {
         return Ok(Vec::new());
     };
+    let recovering = matches!(&lock.0, Held::Yes(Some(h)) if h.recovering);
     let mut failed = conn
         .prepare(&format!(
-            "SELECT what, at, detail FROM watcher_failed AS f WHERE at >= ?1
+            "SELECT what, at, detail FROM watcher_failed AS f WHERE NOT ?3 AND at >= ?1
              AND NOT (what = ?2 AND EXISTS (SELECT 1 FROM ({}) c WHERE c.at > f.at))
              ORDER BY what",
             crate::store::FULL_CHECKS
         ))?
-        .query_map(params![since, FULL_CHECK], |r| {
+        .query_map(params![since, FULL_CHECK, recovering], |r| {
             Ok(Failure {
                 what: r.get(0)?,
                 at: r.get(1)?,
@@ -587,7 +605,7 @@ pub fn failures(conn: &Connection, lock: &Lock) -> rusqlite::Result<Vec<Failure>
             READ,
             *at,
             format!(
-                "the watcher has waited for the run lock since {}, longer than a full check may take ({} minutes), so no reading has taken place since",
+                "the watcher has waited for the run lock since {}, at least {} minutes, so no reading has taken place since",
                 crate::figures::utc(*at),
                 CHECK_LIMIT.as_secs() / 60
             ),
@@ -789,6 +807,9 @@ mod tests {
             assert_eq!(Lock::read(&dir).responsive(), starting, "{text:?}");
             assert!(!watching_live(&dir), "{text:?}");
         }
+        // A partial rewrite may leave the old readiness line after the new header.
+        put_lock(&lock, "1800000000\nheartbeat\nrecovering\nready");
+        assert!(!watching_live(&dir));
         put_lock(&lock, "1800000000\nheartbeat\nready");
         assert!(watching_live(&dir));
     }
@@ -853,8 +874,33 @@ mod tests {
             },
             LockState::Waiting { at: 18 },
         ] {
-            let read = read_lock(&lock_text(17, None, Path::new("/"), &state)).unwrap();
+            let read = read_lock(&lock_text(17, None, Path::new("/"), &state, false)).unwrap();
             assert_eq!((read.since, read.state), (17, state));
+        }
+    }
+
+    #[test]
+    fn a_wait_for_a_running_check_withdraws_live_coverage_without_asking_to_restart_it() {
+        use crate::headline::{headed, reason, recovery, tests::calm};
+        let (dir, lock, conn) = watcher_of("watch-wait-advice");
+        put_lock(&lock, "17\nheartbeat\nwaiting 18");
+        let seen = Lock::read(&dir);
+        let mut status = calm();
+        status.watching = watcher(&seen, Some(&conn)).unwrap();
+        status.this_mac.as_mut().unwrap().live = seen.live(&failures(&conn, &seen).unwrap());
+        for running in [true, false] {
+            status.running = running;
+            let msg = headed(status.clone());
+            assert!(!msg.this_mac.unwrap().live);
+            let failure = msg
+                .conditions
+                .iter()
+                .find(|c| c.reason == reason::WATCHER_FAILED)
+                .unwrap();
+            assert_eq!(
+                failure.recovery.as_deref(),
+                (!running).then_some(recovery::TURN_ON)
+            );
         }
     }
 

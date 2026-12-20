@@ -249,6 +249,7 @@ fn gather_lockfiles(
     let mut walks = BTreeMap::new();
     let mut entries = 0usize;
     for (rel, path) in candidates {
+        crate::progress::mark(crate::progress::Place::Entry);
         #[cfg(debug_assertions)]
         if let Some(gate) = &args.test_gate {
             gate.note_gather(lockfiles::READER);

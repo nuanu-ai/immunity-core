@@ -39,7 +39,7 @@ Each request runs `/usr/bin/curl`, sending the source's last ETag when one is st
 - The size cap applies after decompression. npm's archive is about 220 MB, 93% of it malicious package reports.
 - Feeds are fetched under their own lock before the store is locked for the check, so downloads block neither watchers nor `immunity status`. A second check stops at that lock and writes nothing.
 - Time limits apply per request. A hung curl is stopped 15 s past `--max-time`, and stderr is capped at 64 KiB.
-- [Background checks](core-service.md) have a 30-minute total limit: the four request limits total 1,500 s, and waiting up to 60 s for a watcher leaves 240 s for readers.
+- The four request limits total 1,500 s. A [background check](core-service.md) can keep reading after the downloads for as long as it makes progress.
 - For tests and offline use, `--threats-input <file>`, `--osv-crates-input <file>`, `--osv-npm-input <file>` and `--osv-pypi-input <file>` read saved copies, and `--curl <path>` runs another curl.
 
 An ecosystem is matched when the build has both a feed and a lockfile reader for it; every feed's ecosystem meets this condition. Only matched ecosystems have places, answers and counts, and appear in `immunity status`, the run's line and `immunity view`. An unmatched feed is still downloaded, read, counted and listed with `matched: false` in `vulnerability_data.feeds` and `vulnerability_data.matched: false` (`true` only when every feed is matched); stale data for it is not a status item, and a failed download appears on the downloads line.

@@ -392,6 +392,7 @@ pub fn walk(checkout: &Path) -> Walk {
             (Vec::new(), Vec::new(), Vec::new(), None);
         let (mut environment, mut whole) = (false, not_own);
         for entry in entries {
+            crate::progress::mark(crate::progress::Place::Entry);
             let (entry, file_type) = match entry.and_then(|e| e.file_type().map(|t| (e, t))) {
                 Ok(found) => found,
                 Err(e) => {

@@ -276,6 +276,14 @@ pub(crate) fn conditions(s: &Status) -> Vec<Condition> {
         });
     }
 
+    // Restarting the watcher would also stop its check.
+    if s.running && s.watching.is_some() {
+        for c in &mut out {
+            if c.recovery.as_deref() == Some(recovery::TURN_ON) {
+                c.recovery = None;
+            }
+        }
+    }
     out
 }
 

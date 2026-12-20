@@ -54,7 +54,7 @@ While running, the login job:
 
 - Starts watching at login and schedules a full check at startup, every hour, once for an overdue check after sleep, and brought forward after a loss of events while the collector runs (at most once in 15 minutes).
 - Runs at most one full check per store at a time. A check blocked by another full check, or by a reading or command holding the store past a 1-minute wait, retries within 5 minutes.
-- Caps each background full check at 30 minutes of awake time, so sleep does not interrupt it.
+- Stops a background full check after 30 awake minutes without progress. A check can take longer while it advances. After 30 awake minutes waiting for the run lock, the watcher reports the delay and stops claiming live coverage. Status withholds restart advice while a check is running.
 - Reports a failed full check as `full_check` in `watching.failed` of `immunity status`, with how it ended and any `Failure`'s `code` and `detail_text`. A check that committed but could not read its answer back (`answer_unreadable`) finished and is not a failure.
 - Exits if it makes no progress for 3 minutes so launchd restarts it. `immunity status` drops live coverage when the last heartbeat is too old.
 - Checks its binary path by device and inode on every heartbeat. When an update replaces the file, the watcher exits between readings, logs the reason to stderr and its lock file, and launchd restarts it on the new file. For up to 2 minutes until the new watcher holds the store, `immunity status` reports `watcher_restarting_since_at`.

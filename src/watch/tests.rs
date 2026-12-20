@@ -1,5 +1,6 @@
 pub(super) mod start;
 
+use super::Mark::Report;
 use super::*;
 use crate::checkouts;
 use crate::fsevents::Batch;
@@ -89,14 +90,14 @@ fn a_watcher_is_seen_live_only_when_ready_with_nothing_failed_and_unknown_is_non
     let store_id = store::id(&conn).unwrap();
     drop(conn);
     assert_eq!(seen(&store_path), Some(Seen::Live));
-    assert!(mark(&store_path, &store_id, EVENTS, Some("invented"), 0).unwrap());
+    assert!(mark(&store_path, &store_id, Report(EVENTS, Some("invented")), 0).unwrap());
     assert_eq!(seen(&store_path), Some(Seen::Live));
-    assert!(mark(&store_path, &store_id, READ, Some("invented"), 0).unwrap());
+    assert!(mark(&store_path, &store_id, Report(READ, Some("invented")), 0).unwrap());
     assert_eq!(
         seen(&store_path),
         Some(Seen::Failing(vec![EVENTS.into(), READ.into()]))
     );
-    assert!(mark(&store_path, &store_id, READ, None, 0).unwrap());
+    assert!(mark(&store_path, &store_id, Report(READ, None), 0).unwrap());
     put_lock(
         &lock,
         &format!("{since}\nheartbeat\nunrecorded {since}\ninvented"),
@@ -164,7 +165,7 @@ fn a_lock_file_without_a_root_is_read_as_slash_and_a_custom_root_is_kept() {
             "{text:?}"
         );
         assert_eq!(
-            lock_text(17, evaluator, Path::new("/"), &LockState::Ready),
+            lock_text(17, evaluator, Path::new("/"), &LockState::Ready, false),
             text
         );
         put_lock(&lock, text);
@@ -337,12 +338,11 @@ fn after_check(tag: &str, error: crate::contract::v1::Error) -> Vec<(String, Str
         .args(["-c", "printf '%s\\n' \"$1\"; exit 1", "check"])
         .arg(serde_json::to_string(&failure).unwrap());
     w.checks = Some(crate::background::Checks::new(check));
-    // The failure said at once, before what the check printed is read.
-    let ended = Err("the full check ended with exit status: 1".to_string());
+    // Wait for the result of reading the answer, even if the exit was observed first.
     let end = Instant::now() + Duration::from_secs(10);
     loop {
         assert!(w.progress());
-        let read = w.check_result.as_ref().is_some_and(|r| *r != ended);
+        let read = w.check_result.is_some() && !w.checks.as_ref().unwrap().awaiting_output();
         w.mark_pending();
         if read {
             break;
@@ -356,12 +356,13 @@ fn after_check(tag: &str, error: crate::contract::v1::Error) -> Vec<(String, Str
     let told = store::read(&args.store, |c| {
         Ok(watcher(&Lock::read(&store::home(&args.store)), Some(c))?.unwrap())
     });
+    println!("{}", json!({"completed": tag}));
     let failed = told.unwrap().failed.into_iter();
     failed.map(|f| (f.what, f.detail_text)).collect()
 }
 
 #[test]
-fn a_watcher_waiting_for_the_run_lock_longer_than_a_check_may_take_is_not_live_until_it_has_it() {
+fn a_watcher_waiting_for_the_run_lock_past_the_limit_is_not_live_until_it_has_it() {
     // A check that does not end holds the run lock, and no reading takes place. A wait as
     // long as an ordinary check is no fault, and a wait past `watcher::CHECK_LIMIT` is.
     let (dir, lock) = held("watch-waits-for-the-run-lock");
@@ -1629,13 +1630,20 @@ fn a_failed_full_check_is_no_longer_said_once_a_check_has_finished_after_it_and_
         mark(
             &store_path,
             &store_id,
-            FULL_CHECK,
-            Some("exit status: 1"),
+            Report(FULL_CHECK, Some("exit status: 1")),
             since
         )
         .unwrap()
     );
-    assert!(mark(&store_path, &store_id, EVENTS, Some("invented"), since).unwrap());
+    assert!(
+        mark(
+            &store_path,
+            &store_id,
+            Report(EVENTS, Some("invented")),
+            since
+        )
+        .unwrap()
+    );
     let at: i64 = store::open_read_only(&store_path)
         .unwrap()
         .query_row(
@@ -1704,7 +1712,15 @@ fn a_failure_recorded_while_the_clock_is_behind_the_watcher_s_start_is_still_rea
     drop(conn);
     let since = crate::figures::now_secs() + 600;
     put_lock(&lock, &format!("{since}\nheartbeat\nready"));
-    assert!(mark(&store_path, &store_id, PLACES, Some("invented"), since).unwrap());
+    assert!(
+        mark(
+            &store_path,
+            &store_id,
+            Report(PLACES, Some("invented")),
+            since
+        )
+        .unwrap()
+    );
     let conn = store::open_read_only(&store_path).unwrap();
     let failed: Vec<_> = failures(&conn, &Lock::read(&dir))
         .unwrap()
@@ -1738,8 +1754,7 @@ fn the_status_names_three_unwatched_places_as_their_problem_lines_do_and_counts_
             mark(
                 &store_path,
                 &store_id,
-                PLACES,
-                unwatched(left).as_deref(),
+                Report(PLACES, unwatched(left).as_deref()),
                 0
             )
             .unwrap()
@@ -1857,7 +1872,7 @@ fn the_status_names_three_unwatched_places_as_their_problem_lines_do_and_counts_
     );
     // A detail that is not what this build keeps is a source's text, cut whole.
     let odd = format!("not kept by this build ?t={token}");
-    assert!(mark(&store_path, &store_id, PLACES, Some(&odd), 0).unwrap());
+    assert!(mark(&store_path, &store_id, Report(PLACES, Some(&odd)), 0).unwrap());
     let shown = store::read(&store_path, |c| {
         Ok(watcher(&Lock::read(&store::home(&store_path)), Some(c))?.unwrap())
     })
@@ -1899,7 +1914,7 @@ fn watcher_writes_do_nothing_inside_their_transaction_when_the_store_id_changed(
     let new_id = store::id(&new_conn).unwrap();
     assert_ne!(new_id, old_id);
     drop(new_conn);
-    assert!(mark(&args.store, &new_id, READ, Some("existing"), 0).unwrap());
+    assert!(mark(&args.store, &new_id, Report(READ, Some("existing")), 0).unwrap());
 
     // Pending full-check and unwatched-places marks write nothing into the new store and
     // signal the watcher to leave.
@@ -1919,7 +1934,8 @@ fn watcher_writes_do_nothing_inside_their_transaction_when_the_store_id_changed(
     assert_eq!(rows(), [READ]);
 
     // Clearing a failure against the old store id does not delete the new store's row.
-    assert!(!mark(&args.store, &old_id, READ, None, 0).unwrap());
+    assert!(!mark(&args.store, &old_id, Report(READ, None), 0).unwrap());
+    assert!(!mark(&args.store, &old_id, Mark::Restart, 0).unwrap());
     assert_eq!(rows(), [READ]);
     w.left = false;
     w.standing.insert(READ);
