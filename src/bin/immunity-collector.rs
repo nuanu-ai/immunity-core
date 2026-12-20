@@ -547,8 +547,15 @@ fn heartbeat(log: PathBuf) {
             continue;
         }
         drop(state);
-        // Give the heartbeat its own group so eslogger sees its start.
-        if let Err(e) = Command::new("/usr/bin/true").process_group(0).status() {
+        // eslogger leaves out an exec whose acting process is in its own group, which is this
+        // daemon's. A child spawned into a new group is still dropped: the new group is on the
+        // exec's target alone. So `env` is spawned into a new group, its own exec is dropped,
+        // and its exec of `true` is recorded (tried on macOS 26.6.2, three times of three).
+        let beat = Command::new("/usr/bin/env")
+            .arg("/usr/bin/true")
+            .process_group(0)
+            .status();
+        if let Err(e) = beat {
             report(&log, e);
         }
     }
