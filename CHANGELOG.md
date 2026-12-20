@@ -8,7 +8,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## 0.4.9 (2026-12-20)
 
-`main` at `bedd2cb`. Contract 1.68.0, store format 14.
+`main` at `bedd2cb`. Contract 1.68.0, store format 15.
 
 ### Added
 
@@ -24,6 +24,7 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ### Fixed
 
+- `immunity run` finishes faster when many watched files or whole checkouts have disappeared since the last check. The first command that opens the store after the update brings it to format 15 once, which makes it 6 to 7% larger.
 - A watcher whose reading of events waited for a long full check to end no longer says `events_stalled` for a moment once the check is over.
 - `immunity status` withdraws file rules as soon as their event kinds can no longer be confirmed. A failed inspection of the collector leaves the Mac watched in part. A change in collection no longer hides earlier losses. An empty log no longer counts as a new event.
 - A scheduled check can run for more than 30 minutes while it makes progress. A watcher leaves out failures from a previous watcher even when both started in the same second. A check that committed but could not read its answer back no longer emits `full_check_failed`.

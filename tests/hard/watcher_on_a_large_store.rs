@@ -209,7 +209,7 @@ fn held_checkouts(store: &Path) -> i64 {
         .unwrap()
 }
 
-fn live_facts(store: &Path) -> i64 {
+pub(crate) fn live_facts(store: &Path) -> i64 {
     Connection::open(store)
         .unwrap()
         .query_row(
