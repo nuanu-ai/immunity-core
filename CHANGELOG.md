@@ -6,6 +6,10 @@ Immunity Core is numbered with the release of Immunity it ships in, from 0.4.5 o
 
 ## Unreleased
 
+### Fixed
+
+- `immunity view` writes its page of machines beyond this Mac faster on a store that knows many machines: what is inside the machines, how many things each part holds and what each thing is tied to are read once for the whole view, where they were read again for every server and every machine set aside. The pages say the same.
+
 ## 0.4.9 (2026-12-19)
 
 `main` at `662c99b`. Contract 1.66.0, store format 14.
