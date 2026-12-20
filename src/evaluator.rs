@@ -551,6 +551,10 @@ fn try_write(
     match connect(store) {
         Ok(mut conn) => match conn.transaction() {
             Ok(tx) => {
+                // The wait is over and that is progress: without the mark, a write that waited
+                // behind a full check for longer than three conclusions would read as stalled
+                // from here until its turn ends.
+                shared.advance();
                 shared.waiting.store(0, Ordering::SeqCst);
                 shared.held.store(0, Ordering::SeqCst);
                 match store::id(&tx) {
@@ -1191,32 +1195,66 @@ mod tests {
         drop(dir);
     }
 
+    fn ago(d: Duration) -> Instant {
+        Instant::now().checked_sub(d).unwrap()
+    }
+
+    /// An evaluator with no thread, started at `started`, that advanced `advanced` after that
+    /// and has waited for the run lock since `waiting` after it, if it waits.
+    fn of(started: Instant, advanced: Duration, waiting: Option<Duration>) -> Evaluator {
+        let shared = Arc::new(Shared {
+            stop: AtomicBool::new(false),
+            stopping: Mutex::new(false),
+            wake: Condvar::new(),
+            store_replaced: AtomicBool::new(false),
+            advanced: AtomicU64::new(advanced.as_millis() as u64 + 1),
+            waiting: AtomicU64::new(waiting.map_or(0, |w| w.as_millis() as u64 + 1)),
+            held: AtomicU64::new(0),
+            started,
+            attempts: AtomicU64::new(0),
+            turns: AtomicU64::new(0),
+            for_a_match: AtomicU64::new(0),
+            stop_on_hold_back: AtomicBool::new(false),
+        });
+        Evaluator {
+            handle: None,
+            shared,
+            id: 1,
+        }
+    }
+
+    #[test]
+    fn a_write_that_got_the_run_lock_after_a_long_wait_is_not_stalled() {
+        // Behind a full check the evaluator waits for longer than three conclusions. Once it
+        // holds the lock it has moved: the watcher, which asks every second, must not say
+        // `events_stalled` while that write is under way.
+        let (dir, root, store) = scene("evaluator-lock-got");
+        let every = Duration::from_secs(10);
+        // It last advanced 100 seconds ago and has waited for the lock since.
+        let e = of(
+            ago(Duration::from_secs(4000)),
+            Duration::from_secs(3900),
+            Some(Duration::from_secs(3900)),
+        );
+        let mut reader = open(&store, &root).unwrap();
+        let attempt = try_write(
+            &store,
+            &store_id_of(&store),
+            &mut reader,
+            crate::figures::now_secs(),
+            "events-1",
+            false,
+            &e.shared,
+        );
+        assert!(matches!(attempt, Attempt::Done(_)));
+        assert!(!e.stalled(every));
+        drop(dir);
+    }
+
     #[test]
     fn an_evaluator_that_has_not_advanced_for_three_conclusions_or_waited_past_a_check_is_stalled()
     {
         let every = Duration::from_secs(10);
-        let ago = |d: Duration| Instant::now().checked_sub(d).unwrap();
-        let of = |started: Instant, advanced: Duration, waiting: Option<Duration>| {
-            let shared = Arc::new(Shared {
-                stop: AtomicBool::new(false),
-                stopping: Mutex::new(false),
-                wake: Condvar::new(),
-                store_replaced: AtomicBool::new(false),
-                advanced: AtomicU64::new(advanced.as_millis() as u64 + 1),
-                waiting: AtomicU64::new(waiting.map_or(0, |w| w.as_millis() as u64 + 1)),
-                held: AtomicU64::new(0),
-                started,
-                attempts: AtomicU64::new(0),
-                turns: AtomicU64::new(0),
-                for_a_match: AtomicU64::new(0),
-                stop_on_hold_back: AtomicBool::new(false),
-            });
-            Evaluator {
-                handle: None,
-                shared,
-                id: 1,
-            }
-        };
         let start = ago(Duration::from_secs(4000));
         // It advanced 29 seconds ago, then 31.
         assert!(!of(start, Duration::from_secs(3971), None).stalled(every));
