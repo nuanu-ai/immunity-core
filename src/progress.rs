@@ -36,10 +36,12 @@ pub enum Place {
     Held,
     Process,
     Wait,
+    Row,
+    Commit,
 }
 
 impl Place {
-    const ALL: [Place; 12] = [
+    const ALL: [Place; 14] = [
         Place::Start,
         Place::Turn,
         Place::Step,
@@ -52,6 +54,8 @@ impl Place {
         Place::Held,
         Place::Process,
         Place::Wait,
+        Place::Row,
+        Place::Commit,
     ];
 
     pub fn words(self) -> &'static str {
@@ -68,6 +72,8 @@ impl Place {
             Place::Held => "a fact the store holds",
             Place::Process => "a process sampled",
             Place::Wait => "a wait for the store's lock",
+            Place::Row => "a row of a reading, as it is written",
+            Place::Commit => "the commit, which waits for the disk",
         }
     }
 }
