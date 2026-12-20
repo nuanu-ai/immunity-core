@@ -41,7 +41,7 @@ tab=$(printf '\t')
 #   1  not running (`launchctl print` answered 113, no such service, or succeeded with another
 #      `state = <words>`)
 #   2  not known (`launchctl print` failed otherwise, or succeeded with no valid
-#      `state = <words>` line)
+#      `state = <words>` line of the job's own, or with two)
 job_state() {
     out=$(/bin/launchctl print "system/$1" 2>/dev/null)
     case $? in
@@ -51,10 +51,16 @@ job_state() {
     esac
     seen=0
     val=
+    depth=0
     while IFS= read -r line; do
         line=${line#"${line%%[!" $tab"]*}"}
         case $line in
+        *' = {') depth=$((depth + 1)) ;;
+        '}') depth=$((depth - 1)) ;;
         'state = '*)
+            # The job's own state is the line of the first level. A block inside has a state of
+            # its own: macOS 26 prints `state = active` in the job's two coalitions.
+            [ "$depth" -eq 1 ] || continue
             if [ "$seen" -ne 0 ]; then
                 return 2
             fi
