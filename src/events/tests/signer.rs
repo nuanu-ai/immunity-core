@@ -264,4 +264,9 @@ fn a_replay_counts_a_file_event_a_rule_could_not_judge_apart_from_the_program_st
         file_events: 1,
     };
     assert_eq!(counted, [one_file_event]);
+    let both = NotJudged {
+        starts: 2,
+        file_events: 1,
+    };
+    assert_eq!(both.rows(), 3);
 }

@@ -1303,3 +1303,10 @@ pub struct NotJudged {
     pub starts: u64,
     pub file_events: u64,
 }
+
+impl NotJudged {
+    /// Every event of the count, a start or a file event.
+    pub fn rows(&self) -> u64 {
+        self.starts + self.file_events
+    }
+}
