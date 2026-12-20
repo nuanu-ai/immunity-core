@@ -1,0 +1,7 @@
+macOS 26.6.2 (25G83), a disposable guest, 20 December 2026
+The guest's account, its identifier and its network addresses are replaced by invented ones; nothing else is changed.
+
+tm-home.out    tmutil isexcluded ~/tm-probe | od -c | head
+tm-tmp.out    tmutil isexcluded /tmp | od -c | head
+
+The files hold the stdout of tmutil recovered from the character dumps.
