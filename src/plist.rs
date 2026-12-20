@@ -354,11 +354,8 @@ fn texts_of<'k>(list: CFTypeRef, keys: &[&'k str], total: &mut usize) -> Vec<(&'
                 None => Text::Other,
             },
         };
+        // A value cut short by what was left of the whole leaves nothing of it.
         *total = total.saturating_sub(before - budget);
-        // Cut short by what was left of the whole, not by its own bound: nothing is left.
-        if text == Text::Untold && budget == 0 && before < BYTES {
-            *total = 0;
-        }
         out.push((*key, text));
     }
     out

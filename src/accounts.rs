@@ -291,7 +291,6 @@ fn record(
 /// Every value of an attribute, as `dscl -plist` gives one: an array of strings.
 fn all(text: &Text) -> Option<Vec<String>> {
     match text {
-        Text::One(s) => Some(vec![s.clone()]),
         Text::List(items) => items.iter().cloned().collect(),
         _ => None,
     }
@@ -519,7 +518,7 @@ impl Seen {
 }
 
 /// A journal entry of this reader: entry, subject, predicate, old value, new value.
-type Entry = (String, String, String, Option<String>, Option<String>);
+type Entry = (String, String, String, Option<String>);
 
 /// What the rules read of a run of this reader on `machine`, from its journal entries by
 /// direction: an account added whose name does not begin with `_`, an account hidden, an account
@@ -533,31 +532,25 @@ pub fn observed(conn: &Connection, run_id: &str, machine: &str) -> rusqlite::Res
     }
     let entries: Vec<Entry> = conn
         .prepare(
-            "SELECT entry, subject, predicate, old_value, new_value FROM journal
+            "SELECT entry, subject, predicate, new_value FROM journal
              WHERE run_id = ?1 AND reader = ?2 AND scope = ?3
                AND entry IN ('added', 'changed', 'removed')
              ORDER BY seq",
         )?
         .query_map(params![run_id, READER, machine], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let prefix = format!("account:{machine}/");
-    let added: HashSet<&str> = (entries.iter())
-        .filter(|(e, _, p, _, _)| e == "added" && p == ON)
-        .map(|(_, s, ..)| s.as_str())
-        .collect();
     let added_hidden: HashSet<&str> = (entries.iter())
-        .filter(|(e, _, p, _, n)| e == "added" && p == HIDDEN && n.as_deref() == Some("yes"))
+        .filter(|(e, _, p, n)| e == "added" && p == HIDDEN && n.as_deref() == Some("yes"))
         .map(|(_, s, ..)| s.as_str())
         .collect();
     let guest = subject(machine, GUEST_NAME);
-    let guest_on = entries.iter().any(|(e, s, p, _, n)| {
-        e != "removed" && *s == guest && p == GUEST && n.as_deref() == Some("on")
-    });
+    let guest_on = (entries.iter()).any(|(_, _, p, n)| p == GUEST && n.as_deref() == Some("on"));
     let mut out: Vec<Observed> = Vec::new();
     let mut told = HashSet::new();
-    for (entry, subject, predicate, old, new) in &entries {
+    for (entry, subject, predicate, new) in &entries {
         let new = new.as_deref();
         let service = subject
             .strip_prefix(&prefix)
@@ -572,14 +565,9 @@ pub fn observed(conn: &Connection, run_id: &str, machine: &str) -> rusqlite::Res
             {
                 ("new", NEW)
             }
-            ("added", HIDDEN)
-                if new == Some("yes") && !(service && added.contains(subject.as_str())) =>
-            {
-                ("new", HIDDEN_NOW)
-            }
-            ("changed", HIDDEN) if new == Some("yes") && old.as_deref() != Some("yes") => {
-                ("changed", HIDDEN_NOW)
-            }
+            // Whether it is hidden is written with the account, so one added is a new account.
+            ("added", HIDDEN) if new == Some("yes") && !service => ("new", HIDDEN_NOW),
+            ("changed", HIDDEN) if new == Some("yes") => ("changed", HIDDEN_NOW),
             // One account or entry added by any of the lists is one entry: being added to a
             // second list later is a change of how it is listed, not a new administrator.
             ("added", ADMINISTRATOR) => ("new", ADMINISTRATOR_NEW),
@@ -710,6 +698,28 @@ mod tests {
             panic!("not read")
         };
         assert!(!seen.guest);
+        // Settings that cannot be looked at are a reading that failed with the system's reason,
+        // never the guest off.
+        let closed = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(&prefs, closed).unwrap();
+        let found = read(&dscl, &dir.0);
+        std::fs::set_permissions(&prefs, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let Found::Failed(_, errno) = found else {
+            panic!("read")
+        };
+        assert_eq!(errno, Some(libc::EACCES));
+    }
+
+    #[test]
+    fn one_record_listed_twice_is_one_account() {
+        let [_, admin, root] = answers();
+        let person = dict(&[("RecordName", &["example-person"]), ("UniqueID", &["501"])]);
+        let twice = users(&[person.clone(), person]);
+        let Found::Read(seen) = read_answers(&[twice, admin, root]) else {
+            panic!("not read")
+        };
+        let names: Vec<&str> = seen.accounts.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["example-person", "root"]);
     }
 
     /// `dscl` names `IsHidden` with the native prefix on a local account; an attribute is read

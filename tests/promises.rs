@@ -13312,6 +13312,42 @@ fn the_guest_turned_on_is_one_finding_with_the_account_macos_adds_for_it() {
 }
 
 #[test]
+fn an_account_named_guest_while_the_guest_is_off_is_a_new_account() {
+    let w = Watch::new("accounts-guest-named");
+    accounts(&w, &PEOPLE, &ADMINS, &ROOT_CLOSED);
+    login_window(&w.sys, "<key>GuestEnabled</key><false/>");
+    w.run();
+    let guest = ("Guest", "201", false);
+    accounts(&w, &[PEOPLE[0], PEOPLE[1], guest], &ADMINS, &ROOT_CLOSED);
+    w.run();
+    assert_eq!(open_of(&w, "accounts.new").len(), 1);
+    assert!(open_of(&w, "accounts.guest").is_empty());
+}
+
+#[test]
+fn a_new_account_that_is_hidden_is_one_finding_and_one_shown_again_raises_nothing() {
+    let w = Watch::new("accounts-hidden-new");
+    let kept: Account = ("example-kept", "511", true);
+    accounts(&w, &[PEOPLE[0], PEOPLE[1], kept], &ADMINS, &ROOT_CLOSED);
+    w.run();
+    // An account the first reading found hidden is shown again: nothing to tell.
+    let shown: Account = ("example-kept", "511", false);
+    accounts(&w, &[PEOPLE[0], PEOPLE[1], shown], &ADMINS, &ROOT_CLOSED);
+    w.run();
+    assert!(open_findings(&w.store(), &[]).is_empty());
+    let hidden: Account = ("example-hidden", "512", true);
+    accounts(
+        &w,
+        &[PEOPLE[0], PEOPLE[1], shown, hidden],
+        &ADMINS,
+        &ROOT_CLOSED,
+    );
+    w.run();
+    assert!(open_of(&w, "accounts.new").is_empty());
+    assert_eq!(open_of(&w, "accounts.hidden").len(), 1);
+}
+
+#[test]
 fn an_account_gone_an_administrator_removed_and_the_guest_turned_off_are_journaled_and_raise_nothing()
  {
     let w = Watch::new("accounts-gone");
