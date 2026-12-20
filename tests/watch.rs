@@ -4259,7 +4259,10 @@ fn after_new_program_starts_a_page_asked_for_writes_again_the_summary_and_the_ru
     mac.run();
     let page = |name: &str| mac.root.join("store").join(name);
     let made = page("view/made.json");
-    let w = mac.watch_with(&["--events-every", "1"]).started();
+    // A match is written at once whatever the pace. With conclusions and samples an hour apart
+    // nothing else of the watcher's falls between two askings for the pages, on a slow Mac too.
+    let quiet = ["--events-every", "3600", "--sample-every", "3600"];
+    let w = mac.watch_with(&quiet).started();
     mac.view_if_stale();
     std::fs::write(page("view/coverage.html"), "as it was").unwrap();
     mac.exec(1);

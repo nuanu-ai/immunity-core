@@ -183,6 +183,39 @@ fn a_wait_for_the_run_lock_marks_progress_as_it_waits() {
     assert_eq!(marks.place(), crate::progress::Place::Wait);
 }
 
+/// A reading of a place with many thousands of things writes a row for each in statements too
+/// short for the store's handler to count. Each row is a mark, so a watcher writing them on a
+/// slow disk is never taken for one that stalled.
+#[test]
+fn a_row_of_a_reading_marks_progress_as_it_is_written() {
+    let (dir, _lock) = held("watch-marks-row");
+    let args = args_in(&dir);
+    let marks = crate::progress::Handle::new();
+    crate::progress::set(&marks);
+    let mut conn = store::open(&args.store).unwrap();
+    let tx = conn.transaction().unwrap();
+    store::put_entity(&tx, "machine:mac").unwrap();
+    let reading = store::Reading {
+        reader: "watched-places",
+        scope: "machine:mac",
+        kind: "launch agents and daemons",
+        run_id: "1900000000-000000000",
+        at: 1_900_000_000,
+        observed_at: 1_900_000_000,
+    };
+    let row = store::Statement {
+        subject: "file:/Users/example/Library/LaunchAgents/org.example.job.plist".to_string(),
+        predicate: "located_on",
+        object: "machine:mac".to_string(),
+        source_ref: String::new(),
+    };
+    let before = marks.count();
+    store::put_draft(&tx, &reading, "observed", &row).unwrap();
+    crate::progress::clear(&marks);
+    assert_eq!(marks.count(), before + 1);
+    assert_eq!(marks.place(), crate::progress::Place::Row);
+}
+
 #[test]
 fn only_a_failed_full_check_emits_a_problem() {
     for (case, tag, expected) in [

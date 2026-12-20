@@ -61,6 +61,8 @@ pub struct Judged {
     pub meta: &'static Meta,
     pub parent: Option<RecordedParent>,
     pub responsible: Option<Arc<str>>,
+    /// Whether the line is a program start, and not a file event.
+    pub start: bool,
     /// Why the rule could not judge the line (`unknown::Why`): kept beside the matches, and
     /// never counted or raised as one; `None` for a match.
     pub not_judged: Option<crate::sigma::unknown::Why>,
@@ -140,14 +142,11 @@ impl Matched {
             Subject::Start(s) => (
                 s.parent_seen.as_deref().map(RecordedParent::from),
                 s.responsible_program.clone(),
-                Some(crate::sigma::unknown::of(s).sure),
+                crate::sigma::unknown::of(s).sure,
             ),
-            Subject::File(_) => (None, None, None),
+            Subject::File(f) => (None, None, crate::sigma::unknown::of_file(f).sure),
         };
-        let why = |reads| match sure {
-            Some(sure) => crate::sigma::unknown::why(reads, sure),
-            None => crate::sigma::unknown::Why::ParentNotKnown,
-        };
+        let why = |reads| crate::sigma::unknown::why(reads, sure);
         let single = (judged.matched.iter().map(|m| (m.meta, None, Vec::new()))).chain(
             judged.not_judged.iter().map(|m| {
                 let reads = rules
@@ -187,6 +186,7 @@ impl Matched {
                 meta,
                 parent: parent.clone(),
                 responsible: responsible.clone(),
+                start: matches!(subject, Subject::Start(_)),
                 not_judged,
                 steps,
             };
@@ -762,8 +762,8 @@ pub struct Recorded {
     pub finding: Option<String>,
     pub parent: Option<crate::parents::Parent>,
     pub responsible: Option<Arc<str>>,
-    /// Why the rule could not judge the line (`PARENT_NOT_KNOWN` or
-    /// `EFFECTIVE_PARENT_NOT_KNOWN`); `None` for a match.
+    /// Why the rule could not judge the line (`PARENT_NOT_KNOWN`, `EFFECTIVE_PARENT_NOT_KNOWN` or
+    /// `SIGNER_NOT_KNOWN`); `None` for a match.
     pub not_judged: Option<String>,
 }
 
@@ -793,6 +793,10 @@ pub const PARENT_NOT_KNOWN: &str = "parent_not_known";
 /// Why a rule could not judge a program start: it reads Elastic's effective parent, and macOS's
 /// responsible process standing in for it did not settle the rule (`crate::sigma::unknown`).
 pub const EFFECTIVE_PARENT_NOT_KNOWN: &str = "effective_parent_not_known";
+/// Why a rule could not judge a program start or a file event: it reads whether the process is
+/// signed or trusted, which its signer does not settle, and what it reads of the rest does not
+/// settle it either (`crate::sigma::unknown`).
+pub const SIGNER_NOT_KNOWN: &str = "signer_not_known";
 
 const RECORDED: &str = "SELECT r.seq, f.name, f.id, r.offset, f.inode, r.line, r.rule, r.finding,
          r.parent_found, r.parent_program, r.parent_cause, r.parent_file, r.parent_inode,
