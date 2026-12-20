@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>dsAttrTypeStandard:GroupMembers</key>
+	<array>
+		<string>FFFFEEEE-DDDD-CCCC-BBBB-AAAA00000000</string>
+		<string>FFFFEEEE-DDDD-CCCC-BBBB-AAAA000000F8</string>
+		<string>11111111-2222-3333-4444-555555555555</string>
+	</array>
+	<key>dsAttrTypeStandard:GroupMembership</key>
+	<array>
+		<string>root</string>
+		<string>_mbsetupuser</string>
+		<string>example</string>
+	</array>
+</dict>
+</plist>

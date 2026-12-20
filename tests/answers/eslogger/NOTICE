@@ -1,0 +1,11 @@
+macOS 26.6.2 (25G83), a disposable guest, 20 December 2026
+The guest's account, its identifier and its network addresses are replaced by invented ones; nothing else is changed.
+
+es-root.out    sudo eslogger --list-events
+exec.jsonl    sudo eslogger exec create rename deleteextattr > events.jsonl
+create.jsonl    sudo eslogger exec create rename deleteextattr > events.jsonl
+rename.jsonl    sudo eslogger exec create rename deleteextattr > events.jsonl
+deleteextattr.jsonl    sudo eslogger exec create rename deleteextattr > events.jsonl
+
+The listing ends at xpc_connect. The following echo "exit $?" was a separate command.
+Each JSONL file holds the line for its event selected from events.jsonl.

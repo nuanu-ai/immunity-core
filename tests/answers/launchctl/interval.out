@@ -1,0 +1,53 @@
+system/invented.stand.interval = {
+	active count = 0
+	path = /Library/LaunchDaemons/invented.stand.interval.plist
+	type = LaunchDaemon
+	state = not running
+
+	program = /usr/bin/true
+	arguments = {
+		/usr/bin/true
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => invented.stand.interval
+	}
+
+	domain = system
+	minimum runtime = 10
+	exit timeout = 5
+	runs = 1
+	last exit code = 0
+
+	resource coalition = {
+		ID = 912
+		type = resource
+		state = active
+		active count = 1
+		name = invented.stand.interval
+	}
+
+	jetsam coalition = {
+		ID = 913
+		type = jetsam
+		state = active
+		active count = 1
+		name = invented.stand.interval
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+	run interval = 60 seconds
+
+	properties = inferred program | system service | tle system
+}
