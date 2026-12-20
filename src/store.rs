@@ -462,7 +462,7 @@ INSERT OR IGNORE INTO unread_how (name) VALUES ('looked_for'), ('only_given');
 /// When a watched file goes away, its scope alone finds its facts and readings. A checkout
 /// going away also retracts the live facts of each thing inside it.
 const INDEXES: &str = "
-CREATE INDEX assertion_scope ON assertion (scope, layer);
+CREATE INDEX assertion_live_scope ON assertion (scope) WHERE layer = 'live';
 CREATE INDEX coverage_scope ON coverage (scope);
 CREATE INDEX coverage_reading ON coverage (reader, scope, kind);
 CREATE INDEX coverage_latest_of_kind ON coverage (reader, kind);
@@ -486,11 +486,9 @@ CREATE INDEX finding_basis_finding ON finding_basis (finding);
 /// (`run_started`, `run_finished`, `run_narrowed`, `advisories_read`, `migrated`) without
 /// scanning every `matched` row in the journal; bulk passes over `added` and `changed` rows use
 /// unary `+entry` where primary-key order is faster.
-/// A finding takes its evidence from one subject within the run, through `journal_run_subject`.
 const JOURNAL_INDEXES: &str = "
 CREATE INDEX journal_run ON journal (run_id, entry);
 CREATE INDEX journal_entry_seq ON journal (entry, seq);
-CREATE INDEX journal_run_subject ON journal (run_id, subject);
 ";
 
 /// The start of a query that names two tables: `reading (reader, scope, kind)`, one row for

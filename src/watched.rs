@@ -96,7 +96,8 @@ pub fn content_gone(
                               old_value)
          SELECT ?1, ?2, 'removed', reader, scope, kind, subject, predicate, object
          FROM assertion
-         WHERE retracted_by = ?2 AND reader = ?3 AND scope = ?4 AND kind = ?5
+         WHERE layer = 'retracted' AND retracted_by = ?2
+           AND reader = ?3 AND scope = ?4 AND kind = ?5
            AND predicate = 'has_content'
            AND (object GLOB 'sha256:*' OR object GLOB 'value sha256:*')
            AND NOT EXISTS (SELECT 1 FROM assertion

@@ -335,21 +335,23 @@ fn a_store_of_each_published_format_migrates_to_the_schema_of_a_fresh_store() {
 #[test]
 fn building_the_indexes_marks_progress_during_the_step_from_format_14() {
     let (_dir, path) = store_from(super::published::FORMAT_14);
+    fn observed(tx: &Transaction) -> rusqlite::Result<()> {
+        tx.execute_batch(
+            "WITH RECURSIVE n (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 4096)
+             INSERT INTO coverage (reader, run_id, observed_at, scope, kind, completeness)
+             SELECT reader, run_id, i, scope, kind, 'full' FROM (SELECT * FROM coverage LIMIT 1), n;",
+        )?;
+        let marks = crate::progress::handle().unwrap();
+        let before = marks.count();
+        real_to_15(tx)?;
+        assert!(marks.count() > before + 2);
+        assert_eq!(marks.place(), crate::progress::Place::Statement);
+        Ok(())
+    }
     let marks = crate::progress::Handle::new();
     crate::progress::set(&marks);
-    let mut conn = writer(&path).unwrap();
-    let tx = conn.transaction().unwrap();
-    tx.execute_batch(
-        "WITH RECURSIVE n (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 4096)
-         INSERT INTO journal (at, run_id, entry, subject)
-         SELECT i, 'run', 'removed', 'file-' || i FROM n;",
-    )
-    .unwrap();
-    let before = marks.count();
-    real_to_15(&tx).unwrap();
+    read_only(&path, &plan_15(&[(14, observed)]), false).unwrap();
     crate::progress::clear(&marks);
-    assert!(marks.count() > before + 3);
-    assert_eq!(marks.place(), crate::progress::Place::Statement);
 }
 
 #[test]

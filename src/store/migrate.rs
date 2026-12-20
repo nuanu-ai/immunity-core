@@ -49,10 +49,10 @@ pub const PUBLISHED: &[(u32, &str)] = &[
         14,
         "920d8e482c61e55b0975cbcdb7d45955e073b3680fe04e011342dc17be57556b",
     ),
-    // Format 15: lookups by scope and by subject within a run.
+    // Format 15: live assertions and coverage by scope.
     (
         15,
-        "822257ba37074510429533f6caec6d6f890609f23126210df28f3eb882c8f646",
+        "6cdddfcbfc9a7de4064490b90874b228f4bf7b80dacb6b5048260895b1edda5a",
     ),
 ];
 
@@ -133,9 +133,8 @@ fn to_14(tx: &Transaction) -> rusqlite::Result<()> {
 /// The migration writer marks progress within each CREATE INDEX through `store::connect`.
 fn to_15(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch(
-        "CREATE INDEX assertion_scope ON assertion (scope, layer);
-         CREATE INDEX coverage_scope ON coverage (scope);
-         CREATE INDEX journal_run_subject ON journal (run_id, subject);",
+        "CREATE INDEX assertion_live_scope ON assertion (scope) WHERE layer = 'live';
+         CREATE INDEX coverage_scope ON coverage (scope);",
     )
 }
 

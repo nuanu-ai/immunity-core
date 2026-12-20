@@ -2,16 +2,14 @@
 -- format-15.findings.json beside it is what `immunity findings --json` prints on it at
 -- 2026-10-07T10:00:00Z (1791367200).
 --
--- A temporary test of this build used `store::open_or_make` and carried the invented rows of
--- format-14.sql into format 15's schema. The log was checkpointed, the store dumped with
--- `/usr/bin/sqlite3 store.db .dump`, and this comment put at its head.
+-- A test opened format-14.sql through the migration to format 15 and listed its findings.
+-- The store was dumped with `/usr/bin/sqlite3 store.db .dump`.
 PRAGMA foreign_keys=OFF;
 BEGIN TRANSACTION;
 CREATE TABLE meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-INSERT INTO meta VALUES('made_at','1797779002');
 INSERT INTO meta VALUES('format_version','15');
 INSERT INTO meta VALUES('store_id','c2c6d0504d2d97ee909d40526075c71b');
 INSERT INTO meta VALUES('machine','machine:example-mac');
@@ -21,7 +19,6 @@ CREATE TABLE entity_type (
     name   TEXT PRIMARY KEY,
     status TEXT NOT NULL CHECK (status IN ('used', 'reserved'))
 );
-INSERT INTO entity_type VALUES('admin_entry','used');
 INSERT INTO entity_type VALUES('machine','used');
 INSERT INTO entity_type VALUES('container','used');
 INSERT INTO entity_type VALUES('checkout','used');
@@ -34,18 +31,12 @@ INSERT INTO entity_type VALUES('key','reserved');
 INSERT INTO entity_type VALUES('party','reserved');
 INSERT INTO entity_type VALUES('file','used');
 INSERT INTO entity_type VALUES('check','used');
+INSERT INTO entity_type VALUES('admin_entry','used');
 CREATE TABLE predicate (
     name        TEXT PRIMARY KEY,
     object_kind TEXT CHECK (object_kind IN ('entity', 'literal')),
     status      TEXT NOT NULL CHECK (status IN ('used', 'reserved'))
 );
-INSERT INTO predicate VALUES('account_on','entity','used');
-INSERT INTO predicate VALUES('has_uid','literal','used');
-INSERT INTO predicate VALUES('hidden_from_login_window','literal','used');
-INSERT INTO predicate VALUES('in_administrators_group','literal','used');
-INSERT INTO predicate VALUES('authentication_authority','literal','used');
-INSERT INTO predicate VALUES('password_attribute','literal','used');
-INSERT INTO predicate VALUES('guest_account','literal','used');
 INSERT INTO predicate VALUES('located_on','entity','used');
 INSERT INTO predicate VALUES('part_of','entity','used');
 INSERT INTO predicate VALUES('has_version','literal','used');
@@ -73,6 +64,13 @@ INSERT INTO predicate VALUES('started_by','entity','used');
 INSERT INTO predicate VALUES('runs_platform','literal','used');
 INSERT INTO predicate VALUES('has_lockfile','literal','used');
 INSERT INTO predicate VALUES('holds_autorun_point','literal','used');
+INSERT INTO predicate VALUES('account_on','entity','used');
+INSERT INTO predicate VALUES('has_uid','literal','used');
+INSERT INTO predicate VALUES('hidden_from_login_window','literal','used');
+INSERT INTO predicate VALUES('in_administrators_group','literal','used');
+INSERT INTO predicate VALUES('authentication_authority','literal','used');
+INSERT INTO predicate VALUES('password_attribute','literal','used');
+INSERT INTO predicate VALUES('guest_account','literal','used');
 CREATE TABLE basis_kind (
     name     TEXT PRIMARY KEY,
     strength INTEGER NOT NULL UNIQUE  -- 1 is strongest
@@ -83,8 +81,6 @@ INSERT INTO basis_kind VALUES('mentioned',3);
 CREATE TABLE coverage_kind (
     name TEXT PRIMARY KEY
 );
-INSERT INTO coverage_kind VALUES('local accounts');
-INSERT INTO coverage_kind VALUES('the sudo policy');
 INSERT INTO coverage_kind VALUES('brew packages');
 INSERT INTO coverage_kind VALUES('checkouts under the home folder');
 INSERT INTO coverage_kind VALUES('lockfile dependencies');
@@ -152,6 +148,8 @@ INSERT INTO coverage_kind VALUES('other places in the home folder where a tool''
 INSERT INTO coverage_kind VALUES('login and logout hooks in the login window''s preferences');
 INSERT INTO coverage_kind VALUES('PAM policies and modules, and authorization plugins');
 INSERT INTO coverage_kind VALUES('programs that launch agents, daemons and login hooks run');
+INSERT INTO coverage_kind VALUES('local accounts');
+INSERT INTO coverage_kind VALUES('the sudo policy');
 CREATE TABLE entity (
     id   TEXT PRIMARY KEY,
     type TEXT NOT NULL REFERENCES entity_type (name)
@@ -717,6 +715,7 @@ INSERT INTO journal VALUES(91,1791363600,'1791363600-000000000','run_started',NU
 INSERT INTO journal VALUES(92,1791363600,'1791363600-000000000','changed','watched-places','machine:example-mac','ways a checkout runs code by itself, as present in each','checkout:machine:example-mac/dev/site','holds_autorun_point','.git/hooks, .vscode/tasks.json','.git/config, .git/hooks, .vscode/tasks.json',NULL);
 INSERT INTO journal VALUES(93,1791363600,'1791363600-000000000','report',NULL,NULL,NULL,NULL,NULL,NULL,NULL,'8 readers, 1 checkout, 4 components. 1 server known, 1 offered for the sweep, 0 read; 1 retired or disowned by the owner. 1 reading was partial; 3 readings read nothing. Since last run: +0 added, 1 changed, 0 removed; removals unknown where a reading was partial, changes unknown where nothing was read. Watched places: 13 files, 0 new, 0 changed, 0 gone since the last reading; not read in full: hooks in 1 checkout (partial), the content of 1 file. Installed software: 0 application bundles, 0 Homebrew kegs, 0 global npm packages, 0 changed while the version stayed, since the last reading. CISA catalogue: 1 exploited vulnerability, 0 new since the last reading; not compared with anything in this estate, so whether any of them affects it is unknown. Vulnerability data from OSV: crates.io not read: cannot read /Users/example/no-such-input: No such file or directory (os error 2); nothing of it is known yet; npm not read: cannot read /Users/example/no-such-input: No such file or directory (os error 2); nothing of it is known yet; PyPI not read: cannot read /Users/example/no-such-input: No such file or directory (os error 2); nothing of it is known yet; no project''s packages could be compared in full; for 2 packages whether a known vulnerability affects them cannot be told. 7 things need a look, none new in this run. You can fix: files their permissions keep closed. Limits of this version: things that could not be read, files this version does not understand yet, ways a project runs code by itself that are not read, places in the home folder where a tool''s settings run code by itself that are not read, list of known vulnerabilities not current, packages whose known vulnerabilities cannot be told, places where code can be set to run by itself not checked on this version of macOS, places where something can be set to start by itself that are not read, scripts that a file which starts by itself runs in turn, vulnerabilities not yet compared with installed software and servers, software of other package managers, and tools installed at other places. No server files: /Users/example/no-such-input is not a folder.');
 INSERT INTO journal VALUES(94,1791363640,'1791363600-000000000','run_finished',NULL,NULL,NULL,NULL,NULL,NULL,NULL,'');
+INSERT INTO journal VALUES(95,1797780044,'migration','migrated',NULL,NULL,NULL,NULL,NULL,NULL,NULL,'from format 14 to format 15');
 CREATE TABLE owner_statement (
     id           INTEGER PRIMARY KEY,
     entity       TEXT NOT NULL REFERENCES entity (id),
@@ -943,7 +942,7 @@ INSERT INTO verdict VALUES(2,1791105320,83,'harmless',NULL,'20261004T075000-2026
 CREATE TABLE event_level (
     id        INTEGER PRIMARY KEY CHECK (id = 1),
     read_at   INTEGER NOT NULL,  -- the latest reading, UTC seconds
-    state     TEXT NOT NULL,     -- not_installed, paused, running, refused, failing, silent, failed
+    state     TEXT NOT NULL,     -- not_installed, running, refused, failing, silent, failed
     written   INTEGER,           -- when the log was last written to, UTC seconds
     said_by   TEXT,              -- eslogger or scripts, when refused or failing
     said      TEXT,              -- the last line it printed, text from a source
@@ -1394,7 +1393,7 @@ INSERT INTO coverage_file VALUES(183,'dev/site/package-lock.json','c5b0d17615aec
 PRAGMA writable_schema=ON;
 CREATE TABLE IF NOT EXISTS sqlite_sequence(name,seq);
 DELETE FROM sqlite_sequence;
-INSERT INTO sqlite_sequence VALUES('journal',94);
+INSERT INTO sqlite_sequence VALUES('journal',95);
 INSERT INTO sqlite_sequence VALUES('event_file',6);
 INSERT INTO sqlite_sequence VALUES('event_count',3);
 INSERT INTO sqlite_sequence VALUES('rule_line',23);
@@ -1418,8 +1417,6 @@ CREATE INDEX verdict_named ON verdict (named);
 CREATE INDEX verdict_finding ON verdict (finding);
 CREATE INDEX verdict_match ON verdict (position, rule);
 CREATE UNIQUE INDEX verdict_by_id ON verdict (verdict_id) WHERE verdict_id IS NOT NULL;
-CREATE INDEX assertion_scope ON assertion (scope, layer);
-CREATE INDEX coverage_scope ON coverage (scope);
 CREATE INDEX coverage_reading ON coverage (reader, scope, kind);
 CREATE INDEX coverage_latest_of_kind ON coverage (reader, kind);
 CREATE INDEX coverage_full ON coverage (reader, scope, kind, completeness, observed_at);
@@ -1430,6 +1427,7 @@ CREATE INDEX assertion_subject ON assertion (subject, predicate);
 CREATE INDEX finding_basis_finding ON finding_basis (finding);
 CREATE INDEX journal_run ON journal (run_id, entry);
 CREATE INDEX journal_entry_seq ON journal (entry, seq);
-CREATE INDEX journal_run_subject ON journal (run_id, subject);
+CREATE INDEX assertion_live_scope ON assertion (scope) WHERE layer = 'live';
+CREATE INDEX coverage_scope ON coverage (scope);
 PRAGMA writable_schema=OFF;
 COMMIT;
