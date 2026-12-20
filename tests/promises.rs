@@ -13296,6 +13296,22 @@ fn the_first_whole_reading_of_the_accounts_is_the_baseline_even_after_one_that_f
 }
 
 #[test]
+fn the_guest_turned_on_is_one_finding_with_the_account_macos_adds_for_it() {
+    // As macOS does it: turning the guest on adds an account named Guest to the list, which
+    // stays there when the guest is turned off again.
+    let w = Watch::new("accounts-guest-record");
+    accounts(&w, &PEOPLE, &ADMINS, &ROOT_CLOSED);
+    login_window(&w.sys, "<key>GuestEnabled</key><false/>");
+    w.run();
+    let guest = ("Guest", "201", false);
+    accounts(&w, &[PEOPLE[0], PEOPLE[1], guest], &ADMINS, &ROOT_CLOSED);
+    login_window(&w.sys, "<key>GuestEnabled</key><true/>");
+    w.run();
+    assert!(open_of(&w, "accounts.new").is_empty());
+    assert_eq!(open_of(&w, "accounts.guest").len(), 1);
+}
+
+#[test]
 fn an_account_gone_an_administrator_removed_and_the_guest_turned_off_are_journaled_and_raise_nothing()
  {
     let w = Watch::new("accounts-gone");
