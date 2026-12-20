@@ -49,6 +49,11 @@ pub const PUBLISHED: &[(u32, &str)] = &[
         14,
         "920d8e482c61e55b0975cbcdb7d45955e073b3680fe04e011342dc17be57556b",
     ),
+    // Format 15: live assertions and coverage by scope.
+    (
+        15,
+        "6cdddfcbfc9a7de4064490b90874b228f4bf7b80dacb6b5048260895b1edda5a",
+    ),
 ];
 
 /// From the pre-release draft of format 12 (commits `038a537` through `f8f5c2e`) to format 12 as
@@ -124,9 +129,18 @@ fn to_14(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch("ALTER TABLE event_level ADD COLUMN last_run INTEGER;")
 }
 
+/// From format 14 to format 15: index the lookups for each watched file that went away.
+/// The migration writer marks progress within each CREATE INDEX through `store::connect`.
+fn to_15(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE INDEX assertion_live_scope ON assertion (scope) WHERE layer = 'live';
+         CREATE INDEX coverage_scope ON coverage (scope);",
+    )
+}
+
 /// The step from each format to the next, by the format it starts from: one for every format
 /// from the oldest on `PUBLISHED` to the one before this build's.
-pub(super) const STEPS: &[(u32, Step)] = &[(11, to_12), (12, to_13), (13, to_14)];
+pub(super) const STEPS: &[(u32, Step)] = &[(11, to_12), (12, to_13), (13, to_14), (14, to_15)];
 
 /// The run id of the journal entry `migrated`.
 const JOURNAL_RUN: &str = "migration";

@@ -5372,11 +5372,11 @@ fn a_binary_padding_start_raises_one_finding_with_its_authors_and_arguments_and_
             &rules["watching_rules"],
             &rules["judged"]
         ),
-        // 213 for program starts and 21 for file events, which this install collects, less the
+        // 215 for program starts and 22 for file events, which this install collects, less the
         // 106 that wait for a line that keeps who each process is or its signer: the rules that
         // read a parent, the responsible process or a signer, and the sequences keyed by who a
         // process is.
-        (&json!(true), &json!(234 - 106), &json!("all")),
+        (&json!(true), &json!(237 - 106), &json!("all")),
         "{rules:#}"
     );
     common::assert_one_match(
@@ -5740,10 +5740,10 @@ const AXIOS: &str = "2db0458c-05c9-4069-a26f-77becd9c8c13";
 const AMOS: &str = "e710a880-1f18-4417-b6a0-b5afdf7e3023";
 /// "Python Path Configuration File Creation - MacOS", medium.
 const PTH: &str = "4f394635-13ef-4599-b677-3353e0f84f55";
-/// The rules for file events SigmaHQ ships for macOS, all five evaluated in full, and the eight
+/// The rules for file events SigmaHQ ships for macOS, all five evaluated in full, and the nine
 /// of Elastic's translated detection rules and four of its behaviour rules for file events
 /// evaluated in full.
-const FILE_RULES: [&str; 17] = [
+const FILE_RULES: [&str; 18] = [
     "23c43900-e732-45a4-8354-63e4a6c187ce",
     AXIOS,
     PTH,
@@ -5760,6 +5760,7 @@ const FILE_RULES: [&str; 17] = [
     "f0b48bbc-549e-4bcf-8ee0-a7a72586c6a7",
     "15606250-449d-46a8-aaff-4043e42aefb9",
     "62ba8542-1246-4647-9b84-98aa1bc0760a",
+    "ac412404-57a5-476f-858f-4e8fbb4f48d8",
     "3da48cdd-262a-42a9-af2f-c82ef639b9e3",
 ];
 /// The sequences evaluated in full with a step over file events, by id: ROT Encoded Python Script
@@ -6249,7 +6250,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             ),
             // The rules that read a parent, and the sequences keyed by who a process is, wait for
             // a line that keeps who each process is: 60 and 14 of those for program starts.
-            (&json!(true), &json!(188 - 74), &json!(false), &json!("all")),
+            (&json!(true), &json!(190 - 74), &json!(false), &json!("all")),
             "{rules:#}"
         );
         let not_watching = rules["not_watching"].as_array().unwrap();
@@ -6363,7 +6364,7 @@ fn no_rule_for_files_watches_until_the_collector_here_is_established_to_record_f
             &rules["file_events_collected"],
             &rules["not_watching"]
         ),
-        (&json!(234), &json!(true), &json!([])),
+        (&json!(237), &json!(true), &json!([])),
         "{rules:#}"
     );
     let l = &r["event_level"];
@@ -6440,7 +6441,7 @@ fn file_events_lost_or_unreadable_judge_files_in_part_and_leave_program_starts_w
             // The rules that read a parent, the responsible process or a signer, and the
             // sequences keyed by who a process is, wait for a line that keeps who each process is
             // and its signer.
-            &json!(234 - 106),
+            &json!(237 - 106),
             &json!("part"),
             &json!(
                 "Over the last day some file events were lost, could not be read or were deleted before they were read, so the rules judged only those that were read."

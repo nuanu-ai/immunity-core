@@ -1866,8 +1866,8 @@ fn no_collector_and_no_log_is_an_answer_that_says_so_and_names_the_rules_that_ju
         .iter()
         .filter(|u| u["reason"] == "not_collected")
         .collect();
-    // 21 rules over file events and 7 sequences with a step over them.
-    assert_eq!(not_collected.len(), 28, "{m:#}");
+    // 22 rules over file events and 7 sequences with a step over them.
+    assert_eq!(not_collected.len(), 29, "{m:#}");
     assert!(not_collected.iter().all(|u| {
         let d = u["detail_text"].as_str().unwrap_or("");
         d == "the event level is not installed" || d.ends_with(": the event level is not installed")
@@ -2282,7 +2282,7 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
                 "the lines the collector installed here writes do not carry it: it is an earlier collector, and installing the event level again adds it"
             ),
         ),
-        (28 + 120, 11, 14, 2, 1, 120),
+        (29 + 120, 11, 15, 2, 1, 120),
         "{not_collected:#?}"
     );
     // Installed as today, the rules for file events judge, and only the rules in part, the
@@ -2300,19 +2300,19 @@ fn unreadable_lines_are_counted_and_the_rules_that_judge_nothing_are_named_with_
     assert_eq!(
         reasons,
         [
-            ("backslash_in_wildcard", 4),
+            ("backslash_in_wildcard", 5),
             ("function", 1),
             ("in_part", 11),
-            ("needs_events", 21 + 41),
+            ("needs_events", 22 + 41),
             ("needs_fields", 4 + 33),
             ("never_true", 4),
             ("not_collected", 129),
-            ("not_eql", 40),
+            ("not_eql", 33),
             ("parent_not_known", 1),
             ("regex", 1 + 3),
             ("sequence", 23 + 89),
             ("spans_kinds", 1 + 1),
-            ("unsupported", 4),
+            ("unsupported", 2 + 4),
         ]
         .into(),
     );
