@@ -1,0 +1,7 @@
+drwxr-xr-x  65 root   wheel  2080 Nov  7 11:46 /Library
+drwxr-xr-x  11 root   admin   352 Aug 13 02:42 /Library/Application Support
+drwxr-xr-x   7 root   wheel   224 Dec 20 14:47 /Library/LaunchDaemons
+drwxr-x---+ 24 example  staff   768 Nov  7 11:54 /Users/example
+ 0: group:everyone deny delete
+drwx------@ 82 example  staff  2624 Dec 20 14:49 /Users/example/Library
+ 0: group:everyone deny delete
